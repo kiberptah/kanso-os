@@ -351,9 +351,19 @@ Click into the text fields and type. Only keyboard navigation should
 reveal focus marks. Click outside a selection in Notes or any entry to
 clear it and the caret. Press or hold − or + in Seats, Hours and Minutes. Values should step
 without flashing a caret or selection, even on the first frame. Clicking
-the digits still starts editing. Check the
-month and year arrows on hover and press, including moving from leap day
-to the following year. The selected date has a compact accent square with 6px rounded corners.
-Hover another date for a lighter rounded square that follows the pointer without
-changing the selection. Leaving the day grid clears the hover highlight.
-The current palette choice carries a check inside the swatch.
+the digits still starts editing. The current palette choice carries a
+check inside the swatch.
+
+Check the calendar at 1024 and 1280 pixels wide and with larger text.
+The centered month and year sit between single month and double year
+chevrons. All six weeks align with the localized weekday headings.
+Each numeral sits in the center of a square button with 6px corners.
+The selection uses the solid accent. Hover shows a lighter fill without
+changing the date and clears on leave. Today has a thin outline when
+another date is selected. Pick a muted day to enter the adjacent month.
+
+Check hover and press on each arrow, including advancing from leap day
+to the following year. Tab through the four arrows and the selected date.
+Move by day or week with the arrow keys, by month with Page Up/Down,
+and by year with Ctrl+Page Up/Down. Focus follows the selection across
+month boundaries. Home returns to today.

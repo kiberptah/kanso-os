@@ -598,7 +598,7 @@ button.ku-button.feedback-task:disabled spinner {
     background-color: @kanso_accent;
     color: @kanso_accent_fg;
 }
-.specialized .studio-editor, spinbutton.session-number, .date-picker {
+.specialized .studio-editor, spinbutton.session-number {
     background-color: @kanso_bg_recessed;
     border: 1px solid @kanso_border;
     border-radius: 10px;
@@ -629,25 +629,49 @@ spinbutton.session-number button:last-child { border-radius: 0 9px 9px 0; }
 spinbutton.session-number button:hover { background: @kanso_hover; }
 spinbutton.session-number button:active { background: @kanso_pressed; }
 spinbutton.session-number button:disabled { color: @kanso_fg_disabled; }
-.date-picker { padding: 8px 8px 0; border-radius: 14px; }
-calendar.session-date { padding: 0; border: 0; background: transparent; box-shadow: none; color: @kanso_fg; }
-button.ku-button.date-arrow { min-width: 32px; min-height: 30px; padding: 0; border-radius: 8px; }
-button.ku-button.date-arrow:hover { background: alpha(@kanso_fg, 0.14); box-shadow: inset 0 1px @kanso_top_bevel; }
-button.ku-button.date-arrow:active { background: alpha(@kanso_fg, 0.24); box-shadow: inset 0 2px 3px @ku_field_shadow; }
-calendar.session-date.day-number { padding: 6px 0; }
-calendar.session-date.day-name { padding: 4px 0; }
-calendar.session-date.highlight { color: @kanso_fg_muted; }
-calendar.session-date:indeterminate { color: @kanso_fg_disabled; }
-calendar.session-date.day-hover, calendar.session-date:selected {
-    border: 0 solid transparent;
-    background-clip: padding-box;
-    background-color: @kanso_accent_hover;
-    box-shadow: none;
+.date-picker {
+    background-color: @kanso_bg_elevated;
+    background-image: linear-gradient(160deg, @kanso_control_bg, transparent 70%);
+    border: 1px solid @kanso_border;
+    border-radius: 16px;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 8px @kanso_bg_recessed;
+    padding: 10px 12px 14px;
 }
-calendar.session-date:selected {
+/* Allow a full month and year in three columns, including at 150% zoom. */
+.date-caption { min-width: 9.6rem; }
+.date-weekday {
+    min-width: 48px;
+    color: @kanso_fg_muted;
+    min-height: 28px;
+    margin: 3px 0;
+}
+button.ku-button.date-arrow, button.ku-button.date-day {
+    min-width: 2.67rem;
+    min-height: 2.67rem;
+    padding: 0;
+    border-radius: 6px;
+    transition: none;
+}
+button.ku-button.date-arrow { border-radius: 9px; }
+button.ku-button.date-arrow:hover { background-color: alpha(@kanso_fg, 0.12); }
+button.ku-button.date-arrow:active { background-color: alpha(@kanso_fg, 0.20); }
+button.ku-button.date-day.outside { color: @kanso_fg_muted; }
+button.ku-button.date-day.today {
+    color: @kanso_accent_text;
+    box-shadow: inset 0 0 0 1px @kanso_accent_edge;
+}
+button.ku-button.date-day:hover { background-color: @kanso_accent_hover; color: @kanso_fg; }
+button.ku-button.date-day:active { background-color: @kanso_accent_edge; }
+button.ku-button.date-day.chosen {
     background-color: @kanso_accent;
     color: @kanso_accent_fg;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 2px 4px @kanso_bg_recessed;
 }
-window.keyboard-focus calendar.session-date:focus { outline: 1px solid @kanso_focus_ring; outline-offset: -2px; }
+button.ku-button.date-day.chosen:hover { background-color: mix(@kanso_accent,white,0.12); }
+button.ku-button.date-day.chosen:active { background-color: shade(@kanso_accent,0.90); }
+window.keyboard-focus button.ku-button.date-day.chosen:focus {
+    background-image: none;
+    box-shadow: 0 0 0 2px @kanso_bg_recessed, 0 0 0 3px @kanso_focus_ring, 0 0 7px @studio_key_glow;
+}
 button.ku-button.color-choice { min-width: 36px; padding: 0; }
 button.ku-button.shortcut-recording { background-color: @kanso_accent_hover; color: @kanso_accent_text; }

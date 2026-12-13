@@ -14,6 +14,23 @@ fn rows(widget: &Widget) -> Rows {
     if !widget.is_mapped() || !widget.is_sensitive() {
         return vec![];
     }
+    // GtkGrid enumerates children in reverse attachment order. The calendar
+    // has one row of navigation buttons and a single stop for the selected day.
+    if let Some(grid) = widget
+        .downcast_ref::<gtk::Grid>()
+        .filter(|g| g.style_context().has_class("date-picker"))
+    {
+        let header = (0..7)
+            .filter_map(|x| grid.child_at(x, 0))
+            .filter(|w| w.can_focus())
+            .collect();
+        let selection = grid
+            .children()
+            .into_iter()
+            .filter(|w| w.can_focus() && w.style_context().has_class("date-day"))
+            .collect();
+        return vec![header, selection];
+    }
     let mut result = Vec::new();
     if widget.can_focus() && !widget.is::<gtk::ScrolledWindow>() {
         result.push(vec![widget.clone()]);
@@ -57,6 +74,14 @@ fn rows(widget: &Widget) -> Rows {
 fn tab_stops(rows: &Rows, cursors: &[Widget]) -> Vec<Widget> {
     let mut stops: Vec<Widget> = vec![];
     for w in rows.iter().flatten() {
+        // Keep Tab inside the picker when the other column has controls
+        // between the header row and the selected date.
+        if w.style_context().has_class("date-day") {
+            if let Some(i) = stops.iter().rposition(|b| b.parent() == w.parent()) {
+                stops.insert(i + 1, w.clone());
+                continue;
+            }
+        }
         if let Some(row) = w.downcast_ref::<ListBoxRow>() {
             if let Some(last) = stops.iter_mut().find(|prev| prev.parent() == w.parent()) {
                 if cursors.contains(w) || (row.is_selected() && !cursors.contains(last)) {
@@ -116,7 +141,7 @@ fn command(event: &EventKey, direction: gtk::TextDirection) -> Option<Command> {
 fn uses_arrows(w: &Widget, cmd: Command) -> bool {
     w.is::<gtk::Scale>()
         || w.is::<gtk::SpinButton>()
-        || w.is::<gtk::Calendar>()
+        || w.style_context().has_class("date-day")
         || w.is::<gtk::TextView>()
         || (matches!(cmd, In | Out) && (w.is::<gtk::Entry>() || w.is::<gtk::Label>()))
         || (matches!(cmd, Up | Down) && w.ancestor(gtk::ComboBox::static_type()).is_some())

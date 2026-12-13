@@ -1,4 +1,5 @@
 //! Read-only preview inputs. No GTK, session bus or audio dependency.
+pub mod calendar;
 pub mod content;
 pub mod feedback;
 pub mod gradients;

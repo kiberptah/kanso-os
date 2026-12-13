@@ -1,3 +1,4 @@
+mod calendar;
 mod content;
 mod dialogs;
 mod feedback;
@@ -951,6 +952,49 @@ mod tests {
         recorder.emit_clicked();
         press(key::BackSpace);
         assert_eq!(recorder.label().as_deref(), Some("Record shortcut"));
+        let specialized = stack.visible_child().unwrap();
+        let dates = find::<gtk::Button>(&specialized);
+        let arrow = dates
+            .iter()
+            .find(|b| b.tooltip_text().as_deref() == Some("Previous year"))
+            .unwrap();
+        arrow.grab_focus();
+        assert_eq!(
+            press(key::Right).tooltip_text().as_deref(),
+            Some("Previous month")
+        );
+        assert_eq!(
+            press(key::Tab).tooltip_text().as_deref(),
+            Some("Next month")
+        );
+        assert_eq!(press(key::Tab).tooltip_text().as_deref(), Some("Next year"));
+        let selected = press(key::Tab);
+        assert!(selected.style_context().has_class("chosen"));
+        assert_eq!(
+            dates
+                .iter()
+                .filter(|b| b.can_focus() && b.style_context().has_class("date-day"))
+                .count(),
+            1
+        );
+        let first_day = dates
+            .iter()
+            .find(|b| {
+                let style = b.style_context();
+                style.has_class("date-day")
+                    && !style.has_class("outside")
+                    && b.child().and_downcast::<gtk::Label>().unwrap().text() == "1"
+            })
+            .unwrap();
+        first_day.emit_clicked();
+        let previous = press(key::Left);
+        assert!(previous.has_visible_focus() && previous.style_context().has_class("chosen"));
+        let day = find::<gtk::Label>(&previous)[0].text();
+        assert!((28..=31).contains(&day.parse::<i32>().unwrap()));
+        assert_eq!(press(key::Right), first_day.clone().upcast::<gtk::Widget>());
+        assert!(press(key::Page_Down).style_context().has_class("chosen"));
+        assert_eq!(press(key::Home), selected);
+        assert!(!press(key::Tab).style_context().has_class("date-day"));
         let first = choose("buttons");
         let second = press(key::Right);
         assert_ne!(first, second);
