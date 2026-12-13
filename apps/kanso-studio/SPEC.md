@@ -221,10 +221,11 @@ translucent center and no outline. The inner shadow is strongest at the
 top left and fades toward the bottom right. Check that the radio stays
 round and that pressing or focusing either control preserves the direction
 of the shading without a bright rim, external lip or cast shadow.
-Selected radio buttons in A and B show a flat, solid accent dot. Only C
-shows a ball with a soft upper-left highlight, gentle lower shading and a
-short contact shadow. Check both modes and Tab through the indicators to
-confirm the focus glow preserves the depth.
+Selected radio buttons in A and B show a flat, solid accent dot. C shows
+a 10px ball with an upper-left highlight, a shaded underside and a short
+contact shadow. It shrinks to 8px on press. Check the smooth circular edge
+at 1× and 2× in both modes. Tab through the indicators to confirm the
+focus glow preserves the depth.
 Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to
 restore the dash. Switch playback options with Up and Down, and verify

@@ -3,6 +3,7 @@ use gtk::cairo::{Context, RadialGradient};
 use gtk::prelude::*;
 use kanso_ui::*;
 use std::cell::Cell;
+use std::f64::consts::TAU;
 use std::rc::Rc;
 
 pub fn comparison() -> gtk::Box {
@@ -49,7 +50,6 @@ fn draw_mark(
     raised: bool,
     intruded: bool,
 ) -> Result<(), gtk::cairo::Error> {
-    use std::f64::consts::TAU;
     let style = button.style_context();
     let color = style
         .lookup_color("kanso_accent")
@@ -63,13 +63,24 @@ fn draw_mark(
     let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
     let travel = if raised && pressed { 1. } else { 0. };
     let y = f64::from(button.allocated_height()) / 2. + travel;
-    let radius = if pressed && !raised { 5. } else { 6. };
-    if !intruded {
-        cr.set_source_rgb(color.red(), color.green(), color.blue());
-        cr.arc(x, y, radius, 0., TAU);
-        return cr.fill();
+    if intruded {
+        return draw_ball(cr, &color, x, y, pressed);
     }
-    const VOLUME: f64 = 0.5;
+    let radius = if pressed && !raised { 5. } else { 6. };
+    cr.set_source_rgb(color.red(), color.green(), color.blue());
+    cr.arc(x, y, radius, 0., TAU);
+    cr.fill()
+}
+
+fn draw_ball(
+    cr: &Context,
+    color: &gtk::gdk::RGBA,
+    x: f64,
+    y: f64,
+    pressed: bool,
+) -> Result<(), gtk::cairo::Error> {
+    const VOLUME: f64 = 0.7;
+    let radius = if pressed { 4. } else { 5. };
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
     shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
     shadow.add_color_stop_rgba(1., 0., 0., 0., 0.);
@@ -94,9 +105,40 @@ fn draw_mark(
             channel(color.blue()),
         );
     }
+    // Keep the 1.5-device-pixel fade concentric despite the offset highlight.
+    let feather = 0.75 / cr.target().device_scale().0;
+    let edge = RadialGradient::new(x, y, radius - feather, x, y, radius + feather);
+    edge.add_color_stop_rgba(0., 0., 0., 0., 1.);
+    edge.add_color_stop_rgba(1., 0., 0., 0., 0.);
     cr.set_source(&sphere)?;
-    cr.arc(x, y, radius, 0., TAU);
-    cr.fill()
+    cr.mask(&edge)
+}
+
+#[test]
+fn intruded_ball_has_a_soft_edge_at_both_scales() {
+    use gtk::cairo::{Format, ImageSurface};
+    for scale in [1, 2] {
+        let side = 20 * scale;
+        for (pressed, radius) in [(false, 5), (true, 4)] {
+            let mut surface = ImageSurface::create(Format::ARgb32, side, side).unwrap();
+            surface.set_device_scale(scale.into(), scale.into());
+            let cr = Context::new(&surface).unwrap();
+            draw_ball(&cr, &gtk::gdk::RGBA::WHITE, 10., 10., pressed).unwrap();
+            drop(cr);
+            let pixels = surface.data().unwrap();
+            let mid = side / 2;
+            let alpha = |x: i32| pixels[((mid * side + x) * 4 + 3) as usize];
+            // Both sides of the diameter blend into the socket. A hard arc
+            // would jump from nearly opaque to just the faint contact shadow.
+            let left = mid - radius * scale;
+            let right = mid + radius * scale - 1;
+            for (inside, direction) in [(left, -1), (right, 1)] {
+                assert_eq!(alpha(inside - direction), 255);
+                assert!((180..=240).contains(&alpha(inside)));
+                assert!((20..=95).contains(&alpha(inside + direction)));
+            }
+        }
+    }
 }
 
 fn alerts() -> gtk::Box {
