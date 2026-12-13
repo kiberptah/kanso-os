@@ -331,6 +331,18 @@ pub fn verify_depth() {
                 let mid = h / 2;
                 let center = alpha(10, mid);
                 let top = alpha(10, mid - 7);
+                // Premultiplied RGB on clear glass distinguishes a light tint
+                // from the same amount of black shadow across the center.
+                assert!(
+                    center < 64 && intensity(mid) >= 3 * 24,
+                    "expected a light, translucent center on {}",
+                    item.type_()
+                );
+                assert!(
+                    alpha(10, mid - 9).saturating_sub(top) >= 55,
+                    "missing tight inner edge on {}",
+                    item.type_()
+                );
                 for edge in [alpha(3, mid), alpha(16, mid), alpha(10, mid + 6)] {
                     assert!(
                         edge.saturating_sub(center) >= 55 && top.abs_diff(edge) < 8,

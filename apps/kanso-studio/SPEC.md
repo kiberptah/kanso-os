@@ -216,13 +216,14 @@ glass. In Dark, check that the pressed checkbox has no bright spots at
 the upper corners. The face and mark keep their shape. Release raises the
 face without moving the label. Compare B’s
 keyboard glow in both themes, especially Dark.
-Selection changes only the check, dash or radio mark. Intruded lets the glass show
-through a recessed socket. A centered inner shadow provides all its depth.
-Check for even shading on all sides, a circular radio rim and no lower
-highlight, external lip or cast shadow. Selected radio
-buttons in A and B show a flat, solid accent dot. Only C shows a ball
-with a soft upper-left highlight, gentle lower shading and a short contact shadow. Check both modes and Tab through
-the indicators to confirm the focus glow preserves the depth.
+Selection changes only the check, dash or radio mark. Intruded has a light,
+translucent center. A narrow inner rim casts a soft shadow that fades
+before it reaches the center. Check for even shading on all sides, a
+circular radio rim and no lower highlight, external lip or cast shadow.
+Selected radio buttons in A and B show a flat, solid accent dot. Only C
+shows a ball with a soft upper-left highlight, gentle lower shading and a
+short contact shadow. Check both modes and Tab through the indicators to
+confirm the focus glow preserves the depth.
 Each column has independent controls. All alerts starts mixed. Click its
 label to select all, then again to clear all. Toggle individual alerts to
 restore the dash. Switch playback options with Up and Down, and verify

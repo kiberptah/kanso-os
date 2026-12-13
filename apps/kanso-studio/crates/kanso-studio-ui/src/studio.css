@@ -246,13 +246,13 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     -gtk-icon-shadow: none;
     transition: box-shadow 50ms ease-out;
 }
-/* Only the centered inset shadow gives the socket depth. */
-@define-color studio_well_shadow alpha(black, 0.68);
+/* Keep the rim sharp and let the softer shade fade before the glass center. */
+@define-color studio_well_shadow alpha(shade(@window_bg_color, 0.4), 0.75);
 .intruded .studio-indicator check, .intruded .studio-indicator radio {
-    background-color: @kanso_bg_recessed;
+    background-color: alpha(white, 0.14);
     background-image: none;
     border-color: @kanso_border;
-    box-shadow: inset 0 0 4px 2px @studio_well_shadow;
+    box-shadow: inset 0 0 0 1px @kanso_shadow, inset 0 0 2px 2px @studio_well_shadow;
     -gtk-icon-shadow: none;
 }
 /* Let the halo fade outward without tracing the indicator border. */
@@ -262,7 +262,7 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     -gtk-icon-transform: scale(0.76);
 }
 .intruded .studio-indicator:active check, .intruded .studio-indicator:active radio {
-    box-shadow: inset 0 0 5px 3px @studio_well_shadow;
+    box-shadow: inset 0 0 0 1px @kanso_shadow, inset 0 0 2px 3px @studio_well_shadow;
 }
 window.keyboard-focus .studio-indicator:focus check,
 window.keyboard-focus .studio-indicator:focus radio {
@@ -278,7 +278,7 @@ window.keyboard-focus .extruded .studio-indicator:focus radio {
 }
 window.keyboard-focus .intruded .studio-indicator:focus check,
 window.keyboard-focus .intruded .studio-indicator:focus radio {
-    box-shadow: inset 0 0 4px 2px @studio_well_shadow,
+    box-shadow: inset 0 0 0 1px @kanso_shadow, inset 0 0 2px 2px @studio_well_shadow,
                 0 0 8px 2px @studio_indicator_glow;
 }
 /* Press takes precedence over hover and keyboard focus. */
