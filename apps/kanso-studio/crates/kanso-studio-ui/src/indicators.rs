@@ -79,7 +79,7 @@ fn draw_ball(
     y: f64,
     pressed: bool,
 ) -> Result<(), gtk::cairo::Error> {
-    const VOLUME: f64 = 0.7;
+    const VOLUME: f64 = 0.55;
     let radius = if pressed { 4. } else { 5. };
     let shadow = RadialGradient::new(x, y + 1., radius * 0.5, x, y + 1., radius + 1.5);
     shadow.add_color_stop_rgba(0., 0., 0., 0., 0.4 * VOLUME);
@@ -324,7 +324,7 @@ pub fn verify_depth() {
                 "missing upper-left reflection on {class} ball"
             );
             assert!(
-                light(8, h / 2 - 3) - light(12, h / 2 + 3) < 180,
+                light(8, h / 2 - 3) - light(12, h / 2 + 3) < 145,
                 "excessive contrast on {class} ball"
             );
         } else {
