@@ -31,7 +31,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Fixed logical height of the unified calendar canvas across Days, Months, and Years.
-pub const CALENDAR_CANVAS_HEIGHT_PX: i32 = 248;
+pub const CALENDAR_CANVAS_HEIGHT_PX: i32 = 218;
 
 const GLIDE_DURATION_MS: u64 = 205;
 const GLIDE_CHAIN_DURATION_MS: u64 = 235;
@@ -1487,21 +1487,15 @@ fn draw_days_view(
                     palette.fg_muted
                 };
                 let tag_alpha = (if is_moving { 0.84 } else { 0.64 }) * tag_fade;
-                let tag_y = if plan_dots > 0 {
-                    pill.y + 0.5
-                } else {
-                    pill.y + 1.5
-                };
-                let tag_h = if plan_dots > 0 { 9.5 } else { 10.5 };
                 draw_centered_text(
                     area,
                     cr,
                     tag,
                     CanvasRect {
                         x: pill.x,
-                        y: tag_y,
+                        y: pill.y,
                         w: pill.w,
-                        h: tag_h,
+                        h: 9.0,
                     },
                     base_font,
                     0.56,
@@ -1531,24 +1525,12 @@ fn draw_days_view(
                 (palette.fg, a, wgt)
             };
 
-            let dot_shift = if plan_dots > 0 { -2.2 } else { 0.0 };
-            let tag_target_shift = if plan_dots > 0 { 1.4 } else { 4.2 };
-            let num_y_shift = dot_shift * (1.0 - tag_fade) + tag_target_shift * tag_fade;
-            let num_scale = if plan_dots > 0 && tag_fade > 0.02 {
-                0.90 - 0.08 * tag_fade
-            } else {
-                0.90
-            };
+            let num_scale = 1.0 - 0.16 * tag_fade;
             draw_centered_text(
                 area,
                 cr,
                 &date.day.to_string(),
-                CanvasRect {
-                    x: pill.x,
-                    y: pill.y + num_y_shift,
-                    w: pill.w,
-                    h: pill.h,
-                },
+                pill,
                 base_font,
                 num_scale,
                 weight,
@@ -1563,11 +1545,7 @@ fn draw_days_view(
                 let spacing = 5.0;
                 let total_w = (plan_dots.saturating_sub(1) as f64) * spacing;
                 let start_x = pill.x + (pill.w - total_w) * 0.5;
-                let dot_y = if tag_fade > 0.02 {
-                    pill.y + pill.h - 3.6
-                } else {
-                    pill.y + pill.h - 4.6
-                };
+                let dot_y = pill.y + pill.h - 3.5;
                 let (dot_col, dot_a) = if is_today {
                     (palette.accent_fg, 0.85)
                 } else {
@@ -1956,9 +1934,13 @@ fn draw_centered_text(
     }
     layout.set_attributes(Some(&attrs));
 
-    let (tw, th) = layout.pixel_size();
-    let tx = rect.x + (rect.w - f64::from(tw)) * 0.5;
-    let ty = rect.y + (rect.h - f64::from(th)) * 0.5;
+    let (ink, _) = layout.pixel_extents();
+    let (tx, ty) = rect.centered_origin(CanvasRect {
+        x: f64::from(ink.x()),
+        y: f64::from(ink.y()),
+        w: f64::from(ink.width()),
+        h: f64::from(ink.height()),
+    });
     let ctx = area.style_context();
     gtk::render_layout(&ctx, cr, tx, ty, &layout);
 }

@@ -18,6 +18,14 @@ pub struct CanvasRect {
 }
 
 impl CanvasRect {
+    /// Position a text layout by its visible ink, including glyph bearings.
+    pub fn centered_origin(self, ink: CanvasRect) -> (f64, f64) {
+        (
+            self.x + (self.w - ink.w) * 0.5 - ink.x,
+            self.y + (self.h - ink.h) * 0.5 - ink.y,
+        )
+    }
+
     pub fn contains(self, px: f64, py: f64) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
@@ -363,6 +371,23 @@ impl CalendarCanvasMetrics {
 mod tests {
     use super::*;
     use crate::calendar::build_month_grid;
+
+    #[test]
+    fn day_ink_stays_centered_with_asymmetric_bearings() {
+        let grid = CalendarCanvasMetrics::new(252.0, 218.0, true);
+        let pill = grid.day_pill_rect(2, 4, 0.5);
+        for (x, w) in [(2.0, 5.0), (-1.0, 15.0)] {
+            let ink = CanvasRect {
+                x,
+                y: 4.0,
+                w,
+                h: 10.0,
+            };
+            let (left, top) = pill.centered_origin(ink);
+            assert!((left + x + w / 2.0 - (pill.x + pill.w / 2.0)).abs() < 1e-9);
+            assert_eq!(top + ink.y + ink.h / 2.0, pill.y + pill.h / 2.0);
+        }
+    }
 
     #[test]
     fn week_index_and_date_roundtrip_mon_and_sun_first() {

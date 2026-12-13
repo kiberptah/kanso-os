@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 const CALENDAR_NAMESPACE: &str = "kanso-extruded-calendar";
 const BACKDROP_NAMESPACE: &str = "kanso-calendar-backdrop";
 
-const CAL_PANE_WIDTH_PX: i32 = 304;
+const CAL_PANE_WIDTH_PX: i32 = 280;
 const MENU_PANE_WIDTH_PX: i32 = 312;
 const RAIL_WIDTH_PX: i32 = 46;
 const COLLAPSED_WIDTH_PX: i32 = CAL_PANE_WIDTH_PX + RAIL_WIDTH_PX;
