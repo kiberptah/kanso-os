@@ -97,7 +97,9 @@ pub fn page() -> gtk::Box {
         line.set_height_request(32);
         if spinner {
             line.add(area);
-            line.add(&body("Connecting to headphones…"));
+            let status = body("Connecting to headphones…");
+            status.set_line_wrap(true);
+            line.add(&status);
         } else {
             panel.add(&supporting("Searching for devices…"));
             line.pack_start(area, true, true, 0);
@@ -112,7 +114,7 @@ pub fn page() -> gtk::Box {
     }
     page.add(&samples);
     let controls = row();
-    let pause = button("Pause", Action::Secondary);
+    let pause = styled(button("Pause", Action::Secondary), "progress-toggle");
     pause.set_width_request(95);
     let restart = button("Restart", Action::Quiet);
     controls.add(&pause);

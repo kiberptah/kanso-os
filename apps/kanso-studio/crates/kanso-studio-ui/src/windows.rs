@@ -173,6 +173,10 @@ impl Editor {
             list.set_activate_on_single_click(false);
             for &id in folder.photos() {
                 let item = gtk::ListBoxRow::new();
+                if let Some(a) = item.accessible() {
+                    a.set_name(PHOTOS[id].0);
+                    a.set_description(PHOTOS[id].1);
+                }
                 let line = row();
                 let image = gtk::DrawingArea::new();
                 image.set_size_request(76, 46);

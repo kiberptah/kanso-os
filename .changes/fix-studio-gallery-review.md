@@ -1,0 +1,1 @@
+- Fixed Kanso Studio layout at narrow widths and large text sizes, keyboard navigation, popup placement, control states and CSS diagnostics. Documented remaining design decisions for the gallery and shared GTK components.

@@ -20,7 +20,7 @@ pub fn comparison() -> gtk::Box {
         let playback = column(2);
         playback.add(&label("Playback", "kanso-body-medium"));
         let play = gtk::RadioButton::with_label("Play immediately");
-        let wait = gtk::RadioButton::with_label_from_widget(&play, "Wait for confirmation");
+        let wait = gtk::RadioButton::with_label_from_widget(&play, "Ask before playing");
         let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
         disabled.set_sensitive(false);
         for option in [play, wait, disabled] {
@@ -300,7 +300,7 @@ pub fn verify_depth() {
         if class == "illuminated" {
             continue;
         }
-        // Sample Reminders and Wait for confirmation away from text and glyphs.
+        // Sample Reminders and Ask before playing away from text and glyphs.
         for group in &groups[1..] {
             let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
             let h = item.allocated_height();

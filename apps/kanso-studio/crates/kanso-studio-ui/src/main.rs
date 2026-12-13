@@ -124,13 +124,20 @@ fn studio_css(mode: Mode) -> String {
     )
 }
 
+#[derive(PartialEq)]
+struct Stylesheet {
+    text: String,
+    file_start: usize,
+    lab_start: usize,
+}
+
 struct Preview {
     sources: Sources,
     mode: Cell<Mode>,
     editor: gtk::TextBuffer,
     error: gtk::Label,
     provider: RefCell<Option<CssProvider>>,
-    previous: RefCell<Option<Result<String, String>>>,
+    previous: RefCell<Option<Result<Stylesheet, String>>>,
 }
 
 impl Preview {
@@ -141,8 +148,12 @@ impl Preview {
             editor: gtk::TextBuffer::new(gtk::TextTagTable::NONE),
             provider: RefCell::new(None),
             previous: RefCell::new(None),
-            error: styled(supporting(""), "studio-error"),
+            error: label("", "kanso-body studio-error"),
         });
+        preview.error.set_line_wrap(true);
+        preview
+            .error
+            .set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
         preview.error.set_no_show_all(true);
         preview
     }
@@ -163,17 +174,11 @@ impl Preview {
             }
         }
         paths.extend(self.sources.extra.iter().cloned());
-        for path in paths {
-            let monitor = gio::File::for_path(&path)
-                .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
-                .map_err(|e| format!("Cannot watch {} — {e}", path.display()))?;
-            let preview = self.clone();
-            monitor.connect_changed(move |_, _, _, _| preview.refresh());
-            monitors.push(monitor);
-        }
+        // A single save can generate several events, including an empty
+        // intermediate file. Coalesce them with edits from the lab.
         let weak = Rc::downgrade(self);
         let pending = Rc::new(Cell::new(None::<glib::SourceId>));
-        self.editor.connect_changed(move |_| {
+        let queue_refresh = move || {
             if let Some(id) = pending.take() {
                 id.remove();
             }
@@ -188,25 +193,72 @@ impl Preview {
                     }
                 },
             )));
-        });
+        };
+        for path in paths {
+            let monitor = gio::File::for_path(&path)
+                .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                .map_err(|e| format!("Cannot watch {} — {e}", path.display()))?;
+            let changed = queue_refresh.clone();
+            monitor.connect_changed(move |_, _, _, _| changed());
+            monitors.push(monitor);
+        }
+        self.editor.connect_changed(move |_| queue_refresh());
         Ok(monitors)
     }
 
-    fn combined(&self) -> Result<String, String> {
+    fn combined(&self, experiments: bool) -> Result<Stylesheet, String> {
         let theme = self.sources.theme(self.mode.get())?;
-        let extra = self.sources.extra_css()?;
-        let (start, end) = self.editor.bounds();
-        let lab = self.editor.text(&start, &end, false).unwrap_or_default();
-        let css = format!("{}\n{extra}\n{lab}", studio_css(self.mode.get()));
+        let (extra, lab) = if experiments {
+            let (start, end) = self.editor.bounds();
+            (
+                self.sources.extra_css()?,
+                self.editor.text(&start, &end, false).unwrap_or_default(),
+            )
+        } else {
+            Default::default()
+        };
+        let base = studio_css(self.mode.get());
+        let css = format!("{base}\n{extra}\n{lab}");
         check(&theme, &css)?;
-        Ok(format!("{theme}\n{css}"))
+        // GTK reports zero-based lines in the complete stylesheet.
+        let breaks = |s: &str| s.matches('\n').count();
+        let file_start = breaks(&theme) + breaks(&base) + 2;
+        Ok(Stylesheet {
+            text: format!("{theme}\n{css}"),
+            file_start,
+            lab_start: file_start + breaks(&extra) + 1,
+        })
     }
 
-    fn apply(&self, css: &str) -> Result<(), String> {
+    fn apply(&self, css: &Stylesheet) -> Result<(), String> {
         let provider = CssProvider::new();
+        let diagnostic = Rc::new(RefCell::new(None));
+        let first = diagnostic.clone();
+        let file = self.sources.extra.clone();
+        let (file_start, lab_start) = (css.file_start, css.lab_start);
+        let handler = provider.connect_parsing_error(move |_, section, error| {
+            if first.borrow().is_some() || section.file().is_some() {
+                return;
+            }
+            let line = section.end_line() as usize;
+            let (source, offset) = if line >= lab_start {
+                ("CSS lab".to_owned(), lab_start)
+            } else if line >= file_start {
+                let Some(path) = &file else { return };
+                (path.display().to_string(), file_start)
+            } else {
+                return;
+            };
+            first.replace(Some(format!(
+                "{source}, line {} — {}",
+                line - offset + 1,
+                error.message()
+            )));
+        });
         provider
-            .load_from_data(css.as_bytes())
-            .map_err(|e| e.to_string())?;
+            .load_from_data(css.text.as_bytes())
+            .map_err(|e| diagnostic.take().unwrap_or_else(|| e.to_string()))?;
+        provider.disconnect(handler);
         let screen = gdk::Screen::default().unwrap();
         let settings = Settings::default().unwrap();
         let (theme, icons) = match self.mode.get() {
@@ -227,18 +279,21 @@ impl Preview {
     }
 
     fn refresh(&self) {
-        let next = self.combined();
+        let next = self.combined(true);
         if self.previous.borrow().as_ref() == Some(&next) {
             return;
         }
         match next
-            .as_deref()
+            .as_ref()
             .map_err(Clone::clone)
             .and_then(|css| self.apply(css))
         {
             Ok(()) => self.error.hide(),
             Err(message) => {
-                self.error.set_text(&format!("Preview paused — {message}"));
+                self.error.set_text(&format!(
+                    "Cannot update the {} preview — {message}",
+                    self.mode.get().name()
+                ));
                 self.error.show();
                 eprintln!("kanso-studio: {message}");
             }
@@ -258,9 +313,17 @@ fn modes(preview: &Rc<Preview>) -> Box {
         b.set_active(preview.mode.get() == mode);
         let state = preview.clone();
         b.connect_toggled(move |b| {
-            if b.is_active() {
-                state.mode.set(mode);
+            if b.is_active() && state.mode.get() != mode {
+                let previous = state.mode.replace(mode);
                 state.refresh();
+                if state.error.is_visible() && state.provider.borrow().is_some() {
+                    // The last valid provider is still on screen.
+                    state.mode.set(previous);
+                    state.previous.take();
+                    if let Some(old) = b.group().into_iter().find(|other| other != b) {
+                        old.set_active(true);
+                    }
+                }
             }
         });
         line.add(&styled(b, "ku-button ku-compact"));
@@ -277,20 +340,14 @@ fn zoom() -> Box {
     let percent = Rc::new(Cell::new(100));
     let value = button("100%", Action::Quiet);
     value.set_tooltip_text(Some("Restore system text size"));
-    for (symbol, description, delta) in [
-        ("zoom-out-symbolic", "Smaller text", -10),
-        ("", "", 0),
-        ("zoom-in-symbolic", "Larger text", 10),
-    ] {
-        let b = if delta == 0 {
-            value.clone()
-        } else {
-            icon_button(symbol, description)
-        };
+    let less = icon_button("zoom-out-symbolic", "Smaller text");
+    let more = icon_button("zoom-in-symbolic", "Larger text");
+    for (b, delta) in [(&less, -10), (&value, 0), (&more, 10)] {
         let font = original.clone();
         let base = original.size();
         let level = percent.clone();
         let caption = value.downgrade();
+        let limits = [(less.downgrade(), 90), (more.downgrade(), 150)];
         b.connect_clicked(move |_| {
             let n = if delta == 0 {
                 100
@@ -300,6 +357,14 @@ fn zoom() -> Box {
             level.set(n);
             if let Some(caption) = caption.upgrade() {
                 caption.set_label(&format!("{n}%"));
+                for (control, limit) in &limits {
+                    if let Some(control) = control.upgrade() {
+                        if n == *limit && control.is_focus() {
+                            caption.grab_focus();
+                        }
+                        control.set_sensitive(n != *limit);
+                    }
+                }
             }
             let mut scaled = font.clone();
             scaled.set_size(base * n / 100);
@@ -307,7 +372,7 @@ fn zoom() -> Box {
                 .unwrap()
                 .set_gtk_font_name(Some(&scaled.to_string()));
         });
-        line.add(&b);
+        line.add(b);
     }
     line
 }
@@ -327,6 +392,8 @@ fn end_edit(window: &gtk::Window, field: &gtk::Widget) {
     window.set_focus(None::<&gtk::Widget>);
     if let Some(entry) = field.downcast_ref::<gtk::Entry>() {
         entry.select_region(entry.position(), entry.position());
+    } else if let Some(label) = field.downcast_ref::<gtk::Label>() {
+        label.select_region(0, 0);
     } else if let Some(view) = field.downcast_ref::<gtk::TextView>() {
         if let Some(buf) = view.buffer() {
             buf.place_cursor(&buf.iter_at_offset(buf.cursor_position()));
@@ -368,12 +435,26 @@ fn reveals_focus(event: &gdk::EventKey, focused: Option<&gtk::Widget>) -> bool {
         )
 }
 
+fn transfer_focus_cue(from: &gtk::Window, to: &gtk::Window) {
+    let visible = from.gets_focus_visible();
+    if visible {
+        to.style_context().add_class("keyboard-focus");
+    } else {
+        to.style_context().remove_class("keyboard-focus");
+    }
+    to.set_focus_visible(visible);
+}
+
 fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
-    window.set_focus_visible(false);
+    if let Some(parent) = window.transient_for() {
+        transfer_focus_cue(&parent, window);
+    } else {
+        window.set_focus_visible(false);
+    }
     // GTK may reveal focus on either half of any keystroke. Filter only
     // transitions into keyboard mode so an existing cue survives typing.
     window.connect_focus_visible_notify(|window| {
-        if !window.gets_focus_visible() {
+        if !window.gets_focus_visible() || window.style_context().has_class("keyboard-focus") {
             return;
         }
         let Some(event) = gtk::current_event().and_then(|e| e.downcast::<gdk::EventKey>().ok())
@@ -404,7 +485,16 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     pointer.connect_pressed(move |_, _, x, y| {
         if let Some(window) = weak.upgrade() {
             window.set_focus_visible(false);
-            if let Some(field) = window.focused_widget().filter(text_field) {
+            // Modal dialogs and sheets own a default action. Keep focus
+            // inside them when a click on the dimmed backdrop is ignored.
+            if window.default_widget().is_some() {
+                return;
+            }
+            if let Some(field) = window.focused_widget().filter(|w| {
+                text_field(w)
+                    || w.downcast_ref::<gtk::Label>()
+                        .is_some_and(|l| l.is_selectable())
+            }) {
                 let inside = window
                     .translate_coordinates(&field, x as i32, y as i32)
                     .is_some_and(|(x, y)| {
@@ -426,7 +516,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     let layout = row();
     layout.set_spacing(0);
     let sidebar = styled(column(SECTION), "studio-sidebar");
-    sidebar.set_width_request(214);
+    sidebar.set_width_request(244);
     gradients::sidebar_fade(&sidebar);
     let brand = styled(row(), "studio-brand");
     brand.add(&pages::mark());
@@ -445,8 +535,18 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     sidebar.add(&themes);
     layout.add(&sidebar);
     let content = styled(column(0), "studio-content");
+    // Measure the viewport, never the horizontally scrollable page inside it.
+    content.connect_size_allocate(|content, size| {
+        let style = content.style_context();
+        if size.width() < 700 {
+            style.add_class("narrow");
+        } else {
+            style.remove_class("narrow");
+        }
+    });
     let header = styled(row(), "studio-header");
     let title = label(PAGES[index].2, "kanso-page-title");
+    title.set_line_wrap(true);
     header.pack_start(&title, true, true, 0);
     header.add(&zoom());
     content.add(&header);
@@ -479,7 +579,17 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     gtk::init().map_err(|e| e.to_string())?;
     let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio");
     window.set_title("Kanso Studio");
-    window.set_default_size(1024, 740);
+    // Leave space for the titlebar and panel on shorter Wayland outputs.
+    let display = window.display();
+    let size = display
+        .primary_monitor()
+        .or_else(|| display.monitor(0))
+        .map(|m| m.workarea())
+        .filter(|area| area.width() > 0 && area.height() > 0)
+        .map_or((1024, 740), |area| {
+            (1024.min(area.width()), 740.min(area.height() * 9 / 10))
+        });
+    window.set_default_size(size.0, size.1);
     window.set_icon_name(Some("kanso-studio"));
     if let Some(visual) = gdk::Screen::default().unwrap().rgba_visual() {
         window.set_visual(Some(&visual));
@@ -488,8 +598,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     let preview = Preview::new(sources, mode);
     // Give malformed external experiments a usable starting point.
     if preview.sources.extra.is_some() {
-        let theme = preview.sources.theme(mode)?;
-        preview.apply(&format!("{theme}\n{}", studio_css(mode)))?;
+        preview.apply(&preview.combined(false)?)?;
     }
     preview.refresh();
     let (nav, _) = gallery(&window, &preview, page);
@@ -592,7 +701,7 @@ mod tests {
         use gtk::cairo::{Context, Format, ImageSurface};
         use gtk::StateFlags as State;
         let window = styled(gtk::OffscreenWindow::new(), "studio keyboard-focus");
-        let switch = styled(settings::toggle(false), "studio-switch");
+        let switch = settings::toggle(false);
         window.add(&switch);
         window.show_all();
         verify_pointer(switch.upcast_ref());
@@ -790,6 +899,32 @@ mod tests {
         window.hide();
     }
 
+    fn verify_file_error(base: &std::path::Path) {
+        let (file, stream) = gio::File::new_tmp(Some("kanso-studio-XXXXXX.css")).unwrap();
+        stream.close(gio::Cancellable::NONE).unwrap();
+        let path = file.path().unwrap();
+        std::fs::write(
+            &path,
+            "/* watched file */\nbutton {\n  bad-attribute: 123;\n}",
+        )
+        .unwrap();
+        let preview = Preview::new(
+            Sources {
+                user: base.join("missing-user"),
+                base: base.to_owned(),
+                extra: Some(path.clone()),
+            },
+            Mode::Dark,
+        );
+        let css = preview.combined(true).unwrap();
+        file.delete(gio::Cancellable::NONE).unwrap();
+        let error = preview.apply(&css).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{}, line 3", path.display())),
+            "{error}"
+        );
+    }
+
     fn verify_settings_layouts(preview: &Rc<Preview>) {
         let settings = gtk::Settings::default().unwrap();
         let animations = settings.property::<bool>("gtk-enable-animations");
@@ -800,22 +935,7 @@ mod tests {
         indicators::verify_depth();
         floating::verify_surfaces();
         dialogs::verify();
-        for id in [
-            "sound",
-            "gradients",
-            "inputs",
-            "specialized",
-            "examples",
-            "selection",
-            "progress",
-            "navigation",
-            "scrolling",
-            "floating",
-            "dialogs",
-            "feedback",
-            "content",
-            "windows",
-        ] {
+        for &(id, _, _) in PAGES {
             let window = styled(gtk::OffscreenWindow::new(), "studio");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
@@ -885,15 +1005,78 @@ mod tests {
         }
     }
 
+    fn verify_resizing(preview: &Rc<Preview>) {
+        let window = styled(gtk::OffscreenWindow::new(), "studio");
+        let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
+        window.set_size_request(850, 720);
+        window.show_all();
+        let control = |hint: &str| {
+            find::<gtk::Button>(window.upcast_ref())
+                .into_iter()
+                .find(|b| b.tooltip_text().as_deref() == Some(hint))
+                .unwrap()
+        };
+        let larger = control("Larger text");
+        let reset = control("Restore system text size");
+        let layout = || {
+            // A reflow requested during size allocation runs on the next idle.
+            for _ in 0..3 {
+                window.check_resize();
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+            }
+        };
+        for width in [850, 1024] {
+            if width == 1024 {
+                larger.grab_focus();
+                for _ in 0..5 {
+                    larger.emit_clicked();
+                }
+                assert!(reset.is_focus() && !larger.is_sensitive());
+                window.set_size_request(width, 720);
+            }
+            for (i, &(id, _, _)) in PAGES.iter().enumerate() {
+                nav.select_row(nav.row_at_index(i as i32).as_ref());
+                layout();
+                assert_eq!(window.size(), (width, 720));
+                assert_eq!(stack.visible_child_name().as_deref(), Some(id));
+                let view = stack
+                    .visible_child()
+                    .and_downcast::<gtk::ScrolledWindow>()
+                    .unwrap();
+                let x = view.hadjustment();
+                assert!(
+                    x.page_size() > 0. && x.upper() <= x.page_size(),
+                    "{id} in {} overflows {width} by {} px",
+                    preview.mode.get().name(),
+                    x.upper() - x.page_size()
+                );
+                if id == "progress" {
+                    let buttons = find::<gtk::Button>(view.upcast_ref());
+                    let before = buttons[1].allocation().x();
+                    buttons[0].emit_clicked();
+                    layout();
+                    assert_eq!(before, buttons[1].allocation().x());
+                }
+            }
+        }
+        reset.emit_clicked();
+        assert!(larger.is_sensitive());
+        window.hide();
+        window.remove(&window.child().unwrap());
+    }
+
     fn verify_navigation(preview: &Rc<Preview>) {
         use gdk::keys::constants as key;
         let window = styled(gtk::OffscreenWindow::new(), "studio");
-        window.set_default_size(850, 600);
+        // Offscreen windows can shrink to the content minimum on page changes.
+        window.set_size_request(850, 600);
         let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
         assert!(!nav.style_context().has_class("gradient-list"));
         window.show_all();
         nav.selected_row().unwrap().grab_focus();
-        let _pointer = configure_focus(window.upcast_ref());
+        let pointer = configure_focus(window.upcast_ref());
         set_active(&window, true);
         let send = keyboard(&window);
         let press = |value| {
@@ -965,6 +1148,14 @@ mod tests {
                 .value_as_int(),
             9
         );
+        assert_eq!(
+            press(key::Tab)
+                .accessible()
+                .unwrap()
+                .accessible_name()
+                .as_deref(),
+            Some("Sample password")
+        );
         let recorder = find::<gtk::Button>(&stack.visible_child().unwrap())
             .into_iter()
             .find(|b| b.label().as_deref() == Some("Record shortcut"))
@@ -1019,6 +1210,9 @@ mod tests {
             })
             .unwrap();
         first_day.emit_clicked();
+        let pointer_press = || pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+        pointer_press();
+        assert!(!window.gets_focus_visible());
         let previous = press(key::Left);
         assert!(previous.has_visible_focus() && previous.style_context().has_class("chosen"));
         let day = find::<gtk::Label>(&previous)[0].text();
@@ -1027,6 +1221,23 @@ mod tests {
         assert!(press(key::Page_Down).style_context().has_class("chosen"));
         assert_eq!(press(key::Home), selected);
         assert!(!press(key::Tab).style_context().has_class("date-day"));
+        choose("windows");
+        let pane = &find::<gtk::Paned>(&stack.visible_child().unwrap())[0];
+        pane.grab_focus();
+        pointer_press();
+        assert!(press(key::Right).has_visible_focus() && pane.is_focus());
+        assert!(choose("content").is::<gtk::Expander>());
+        assert!(press(key::Tab).is::<gtk::Expander>());
+        let trips = press(key::Tab);
+        assert!(trips.is::<gtk::ListBoxRow>());
+        assert!(press(key::Tab).is::<gtk::Expander>());
+        let saved = press(key::Tab).downcast::<gtk::ListBoxRow>().unwrap();
+        let folders = find::<gtk::ListBox>(&stack.visible_child().unwrap());
+        assert_eq!(saved.parent().as_ref(), Some(folders[1].upcast_ref()));
+        folders[0].children().last().unwrap().grab_focus();
+        assert!(press(key::Down).is::<gtk::Expander>());
+        press(key::Down);
+        assert!(saved.is_selected() && saved.is_focus());
         let first = choose("buttons");
         let second = press(key::Right);
         assert_ne!(first, second);
@@ -1204,6 +1415,10 @@ mod tests {
         assert_eq!(press(key::Left), name);
         let entry = name.downcast_ref::<gtk::Entry>().unwrap();
         let trigger = press(key::Tab);
+        assert_eq!(
+            trigger.accessible().unwrap().accessible_name().as_deref(),
+            Some("Profile")
+        );
         verify_dropdown_focus(&window, &trigger);
         let header = trigger
             .downcast_ref::<gtk::Button>()
@@ -1248,6 +1463,25 @@ mod tests {
             assert_eq!(height / 2 + popup.rect_anchor_dy(), height);
             popup.hide();
         }
+        // Constrain the same trigger to the bottom of its window, then
+        // restore the space below it. The two joining edges move together.
+        for (height, above) in [(220, true), (600, false)] {
+            window.set_size_request(850, height);
+            window.check_resize();
+            popup.show();
+            assert_eq!(profile.style_context().has_class("ku-above"), above);
+            assert_eq!(popup.style_context().has_class("ku-above"), above);
+            let edge = popup.rect_anchor_dy() + profile.allocated_height() / 2;
+            assert_eq!(
+                edge,
+                if above {
+                    -popup.preferred_height().1
+                } else {
+                    profile.allocated_height()
+                }
+            );
+            popup.hide();
+        }
         let selected: Vec<_> = popup
             .children()
             .iter()
@@ -1272,6 +1506,19 @@ mod tests {
         assert!(scale.value() > level);
         press(key::Escape);
         assert_eq!(press(key::Right), scale.upcast::<gtk::Widget>());
+        let inputs = stack.visible_child().unwrap();
+        let search = &find::<gtk::SearchEntry>(&inputs)[0];
+        search.grab_focus();
+        search.set_text("unavailable");
+        let devices = &find::<gtk::ListBox>(&inputs)[0];
+        assert!(devices.children().iter().all(|row| !row.is_visible()));
+        assert!(press(key::Escape).is::<gtk::SearchEntry>());
+        assert!(search.text().is_empty());
+        assert!(devices.children().iter().all(|row| row.is_visible()));
+        assert_eq!(
+            press(key::Escape),
+            nav.selected_row().unwrap().upcast::<gtk::Widget>()
+        );
         set_active(&window, false);
         window.hide();
         window.remove(&window.child().unwrap());
@@ -1557,6 +1804,7 @@ mod tests {
         gtk::init().unwrap();
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../configs/skel/.config/kanso");
+        verify_file_error(&base);
         let preview = Preview::new(
             Sources {
                 user: base.join("missing-user"),
@@ -1572,6 +1820,7 @@ mod tests {
         gradients::verify_interactions();
         gradients::verify_states(0.30);
         verify_settings_layouts(&preview);
+        verify_resizing(&preview);
         verify_button_shading(preview.mode.get());
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
@@ -1584,12 +1833,24 @@ mod tests {
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
         verify_settings_layouts(&preview);
+        verify_resizing(&preview);
         verify_button_shading(preview.mode.get());
         let good = preview.provider.borrow().clone().unwrap();
         assert_ne!(dark, good);
-        preview.editor.set_text("button { bad-attribute: 123; }");
+        preview.editor.set_text("button {\n bad-attribute: 123;\n}");
         preview.refresh();
         assert!(preview.error.is_visible());
+        assert!(
+            preview.error.text().contains("CSS lab, line 2"),
+            "{}",
+            preview.error.text()
+        );
+        controls.children()[0]
+            .downcast_ref::<gtk::RadioButton>()
+            .unwrap()
+            .set_active(true);
+        assert!(light.is_active());
+        assert_eq!(preview.mode.get(), Mode::Light);
         assert_eq!(*preview.provider.borrow(), Some(good.clone()));
         preview
             .editor

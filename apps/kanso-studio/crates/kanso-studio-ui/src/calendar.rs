@@ -213,9 +213,9 @@ pub fn picker(readout: gtk::Label) -> gtk::Grid {
                 key::Right | key::KP_Right => d.add_days(direction),
                 key::Up | key::KP_Up => d.add_days(-7),
                 key::Down | key::KP_Down => d.add_days(7),
-                key::Page_Up => d.add_months(if ctrl { -12 } else { -1 }),
-                key::Page_Down => d.add_months(if ctrl { 12 } else { 1 }),
-                key::Home => Ok(Month::today().selected),
+                key::Page_Up | key::KP_Page_Up => d.add_months(if ctrl { -12 } else { -1 }),
+                key::Page_Down | key::KP_Page_Down => d.add_months(if ctrl { 12 } else { 1 }),
+                key::Home | key::KP_Home => Ok(Month::today().selected),
                 _ => return glib::Propagation::Proceed,
             };
             p.select(next.ok(), true);

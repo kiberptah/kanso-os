@@ -7,7 +7,7 @@ use gtk::{glib::Propagation, Box, ListBox, RadioButton};
 use kanso_studio_core::gradients::FULL_STUDIES;
 use kanso_studio_core::gradients::{Finish, DIRECTIONAL, FEATHERED};
 use kanso_ui::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const EARLIER: [Finish; 7] = [
@@ -20,49 +20,92 @@ const EARLIER: [Finish; 7] = [
     Finish::Cushion,
 ];
 
-/// Pad the final column to repeat a band's center or extend the transparent
-/// end of a shaped mask. No clip seam or second blend at the icon.
-fn paint_feather(
-    cr: &Context,
+#[derive(Clone, Copy, PartialEq)]
+struct MaskShape {
     anchor: f64,
     height: f64,
     span: f64,
     finish: Finish,
     fullness: f64,
-) -> Result<(), gtk::cairo::Error> {
-    let center = height * 0.5;
-    let radius = anchor.min(center);
-    let scale = cr.target().device_scale().0;
-    // Give two-line rows the same vertical coverage without widening the icon cap.
-    let vertical = if finish == Finish::Roomy {
-        radius / center
-    } else {
-        1.
-    };
-    let length = (span - anchor).max(radius);
-    let extra = (finish.overhang(radius) * scale).ceil() / scale;
-    let width = ((finish.mask_width(anchor, span) + extra) * scale).ceil() as i32 + 1;
-    let rows = (height * scale).ceil() as i32;
-    let stride = Format::A8.stride_for_width(width as u32)?;
-    let mut pixels = vec![0u8; (rows * stride) as usize];
-    for y in 0..rows {
-        let dy = ((f64::from(y) + 0.5) / scale - center) * vertical;
-        for x in 0..width {
-            let dx = (f64::from(x) + 0.5) / scale - anchor - extra;
-            pixels[(y * stride + x) as usize] =
-                (255. * finish.mask(dx, dy, radius, length, fullness)).round() as u8;
-        }
+    scale: f64,
+}
+
+// Each draw handler owns one mask. GTK animates the source color every
+// frame, while the much costlier coverage calculation normally stays fixed.
+#[derive(Clone, Default)]
+struct Feather(RefCell<Option<(MaskShape, SurfacePattern)>>);
+
+impl Feather {
+    fn paint(
+        &self,
+        cr: &Context,
+        anchor: f64,
+        height: f64,
+        span: f64,
+        finish: Finish,
+        fullness: f64,
+    ) -> Result<(), gtk::cairo::Error> {
+        let scale = cr.target().device_scale().0;
+        let shape = MaskShape {
+            anchor,
+            height,
+            span,
+            finish,
+            fullness,
+            scale,
+        };
+        let extra = (finish.overhang(anchor.min(height / 2.)) * scale).ceil() / scale;
+        let mut last = self.0.borrow_mut();
+        let mask = match last.as_ref() {
+            Some((key, mask)) if *key == shape => mask,
+            _ => &last.insert((shape, shape.rasterize(extra)?)).1,
+        };
+        // Pad only toward the tail. The first column can have nonzero alpha.
+        cr.rectangle(-extra, 0., span + extra, height);
+        cr.clip();
+        // The source is already anchored to the row. Move only the mask.
+        cr.translate(-extra, 0.);
+        cr.mask(mask)
     }
-    let surface = ImageSurface::create_for_data(pixels, Format::A8, width, rows, stride)?;
-    surface.set_device_scale(scale, scale);
-    let mask = SurfacePattern::create(surface);
-    mask.set_extend(Extend::Pad);
-    // Pad only toward the tail. The first column can have nonzero alpha.
-    cr.rectangle(-extra, 0., span + extra, height);
-    cr.clip();
-    // The source is already anchored to the row. Move only the mask.
-    cr.translate(-extra, 0.);
-    cr.mask(&mask)
+}
+
+impl MaskShape {
+    fn rasterize(self, extra: f64) -> Result<SurfacePattern, gtk::cairo::Error> {
+        let Self {
+            anchor,
+            height,
+            span,
+            finish,
+            fullness,
+            scale,
+        } = self;
+        let center = height * 0.5;
+        let radius = anchor.min(center);
+        // Give two-line rows the same vertical coverage without widening the icon cap.
+        let vertical = if finish == Finish::Roomy {
+            radius / center
+        } else {
+            1.
+        };
+        let length = (span - anchor).max(radius);
+        let width = ((finish.mask_width(anchor, span) + extra) * scale).ceil() as i32 + 1;
+        let rows = (height * scale).ceil() as i32;
+        let stride = Format::A8.stride_for_width(width as u32)?;
+        let mut pixels = vec![0u8; (rows * stride) as usize];
+        for y in 0..rows {
+            let dy = ((f64::from(y) + 0.5) / scale - center) * vertical;
+            for x in 0..width {
+                let dx = (f64::from(x) + 0.5) / scale - anchor - extra;
+                pixels[(y * stride + x) as usize] =
+                    (255. * finish.mask(dx, dy, radius, length, fullness)).round() as u8;
+            }
+        }
+        let surface = ImageSurface::create_for_data(pixels, Format::A8, width, rows, stride)?;
+        surface.set_device_scale(scale, scale);
+        let mask = SurfacePattern::create(surface);
+        mask.set_extend(Extend::Pad);
+        Ok(mask)
+    }
 }
 
 // Both sample buttons and choice rows begin with an icon inside a horizontal box.
@@ -164,12 +207,14 @@ impl MenuFinish {
         let band = height - 2. * inset;
         let radius = band * 0.5;
         let anchor = (radius + finish.overhang(radius)).max(17.);
-        paint_feather(cr, anchor, band, span, finish, lab.fullness.value())
+        lab.feather
+            .paint(cr, anchor, band, span, finish, lab.fullness.value())
     }
 }
 
 #[derive(Clone)]
 struct Lab {
+    feather: Feather,
     finish: Rc<Cell<Finish>>,
     reach: gtk::Scale,
     fullness: gtk::Scale,
@@ -181,7 +226,7 @@ impl Lab {
         let reach = slider(50., "Fade length");
         let fullness = slider(50., "Fullness");
         for scale in [&reach, &fullness] {
-            scale.set_width_request(144);
+            scale.style_context().add_class("gradient-adjustment");
             scale.set_hexpand(false);
             scale.connect_value_changed(|s| {
                 if let Some(window) = s.toplevel() {
@@ -190,6 +235,7 @@ impl Lab {
             });
         }
         Self {
+            feather: Feather::default(),
             finish: Rc::new(Cell::new(finish)),
             reach,
             fullness,
@@ -227,7 +273,7 @@ impl Lab {
         let _ = cr.set_source(fade(finish, span, color));
         let softness = finish.softness();
         if finish.has_cap() {
-            let _ = paint_feather(
+            let _ = self.feather.paint(
                 cr,
                 icon_center(widget),
                 h,
@@ -406,7 +452,8 @@ impl Lab {
     }
 
     fn earlier(&self, devices: &[(&str, &str)]) -> gtk::Expander {
-        let earlier = gtk::Expander::new(Some("Earlier studies"));
+        let earlier = gtk::Expander::new(None);
+        earlier.set_label_widget(Some(&label("Earlier studies", "kanso-body-lg")));
         crate::focus::side_mark(&earlier);
         let archive = column(SECTION);
         archive.set_margin_top(16);
@@ -507,7 +554,7 @@ impl Lab {
             ("Text size", ["Default", "Large", "Extra large"]),
         ] {
             let menu = lab.menu_sample(&options, MenuFinish::Roomy);
-            menu.set_width_request(196);
+            menu.style_context().add_class("gradient-dropdown");
             menus.add(&settings::preference(name, &menu));
         }
         for (left, right) in [
@@ -539,6 +586,26 @@ pub fn page(devices: &[(&str, &str)]) -> Box {
 }
 
 #[test]
+fn mask_survives_color_changes_and_tracks_geometry() {
+    let feather = Feather::default();
+    let surface = ImageSurface::create(Format::A8, 320, 84).unwrap();
+    let paint = |alpha, fullness| {
+        let cr = Context::new(&surface).unwrap();
+        cr.set_source_rgba(1., 1., 1., alpha);
+        feather
+            .paint(&cr, 20., 42., 160., Finish::Roomy, fullness)
+            .unwrap();
+        feather.0.borrow().as_ref().unwrap().1.clone()
+    };
+    let normal = paint(0.3, 50.);
+    assert_eq!(normal.to_raw_none(), paint(0.5, 50.).to_raw_none());
+    let changed = paint(0.5, 75.);
+    assert_ne!(normal.to_raw_none(), changed.to_raw_none());
+    surface.set_device_scale(2., 2.);
+    assert_ne!(changed.to_raw_none(), paint(0.5, 75.).to_raw_none());
+}
+
+#[test]
 fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
     for scale in [1, 2] {
         let mut surface = ImageSurface::create(Format::A8, 160 * scale, 42 * scale).unwrap();
@@ -546,7 +613,9 @@ fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
         {
             let cr = Context::new(&surface).unwrap();
             cr.set_source_rgb(1., 1., 1.);
-            paint_feather(&cr, 20., 42., 160., Finish::Mist, 50.).unwrap();
+            Feather::default()
+                .paint(&cr, 20., 42., 160., Finish::Mist, 50.)
+                .unwrap();
         }
         let stride = surface.stride();
         let pixels = surface.data().unwrap();
@@ -570,7 +639,9 @@ fn roomy_covers_both_lines_without_widening_the_cap() {
             let cr = Context::new(&surface).unwrap();
             cr.translate(10., 0.);
             cr.set_source_rgb(1., 1., 1.);
-            paint_feather(&cr, 20., 56., 110., Finish::Roomy, 50.).unwrap();
+            Feather::default()
+                .paint(&cr, 20., 56., 110., Finish::Roomy, 50.)
+                .unwrap();
         }
         let stride = surface.stride();
         let pixels = surface.data().unwrap();
@@ -593,7 +664,9 @@ fn full_variants_extend_into_the_gutter_at_both_scales() {
                 let cr = Context::new(&surface).unwrap();
                 cr.translate(10., 0.);
                 cr.set_source_rgb(1., 1., 1.);
-                paint_feather(&cr, 20., 42., 110., finish, 50.).unwrap();
+                Feather::default()
+                    .paint(&cr, 20., 42., 110., finish, 50.)
+                    .unwrap();
             }
             let stride = surface.stride();
             let pixels = surface.data().unwrap();

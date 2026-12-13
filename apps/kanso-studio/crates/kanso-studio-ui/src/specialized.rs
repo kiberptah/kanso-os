@@ -36,11 +36,47 @@ fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
         });
     }
     spin.set_value(initial);
+    // GTK exposes each stepper as an input window, not a GtkButton. Keep
+    // the text cursor intact and update a stationary pointer at the limits.
+    let update = |spin: &gtk::SpinButton, target: &gtk::gdk::Window| {
+        let x = target.position().0 - spin.allocation().x();
+        let outer = if spin.direction() == gtk::TextDirection::Rtl {
+            x
+        } else {
+            spin.allocated_width() - x - target.width()
+        };
+        let plus = outer < target.width() / 2;
+        let (min, max) = spin.range();
+        let enabled = spin.wraps()
+            || if plus {
+                spin.value() < max
+            } else {
+                spin.value() > min
+            };
+        let hand = gtk::gdk::Cursor::from_name(&target.display(), "pointer");
+        target.set_cursor(if enabled && spin.is_sensitive() {
+            hand.as_ref()
+        } else {
+            None
+        });
+    };
+    let stepper = Rc::new(glib::WeakRef::<gtk::gdk::Window>::new());
+    let current = stepper.clone();
+    spin.connect_value_changed(move |spin| {
+        if let Some(target) = current.upgrade() {
+            update(spin, &target);
+        }
+    });
     // GTK's native steppers focus the entry on press. Clear that focus
     // synchronously, after GTK has committed the edit and started auto-repeat
     // but before a frame can show the caret at the start of the new value.
-    spin.connect_event_after(|spin, event| {
-        if event.event_type() != gtk::gdk::EventType::ButtonPress || !spin.is_focus() {
+    spin.connect_event_after(move |spin, event| {
+        use gtk::gdk::EventType::{ButtonPress, EnterNotify, LeaveNotify};
+        if event.event_type() == LeaveNotify {
+            stepper.set(None);
+            return;
+        }
+        if !matches!(event.event_type(), ButtonPress | EnterNotify) {
             return;
         }
         let Some(target) = event.window() else { return };
@@ -49,12 +85,15 @@ fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
         let x = target.position().0 - spin.allocation().x();
         let text = spin.text_area();
         if !(text.x()..text.x() + text.width()).contains(&x) {
-            if let Some(window) = spin.toplevel().and_downcast::<gtk::Window>() {
-                crate::end_edit(&window, spin.upcast_ref());
+            stepper.set(Some(&target));
+            update(spin, &target);
+            if event.event_type() == ButtonPress && spin.is_focus() {
+                if let Some(window) = spin.toplevel().and_downcast::<gtk::Window>() {
+                    crate::end_edit(&window, spin.upcast_ref());
+                }
             }
         }
     });
-    crate::focus::side_mark(&spin);
     spin
 }
 
@@ -87,6 +126,11 @@ fn recorder() -> gtk::Box {
     let group = column(6);
     let line = row();
     let record = button("Record shortcut", Action::Secondary);
+    record.connect_label_notify(|button| {
+        if let Some(a) = button.accessible() {
+            a.set_name(&format!("Shortcut, {}", button.label().unwrap_or_default()));
+        }
+    });
     const PREVIEW: &str = "Preview only. No desktop shortcut is assigned.";
     let hint = supporting(PREVIEW);
     let saved = Rc::new(RefCell::new("Record shortcut".to_owned()));
@@ -116,7 +160,7 @@ fn recorder() -> gtk::Box {
         b.grab_focus();
         b.style_context().add_class("shortcut-recording");
         b.set_label("Press keys…");
-        prompt.set_text("Press a combination, or Escape to cancel.");
+        prompt.set_text("Press a shortcut, Backspace to clear or Escape to cancel.");
     });
     group.add(&line);
     group.add(&hint);
@@ -251,6 +295,9 @@ fn palette() -> gtk::Box {
         let color = rgb(&input.text());
         for &(value, ref b, ref image) in &choices {
             let picked = color == Some(value);
+            if let Some(a) = b.accessible() {
+                a.set_description(if picked { "Selected" } else { "" });
+            }
             image.set_from_pixbuf(Some(&swatch(value, 24, picked)));
             if picked {
                 b.style_context().add_class("picked");
@@ -270,6 +317,9 @@ fn palette() -> gtk::Box {
             input.style_context().add_class("error");
             hint.style_context().add_class("ku-error");
             hint.set_text("Enter six hex digits, for example #499BF1.");
+        }
+        if let Some(a) = input.accessible() {
+            a.set_description(&hint.text());
         }
     });
     hex.set_text("#9674EF");
@@ -306,6 +356,34 @@ pub fn page() -> gtk::Box {
     right.add(&schedule);
     right.add(&palette());
     page.pack_start(&right, false, true, 0);
+    // Measure both columns against the viewport, before any horizontal
+    // scrolling. Keep the same widgets (and edits) when stacking them.
+    page.connect_size_allocate(move |page, _| {
+        let Some(view) = page.ancestor(gtk::ScrolledWindow::static_type()) else {
+            return;
+        };
+        let style = page.style_context();
+        let padding = style.padding(style.state());
+        let needed = left.preferred_width().0
+            + right.preferred_width().0
+            + page.spacing()
+            + i32::from(padding.left)
+            + i32::from(padding.right);
+        let direction = if view.allocated_width() < needed {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        if direction != page.orientation() {
+            // GTK ignores resize requests made during size allocation.
+            let weak = page.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(page) = weak.upgrade() {
+                    page.set_orientation(direction);
+                }
+            });
+        }
+    });
     page
 }
 
@@ -395,6 +473,7 @@ fn verify_stepper(spin: &gtk::SpinButton, check_repeat: bool) {
     assert!(spin.is_focus());
     spin.select_region(0, -1);
     send(plus, ButtonPress);
+    assert!(plus.cursor().is_some());
     assert_eq!(spin.value_as_int(), value + 1);
     assert!(
         !spin.is_focus(),
@@ -415,6 +494,9 @@ fn verify_stepper(spin: &gtk::SpinButton, check_repeat: bool) {
         send(plus, ButtonRelease);
         assert!(spin.value_as_int() > value + 1, "holding + should repeat");
         assert!(!spin.is_focus());
+        spin.set_value(spin.range().1);
+        assert!(plus.cursor().is_none());
         spin.set_value(value.into());
+        assert!(plus.cursor().is_some());
     }
 }

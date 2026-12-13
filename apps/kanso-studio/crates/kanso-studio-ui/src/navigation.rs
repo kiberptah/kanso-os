@@ -6,19 +6,25 @@ use gtk::{ListBox, ListBoxRow, RadioButton, Widget};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-// Concatenate columns vertically and zip side-by-side panels by row. Rebuild
-// on demand so filters, disclosure sections and insensitive controls are honored.
+// Arrows follow visual neighbors. Tab finishes a logical group before moving
+// to its sibling, even if the two columns have different numbers of controls.
 type Rows = Vec<Vec<Widget>>;
 
-fn rows(widget: &Widget) -> Rows {
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    Visual,
+    Logical,
+}
+
+fn rows(widget: &Widget, order: Order) -> Rows {
     if !widget.is_mapped() || !widget.is_sensitive() {
         return vec![];
     }
     if let Some(pane) = widget.downcast_ref::<gtk::Paned>() {
-        let mut result = pane.child1().map_or_else(Vec::new, |w| rows(&w));
+        let mut result = pane.child1().map_or_else(Vec::new, |w| rows(&w, order));
         result.push(vec![widget.clone()]);
         if let Some(right) = pane.child2() {
-            result.extend(rows(&right));
+            result.extend(rows(&right, order));
         }
         return result;
     }
@@ -56,8 +62,8 @@ fn rows(widget: &Widget) -> Rows {
             .is_some_and(|b| b.orientation() == gtk::Orientation::Horizontal);
         // Include the internal toggle of GtkComboBoxText.
         container.forall(|child| {
-            let group = rows(child);
-            if horizontal {
+            let group = rows(child, order);
+            if horizontal && order == Order::Visual {
                 for (i, row) in group.into_iter().enumerate() {
                     if i == result.len() {
                         result.push(row);
@@ -77,19 +83,10 @@ fn rows(widget: &Widget) -> Rows {
     result
 }
 
-// Treat each list as a single stop even when two lists are interleaved
-// in the Compare grid. A deliberate cursor move wins over selection.
+// Treat each list as a single stop. A deliberate cursor move wins over selection.
 fn tab_stops(rows: &Rows, cursors: &[Widget]) -> Vec<Widget> {
     let mut stops: Vec<Widget> = vec![];
     for w in rows.iter().flatten() {
-        // Keep Tab inside the picker when the other column has controls
-        // between the header row and the selected date.
-        if w.style_context().has_class("date-day") {
-            if let Some(i) = stops.iter().rposition(|b| b.parent() == w.parent()) {
-                stops.insert(i + 1, w.clone());
-                continue;
-            }
-        }
         if let Some(row) = w.downcast_ref::<ListBoxRow>() {
             if let Some(last) = stops.iter_mut().find(|prev| prev.parent() == w.parent()) {
                 if cursors.contains(w) || (row.is_selected() && !cursors.contains(last)) {
@@ -120,13 +117,17 @@ use Command::*;
 fn command(event: &EventKey, direction: gtk::TextDirection) -> Option<Command> {
     let mods = event.state() & gtk::accelerator_get_default_mod_mask();
     match event.keyval() {
-        key::Tab | key::ISO_Left_Tab if (mods - ModifierType::SHIFT_MASK).is_empty() => Some(
-            if event.keyval() == key::ISO_Left_Tab || mods.contains(ModifierType::SHIFT_MASK) {
-                BackTab
-            } else {
-                Tab
-            },
-        ),
+        key::Tab | key::KP_Tab | key::ISO_Left_Tab
+            if (mods - ModifierType::SHIFT_MASK).is_empty() =>
+        {
+            Some(
+                if event.keyval() == key::ISO_Left_Tab || mods.contains(ModifierType::SHIFT_MASK) {
+                    BackTab
+                } else {
+                    Tab
+                },
+            )
+        }
         _ if !mods.is_empty() => None,
         key::Escape => Some(Escape),
         key::Return | key::KP_Enter => Some(Enter),
@@ -156,12 +157,15 @@ fn uses_arrows(w: &Widget, cmd: Command) -> bool {
         || (matches!(cmd, Up | Down) && w.ancestor(gtk::ComboBox::static_type()).is_some())
 }
 
-fn move_to(current: &Widget, next: &Widget) {
+fn move_to(current: &Widget, next: &Widget, cmd: Command) {
     next.grab_focus();
-    // Crossing into another list (especially Compare) moves only the cursor.
+    // Both branches of the folder tree share a selection. Side by side
+    // comparison lists keep their selections when the cursor crosses.
     if let Some(row) = next.downcast_ref::<ListBoxRow>() {
         if let Some(list) = row.parent().and_then(|p| p.downcast::<ListBox>().ok()) {
-            if current.is_ancestor(&list) {
+            if current.is_ancestor(&list)
+                || (matches!(cmd, Up | Down) && list.style_context().has_class("library-folders"))
+            {
                 list.select_row(Some(row));
             }
         }
@@ -198,7 +202,7 @@ impl Navigation {
             page,
             self.modes.upcast_ref(),
         ] {
-            stops.extend(tab_stops(&rows(root), &cursors));
+            stops.extend(tab_stops(&rows(root, Order::Logical), &cursors));
         }
         let i = stops.iter().position(|w| w == current)?;
         let offset = if cmd == BackTab { stops.len() - 1 } else { 1 };
@@ -228,6 +232,13 @@ impl Navigation {
         match cmd {
             Tab | BackTab => self.tab(current, &page, cmd)?.grab_focus(),
             Escape if !sidebar => {
+                if let Some(search) = current
+                    .downcast_ref::<gtk::SearchEntry>()
+                    .filter(|s| !s.text().is_empty())
+                {
+                    search.set_text("");
+                    return Some(());
+                }
                 if in_page {
                     self.previous.set(Some(current));
                 }
@@ -237,7 +248,7 @@ impl Navigation {
                 // Ctrl+Up/Down can put the cursor on an unselected page.
                 self.nav
                     .select_row(Some(current.downcast_ref::<ListBoxRow>()?));
-                let grid = rows(&self.stack.visible_child()?);
+                let grid = rows(&self.stack.visible_child()?, Order::Logical);
                 if let Some(target) = self
                     .previous
                     .upgrade()
@@ -256,7 +267,7 @@ impl Navigation {
                 scroll.set_value(scroll.value() + if cmd == Down { step } else { -step });
             }
             _ => {
-                let grid = rows(root);
+                let grid = rows(root, Order::Visual);
                 let (y, x) = grid
                     .iter()
                     .enumerate()
@@ -265,7 +276,7 @@ impl Navigation {
                     self.previous.set(Some(current));
                     selected.grab_focus();
                 } else if let Some(next) = self.neighbor(&grid, cmd, x, y) {
-                    move_to(current, next);
+                    move_to(current, next, cmd);
                 }
             }
         }

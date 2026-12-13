@@ -22,7 +22,7 @@ struct Photo {
 
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
-    let sheet = styled(toggle(false), "studio-switch");
+    let sheet = toggle(false);
     page.add(&preference("Attach dialogs to the top of Studio", &sheet));
     let scene = styled(column(0), "coast-scene");
     let bar = styled(row(), "coast-toolbar");
@@ -109,13 +109,21 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
             });
         }
         Example::Rename => {
-            let entry = styled(gtk::Entry::new(), "ku-entry");
+            let entry = styled(gtk::Entry::new(), "ku-entry kanso-body");
+            if let Some(a) = entry.accessible() {
+                a.set_name("File name");
+            }
             entry.set_text(&photo.name.text());
             entry.set_max_length(64);
             entry.set_activates_default(true);
-            let ok = confirm.clone();
-            entry.connect_changed(move |e| ok.set_sensitive(!e.text().trim().is_empty()));
-            card.add(&crate::settings::group("File name", &entry));
+            let field = column(3);
+            field.add(&entry);
+            field.add(&crate::settings::require_text(
+                &entry,
+                &confirm,
+                "Enter a file name.",
+            ));
+            card.add(&crate::settings::group("File name", &field));
             focus = entry.clone().upcast();
             let name = photo.name.clone();
             let weak = entry.downgrade();
@@ -134,7 +142,7 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
                 ("Show capture date", &photo.date),
                 ("Include location when sharing", &photo.location),
             ] {
-                let edit = styled(toggle(saved.get()), "studio-switch");
+                let edit = toggle(saved.get());
                 rows.add(&preference(title, &edit));
                 edits.push((saved.clone(), edit));
             }
@@ -203,6 +211,11 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
     let handler = Cell::new(Some(handler));
     let dismiss = move |w: &gtk::Window| {
         if let Some(id) = handler.take() {
+            if !attached {
+                if let Some(parent) = w.transient_for() {
+                    crate::transfer_focus_cue(w, &parent);
+                }
+            }
             w.disconnect(id);
             w.set_default(None::<&gtk::Widget>);
             if let (Some(host), Some(dim)) = (host.upgrade(), dim.upgrade()) {
@@ -253,6 +266,7 @@ pub fn verify() {
     let opener = button("Open", Action::Secondary);
     host.add(&opener);
     parent.add(&host);
+    let pointer = crate::configure_focus(&parent);
     parent.show_all();
     let photo = Photo {
         name: body("Coast.jpg"),
@@ -263,6 +277,7 @@ pub fn verify() {
     };
     for attached in [false, true] {
         for example in [Example::Delete, Example::Preferences, Example::Rename] {
+            parent.set_focus_visible(true);
             let cancel = show(&opener, attached, example, &photo);
             assert!(!opener.is_sensitive());
             let owner = cancel
@@ -271,17 +286,34 @@ pub fn verify() {
                 .downcast::<gtk::Window>()
                 .unwrap();
             assert_eq!(owner == parent, attached);
+            assert!(
+                owner.gets_focus_visible() && owner.style_context().has_class("keyboard-focus")
+            );
             if !attached {
                 assert!(!owner.titlebar().unwrap().is_visible());
             }
             if example == Example::Delete {
                 assert!(cancel.has_default());
             }
+            if example == Example::Rename {
+                let entry = owner.focused_widget().and_downcast::<gtk::Entry>().unwrap();
+                if attached {
+                    pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+                    assert!(entry.is_focus());
+                }
+                let confirm = owner.default_widget().unwrap();
+                entry.set_text("   ");
+                assert!(entry.style_context().has_class("error") && !confirm.is_sensitive());
+                entry.set_text("New name.jpg");
+                assert!(!entry.style_context().has_class("error") && confirm.is_sensitive());
+            }
+            owner.set_focus_visible(false);
             cancel.emit_clicked();
             while gtk::events_pending() {
                 gtk::main_iteration_do(false);
             }
             assert!(opener.is_sensitive());
+            assert!(!parent.gets_focus_visible());
             assert_eq!(parent.focused_widget().as_ref(), Some(opener.upcast_ref()));
             assert_eq!(host.children().len(), 1);
             assert_eq!(photo.status.text(), "Unchanged");

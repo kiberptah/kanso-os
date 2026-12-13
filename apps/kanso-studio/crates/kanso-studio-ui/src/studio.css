@@ -10,6 +10,10 @@ window.studio.background {
 .studio-mark { color: @kanso_accent_text; }
 .studio-header { padding: 22px 34px 18px; }
 .studio-page { padding: 4px 34px 32px; }
+.studio-content.narrow .studio-header, .studio-content.narrow .studio-page {
+    padding-left: 18px;
+    padding-right: 18px;
+}
 .studio viewport, .studio scrolledwindow { background: transparent; border: 0; }
 .studio-modes { background: @kanso_bg_recessed; padding: 4px; border-radius: 12px; }
 /* Leave room for the action mark below descenders at large text sizes. */
@@ -20,7 +24,7 @@ window.studio.background {
 }
 .studio-badge { background: @kanso_active; border-radius: 32px; min-width: 52px; min-height: 52px; color: @kanso_accent_text; }
 .studio-error { color: @kanso_urgent; padding: 10px 34px; }
-.studio-swatch { min-width: 68px; min-height: 38px; border-radius: 8px; }
+.studio-swatch { min-width: 68px; min-height: 38px; border-radius: 8px; box-shadow: inset 0 0 0 1px @kanso_border; }
 .studio-accent { background: @kanso_accent; }
 .studio-active { background: @kanso_active; }
 .studio-fg { background: @kanso_fg; }
@@ -36,7 +40,7 @@ window.studio.background {
     padding: 24px; border-radius: 16px;
 }
 .studio-backdrop.bright { background: @kanso_close_fg; }
-.studio-backdrop.dim { background: @kanso_shadow; }
+.studio-backdrop.dim { background: #181818; }
 .studio-dense list.ku-choices row { padding: 0 8px; min-height: 32px; }
 .studio-dense list.ku-choices row:selected {
     box-shadow: inset 0 0 0 1px @kanso_accent, -10px 0 transparent, 10px 0 transparent;
@@ -92,6 +96,10 @@ list.ku-choices.gradient-list.mist row:selected:active {
 list.ku-choices.gradient-list row:disabled:not(:selected) { border-top-color: transparent; }
 
 .ku-panel.gradient-example { padding: 12px 18px; }
+scale.gradient-adjustment { min-width: 120px; }
+combobox.gradient-dropdown { min-width: 196px; }
+.narrow scale.gradient-adjustment { min-width: 100px; }
+.narrow combobox.gradient-dropdown { min-width: 172px; }
 button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .gradient-sample image { color: @kanso_accent_text; }
 .gradient-sample .gradient-check { opacity: 0; }
@@ -113,10 +121,6 @@ button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .studio switch.ku-switch:focus,
 .studio scale.ku-scale:focus,
 .studio scale.ku-scale trough { outline: none; }
-
-window.keyboard-focus switch.ku-switch:focus slider {
-    box-shadow: 0 0 6px 3px @kanso_fg;
-}
 
 /* Center the fade on the arrow (10px padding plus half a 16px icon).
    Paint on the button so the glow can extend past the arrow's bounds. */
@@ -147,6 +151,7 @@ button.ku-button.studio-focus-sample:not(.ku-primary) {
 }
 
 window.keyboard-focus entry.ku-entry:focus,
+window.keyboard-focus spinbutton.session-number:focus,
 window.keyboard-focus .studio-editor:focus,
 window.keyboard-focus scrolledwindow:focus {
     background-image: linear-gradient(to right, transparent 4px, @kanso_focus_ring 4px, @kanso_focus_ring 7px, transparent 7px),
@@ -158,7 +163,8 @@ window.keyboard-focus scrolledwindow:focus {
 window.keyboard-focus .studio-editor:focus,
 window.keyboard-focus scrolledwindow:focus { background-position: left 13px, left 6px; }
 
-window.keyboard-focus entry.ku-entry:dir(rtl):focus {
+window.keyboard-focus entry.ku-entry:dir(rtl):focus,
+window.keyboard-focus spinbutton.session-number:dir(rtl):focus {
     background-position: right center;
 }
 window.keyboard-focus .studio-editor:dir(rtl):focus,
@@ -298,7 +304,7 @@ window.keyboard-focus .extruded .studio-indicator:focus:active radio {
     border-color: @kanso_border;
 }
 
-/* Selection preview. GTK handles dragging and animates the thumb. */
+/* Use one raised thumb and recessed track throughout the gallery. */
 switch.ku-switch.studio-switch {
     min-width: 40px;
     min-height: 20px;
@@ -361,9 +367,6 @@ scale.ku-scale.horizontal highlight {
     box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
 }
 scale.ku-scale.horizontal slider {
-    min-width: 22px;
-    min-height: 22px;
-    margin: -8px;
     background-image:
         repeating-linear-gradient(to right, alpha(black, 0.32) 0px, alpha(black, 0.32) 1px,
             alpha(white, 0.24) 1px, alpha(white, 0.24) 2px, transparent 2px, transparent 4px),
@@ -378,6 +381,7 @@ window.keyboard-focus scale.ku-scale.horizontal:focus slider {
 }
 scale.ku-scale.horizontal:disabled { opacity: 0.48; }
 .studio-pulse, .studio-arc { color: @kanso_accent; }
+button.ku-button.progress-toggle { min-width: 4em; }
 
 /* Navigation samples */
 .file-tabs { box-shadow: inset 0 -1px @kanso_border; }
@@ -406,6 +410,7 @@ scale.ku-scale.horizontal:disabled { opacity: 0.48; }
 }
 .file-views button.ku-button { min-width: 52px; color: @kanso_fg_muted; }
 .file-views button.ku-button:checked { background-color: transparent; color: @kanso_fg; }
+.file-views button.ku-button:active { box-shadow: none; }
 .file-views button.ku-button:hover, .file-tabs button.ku-button:hover { color: @kanso_fg; }
 .file-tile { padding: 16px; background: @kanso_control_bg; border-radius: 10px; }
 
@@ -495,7 +500,7 @@ window.studio.dialog-window.background { background: transparent; border: none; 
     min-width: 314px;
     border-radius: 18px;
     border: 1px solid @kanso_border;
-    background-color: alpha(@kanso_bg_popover, 1.65);
+    background-color: @popover_bg_color;
     background-image: linear-gradient(160deg, @kanso_control_bg, transparent 70%);
     color: @kanso_fg;
     box-shadow: inset 0 1px @kanso_top_bevel;
@@ -505,7 +510,6 @@ window.studio.dialog-window.background { background: transparent; border: none; 
     box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 6px alpha(black,0.24), 0 12px 26px alpha(black,0.42);
     border-radius: 0 0 18px 18px;
     border-top: 0;
-    background-color: alpha(@kanso_bg_popover, 3);
 }
 .dialog-card button.ku-button { min-width: 76px; }
 .dialog-card.preferences { min-width: 400px; }
@@ -519,7 +523,7 @@ window.dialog-window decoration {
     min-height: 36px;
     border-radius: 16px;
     border: 1px solid @kanso_border_hi;
-    background-color: alpha(alpha(@kanso_bg_popover, 2), 0.84);
+    background-color: alpha(@popover_bg_color, 0.84);
     background-image: linear-gradient(155deg, @kanso_control_bg, transparent 75%);
     color: @kanso_fg;
     box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 6px alpha(black,0.24), 0 12px 26px alpha(black,0.42);
@@ -560,8 +564,12 @@ button.ku-button.feedback-task:disabled spinner {
 .library-section title arrow { color: @kanso_fg_muted; margin-right: 6px; }
 .library-rule { background: @kanso_border; min-height: 1px; min-width: 1px; }
 .library-head { background: @kanso_bg_recessed; border-radius: 10px; padding: 2px 12px; }
+.library-tree { min-width: 160px; }
 .library-kind { min-width: 134px; }
 .library-size { min-width: 92px; }
+.narrow .library-tree { min-width: 128px; }
+.narrow .library-kind { min-width: 110px; }
+.narrow .library-thumb { min-width: 52px; }
 .library-head button.ku-button { padding: 0; color: @kanso_fg_muted; }
 .library-head button image { color: @kanso_accent_text; }
 .library-tag {
@@ -626,6 +634,12 @@ spinbutton.session-number button {
     color: @kanso_fg;
 }
 spinbutton.session-number button:last-child { border-radius: 0 9px 9px 0; }
+spinbutton.session-number:dir(rtl) button {
+    border-left: none;
+    border-right: 1px solid @kanso_border;
+    border-radius: 0;
+}
+spinbutton.session-number:dir(rtl) button:first-child { border-radius: 9px 0 0 9px; }
 spinbutton.session-number button:hover { background: @kanso_hover; }
 spinbutton.session-number button:active { background: @kanso_pressed; }
 spinbutton.session-number button:disabled { color: @kanso_fg_disabled; }
@@ -670,8 +684,7 @@ button.ku-button.date-day.chosen {
 button.ku-button.date-day.chosen:hover { background-color: mix(@kanso_accent,white,0.12); }
 button.ku-button.date-day.chosen:active { background-color: shade(@kanso_accent,0.90); }
 window.keyboard-focus button.ku-button.date-day.chosen:focus {
-    background-image: none;
-    box-shadow: 0 0 0 2px @kanso_bg_recessed, 0 0 0 3px @kanso_focus_ring, 0 0 7px @studio_key_glow;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 8px @studio_key_glow;
 }
 button.ku-button.color-choice { min-width: 36px; padding: 0; }
 button.ku-button.shortcut-recording { background-color: @kanso_accent_hover; color: @kanso_accent_text; }

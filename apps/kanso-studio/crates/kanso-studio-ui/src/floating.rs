@@ -93,21 +93,28 @@ fn actions(strong: &gtk::Switch, status: &gtk::Label) -> gtk::Menu {
 
 fn open_below(menu: &gtk::Menu, button: &gtk::Button) {
     menu.set_rect_anchor_dy(4);
+    let rtl = button.direction() == gtk::TextDirection::Rtl;
     menu.popup_at_widget(
         button,
-        gdk::Gravity::SouthEast,
-        gdk::Gravity::NorthEast,
+        if rtl {
+            gdk::Gravity::SouthWest
+        } else {
+            gdk::Gravity::SouthEast
+        },
+        if rtl {
+            gdk::Gravity::NorthWest
+        } else {
+            gdk::Gravity::NorthEast
+        },
         gtk::current_event().as_ref(),
     );
 }
 
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
-    let strong = styled(crate::settings::toggle(true), "studio-switch");
+    let strong = crate::settings::toggle(true);
     page.add(&crate::settings::preference("Strong elevation", &strong));
 
-    let preview = gtk::EventBox::new();
-    preview.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
     let scene = styled(column(0), "coast-scene");
     scene.set_height_request(352);
     let toolbar = styled(row(), "coast-toolbar");
@@ -119,9 +126,9 @@ pub fn page() -> gtk::Box {
     toolbar.add(&more);
     scene.add(&toolbar);
     let coast = coastline();
+    coast.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
     scene.pack_start(&coast, true, true, 0);
-    preview.add(&scene);
-    page.add(&preview);
+    page.add(&scene);
     let status = supporting("Preview only. No files or settings are changed.");
     page.add(&supporting("Hover over the three dots for a tooltip. Open Details for a popover, or right-click the image and explore Add to album."));
     page.add(&status);
@@ -150,6 +157,10 @@ pub fn page() -> gtk::Box {
     let pop = menu_surface(&strong);
     let card = styled(gtk::MenuItem::new(), "details-card");
     card.set_sensitive(false);
+    if let Some(a) = card.accessible() {
+        a.set_role(gtk::atk::Role::Panel);
+        a.set_name("Photo details");
+    }
     let info = styled(column(12), "studio-sample");
     info.set_width_request(240);
     info.add(&label("Coast.jpg", "kanso-subtitle"));
@@ -170,7 +181,7 @@ pub fn page() -> gtk::Box {
 
     let menu = actions(&strong, &status);
     let context = menu.clone();
-    preview.connect_button_press_event(move |_, e| {
+    coast.connect_button_press_event(move |_, e| {
         if e.triggers_context_menu() {
             // The same menu also opens from the toolbar.
             context.set_rect_anchor_dy(0);

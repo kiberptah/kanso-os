@@ -89,7 +89,9 @@ pub fn check(theme: &str, components: &str) -> Result<(), String> {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next()
             .unwrap();
-        if role.starts_with("kanso_") && !defined.contains(role) {
+        let palette =
+            role.starts_with("kanso_") || matches!(role, "window_bg_color" | "popover_bg_color");
+        if palette && !defined.contains(role) {
             return Err(format!("Missing color @{role}"));
         }
     }
@@ -120,6 +122,10 @@ mod tests {
             let theme = s.theme(mode).unwrap();
             check(&theme, css).unwrap();
             assert!(check(&theme, "@kanso_misspelled;").is_err());
+            for name in ["window_bg_color", "popover_bg_color"] {
+                let incomplete = theme.replace(name, "missing");
+                assert!(check(&incomplete, css).unwrap_err().contains(name));
+            }
         }
     }
 

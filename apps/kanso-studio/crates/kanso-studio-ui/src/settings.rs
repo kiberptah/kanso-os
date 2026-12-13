@@ -15,7 +15,7 @@ pub fn group(title: &str, content: &impl IsA<gtk::Widget>) -> Box {
 }
 
 pub fn toggle(on: bool) -> gtk::Switch {
-    let switch = styled(gtk::Switch::new(), "ku-switch");
+    let switch = styled(gtk::Switch::new(), "ku-switch studio-switch");
     switch.set_active(on);
     switch
 }
@@ -50,6 +50,33 @@ pub fn preference(title: &str, control: &impl IsA<gtk::Widget>) -> Box {
 pub fn field(title: &str, control: &impl IsA<gtk::Widget>) -> Box {
     control.set_width_request(280);
     preference(title, control)
+}
+
+pub fn require_text(
+    entry: &gtk::Entry,
+    dependent: &impl IsA<gtk::Widget>,
+    message: &'static str,
+) -> gtk::Label {
+    let error = styled(supporting(message), "ku-error");
+    error.set_no_show_all(true);
+    let hint = error.clone();
+    let dependent = dependent.upcast_ref::<gtk::Widget>().clone();
+    let validate = move |entry: &gtk::Entry| {
+        let blank = entry.text().trim().is_empty();
+        dependent.set_sensitive(!blank);
+        hint.set_visible(blank);
+        if blank {
+            entry.style_context().add_class("error");
+        } else {
+            entry.style_context().remove_class("error");
+        }
+        if let Some(a) = entry.accessible() {
+            a.set_description(if blank { message } else { "" });
+        }
+    };
+    validate(entry);
+    entry.connect_changed(validate);
+    error
 }
 
 pub fn percentage(initial: f64, title: &str) -> Box {

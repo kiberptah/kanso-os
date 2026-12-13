@@ -120,7 +120,7 @@ entry.ku-entry {
     background-color: @kanso_bg_recessed;
     box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
 }
-@define-color ku_dropdown_face mix(alpha(@kanso_bg, 2), @kanso_fg, 0.09);
+@define-color ku_dropdown_face mix(@window_bg_color, @kanso_fg, 0.09);
 @define-color ku_dropdown_shadow alpha(@kanso_shadow, 0.39);
 combobox.ku-dropdown button.combo {
     padding: 0 10px;
@@ -196,6 +196,24 @@ menu.ku-popup {
     font-weight: 400;
     padding: 0 6px 6px;
 }
+combobox.ku-dropdown.ku-above button.combo:checked {
+    border-radius: 0 0 10px 10px;
+    border-top-color: transparent;
+    border-bottom-color: @kanso_border;
+    box-shadow: 0 1px 3px @ku_dropdown_shadow;
+}
+combobox.ku-dropdown.ku-above window.popup decoration, menu.ku-popup.ku-above {
+    border-radius: 10px 10px 0 0;
+}
+combobox.ku-dropdown.ku-above window.popup decoration {
+    box-shadow: 0 -2px 3px @ku_dropdown_shadow;
+}
+menu.ku-popup.ku-above {
+    border-top: 1px solid @kanso_border;
+    border-bottom: 0;
+    padding: 6px 6px 0;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+}
 menu.ku-popup menuitem {
     color: @kanso_fg;
     background: transparent;
@@ -218,5 +236,11 @@ menu.ku-popup menuitem:active { background-color: @kanso_pressed; }
 scale.ku-scale trough, switch.ku-switch { background: @kanso_pressed; }
 scale.ku-scale highlight, switch.ku-switch:checked { background: @kanso_accent; }
 scale.ku-scale slider { background: @kanso_fg; }
+/* Match the painted grip used for hit testing in range_pointer. */
+scale.ku-scale.horizontal slider {
+    min-width: 22px;
+    min-height: 22px;
+    margin: -8px;
+}
 switch.ku-switch slider { background: @kanso_fg; }
 switch.ku-switch:checked slider { background: @kanso_accent_fg; }

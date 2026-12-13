@@ -126,19 +126,13 @@ fn sound() -> Box {
     });
     page.add(&group("Output device", &devices));
     let options = column(GAP);
-    options.add(&preference(
-        "System sounds",
-        &styled(toggle(true), "studio-switch"),
-    ));
+    options.add(&preference("System sounds", &toggle(true)));
     let advanced = gtk::Expander::new(None);
     advanced.set_label_widget(Some(&label("Advanced", "kanso-body-lg")));
     let extra = column(GAP);
     extra.set_margin_top(GAP);
     extra.add(&preference("Balance", &slider(50., "Balance")));
-    extra.add(&preference(
-        "Mono audio",
-        &styled(toggle(false), "studio-switch"),
-    ));
+    extra.add(&preference("Mono audio", &toggle(false)));
     advanced.add(&extra);
     crate::focus::side_mark(&advanced);
     options.add(&advanced);
@@ -153,12 +147,14 @@ fn compare() -> Box {
     pair.set_homogeneous(true);
     for (heading, dense) in [("Framed", true), ("Quiet", false)] {
         let group = styled(section(heading), "ku-panel");
+        let caption = |text| {
+            let hint = label(text, "kanso-caption ku-muted");
+            hint.set_line_wrap(true);
+            hint
+        };
         if dense {
             styled(group.clone(), "studio-dense");
-            group.add(&label(
-                "Choose the default audio output device.",
-                "kanso-caption ku-muted",
-            ));
+            group.add(&caption("Choose the default audio output device."));
         }
         let list = if dense {
             choices_with_role(DEVICES, 0, "kanso-caption-strong")
@@ -168,10 +164,7 @@ fn compare() -> Box {
         crate::focus::mark_rows(&list);
         group.add(&list);
         if dense {
-            group.add(&label(
-                "Master volume for the active output device.",
-                "kanso-caption ku-muted",
-            ));
+            group.add(&caption("Master volume for the active output device."));
         }
         group.add(&volume());
         pair.add(&group);
@@ -205,7 +198,7 @@ fn foundations() -> Box {
     page.add(&colors);
     let spaces = section("Spacing");
     let line = row();
-    for px in [4, 8, GAP, 16, SECTION, 32] {
+    for px in [4, 8, GAP, 16, SECTION, 28, 32] {
         let bar = styled(column(0), "studio-accent");
         bar.set_size_request(px, 20);
         line.add(&bar);
@@ -258,12 +251,14 @@ fn materials() -> Box {
 }
 
 fn typography() -> Box {
-    let page = column(SECTION);
+    let page = column(18);
     for (name, role, sample) in [
         ("Page title", "kanso-page-title", "Sound settings"),
         ("Settings section", "kanso-subtitle", "Output device"),
+        ("Group heading", "kanso-heading", "Playback"),
         ("Setting", "kanso-body-lg", "System sounds"),
         ("Body", "kanso-body", "Studio headphones"),
+        ("Action or value", "kanso-body-medium", "Apply · 68%"),
         (
             "Supporting",
             "kanso-body ku-muted",
@@ -311,8 +306,19 @@ fn buttons() -> Box {
     let examples = section("Interaction states");
     examples.set_halign(gtk::Align::Start);
     let matrix = gtk::Grid::new();
-    matrix.set_column_spacing(32);
+    matrix.set_column_spacing(GAP as u32);
     matrix.set_row_spacing(10);
+    let columns = [
+        ("Primary", Primary),
+        ("Secondary", Secondary),
+        ("Quiet", Quiet),
+        ("Destructive", Destructive),
+    ];
+    for (i, (heading, _)) in columns.iter().enumerate() {
+        let title = label(heading, "kanso-caption ku-muted");
+        title.set_xalign(0.5);
+        matrix.attach(&title, i as i32 + 1, 0, 1, 1);
+    }
     for (n, (name, flag)) in [
         ("Resting", gtk::StateFlags::NORMAL),
         ("Hovered", gtk::StateFlags::PRELIGHT),
@@ -323,23 +329,32 @@ fn buttons() -> Box {
     .into_iter()
     .enumerate()
     {
-        let line = row();
-        for action in [Quiet, Secondary, Primary, Destructive] {
+        let n = n as i32 + 1;
+        matrix.attach(&body(name), 0, n, 1, 1);
+        for (i, (heading, action)) in columns.into_iter().enumerate() {
             let b = button("Action", action);
             b.set_can_focus(false);
+            if let Some(a) = b.accessible() {
+                a.set_role(gtk::atk::Role::Image);
+                a.set_name(&format!("{heading}, {name}"));
+            }
             if flag == gtk::StateFlags::FOCUSED {
                 // Show the real action cue without adding a tab stop.
                 b.style_context().add_class("studio-focus-sample");
+            } else if flag == gtk::StateFlags::INSENSITIVE {
+                b.set_sensitive(false);
             } else {
                 b.set_state_flags(flag, false);
             }
-            line.add(&b);
+            matrix.attach(&b, i as i32 + 1, n, 1, 1);
         }
-        let n = n as i32;
-        matrix.attach(&body(name), 0, n, 1, 1);
-        matrix.attach(&line, 1, n, 1, 1);
     }
-    examples.add(&matrix);
+    // Keep the state chart static. Pointer interaction belongs to Actions above.
+    let chart = gtk::EventBox::new();
+    chart.set_visible_window(false);
+    chart.set_above_child(true);
+    chart.add(&matrix);
+    examples.add(&chart);
     page.add(&examples);
     page
 }
@@ -351,27 +366,16 @@ fn inputs() -> Box {
     device.set_text("Studio headphones");
     let name = column(3);
     name.add(&field("Name", &device));
-    const NAME_ERROR: &str = "Enter a device name to choose a profile.";
-    let error = styled(supporting(NAME_ERROR), "ku-error");
-    error.set_no_show_all(true);
+    let profile = menu(&["Stereo", "Mono", "Surround"]);
+    let error = settings::require_text(
+        &device,
+        &profile,
+        "Enter a device name to choose a profile.",
+    );
     error.set_halign(gtk::Align::End);
     name.add(&error);
     form.add(&name);
-    let profile = menu(&["Stereo", "Mono", "Surround"]);
     form.add(&field("Profile", &profile));
-    device.connect_changed(move |entry| {
-        let invalid = entry.text().trim().is_empty();
-        error.set_visible(invalid);
-        profile.set_sensitive(!invalid);
-        if invalid {
-            entry.style_context().add_class("error");
-        } else {
-            entry.style_context().remove_class("error");
-        }
-        if let Some(accessible) = entry.accessible() {
-            accessible.set_description(if invalid { NAME_ERROR } else { "" });
-        }
-    });
     let limit = toggle(true);
     let block = column(6);
     block.add(&preference("Volume limit", &limit));
@@ -385,10 +389,16 @@ fn inputs() -> Box {
     let search = column(GAP);
     let field = styled(gtk::SearchEntry::new(), "ku-entry kanso-body");
     field.set_placeholder_text(Some("Search devices"));
+    if let Some(a) = field.accessible() {
+        a.set_name("Search devices");
+    }
     let items = devices();
+    let empty = supporting("No matching devices. Try another name.");
+    empty.show();
+    items.set_placeholder(Some(&empty));
     let rows = items.children();
-    field.connect_search_changed(move |field| {
-        let term = field.text().to_lowercase();
+    field.connect_changed(move |field| {
+        let term = field.text().trim().to_lowercase();
         for (row, (_, name)) in rows.iter().zip(DEVICES) {
             row.set_visible(name.to_lowercase().contains(&term));
         }
@@ -411,7 +421,7 @@ fn selection() -> Box {
         ("Repeat alerts", false, true),
         ("Unavailable", false, false),
     ] {
-        let control = styled(toggle(on), "studio-switch");
+        let control = toggle(on);
         control.set_sensitive(enabled);
         control.set_valign(gtk::Align::Center);
         control.set_halign(gtk::Align::Start);
@@ -445,13 +455,16 @@ fn overlays() -> Box {
     let button = button("Open volume", Secondary);
     button.set_halign(gtk::Align::Start);
     button.set_tooltip_text(Some("Show the volume popover"));
-    let pop = gtk::Popover::new(Some(&button));
+    let pop = gtk::Popover::new(gtk::Widget::NONE);
     let flyout = styled(column(GAP), "studio-sample");
     flyout.set_width_request(320);
     flyout.add(&label("Studio headphones", "kanso-heading"));
     flyout.add(&volume());
     pop.add(&flyout);
-    button.connect_clicked(move |_| {
+    // A hidden popover attached before its viewport is realized receives
+    // resize events without a GDK window when switching gallery pages.
+    button.connect_clicked(move |button| {
+        pop.set_relative_to(Some(button));
         pop.show_all();
         pop.popup();
     });
@@ -468,6 +481,7 @@ fn overlays() -> Box {
     let dismiss = icon_button("window-close-symbolic", "Dismiss notification");
     line.add(&dismiss);
     let show = kanso_ui::button("Show again", Quiet);
+    show.set_halign(gtk::Align::Start);
     show.set_no_show_all(true);
     let again = show.downgrade();
     let sample = line.downgrade();
@@ -502,9 +516,15 @@ fn lab(buffer: &TextBuffer) -> Box {
         "studio-editor kanso-monospace",
     );
     editor.set_wrap_mode(gtk::WrapMode::WordChar);
-    editor.set_height_request(148);
+    if let Some(a) = editor.accessible() {
+        a.set_name("Live stylesheet");
+    }
     editor.set_accepts_tab(false);
-    edit.add(&editor);
+    let scroll = crate::scroll(&editor);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_can_focus(false);
+    scroll.set_min_content_height(164);
+    edit.add(&scroll);
     let actions = row();
     let example = button("Try squared rows", Secondary);
     let code = buffer.clone();

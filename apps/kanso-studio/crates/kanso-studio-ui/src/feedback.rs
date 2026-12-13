@@ -1,30 +1,43 @@
 //! A local photo library. Nothing is sent to the desktop or clipboard.
-use gtk::{glib, prelude::*};
+use gtk::{cairo::ImageSurface, glib, prelude::*};
 use kanso_ui::*;
+use std::cell::RefCell;
 use std::time::Duration;
 
 // These cards share one GTK window with the illustration. Wayfire cannot
 // blur between siblings, so resample the landscape under each rounded face.
-fn landscape(area: &gtk::Box, cr: &gtk::cairo::Context) -> glib::Propagation {
-    use gtk::cairo::{Context, Format, ImageSurface};
+fn landscape(
+    area: &gtk::Box,
+    cr: &gtk::cairo::Context,
+    cache: &RefCell<Option<((i32, i32), ImageSurface)>>,
+) -> glib::Propagation {
+    use gtk::cairo::{Context, Format};
     use std::f64::consts::FRAC_PI_2;
     let draw = |ctx: &Context| crate::floating::draw_coast(area, ctx, 0.54);
     let _ = cr.save();
     draw(cr);
     let _ = cr.restore();
     const STEP: i32 = 18;
-    let Ok(buffer) = ImageSurface::create(
-        Format::ARgb32,
-        area.allocated_width() / STEP + 1,
-        area.allocated_height() / STEP + 1,
-    ) else {
-        return glib::Propagation::Proceed;
+    // The cards move over a static landscape. Only a resize changes the
+    // sampled image. Recompute the clip for the current cards on each draw.
+    let size = (area.allocated_width(), area.allocated_height());
+    let mut last = cache.borrow_mut();
+    let buffer = match last.as_ref() {
+        Some((old, buffer)) if *old == size => buffer,
+        _ => {
+            let Ok(buffer) =
+                ImageSurface::create(Format::ARgb32, size.0 / STEP + 1, size.1 / STEP + 1)
+            else {
+                return glib::Propagation::Proceed;
+            };
+            let Ok(small) = Context::new(&buffer) else {
+                return glib::Propagation::Proceed;
+            };
+            small.scale(1. / STEP as f64, 1. / STEP as f64);
+            draw(&small);
+            &last.insert((size, buffer)).1
+        }
     };
-    let Ok(small) = Context::new(&buffer) else {
-        return glib::Propagation::Proceed;
-    };
-    small.scale(1. / STEP as f64, 1. / STEP as f64);
-    draw(&small);
     let _ = cr.save();
     for group in area.children() {
         for card in group.downcast::<gtk::Box>().unwrap().children() {
@@ -53,7 +66,7 @@ fn landscape(area: &gtk::Box, cr: &gtk::cairo::Context) -> glib::Propagation {
     }
     cr.clip();
     cr.scale(STEP as f64, STEP as f64);
-    let _ = cr.set_source_surface(&buffer, 0., 0.);
+    let _ = cr.set_source_surface(buffer, 0., 0.);
     cr.source().set_filter(gtk::cairo::Filter::Bilinear);
     let _ = cr.paint();
     let _ = cr.restore();
@@ -67,44 +80,66 @@ fn badge(text: &str) -> gtk::Label {
     pill
 }
 
-// Each timeout owns only its original card, so replacing a toast resets its lifetime.
-fn toast(slot: &gtk::Box, message: &str, archive: Option<&gtk::Button>) {
-    for old in slot.children() {
-        slot.remove(&old);
-    }
-    let card = styled(row(), "feedback-glass");
-    card.add(&icon("emblem-ok-symbolic"));
-    card.add(&body(message));
-    if let Some(archive) = archive {
-        let undo = button("Undo", Action::Secondary);
-        let source = archive.downgrade();
-        undo.connect_clicked(move |_| {
-            if let Some(source) = source.upgrade() {
-                source.grab_focus();
-                source.emit_clicked();
-            }
-        });
-        card.add(&undo);
-    }
-    slot.add(&card);
-    card.show_all();
-    let weak = card.downgrade();
-    let source = archive.map(|b| b.downgrade());
-    glib::timeout_add_local_once(Duration::from_secs(6), move || {
-        if let Some(card) = weak.upgrade() {
-            if card.focus_child().is_some() {
-                if let Some(b) = source.and_then(|s| s.upgrade()) {
-                    b.grab_focus();
-                }
-            }
-            if let Some(parent) = card.parent().and_downcast::<gtk::Box>() {
-                parent.remove(&card);
-            }
-        }
-    });
+#[derive(Clone)]
+struct Toasts {
+    slot: gtk::Box,
+    archive: glib::WeakRef<gtk::Button>,
 }
 
-fn notifications(add: &gtk::Button, stack: &gtk::Box, count: &gtk::Label, slot: &gtk::Box) {
+impl Toasts {
+    fn dismiss(&self, card: &gtk::Widget) {
+        if card.parent().as_ref() != Some(self.slot.upcast_ref()) {
+            return;
+        }
+        if self.slot.focus_child().as_ref() == Some(card) {
+            if let Some(source) = self.archive.upgrade() {
+                source.grab_focus();
+            }
+        }
+        self.slot.remove(card);
+    }
+
+    fn show(&self, message: &str, can_undo: bool) {
+        for old in self.slot.children() {
+            self.dismiss(&old);
+        }
+        let card = styled(row(), "feedback-glass");
+        card.add(&icon("emblem-ok-symbolic"));
+        let text = body(message);
+        text.set_line_wrap(true);
+        card.add(&text);
+        if can_undo {
+            let undo = button("Undo", Action::Secondary);
+            let source = self.archive.clone();
+            undo.connect_clicked(move |_| {
+                if let Some(source) = source.upgrade() {
+                    source.grab_focus();
+                    source.emit_clicked();
+                }
+            });
+            card.add(&undo);
+        }
+        self.slot.add(&card);
+        card.show_all();
+        // Dismiss only this toast, even if a different task finished meanwhile.
+        let weak = card.downgrade();
+        let toasts = self.clone();
+        glib::timeout_add_local_once(Duration::from_secs(6), move || {
+            if let Some(card) = weak.upgrade() {
+                toasts.dismiss(card.upcast_ref());
+            }
+        });
+    }
+}
+
+fn update_count(count: &gtk::Label, total: usize) {
+    count.set_text(&total.to_string());
+    if let Some(a) = count.accessible() {
+        a.set_name(&format!("Notifications, {total}"));
+    }
+}
+
+fn notifications(add: &gtk::Button, stack: &gtk::Box, count: &gtk::Label, slot: &Toasts) {
     let stack = stack.clone();
     let count = count.clone();
     let slot = slot.clone();
@@ -118,7 +153,9 @@ fn notifications(add: &gtk::Button, stack: &gtk::Box, count: &gtk::Label, slot: 
         let (symbol, title, action, result) = NOTICES[id];
         let card = styled(row(), "feedback-glass");
         card.add(&icon(symbol));
-        card.pack_start(&label(title, "kanso-body-medium"), true, true, 0);
+        let heading = label(title, "kanso-body-medium");
+        heading.set_line_wrap(true);
+        card.pack_start(&heading, true, true, 0);
         let accept = button(action, Action::Secondary);
         let close = icon_button("window-close-symbolic", "Dismiss notification");
         for control in [&accept, &close] {
@@ -131,14 +168,22 @@ fn notifications(add: &gtk::Button, stack: &gtk::Box, count: &gtk::Label, slot: 
             control.connect_clicked(move |_| {
                 if let Some(item) = item.upgrade() {
                     let parent = item.parent().unwrap().downcast::<gtk::Box>().unwrap();
-                    if let Some(add) = origin.upgrade() {
-                        add.grab_focus();
-                    }
+                    let position = parent.children().iter().position(|w| w == &item).unwrap();
                     inbox.borrow_mut().dismiss(id);
                     parent.remove(&item);
-                    count.set_text(&parent.children().len().to_string());
+                    let cards = parent.children();
+                    update_count(&count, cards.len());
+                    if let Some(next) = cards.get(position).or_else(|| cards.last()) {
+                        next.child_focus(if acted {
+                            gtk::DirectionType::TabForward
+                        } else {
+                            gtk::DirectionType::TabBackward
+                        });
+                    } else if let Some(add) = origin.upgrade() {
+                        add.grab_focus();
+                    }
                     if acted {
-                        toast(&slot, result, None);
+                        slot.show(result, false);
                     }
                 }
             });
@@ -146,29 +191,53 @@ fn notifications(add: &gtk::Button, stack: &gtk::Box, count: &gtk::Label, slot: 
         }
         stack.add(&card);
         stack.reorder_child(&card, 0);
-        count.set_text(&stack.children().len().to_string());
+        update_count(&count, stack.children().len());
         card.show_all();
     });
     add.emit_clicked();
 }
 
-fn task(name: &str, busy: &str, done: &'static str, slot: &gtk::Box) -> gtk::Button {
+fn task(
+    name: &str,
+    busy: &str,
+    done: &'static str,
+    slot: &Toasts,
+    fallback: &gtk::Button,
+) -> gtk::Button {
     let start = styled(button(name, Action::Secondary), "feedback-task");
+    if let Some(a) = start.accessible() {
+        a.set_name(name);
+    }
     let faces = gtk::Stack::new();
     faces.set_halign(gtk::Align::Center);
-    let ready = body(name);
+    let ready = label(name, "kanso-body-medium");
     ready.set_xalign(0.5);
     faces.add_named(&ready, "ready");
     let working = row();
     let spinner = gtk::Spinner::new();
     working.add(&spinner);
-    working.add(&body(busy));
+    working.add(&label(busy, "kanso-body-medium"));
     faces.add_named(&working, "busy");
     start.remove(&start.child().unwrap());
     start.add(&faces);
-    let slot = slot.downgrade();
+    let slot = slot.clone();
+    let fallback = fallback.downgrade();
+    let busy = busy.to_owned();
     start.connect_clicked(move |b| {
+        let focused = b.is_focus();
         b.set_sensitive(false);
+        if focused
+            && !b
+                .parent()
+                .is_some_and(|parent| parent.child_focus(gtk::DirectionType::TabForward))
+        {
+            if let Some(fallback) = fallback.upgrade() {
+                fallback.grab_focus();
+            }
+        }
+        if let Some(a) = b.accessible() {
+            a.set_description(&busy);
+        }
         faces.set_visible_child_name("busy");
         let animate = b.settings().is_some_and(|s| s.is_gtk_enable_animations());
         spinner.set_visible(animate);
@@ -184,9 +253,10 @@ fn task(name: &str, busy: &str, done: &'static str, slot: &gtk::Box) -> gtk::But
                 spinner.stop();
                 faces.set_visible_child_name("ready");
                 b.set_sensitive(true);
-                if let Some(slot) = slot.upgrade() {
-                    toast(&slot, done, None);
+                if let Some(a) = b.accessible() {
+                    a.set_description("");
                 }
+                slot.show(done, false);
             }
         });
     });
@@ -211,7 +281,8 @@ pub fn page() -> gtk::Box {
     bar.add(&count);
     scene.add(&bar);
     let preview = row();
-    preview.connect_draw(landscape);
+    let backdrop = RefCell::new(None);
+    preview.connect_draw(move |area, cr| landscape(area, cr, &backdrop));
     preview.set_height_request(266);
     let slot = column(0);
     slot.set_halign(gtk::Align::Start);
@@ -226,9 +297,13 @@ pub fn page() -> gtk::Box {
     preview.add(&stack);
     scene.add(&preview);
     page.add(&scene);
+    let slot = Toasts {
+        slot,
+        archive: archive.downgrade(),
+    };
     notifications(&add, &stack, &count, &slot);
     let target = slot.clone();
-    copy.connect_clicked(move |_| toast(&target, "Link copied", None));
+    copy.connect_clicked(move |_| target.show("Link copied", false));
     let target = slot.clone();
     let archived = std::cell::Cell::new(false);
     archive.connect_clicked(move |b| {
@@ -236,11 +311,11 @@ pub fn page() -> gtk::Box {
         if archived.get() {
             b.set_label("Restore");
             state.set_text("Archived");
-            toast(&target, "Photo archived", Some(b));
+            target.show("Photo archived", true);
         } else {
             b.set_label("Archive");
             state.set_text("In library");
-            toast(&target, "Photo restored", None);
+            target.show("Photo restored", false);
         }
     });
 
@@ -291,8 +366,14 @@ pub fn page() -> gtk::Box {
     alerts.add(&grid);
     below.pack_start(&alerts, true, true, 0);
     let tasks = section("Busy controls");
-    tasks.add(&task("Sync album", "Syncing…", "Album synced", &slot));
-    tasks.add(&task("Export photo", "Exporting…", "Photo exported", &slot));
+    tasks.add(&task("Sync album", "Syncing…", "Album synced", &slot, &add));
+    tasks.add(&task(
+        "Export photo",
+        "Exporting…",
+        "Photo exported",
+        &slot,
+        &add,
+    ));
     let note = supporting("Simulated actions only. Your files stay unchanged.");
     note.set_max_width_chars(28);
     tasks.add(&note);
@@ -321,6 +402,17 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(has("Link copied"));
     click("Archive");
     assert!(has("Archived") && !has("Link copied"));
+    let action = |name: &str| {
+        buttons()
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some(name))
+            .unwrap()
+    };
+    action("Undo").grab_focus();
+    click("Copy link");
+    assert!(action("Restore").is_focus());
+    click("Restore");
+    click("Archive");
     click("Undo");
     assert!(has("In library") && has("Photo restored"));
     for _ in 0..3 {
@@ -347,11 +439,14 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     let settings = gtk::Settings::default().unwrap();
     let previous = settings.is_gtk_enable_animations();
     settings.set_property("gtk-enable-animations", false);
+    controls[0].grab_focus();
     controls[0].emit_clicked();
     assert!(!controls[0].is_sensitive() && controls[1].is_sensitive());
+    assert!(controls[1].is_focus());
     assert!(!find::<gtk::Spinner>(view.upcast_ref())[0].is_active());
     settings.set_property("gtk-enable-animations", true);
     controls[1].emit_clicked();
+    assert!(action("Notify").is_focus());
     assert!(find::<gtk::Spinner>(view.upcast_ref())[1].is_active());
     settings.set_property("gtk-enable-animations", previous);
 }

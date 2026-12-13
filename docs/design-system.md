@@ -8,11 +8,13 @@ focus without reading every label.
 These are proposed defaults for native interfaces. The reference is
 [Kanso Studio](../apps/kanso-studio/SPEC.md), an optional developer application.
 Existing apps and toolkit themes retain their current appearance.
+The [Studio review and decision list](design-system/studio-review.md)
+records which examples still need a product choice.
 
 ## Try it in three minutes
 
 1. Open **Kanso Studio → Sound**. Change devices, mute the slider and expand
-   Advanced audio. Everything uses sample data. Decide which details you
+   Advanced. Everything uses sample data. Decide which details you
    needed before opening the expander.
 2. Open **Compare** (`--page compare`). Choose the same row on both sides. The left sample
    combines a selected border, compact labels and explanatory text. The right
@@ -112,12 +114,18 @@ visible without depending on a tooltip.
 - Use flat hover, pressed and selected fills. Studio keeps feathered alternatives
   on its **Gradients** reference page. Keep labels stable between
   states. A default, a selection and keyboard focus may describe different rows.
-- Indicate keyboard focus cleanly without dashed or solid box frames: use a
-  short leading mark beside rows, checkboxes, radios, disclosures, and in the
-  leading gutter of inputs; a short centered mark under buttons and dropdowns;
-  and a soft single-color thumb glow on sliders and switches. Clear keyboard
-  cues on pointer press without disturbing activation, and preserve visibility
-  across Alt+Tab window switches.
+- Keep keyboard focus distinct from selection. Use a short leading mark
+  beside rows, selectable labels and disclosures, or inside the gutter of
+  fields, number inputs, editors and scrollable pages. Center the mark
+  under button content, including the selected calendar day. Avoid frames.
+  Light the part that moves or expresses state on other controls. Give
+  checkboxes and radios an indicator halo, dropdowns an arrow glow, sliders
+  a thumb glow and switches a track glow. The minimal scrollbar lights its
+  thumb when the sample has keyboard focus.
+- Clear keyboard cues on pointer press without disturbing activation.
+  Preserve the input method across window switches and modal dialogs.
+  Tab follows groups in reading order. Arrows navigate neighboring controls
+  or edit a control's value. Escape dismisses the innermost interaction first.
 - Use a short 120 ms fill transition. Avoid movement or resizing on hover.
 
 ## Phase 2 implementation and ownership
@@ -137,6 +145,14 @@ existing theme layers and use `choices`, `choices_with_role`, `setting`,
 and its workspace manifest in that consumer's package sources when migrating.
 Keep page layout in the application and reusable widget behavior in the
 library. Third-party apps only reflect the parts their toolkit exposes.
+
+The shared crate supplies the basic widgets, dropdowns and slider hit
+geometry. Studio still owns the [focus behavior](../apps/kanso-studio/crates/kanso-studio-ui/src/main.rs),
+[drawing helpers](../apps/kanso-studio/crates/kanso-studio-ui/src/focus.rs)
+and [gallery CSS](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css),
+including the switch face, grooved grip and indicator studies. Loading
+the shared styles alone gives a consumer only part of the Studio appearance.
+Extract approved behavior and test it outside the gallery before adoption.
 
 The desktop's active palette lives behind `~/.config/kanso/tokens.css`.
 Studio reads the corresponding mode files directly so it can preview either

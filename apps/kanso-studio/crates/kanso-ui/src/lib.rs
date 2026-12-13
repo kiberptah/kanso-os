@@ -26,6 +26,15 @@ fn pointer_feedback(widget: &gtk::Widget) {
         return;
     }
     widget.style_context().add_class("ku-pointer");
+    if let Some(button) = widget.downcast_ref::<Button>() {
+        // A busy or boundary action can become insensitive under the pointer
+        // without ever receiving a crossing event.
+        button.connect_state_flags_changed(|button, old| {
+            if (old ^ button.state_flags()).contains(gtk::StateFlags::INSENSITIVE) {
+                update_button_cursor(button);
+            }
+        });
+    }
     widget.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
     widget.connect_enter_notify_event(|widget, event| {
         if !widget.is_sensitive() {
@@ -136,8 +145,13 @@ pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> 
     for &(symbol, text) in items {
         let line = row();
         line.add(&icon(symbol));
-        line.add(&label(text, role));
+        let name = label(text, role);
+        name.set_line_wrap(true);
+        line.add(&name);
         let item = gtk::ListBoxRow::new();
+        if let Some(a) = item.accessible() {
+            a.set_name(text);
+        }
         item.add(&line);
         list.add(&item);
     }
@@ -213,7 +227,7 @@ pub fn slider(value: f64, name: &str) -> gtk::Scale {
     scale
 }
 
-fn update_header_cursor(button: &gtk::Button) {
+fn update_button_cursor(button: &gtk::Button) {
     if let Some(window) = button.event_window() {
         let cursor = gtk::gdk::Cursor::from_name(&window.display(), "pointer");
         window.set_cursor(if button.is_sensitive() {
@@ -238,8 +252,20 @@ pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
         }
     });
     if let Some(button) = &header {
-        button.connect_realize(update_header_cursor);
-        button.connect_state_flags_changed(|button, _| update_header_cursor(button));
+        button.connect_realize(update_button_cursor);
+        button.connect_state_flags_changed(|button, _| update_button_cursor(button));
+        let parent = combo.downgrade();
+        button.connect_realize(move |button| {
+            let Some(combo) = parent.upgrade() else {
+                return;
+            };
+            if let (Some(a), Some(name)) = (
+                button.accessible(),
+                combo.accessible().and_then(|a| a.accessible_name()),
+            ) {
+                a.set_name(&name);
+            }
+        });
     }
     for option in options {
         combo.append_text(option);
@@ -282,15 +308,7 @@ pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
                     }
                 });
             }
-            // GTK anchors this menu at the combo midpoint and computes an
-            // offset from the active row before each show. Replace it before
-            // positioning, keeping GTK's keyboard handling and input grab.
-            menu.connect_show(|menu| {
-                if let Some(anchor) = menu.attach_widget() {
-                    let height = anchor.allocated_height();
-                    menu.set_rect_anchor_dy(height - height / 2);
-                }
-            });
+            menu.connect_show(position_menu);
         }
     }
     // GTK uses PRELIGHT for the moving cursor. Mark the committed value
@@ -299,6 +317,35 @@ pub fn menu(options: &[&str]) -> gtk::ComboBoxText {
     combo.connect_popup_shown_notify(mark_selection);
     combo.set_active(Some(0));
     combo
+}
+
+// GTK anchors the menu at the combo midpoint. Flipping that anchor alone
+// covers the trigger on Wayland, so choose the joining edge before mapping.
+fn position_menu(menu: &gtk::Menu) {
+    let Some(anchor) = menu.attach_widget() else {
+        return;
+    };
+    let height = anchor.allocated_height();
+    let popup = menu.preferred_height().1;
+    let above = anchor.toplevel().is_some_and(|window| {
+        anchor
+            .translate_coordinates(&window, 0, 0)
+            .is_some_and(|(_, top)| {
+                top >= popup && window.allocated_height() - top - height < popup
+            })
+    });
+    for style in [menu.style_context(), anchor.style_context()] {
+        if above {
+            style.add_class("ku-above");
+        } else {
+            style.remove_class("ku-above");
+        }
+    }
+    menu.set_rect_anchor_dy(if above {
+        -popup - height / 2
+    } else {
+        height - height / 2
+    });
 }
 
 fn mark_selection(combo: &gtk::ComboBoxText) {

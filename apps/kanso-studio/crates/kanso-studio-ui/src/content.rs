@@ -46,6 +46,10 @@ fn file_row(id: usize) -> gtk::ListBoxRow {
     size.set_xalign(1.);
     line.add(&size);
     let item = gtk::ListBoxRow::new();
+    if let Some(a) = item.accessible() {
+        a.set_name(file.name);
+        a.set_description(&format!("{}, {}", file.kind, file.size()));
+    }
     item.add(&line);
     item
 }
@@ -63,6 +67,8 @@ struct Browser {
     rows: Vec<gtk::ListBoxRow>,
     headers: Vec<(Sort, gtk::Button)>,
     states: gtk::Stack,
+    reload: gtk::Button,
+    loading: Cell<Option<glib::SourceId>>,
     selected: Cell<usize>,
     thumbnail: gtk::Image,
     count: gtk::Label,
@@ -74,6 +80,10 @@ struct Browser {
 
 impl Browser {
     fn show_folder(&self, preserve: bool) {
+        if let Some(timer) = self.loading.take() {
+            timer.remove();
+        }
+        self.reload.set_sensitive(true);
         let library = self.library.borrow();
         let ids = library.items();
         self.count.set_text(&format!("{} files", ids.len()));
@@ -85,6 +95,15 @@ impl Browser {
                 "pan-up-symbolic"
             };
             button.set_image((*sort == library.sort).then(|| icon(arrow)).as_ref());
+            if let Some(a) = button.accessible() {
+                a.set_description(if *sort != library.sort {
+                    "Sort ascending"
+                } else if library.descending {
+                    "Sorted descending"
+                } else {
+                    "Sorted ascending"
+                });
+            }
         }
         // Reorder the original rows so their focus marks and gradient bindings survive.
         if let Some(selected) = self.table.selected_row() {
@@ -156,14 +175,13 @@ fn placeholders() -> gtk::Box {
 pub fn page() -> gtk::Box {
     let page = row();
     page.set_spacing(SECTION);
-    let tree = column(GAP);
-    tree.set_width_request(195);
+    let tree = styled(column(GAP), "library-tree");
     let folders = |range: std::ops::Range<usize>| {
         let entries = FOLDERS[range]
             .iter()
             .map(|(name, _)| ("folder-symbolic", *name))
             .collect::<Vec<_>>();
-        let list = crate::focus::choices(&entries, 0);
+        let list = styled(crate::focus::choices(&entries, 0), "library-folders");
         list.set_margin_start(18);
         list.set_selection_mode(gtk::SelectionMode::Single);
         list
@@ -239,7 +257,11 @@ pub fn page() -> gtk::Box {
     let details = column(6);
     panel.pack_start(&details, true, true, 0);
     let filename = label("", "kanso-body-medium");
-    details.add(&filename);
+    let summary = row();
+    summary.pack_start(&filename, true, true, 0);
+    let reset = button("Restore tags", Action::Secondary);
+    summary.add(&reset);
+    details.add(&summary);
     let chips = row();
     let mut tags = vec![];
     for _ in 0..3 {
@@ -256,9 +278,6 @@ pub fn page() -> gtk::Box {
     let no_tags = supporting("No tags");
     no_tags.set_no_show_all(true);
     chips.add(&no_tags);
-    let reset = button("Restore tags", Action::Secondary);
-    reset.set_halign(gtk::Align::End);
-    chips.pack_start(&reset, true, true, 0);
     details.add(&chips);
     files.add(&disclosure("File details", &panel));
     states.add_named(&files, "files");
@@ -281,6 +300,8 @@ pub fn page() -> gtk::Box {
         rows,
         headers,
         states,
+        reload,
+        loading: Cell::new(None),
         selected: Cell::new(0),
         thumbnail,
         count,
@@ -364,19 +385,34 @@ pub fn page() -> gtk::Box {
         }
     });
     browser.show_folder(false);
-    reload.connect_clicked(move |button| {
+    let weak = Rc::downgrade(&browser);
+    let branches = [trips.downgrade(), saved.downgrade()];
+    let tree = tree.downgrade();
+    browser.reload.connect_clicked(move |button| {
+        let Some(browser) = weak.upgrade() else {
+            return;
+        };
+        if button.is_focus() {
+            if let Some(row) = branches
+                .iter()
+                .find_map(|branch| branch.upgrade()?.selected_row())
+                .filter(|row| row.is_mapped())
+            {
+                row.grab_focus();
+            } else if let Some(tree) = tree.upgrade() {
+                tree.child_focus(gtk::DirectionType::TabForward);
+            }
+        }
         browser.states.set_visible_child_name("loading");
         button.set_sensitive(false);
-        let source = button.downgrade();
-        let weak = Rc::downgrade(&browser);
-        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
-            if let (Some(b), Some(source)) = (weak.upgrade(), source.upgrade()) {
-                source.set_sensitive(true);
-                if b.states.visible_child_name().as_deref() == Some("loading") {
-                    b.show_folder(true);
-                }
+        let weak = weak.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            if let Some(b) = weak.upgrade() {
+                b.loading.take();
+                b.show_folder(true);
             }
         });
+        browser.loading.set(Some(timer));
     });
     page
 }
@@ -435,7 +471,9 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     button("Restore tags").emit_clicked();
     assert!(remove("Dusk").parent().unwrap().is_visible());
     let reload = button("Reload");
+    reload.grab_focus();
     reload.emit_clicked();
+    assert!(saved.selected_row().unwrap().is_focus());
     assert_eq!(states.visible_child_name().as_deref(), Some("loading"));
     let wait = glib::MainLoop::new(None, false);
     let finish = wait.clone();
@@ -447,6 +485,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     reload.emit_clicked();
     assert_eq!(states.visible_child_name().as_deref(), Some("loading"));
     choose(saved, 1);
+    assert!(reload.is_sensitive());
     assert_eq!(states.visible_child_name().as_deref(), Some("empty"));
     let sections = find::<gtk::Expander>(view.upcast_ref());
     sections[0].set_expanded(false);

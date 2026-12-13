@@ -24,8 +24,9 @@ No production app migration or global theme installation belongs in this phase.
    and level stay in sync, and reveal additional controls on demand.
 3. Switch Dark/Light, change text size, compare interaction states and tab
    through the controls. Both the selected row and keyboard focus are legible.
-4. Edit CSS in the lab or save a watched file. A bad rule shows an error
-   and retains the last valid preview. Reset the experiment without restarting.
+4. Edit CSS in the lab or save a watched file. A bad property reports the
+   editor or file line, counting from one. The active theme and preview
+   remain in sync with the last valid rules. Fix the rule without restarting.
 5. Exercise the gallery at 1280 × 720 and inspect scrolling at large text
    sizes. No page needs a running audio server. Studio stays off the ISO list.
 
@@ -36,6 +37,20 @@ in a GTK session to include the offscreen interaction test. For a live experimen
 use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
+
+## Gallery layout
+
+The initial size is up to 1024 × 740, with room for a titlebar and panel on
+short displays. At 1280 × 720 with system text at Google Sans 10, each
+page fits with optional sections in their initial state. At 850 × 720
+with normal text and 1024 × 720 with 150% text, pages can scroll vertically.
+Check that no page requires horizontal scrolling. Long sidebar labels wrap.
+Specialized inputs stacks its columns when needed and keeps existing edits.
+At 90% and 150%, the corresponding zoom button becomes unavailable.
+If it held focus, focus moves to the percentage button.
+
+On Buttons the state chart is a fixed reference. Moving or pressing the
+pointer over a sample must leave it unchanged. Use Actions for live input.
 
 ## Sidebar
 
@@ -72,7 +87,8 @@ Horizontal directions mirror in a right-to-left layout.
 
 Tab and Shift+Tab cycle through the sidebar, header, current page and
 theme controls in opposite directions. Each list contributes one stop.
-Check that cycling leaves the page unchanged. Skip disabled controls,
+Finish each column in reading order with Tab. Arrow keys move between
+visual neighbors. Check that cycling leaves the page unchanged. Skip disabled controls,
 filtered rows and collapsed sections. On Compare, cross between matching
 rows without changing the other list's selection, then reverse direction.
 On Overlays, check that Escape closes the volume popover first and that
@@ -101,7 +117,7 @@ Tab through the gallery in Dark and Light at 100% and 150%. Checkboxes
 and radio buttons on Selection show a halo around the indicator.
 Selectable token names and disclosure headings use the same leading mark
 as rows. Expand a section and keep the mark beside
-its heading. Inputs, search, the CSS editor and scrollable pages place
+its heading. Inputs, number fields, search, the CSS editor and scrollable pages place
 the mark in their leading gutter, clear of the caret and selected text.
 
 Check both switch positions for keyboard glow. Buttons,
@@ -161,7 +177,9 @@ and two-line rows to grow beyond their 40px and 56px minimum heights.
 
 Check that Name and Profile align. Adjust Volume limit, disable it and
 re-enable it without losing the percentage. Filter devices and check flat
-selection on both device lists. On Settings examples, adjust Brightness,
+selection on both device lists. An unmatched search explains the empty list.
+Escape clears the search and keeps focus there. Escape again returns to the
+sidebar. On Settings examples, adjust Brightness,
 change Power mode and disable Notification banners. The message preview
 setting should become insensitive and retain its value when enabled again.
 
@@ -174,8 +192,10 @@ Clear Name to verify the error border still appears while editing.
 
 Profile should catch light at the top and cast a shallow shadow. Hover lifts it, pressing
 removes the shadow and disabling it leaves it flat. Open Profile with the first,
-middle and last options selected. The list starts at the same bottom edge
-of the visible button each time. The arrow points up while open and down
+middle and last options selected. The list joins the same edge of the
+button for each selection. When space below is limited, it opens above
+if it fits there. Verify the joining edges are square and the trigger
+stays visible in both positions. The arrow points up while open and down
 after dismissal. Check for one continuous fill with rounded outer corners,
 no dividing line and no underlying text. Move to another option. The check
 stays on the saved value until activation.
@@ -213,7 +233,9 @@ keyboard cue.
 ## Pointer feedback
 
 In both themes, hover over enabled buttons, dropdown triggers, switches,
-checkboxes and radios for a hand cursor. Sliders show an open hand only over the round
+number steppers, checkboxes and radios for a hand cursor. The hand clears
+when an action becomes unavailable under a stationary pointer.
+Sliders show an open hand only over the round
 handle. The track keeps the default arrow. Press either to start dragging
 with a closed hand, then release to restore the cursor at that position.
 Press in the outer padding above and below the track. When GTK leaves
@@ -298,8 +320,11 @@ Run `--page dialogs` at 1280 × 720 in Dark and Light. Open Preferences,
 Rename and Delete as transient windows, then turn on the attachment switch
 and repeat as top-aligned sheets. Verify the gallery dims, keyboard focus
 stays inside the dialog and Escape or Cancel restores the opening button.
+Open by keyboard and verify the focus cue follows into the dialog and back.
+Click the shaded backdrop of a Rename sheet. The file name keeps focus.
 Delete defaults to Cancel and only simulates deletion. Rename rejects blank
-names. Saved preferences and names persist only within the running preview.
+names with an inline explanation. Saved preferences and names persist only
+within the running preview.
 
 ## Feedback and notifications
 
@@ -309,6 +334,8 @@ Undo restores the photo, and Restore works even after the toast expires.
 Press Notify repeatedly. Three distinct cards fit alongside Undo. Repeated
 events move to the front. Dismiss removes one card and updates the count.
 Favorite, Join and Save also confirm the action with a toast.
+If Undo holds focus when the toast expires or is replaced, focus returns
+to Restore. Removing a card moves focus to the next available card or Notify.
 
 Compare the four labeled inline alerts. Start Sync album and Export photo
 together. Each button shows its own busy state for three seconds. With
@@ -328,7 +355,9 @@ Coast and Favorites.
 
 Open Inbox for the empty state. Browse Coast reopens both parent sections.
 Reload shows static placeholders for 1.5 seconds, including with animations
-off. Switching folders during loading keeps the new selection. All files,
+off. Switching folders during loading cancels the pending refresh and
+immediately enables Reload. Move through both branches with Up and Down
+and check that entering a folder selects it. All files,
 folders and tag changes exist only in the preview.
 
 ## Window-level elements
