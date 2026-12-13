@@ -332,6 +332,25 @@ Reload shows static placeholders for 1.5 seconds, including with animations
 off. Switching folders during loading keeps the new selection. All files,
 folders and tag changes exist only in the preview.
 
+## Window-level elements
+
+Open `--page windows` at 1280 × 720 in Dark and Light. Use the Pictures
+and Trips breadcrumbs to browse folders. Open Peaks and try the grouped
+Back and Forward buttons. Choosing a different folder after going back
+starts a new route. Each folder remembers its selected photo.
+
+Drag the divider or Tab to it and press Left and Right. Both panes must
+remain usable. Drag a photo onto the album cover and check the floating
+thumbnail, accent outline and drop prompt. Leaving the target, dropping
+outside or pressing Escape leaves the cover unchanged. Dragging the
+current cover shows why it cannot be applied again.
+
+Select a photo and use Set cover or press Enter. A check
+marks the cover across folders. Undo and Redo change only the cover.
+Switch between Active and Inactive to compare the frame, controls and
+shadow without losing the selection or split position. Reset restores
+the initial view. All images and edits stay inside this preview.
+
 ## Specialized inputs
 
 Open `--page specialized` in Dark and Light at 1280 × 720. Type a seat

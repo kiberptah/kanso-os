@@ -14,6 +14,14 @@ fn rows(widget: &Widget) -> Rows {
     if !widget.is_mapped() || !widget.is_sensitive() {
         return vec![];
     }
+    if let Some(pane) = widget.downcast_ref::<gtk::Paned>() {
+        let mut result = pane.child1().map_or_else(Vec::new, |w| rows(&w));
+        result.push(vec![widget.clone()]);
+        if let Some(right) = pane.child2() {
+            result.extend(rows(&right));
+        }
+        return result;
+    }
     // GtkGrid enumerates children in reverse attachment order. The calendar
     // has one row of navigation buttons and a single stop for the selected day.
     if let Some(grid) = widget
@@ -140,6 +148,7 @@ fn command(event: &EventKey, direction: gtk::TextDirection) -> Option<Command> {
 
 fn uses_arrows(w: &Widget, cmd: Command) -> bool {
     w.is::<gtk::Scale>()
+        || (w.is::<gtk::Paned>() && matches!(cmd, In | Out))
         || w.is::<gtk::SpinButton>()
         || w.style_context().has_class("date-day")
         || w.is::<gtk::TextView>()
@@ -318,6 +327,12 @@ pub fn install(
         let Some(current) = window.focused_widget() else {
             return Propagation::Proceed;
         };
+        if current
+            .ancestor(gtk::Stack::static_type())
+            .is_some_and(|s| s.style_context().has_class("album-dragging"))
+        {
+            return Propagation::Proceed;
+        }
         if !matches!(cmd, Tab | BackTab) && current.style_context().has_class("shortcut-recording")
         {
             return Propagation::Proceed;

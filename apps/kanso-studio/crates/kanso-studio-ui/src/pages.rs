@@ -25,6 +25,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "dialogs" => crate::dialogs::page(),
         "feedback" => crate::feedback::page(),
         "content" => crate::content::page(gradients),
+        "windows" => crate::windows::page(gradients),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),

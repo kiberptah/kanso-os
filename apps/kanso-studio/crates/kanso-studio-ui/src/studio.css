@@ -675,3 +675,56 @@ window.keyboard-focus button.ku-button.date-day.chosen:focus {
 }
 button.ku-button.color-choice { min-width: 36px; padding: 0; }
 button.ku-button.shortcut-recording { background-color: @kanso_accent_hover; color: @kanso_accent_text; }
+
+/* Window-level elements */
+.album-frame {
+    border: 1px solid @kanso_border_hi;
+    border-radius: 16px;
+    background-color: @kanso_bg_elevated;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 8px 18px -5px @kanso_shadow, 0 2px 6px @kanso_bg_recessed;
+}
+.album-bar {
+    padding: 14px 18px;
+    border-radius: 15px 15px 0 0;
+    background-image: linear-gradient(165deg, @kanso_control_bg, @kanso_bg_recessed);
+    box-shadow: inset 0 -1px @kanso_border;
+}
+.album-tools {
+    padding: 2px;
+    background: @kanso_bg_recessed;
+    border-radius: 11px;
+    box-shadow: inset 0 1px 3px @kanso_bg_recessed, 0 1px @kanso_top_bevel;
+}
+.album-tools button.ku-button:disabled { background-color: transparent; opacity: 0.6; }
+.album-path button.ku-button { padding: 0 9px; color: @kanso_fg_muted; }
+.album-path button.ku-button:hover { color: @kanso_fg; }
+.album-current { padding: 0 9px; }
+.album-pane { padding: 20px; }
+.album-pane list.ku-choices row { padding: 10px 12px; margin: 2px 0; border-radius: 11px; }
+button.ku-button.album-folder { min-height: 48px; }
+.album-folder image { color: @kanso_accent_text; }
+paned.album-split { outline: none; }
+paned.album-split > separator {
+    min-width: 13px;
+    border: 0;
+    background: linear-gradient(@kanso_border_hi, @kanso_border_hi) center / 3px 36px no-repeat,
+        linear-gradient(@kanso_border, @kanso_border) center / 1px 100% no-repeat;
+}
+paned.album-split > separator:hover, paned.album-split > separator:active,
+window.keyboard-focus paned.album-split:focus > separator {
+    background: linear-gradient(@kanso_accent, @kanso_accent) center / 3px 36px no-repeat,
+        radial-gradient(ellipse closest-side, @kanso_accent_hover, transparent) center / 13px 70px no-repeat,
+        linear-gradient(@kanso_accent_edge, @kanso_accent_edge) center / 1px 100% no-repeat;
+}
+.album-image { border-radius: 10px; }
+.album-pane list.ku-choices row image.album-check { color: @kanso_accent_text; }
+.album-target.ready .album-image { box-shadow: 0 0 0 3px @kanso_accent, 0 0 12px @kanso_accent_hover; }
+.album-target.reject .album-image { box-shadow: 0 0 0 3px @kanso_urgent; }
+.album-target.ready label { color: @kanso_accent_text; }
+.album-target.reject label { color: @kanso_urgent; }
+.album-frame.inactive, window:backdrop .album-frame {
+    border-color: @kanso_border;
+    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 2px 5px @kanso_bg_recessed;
+}
+.album-frame.inactive .album-bar, window:backdrop .album-bar { opacity: 0.60; }
+.album-frame.inactive .album-pane, window:backdrop .album-pane { opacity: 0.76; }

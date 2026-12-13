@@ -83,6 +83,7 @@ pub fn verify_coverage(widget: &gtk::Widget) {
             || (widget.is::<gtk::TextView>() && style.has_class("studio-editor"))
             || (widget.is::<gtk::Scale>() && style.has_class("ku-scale"))
             || (widget.is::<gtk::Switch>() && style.has_class("ku-switch"))
+            || (widget.is::<gtk::Paned>() && style.has_class("album-split"))
             || widget.is::<gtk::ScrolledWindow>();
         assert!(covered, "Missing Studio keyboard cue on {}", widget.type_());
     }

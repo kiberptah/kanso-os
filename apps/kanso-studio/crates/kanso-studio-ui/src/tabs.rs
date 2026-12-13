@@ -53,14 +53,15 @@ fn populate(grid: &gtk::Grid, group: usize, view: usize) {
 }
 
 // Paint below the native radio labels so movement never changes hit targets.
-fn sliding_face(strip: &gtk::Box) {
+pub(super) fn sliding_face(strip: &gtk::Box) {
+    let count = strip.children().len() as f64;
     let pos = Rc::new(Cell::new(0.0_f64));
     let current = pos.clone();
     strip.connect_draw(move |strip, cr| {
         let style = strip.style_context();
-        let width = f64::from(strip.allocated_width()) / 3.;
+        let width = f64::from(strip.allocated_width()) / count;
         let index = if strip.direction() == gtk::TextDirection::Rtl {
-            2. - current.get()
+            count - 1. - current.get()
         } else {
             current.get()
         };

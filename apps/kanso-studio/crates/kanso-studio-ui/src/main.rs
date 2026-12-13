@@ -13,6 +13,7 @@ mod progress;
 mod settings;
 mod specialized;
 mod tabs;
+mod windows;
 
 use clap::Parser;
 use gtk::prelude::*;
@@ -74,6 +75,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "Feedback and notifications",
     ),
     ("content", "folder-symbolic", "Content and organization"),
+    ("windows", "view-dual-symbolic", "Window-level elements"),
     ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
@@ -536,7 +538,7 @@ mod tests {
         assert!(Args::try_parse_from(["studio", "--mode", "missing"]).is_err());
     }
 
-    fn keyboard(
+    pub(super) fn keyboard(
         window: &gtk::OffscreenWindow,
     ) -> impl Fn(gdk::EventType, gdk::keys::Key, gdk::ModifierType) {
         use glib::translate::ToGlibPtr;
@@ -790,6 +792,7 @@ mod tests {
             "dialogs",
             "feedback",
             "content",
+            "windows",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
@@ -830,6 +833,9 @@ mod tests {
                 assert!(entry.selection_bounds().is_none());
                 assert!(window.focused_widget().is_none());
                 set_active(&window, false);
+            }
+            if id == "windows" {
+                windows::verify(&view);
             }
             if id == "content" {
                 content::verify(&view);
