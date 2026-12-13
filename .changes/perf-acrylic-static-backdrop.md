@@ -1,0 +1,1 @@
+Reuse unchanged backgrounds behind active maximized windows such as Firefox during video playback. Refresh the background when other windows change and preserve the pixels visible through rounded corners.

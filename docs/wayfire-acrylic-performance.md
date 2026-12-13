@@ -64,15 +64,19 @@ Those counts cover the full sequence including panels. They do not measure
 peak VRAM usage. Other allocations, including the foreground textures,
 remain separate.
 
-## Remaining cost
+## Why 1.75 still blurred windows behind Firefox
 
-Maximized Firefox uses Kanso's solid backing. Its video frame in this test
-also produced damage at the header and screen edges. That damage exceeded
-the strictly opaque interior, so the six windows behind it still ran six
-Kawase draws each. Skipping empty foreground passes reduced work, but
-skipping those backdrops unconditionally could break transparent edges
-or a docked popup. Any further culling needs to account for each visible
-edge and the blur samples it reads from neighboring pixels.
+The playback trace showed a repaint from y = 86 to the bottom of the
+display. Firefox declared its content opaque starting at y = 87. The
+one-row overlap prevented the direct opaque path. The blur plugin also
+expanded the repaint by 108 pixels into the title bars of lower windows
+before it knew which layers were covered. Firefox itself used a solid
+backing. The 36 Kawase draws belonged to the six windows underneath.
+
+Subtracting the opaque interior alone left separated strips along the
+edges. Taking the bounding rectangle of those strips still covered most
+of the screen. A second prototype narrowed the sample area but increased
+the number of scissor draws and the time spent submitting them.
 
 The Super+Tab zoom still resizes and repaints live transformed windows.
 These measurements do not establish an additional zoom speedup or rule
@@ -80,7 +84,7 @@ out a first-frame stall at presentation. Investigating that would require
 tracking GPU completion and actual presentation intervals after a cold
 start on a physical output.
 
-## Measurement method
+## Measurement method for 1.74 and 1.75
 
 The comparison used a private headless Wayfire output at 1920 × 1080,
 60 Hz on an RTX 3070 with the GLES2 renderer, Pixdecor and Kanso's Kawase
@@ -120,3 +124,59 @@ up to two 8-bit channel values. The new blend clipping and fully covered
 repaint shortcuts are disabled at fractional scales. A separate box-blur
 spot check also showed small run-to-run variation. Pixel equality claims
 here apply to the default Kawase tests at integer scale.
+
+## Static backdrops in 1.76
+
+The new fast path applies to an active, maximized view with solid backing
+when it is changing on its own output. It requires the main SDR framebuffer
+at integer scale with normal orientation. It bypasses transformed views,
+nested passes, subbuffers and active compositor grabs. It also stays off
+when Wayfire's optional opaque visibility workaround is enabled.
+
+The render instance observes damage from scene nodes outside its foreground
+subtree. Output damage alone cannot reveal an update entirely inside an
+already changing video rectangle. A scene update forces a new traversal.
+After any such change, or a change to the repaint rectangles, the first
+frame renders normally. On a repeat, the plugin saves the background just
+before drawing the foreground, provided a lower layer actually ran blur
+in that pass. Subsequent matching frames restore those pixels and composite
+the current foreground, including the antialiased edges. Layers above the
+window still draw normally. Frame callback delivery is unchanged.
+
+This trades one output-sized auxiliary buffer per qualifying render
+instance for fewer draw calls. A 32-bit 1080p buffer holds about 7.9 MiB,
+and a 4K one holds about 31.6 MiB. The copy only covers the requested
+rectangles. A continuously changing background prevents reuse. The cache
+is discarded with the render instance or when it takes a different path.
+
+### Follow-up measurements
+
+We compared the packaged plugins in the same isolated 1080p RTX 3070
+setup. The first run used the original test page, which updates the
+window title five times per second to report playback progress. Each
+build had six Super+Tab selections in A/B/B/A order. A second run held
+the title fixed and made two selections per build. Playback samples
+include only frames with a foreground draw in the settled interval.
+Times below measure submission, in milliseconds.
+
+| Scenario | 1.75 median (p95) | 1.76 median (p95) | Frames with zero Kawase draws in 1.76 |
+| --- | ---: | ---: | ---: |
+| Firefox video, changing title | 0.81 (1.06) | 0.31 (0.94) | 192 of 286 |
+| Firefox video, fixed title | 0.85 (1.10) | 0.30 (0.43) | 96 of 96 |
+| Selection zoom, changing title | 3.35 (5.10) | 3.38 (5.24) | No cache during transforms |
+
+All 284 changing-title and 94 fixed-title playback frames on 1.75
+performed 36 Kawase draws. A title update changes the repaint rectangles,
+so some frames on 1.76 still run all 36 draws. These data show a playback
+improvement. The zoom results remain within run-to-run variation.
+
+A separate GTK fixture used six glass windows and a maximized solid-backed
+window with transparent corner pixels. We changed the color of a layer-shell
+background, animated it while the foreground updated, stopped it, opened
+and closed a panel popup, and switched between floating and maximized.
+The nine sets of pre-commit frame checksums matched on both NVIDIA and AMD
+at 100% scale. Continuous background animation and floating mode kept all
+36 blur draws. With the background still, the popup retained its six draws
+and the 36 lower draws disappeared. At 125% scale the cache stayed off.
+Eight scenes matched immediately. The popup matched in an isolated repeat
+with extra time for the work area to settle.

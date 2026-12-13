@@ -637,6 +637,50 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("(damage ^ info.surface_opaque).empty()", cull)
         self.assertEqual(patch.count("cull_covered_repaint(damage, target, opaque_info);"), 2)
 
+    def test_maximized_backdrop_invalidates_on_independent_scene_changes(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+        cache = code.split("struct backdrop_t", 1)[1].split("bool can_reuse_backdrop", 1)[0]
+        # A simultaneous background commit can be fully contained in the
+        # video damage. Comparing the output rectangles alone is insufficient.
+        self.assertIn("connection_t<node_damage_signal> on_damage", cache)
+        self.assertIn("connection_t<root_node_update_signal> on_update", cache)
+        self.assertIn("if (node == foreground)", cache)
+        self.assertIn("node->connect(&on_damage)", cache)
+        self.assertIn("observe(ch.get(), foreground)", cache)
+        prepare = cache.split("bool prepare(", 1)[1].split("void transfer(", 1)[0]
+        self.assertIn("on_damage.disconnect()", prepare)
+        self.assertIn("observe(root, foreground)", prepare)
+        self.assertIn("dirty || geometry != target.geometry", prepare)
+        self.assertIn("!pixman_region32_equal(pixels.to_pixman(), region.to_pixman())", prepare)
+        self.assertLess(prepare.index("valid = false;"), prepare.index("? RESTORE : CAPTURE"))
+        self.assertIn("valid && (buffer.get_size() == target.get_size())", prepare)
+
+    def test_maximized_backdrop_only_captures_after_lower_blur_on_the_main_output(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+        eligible = code.split("bool can_reuse_backdrop(", 1)[1].split("void schedule_instructions", 1)[0]
+        for guard in (
+            "!info.valid || info.has_identity_2d",
+            "!target.is_integer_scale() || target.subbuffer",
+            "target.wl_transform != WL_OUTPUT_TRANSFORM_NORMAL",
+            "_shown_on->is_hdr()",
+            "self->cached_damage.empty() || stack.size() != 1",
+            "stack.back().first->get_target().get_buffer() != target.get_buffer()",
+            "tiled_edges == wf::TILED_EDGES_ALL",
+            "view == wf::get_core().seat->get_active_view()",
+            "can_activate_plugin(wf::CAPABILITY_MANAGE_COMPOSITOR)",
+            "get_target_framebuffer().get_buffer() == target.get_buffer()",
+        ):
+            self.assertIn(guard, eligible)
+        self.assertIn("!use_opaque_optimizations && can_reuse_backdrop(target, opaque_info)", code)
+        transfer = code.split("struct backdrop_t", 1)[1].split("bool can_reuse_backdrop", 1)[0]
+        self.assertLess(transfer.index("state.last_blur_pass_id != id"), transfer.index("buffer.allocate("))
+        self.assertIn("get_active_render_pass_state().last_blur_pass_id = cur_pass_id;", code)
+        # Restore the lower scene before applying this frame's solid backing.
+        draw = code.split("if (this->opaque_backing_pass)", 1)[1]
+        self.assertLess(draw.index("backdrop->transfer(data)"), draw.index("render_solid_opaque("))
+
     def test_acrylic_preserves_blur_samples_when_clipping_the_blend(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
         code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
