@@ -564,15 +564,23 @@ button.ku-button.feedback-task:disabled spinner {
 .library-size { min-width: 92px; }
 .library-head button.ku-button { padding: 0; color: @kanso_fg_muted; }
 .library-head button image { color: @kanso_accent_text; }
-button.ku-button.library-tag {
+.library-tag {
     background: @kanso_accent_subtle;
     color: @kanso_accent_text;
-    padding: 0 12px;
+    padding: 4px;
+    min-height: 28px;
     border-radius: 18px;
 }
-button.ku-button.library-tag image { margin-left: 6px; }
-button.ku-button.library-tag:hover { background: @kanso_accent_hover; }
-button.ku-button.library-tag:active { background: @kanso_pressed; }
+.library-tag > label { margin-left: 8px; }
+.library-tag:dir(rtl) > label { margin-left: 0; margin-right: 8px; }
+.library-tag button.ku-button.ku-icon {
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 50%;
+    color: @kanso_accent_text;
+}
+.library-tag button.ku-button:hover { background: @kanso_accent_hover; }
+.library-tag button.ku-button:active { background: @kanso_pressed; }
 .library-skeleton { background: @kanso_border; border-radius: 8px; }
 .library-thumb {
     min-width: 76px;

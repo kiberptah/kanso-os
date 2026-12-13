@@ -51,6 +51,12 @@ fn file_row(id: usize) -> gtk::ListBoxRow {
     item
 }
 
+struct Tag {
+    pill: gtk::Box,
+    text: gtk::Label,
+    remove: gtk::Button,
+}
+
 struct Browser {
     library: RefCell<Library>,
     heading: gtk::Label,
@@ -63,7 +69,7 @@ struct Browser {
     count: gtk::Label,
     no_tags: gtk::Label,
     filename: gtk::Label,
-    tags: Vec<gtk::Button>,
+    tags: Vec<Tag>,
     reset: gtk::Button,
 }
 
@@ -112,9 +118,13 @@ impl Browser {
         self.filename.set_text(file.name);
         let removed = self.library.borrow().removed[id];
         for (i, chip) in self.tags.iter().enumerate() {
-            chip.set_label(file.tags[i]);
-            chip.set_tooltip_text(Some(&format!("Remove {}", file.tags[i])));
-            chip.set_visible(!removed[i]);
+            chip.text.set_text(file.tags[i]);
+            let description = format!("Remove {}", file.tags[i]);
+            chip.remove.set_tooltip_text(Some(&description));
+            if let Some(accessible) = chip.remove.accessible() {
+                accessible.set_name(&description);
+            }
+            chip.pill.set_visible(!removed[i]);
         }
         self.no_tags
             .set_visible(removed.iter().all(|removed| *removed));
@@ -234,12 +244,15 @@ pub fn page(lab: &Lab) -> gtk::Box {
     let chips = row();
     let mut tags = vec![];
     for _ in 0..3 {
-        let chip = styled(button("", Action::Quiet), "library-tag");
-        chip.set_always_show_image(true);
-        chip.set_image_position(gtk::PositionType::Right);
-        chip.set_image(Some(&icon("window-close-symbolic")));
-        chips.add(&chip);
-        tags.push(chip);
+        let pill = styled(row(), "library-tag");
+        pill.set_spacing(4);
+        let text = label("", "kanso-body-medium");
+        let remove = icon_button("window-close-symbolic", "Remove tag");
+        remove.set_valign(gtk::Align::Center);
+        pill.add(&text);
+        pill.add(&remove);
+        chips.add(&pill);
+        tags.push(Tag { pill, text, remove });
     }
     let no_tags = supporting("No tags");
     no_tags.set_no_show_all(true);
@@ -295,14 +308,15 @@ pub fn page(lab: &Lab) -> gtk::Box {
     }
     for (i, chip) in browser.tags.iter().enumerate() {
         let weak = Rc::downgrade(&browser);
-        chip.connect_clicked(move |_| {
+        chip.remove.connect_clicked(move |_| {
             if let Some(b) = weak.upgrade() {
                 let id = b.selected.get();
                 b.library.borrow_mut().removed[id][i] = true;
                 b.details(id);
                 b.tags
                     .iter()
-                    .find(|t| t.is_visible())
+                    .find(|t| t.pill.is_visible())
+                    .map(|t| &t.remove)
                     .unwrap_or(&b.reset)
                     .grab_focus();
             }
@@ -314,7 +328,7 @@ pub fn page(lab: &Lab) -> gtk::Box {
             let id = b.selected.get();
             b.library.borrow_mut().removed[id] = [false; 3];
             b.details(id);
-            b.tags[0].grab_focus();
+            b.tags[0].remove.grab_focus();
         }
     });
     for (list, other, offset) in [(&trips, &saved, 0), (&saved, &trips, 3)] {
@@ -384,25 +398,43 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     };
     let choose = |list: &gtk::ListBox, index| list.select_row(list.row_at_index(index).as_ref());
     let coast = files.selected_row().unwrap();
-    button("Dusk").emit_clicked();
-    assert!(!button("Dusk").is_visible());
+    let remove = |name: &str| {
+        let description = format!("Remove {name}");
+        find::<gtk::Button>(view.upcast_ref())
+            .into_iter()
+            .find(|b| b.tooltip_text().as_deref() == Some(description.as_str()))
+            .unwrap_or_else(|| panic!("missing {description}"))
+    };
+    let close = remove("Dusk");
+    let pill = close.parent().unwrap();
+    assert!(pill.is::<gtk::Box>());
+    let text = find::<gtk::Label>(&pill)
+        .into_iter()
+        .find(|l| l.text() == "Dusk")
+        .unwrap();
+    assert_eq!(text.parent(), Some(pill.clone()));
+    assert!(text.allocation().intersect(&close.allocation()).is_none());
+    assert!(!text.activate());
+    assert!(pill.is_visible());
+    close.emit_clicked();
+    assert!(!remove("Dusk").parent().unwrap().is_visible());
     button("Size").emit_clicked();
     assert_eq!(files.selected_row(), Some(coast.clone()));
     assert_eq!(coast.index(), 2);
     button("Size").emit_clicked();
     choose(files, 0);
-    assert!(button("Motion").is_visible());
+    assert!(remove("Motion").parent().unwrap().is_visible());
     choose(saved, 0);
     assert!(trips.selected_row().is_none());
     files.select_row(Some(&coast));
-    assert!(!button("Dusk").is_visible());
-    button("Coast").emit_clicked();
-    button("Cover").emit_clicked();
+    assert!(!remove("Dusk").parent().unwrap().is_visible());
+    remove("Coast").emit_clicked();
+    remove("Cover").emit_clicked();
     assert!(find::<gtk::Label>(view.upcast_ref())
         .iter()
         .any(|label| label.text() == "No tags" && label.is_visible()));
     button("Restore tags").emit_clicked();
-    assert!(button("Dusk").is_visible());
+    assert!(remove("Dusk").parent().unwrap().is_visible());
     let reload = button("Reload");
     reload.emit_clicked();
     assert_eq!(states.visible_child_name().as_deref(), Some("loading"));

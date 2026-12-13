@@ -321,7 +321,9 @@ actions stay in memory, including copying, saving and sending notifications.
 Open `--page content` at 1280 × 720 in Dark and Light. Expand Projects
 and Field trips, switch folders, then sort by Name, Kind and Size. Repeat
 a header to reverse the order. The selected file and its details stay
-together. Collapse File details, reopen it and remove all three tags.
+together. Collapse File details and reopen it. Clicking a tag label or its
+padding leaves it intact. Only the × button removes the tag. Tab to each
+removal button and use Space to remove all three tags.
 Restore tags resets just that file. Blue hour.jpg has the same tags in
 Coast and Favorites.
 
