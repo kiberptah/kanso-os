@@ -1,5 +1,4 @@
 //! A project tree, file table and tag editor backed by the same sample library.
-use crate::gradients::Lab;
 use gtk::{glib, prelude::*};
 use kanso_studio_core::content::{Library, Sort, FILES, FOLDERS};
 use kanso_ui::*;
@@ -154,7 +153,7 @@ fn placeholders() -> gtk::Box {
     loading
 }
 
-pub fn page(lab: &Lab) -> gtk::Box {
+pub fn page() -> gtk::Box {
     let page = row();
     page.set_spacing(SECTION);
     let tree = column(GAP);
@@ -164,7 +163,7 @@ pub fn page(lab: &Lab) -> gtk::Box {
             .iter()
             .map(|(name, _)| ("folder-symbolic", *name))
             .collect::<Vec<_>>();
-        let list = lab.choices(&entries, 0);
+        let list = crate::focus::choices(&entries, 0);
         list.set_margin_start(18);
         list.set_selection_mode(gtk::SelectionMode::Single);
         list
@@ -202,7 +201,7 @@ pub fn page(lab: &Lab) -> gtk::Box {
         table.add(item);
         item.show_all();
     }
-    lab.attach(&table, false);
+    crate::focus::mark_rows(&table);
     let head = styled(row(), "library-head");
     let mut headers = Vec::new();
     for (key, name, class) in [

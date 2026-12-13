@@ -1,33 +1,32 @@
-use crate::gradients::Lab;
 use crate::settings::{self, field, group, percentage, preference, toggle};
 use gtk::prelude::*;
 use gtk::{Box, DrawingArea, TextBuffer};
 use kanso_ui::{Action::*, *};
 
-pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
+pub fn build(id: &str, editor: &TextBuffer) -> Box {
     match id {
-        "sound" => sound(gradients),
-        "gradients" => gradients.page(DEVICES),
-        "compare" => compare(gradients),
+        "sound" => sound(),
+        "gradients" => crate::gradients::page(DEVICES),
+        "compare" => compare(),
         "foundations" => foundations(),
-        "materials" => materials(gradients),
+        "materials" => materials(),
         "type" => typography(),
         "buttons" => buttons(),
-        "layouts" => crate::layouts::page(gradients),
-        "inputs" => inputs(gradients),
+        "layouts" => crate::layouts::page(),
+        "inputs" => inputs(),
         "specialized" => crate::specialized::page(),
-        "examples" => settings::examples(gradients),
-        "selection" => selection(gradients),
+        "examples" => settings::examples(),
+        "selection" => selection(),
         "progress" => crate::progress::page(),
         "navigation" => crate::tabs::page(),
         "scrolling" => scrolling(),
         "floating" => crate::floating::page(),
         "dialogs" => crate::dialogs::page(),
         "feedback" => crate::feedback::page(),
-        "content" => crate::content::page(gradients),
-        "windows" => crate::windows::page(gradients),
+        "content" => crate::content::page(),
+        "windows" => crate::windows::page(),
         "overlays" => overlays(),
-        "lab" => lab(editor, gradients),
+        "lab" => lab(editor),
         _ => unreachable!(),
     }
 }
@@ -96,13 +95,13 @@ fn volume() -> Box {
     line
 }
 
-fn devices(gradients: &Lab) -> gtk::ListBox {
+fn devices() -> gtk::ListBox {
     let list = choices_with_role(DEVICES, 0, "kanso-body-lg");
-    gradients.attach(&list, false);
+    crate::focus::mark_rows(&list);
     list
 }
 
-fn sound(gradients: &Lab) -> Box {
+fn sound() -> Box {
     let page = settings::page();
     let panel = styled(column(16), "ku-panel studio-hero");
     let top = row();
@@ -117,7 +116,7 @@ fn sound(gradients: &Lab) -> Box {
     panel.add(&top);
     panel.add(&volume());
     page.add(&panel);
-    let devices = devices(gradients);
+    let devices = devices();
     devices.connect_row_selected(move |_, item| {
         if let Some(item) = item {
             let (symbol, text) = DEVICES[item.index() as usize];
@@ -148,7 +147,7 @@ fn sound(gradients: &Lab) -> Box {
     page
 }
 
-fn compare(gradients: &Lab) -> Box {
+fn compare() -> Box {
     let page = column(SECTION);
     let pair = row();
     pair.set_homogeneous(true);
@@ -166,7 +165,7 @@ fn compare(gradients: &Lab) -> Box {
         } else {
             choices(DEVICES, 0)
         };
-        gradients.attach(&list, false);
+        crate::focus::mark_rows(&list);
         group.add(&list);
         if dense {
             group.add(&label(
@@ -217,10 +216,10 @@ fn foundations() -> Box {
     page
 }
 
-fn materials(gradients: &Lab) -> Box {
+fn materials() -> Box {
     let page = column(SECTION);
     let samples = styled(column(20), "studio-backdrop");
-    let backdrop = gradients.dropdown(&["Tinted gradient", "Bright", "Dim"]);
+    let backdrop = menu(&["Tinted gradient", "Bright", "Dim"]);
     let context = samples.style_context();
     backdrop.connect_changed(move |combo| {
         context.remove_class("bright");
@@ -345,7 +344,7 @@ fn buttons() -> Box {
     page
 }
 
-fn inputs(gradients: &Lab) -> Box {
+fn inputs() -> Box {
     let page = settings::page();
     let form = column(GAP);
     let device = styled(gtk::Entry::new(), "ku-entry kanso-body");
@@ -358,7 +357,7 @@ fn inputs(gradients: &Lab) -> Box {
     error.set_halign(gtk::Align::End);
     name.add(&error);
     form.add(&name);
-    let profile = gradients.dropdown(&["Stereo", "Mono", "Surround"]);
+    let profile = menu(&["Stereo", "Mono", "Surround"]);
     form.add(&field("Profile", &profile));
     device.connect_changed(move |entry| {
         let invalid = entry.text().trim().is_empty();
@@ -386,7 +385,7 @@ fn inputs(gradients: &Lab) -> Box {
     let search = column(GAP);
     let field = styled(gtk::SearchEntry::new(), "ku-entry kanso-body");
     field.set_placeholder_text(Some("Search devices"));
-    let items = devices(gradients);
+    let items = devices();
     let rows = items.children();
     field.connect_search_changed(move |field| {
         let term = field.text().to_lowercase();
@@ -401,7 +400,7 @@ fn inputs(gradients: &Lab) -> Box {
     page
 }
 
-fn selection(gradients: &Lab) -> Box {
+fn selection() -> Box {
     let page = column(SECTION);
     page.add(&crate::indicators::comparison());
     let switches = row();
@@ -435,7 +434,7 @@ fn selection(gradients: &Lab) -> Box {
         "Use the arrow keys to select. Hold Ctrl to move focus only.",
     ));
     list.add(&heading);
-    list.add(&gradients.choices(DEVICES, 1));
+    list.add(&crate::focus::choices(DEVICES, 1));
     page.add(&list);
     page
 }
@@ -490,10 +489,10 @@ fn overlays() -> Box {
     page
 }
 
-fn lab(buffer: &TextBuffer, gradients: &Lab) -> Box {
+fn lab(buffer: &TextBuffer) -> Box {
     let page = column(SECTION);
     let preview = styled(column(GAP), "ku-panel");
-    preview.add(&gradients.choices(&DEVICES[..2], 0));
+    preview.add(&crate::focus::choices(&DEVICES[..2], 0));
     preview.add(&volume());
     page.add(&preview);
     let edit = section("Live stylesheet");

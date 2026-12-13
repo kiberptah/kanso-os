@@ -5,9 +5,9 @@ use kanso_ui::{Action::*, *};
 use std::cell::Cell;
 use std::rc::Rc;
 
-pub fn page(gradients: &crate::gradients::Lab) -> Box {
+pub fn page() -> Box {
     let page = column(SECTION);
-    page.add(&display(gradients));
+    page.add(&display());
     page.add(&headphones());
     page.add(&save_dialog());
     page.add(&supporting("These examples only change the preview."));
@@ -37,11 +37,11 @@ fn actions(leading: &gtk::Button, cancel: &gtk::Button, primary: &gtk::Button) -
     line
 }
 
-fn display(gradients: &crate::gradients::Lab) -> Box {
+fn display() -> Box {
     let panel = styled(column(SECTION), "ku-panel");
     let status = supporting("Current scale is 125%");
     let setting = summary("video-display-symbolic", "Display scale", &status);
-    let scale = gradients.dropdown(&["100%", "125%", "150%", "175%", "200%"]);
+    let scale = menu(&["100%", "125%", "150%", "175%", "200%"]);
     scale.set_active(Some(2));
     scale.set_valign(Align::Center);
     if let Some(a) = scale.accessible() {

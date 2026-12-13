@@ -19,8 +19,8 @@ Existing apps and toolkit themes retain their current appearance.
    sample gives each choice more space. Both are live examples.
 3. Open **Settings examples** (`--page examples`), **Button layouts** (`--page layouts`)
    and **Gradients** (`--page gradients`) to test raised dropdowns, recessed fields,
-   top-lit button feedback and feathered selection gradients (with the header's
-   **Row gradients** switch to preview them across the gallery).
+   top-lit button feedback and the Roomy highlight reference. The comparison
+   switch applies only to the examples on **Gradients**.
 4. Switch to **Light**, increase text to 150% and navigate with Tab, Escape and
    the arrow keys (Right/Enter enters a page from the sidebar; Escape returns).
    Click the percentage to restore system size.
@@ -67,7 +67,7 @@ diagnostics and testing. A future migration must keep those functions reachable.
 | Extruded | Flyout attached to an edge | Shared extruded surface, matching parent fill, square seam and bevel opposite the seam. |
 | Recessed | Text entry, search field or well | Subdued inner fill with a discernible edge, visually lower than raised controls. |
 | Raised | Buttons and dropdown triggers/menus | Top-lit surface catching light along the upper edge with a shallow shadow; open dropdown lists expand directly from the visible button edge as one continuous fill with rounded outer corners and no dividing line. |
-| Interactive | Choice or list row | Reveal the target on hover (or optional feathered selection gradient via Studio's Row gradients study). Keep the hit area stable between states. |
+| Interactive | Choice or list row | Reveal the target with a flat fill on hover. Keep the hit area stable between states. |
 
 Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 28 / 32**. Use 3 px above
 setting descriptions, 6 px above grouped sliders, 8 px below section headings,
@@ -109,8 +109,8 @@ visible without depending on a tooltip.
   (`kanso_ui::menu`) above them so open menus carry the same lit surface and
   mark the committed selection (`.ku-current`) separately from hover while
   browsing.
-- Use shared hover and pressed fills (or feathered selection gradients in Studio's
-  **Gradients** study, defaulting to D3 Roomy). Keep labels stable between
+- Use flat hover, pressed and selected fills. Studio keeps feathered alternatives
+  on its **Gradients** reference page. Keep labels stable between
   states. A default, a selection and keyboard focus may describe different rows.
 - Indicate keyboard focus cleanly without dashed or solid box frames: use a
   short leading mark beside rows, checkboxes, radios, disclosures, and in the

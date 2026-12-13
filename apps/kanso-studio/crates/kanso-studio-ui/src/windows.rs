@@ -1,6 +1,5 @@
 //! A local cover editor with separate navigation and editing tools.
 mod landscape;
-use crate::gradients::Lab;
 use gtk::{
     gdk,
     glib::{self, clone, Propagation},
@@ -149,7 +148,7 @@ impl Editor {
         self.refresh();
     }
 
-    fn fill(self: &Rc<Self>, lab: &Lab) {
+    fn fill(self: &Rc<Self>) {
         use Folder::*;
         for folder in [Pictures, Trips] {
             let folders = column(4);
@@ -203,7 +202,7 @@ impl Editor {
                 list.add(&item);
             }
             list.select_row(list.row_at_index(0).as_ref());
-            lab.attach(&list, false);
+            crate::focus::mark_rows(&list);
             list.connect_row_selected(clone!(@weak self as editor => move |_,_| editor.refresh()));
             self.browser.add_named(&list, folder.name());
         }
@@ -242,7 +241,7 @@ fn split() -> gtk::Paned {
     pane
 }
 
-pub fn page(lab: &Lab) -> gtk::Box {
+pub fn page() -> gtk::Box {
     let page = column(20);
     let controls = row();
     controls.add(&label("Window state", "kanso-subtitle"));
@@ -327,7 +326,7 @@ pub fn page(lab: &Lab) -> gtk::Box {
         "Drag the divider to resize the panes. Use Back and Forward to revisit folders.",
     ));
 
-    editor.fill(lab);
+    editor.fill();
     editor.browse();
     for (b, delta) in [(&editor.back, -1), (&editor.forward, 1)] {
         b.connect_clicked(clone!(@weak editor => move |b| {

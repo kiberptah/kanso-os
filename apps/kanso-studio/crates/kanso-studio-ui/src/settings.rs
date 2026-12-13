@@ -64,7 +64,7 @@ pub fn percentage(initial: f64, title: &str) -> Box {
     line
 }
 
-pub fn examples(gradients: &crate::gradients::Lab) -> Box {
+pub fn examples() -> Box {
     let page = page();
     let display = column(GAP);
     let brightness = column(6);
@@ -81,11 +81,11 @@ pub fn examples(gradients: &crate::gradients::Lab) -> Box {
     let power = column(GAP);
     power.add(&field(
         "Power mode",
-        &gradients.dropdown(&["Balanced", "Power saver", "Performance"]),
+        &menu(&["Balanced", "Power saver", "Performance"]),
     ));
     power.add(&field(
         "Turn screen off after",
-        &gradients.dropdown(&["5 minutes", "10 minutes", "30 minutes", "Never"]),
+        &menu(&["5 minutes", "10 minutes", "30 minutes", "Never"]),
     ));
     page.add(&group("Power", &power));
 

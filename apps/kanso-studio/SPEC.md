@@ -87,7 +87,7 @@ Keyboard navigation shows a short mark beside the focused row or gradient
 sample. Use Ctrl+Up/Down to move the mark independently of selection.
 Tab to a slider and adjust it with the arrow keys. A soft, single-color glow
 should follow the thumb to both ends without outlining the track. Verify
-these cues with Row gradients on and off in both themes.
+these cues with both flat and Roomy highlights on Gradients in both themes.
 
 Click a row or drag the focused slider. The keyboard cue should disappear
 on press while the control retains focus. Only Tab, Shift+Tab, arrows,
@@ -113,39 +113,35 @@ Check the volume popover with Tab and Escape. Pointer presses
 should clear these cues without disrupting control activation or editing.
 No dashed or solid focus frames should appear.
 
-## Selection gradient study
+## Selection gradient reference
 
-Open `kanso-studio --page gradients`. D3 Roomy starts selected. Compare C1
-Full with four variations that keep its trailing fade and icon position.
-D1 Wide stretches the leading curve horizontally. D2 Offset starts the
-round cap earlier. D3 Roomy adds vertical coverage too. D4 Cushion gives
-the icon a round highlight that blends into a quieter band.
+Keep selectors flat throughout Studio, including the gallery sidebar,
+tabs and floating menus. Open `kanso-studio --page gradients`. Only this
+page previews D3 Roomy. At 1280 × 720 the four examples and the collapsed
+Earlier studies heading should fit without scrolling.
 
-Select a device below the samples to change the icon in every study.
-Check for clipping or movement in the sidebar and dense lists at 1× and 2×.
+Select a folder, a two-line audio output and a recent file. Open each
+dropdown, hover another option and verify that the check stays on the
+saved choice. Turn off Roomy highlights to compare the same controls
+with flat fills. All selections should survive switching back, changing
+themes and visiting other pages. The gallery sidebar and other pages
+always keep their own flat highlights.
+
 Adjust Fade length and Fullness, then reset both with the undo button.
-Expand Earlier studies to see A1–A3, B1–B2 and C2–C5. All fifteen samples
-share one selection.
-
-Open the four dropdowns on Gradients to compare Roomy, Compact Roomy,
-Mist and Edge glow. Each keeps its own selection and always previews its
-finish. Hover another option and verify that the check stays on the saved
-choice. Row gradients previews Roomy in the rest of Studio's
-dropdowns. Turning it off restores solid highlights and keeps each value.
-
-The header's Row gradients switch starts off. The sample list always shows
-the chosen fill. Turn the switch on to preview it in the sidebar, Sound,
-both Compare lists, Inputs, Selection and CSS lab. Switch back to restore
-the ordinary styles. Check that changing the fill preserves selection and
-keyboard navigation. All changes stay inside this Studio session.
+Check the leading edge and vertical coverage of both one-line and two-line
+rows at 1× and 2×. Expanding Earlier studies reveals the other fourteen
+row styles and the Compact Roomy, Mist and Edge glow dropdowns. Select a
+style to update the archive preview, then select a device to change the
+icon on all fourteen samples. Its controls and selections are independent
+of the Roomy examples above.
 
 Hover an unselected row, hold the pointer button down, then release and
 move away. The whole gradient, including the leading cap, should ease
 between the theme's hover, pressed and selected colors in 120 ms. Pressing
 an already selected row deepens the accent. Moving to a different row
 must leave no residual fill. The shape samples always preview selection
-and respond to hover and press. Test in both modes with Row gradients
-on and off. GTK's animation setting applies.
+and respond to hover and press. Test both highlight styles in both themes.
+GTK's animation setting applies.
 
 Mist uses a feathered semicircle centered on the leading icon. Fade length
 changes only the trailing fade. Check that the cap meets the body smoothly
@@ -164,8 +160,8 @@ settings, 6px above grouped sliders and 3px above descriptions. Allow single
 and two-line rows to grow beyond their 40px and 56px minimum heights.
 
 Check that Name and Profile align. Adjust Volume limit, disable it and
-re-enable it without losing the percentage. Filter devices and toggle Row
-gradients on both device lists. On Settings examples, adjust Brightness,
+re-enable it without losing the percentage. Filter devices and check flat
+selection on both device lists. On Settings examples, adjust Brightness,
 change Power mode and disable Notification banners. The message preview
 setting should become insensitive and retain its value when enabled again.
 
@@ -260,7 +256,7 @@ the preview waits for Resume. All operations are simulated.
 
 Open `--page navigation` at 1280 × 720 in Dark and Light. Recent,
 Starred and Downloads show six, three and four sample files respectively.
-The active tab has a subtle gradient and underline. List, Tiles and Grid
+The active tab has a flat tint and underline. List, Tiles and Grid
 rearrange the current collection into one, two or three columns. The
 raised segment slides within its recessed track and moves immediately
 when GTK animations are off. Switch collections and verify the chosen

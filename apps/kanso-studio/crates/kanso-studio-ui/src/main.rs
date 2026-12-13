@@ -119,8 +119,8 @@ fn studio_css(mode: Mode) -> String {
          @define-color studio_pressed_light alpha(white, {pressed_light});\n\
          @define-color studio_key_lip shade(@studio_key_face, {lip});\n\
          {STUDIO}\n\
-         window.mist list.gradient-list row:selected label.kanso-body, \
-         window.mist list.gradient-list row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"
+         list.gradient-list.mist row:selected label.kanso-body, \
+         list.gradient-list.mist row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"
     )
 }
 
@@ -437,8 +437,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
         .map(|&(_, icon, title)| (icon, title))
         .collect::<Vec<_>>();
     let index = PAGES.iter().position(|p| p.0 == page).unwrap();
-    let lab = gradients::Lab::new();
-    let nav = lab.choices(&items, index);
+    let nav = crate::focus::choices(&items, index);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
@@ -449,14 +448,13 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     let header = styled(row(), "studio-header");
     let title = label(PAGES[index].2, "kanso-page-title");
     header.pack_start(&title, true, true, 0);
-    header.add(&lab.toggle());
     header.add(&zoom());
     content.add(&header);
     content.add(&preview.error);
     let stack = gtk::Stack::new();
     stack.set_homogeneous(false);
     for &(id, _, _) in PAGES {
-        let child = styled(pages::build(id, &preview.editor, &lab), "studio-page");
+        let child = styled(pages::build(id, &preview.editor), "studio-page");
         stack.add_named(&scroll(&child), id);
     }
     content.pack_start(&stack, true, true, 0);
@@ -479,7 +477,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
 
 fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     gtk::init().map_err(|e| e.to_string())?;
-    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio mist");
+    let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "studio");
     window.set_title("Kanso Studio");
     window.set_default_size(1024, 740);
     window.set_icon_name(Some("kanso-studio"));
@@ -804,6 +802,7 @@ mod tests {
         dialogs::verify();
         for id in [
             "sound",
+            "gradients",
             "inputs",
             "specialized",
             "examples",
@@ -817,7 +816,7 @@ mod tests {
             "content",
             "windows",
         ] {
-            let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+            let window = styled(gtk::OffscreenWindow::new(), "studio");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
             window.show_all();
@@ -888,9 +887,10 @@ mod tests {
 
     fn verify_navigation(preview: &Rc<Preview>) {
         use gdk::keys::constants as key;
-        let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+        let window = styled(gtk::OffscreenWindow::new(), "studio");
         window.set_default_size(850, 600);
         let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
+        assert!(!nav.style_context().has_class("gradient-list"));
         window.show_all();
         nav.selected_row().unwrap().grab_focus();
         let _pointer = configure_focus(window.upcast_ref());
@@ -931,7 +931,7 @@ mod tests {
                 assert!(!path.contains(&w), "repeated stop on {id}");
                 path.push(w);
             }
-            assert!(path[1].is::<gtk::Switch>());
+            assert_eq!(path[1].tooltip_text().as_deref(), Some("Smaller text"));
             assert!(path.contains(&entry));
             if id == "sound" {
                 assert_eq!(path.iter().filter(|w| w.is::<gtk::Scale>()).count(), 1);
@@ -1467,7 +1467,7 @@ mod tests {
         use gdk::EventType::{KeyPress, KeyRelease};
 
         let window = gtk::OffscreenWindow::new();
-        let list = gradients::Lab::new().choices(
+        let list = focus::choices(
             &[
                 ("audio-speakers-symbolic", "Sound"),
                 ("view-dual-symbolic", "Compare"),
@@ -1611,9 +1611,8 @@ mod tests {
         assert_eq!(controls[1].label().as_deref(), Some("150%"));
         let window = gtk::OffscreenWindow::new();
         window.set_default_size(850, 600);
-        let lab = gradients::Lab::new();
         for (id, _, _) in PAGES {
-            let child = scroll(&pages::build(id, &preview.editor, &lab));
+            let child = scroll(&pages::build(id, &preview.editor));
             window.add(&child);
             window.show_all();
             while gtk::events_pending() {

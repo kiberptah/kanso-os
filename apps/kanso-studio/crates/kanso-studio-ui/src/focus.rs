@@ -1,6 +1,18 @@
 //! Leading keyboard cursor shared by lists, choices and disclosure headings.
 use gtk::{cairo::Context, glib::Propagation, prelude::*};
 
+pub fn choices(items: &[(&str, &str)], initial: usize) -> gtk::ListBox {
+    let list = kanso_ui::choices(items, initial);
+    mark_rows(&list);
+    list
+}
+
+pub fn mark_rows(list: &gtk::ListBox) {
+    for row in list.children() {
+        side_mark(&row);
+    }
+}
+
 pub fn side_mark(widget: &impl IsA<gtk::Widget>) {
     widget.style_context().add_class("studio-side-mark");
     widget.connect_draw(|w, cr| {

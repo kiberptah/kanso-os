@@ -1,14 +1,24 @@
 //! Local experiments only. GTK still handles hit testing, focus and selection.
+use crate::settings;
 use gtk::cairo::{Context, Extend, Format, ImageSurface, LinearGradient, SurfacePattern};
 use gtk::prelude::*;
 use gtk::{glib::Propagation, Box, ListBox, RadioButton};
-use kanso_studio_core::gradients::{Finish, DIRECTIONAL, FEATHERED, FULL_STUDIES};
+#[cfg(test)]
+use kanso_studio_core::gradients::FULL_STUDIES;
+use kanso_studio_core::gradients::{Finish, DIRECTIONAL, FEATHERED};
 use kanso_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-const REFERENCE: [Finish; 3] = [Finish::Mist, Finish::Full, Finish::Wide];
-const EARLIER: [Finish; 4] = [Finish::Fine, Finish::Taper, Finish::Halo, Finish::Pill];
+const EARLIER: [Finish; 7] = [
+    Finish::Fine,
+    Finish::Taper,
+    Finish::Halo,
+    Finish::Pill,
+    Finish::Wide,
+    Finish::Offset,
+    Finish::Cushion,
+];
 
 /// Pad the final column to repeat a band's center or extend the transparent
 /// end of a shaped mask. No clip seam or second blend at the icon.
@@ -23,6 +33,12 @@ fn paint_feather(
     let center = height * 0.5;
     let radius = anchor.min(center);
     let scale = cr.target().device_scale().0;
+    // Give two-line rows the same vertical coverage without widening the icon cap.
+    let vertical = if finish == Finish::Roomy {
+        radius / center
+    } else {
+        1.
+    };
     let length = (span - anchor).max(radius);
     let extra = (finish.overhang(radius) * scale).ceil() / scale;
     let width = ((finish.mask_width(anchor, span) + extra) * scale).ceil() as i32 + 1;
@@ -30,7 +46,7 @@ fn paint_feather(
     let stride = Format::A8.stride_for_width(width as u32)?;
     let mut pixels = vec![0u8; (rows * stride) as usize];
     for y in 0..rows {
-        let dy = (f64::from(y) + 0.5) / scale - center;
+        let dy = ((f64::from(y) + 0.5) / scale - center) * vertical;
         for x in 0..width {
             let dx = (f64::from(x) + 0.5) / scale - anchor - extra;
             pixels[(y * stride + x) as usize] =
@@ -102,7 +118,7 @@ enum MenuFinish {
 }
 
 impl MenuFinish {
-    fn draw(self, item: &gtk::MenuItem, cr: &Context) -> Result<(), gtk::cairo::Error> {
+    fn draw(self, item: &gtk::MenuItem, cr: &Context, lab: &Lab) -> Result<(), gtk::cairo::Error> {
         let color = gradient_color(item.upcast_ref());
         if color.alpha() == 0. {
             return Ok(());
@@ -116,7 +132,11 @@ impl MenuFinish {
         // Keep the 36px hit area even for the tighter band. The checkmark
         // is 16px wide and inset 9px from the leading edge.
         let (finish, inset, span) = match self {
-            Self::Roomy => (Finish::Roomy, 0., width),
+            Self::Roomy => (
+                Finish::Roomy,
+                0.,
+                Finish::Roomy.span(width, 100., lab.reach.value()),
+            ),
             Self::Compact => (Finish::Roomy, 4., width * 0.78),
             Self::Mist => (Finish::Mist, 0., width),
             Self::Edge => {
@@ -144,20 +164,20 @@ impl MenuFinish {
         let band = height - 2. * inset;
         let radius = band * 0.5;
         let anchor = (radius + finish.overhang(radius)).max(17.);
-        paint_feather(cr, anchor, band, span, finish, 50.)
+        paint_feather(cr, anchor, band, span, finish, lab.fullness.value())
     }
 }
 
 #[derive(Clone)]
-pub struct Lab {
+struct Lab {
     finish: Rc<Cell<Finish>>,
     reach: gtk::Scale,
     fullness: gtk::Scale,
-    enabled: gtk::Switch,
+    enabled: Option<gtk::Switch>,
 }
 
 impl Lab {
-    pub fn new() -> Self {
+    fn new(finish: Finish, enabled: Option<&gtk::Switch>) -> Self {
         let reach = slider(50., "Fade length");
         let fullness = slider(50., "Fullness");
         for scale in [&reach, &fullness] {
@@ -170,10 +190,10 @@ impl Lab {
             });
         }
         Self {
-            finish: Rc::new(Cell::new(Finish::default())),
+            finish: Rc::new(Cell::new(finish)),
             reach,
             fullness,
-            enabled: styled(gtk::Switch::new(), "ku-switch"),
+            enabled: enabled.cloned(),
         }
     }
 
@@ -229,52 +249,38 @@ impl Lab {
         let _ = cr.restore();
     }
 
-    pub fn toggle(&self) -> Box {
-        let control = setting("Row gradients", &self.enabled);
-        control.set_tooltip_text(Some("Preview the chosen list gradient and Roomy dropdowns"));
-        control.set_margin_end(12);
-        control
+    fn bind_gradient(&self, widget: &impl IsA<gtk::Widget>, class: &'static str) {
+        let context = widget.style_context();
+        context.add_class(class);
+        let Some(toggle) = &self.enabled else { return };
+        toggle.connect_active_notify(move |s| {
+            if s.is_active() {
+                context.add_class(class);
+            } else {
+                context.remove_class(class);
+            }
+        });
     }
 
-    fn bind_gradient(&self, widget: &impl IsA<gtk::Widget>, class: &'static str, always: bool) {
-        if always || self.enabled.is_active() {
-            widget.style_context().add_class(class);
-        }
-        if !always {
-            let context = widget.style_context();
-            self.enabled.connect_active_notify(move |s| {
-                if s.is_active() {
-                    context.add_class(class);
-                } else {
-                    context.remove_class(class);
-                }
-            });
-        }
-    }
-
-    pub fn dropdown(&self, options: &[&str]) -> gtk::ComboBoxText {
-        self.menu_sample(options, None)
-    }
-
-    fn menu_sample(&self, options: &[&str], sample: Option<MenuFinish>) -> gtk::ComboBoxText {
+    fn menu_sample(&self, options: &[&str], finish: MenuFinish) -> gtk::ComboBoxText {
         let combo = menu(options);
         for popup in gtk::Menu::for_attach_widget(&combo) {
             let Ok(popup) = popup.downcast::<gtk::Menu>() else {
                 continue;
             };
-            self.bind_gradient(&popup, "gradient-menu", sample.is_some());
-            let finish = sample.unwrap_or(MenuFinish::Roomy);
+            self.bind_gradient(&popup, "gradient-menu");
             for item in popup.children() {
                 let Ok(item) = item.downcast::<gtk::MenuItem>() else {
                     continue;
                 };
+                let lab = self.clone();
                 item.connect_draw(move |item, cr| {
                     if item
                         .parent()
                         .is_some_and(|p| p.style_context().has_class("gradient-menu"))
                         && cr.save().is_ok()
                     {
-                        let _ = finish.draw(item, cr);
+                        let _ = finish.draw(item, cr, &lab);
                         let _ = cr.restore();
                     }
                     Propagation::Proceed
@@ -288,14 +294,13 @@ impl Lab {
         let samples = row();
         samples.set_homogeneous(true);
         for (name, finish) in [
-            ("A   Roomy", MenuFinish::Roomy),
             ("B   Compact Roomy", MenuFinish::Compact),
             ("C   Mist", MenuFinish::Mist),
             ("D   Edge glow", MenuFinish::Edge),
         ] {
             let field = column(8);
             field.add(&label(name, "kanso-body-medium"));
-            let combo = self.menu_sample(&["Stereo", "Mono", "Surround"], Some(finish));
+            let combo = self.menu_sample(&["Stereo", "Mono", "Surround"], finish);
             if let Some(accessible) = combo.accessible() {
                 accessible.set_name(name);
             }
@@ -305,19 +310,16 @@ impl Lab {
         samples
     }
 
-    pub fn choices(&self, items: &[(&str, &str)], initial: usize) -> ListBox {
-        let list = choices(items, initial);
-        self.attach(&list, false);
-        list
-    }
-
-    pub fn attach(&self, list: &ListBox, always: bool) {
-        self.bind_gradient(list, "gradient-list", always);
+    fn attach(&self, list: &ListBox) {
+        self.bind_gradient(list, "gradient-list");
+        if self.finish.get().has_cap() {
+            list.style_context().add_class("mist");
+        }
         for item in list.children() {
             let row = item.downcast::<gtk::ListBoxRow>().unwrap();
             let lab = self.clone();
             row.connect_draw(move |row, cr| {
-                if always || lab.enabled.is_active() {
+                if lab.enabled.as_ref().is_none_or(gtk::Switch::is_active) {
                     let content = row.child().map_or(0., |c| f64::from(c.preferred_width().1));
                     lab.draw(row.upcast_ref(), cr, lab.finish.get(), content + 24.);
                 }
@@ -327,17 +329,16 @@ impl Lab {
         }
     }
 
-    fn samples(
-        &self,
-        columns: [(&str, &[Finish]); 2],
-        group: &mut Option<RadioButton>,
-        current: &gtk::Label,
-        icons: &mut Vec<gtk::Image>,
-    ) -> Box {
+    fn samples(&self, preview: &ListBox, current: &gtk::Label, icons: &mut Vec<gtk::Image>) -> Box {
         let pair = row();
         pair.set_homogeneous(true);
         pair.set_spacing(32);
-        for (title, options) in columns {
+        let mut group = None;
+        let first = [DIRECTIONAL.as_slice(), &FEATHERED, &[Finish::Full]].concat();
+        for (title, options) in [
+            ("Edges and fades", first.as_slice()),
+            ("Bands and caps", &EARLIER),
+        ] {
             let col = section(title);
             for &option in options {
                 let b = styled(RadioButton::new(), "gradient-sample ku-button");
@@ -346,7 +347,7 @@ impl Lab {
                 }
                 b.set_mode(false);
                 b.join_group(group.as_ref());
-                *group = Some(b.clone());
+                group = Some(b.clone());
                 let line = row();
                 let symbol = icon("audio-headphones-symbolic");
                 line.add(&symbol);
@@ -367,20 +368,19 @@ impl Lab {
                 let finish = self.finish.clone();
                 let caption = current.clone();
                 let fullness = self.fullness.clone();
+                let preview = preview.clone();
                 b.connect_toggled(move |b| {
                     if b.is_active() {
                         finish.set(option);
                         fullness.set_sensitive(option.has_cap());
                         caption.set_text(option.name());
-                        if let Some(window) = b.toplevel() {
-                            let style = window.style_context();
-                            if option.has_cap() {
-                                style.add_class("mist");
-                            } else {
-                                style.remove_class("mist");
-                            }
-                            window.queue_draw();
+                        let style = preview.style_context();
+                        if option.has_cap() {
+                            style.add_class("mist");
+                        } else {
+                            style.remove_class("mist");
                         }
+                        preview.queue_draw();
                     }
                 });
                 col.add(&b);
@@ -390,24 +390,8 @@ impl Lab {
         pair
     }
 
-    pub fn page(&self, devices: &[(&str, &str)]) -> Box {
-        let page = column(SECTION);
-        let mut group = None;
-        let mut icons = Vec::new();
-        let current = label(self.finish.get().name(), "kanso-heading");
-        page.add(&self.samples(
-            [
-                ("Spread", &REFERENCE),
-                ("Around the icon", &FULL_STUDIES[1..]),
-            ],
-            &mut group,
-            &current,
-            &mut icons,
-        ));
-        page.add(&self.dropdown_samples());
-        let preview = column(GAP);
+    fn adjustments(&self) -> Box {
         let head = row();
-        head.pack_start(&current, true, true, 0);
         head.add(&setting("Fade length", &self.reach));
         head.add(&setting("Fullness", &self.fullness));
         let reset = icon_button("edit-undo-symbolic", "Reset fade length and fullness");
@@ -418,24 +402,28 @@ impl Lab {
             fullness.set_value(50.);
         });
         head.add(&reset);
-        preview.add(&head);
-        let list = choices(devices, 0);
-        self.attach(&list, true);
-        preview.add(&list);
-        page.add(&preview);
+        head
+    }
+
+    fn earlier(&self, devices: &[(&str, &str)]) -> gtk::Expander {
         let earlier = gtk::Expander::new(Some("Earlier studies"));
         crate::focus::side_mark(&earlier);
-        let previous = [DIRECTIONAL.as_slice(), &FEATHERED[..2]].concat();
-        earlier.add(&self.samples(
-            [
-                ("Original gradients", &previous),
-                ("Other shapes", &EARLIER),
-            ],
-            &mut group,
-            &current,
-            &mut icons,
-        ));
-        page.add(&earlier);
+        let archive = column(SECTION);
+        archive.set_margin_top(16);
+        let mut icons = Vec::new();
+        let current = label(self.finish.get().name(), "kanso-heading");
+        let list = choices(devices, 0);
+        self.attach(&list);
+        archive.add(&self.samples(&list, &current, &mut icons));
+        let preview = column(8);
+        let head = row();
+        head.pack_start(&current, true, true, 0);
+        head.add(&self.adjustments());
+        preview.add(&head);
+        preview.add(&list);
+        archive.add(&preview);
+        archive.add(&self.dropdown_samples());
+        earlier.add(&archive);
         list.set_tooltip_text(Some(
             "Select a device to compare its icon across all shapes",
         ));
@@ -451,8 +439,103 @@ impl Lab {
                 }
             }
         });
+        earlier
+    }
+
+    fn showcase(devices: &[(&str, &str)]) -> Box {
+        let enabled = settings::toggle(true);
+        let lab = Self::new(Finish::Roomy, Some(&enabled));
+        let page = column(SECTION);
+        let controls = row();
+        let toggle = setting("Roomy highlights", &enabled);
+        toggle.set_tooltip_text(Some("Compare Roomy with flat highlights on this page"));
+        controls.add(&toggle);
+        let adjustments = lab.adjustments();
+        enabled
+            .bind_property("active", &adjustments, "sensitive")
+            .sync_create()
+            .build();
+        controls.pack_end(&adjustments, false, false, 0);
+        page.add(&controls);
+
+        let places = choices(
+            &[
+                ("user-home-symbolic", "Home"),
+                ("folder-documents-symbolic", "Documents"),
+                ("folder-download-symbolic", "Downloads"),
+                ("folder-pictures-symbolic", "Pictures"),
+            ],
+            1,
+        );
+        let output = styled(ListBox::new(), "ku-choices");
+        output.set_selection_mode(gtk::SelectionMode::Browse);
+        for (&(symbol, name), detail) in devices.iter().zip(["Bluetooth", "Built-in audio", "HDMI"])
+        {
+            let line = row();
+            line.add(&icon(symbol));
+            let text = column(3);
+            text.add(&label(name, "kanso-body-lg"));
+            text.add(&supporting(detail));
+            text.set_valign(gtk::Align::Center);
+            line.add(&text);
+            line.set_height_request(50);
+            output.add(&line);
+        }
+        output.select_row(output.row_at_index(0).as_ref());
+
+        let files = styled(ListBox::new(), "ku-choices");
+        files.set_selection_mode(gtk::SelectionMode::Browse);
+        for (symbol, name, size) in [
+            ("image-x-generic-symbolic", "Coast.jpg", "4.2 MB"),
+            ("text-x-generic-symbolic", "Field notes.txt", "12 KB"),
+            ("audio-x-generic-symbolic", "Waves.flac", "18 MB"),
+        ] {
+            let line = row();
+            line.add(&icon(symbol));
+            line.add(&body(name));
+            line.pack_end(&supporting(size), false, false, 0);
+            files.add(&line);
+        }
+        files.select_row(files.row_at_index(2).as_ref());
+        for list in [&places, &output, &files] {
+            lab.attach(list);
+        }
+        let menus = column(6);
+        for (name, options) in [
+            ("Profile", ["Stereo", "Mono", "Surround"]),
+            ("Power mode", ["Balanced", "Power saver", "Performance"]),
+            ("Text size", ["Default", "Large", "Extra large"]),
+        ] {
+            let menu = lab.menu_sample(&options, MenuFinish::Roomy);
+            menu.set_width_request(196);
+            menus.add(&settings::preference(name, &menu));
+        }
+        for (left, right) in [
+            (
+                settings::group("Sidebar", &places),
+                settings::group("Audio output", &output),
+            ),
+            (
+                settings::group("Recent files", &files),
+                settings::group("Dropdowns", &menus),
+            ),
+        ] {
+            let pair = row();
+            pair.set_homogeneous(true);
+            pair.set_spacing(SECTION);
+            for group in [left, right] {
+                pair.add(&styled(group, "ku-panel gradient-example"));
+            }
+            page.add(&pair);
+        }
         page
     }
+}
+
+pub fn page(devices: &[(&str, &str)]) -> Box {
+    let page = Lab::showcase(devices);
+    page.add(&Lab::new(Finish::Mist, None).earlier(devices));
+    page
 }
 
 #[test]
@@ -475,6 +558,28 @@ fn mist_cap_meets_the_body_at_the_icon_at_both_scales() {
         for y in 0..42 {
             assert_eq!(sample(20, y), sample(150, y));
         }
+    }
+}
+
+#[test]
+fn roomy_covers_both_lines_without_widening_the_cap() {
+    for scale in [1, 2] {
+        let mut surface = ImageSurface::create(Format::A8, 120 * scale, 56 * scale).unwrap();
+        surface.set_device_scale(scale.into(), scale.into());
+        {
+            let cr = Context::new(&surface).unwrap();
+            cr.translate(10., 0.);
+            cr.set_source_rgb(1., 1., 1.);
+            paint_feather(&cr, 20., 56., 110., Finish::Roomy, 50.).unwrap();
+        }
+        let stride = surface.stride();
+        let pixels = surface.data().unwrap();
+        let sample = |x: i32, y: i32| pixels[((y * stride + x) * scale) as usize];
+        assert_eq!(sample(0, 28), 0);
+        assert!(sample(30, 0) < 4);
+        assert!(sample(30, 12) > 160);
+        assert!(sample(30, 43) > 160);
+        assert!(sample(30, 55) < 4);
     }
 }
 
@@ -504,20 +609,21 @@ fn full_variants_extend_into_the_gutter_at_both_scales() {
 #[cfg(test)]
 pub fn verify_states(selected_alpha: f64) {
     use gtk::StateFlags;
-    let lab = Lab::new();
+    let enabled = settings::toggle(true);
+    let lab = Lab::new(Finish::Roomy, Some(&enabled));
     let items = [
         ("audio-headphones-symbolic", "Headphones"),
         ("audio-speakers-symbolic", "Speakers"),
     ];
-    let list = lab.choices(&items, 0);
+    let list = choices(&items, 0);
+    lab.attach(&list);
     // Keep the window unmapped so GTK resolves the endpoint of each transition.
-    let window = styled(gtk::OffscreenWindow::new(), "studio mist");
+    let window = styled(gtk::OffscreenWindow::new(), "studio");
     window.add(&list);
     let selected = list.selected_row().unwrap();
     let other = list.row_at_index(1).unwrap();
     let paint = |r: &gtk::ListBoxRow| gradient_color(r.upcast_ref());
     let token = |name| other.style_context().lookup_color(name).unwrap();
-    lab.enabled.set_active(true);
     assert_eq!(paint(&other).alpha(), 0.);
     other.set_state_flags(StateFlags::PRELIGHT, false);
     assert_eq!(paint(&other), token("kanso_hover"));
@@ -538,116 +644,108 @@ pub fn verify_states(selected_alpha: f64) {
     assert_eq!(paint(&selected), hover);
     list.select_row(Some(&other));
     assert_eq!(paint(&selected), token("kanso_hover"));
-    lab.enabled.set_active(false);
+    enabled.set_active(false);
     assert_eq!(paint(&other).alpha(), 0.);
     assert_eq!(list.selected_row().unwrap(), other);
 }
 
 #[cfg(test)]
 pub fn verify_interactions() {
-    let lab = Lab::new();
+    use crate::find;
     let items = [
         ("audio-headphones-symbolic", "Headphones"),
         ("video-display-symbolic", "Display"),
     ];
-    let other = lab.choices(&items, 0);
-    assert!(!lab.enabled.is_active());
-    let page = lab.page(&items);
-    let samples = page.children()[0].clone().downcast::<Box>().unwrap();
-    assert_eq!(lab.finish.get(), Finish::Roomy);
-    let initial = find::<RadioButton>(&page)
+    let page = page(&items);
+    let earlier = find::<gtk::Expander>(page.upcast_ref()).pop().unwrap();
+    assert!(!earlier.is_expanded());
+    let toggle = find::<gtk::Switch>(page.upcast_ref()).pop().unwrap();
+    assert!(toggle.is_active());
+    let mut examples = find::<ListBox>(page.upcast_ref());
+    let demo = examples.pop().unwrap();
+    assert_eq!(examples.len(), 3);
+    let sliders = find::<gtk::Scale>(page.upcast_ref());
+    assert_eq!(sliders.len(), 4);
+    sliders[0].set_value(80.);
+    sliders[1].set_value(65.);
+    assert_eq!(sliders[2].value(), 50.);
+    assert_eq!(sliders[3].value(), 50.);
+    let reset = find::<gtk::Button>(page.upcast_ref())
         .into_iter()
-        .find(|b| b.is_active())
+        .find(|b| b.tooltip_text().as_deref() == Some("Reset fade length and fullness"))
         .unwrap();
-    assert_eq!(
-        initial.accessible().unwrap().accessible_name().as_deref(),
-        Some(Finish::Roomy.name())
-    );
-    let mut primary = vec![];
-    for column in samples.children() {
-        for child in column.downcast::<Box>().unwrap().children() {
-            if let Ok(button) = child.downcast::<RadioButton>() {
-                button.set_active(true);
-                assert_eq!(
-                    button.accessible().unwrap().accessible_name().as_deref(),
-                    Some(lab.finish.get().name())
-                );
-                assert!(lab.fullness.is_sensitive());
-                primary.push(lab.finish.get());
-            }
-        }
-    }
-    assert_eq!(
-        primary,
-        [Finish::Mist, Finish::Full]
-            .into_iter()
-            .chain(FULL_STUDIES)
-            .collect::<Vec<_>>()
-    );
+    reset.emit_clicked();
+    assert_eq!(sliders[0].value(), 50.);
+    assert_eq!(sliders[1].value(), 50.);
 
-    fn find<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Container>) -> Vec<T> {
-        let mut found = vec![];
-        for child in root.children() {
-            if let Ok(widget) = child.clone().downcast::<T>() {
-                found.push(widget);
-            } else if let Ok(container) = child.downcast::<gtk::Container>() {
-                found.extend(find(&container));
-            }
-        }
-        found
-    }
-
-    let samples = find::<RadioButton>(&page);
-    assert_eq!(samples.len(), 15);
-    for option in DIRECTIONAL.into_iter().chain(FEATHERED).chain(EARLIER) {
+    earlier.set_expanded(true);
+    let samples = find::<RadioButton>(earlier.upcast_ref());
+    assert_eq!(samples.len(), 14);
+    for option in DIRECTIONAL
+        .into_iter()
+        .chain(FEATHERED)
+        .chain([Finish::Full])
+        .chain(EARLIER)
+    {
+        assert_ne!(option, Finish::Roomy);
         let button = samples
             .iter()
             .find(|b| b.accessible().unwrap().accessible_name().as_deref() == Some(option.name()))
             .unwrap();
         button.set_active(true);
-        assert_eq!(lab.finish.get(), option);
-        assert_eq!(lab.fullness.is_sensitive(), option.has_cap());
+        assert!(find::<gtk::Label>(earlier.upcast_ref())
+            .iter()
+            .any(|l| l.style_context().has_class("kanso-heading") && l.text() == option.name()));
+        assert_eq!(demo.style_context().has_class("mist"), option.has_cap());
+        assert_eq!(sliders[3].is_sensitive(), option.has_cap());
+        assert!(sliders[1].is_sensitive());
+        assert!(examples.iter().all(|l| l.style_context().has_class("mist")));
         assert_eq!(samples.iter().filter(|b| b.is_active()).count(), 1);
     }
-    let demo = find::<ListBox>(&page).pop().unwrap();
     demo.select_row(demo.row_at_index(1).as_ref());
     for sample in &samples {
-        let icons = find::<gtk::Image>(sample);
+        let icons = find::<gtk::Image>(sample.upcast_ref());
         assert_eq!(icons[0].icon_name().as_deref(), Some(items[1].0));
     }
     let editor = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     let gallery = column(0);
     for id in ["sound", "compare", "inputs", "selection", "lab"] {
-        gallery.add(&crate::pages::build(id, &editor, &lab));
+        gallery.add(&crate::pages::build(id, &editor));
     }
-    let samples = find::<gtk::ComboBoxText>(&page);
-    assert_eq!(samples.len(), 4);
+    let menus = find::<gtk::ComboBoxText>(page.upcast_ref());
+    assert_eq!(menus.len(), 6);
     let is_gradient = |combo: &gtk::ComboBoxText| {
         gtk::Menu::for_attach_widget(combo)[0]
             .style_context()
             .has_class("gradient-menu")
     };
-    samples[1].set_active(Some(2));
-    assert_eq!(samples[0].active(), Some(0));
-    let profile = find::<gtk::ComboBoxText>(&gallery).remove(0);
+    menus[1].set_active(Some(2));
+    menus[4].set_active(Some(1));
+    let profile = find::<gtk::ComboBoxText>(gallery.upcast_ref()).remove(0);
     profile.set_active(Some(1));
-    let lists = find::<ListBox>(&gallery);
+    let lists = find::<ListBox>(gallery.upcast_ref());
     assert_eq!(lists.len(), 6);
     let selected: Vec<_> = lists
         .iter()
+        .chain(&examples)
         .map(|list| list.selected_row().unwrap())
         .collect();
-    for enabled in [false, true, false] {
-        lab.enabled.set_active(enabled);
-        assert!(samples.iter().all(is_gradient));
-        assert_eq!(samples[1].active(), Some(2));
-        assert_eq!(is_gradient(&profile), enabled);
+    for enabled in [true, false, true] {
+        toggle.set_active(enabled);
+        assert_eq!(sliders[0].is_sensitive(), enabled);
+        assert!(menus[..3].iter().all(|menu| is_gradient(menu) == enabled));
+        assert!(menus[3..].iter().all(is_gradient));
+        assert_eq!(menus[0].active(), Some(0));
+        assert_eq!(menus[1].active(), Some(2));
+        assert_eq!(menus[4].active(), Some(1));
+        assert!(!is_gradient(&profile));
         assert_eq!(profile.active(), Some(1));
-        assert_eq!(other.style_context().has_class("gradient-list"), enabled);
-        assert!(other.selected_row().is_some());
         assert!(demo.style_context().has_class("gradient-list"));
-        for (list, row) in lists.iter().zip(&selected) {
-            assert_eq!(list.style_context().has_class("gradient-list"), enabled);
+        for (list, row) in lists.iter().chain(&examples).zip(&selected) {
+            assert_eq!(
+                list.style_context().has_class("gradient-list"),
+                enabled && examples.contains(list)
+            );
             assert_eq!(list.selected_row().as_ref(), Some(row));
         }
     }
