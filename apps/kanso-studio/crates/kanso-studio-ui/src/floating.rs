@@ -185,61 +185,67 @@ pub fn page() -> gtk::Box {
 
 pub(super) fn coastline() -> gtk::DrawingArea {
     let coast = gtk::DrawingArea::new();
-    coast.connect_draw(|area, cr| {
-        let w = f64::from(area.allocated_width());
-        let h = f64::from(area.allocated_height());
-        cr.arc(w * 0.72, h * 0.36, 34., 0., std::f64::consts::TAU);
-        cr.set_source_rgba(1., 0.91, 0.72, 0.86);
-        let _ = cr.fill();
-        // Keep the sea and headlands inside the preview's rounded corners.
-        cr.move_to(0., 0.);
-        cr.line_to(w, 0.);
-        cr.arc(w - 16., h - 16., 16., 0., std::f64::consts::FRAC_PI_2);
-        cr.arc(
-            16.,
-            h - 16.,
-            16.,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        );
-        cr.clip();
-        cr.scale(w, h);
-        cr.rectangle(0., 0.57, 1., 0.43);
-        cr.set_source_rgba(0.10, 0.29, 0.39, 0.55);
-        let _ = cr.fill();
-        for i in 0..15 {
-            let t = f64::from(i);
-            let width = 0.013 + 0.032 * (t * 1.7).cos().abs();
-            cr.rectangle(
-                0.72 - width + 0.008 * t.sin(),
-                0.58 + t * 0.023,
-                width * 2.,
-                0.004,
-            );
-            cr.set_source_rgba(1., 0.83, 0.66, 0.6 - t * 0.032);
-            let _ = cr.fill();
-        }
-        for (start, reach, base, opacity) in [
-            (0.24, 0.58, 0.63, 0.48),
-            (0.37, 0.43, 0.76, 0.65),
-            (0.54, 0.33, 1., 0.88),
-        ] {
-            cr.move_to(0., start);
-            cr.curve_to(
-                reach * 0.32,
-                start - 0.09,
-                reach * 0.6,
-                base - 0.14,
-                reach,
-                base,
-            );
-            cr.line_to(0., base);
-            cr.set_source_rgba(0.06, 0.15, 0.21, opacity);
-            let _ = cr.fill();
-        }
-        glib::Propagation::Proceed
-    });
+    coast.connect_draw(|area, cr| draw_coast(area, cr, 0.72));
     coast
+}
+
+pub(super) fn draw_coast(
+    area: &impl IsA<gtk::Widget>,
+    cr: &gtk::cairo::Context,
+    sun: f64,
+) -> glib::Propagation {
+    let w = f64::from(area.allocated_width());
+    let h = f64::from(area.allocated_height());
+    cr.arc(w * sun, h * 0.36, 34., 0., std::f64::consts::TAU);
+    cr.set_source_rgba(1., 0.91, 0.72, 0.86);
+    let _ = cr.fill();
+    // Keep the sea and headlands inside the preview's rounded corners.
+    cr.move_to(0., 0.);
+    cr.line_to(w, 0.);
+    cr.arc(w - 16., h - 16., 16., 0., std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        16.,
+        h - 16.,
+        16.,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.clip();
+    cr.scale(w, h);
+    cr.rectangle(0., 0.57, 1., 0.43);
+    cr.set_source_rgba(0.10, 0.29, 0.39, 0.55);
+    let _ = cr.fill();
+    for i in 0..15 {
+        let t = f64::from(i);
+        let width = 0.013 + 0.032 * (t * 1.7).cos().abs();
+        cr.rectangle(
+            sun - width + 0.008 * t.sin(),
+            0.58 + t * 0.023,
+            width * 2.,
+            0.004,
+        );
+        cr.set_source_rgba(1., 0.83, 0.66, 0.6 - t * 0.032);
+        let _ = cr.fill();
+    }
+    for (start, reach, base, opacity) in [
+        (0.24, 0.58, 0.63, 0.48),
+        (0.37, 0.43, 0.76, 0.65),
+        (0.54, 0.33, 1., 0.88),
+    ] {
+        cr.move_to(0., start);
+        cr.curve_to(
+            reach * 0.32,
+            start - 0.09,
+            reach * 0.6,
+            base - 0.14,
+            reach,
+            base,
+        );
+        cr.line_to(0., base);
+        cr.set_source_rgba(0.06, 0.15, 0.21, opacity);
+        let _ = cr.fill();
+    }
+    glib::Propagation::Proceed
 }
 
 #[cfg(test)]

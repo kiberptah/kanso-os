@@ -22,6 +22,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "scrolling" => scrolling(),
         "floating" => crate::floating::page(),
         "dialogs" => crate::dialogs::page(),
+        "feedback" => crate::feedback::page(),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),

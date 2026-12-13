@@ -1,4 +1,5 @@
 mod dialogs;
+mod feedback;
 mod floating;
 mod focus;
 mod gradients;
@@ -45,6 +46,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ),
     ("floating", "view-restore-symbolic", "Floating surfaces"),
     ("dialogs", "window-restore-symbolic", "Dialogs"),
+    (
+        "feedback",
+        "preferences-system-notifications-symbolic",
+        "Feedback and notifications",
+    ),
     ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
@@ -727,6 +733,7 @@ mod tests {
             "scrolling",
             "floating",
             "dialogs",
+            "feedback",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
@@ -740,6 +747,13 @@ mod tests {
                 .unwrap()
                 .downcast::<gtk::ScrolledWindow>()
                 .unwrap();
+            if id == "feedback" {
+                feedback::verify(&view);
+                window.check_resize();
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+            }
             assert_eq!(window.size(), (1280, 720));
             for axis in [view.hadjustment(), view.vadjustment()] {
                 assert!(

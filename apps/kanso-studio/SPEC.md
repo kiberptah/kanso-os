@@ -301,3 +301,17 @@ and repeat as top-aligned sheets. Verify the gallery dims, keyboard focus
 stays inside the dialog and Escape or Cancel restores the opening button.
 Delete defaults to Cancel and only simulates deletion. Rename rejects blank
 names. Saved preferences and names persist only within the running preview.
+
+## Feedback and notifications
+
+Open `--page feedback` in Dark and Light at 1280 × 720. Copy link gives
+a six-second toast. Archive replaces it and changes the status badge.
+Undo restores the photo, and Restore works even after the toast expires.
+Press Notify repeatedly. Three distinct cards fit alongside Undo. Repeated
+events move to the front. Dismiss removes one card and updates the count.
+Favorite, Join and Save also confirm the action with a toast.
+
+Compare the four labeled inline alerts. Start Sync album and Export photo
+together. Each button shows its own busy state for three seconds. With
+GTK animations disabled, the busy text remains without rotation. All
+actions stay in memory, including copying, saving and sending notifications.
