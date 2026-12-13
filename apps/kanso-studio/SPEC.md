@@ -353,5 +353,7 @@ clear it and the caret. Press or hold − or + in Seats, Hours and Minutes. Valu
 without flashing a caret or selection, even on the first frame. Clicking
 the digits still starts editing. Check the
 month and year arrows on hover and press, including moving from leap day
-to the following year. The selected date has a compact rounded rectangle
-and the current palette choice carries a check inside the swatch.
+to the following year. The selected date has a solid accent square.
+Hover another date for a lighter square that follows the pointer without
+changing the selection. Leaving the day grid clears the hover highlight.
+The current palette choice carries a check inside the swatch.

@@ -6,7 +6,10 @@ use gtk::{
 };
 use kanso_studio_core::specialized::rgb;
 use kanso_ui::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn name(widget: &impl IsA<gtk::Widget>, title: &str) {
     if let Some(a) = widget.accessible() {
@@ -281,10 +284,65 @@ fn selected_date(c: &gtk::Calendar) -> Option<glib::DateTime> {
     glib::DateTime::from_local(year as i32, month as i32 + 1, day as i32, 12, 0, 0.).ok()
 }
 
+// GtkCalendar has one input window for all six weeks. Use its coordinates
+// so the weekday strip and the month controls never participate in hover.
+fn day_hover(calendar: &gtk::Calendar) {
+    use gtk::gdk::EventMask;
+    calendar.add_events(
+        EventMask::POINTER_MOTION_MASK
+            | EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK,
+    );
+    let hover = Rc::new(Cell::new(None));
+    let current = hover.clone();
+    calendar.connect_event(move |cal, event| {
+        use gtk::gdk::EventType::{EnterNotify, LeaveNotify, MotionNotify};
+        let hit = match event.event_type() {
+            EnterNotify | MotionNotify => {
+                event
+                    .window()
+                    .zip(event.coords())
+                    .and_then(|(window, (x, y))| {
+                        let (left, top, width, height) = window.geometry();
+                        let (w, h) = (width / 7, height / 6);
+                        if x < 0. || y < 0. || x >= f64::from(w * 7) || y >= f64::from(h * 6) {
+                            return None;
+                        }
+                        let bounds = cal.allocation();
+                        Some((
+                            left - bounds.x() + (x as i32 / w) * w,
+                            top - bounds.y() + (y as i32 / h) * h,
+                            w,
+                            h,
+                        ))
+                    })
+            }
+            LeaveNotify => None,
+            _ => return glib::Propagation::Proceed,
+        };
+        if current.replace(hit) != hit {
+            cal.queue_draw();
+        }
+        glib::Propagation::Proceed
+    });
+    // Paint below the native day text and solid selection.
+    calendar.connect_draw(move |cal, cr| {
+        if let Some((x, y, w, h)) = hover.get() {
+            let style = cal.style_context();
+            style.save();
+            style.add_class("day-hover");
+            gtk::render_background(&style, cr, x.into(), y.into(), w.into(), h.into());
+            style.restore();
+        }
+        glib::Propagation::Proceed
+    });
+}
+
 fn date_picker(date: gtk::Label) -> gtk::Box {
     let picker = styled(column(2), "date-picker");
     let calendar = styled(gtk::Calendar::new(), "session-date kanso-body");
     calendar.set_show_heading(false);
+    day_hover(&calendar);
     crate::focus::side_mark(&calendar);
     name(&calendar, "Session date");
     let header = row();
@@ -309,6 +367,8 @@ fn date_picker(date: gtk::Label) -> gtk::Box {
             let cal = calendar.clone();
             arrow.connect_clicked(move |_| {
                 if let Some(new) = selected_date(&cal).and_then(|d| d.add_months(delta).ok()) {
+                    // Clear the old day before switching to a shorter month.
+                    cal.select_day(0);
                     cal.select_month(new.month() as u32 - 1, new.year() as u32);
                     cal.select_day(new.day_of_month() as u32);
                 }
@@ -400,8 +460,10 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     spins[1].spin(gtk::SpinType::StepForward, 1.);
     assert_eq!(spins[1].text(), "00");
     let calendar = find::<gtk::Calendar>(root).pop().unwrap();
+    calendar.select_day(0);
     calendar.select_month(1, 2028);
     calendar.select_day(29);
+    verify_hover(&calendar);
     assert!(find::<gtk::Label>(root)
         .iter()
         .any(|l| l.text() == "2028-02-29"));
@@ -487,4 +549,81 @@ fn verify_stepper(spin: &gtk::SpinButton, check_repeat: bool) {
         assert!(!spin.is_focus());
         spin.set_value(value.into());
     }
+}
+
+#[cfg(test)]
+fn verify_hover(calendar: &gtk::Calendar) {
+    use gtk::{gdk, glib::translate::ToGlibPtr};
+    let bounds = calendar.allocation();
+    let target = calendar
+        .window()
+        .unwrap()
+        .children()
+        .into_iter()
+        .find(|w| {
+            let (x, y, width, height) = w.geometry();
+            x >= bounds.x()
+                && y >= bounds.y()
+                && width > bounds.width() / 2
+                && height > bounds.height() / 2
+        })
+        .unwrap();
+    let render = || {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        let mut surface =
+            ImageSurface::create(Format::ARgb32, bounds.width(), bounds.height()).unwrap();
+        calendar.draw(&Context::new(&surface).unwrap());
+        let pixels = surface.data().unwrap().to_vec();
+        pixels
+    };
+    let before = render();
+    let mut event = gdk::Event::new(gdk::EventType::MotionNotify);
+    let device = target.display().default_seat().unwrap().pointer();
+    event.set_device(device.as_ref());
+    let motion = event.downcast_mut::<gdk::EventMotion>().unwrap().as_mut();
+    motion.window = target.to_glib_full();
+    motion.x = target.width() as f64 / 2.;
+    motion.y = target.height() as f64 * 2.5 / 6.;
+    gtk::main_do_event(&mut event);
+    let after = render();
+    let change: Vec<_> = before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| (i as i32 % bounds.width(), i as i32 / bounds.width()))
+        .collect();
+    let (x, y, w, h) = target.geometry();
+    // GTK truncates each cell to whole pixels, leaving the remainder outside the grid.
+    let left = x - bounds.x() + 3 * (w / 7);
+    let top = y - bounds.y() + 2 * (h / 6);
+    assert!(!change.is_empty());
+    assert!(change
+        .iter()
+        .all(|(x, y)| (left..left + w / 7).contains(x) && (top..top + h / 6).contains(y)));
+    let extent = |axis: fn(&(i32, i32)) -> i32| {
+        let coords = change.iter().map(axis);
+        coords.clone().max().unwrap() - coords.min().unwrap() + 1
+    };
+    let width = extent(|p| p.0);
+    let height = extent(|p| p.1);
+    assert!(
+        (width - height).abs() <= 1 && width >= 16,
+        "expected a square day highlight"
+    );
+    let mut leave = gdk::Event::new(gdk::EventType::LeaveNotify);
+    leave.set_device(device.as_ref());
+    leave
+        .downcast_mut::<gdk::EventCrossing>()
+        .unwrap()
+        .as_mut()
+        .window = target.to_glib_full();
+    gtk::main_do_event(&mut leave);
+    assert_eq!(calendar.date(), (2028, 1, 29));
+    assert!(
+        before == render(),
+        "hover remained after leaving the calendar"
+    );
 }
