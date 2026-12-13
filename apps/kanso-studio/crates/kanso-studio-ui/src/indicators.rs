@@ -250,7 +250,7 @@ fn verify_press(window: &gtk::OffscreenWindow, group: &gtk::Widget) {
 }
 
 #[cfg(test)]
-pub fn verify_depth() {
+pub fn verify_depth(mode: kanso_studio_core::Mode) {
     use gtk::cairo::{Context, Format, ImageSurface};
     let settings = gtk::Settings::default().unwrap();
     let animations = settings.property::<bool>("gtk-enable-animations");
@@ -339,9 +339,6 @@ pub fn verify_depth() {
                 assert_eq!(&pixels[offset..offset + 3], &expected, "uneven {class} dot");
             }
         }
-        if class == "illuminated" {
-            continue;
-        }
         // Sample Reminders and Ask before playing away from text and glyphs.
         for group in &groups[1..] {
             let item = &group.downcast_ref::<gtk::Box>().unwrap().children()[2];
@@ -357,12 +354,31 @@ pub fn verify_depth() {
                     .sum::<i32>()
             };
             let mid = h / 2;
+            let alpha = |x: i32, y: i32| pixels[((y * 20 + x) * 4 + 3) as usize];
+            let bg = item
+                .style_context()
+                .lookup_color("window_bg_color")
+                .unwrap();
+            let backdrop = (bg.red() + bg.green() + bg.blue()) * 255. / 3.;
+            // Cairo stores premultiplied RGB. Check the empty face against
+            // both the window color and dark glass over a lighter wallpaper.
+            let brightness = |x, y, surface| {
+                f64::from(intensity(x, y)) / 3. + surface * f64::from(255 - alpha(x, y)) / 255.
+            };
+            if mode == kanso_studio_core::Mode::Dark {
+                for surface in [backdrop, 64.] {
+                    assert!(
+                        brightness(10, mid, surface) >= surface + 32.,
+                        "{class} {} blends into the dark surface at {surface}",
+                        item.type_()
+                    );
+                }
+            }
             if class == "extruded" {
                 let upper = intensity(10, mid - 7);
                 let lower = intensity(10, mid + 6);
                 assert!(upper > lower, "missing raised face on {}", item.type_());
-            } else {
-                let alpha = |x: i32, y: i32| pixels[((y * 20 + x) * 4 + 3) as usize];
+            } else if class == "intruded" {
                 let center = alpha(10, mid);
                 let top = alpha(10, mid - 7);
                 // Premultiplied RGB on clear glass distinguishes a light tint
@@ -379,14 +395,7 @@ pub fn verify_depth() {
                 );
                 // Compare average brightness over the theme background. The
                 // upper and left walls need visible contrast near the edge.
-                let bg = item
-                    .style_context()
-                    .lookup_color("window_bg_color")
-                    .unwrap();
-                let light = |x, y| {
-                    let behind = f64::from(255 - alpha(x, y)) * (bg.red() + bg.green() + bg.blue());
-                    (f64::from(intensity(x, y)) + behind) / 3.
-                };
+                let light = |x, y| brightness(x, y, backdrop);
                 for distance in 1..=10 {
                     let gap = if distance >= 7 { 8. } else { 0. };
                     assert!(

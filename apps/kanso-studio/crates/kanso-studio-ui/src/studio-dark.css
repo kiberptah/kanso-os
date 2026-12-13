@@ -1,0 +1,17 @@
+/* Keep the empty indicators visible against dark glass without a bright rim. */
+.illuminated .studio-indicator check, .illuminated .studio-indicator radio {
+    background-color: alpha(@kanso_fg, 0.30);
+    border-color: alpha(black, 0.20);
+}
+.extruded .studio-indicator check, .extruded .studio-indicator radio {
+    background-color: mix(@studio_key_face, @kanso_fg, 0.24);
+    border-color: alpha(black, 0.60);
+}
+@define-color studio_well_shadow alpha(shade(@window_bg_color, 1.4), 0.93);
+.intruded .studio-indicator check, .intruded .studio-indicator radio {
+    background-image: linear-gradient(155deg, alpha(white, 0.15), alpha(white, 0.23) 50%, alpha(white, 0.48));
+}
+.studio-indicator:disabled radio {
+    background: alpha(@kanso_fg, 0.10);
+    border-color: transparent;
+}

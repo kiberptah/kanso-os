@@ -111,6 +111,10 @@ fn studio_css(mode: Mode) -> String {
         Mode::Light => (600, 0.36, 0.40, 0.40, 0.16, 0.87, ""),
         Mode::Dark => (500, 0.30, 0.34, 0.30, 0.055, 0.62, DARK_CSS),
     };
+    let studio_overrides = match mode {
+        Mode::Dark => include_str!("studio-dark.css"),
+        Mode::Light => "",
+    };
     format!(
         "{CSS}\n{overrides}\n\
          @define-color studio_selected alpha(@kanso_accent, {selected});\n\
@@ -118,7 +122,7 @@ fn studio_css(mode: Mode) -> String {
          @define-color studio_key_glow alpha(@kanso_focus_ring, {key_glow});\n\
          @define-color studio_pressed_light alpha(white, {pressed_light});\n\
          @define-color studio_key_lip shade(@studio_key_face, {lip});\n\
-         {STUDIO}\n\
+         {STUDIO}\n{studio_overrides}\n\
          list.gradient-list.mist row:selected label.kanso-body, \
          list.gradient-list.mist row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"
     )
@@ -932,7 +936,7 @@ mod tests {
         verify_slider_grip();
         settings.set_property("gtk-enable-animations", animations);
         verify_switch_glow();
-        indicators::verify_depth();
+        indicators::verify_depth(preview.mode.get());
         floating::verify_surfaces();
         dialogs::verify();
         for &(id, _, _) in PAGES {

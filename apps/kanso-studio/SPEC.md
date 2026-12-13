@@ -207,7 +207,9 @@ menu styling in Settings examples, Button layouts and Materials.
 ## Selection indicators
 
 At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
-Check the empty and selected states of both controls. Extruded catches
+Check the empty and selected states of both controls. In Dark, both shapes
+should stand out on the window and over lighter wallpaper without bright
+outlines. The disabled radio should stay subdued. Extruded catches
 light above and casts a short shadow below its 1px lip. In Light, the lip
 should blend into the lower border without a dark stripe. Hold a press on a
 checkbox or radio button in B. Its face should move down 1px immediately,
