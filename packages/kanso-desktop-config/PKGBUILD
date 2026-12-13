@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=195
+pkgrel=196
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -210,7 +210,7 @@ EOF
     kanso-automount.service \
     kanso-kanshi.service \
     kanso-nm-applet.service \
-    kanso-blueman.service \
+    kanso-bluetooth.service \
     kanso-swayidle.service; do
     install -Dm644 "${src}/etc/systemd/user/${_unit}" \
       "${pkgdir}/usr/lib/systemd/user/${_unit}"

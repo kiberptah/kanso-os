@@ -2,12 +2,13 @@
 
 pkgname=kanso-settings
 pkgver=0.1.0
-pkgrel=172
+pkgrel=173
 pkgdesc='Kanso OS Unified Settings Hub (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=(
+  'bluez'
   'cairo'
   'fontconfig'
   'gdk-pixbuf2'
@@ -17,6 +18,7 @@ depends=(
   'gtk3'
   'kanshi'
   'kanso-desktop-config>=0.1.0-165'
+  'libayatana-appindicator'
   'libdrm'
   'libgcc'
   'libpulse'
@@ -24,6 +26,7 @@ depends=(
   'pango'
   'wayland'
 )
+checkdepends=('dbus')
 makedepends=(
   'cargo'
   'pkgconf'
@@ -58,6 +61,8 @@ package() {
     "${pkgdir}/usr/bin/kanso-settings"
   install -Dm644 "kanso-settings.desktop" \
     "${pkgdir}/usr/share/applications/kanso-settings.desktop"
+  install -Dm644 "kanso-bluetooth.desktop" \
+    "${pkgdir}/usr/share/applications/kanso-bluetooth.desktop"
   install -Dm644 "SPEC.md" \
     "${pkgdir}/usr/share/doc/${pkgname}/SPEC.md"
 }

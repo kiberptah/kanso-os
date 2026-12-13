@@ -1,0 +1,1 @@
+Manage Bluetooth devices in Kanso Settings and the taskbar. Kanso now handles pairing prompts and connection notifications, checks gamepad input before showing “Ready to play”, and keeps existing BlueZ pairings.

@@ -29,7 +29,7 @@ EXPECTED_SESSION_SERVICES = (
     "kanso-notifications.service",
     "kanso-kanshi.service",
     "kanso-nm-applet.service",
-    "kanso-blueman.service",
+    "kanso-bluetooth.service",
     "kanso-opacity-watcher.service",
     "kanso-swayidle.service",
 )
@@ -61,6 +61,18 @@ class TestSystemdSessionSupervision(unittest.TestCase):
             self.assertIn("RestartSec=1", text, svc)
             self.assertIn("KillMode=process", text, svc)
             self.assertIn("Slice=session.slice", text, svc)
+
+    def test_one_native_bluetooth_agent_and_native_launcher(self) -> None:
+        unit = (UNIT_DIR / "kanso-bluetooth.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/bin/kanso-settings bluetooth --applet", unit)
+        self.assertNotIn("blueman", (UNIT_DIR / "kanso-session.target").read_text(encoding="utf-8"))
+        packages = (REPO_ROOT / "archiso/packages.x86_64").read_text(encoding="utf-8").splitlines()
+        for package in ("bluez", "bluez-utils", "kanso-settings"):
+            self.assertIn(package, packages)
+        self.assertNotIn("blueman", packages)
+        launcher = REPO_ROOT / "apps/kanso-settings/kanso-bluetooth.desktop"
+        self.assertIn("Exec=kanso-settings --page bluetooth", launcher.read_text(encoding="utf-8"))
+        self.assertIn(launcher.name, (REPO_ROOT / "packages/kanso-settings/PKGBUILD").read_text(encoding="utf-8"))
 
     def test_sfwbar_service_unsets_wayfire_socket(self) -> None:
         text = (UNIT_DIR / "kanso-sfwbar.service").read_text(encoding="utf-8")

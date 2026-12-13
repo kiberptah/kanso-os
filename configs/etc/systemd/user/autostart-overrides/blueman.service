@@ -1,8 +1,7 @@
-# Kanso OS — Suppress duplicate /etc/xdg/autostart/blueman.desktop launch when
-# kanso-blueman.service manages the Blueman system tray applet.
+# Prevent an existing Blueman package from starting a second pairing agent on upgrade.
 [Unit]
-Description=Blueman Applet (superseded by kanso-blueman.service)
-ConditionPathExists=!/usr/lib/systemd/user/kanso-blueman.service
+Description=Blueman Applet (superseded by kanso-bluetooth.service)
+ConditionPathExists=!/usr/lib/systemd/user/kanso-bluetooth.service
 
 [Service]
 Type=oneshot

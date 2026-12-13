@@ -34,8 +34,12 @@
    * Verifies free root filesystem and **2 GB ESP** space before updating.
    * Displays concise release notes (and in Phase 2 separates Security vs. Scheduled updates via a signed JSON manifest).
    * Executes `pacman -Syu` (letting `snap-pac` capture pre/post Btrfs snapshots), handles `archlinux-keyring` refreshes, and prompts reboot when kernel, NVIDIA, or `wayfire` packages change.
-13. **Day-1 Unified Sidebar Launchers:**
-   * One-click launchers to existing lightweight standalone tools: `nm-connection-editor`, `blueman-manager`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
+13. **Bluetooth Page (`--page bluetooth`) and session applet (`bluetooth --applet`):**
+   * Read adapter, device and battery state from BlueZ over the system bus. Support power, two-minute visibility, a one-minute discovery session released on page hide, pairing, connection, trust, blocking and confirmed removal. Only trust a newly selected device after pairing succeeds. Show controller readiness when Linux reports matching Bluetooth gamepad input with usable IDs. Offer reconnect when identification is incomplete.
+   * Run one `kanso-bluetooth.service` per graphical session. Provide a native tray menu, GTK pairing and authorization prompts, and desktop connection notifications. Handle BlueZ restarts and cancellations. Keep existing keys in BlueZ. File transfer and tethering are outside this page.
+   * Verify with `kanso-settings bluetooth --list --json` without a display. On hardware, check an unpaired gamepad, controller wake and input, keyboard passkey display, rejection, scan cleanup and reconnection after a BlueZ restart.
+14. **Day-1 Unified Sidebar Launchers:**
+   * One-click launchers to existing lightweight standalone tools: `nm-connection-editor`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
 
 ## Planned Expansion (v1.2+ / Stage 7)
 * Native sidebar pages for **Power & Idle** (`power-profiles-daemon` + `swayidle`), **Users & Default Apps**, **Clipboard / System Behavior** (exposing Wayfire's `core/clipboard_persist`, `core/clipboard_persist_max_size_mb`, and `core/clipboard_persist_notify_on_loss` options once an appropriate page exists), and **About Kanso OS**.

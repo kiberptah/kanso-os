@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod bluetooth;
 pub mod color_picker;
 pub mod displays;
 pub mod fonts;

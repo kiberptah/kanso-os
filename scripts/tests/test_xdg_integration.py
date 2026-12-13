@@ -78,7 +78,7 @@ class TestXdgIntegration(unittest.TestCase):
 
         pkgbuild = DESKTOP_PKGBUILD.read_text(encoding="utf-8")
         expected_overrides = (
-            ("blueman.service", "kanso-blueman.service", "app-blueman@autostart.service"),
+            ("blueman.service", "kanso-bluetooth.service", "app-blueman@autostart.service"),
             ("nm-applet.service", "kanso-nm-applet.service", "app-nm\\\\x2dapplet@autostart.service"),
             ("xfce-polkit.service", "kanso-polkit.service", "app-xfce\\\\x2dpolkit@autostart.service"),
         )

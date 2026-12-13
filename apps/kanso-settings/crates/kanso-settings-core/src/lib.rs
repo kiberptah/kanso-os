@@ -1,5 +1,6 @@
 pub mod acrylic;
 pub mod audio_routing;
+pub mod bluetooth;
 pub mod displays;
 pub mod fonts;
 pub mod fs_util;

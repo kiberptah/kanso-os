@@ -1,3 +1,4 @@
+mod bluetooth;
 mod glint;
 mod layer_shell;
 mod pages;
@@ -656,6 +657,19 @@ enum Commands {
         latency: Option<String>,
     },
 
+    /// Inspect Bluetooth adapters and devices, or run the session tray and pairing agent
+    Bluetooth {
+        /// List adapters, devices, batteries and controller input readiness (default)
+        #[arg(long, conflicts_with = "applet")]
+        list: bool,
+        /// Emit machine-readable JSON
+        #[arg(long, conflicts_with = "applet")]
+        json: bool,
+        /// Run the graphical Bluetooth session service
+        #[arg(long)]
+        applet: bool,
+    },
+
     /// Headless external drive automount, Quick Removal, and pinned-drive inspection / mutations
     Storage {
         /// Plan mutations without modifying storage.ini or reloading kanso-automount.service
@@ -1018,6 +1032,7 @@ fn main() -> ExitCode {
                 move_stream,
                 latency,
             ),
+            Commands::Bluetooth { applet, json, .. } => bluetooth::run(applet, json),
             Commands::Storage {
                 dry_run,
                 list,

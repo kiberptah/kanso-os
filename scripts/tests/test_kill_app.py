@@ -100,6 +100,7 @@ class TestKillAppLogic(unittest.TestCase):
             MOD.ProcInfo(17, 1, 10, "xdg-desktop-por", "/usr/lib/xdg-desktop-portal-gtk", ("/usr/lib/xdg-desktop-portal-gtk",), None),
             MOD.ProcInfo(18, 1, 10, "xfce-polkit", "/usr/lib/xfce-polkit/xfce-polkit", ("/usr/lib/xfce-polkit/xfce-polkit",), None),
             MOD.ProcInfo(19, 1, 10, "kanso-settings", "/usr/bin/kanso-settings", ("kanso-settings", "watch-opacity"), None),
+            MOD.ProcInfo(20, 1, 10, "kanso-settings", "/usr/bin/kanso-settings", ("kanso-settings", "bluetooth", "--applet"), None),
         ]
         for proc in protected_cases:
             self.assertTrue(MOD.is_protected_process(proc), f"Expected protected: {proc}")

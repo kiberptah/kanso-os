@@ -35,19 +35,6 @@ pub const UTILITY_CATEGORIES: &[UtilityCategory] = &[
         }],
     },
     UtilityCategory {
-        id: "bluetooth",
-        title: "Bluetooth",
-        subtitle: "Pair audio headsets, keyboards, mice, and manage Bluetooth adapters.",
-        icon_name: "bluetooth-active-symbolic",
-        tools: &[ToolLauncher {
-            label: "Open Bluetooth Manager (blueman)",
-            binary: "blueman-manager",
-            args: &[],
-            description: "Scan, pair, trust, and connect Bluetooth devices via BlueZ.",
-            icon_name: "bluetooth-active-symbolic",
-        }],
-    },
-    UtilityCategory {
         id: "wm",
         title: "Window Manager & Keys",
         subtitle: "Wayfire plugins, animations, snapping, and 100% of Kanso OS keybindings.",
@@ -150,10 +137,6 @@ pub fn probe_category_summary(category_id: &str) -> Vec<(String, String)> {
                 ("Active Connections".into(), active),
             ]
         }
-        "bluetooth" => {
-            let bt = systemd_active("bluetooth.service");
-            vec![("BlueZ Bluetooth Daemon".into(), bt)]
-        }
         "wm" => vec![
             ("Compositor".into(), "Wayfire (GLES2 Acrylic)".into()),
             (
@@ -220,9 +203,9 @@ mod tests {
             .iter()
             .flat_map(|c| c.tools.iter().map(|t| t.binary))
             .collect();
+        assert!(!binaries.contains(&"blueman-manager"));
         for required in [
             "nm-connection-editor",
-            "blueman-manager",
             "wcm",
             "btrfs-assistant",
             "nwg-look",

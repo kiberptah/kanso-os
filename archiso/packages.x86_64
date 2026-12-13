@@ -121,7 +121,6 @@ wireplumber
 lib32-pipewire
 bluez
 bluez-utils
-blueman
 networkmanager
 network-manager-applet
 libayatana-appindicator
