@@ -40,7 +40,7 @@ class TestXdgIntegration(unittest.TestCase):
         runtimes = {
             "qt5-wayland", "libayatana-appindicator", "gvfs-afc", "gvfs-gphoto2",
             "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad", "gst-libav",
-            "7zip", "zip", "unzip", "unrar",
+            "7zip", "zip", "unzip", "unrar", "steam-devices",
         }
         defaults = {
             "hunspell-en_us", "intel-media-driver", "lib32-mesa",

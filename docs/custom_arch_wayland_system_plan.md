@@ -172,6 +172,7 @@
 | :--- | :--- | :--- |
 | `distrobox` & `podman` | Official | Runs Ubuntu/Fedora containers with NVIDIA passthrough (`distrobox create --nvidia`) to install vendor `.deb`/`.rpm` apps and export them to the host launcher. |
 | `flatpak` + `kanso-flatpak` | Official + Custom Repo | Sandboxed fallback for proprietary desktop apps, paired with Kanso's native Acrylic MIME/URI installer & `.flatpak` Thunar thumbnailer (`apps/kanso-flatpak/`). |
+| `steam-devices` | Official (`[multilib]`) | Static `udev` rules granting user `uaccess` permissions for gamepads, Steam Input, and VR hardware so Flatpak Steam and native Steam work out of the box without permissions warnings. |
 | `kanso-appimage` + `fuse2`/`fuse3` | Custom Repo + Official | Native Acrylic AppImage inspector, desktop integrator, Thunar thumbnailer, and auto-prune systemd user unit (`apps/kanso-appimage/`). |
 | `webkitgtk-6.0` & `webkit2gtk-4.1` | Official | System WebKitGTK runtimes (GTK 4 + GTK 3) so standalone binaries and AppImages with embedded WebViews (e.g., Telegram Desktop Mini Apps, Tauri apps) work out of the box with zero GNOME/KDE bleed. |
 | `qt5-wayland`, `libayatana-appindicator` | Official | Native Qt 5 Wayland clients and Ayatana tray icons. Qt 6 already ships its client plugin in `qt6-base`. |

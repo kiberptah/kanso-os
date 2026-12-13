@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=194
+pkgrel=195
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -32,6 +32,7 @@ depends=(
   'python-cairo'
   'python-gobject'
   'qt5-wayland'
+  'steam-devices'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'
   'ttf-plus-jakarta-sans'
