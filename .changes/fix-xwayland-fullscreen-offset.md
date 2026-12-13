@@ -1,0 +1,1 @@
+- Wayfire now moves XWayland windows directly to the full display bounds when entering fullscreen. Repeated resize requests during game startup can no longer leave a clickable strip of the desktop exposed. Normal maximize, snap and native Wayland animations are unchanged.

@@ -28,10 +28,10 @@ index 57c42de5..ec04a29c 100644
  
          view->store_data(
 diff --git a/plugins/grid/wayfire/plugins/crossfade.hpp b/plugins/grid/wayfire/plugins/crossfade.hpp
-index 4c1bcc5d..6190ca32 100644
+index 4c1bcc5d..3fff37e7 100644
 --- a/plugins/grid/wayfire/plugins/crossfade.hpp
 +++ b/plugins/grid/wayfire/plugins/crossfade.hpp
-@@ -8,8 +8,11 @@
+@@ -8,8 +8,12 @@
  #include "wayfire/scene.hpp"
  #include "wayfire/signal-definitions.hpp"
  #include "wayfire/signal-provider.hpp"
@@ -40,10 +40,11 @@ index 4c1bcc5d..6190ca32 100644
  #include <functional>
  #include <memory>
 +#include <wlr/util/edges.h>
++#include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/view-transform.hpp>
  #include <wayfire/toplevel-view.hpp>
  #include <wayfire/output.hpp>
-@@ -208,7 +211,26 @@ inline void crossfade_node_t::gen_render_instances(
+@@ -208,7 +212,26 @@ inline void crossfade_node_t::gen_render_instances(
  }
  
  /**
@@ -71,7 +72,7 @@ index 4c1bcc5d..6190ca32 100644
   */
  class grid_animation_t : public wf::custom_data_t
  {
-@@ -218,13 +240,14 @@ class grid_animation_t : public wf::custom_data_t
+@@ -218,13 +241,14 @@ class grid_animation_t : public wf::custom_data_t
          CROSSFADE,
          WOBBLY,
          NONE,
@@ -87,7 +88,7 @@ index 4c1bcc5d..6190ca32 100644
       */
      grid_animation_t(wayfire_toplevel_view view, type_t type,
          wf::option_sptr_t<wf::animation_description_t> duration)
-@@ -265,6 +288,63 @@ class grid_animation_t : public wf::custom_data_t
+@@ -265,6 +289,74 @@ class grid_animation_t : public wf::custom_data_t
              tx->add_object(view->toplevel());
          };
  
@@ -122,7 +123,18 @@ index 4c1bcc5d..6190ca32 100644
 +            const auto snapped_start  = snap_geometry_to_integers(start_geometry);
 +            const auto snapped_target = snap_geometry_to_integers(geometry);
 +
-+            if ((snapped_start == snapped_target) || !output || view->minimized)
++            // Xwayland keeps the pending origin on a client resize. A second
++            // fullscreen configure could otherwise freeze an intermediate frame.
++            bool xwayland_fullscreen = false;
++#if WF_HAS_XWAYLAND
++            if (view->pending_fullscreen())
++            {
++                auto surface = view->get_wlr_surface();
++                xwayland_fullscreen = surface && wlr_xwayland_surface_try_from_wlr_surface(surface);
++            }
++#endif
++
++            if (xwayland_fullscreen || (snapped_start == snapped_target) || !output || view->minimized)
 +            {
 +                view->toplevel()->pending().geometry = geometry;
 +                tx->add_object(view->toplevel());
@@ -151,7 +163,7 @@ index 4c1bcc5d..6190ca32 100644
          if (type != CROSSFADE)
          {
              /* Order is important here: first we set the view geometry, and
-@@ -337,6 +417,50 @@ class grid_animation_t : public wf::custom_data_t
+@@ -337,6 +429,50 @@ class grid_animation_t : public wf::custom_data_t
    protected:
      wf::effect_hook_t pre_hook = [=] ()
      {
@@ -202,7 +214,7 @@ index 4c1bcc5d..6190ca32 100644
          if (!animation.running())
          {
              if (waiting_for_transaction)
-@@ -387,6 +511,9 @@ class grid_animation_t : public wf::custom_data_t
+@@ -387,6 +523,9 @@ class grid_animation_t : public wf::custom_data_t
      }
  
      wf::geometry_t original;
@@ -212,7 +224,7 @@ index 4c1bcc5d..6190ca32 100644
      wayfire_toplevel_view view;
      wf::output_t *output;
      wf::signal::connection_t<view_disappeared_signal> on_disappear = [=] (view_disappeared_signal *ev)
-@@ -399,6 +526,9 @@ class grid_animation_t : public wf::custom_data_t
+@@ -399,6 +538,9 @@ class grid_animation_t : public wf::custom_data_t
  
      wf::geometry_animation_t animation;
      bool waiting_for_transaction = false;
@@ -222,3 +234,107 @@ index 4c1bcc5d..6190ca32 100644
      uint64_t animation_serial = 0;
      type_t type;
  };
+diff --git a/test/protocol/meson.build b/test/protocol/meson.build
+index 488b96a6..ee763d17 100644
+--- a/test/protocol/meson.build
++++ b/test/protocol/meson.build
+@@ -150,4 +150,19 @@ if not get_option('xwayland').disabled() and wlroots_features['xwayland']
+         install: false)
+
+     test('Xwayland test', xwayland_test)
++
++    # The zero-timeout test above caches core/transaction_timeout for its process.
++    xwayland_fullscreen_test = executable(
++        'xwayland-fullscreen-test',
++        'xwayland-fullscreen-test.cpp',
++        '../support/headless-core-harness.cpp',
++        dependencies: [doctest, libwayfire, xcb],
++        cpp_args: [
++            '-DTEST_METADATA_DIR="' + meson.project_source_root() + '/metadata"',
++            '-DTEST_DEFAULTS_INI="' + meson.project_source_root() + '/wayfire.ini"',
++        ],
++        install: false)
++
++    test('Xwayland fullscreen test', xwayland_fullscreen_test,
++        env: ['WAYFIRE_PLUGIN_PATH=' + meson.project_build_root() + '/plugins/grid'])
+ endif
+diff --git a/test/protocol/xwayland-fullscreen-test.cpp b/test/protocol/xwayland-fullscreen-test.cpp
+new file mode 100644
+index 00000000..c8aed0b4
+--- /dev/null
++++ b/test/protocol/xwayland-fullscreen-test.cpp
+@@ -0,0 +1,74 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <chrono>
++#include <future>
++#include <memory>
++#include <xcb/xcb.h>
++#include <wayfire/core.hpp>
++#include <wayfire/output.hpp>
++#include <wayfire/signal-definitions.hpp>
++#include <wayfire/toplevel-view.hpp>
++#include <wayfire/window-manager.hpp>
++
++#include "../support/headless-core-harness.hpp"
++
++TEST_CASE("Xwayland fullscreen sets the output origin before a second client resize")
++{
++    using namespace std::chrono_literals;
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "plugins = grid\n"
++        "xwayland = lazy\n"
++        "[grid]\n"
++        "type = resize\n"
++        "duration = 220ms\n", true};
++    auto& core = wf::get_core();
++    REQUIRE(harness.run_until([&] { return !core.get_xwayland_display().empty(); }));
++    auto connect = std::async(std::launch::async, [display = core.get_xwayland_display()]
++    {
++        return xcb_connect(display.c_str(), nullptr);
++    });
++    REQUIRE(harness.run_until([&] { return connect.wait_for(0ms) == std::future_status::ready; }));
++    std::unique_ptr<xcb_connection_t, decltype(&xcb_disconnect)> client{connect.get(), xcb_disconnect};
++    REQUIRE(client);
++    REQUIRE(xcb_connection_has_error(client.get()) == 0);
++
++    wayfire_toplevel_view view;
++    wf::signal::connection_t<wf::view_mapped_signal> on_map = [&] (wf::view_mapped_signal *ev)
++    {
++        view = wf::toplevel_cast(ev->view);
++    };
++    core.connect(&on_map);
++    auto *screen = xcb_setup_roots_iterator(xcb_get_setup(client.get())).data;
++    REQUIRE(screen);
++    const auto window = xcb_generate_id(client.get());
++    xcb_create_window(client.get(), XCB_COPY_FROM_PARENT, window, screen->root,
++        3, 29, 200, 120, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
++        XCB_CW_BACK_PIXEL, &screen->black_pixel);
++    xcb_map_window(client.get(), window);
++    xcb_flush(client.get());
++    REQUIRE(harness.run_until([&] { return view != nullptr; }));
++
++    auto *output = harness.output();
++    REQUIRE(output);
++    const auto target = output->get_relative_geometry();
++    const wf::geometry_t windowed{3, 29, 200, 120};
++    view->set_geometry(windowed);
++    REQUIRE(harness.run_until([&] { return view->get_geometry() == windowed; }));
++
++    // The client may reassert the output size before the next animation frame.
++    core.default_wm->fullscreen_request(view, output, true);
++    CHECK(view->get_pending_geometry() == target);
++    const uint32_t values[] = {0, 0, uint32_t(target.width), uint32_t(target.height)};
++    xcb_configure_window(client.get(), window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
++        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, values);
++    xcb_flush(client.get());
++    REQUIRE(harness.run_until([&] { return view->toplevel()->current().fullscreen; }));
++    CHECK(view->get_geometry() == target);
++
++    // The reverse transition should still animate back to the original rectangle.
++    core.default_wm->fullscreen_request(view, output, false);
++    CHECK(view->get_pending_geometry() == target);
++    CHECK(harness.run_until([&] { return view->get_geometry() == windowed; }));
++}
