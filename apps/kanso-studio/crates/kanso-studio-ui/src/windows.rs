@@ -53,7 +53,7 @@ struct Editor {
     marks: RefCell<Vec<(usize, gtk::Image)>>,
     hint: gtk::Label,
     target: gtk::Box,
-    ghost: gtk::DrawingArea,
+    ghost: gtk::Box,
     drag: Cell<Option<(usize, i32, i32)>>,
 }
 
@@ -290,7 +290,9 @@ pub fn page(lab: &Lab) -> gtk::Box {
         marks: RefCell::new(Vec::new()),
         hint: supporting(""),
         target: styled(column(12), "album-target"),
-        ghost: gtk::DrawingArea::new(),
+        // The overlay passes events through its own window. A child with a
+        // separate GDK window would still intercept clicks across both panes.
+        ghost: column(0),
         drag: Cell::new(None),
     });
 
@@ -508,7 +510,21 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert_eq!(title.text(), "High tide");
     get("Trips").emit_clicked();
     assert!(!get("Set cover").is_sensitive());
-    get("Peaks").emit_clicked();
+    win.check_resize();
+    let overlay = split.parent().and_downcast::<gtk::Overlay>().unwrap();
+    let ghost = overlay
+        .children()
+        .into_iter()
+        .find(|w| !w.is::<gtk::Paned>())
+        .unwrap();
+    assert!(overlay.is_overlay_pass_through(&ghost) && !ghost.has_window());
+    let peaks = get("Peaks");
+    let click = pointer(peaks.event_window().unwrap());
+    click(gdk::EventType::ButtonPress, 45, 20);
+    click(gdk::EventType::ButtonRelease, 45, 20);
+    assert!(get("Set cover").is_sensitive());
+    press(gdk::keys::constants::a);
+    assert!(!win.gets_focus_visible());
     press(gdk::keys::constants::Return);
     assert_eq!(title.text(), "First snow");
     get("Undo cover change").emit_clicked();

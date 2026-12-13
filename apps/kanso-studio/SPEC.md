@@ -90,8 +90,11 @@ should follow the thumb to both ends without outlining the track. Verify
 these cues with Row gradients on and off in both themes.
 
 Click a row or drag the focused slider. The keyboard cue should disappear
-on press while the control retains focus. Resume keyboard navigation to
-restore it. Alt+Tab away and back in each case and verify that the previous
+on press while the control retains focus. Only Tab, Shift+Tab, arrows,
+Home, End and Page Up/Down should reveal it again. Keep text editing
+and shortcut recording free of new cues. Letters, digits, modifiers,
+activation keys and key releases must not reveal a hidden cue or clear
+an existing one. Alt+Tab away and back in each case and verify that the previous
 focus visibility is preserved.
 
 Tab through the gallery in Dark and Light at 100% and 150%. Checkboxes
@@ -335,7 +338,8 @@ folders and tag changes exist only in the preview.
 ## Window-level elements
 
 Open `--page windows` at 1280 × 720 in Dark and Light. Use the Pictures
-and Trips breadcrumbs to browse folders. Open Peaks and try the grouped
+and Trips breadcrumbs to browse folders. Click the Coast label, return
+to Trips, then click the arrow on the Peaks row. Try the grouped
 Back and Forward buttons. Choosing a different folder after going back
 starts a new route. Each folder remembers its selected photo.
 

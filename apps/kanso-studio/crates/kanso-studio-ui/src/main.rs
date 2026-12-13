@@ -334,13 +334,45 @@ fn end_edit(window: &gtk::Window, field: &gtk::Widget) {
     }
 }
 
+fn reveals_focus(event: &gdk::EventKey, focused: Option<&gtk::Widget>) -> bool {
+    use gdk::{keys::constants as key, ModifierType as Mod};
+    if event.event_type() != gdk::EventType::KeyPress {
+        return false;
+    }
+    let mods = event.state() & gtk::accelerator_get_default_mod_mask();
+    if matches!(event.keyval(), key::Tab | key::ISO_Left_Tab | key::KP_Tab) {
+        return (mods - Mod::SHIFT_MASK).is_empty();
+    }
+    if focused.is_some_and(|w| text_field(w) || w.style_context().has_class("shortcut-recording")) {
+        return false;
+    }
+    (mods - Mod::SHIFT_MASK - Mod::CONTROL_MASK).is_empty()
+        && matches!(
+            event.keyval(),
+            key::Left
+                | key::Right
+                | key::Up
+                | key::Down
+                | key::Home
+                | key::End
+                | key::Page_Up
+                | key::Page_Down
+                | key::KP_Left
+                | key::KP_Right
+                | key::KP_Up
+                | key::KP_Down
+                | key::KP_Home
+                | key::KP_End
+                | key::KP_Page_Up
+                | key::KP_Page_Down
+        )
+}
+
 fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     window.set_focus_visible(false);
-    // GTK reveals focus on both halves of a keystroke. During a window
-    // switch Studio can receive only the Alt press or a trailing release.
-    // Intercept only newly visible rings, leaving existing keyboard focus alone.
+    // GTK may reveal focus on either half of any keystroke. Filter only
+    // transitions into keyboard mode so an existing cue survives typing.
     window.connect_focus_visible_notify(|window| {
-        use gdk::keys::constants as key;
         if !window.gets_focus_visible() {
             return;
         }
@@ -348,16 +380,7 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
         else {
             return;
         };
-        let switch = matches!(event.keyval(), key::Tab | key::ISO_Left_Tab)
-            && event.state().contains(gdk::ModifierType::MOD1_MASK);
-        let editing = window.focused_widget().as_ref().is_some_and(text_field)
-            && !matches!(event.keyval(), key::Tab | key::ISO_Left_Tab);
-        if editing
-            || event.event_type() == gdk::EventType::KeyRelease
-            || event.is_modifier()
-            || matches!(event.keyval(), key::Alt_L | key::Alt_R)
-            || switch
-        {
+        if !reveals_focus(&event, window.focused_widget().as_ref()) {
             window.set_focus_visible(false);
         }
     });
@@ -835,7 +858,10 @@ mod tests {
                 set_active(&window, false);
             }
             if id == "windows" {
+                let _pointer = configure_focus(window.upcast_ref());
+                set_active(&window, true);
                 windows::verify(&view);
+                set_active(&window, false);
             }
             if id == "content" {
                 content::verify(&view);
@@ -1476,6 +1502,9 @@ mod tests {
         let second = list.row_at_index(1).unwrap();
         assert!(second.has_visible_focus());
         send_key(KeyRelease, key::Down, none);
+        send_key(KeyPress, key::a, none);
+        send_key(KeyRelease, key::a, none);
+        assert!(second.has_visible_focus());
         send_key(KeyPress, key::Alt_L, none);
         focus(false);
         focus(true);
@@ -1493,6 +1522,22 @@ mod tests {
         assert!(next.has_focus());
         assert!(!next.has_visible_focus());
         send_key(KeyRelease, key::Tab, none);
+        for (k, mods) in [
+            (key::a, none),
+            (key::_5, none),
+            (key::F5, none),
+            (key::Control_L, none),
+            (key::c, gdk::ModifierType::CONTROL_MASK),
+            (key::space, none),
+            (key::Return, none),
+            (key::Left, alt),
+        ] {
+            for kind in [KeyPress, KeyRelease] {
+                send_key(kind, k, mods);
+                assert!(!window.gets_focus_visible(), "unexpected focus from {k:?}");
+                assert!(!window.style_context().has_class("keyboard-focus"));
+            }
+        }
         send_key(KeyPress, key::Tab, none);
         assert!(volume.has_visible_focus());
         assert!(window.style_context().has_class("keyboard-focus"));
