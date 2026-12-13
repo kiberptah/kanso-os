@@ -307,34 +307,26 @@ pub fn verify_depth() {
             let mut surface = ImageSurface::create(Format::ARgb32, 20, h).unwrap();
             item.draw(&Context::new(&surface).unwrap());
             let pixels = surface.data().unwrap();
-            let intensity = |y: i32| {
-                let offset = ((y * 20 + 10) * 4) as usize;
+            let intensity = |x: i32, y: i32| {
+                let offset = ((y * 20 + x) * 4) as usize;
                 pixels[offset..offset + 3]
                     .iter()
                     .map(|&v| i32::from(v))
                     .sum::<i32>()
             };
-            let upper = intensity(h / 2 - 7);
-            let lower = intensity(h / 2 + 6);
+            let mid = h / 2;
             if class == "extruded" {
+                let upper = intensity(10, mid - 7);
+                let lower = intensity(10, mid + 6);
                 assert!(upper > lower, "missing raised face on {}", item.type_());
             } else {
-                // Mirrored pixels must match all the way to the inner rim.
-                for distance in 1..=9 {
-                    let top = intensity(h / 2 - distance);
-                    let bottom = intensity(h / 2 + distance - 1);
-                    assert_eq!(top, bottom, "directional highlight on {}", item.type_());
-                }
-                // Against a transparent backing, shadow coverage should build
-                // on all four sides without a heavy band across the top.
                 let alpha = |x: i32, y: i32| pixels[((y * 20 + x) * 4 + 3) as usize];
-                let mid = h / 2;
                 let center = alpha(10, mid);
                 let top = alpha(10, mid - 7);
                 // Premultiplied RGB on clear glass distinguishes a light tint
                 // from the same amount of black shadow across the center.
                 assert!(
-                    center < 64 && intensity(mid) >= 3 * 24,
+                    center < 64 && intensity(10, mid) >= 3 * 24,
                     "expected a light, translucent center on {}",
                     item.type_()
                 );
@@ -343,10 +335,29 @@ pub fn verify_depth() {
                     "missing tight inner edge on {}",
                     item.type_()
                 );
-                for edge in [alpha(3, mid), alpha(16, mid), alpha(10, mid + 6)] {
+                // Compare average brightness over the theme background. The
+                // upper and left walls need visible contrast near the edge.
+                let bg = item
+                    .style_context()
+                    .lookup_color("window_bg_color")
+                    .unwrap();
+                let light = |x, y| {
+                    let behind = f64::from(255 - alpha(x, y)) * (bg.red() + bg.green() + bg.blue());
+                    (f64::from(intensity(x, y)) + behind) / 3.
+                };
+                for distance in 1..=10 {
+                    let gap = if distance >= 7 { 8. } else { 0. };
                     assert!(
-                        edge.saturating_sub(center) >= 55 && top.abs_diff(edge) < 8,
-                        "unbalanced inset on {}: {top}/{edge}/{center}",
+                        light(10, mid - distance) + gap <= light(10, mid + distance - 1)
+                            && light(10 - distance, mid) + gap <= light(9 + distance, mid),
+                        "missing upper-left shadow on {} at {distance}",
+                        item.type_()
+                    );
+                }
+                for (x, y) in [(0, mid), (19, mid), (10, mid - 10), (10, mid + 9)] {
+                    assert!(
+                        alpha(x, y).saturating_sub(center) >= 55 && light(x, y) < light(10, mid),
+                        "bright or missing edge on {} at {x},{y}",
                         item.type_()
                     );
                 }

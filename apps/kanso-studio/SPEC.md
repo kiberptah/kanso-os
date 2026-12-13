@@ -217,9 +217,10 @@ the upper corners. The face and mark keep their shape. Release raises the
 face without moving the label. Compare B’s
 keyboard glow in both themes, especially Dark.
 Selection changes only the check, dash or radio mark. Intruded has a light,
-translucent center. A narrow inner rim casts a soft shadow that fades
-before it reaches the center. Check for even shading on all sides, a
-circular radio rim and no lower highlight, external lip or cast shadow.
+translucent center and no outline. The inner shadow is strongest at the
+top left and fades toward the bottom right. Check that the radio stays
+round and that pressing or focusing either control preserves the direction
+of the shading without a bright rim, external lip or cast shadow.
 Selected radio buttons in A and B show a flat, solid accent dot. Only C
 shows a ball with a soft upper-left highlight, gentle lower shading and a
 short contact shadow. Check both modes and Tab through the indicators to
