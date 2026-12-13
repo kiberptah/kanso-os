@@ -1,3 +1,4 @@
+mod content;
 mod dialogs;
 mod feedback;
 mod floating;
@@ -19,6 +20,20 @@ use kanso_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+
+#[cfg(test)]
+pub(crate) fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
+    let mut items = Vec::new();
+    if let Ok(item) = root.clone().downcast::<T>() {
+        items.push(item);
+    }
+    if let Some(container) = root.downcast_ref::<gtk::Container>() {
+        for child in container.children() {
+            items.extend(find::<T>(&child));
+        }
+    }
+    items
+}
 
 const STUDIO: &str = include_str!("studio.css");
 const PAGES: &[(&str, &str, &str)] = &[
@@ -51,6 +66,7 @@ const PAGES: &[(&str, &str, &str)] = &[
         "preferences-system-notifications-symbolic",
         "Feedback and notifications",
     ),
+    ("content", "folder-symbolic", "Content and organization"),
     ("scrolling", "view-list-symbolic", "Scrolling"),
     ("navigation", "view-grid-symbolic", "Navigation"),
     ("progress", "content-loading-symbolic", "Progress"),
@@ -734,6 +750,7 @@ mod tests {
             "floating",
             "dialogs",
             "feedback",
+            "content",
         ] {
             let window = styled(gtk::OffscreenWindow::new(), "studio mist");
             window.set_size_request(1280, 720);
@@ -747,6 +764,9 @@ mod tests {
                 .unwrap()
                 .downcast::<gtk::ScrolledWindow>()
                 .unwrap();
+            if id == "content" {
+                content::verify(&view);
+            }
             if id == "feedback" {
                 feedback::verify(&view);
                 window.check_resize();

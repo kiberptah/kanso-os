@@ -315,3 +315,17 @@ Compare the four labeled inline alerts. Start Sync album and Export photo
 together. Each button shows its own busy state for three seconds. With
 GTK animations disabled, the busy text remains without rotation. All
 actions stay in memory, including copying, saving and sending notifications.
+
+## Content and organization
+
+Open `--page content` at 1280 × 720 in Dark and Light. Expand Projects
+and Field trips, switch folders, then sort by Name, Kind and Size. Repeat
+a header to reverse the order. The selected file and its details stay
+together. Collapse File details, reopen it and remove all three tags.
+Restore tags resets just that file. Blue hour.jpg has the same tags in
+Coast and Favorites.
+
+Open Inbox for the empty state. Browse Coast reopens both parent sections.
+Reload shows static placeholders for 1.5 seconds, including with animations
+off. Switching folders during loading keeps the new selection. All files,
+folders and tag changes exist only in the preview.

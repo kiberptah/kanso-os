@@ -303,18 +303,7 @@ pub fn page() -> gtk::Box {
 
 #[cfg(test)]
 pub fn verify(view: &gtk::ScrolledWindow) {
-    fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
-        let mut items = Vec::new();
-        if let Ok(item) = root.clone().downcast::<T>() {
-            items.push(item);
-        }
-        if let Some(container) = root.downcast_ref::<gtk::Container>() {
-            for child in container.children() {
-                items.extend(find::<T>(&child));
-            }
-        }
-        items
-    }
+    use crate::find;
     let buttons = || find::<gtk::Button>(view.upcast_ref());
     let click = |name: &str| {
         buttons()

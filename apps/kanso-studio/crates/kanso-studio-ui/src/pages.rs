@@ -23,6 +23,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "floating" => crate::floating::page(),
         "dialogs" => crate::dialogs::page(),
         "feedback" => crate::feedback::page(),
+        "content" => crate::content::page(gradients),
         "overlays" => overlays(),
         "lab" => lab(editor, gradients),
         _ => unreachable!(),
