@@ -2,6 +2,7 @@
 pub mod content;
 pub mod feedback;
 pub mod gradients;
+pub mod specialized;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

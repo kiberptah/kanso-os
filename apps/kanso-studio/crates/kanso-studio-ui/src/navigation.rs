@@ -115,6 +115,8 @@ fn command(event: &EventKey, direction: gtk::TextDirection) -> Option<Command> {
 
 fn uses_arrows(w: &Widget, cmd: Command) -> bool {
     w.is::<gtk::Scale>()
+        || w.is::<gtk::SpinButton>()
+        || w.is::<gtk::Calendar>()
         || w.is::<gtk::TextView>()
         || (matches!(cmd, In | Out) && (w.is::<gtk::Entry>() || w.is::<gtk::Label>()))
         || (matches!(cmd, Up | Down) && w.ancestor(gtk::ComboBox::static_type()).is_some())
@@ -291,6 +293,10 @@ pub fn install(
         let Some(current) = window.focused_widget() else {
             return Propagation::Proceed;
         };
+        if !matches!(cmd, Tab | BackTab) && current.style_context().has_class("shortcut-recording")
+        {
+            return Propagation::Proceed;
+        }
         if navigation.handle(&current, cmd).is_none() {
             return Propagation::Proceed;
         }

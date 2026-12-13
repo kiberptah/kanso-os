@@ -15,6 +15,7 @@ pub fn build(id: &str, editor: &TextBuffer, gradients: &Lab) -> Box {
         "buttons" => buttons(),
         "layouts" => crate::layouts::page(gradients),
         "inputs" => inputs(gradients),
+        "specialized" => crate::specialized::page(),
         "examples" => settings::examples(gradients),
         "selection" => selection(gradients),
         "progress" => crate::progress::page(),

@@ -10,6 +10,7 @@ mod navigation;
 mod pages;
 mod progress;
 mod settings;
+mod specialized;
 mod tabs;
 
 use clap::Parser;
@@ -54,6 +55,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("buttons", "input-mouse-symbolic", "Buttons"),
     ("layouts", "window-restore-symbolic", "Button layouts"),
     ("inputs", "input-keyboard-symbolic", "Inputs"),
+    (
+        "specialized",
+        "input-keyboard-symbolic",
+        "Specialized inputs",
+    ),
     (
         "examples",
         "preferences-system-symbolic",
@@ -742,6 +748,7 @@ mod tests {
         for id in [
             "sound",
             "inputs",
+            "specialized",
             "examples",
             "selection",
             "progress",
@@ -764,6 +771,9 @@ mod tests {
                 .unwrap()
                 .downcast::<gtk::ScrolledWindow>()
                 .unwrap();
+            if id == "specialized" {
+                specialized::verify(&view);
+            }
             if id == "content" {
                 content::verify(&view);
             }
@@ -857,6 +867,34 @@ mod tests {
             row.grab_focus();
             press(key::Right)
         };
+        let seats = choose("specialized");
+        assert_eq!(press(key::Up), seats);
+        assert_eq!(
+            seats
+                .downcast_ref::<gtk::SpinButton>()
+                .unwrap()
+                .value_as_int(),
+            9
+        );
+        let recorder = find::<gtk::Button>(&stack.visible_child().unwrap())
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Record shortcut"))
+            .unwrap();
+        recorder.emit_clicked();
+        assert_eq!(press(key::Escape), recorder.clone().upcast::<gtk::Widget>());
+        assert_eq!(recorder.label().as_deref(), Some("Record shortcut"));
+        recorder.emit_clicked();
+        for kind in [gdk::EventType::KeyPress, gdk::EventType::KeyRelease] {
+            send(kind, key::k, gdk::ModifierType::CONTROL_MASK);
+        }
+        let saved = recorder.label().unwrap();
+        assert!(saved.to_lowercase().ends_with('k'), "{saved}");
+        recorder.emit_clicked();
+        press(key::Tab);
+        assert_eq!(recorder.label().unwrap(), saved);
+        recorder.emit_clicked();
+        press(key::BackSpace);
+        assert_eq!(recorder.label().as_deref(), Some("Record shortcut"));
         let first = choose("buttons");
         let second = press(key::Right);
         assert_ne!(first, second);

@@ -331,3 +331,18 @@ Open Inbox for the empty state. Browse Coast reopens both parent sections.
 Reload shows static placeholders for 1.5 seconds, including with animations
 off. Switching folders during loading keeps the new selection. All files,
 folders and tag changes exist only in the preview.
+
+## Specialized inputs
+
+Open `--page specialized` in Dark and Light at 1280 × 720. Type a seat
+count or use the steppers and Up/Down within the 1–99 range. Reveal and
+hide the sample password. Edit Notes on multiple lines, check the character
+count, then use Select all to compare the selection and caret colors.
+
+Pick a day and check the date above the calendar. Step hours past 23 or
+minutes past 59 and verify each wraps to 00 independently. Pick a swatch
+or type a six-digit RGB value. An invalid edit keeps the last valid preview.
+
+Activate Record shortcut and try Ctrl+K. Record again and press Escape
+or Tab to keep the previous combination. Backspace during recording clears
+it. All values stay in this example. No shortcut is registered or saved.

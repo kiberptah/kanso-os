@@ -1,0 +1,339 @@
+//! Editable examples for a fictional studio session. No shortcuts are installed.
+use gtk::{
+    gdk::{keys::constants as key, ModifierType},
+    glib,
+    prelude::*,
+};
+use kanso_studio_core::specialized::rgb;
+use kanso_ui::*;
+use std::{cell::RefCell, rc::Rc};
+
+fn name(widget: &impl IsA<gtk::Widget>, title: &str) {
+    if let Some(a) = widget.accessible() {
+        a.set_name(title);
+    }
+}
+
+fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
+    let spin = styled(
+        gtk::SpinButton::with_range(min, max, 1.),
+        "ku-entry kanso-body session-number",
+    );
+    name(&spin, title);
+    spin.set_width_chars(2);
+    spin.set_numeric(true);
+    spin.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
+    if min == 0. {
+        spin.set_wrap(true);
+        // Keep both fields in 24-hour notation, including midnight.
+        spin.connect_local("output", false, |args| {
+            let spin = args[0].get::<gtk::SpinButton>().unwrap();
+            let text = format!("{:02}", spin.value_as_int());
+            if spin.text() != text {
+                spin.set_text(&text);
+            }
+            Some(true.to_value())
+        });
+    }
+    spin.set_value(initial);
+    crate::focus::side_mark(&spin);
+    spin
+}
+
+fn password() -> gtk::Box {
+    let line = row();
+    let input = styled(gtk::Entry::new(), "ku-entry kanso-body");
+    input.set_visibility(false);
+    input.set_input_purpose(gtk::InputPurpose::Password);
+    input.set_text("Blue hour");
+    name(&input, "Sample password");
+    line.pack_start(&input, true, true, 0);
+    let eye = icon_button("view-reveal-symbolic", "Show password");
+    eye.connect_clicked(move |b| {
+        let show = !input.property::<bool>("visibility");
+        input.set_visibility(show);
+        let (symbol, action) = if show {
+            ("view-conceal-symbolic", "Hide password")
+        } else {
+            ("view-reveal-symbolic", "Show password")
+        };
+        b.set_image(Some(&icon(symbol)));
+        b.set_tooltip_text(Some(action));
+        name(b, action);
+    });
+    line.add(&eye);
+    line
+}
+
+fn recorder() -> gtk::Box {
+    let group = column(6);
+    let line = row();
+    let record = button("Record shortcut", Action::Secondary);
+    const PREVIEW: &str = "Preview only. No desktop shortcut is assigned.";
+    let hint = supporting(PREVIEW);
+    let saved = Rc::new(RefCell::new("Record shortcut".to_owned()));
+    let finish = {
+        let saved = saved.clone();
+        let hint = hint.clone();
+        move |b: &gtk::Button| {
+            b.style_context().remove_class("shortcut-recording");
+            b.set_label(&saved.borrow());
+            hint.set_text(PREVIEW);
+        }
+    };
+    let cancel = finish.clone();
+    record.connect_focus_out_event(move |b, _| {
+        cancel(b);
+        glib::Propagation::Proceed
+    });
+    let cancel = finish.clone();
+    record.connect_unmap(move |b| cancel(b));
+    let prompt = hint.clone();
+    let cancel = finish.clone();
+    record.connect_clicked(move |b| {
+        if b.style_context().has_class("shortcut-recording") {
+            cancel(b);
+            return;
+        }
+        b.grab_focus();
+        b.style_context().add_class("shortcut-recording");
+        b.set_label("Press keys…");
+        prompt.set_text("Press a combination, or Escape to cancel.");
+    });
+    group.add(&line);
+    group.add(&hint);
+    record.connect_key_press_event(move |b, e| {
+        if !b.style_context().has_class("shortcut-recording") {
+            return glib::Propagation::Proceed;
+        }
+        let mods = e.state() & gtk::accelerator_get_default_mod_mask();
+        let k = e.keyval();
+        if e.is_modifier() {
+            return glib::Propagation::Stop;
+        }
+        if k == key::BackSpace && mods.is_empty() {
+            *saved.borrow_mut() = "Record shortcut".into();
+        } else if k != key::Escape {
+            if !gtk::accelerator_valid(*k, mods)
+                || (mods - ModifierType::SHIFT_MASK).is_empty()
+                    && !(key::F1..=key::F12).contains(&k)
+            {
+                hint.set_text("Use Ctrl, Alt or Super with a key, or press F1–F12.");
+                return glib::Propagation::Stop;
+            }
+            if let Some(text) = gtk::accelerator_get_label(*k.to_lower(), mods) {
+                *saved.borrow_mut() = text.to_string();
+            }
+        }
+        finish(b);
+        glib::Propagation::Stop
+    });
+    record.set_tooltip_text(Some(
+        "Record a shortcut. Press Backspace while recording to clear it.",
+    ));
+    line.pack_start(&body("Shortcut"), true, true, 0);
+    line.add(&record);
+    group
+}
+
+fn notes() -> gtk::Box {
+    let group = column(8);
+    let head = row();
+    head.pack_start(&label("Notes", "kanso-subtitle"), true, true, 0);
+    let count = supporting("");
+    head.add(&count);
+    let select = button("Select all", Action::Quiet);
+    head.add(&select);
+    group.add(&head);
+    let editor = styled(gtk::TextView::new(), "studio-editor kanso-body");
+    name(&editor, "Session notes");
+    editor.set_wrap_mode(gtk::WrapMode::WordChar);
+    editor.set_pixels_below_lines(4);
+    editor.set_accepts_tab(false);
+    let buffer = editor.buffer().unwrap();
+    buffer.connect_changed(move |b| count.set_text(&format!("{} characters", b.char_count())));
+    buffer.set_text("Meet at the harbor before sunset.\nBring a tripod and a spare battery.");
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_min_content_height(194);
+    scroll.set_can_focus(false);
+    scroll.add(&editor);
+    group.add(&scroll);
+    select.connect_clicked(move |_| {
+        editor.grab_focus();
+        let (start, end) = buffer.bounds();
+        buffer.select_range(&end, &start);
+    });
+    group
+}
+
+fn swatch(value: [u8; 3], size: i32) -> gtk::gdk_pixbuf::Pixbuf {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    let surface = ImageSurface::create(Format::ARgb32, size, size).unwrap();
+    let cr = Context::new(&surface).unwrap();
+    let [r, g, b] = value.map(|n| f64::from(n) / 255.);
+    let mid = f64::from(size) / 2.;
+    cr.arc(mid, mid, mid - 1., 0., std::f64::consts::TAU);
+    cr.set_source_rgb(r, g, b);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(0., 0., 0., 0.18);
+    cr.set_line_width(1.);
+    let _ = cr.stroke();
+    gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, size, size).unwrap()
+}
+
+fn palette() -> gtk::Box {
+    let group = column(8);
+    group.add(&label("Label color", "kanso-subtitle"));
+    let line = row();
+    line.set_spacing(4);
+    let hex = styled(gtk::Entry::new(), "ku-entry kanso-body");
+    hex.set_width_chars(11);
+    hex.set_max_width_chars(11);
+    name(&hex, "Hex color");
+    let mut choices = vec![];
+    for (title, value) in [
+        ("Rose", "#D96892"),
+        ("Apricot", "#F29A60"),
+        ("Mint", "#31B997"),
+        ("Sky", "#499BF1"),
+        ("Iris", "#9674EF"),
+    ] {
+        let b = styled(gtk::Button::new(), "ku-button ku-quiet color-choice");
+        b.add(&gtk::Image::from_pixbuf(Some(&swatch(
+            rgb(value).unwrap(),
+            24,
+        ))));
+        b.set_tooltip_text(Some(title));
+        name(&b, title);
+        let input = hex.downgrade();
+        b.connect_clicked(move |_| {
+            if let Some(input) = input.upgrade() {
+                input.set_text(value)
+            }
+        });
+        line.add(&b);
+        choices.push((value, b));
+    }
+    hex.set_halign(gtk::Align::End);
+    hex.set_icon_activatable(gtk::EntryIconPosition::Primary, false);
+    line.pack_start(&hex, true, true, 0);
+    group.add(&line);
+    let hint = supporting("Choose a swatch or enter a six-digit hex color.");
+    group.add(&hint);
+    hex.connect_changed(move |input| {
+        let color = rgb(&input.text());
+        for (value, b) in &choices {
+            if color == rgb(value) {
+                b.style_context().add_class("picked");
+            } else {
+                b.style_context().remove_class("picked");
+            }
+        }
+        if let Some(value) = color {
+            input.style_context().remove_class("error");
+            hint.style_context().remove_class("ku-error");
+            hint.set_text("Choose a swatch or enter a six-digit hex color.");
+            input.set_icon_from_pixbuf(gtk::EntryIconPosition::Primary, Some(&swatch(value, 18)));
+        } else {
+            input.style_context().add_class("error");
+            hint.style_context().add_class("ku-error");
+            hint.set_text("Enter six hex digits, for example #499BF1.");
+        }
+    });
+    hex.set_text("#9674EF");
+    group
+}
+
+pub fn page() -> gtk::Box {
+    let page = styled(row(), "specialized");
+    page.set_homogeneous(true);
+    page.set_spacing(32);
+    let left = column(SECTION);
+    let form = column(16);
+    form.add(&label("Session", "kanso-subtitle"));
+    form.add(&setting("Seats", &number("Seats", 1., 99., 8.)));
+    form.add(&setting("Password", &password()));
+    form.add(&recorder());
+    left.add(&form);
+    left.add(&notes());
+    page.pack_start(&left, true, true, 0);
+    let right = column(SECTION);
+    let schedule = column(GAP);
+    let head = row();
+    head.pack_start(&label("Schedule", "kanso-subtitle"), true, true, 0);
+    let date = label("", "kanso-body ku-muted");
+    head.add(&date);
+    schedule.add(&head);
+    let calendar = styled(gtk::Calendar::new(), "session-date kanso-body");
+    crate::focus::side_mark(&calendar);
+    name(&calendar, "Session date");
+    let update = move |c: &gtk::Calendar| {
+        let (y, m, d) = c.date();
+        date.set_text(&format!("{y:04}-{:02}-{d:02}", m + 1));
+    };
+    update(&calendar);
+    calendar.connect_month_changed(update.clone());
+    calendar.connect_day_selected(update);
+    calendar.set_height_request(248);
+    schedule.add(&calendar);
+    let time = row();
+    time.set_spacing(5);
+    time.add(&number("Hours", 0., 23., 18.));
+    time.add(&label(":", "kanso-subtitle"));
+    time.add(&number("Minutes", 0., 59., 5.));
+    schedule.add(&setting("Start time", &time));
+    right.add(&schedule);
+    right.add(&palette());
+    page.pack_start(&right, true, true, 0);
+    page
+}
+
+#[cfg(test)]
+pub fn verify(view: &gtk::ScrolledWindow) {
+    use crate::find;
+    let root = view.upcast_ref();
+    let buttons = find::<gtk::Button>(root);
+    let tip = |s: &str| {
+        buttons
+            .iter()
+            .find(|b| b.tooltip_text().as_deref() == Some(s))
+            .unwrap()
+    };
+    let entries = find::<gtk::Entry>(root);
+    let password = entries
+        .iter()
+        .find(|e| e.input_purpose() == gtk::InputPurpose::Password)
+        .unwrap();
+    assert!(!password.property::<bool>("visibility"));
+    tip("Show password").emit_clicked();
+    assert!(password.property::<bool>("visibility"));
+    tip("Hide password").emit_clicked();
+    assert!(!password.property::<bool>("visibility"));
+    let spins = find::<gtk::SpinButton>(root);
+    assert_eq!(spins[2].text(), "05");
+    spins[1].set_value(23.);
+    spins[1].spin(gtk::SpinType::StepForward, 1.);
+    assert_eq!(spins[1].text(), "00");
+    let calendar = find::<gtk::Calendar>(root).pop().unwrap();
+    calendar.select_month(1, 2028);
+    calendar.select_day(29);
+    assert!(find::<gtk::Label>(root)
+        .iter()
+        .any(|l| l.text() == "2028-02-29"));
+    let hex = entries.iter().find(|e| e.text() == "#9674EF").unwrap();
+    hex.set_text("#zzz");
+    assert!(hex.style_context().has_class("error"));
+    tip("Mint").emit_clicked();
+    assert_eq!(hex.text(), "#31B997");
+    assert!(!hex.style_context().has_class("error"));
+    assert!(tip("Mint").style_context().has_class("picked"));
+    let notes = find::<gtk::TextView>(root).pop().unwrap().buffer().unwrap();
+    buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some("Select all"))
+        .unwrap()
+        .emit_clicked();
+    let (a, b) = notes.selection_bounds().unwrap();
+    assert_eq!(b.offset() - a.offset(), notes.char_count());
+}
