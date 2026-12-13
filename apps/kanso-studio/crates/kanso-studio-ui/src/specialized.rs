@@ -36,38 +36,24 @@ fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
         });
     }
     spin.set_value(initial);
-    // GTK focuses the entry when its internal step buttons are pressed.
-    // Let GTK process the press before dropping its implicit focus.
-    let press = gtk::GestureMultiPress::new(&spin);
-    press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let weak = spin.downgrade();
-    press.connect_pressed(move |_, _, x, _| {
-        let Some(spin) = weak.upgrade() else { return };
-        let area = spin.text_area();
-        let edge = if spin.direction() == gtk::TextDirection::Rtl {
-            (spin.allocated_width() - area.x() - area.width()) * 2 + area.width()
-        } else {
-            area.x() * 2 + area.width()
-        };
-        let from_start = if spin.direction() == gtk::TextDirection::Rtl {
-            f64::from(spin.allocated_width()) - x
-        } else {
-            x
-        };
-        if from_start >= f64::from(edge) {
-            glib::idle_add_local_once(move || {
-                if let Some(win) = spin
-                    .toplevel()
-                    .and_then(|w| w.downcast::<gtk::Window>().ok())
-                {
-                    if win.focused_widget().as_ref() == Some(spin.upcast_ref()) {
-                        crate::end_edit(&win, spin.upcast_ref());
-                    }
-                }
-            });
+    // GTK's native steppers focus the entry on press. Clear that focus
+    // synchronously, after GTK has committed the edit and started auto-repeat
+    // but before a frame can show the caret at the start of the new value.
+    spin.connect_event_after(|spin, event| {
+        if event.event_type() != gtk::gdk::EventType::ButtonPress || !spin.is_focus() {
+            return;
+        }
+        let Some(target) = event.window() else { return };
+        // The text and step buttons have separate input windows. Compare
+        // their positions in the shared parent, independent of text direction.
+        let x = target.position().0 - spin.allocation().x();
+        let text = spin.text_area();
+        if !(text.x()..text.x() + text.width()).contains(&x) {
+            if let Some(window) = spin.toplevel().and_downcast::<gtk::Window>() {
+                crate::end_edit(&window, spin.upcast_ref());
+            }
         }
     });
-    spin.connect_destroy(move |_| press.reset());
     crate::focus::side_mark(&spin);
     spin
 }
@@ -406,6 +392,9 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     tip("Hide password").emit_clicked();
     assert!(!password.property::<bool>("visibility"));
     let spins = find::<gtk::SpinButton>(root);
+    for (index, spin) in spins.iter().enumerate() {
+        verify_stepper(spin, index == 0);
+    }
     assert_eq!(spins[2].text(), "05");
     spins[1].set_value(23.);
     spins[1].spin(gtk::SpinType::StepForward, 1.);
@@ -435,4 +424,67 @@ pub fn verify(view: &gtk::ScrolledWindow) {
         .emit_clicked();
     let (a, b) = notes.selection_bounds().unwrap();
     assert_eq!(b.offset() - a.offset(), notes.char_count());
+}
+
+#[cfg(test)]
+fn verify_stepper(spin: &gtk::SpinButton, check_repeat: bool) {
+    use gtk::{gdk, glib::translate::ToGlibPtr};
+    let parent = spin.window().unwrap();
+    let bounds = spin.allocation();
+    let mut targets: Vec<_> = parent
+        .children()
+        .into_iter()
+        .filter(|w| {
+            let (x, y) = w.position();
+            (bounds.x()..bounds.x() + bounds.width()).contains(&x)
+                && (bounds.y()..bounds.y() + bounds.height()).contains(&y)
+        })
+        .collect();
+    targets.sort_by_key(|w| w.position().0);
+    if spin.direction() == gtk::TextDirection::Rtl {
+        targets.reverse();
+    }
+    let [entry, minus, plus] = targets.as_slice() else {
+        panic!("expected entry and two step buttons")
+    };
+    let send = |window: &gdk::Window, kind| {
+        let mut event = gdk::Event::new(kind);
+        let device = window.display().default_seat().unwrap().pointer();
+        event.set_device(device.as_ref());
+        let button = event.downcast_mut::<gdk::EventButton>().unwrap().as_mut();
+        button.window = window.to_glib_full();
+        button.button = 1;
+        button.x = 10.;
+        button.y = 10.;
+        gtk::main_do_event(&mut event);
+    };
+    use gdk::EventType::{ButtonPress, ButtonRelease};
+    let value = spin.value_as_int();
+    send(entry, ButtonPress);
+    send(entry, ButtonRelease);
+    assert!(spin.is_focus());
+    spin.select_region(0, -1);
+    send(plus, ButtonPress);
+    assert_eq!(spin.value_as_int(), value + 1);
+    assert!(
+        !spin.is_focus(),
+        "stepper has a caret before the next frame"
+    );
+    assert!(spin.selection_bounds().is_none());
+    send(plus, ButtonRelease);
+    send(minus, ButtonPress);
+    assert_eq!(spin.value_as_int(), value);
+    assert!(!spin.is_focus());
+    send(minus, ButtonRelease);
+    if check_repeat {
+        send(plus, ButtonPress);
+        let wait = glib::MainLoop::new(None, false);
+        let finish = wait.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(850), move || finish.quit());
+        wait.run();
+        send(plus, ButtonRelease);
+        assert!(spin.value_as_int() > value + 1, "holding + should repeat");
+        assert!(!spin.is_focus());
+        spin.set_value(value.into());
+    }
 }

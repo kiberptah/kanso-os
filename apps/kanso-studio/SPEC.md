@@ -349,7 +349,9 @@ it. All values stay in this example. No shortcut is registered or saved.
 
 Click into the text fields and type. Only keyboard navigation should
 reveal focus marks. Click outside a selection in Notes or any entry to
-clear it and the caret. The number steppers also end editing. Check the
+clear it and the caret. Press or hold − or + in Seats, Hours and Minutes. Values should step
+without flashing a caret or selection, even on the first frame. Clicking
+the digits still starts editing. Check the
 month and year arrows on hover and press, including moving from leap day
 to the following year. The selected date has a compact rounded rectangle
 and the current palette choice carries a check inside the swatch.
