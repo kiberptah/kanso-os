@@ -316,6 +316,21 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     view
 }
 
+fn text_field(widget: &gtk::Widget) -> bool {
+    widget.is::<gtk::Entry>() || widget.is::<gtk::TextView>()
+}
+
+fn end_edit(window: &gtk::Window, field: &gtk::Widget) {
+    window.set_focus(None::<&gtk::Widget>);
+    if let Some(entry) = field.downcast_ref::<gtk::Entry>() {
+        entry.select_region(entry.position(), entry.position());
+    } else if let Some(view) = field.downcast_ref::<gtk::TextView>() {
+        if let Some(buf) = view.buffer() {
+            buf.place_cursor(&buf.iter_at_offset(buf.cursor_position()));
+        }
+    }
+}
+
 fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     window.set_focus_visible(false);
     // GTK reveals focus on both halves of a keystroke. During a window
@@ -332,7 +347,10 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
         };
         let switch = matches!(event.keyval(), key::Tab | key::ISO_Left_Tab)
             && event.state().contains(gdk::ModifierType::MOD1_MASK);
-        if event.event_type() == gdk::EventType::KeyRelease
+        let editing = window.focused_widget().as_ref().is_some_and(text_field)
+            && !matches!(event.keyval(), key::Tab | key::ISO_Left_Tab);
+        if editing
+            || event.event_type() == gdk::EventType::KeyRelease
             || event.is_modifier()
             || matches!(event.keyval(), key::Alt_L | key::Alt_R)
             || switch
@@ -357,9 +375,22 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     pointer.set_button(0);
     let weak = window.downgrade();
-    pointer.connect_pressed(move |_, _, _, _| {
+    pointer.connect_pressed(move |_, _, x, y| {
         if let Some(window) = weak.upgrade() {
             window.set_focus_visible(false);
+            if let Some(field) = window.focused_widget().filter(text_field) {
+                let inside = window
+                    .translate_coordinates(&field, x as i32, y as i32)
+                    .is_some_and(|(x, y)| {
+                        x >= 0
+                            && y >= 0
+                            && x < field.allocated_width()
+                            && y < field.allocated_height()
+                    });
+                if !inside {
+                    end_edit(&window, &field);
+                }
+            }
         }
     });
     pointer
@@ -772,7 +803,32 @@ mod tests {
                 .downcast::<gtk::ScrolledWindow>()
                 .unwrap();
             if id == "specialized" {
+                let pointer = configure_focus(window.upcast_ref());
+                set_active(&window, true);
                 specialized::verify(&view);
+                let outside = || pointer.emit_by_name::<()>("pressed", &[&1i32, &3f64, &3f64]);
+                let editor = find::<gtk::TextView>(view.upcast_ref()).pop().unwrap();
+                outside();
+                assert!(window.focused_widget().is_none());
+                assert!(editor.buffer().unwrap().selection_bounds().is_none());
+                let entry = find::<gtk::Entry>(view.upcast_ref())
+                    .into_iter()
+                    .find(|e| e.text() == "#31B997")
+                    .unwrap();
+                entry.grab_focus();
+                let (x, y) = entry.translate_coordinates(&window, 5, 5).unwrap();
+                pointer.emit_by_name::<()>("pressed", &[&1i32, &f64::from(x), &f64::from(y)]);
+                assert!(entry.has_focus());
+                let send = keyboard(&window);
+                for kind in [gdk::EventType::KeyPress, gdk::EventType::KeyRelease] {
+                    send(kind, gdk::keys::constants::a, gdk::ModifierType::empty());
+                    assert!(!entry.has_visible_focus());
+                }
+                entry.select_region(0, -1);
+                outside();
+                assert!(entry.selection_bounds().is_none());
+                assert!(window.focused_widget().is_none());
+                set_active(&window, false);
             }
             if id == "content" {
                 content::verify(&view);

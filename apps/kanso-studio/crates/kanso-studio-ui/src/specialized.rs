@@ -36,6 +36,38 @@ fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
         });
     }
     spin.set_value(initial);
+    // GTK focuses the entry when its internal step buttons are pressed.
+    // Let GTK process the press before dropping its implicit focus.
+    let press = gtk::GestureMultiPress::new(&spin);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = spin.downgrade();
+    press.connect_pressed(move |_, _, x, _| {
+        let Some(spin) = weak.upgrade() else { return };
+        let area = spin.text_area();
+        let edge = if spin.direction() == gtk::TextDirection::Rtl {
+            (spin.allocated_width() - area.x() - area.width()) * 2 + area.width()
+        } else {
+            area.x() * 2 + area.width()
+        };
+        let from_start = if spin.direction() == gtk::TextDirection::Rtl {
+            f64::from(spin.allocated_width()) - x
+        } else {
+            x
+        };
+        if from_start >= f64::from(edge) {
+            glib::idle_add_local_once(move || {
+                if let Some(win) = spin
+                    .toplevel()
+                    .and_then(|w| w.downcast::<gtk::Window>().ok())
+                {
+                    if win.focused_widget().as_ref() == Some(spin.upcast_ref()) {
+                        crate::end_edit(&win, spin.upcast_ref());
+                    }
+                }
+            });
+        }
+    });
+    spin.connect_destroy(move |_| press.reset());
     crate::focus::side_mark(&spin);
     spin
 }
@@ -167,7 +199,7 @@ fn notes() -> gtk::Box {
     group
 }
 
-fn swatch(value: [u8; 3], size: i32) -> gtk::gdk_pixbuf::Pixbuf {
+fn swatch(value: [u8; 3], size: i32, picked: bool) -> gtk::gdk_pixbuf::Pixbuf {
     use gtk::cairo::{Context, Format, ImageSurface};
     let surface = ImageSurface::create(Format::ARgb32, size, size).unwrap();
     let cr = Context::new(&surface).unwrap();
@@ -179,6 +211,16 @@ fn swatch(value: [u8; 3], size: i32) -> gtk::gdk_pixbuf::Pixbuf {
     cr.set_source_rgba(0., 0., 0., 0.18);
     cr.set_line_width(1.);
     let _ = cr.stroke();
+    if picked {
+        cr.set_source_rgba(0., 0., 0., 0.8);
+        cr.set_line_width(2.);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        cr.move_to(mid - 5., mid);
+        cr.line_to(mid - 1.5, mid + 3.5);
+        cr.line_to(mid + 5., mid - 4.);
+        let _ = cr.stroke();
+    }
     gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, size, size).unwrap()
 }
 
@@ -200,10 +242,8 @@ fn palette() -> gtk::Box {
         ("Iris", "#9674EF"),
     ] {
         let b = styled(gtk::Button::new(), "ku-button ku-quiet color-choice");
-        b.add(&gtk::Image::from_pixbuf(Some(&swatch(
-            rgb(value).unwrap(),
-            24,
-        ))));
+        let image = gtk::Image::new();
+        b.add(&image);
         b.set_tooltip_text(Some(title));
         name(&b, title);
         let input = hex.downgrade();
@@ -213,7 +253,7 @@ fn palette() -> gtk::Box {
             }
         });
         line.add(&b);
-        choices.push((value, b));
+        choices.push((rgb(value).unwrap(), b, image));
     }
     hex.set_halign(gtk::Align::End);
     hex.set_icon_activatable(gtk::EntryIconPosition::Primary, false);
@@ -223,8 +263,10 @@ fn palette() -> gtk::Box {
     group.add(&hint);
     hex.connect_changed(move |input| {
         let color = rgb(&input.text());
-        for (value, b) in &choices {
-            if color == rgb(value) {
+        for &(value, ref b, ref image) in &choices {
+            let picked = color == Some(value);
+            image.set_from_pixbuf(Some(&swatch(value, 24, picked)));
+            if picked {
                 b.style_context().add_class("picked");
             } else {
                 b.style_context().remove_class("picked");
@@ -234,7 +276,10 @@ fn palette() -> gtk::Box {
             input.style_context().remove_class("error");
             hint.style_context().remove_class("ku-error");
             hint.set_text("Choose a swatch or enter a six-digit hex color.");
-            input.set_icon_from_pixbuf(gtk::EntryIconPosition::Primary, Some(&swatch(value, 18)));
+            input.set_icon_from_pixbuf(
+                gtk::EntryIconPosition::Primary,
+                Some(&swatch(value, 18, false)),
+            );
         } else {
             input.style_context().add_class("error");
             hint.style_context().add_class("ku-error");
@@ -243,6 +288,67 @@ fn palette() -> gtk::Box {
     });
     hex.set_text("#9674EF");
     group
+}
+
+fn selected_date(c: &gtk::Calendar) -> Option<glib::DateTime> {
+    let (year, month, day) = c.date();
+    glib::DateTime::from_local(year as i32, month as i32 + 1, day as i32, 12, 0, 0.).ok()
+}
+
+fn date_picker(date: gtk::Label) -> gtk::Box {
+    let picker = styled(column(2), "date-picker");
+    let calendar = styled(gtk::Calendar::new(), "session-date kanso-body");
+    calendar.set_show_heading(false);
+    crate::focus::side_mark(&calendar);
+    name(&calendar, "Session date");
+    let header = row();
+    let month = label("", "kanso-body-medium");
+    let year = label("", "kanso-body-medium");
+    for (caption, step, prev, next) in [
+        (&month, 1, "Previous month", "Next month"),
+        (&year, 12, "Previous year", "Next year"),
+    ] {
+        let group = row();
+        group.set_spacing(2);
+        caption.set_xalign(0.5);
+        caption.set_width_chars(if step == 1 { 10 } else { 5 });
+        for (symbol, tip, delta) in [
+            ("go-previous-symbolic", prev, -step),
+            ("go-next-symbolic", next, step),
+        ] {
+            if delta > 0 {
+                group.add(caption);
+            }
+            let arrow = styled(icon_button(symbol, tip), "date-arrow");
+            let cal = calendar.clone();
+            arrow.connect_clicked(move |_| {
+                if let Some(new) = selected_date(&cal).and_then(|d| d.add_months(delta).ok()) {
+                    cal.select_month(new.month() as u32 - 1, new.year() as u32);
+                    cal.select_day(new.day_of_month() as u32);
+                }
+            });
+            group.add(&arrow);
+        }
+        if step == 1 {
+            header.add(&group);
+        } else {
+            header.pack_end(&group, false, false, 0);
+        }
+    }
+    let update = move |c: &gtk::Calendar| {
+        if let Some(d) = selected_date(c) {
+            month.set_text(&d.format("%B").unwrap());
+            year.set_text(&d.format("%Y").unwrap());
+            date.set_text(&d.format("%Y-%m-%d").unwrap());
+        }
+    };
+    update(&calendar);
+    calendar.connect_month_changed(update.clone());
+    calendar.connect_day_selected(update);
+    calendar.set_height_request(200);
+    picker.add(&header);
+    picker.add(&calendar);
+    picker
 }
 
 pub fn page() -> gtk::Box {
@@ -265,18 +371,7 @@ pub fn page() -> gtk::Box {
     let date = label("", "kanso-body ku-muted");
     head.add(&date);
     schedule.add(&head);
-    let calendar = styled(gtk::Calendar::new(), "session-date kanso-body");
-    crate::focus::side_mark(&calendar);
-    name(&calendar, "Session date");
-    let update = move |c: &gtk::Calendar| {
-        let (y, m, d) = c.date();
-        date.set_text(&format!("{y:04}-{:02}-{d:02}", m + 1));
-    };
-    update(&calendar);
-    calendar.connect_month_changed(update.clone());
-    calendar.connect_day_selected(update);
-    calendar.set_height_request(248);
-    schedule.add(&calendar);
+    schedule.add(&date_picker(date));
     let time = row();
     time.set_spacing(5);
     time.add(&number("Hours", 0., 23., 18.));
@@ -321,6 +416,10 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(find::<gtk::Label>(root)
         .iter()
         .any(|l| l.text() == "2028-02-29"));
+    tip("Next year").emit_clicked();
+    assert_eq!(calendar.date(), (2029, 1, 28));
+    tip("Previous month").emit_clicked();
+    assert_eq!(calendar.date(), (2029, 0, 28));
     let hex = entries.iter().find(|e| e.text() == "#9674EF").unwrap();
     hex.set_text("#zzz");
     assert!(hex.style_context().has_class("error"));

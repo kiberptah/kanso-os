@@ -346,3 +346,10 @@ or type a six-digit RGB value. An invalid edit keeps the last valid preview.
 Activate Record shortcut and try Ctrl+K. Record again and press Escape
 or Tab to keep the previous combination. Backspace during recording clears
 it. All values stay in this example. No shortcut is registered or saved.
+
+Click into the text fields and type. Only keyboard navigation should
+reveal focus marks. Click outside a selection in Notes or any entry to
+clear it and the caret. The number steppers also end editing. Check the
+month and year arrows on hover and press, including moving from leap day
+to the following year. The selected date has a compact rounded rectangle
+and the current palette choice carries a check inside the swatch.
