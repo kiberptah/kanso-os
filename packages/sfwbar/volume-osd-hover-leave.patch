@@ -1,0 +1,358 @@
+--- a/src/gui/bar.c	2026-12-13 04:50:28.639195365 +0300
++++ b/src/gui/bar.c	2026-12-13 04:56:24.229060714 +0300
+@@ -2627,6 +2627,7 @@
+     return TRUE;
+ 
+   bartooltip_hide_for_bar(self);
++  bar_volume_osd_leave_for_bar(self);
+ 
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
+@@ -3892,6 +3893,7 @@
+   priv = bar_get_instance_private(BAR(self));
+ 
+   bartooltip_hide();
++  bar_volume_osd_hide_for_bar(self);
+ 
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+--- a/src/gui/barvolumeosd.c	2026-12-13 04:50:28.637217347 +0300
++++ b/src/gui/barvolumeosd.c	2026-12-13 04:56:08.998891941 +0300
+@@ -29,8 +29,8 @@
+ static guint hide_timer;
+ static guint hover_show_timer;
+ static GtkWidget *hover_pending_anchor;
++static GtkWidget *hover_anchor;
+ static gboolean trigger_attached;
+-static gboolean hover_active;
+ 
+ static gulong anchor_unmap_hid;
+ static gulong anchor_hide_hid;
+@@ -155,10 +155,21 @@
+   }
+ }
+ 
+-void bar_volume_osd_hide ( void )
++static void bar_volume_osd_set_hover_anchor ( GtkWidget *anchor )
++{
++  if(hover_anchor == anchor)
++    return;
++  if(hover_anchor)
++    g_object_remove_weak_pointer(G_OBJECT(hover_anchor),
++        (gpointer *)&hover_anchor);
++  hover_anchor = anchor;
++  if(hover_anchor)
++    g_object_add_weak_pointer(G_OBJECT(hover_anchor),
++        (gpointer *)&hover_anchor);
++}
++
++static void bar_volume_osd_hide_window ( void )
+ {
+-  hover_active = FALSE;
+-  bar_volume_osd_cancel_hover_timer();
+   bar_volume_osd_cancel_timer();
+   if(osd_win)
+     kanso_extrude_anim_cancel(osd_win);
+@@ -176,15 +187,11 @@
+     gtk_widget_hide(osd_win);
+ }
+ 
+-void bar_volume_osd_hide_for_bar ( GtkWidget *bar )
+-{
+-  if(bar && current_bar == bar)
+-    bar_volume_osd_hide();
+-}
+-
+-GtkWidget *bar_volume_osd_get_window ( void )
++void bar_volume_osd_hide ( void )
+ {
+-  return osd_win;
++  bar_volume_osd_set_hover_anchor(NULL);
++  bar_volume_osd_cancel_hover_timer();
++  bar_volume_osd_hide_window();
+ }
+ 
+ static void bar_volume_osd_close_done_cb ( GtkWidget *win, gboolean opened,
+@@ -193,18 +200,60 @@
+   (void)win;
+   (void)data;
+   if(!opened)
+-    bar_volume_osd_hide();
++    bar_volume_osd_hide_window();
++}
++
++static void bar_volume_osd_close_current ( void )
++{
++  bar_volume_osd_cancel_timer();
++  if(osd_win && gtk_widget_get_visible(osd_win) && last_edge >= 0)
++  {
++    if(!kanso_extrude_anim_is_closing(osd_win))
++      kanso_extrude_anim_close(osd_win, kanso_extrude_seam_from_pos(last_edge),
++          bar_volume_osd_close_done_cb, NULL);
++  }
++  else
++    bar_volume_osd_hide_window();
++}
++
++void bar_volume_osd_hide_for_bar ( GtkWidget *bar )
++{
++  if(!bar)
++    return;
++  if(hover_pending_anchor &&
++      gtk_widget_get_ancestor(hover_pending_anchor, BAR_TYPE) == bar)
++    bar_volume_osd_cancel_hover_timer();
++  if(hover_anchor &&
++      gtk_widget_get_ancestor(hover_anchor, BAR_TYPE) == bar)
++    bar_volume_osd_set_hover_anchor(NULL);
++  if(current_bar == bar)
++    bar_volume_osd_hide_window();
++}
++
++void bar_volume_osd_leave_for_bar ( GtkWidget *bar )
++{
++  if(!bar)
++    return;
++  if(hover_pending_anchor &&
++      gtk_widget_get_ancestor(hover_pending_anchor, BAR_TYPE) == bar)
++    bar_volume_osd_cancel_hover_timer();
++  if(hover_anchor &&
++      gtk_widget_get_ancestor(hover_anchor, BAR_TYPE) == bar)
++    bar_volume_osd_set_hover_anchor(NULL);
++  if(current_bar == bar)
++    bar_volume_osd_close_current();
++}
++
++GtkWidget *bar_volume_osd_get_window ( void )
++{
++  return osd_win;
+ }
+ 
+ static gboolean bar_volume_osd_hide_timer_cb ( gpointer data )
+ {
+   (void)data;
+   hide_timer = 0;
+-  if(osd_win && gtk_widget_get_visible(osd_win) && last_edge >= 0)
+-    kanso_extrude_anim_close(osd_win, kanso_extrude_seam_from_pos(last_edge),
+-        bar_volume_osd_close_done_cb, NULL);
+-  else
+-    bar_volume_osd_hide();
++  bar_volume_osd_close_current();
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -843,7 +892,7 @@
+     hover_pending_anchor = NULL;
+   }
+ 
+-  if(!hover_active || !anchor || !GTK_IS_WIDGET(anchor) ||
++  if(!anchor || hover_anchor != anchor || !GTK_IS_WIDGET(anchor) ||
+       !gtk_widget_get_mapped(anchor) || !gtk_widget_get_visible(anchor))
+     return G_SOURCE_REMOVE;
+ 
+@@ -854,7 +903,7 @@
+ void bar_volume_osd_show ( GtkWidget *anchor )
+ {
+   bar_volume_osd_cancel_hover_timer();
+-  bar_volume_osd_show_internal(anchor, !hover_active, FALSE);
++  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE);
+ }
+ 
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered )
+@@ -868,15 +917,16 @@
+         gtk_widget_get_visible(osd_win) &&
+         !kanso_extrude_anim_is_closing(osd_win))
+     {
+-      hover_active = TRUE;
++      bar_volume_osd_set_hover_anchor(anchor);
+       bar_volume_osd_cancel_hover_timer();
+       bar_volume_osd_cancel_timer();
+       return;
+     }
+-    if(hover_active && hover_show_timer && hover_pending_anchor == anchor)
++    if(hover_anchor == anchor && hover_show_timer &&
++        hover_pending_anchor == anchor)
+       return;
+     bar_volume_osd_cancel_hover_timer();
+-    hover_active = TRUE;
++    bar_volume_osd_set_hover_anchor(anchor);
+     hover_pending_anchor = anchor;
+     g_object_add_weak_pointer(G_OBJECT(hover_pending_anchor),
+         (gpointer *)&hover_pending_anchor);
+@@ -885,18 +935,13 @@
+     return;
+   }
+ 
+-  bar_volume_osd_cancel_hover_timer();
+-  if(!hover_active)
+-    return;
+-  hover_active = FALSE;
++  if(hover_pending_anchor == anchor)
++    bar_volume_osd_cancel_hover_timer();
++  if(hover_anchor == anchor)
++    bar_volume_osd_set_hover_anchor(NULL);
+ 
+   if(current_anchor != anchor)
+     return;
+ 
+-  bar_volume_osd_cancel_timer();
+-  if(osd_win && gtk_widget_get_visible(osd_win) && last_edge >= 0)
+-    kanso_extrude_anim_close(osd_win, kanso_extrude_seam_from_pos(last_edge),
+-        bar_volume_osd_close_done_cb, NULL);
+-  else
+-    bar_volume_osd_hide();
++  bar_volume_osd_close_current();
+ }
+--- a/src/gui/barvolumeosd.h	2026-12-13 04:50:28.631874849 +0300
++++ b/src/gui/barvolumeosd.h	2026-12-13 04:56:08.995891908 +0300
+@@ -7,6 +7,7 @@
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered );
+ void bar_volume_osd_hide ( void );
+ void bar_volume_osd_hide_for_bar ( GtkWidget *bar );
++void bar_volume_osd_leave_for_bar ( GtkWidget *bar );
+ GtkWidget *bar_volume_osd_get_window ( void );
+ 
+ #endif
+--- a/src/gui/basewidget.c	2026-12-13 04:50:28.632021370 +0300
++++ b/src/gui/basewidget.c	2026-12-13 04:56:39.755232999 +0300
+@@ -102,13 +102,57 @@
+   }
+ }
+ 
++static void base_widget_cancel_hover_leave_idle ( BaseWidgetPrivate *priv )
++{
++  if(priv && priv->hover_leave_idle)
++  {
++    g_source_remove(priv->hover_leave_idle);
++    priv->hover_leave_idle = 0;
++  }
++}
++
++static gboolean base_widget_hover_leave_idle_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  BaseWidgetPrivate *priv;
++  GtkWidget *target;
++
++  g_return_val_if_fail(IS_BASE_WIDGET(self), G_SOURCE_REMOVE);
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  priv->hover_leave_idle = 0;
++
++  if(!priv->hover_self && !priv->hover_child)
++  {
++    target = base_widget_hover_target(self);
++    if(target && target != priv->hover_btn)
++      gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
++    base_widget_hover_sync(self);
++  }
++  return G_SOURCE_REMOVE;
++}
++
++static void base_widget_schedule_hover_leave ( GtkWidget *self )
++{
++  BaseWidgetPrivate *priv;
++
++  g_return_if_fail(IS_BASE_WIDGET(self));
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++
++  if(!priv->hover_self && !priv->hover_child && !priv->hover_leave_idle)
++    priv->hover_leave_idle = g_idle_add_full(GDK_PRIORITY_EVENTS + 1,
++        base_widget_hover_leave_idle_cb, self, NULL);
++}
++
+ static void base_widget_hover_reset ( GtkWidget *self )
+ {
+   BaseWidgetPrivate *priv;
+   GtkWidget *target;
++  gboolean had_pending;
+ 
+   g_return_if_fail(IS_BASE_WIDGET(self));
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  had_pending = (priv->hover_leave_idle != 0);
++  base_widget_cancel_hover_leave_idle(priv);
+   target = base_widget_hover_target(self);
+ 
+   if(target && target != priv->hover_btn)
+@@ -116,7 +160,7 @@
+   else if(priv->hover_btn && priv->hover_self)
+     gtk_widget_unset_state_flags(priv->hover_btn, GTK_STATE_FLAG_ACTIVE);
+ 
+-  if(!priv->hover_self && !priv->hover_child)
++  if(!priv->hover_self && !priv->hover_child && !had_pending)
+     return;
+   priv->hover_self = FALSE;
+   priv->hover_child = FALSE;
+@@ -135,6 +179,7 @@
+ 
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+   priv->hover_child = TRUE;
++  base_widget_cancel_hover_leave_idle(priv);
+   base_widget_hover_sync(self);
+   return FALSE;
+ }
+@@ -151,6 +196,7 @@
+ 
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+   priv->hover_child = FALSE;
++  base_widget_schedule_hover_leave(self);
+   return FALSE;
+ }
+ 
+@@ -178,6 +224,8 @@
+   if(priv->hover_btn == btn)
+     return;
+ 
++  base_widget_hover_reset(self);
++
+   if(priv->hover_btn)
+   {
+     g_signal_handlers_disconnect_by_func(priv->hover_btn,
+@@ -360,6 +408,7 @@
+   trigger_remove((gchar *)(priv->trigger),
+       (trigger_func_t)base_widget_update_expressions, self);
+   priv->trigger = NULL;
++  base_widget_hover_reset(self);
+   g_idle_remove_by_data(self);
+   g_mutex_lock(&widget_mutex);
+   widgets_scan = g_list_remove(widgets_scan, self);
+@@ -496,6 +545,7 @@
+       gtk_get_event_widget((GdkEvent *)ev) == self)
+   {
+     priv->hover_self = TRUE;
++    base_widget_cancel_hover_leave_idle(priv);
+     base_widget_hover_sync(self);
+   }
+ 
+@@ -517,6 +567,7 @@
+       gtk_get_event_widget((GdkEvent *)ev) == self && !priv->hover_self)
+   {
+     priv->hover_self = TRUE;
++    base_widget_cancel_hover_leave_idle(priv);
+     base_widget_hover_sync(self);
+   }
+ 
+@@ -539,12 +590,9 @@
+   if(target && ev && gtk_get_event_widget((GdkEvent *)ev) == self)
+   {
+     priv->hover_self = FALSE;
+-    if(ev->detail != GDK_NOTIFY_INFERIOR)
+-    {
+-      if(target != priv->hover_btn)
+-        gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
+-      base_widget_hover_sync(self);
+-    }
++    if(ev->detail != GDK_NOTIFY_INFERIOR && target != priv->hover_btn)
++      gtk_widget_unset_state_flags(target, GTK_STATE_FLAG_ACTIVE);
++    base_widget_schedule_hover_leave(self);
+   }
+ 
+   if(GTK_WIDGET_CLASS(base_widget_parent_class)->leave_notify_event)
+--- a/src/gui/basewidget.h	2026-12-13 04:50:28.594273295 +0300
++++ b/src/gui/basewidget.h	2026-12-13 04:56:08.988891830 +0300
+@@ -60,6 +60,7 @@
+   GtkWidget *hover_btn;
+   gboolean hover_self;
+   gboolean hover_child;
++  guint hover_leave_idle;
+   GMutex mutex;
+   vm_store_t *store, *pstore;
+ };

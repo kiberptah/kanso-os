@@ -354,6 +354,24 @@ class AcrylicContextMenuTests(unittest.TestCase):
                 extruded_css,
             )
 
+    def test_volume_osd_hover_leave_syncs_child_button_and_bar_leave(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'volume-osd-hover-leave.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/volume-osd-hover-leave.patch"', pkgbuild)
+
+        patch = (
+            REPO_ROOT / "packages/sfwbar/volume-osd-hover-leave.patch"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "base_widget_schedule_hover_leave",
+            "base_widget_hover_leave_idle_cb",
+            "GDK_PRIORITY_EVENTS + 1",
+            "bar_volume_osd_set_hover_anchor",
+            "bar_volume_osd_leave_for_bar",
+            "bar_volume_osd_close_current",
+        ):
+            self.assertIn(token, patch)
+
     def test_volume_popup_protrudes_seamlessly_like_docked_tray_menus(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/sfwbar/PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("'docked-volume-popup.patch'", pkgbuild)
