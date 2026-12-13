@@ -639,16 +639,13 @@ calendar.session-date.day-name { padding: 4px 0; }
 calendar.session-date.highlight { color: @kanso_fg_muted; }
 calendar.session-date:indeterminate { color: @kanso_fg_disabled; }
 calendar.session-date.day-hover, calendar.session-date:selected {
-    background-image: linear-gradient(@kanso_accent_hover, @kanso_accent_hover);
-    background-size: 1.65rem 1.65rem;
-    background-repeat: no-repeat;
-    background-position: center top;
-    background-color: transparent;
-    border-radius: 0;
+    border: 0 solid transparent;
+    background-clip: padding-box;
+    background-color: @kanso_accent_hover;
     box-shadow: none;
 }
 calendar.session-date:selected {
-    background-image: linear-gradient(@kanso_accent, @kanso_accent);
+    background-color: @kanso_accent;
     color: @kanso_accent_fg;
 }
 window.keyboard-focus calendar.session-date:focus { outline: 1px solid @kanso_focus_ring; outline-offset: -2px; }

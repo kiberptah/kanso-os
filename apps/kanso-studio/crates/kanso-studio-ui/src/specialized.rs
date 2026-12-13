@@ -284,6 +284,60 @@ fn selected_date(c: &gtk::Calendar) -> Option<glib::DateTime> {
     glib::DateTime::from_local(year as i32, month as i32 + 1, day as i32, 12, 0, 0.).ok()
 }
 
+fn day_window(calendar: &gtk::Calendar) -> Option<gtk::gdk::Window> {
+    let bounds = calendar.allocation();
+    calendar.window()?.children().into_iter().find(|w| {
+        let (x, y, width, height) = w.geometry();
+        x >= bounds.x()
+            && y >= bounds.y()
+            && x + width <= bounds.x() + bounds.width()
+            && y + height <= bounds.y() + bounds.height()
+            && width > bounds.width() / 2
+            && height > bounds.height() / 2
+    })
+}
+
+// GTK paints a selected date across the entire column. Inset the fill to
+// a square around the number and give the inner edge a 6px corner radius.
+fn day_shape(calendar: &gtk::Calendar) {
+    let provider = gtk::CssProvider::new();
+    calendar
+        .style_context()
+        .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    let previous = Cell::new(None);
+    let update = move |cal: &gtk::Calendar| {
+        let Some(window) = day_window(cal) else {
+            return;
+        };
+        let (w, h) = (window.width() / 7, window.height() / 6);
+        if previous.replace(Some((w, h))) == Some((w, h)) {
+            return;
+        }
+        if w < 1 || h < 1 {
+            return;
+        }
+        // Day text is top-aligned. Keep the existing gap below each number.
+        let side = (h - 7).clamp(1, w);
+        let left = (w - side) / 2;
+        let right = w - side - left;
+        let bottom = h - side;
+        let css = format!(
+            "calendar.session-date:selected, calendar.session-date.day-hover {{
+            border-width: 0 {right}px {bottom}px {left}px;
+            border-radius: {l}px {r}px {r}px {l}px / 6px 6px {b}px {b}px;
+        }}",
+            l = left + 6,
+            r = right + 6,
+            b = bottom + 6
+        );
+        provider.load_from_data(css.as_bytes()).unwrap();
+    };
+    // Initial allocation can precede creation of the calendar's input window.
+    let on_map = update.clone();
+    calendar.connect_map(on_map);
+    calendar.connect_size_allocate(move |cal, _| update(cal));
+}
+
 // GtkCalendar has one input window for all six weeks. Use its coordinates
 // so the weekday strip and the month controls never participate in hover.
 fn day_hover(calendar: &gtk::Calendar) {
@@ -342,6 +396,7 @@ fn date_picker(date: gtk::Label) -> gtk::Box {
     let picker = styled(column(2), "date-picker");
     let calendar = styled(gtk::Calendar::new(), "session-date kanso-body");
     calendar.set_show_heading(false);
+    day_shape(&calendar);
     day_hover(&calendar);
     crate::focus::side_mark(&calendar);
     name(&calendar, "Session date");
@@ -555,19 +610,7 @@ fn verify_stepper(spin: &gtk::SpinButton, check_repeat: bool) {
 fn verify_hover(calendar: &gtk::Calendar) {
     use gtk::{gdk, glib::translate::ToGlibPtr};
     let bounds = calendar.allocation();
-    let target = calendar
-        .window()
-        .unwrap()
-        .children()
-        .into_iter()
-        .find(|w| {
-            let (x, y, width, height) = w.geometry();
-            x >= bounds.x()
-                && y >= bounds.y()
-                && width > bounds.width() / 2
-                && height > bounds.height() / 2
-        })
-        .unwrap();
+    let target = day_window(calendar).unwrap();
     let render = || {
         use gtk::cairo::{Context, Format, ImageSurface};
         let mut surface =
@@ -613,6 +656,16 @@ fn verify_hover(calendar: &gtk::Calendar) {
         (width - height).abs() <= 1 && width >= 16,
         "expected a square day highlight"
     );
+    let x0 = change.iter().map(|p| p.0).min().unwrap();
+    let y0 = change.iter().map(|p| p.1).min().unwrap();
+    for x in [x0, x0 + width - 1] {
+        for y in [y0, y0 + height - 1] {
+            assert!(
+                !change.contains(&(x, y)),
+                "date highlight must have rounded corners"
+            );
+        }
+    }
     let mut leave = gdk::Event::new(gdk::EventType::LeaveNotify);
     leave.set_device(device.as_ref());
     leave
