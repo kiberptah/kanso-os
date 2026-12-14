@@ -251,11 +251,16 @@ fn materials() -> Box {
 }
 
 fn typography() -> Box {
-    let page = column(18);
-    for (name, role, sample) in [
+    let page = column(0);
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(24);
+    grid.set_row_spacing(24);
+    let styles = [
         ("Page title", "kanso-page-title", "Sound settings"),
+        ("Category name", category::NAME, "Sound"),
+        ("Category group", category::GROUP, "Hardware & desktop"),
         ("Settings section", "kanso-subtitle", "Output device"),
-        ("Group heading", "kanso-heading", "Playback"),
+        ("Subsection", "kanso-heading", "Playback"),
         ("Setting", "kanso-body-lg", "System sounds"),
         ("Body", "kanso-body", "Studio headphones"),
         ("Action or value", "kanso-body-medium", "Apply · 68%"),
@@ -266,15 +271,21 @@ fn typography() -> Box {
         ),
         ("Caption", "kanso-caption ku-muted", "48 kHz · Stereo"),
         ("Monospace", "kanso-monospace", "audio.output.default"),
-    ] {
-        let group = column(8);
-        let line = row();
-        line.pack_start(&body(name), true, true, 0);
-        line.add(&label(role, "kanso-monospace ku-muted"));
-        group.add(&line);
-        group.add(&label(sample, role));
-        page.add(&group);
+    ];
+    for (index, (name, role, sample)) in styles.into_iter().enumerate() {
+        let y = index as i32;
+        grid.attach(&body(name), 0, y, 1, 1);
+        let example = label(sample, role);
+        example.set_hexpand(true);
+        example.set_line_wrap(true);
+        grid.attach(&example, 1, y, 1, 1);
+        let classes = label(role, "kanso-monospace ku-muted");
+        classes.set_xalign(1.);
+        classes.set_line_wrap(true);
+        classes.set_justify(gtk::Justification::Right);
+        grid.attach(&classes, 2, y, 1, 1);
     }
+    page.add(&grid);
     page
 }
 

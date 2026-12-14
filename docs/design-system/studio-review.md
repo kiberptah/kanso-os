@@ -11,7 +11,7 @@ keeps secondary adjustments out of the main path. Keep that hierarchy.
 
 ## Approved Studio defaults
 
-As of 0.1.0-91, start with the regular examples when implementing a control.
+Start with the regular examples when implementing a control.
 Experiments keeps the alternative treatments available for comparison.
 
 | Decision | Where to check | What to look for |
@@ -22,6 +22,7 @@ Experiments keeps the alternative treatments available for comparison.
 | Floating acrylic dialogs | Surfaces → Dialogs | Preferences, Rename and Delete stay modal and float above the parent. Translucent acrylic starts on. Switching it off changes only the fill. Cancel is the safe default for Delete. |
 | Light shadows | Surfaces → Floating surfaces | Check Details and the actions menu over the photo. Strong elevation starts off and remains available to compare. |
 | Grouped sidebar | Start on Sound and move down the sidebar | Examples comes first, followed by Foundations, Controls, Navigation, Surfaces and Experiments. All 22 page IDs still work. |
+| Category typography | Foundations → Typography, Settings → Sound and Launcher → Categories | Use 1.2 rem bold for names and 1 rem muted medium for group headings. Keep type stable on selection and wrap long names. |
 
 ## First production use
 

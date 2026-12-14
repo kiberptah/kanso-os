@@ -250,7 +250,7 @@ button.kanso-btn-active {
 }
 
 .kanso-undo-footer {
-    background-color: alpha(@kanso_bg_elevated, 0.6);
+    background-color: @kanso_bg_elevated;
     border-top: 1px solid @kanso_border;
     padding: 6px 24px;
 }

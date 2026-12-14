@@ -11,7 +11,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
     Application, ApplicationWindow, Box as GtkBox, CssProvider, ListBox, ListBoxRow, Orientation,
-    PolicyType, ScrolledWindow, SelectionMode, Stack, StackTransitionType,
+    PolicyType, ScrolledWindow, Stack, StackTransitionType,
 };
 use kanso_settings_core::acrylic::{
     compute_centered_full_height_geometry, present_and_position_process_view, present_process_view,
@@ -791,9 +791,7 @@ fn build_main_window(
     nav_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     nav_scroll.set_vexpand(true);
 
-    let nav_list = ListBox::new();
-    nav_list.set_selection_mode(SelectionMode::Browse);
-    nav_list.style_context().add_class("ku-choices");
+    let nav_list = ui::choice_list();
     nav_scroll.add(&nav_list);
     nav_pane.pack_start(&nav_scroll, true, true, 0);
 
@@ -812,8 +810,7 @@ fn build_main_window(
 
     let mut groups = Vec::new();
     let mut add = |id: &str, text: &str, symbol: &str| {
-        let row = ui::choice_row(symbol, text, ui::SIDEBAR_ITEM_ROLE);
-        ui::focus::side_mark(&row);
+        let row = ui::category::row(symbol, text);
         nav_list.add(&row);
         row_to_page.insert(row.index(), id.to_owned());
         page_rows.insert(id.to_owned(), row);
@@ -1394,6 +1391,7 @@ mod tests {
 
         assert_eq!(handle.nav_list.children().len(), page_ids.len());
         for row in handle.page_rows.values() {
+            assert!(row.style_context().has_class("ku-side-mark"));
             let line = row.child().and_downcast::<GtkBox>().unwrap();
             let name = line
                 .children()
@@ -1412,7 +1410,12 @@ mod tests {
                     .downcast::<gtk::Label>()
                     .ok()
             })
-            .map(|header| header.text().to_string())
+            .map(|header| {
+                assert!(header.style_context().has_class("kanso-body-medium"));
+                assert!(header.style_context().has_class("ku-muted"));
+                assert!(header.is_line_wrap() && !header.can_focus());
+                header.text().to_string()
+            })
             .collect();
         assert_eq!(
             headings,

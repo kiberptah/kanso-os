@@ -41,6 +41,14 @@ class TestKansoTypography(unittest.TestCase):
         self.assertEqual(rules[".title-4"], expected)
         self.assertEqual(rules["headerbar .title"], expected)
 
+    def test_category_name_and_group_scale(self) -> None:
+        typo_css = REPO_ROOT / "configs/skel/.config/kanso/typography.css"
+        rules = lint.parse_css_rules(typo_css.read_text(encoding="utf-8"))
+        for role, size, weight in ((".kanso-subtitle", 1.2, "700"), (".kanso-body-medium", 1.0, "500")):
+            with self.subTest(role=role):
+                self.assertAlmostEqual(float(rules[role]["font-size"].removesuffix("rem")), size)
+                self.assertEqual(rules[role]["font-weight"], weight)
+
     def test_window_title_role_is_default_size_bold_and_translucent(self) -> None:
         typo_css = (REPO_ROOT / "configs/skel/.config/kanso/typography.css").read_text(encoding="utf-8")
         rules = lint.parse_css_rules(typo_css)

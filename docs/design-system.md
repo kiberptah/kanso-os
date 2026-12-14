@@ -7,7 +7,9 @@ focus without reading every label.
 
 [Kanso Studio](../apps/kanso-studio/SPEC.md) shows the approved controls
 with example data. The [Settings window and Sound page](../apps/kanso-settings/SPEC.md)
-use the same library with real devices. The [Studio review and decision list](design-system/studio-review.md)
+use the same library with real devices. The [launcher](../apps/kanso-launcher/SPEC.md)
+shares its category typography with both apps.
+The [Studio review and decision list](design-system/studio-review.md)
 records the approved choices and open questions for other surfaces.
 
 ## Try it in three minutes
@@ -55,7 +57,7 @@ diagnostics and testing. Use **Jump to** in Settings to reach those sections.
 | [Sound](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound.rs) and [routing](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound_routing.rs) | Device names, metadata, badges, tooltips and help text compete within a row. | Keep device and current value visible. Show distinguishing metadata for duplicate names. Move channel details into a disclosure. |
 | [Volume](../apps/kanso-volume/crates/kanso-volume-ui/src/style.rs) | The active output can combine fill, accent edge, highlighted icon and checkmark. Several controls suppress outlines. | Try one fill, a stable row height and a separate keyboard indicator. Preserve an explicit check when it conveys a distinct default. |
 | [Notifications](../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) | Clear, archive, back and destructive actions have their own compact styling and outline resets. | Check keyboard access and adopt common icon targets before changing the layout. |
-| [Shared type](../configs/skel/.config/kanso/typography.css) | Multiple caption and micro weights make close visual hierarchies easy to create. | Start with the five roles below. Keep existing aliases for compatibility. |
+| [Shared type](../configs/skel/.config/kanso/typography.css) | Multiple caption and micro weights make close visual hierarchies easy to create. | Start with the roles below. Keep existing aliases for compatibility. |
 | [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Qt](../configs/kvantum/) | Overlays share surface styles. Thunar has special selection roles. Kvantum has independent colors, geometry and SVG artwork. | Check Thunar, a standard GTK dialog and a Qt menu separately before changing global selectors. Preserve inactive and multi-selection states. |
 
 ## Reference rules
@@ -86,7 +88,8 @@ from Settings. Do not edit generated geometry by hand.
 | Purpose | Existing role | Guidance |
 | --- | --- | --- |
 | Page title | `.kanso-page-title` | One per page, 1.65 rem |
-| Sidebar | `.kanso-subtitle` / `.kanso-body-medium.ku-muted` | Use 1.2 rem bold for selectable page names and 1 rem muted text for group headings. Wrap long names at larger text sizes. |
+| Category name | `.kanso-subtitle` | 1.2 rem bold (700) for primary destinations and named app categories |
+| Category group | `.kanso-body-medium.ku-muted` | 1 rem medium (500) in the muted foreground for labels that organize the list |
 | Section | `.kanso-subtitle` / `.kanso-heading` | One per meaningful group (settings pages use `.kanso-subtitle`) |
 | Setting / device name | `.kanso-body-lg` | Primary row titles and device labels in settings pages |
 | Body | `.kanso-body` | General values, controls and essential help, 1 rem (use `.kanso-body-medium` for percentages and primary/secondary button labels) |
@@ -97,6 +100,25 @@ Keep action text at body size. Use the user's font and system scaling.
 Reserve micro text for exceptional compact indicators. Technical identifiers
 can use the shared monospace role. Keep errors and important consequences
 visible without depending on a tooltip.
+
+### Category navigation
+
+Make destinations easy to spot as people scan a list. In Settings, emphasize
+**Sound** under the quieter **Hardware & desktop** heading. In the launcher,
+emphasize categories such as **Accessories**. Use the quieter style for
+**All apps**, **Pinned** and the A–Z dividers. Keep individual apps, devices
+and files at their usual text sizes.
+
+Use [`kanso_ui::category`](../apps/kanso-studio/crates/kanso-ui/src/category.rs)
+in native apps. Use `row` for a selectable destination, `heading` for a
+category shown above its contents and `group` for an organizing label.
+Headings stay out of keyboard navigation. Wrap long names and let the row
+grow vertically, keeping icons and counts visible. Selection changes the
+flat fill. Focus adds the leading mark. Neither changes the type.
+
+Open **Studio → Foundations → Typography**. Compare **Category name** and
+**Category group** with the live sidebar and **Launcher → Categories**.
+Check both themes at 100% and 150% text size.
 
 ### Controls and interaction
 
@@ -142,9 +164,11 @@ visible without depending on a tooltip.
 | Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) (`settings.rs`, `layouts.rs`, `gradients.rs`, `navigation.rs`, `focus.rs`) |
 | Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
 
-The GTK3 library lives in the Studio workspace. Settings depends on it by
-path. Both applications load the component styles after the theme and
-typography. The application owns navigation between pages, state and data.
+The GTK3 library lives in the Studio workspace. Settings and the launcher
+daemon depend on it by path. Studio and Settings load the component styles
+after the theme and typography. The launcher uses the category labels and
+maps `.ku-muted` to the same `@kanso_fg_muted` color in its own stylesheet.
+The application owns navigation between pages, state and data.
 Studio alone supplies the comparison variants and simulated data.
 
 - Use [settings rows, summaries and disclosures](../apps/kanso-studio/crates/kanso-ui/src/settings.rs)
@@ -193,10 +217,11 @@ meter, then open Output options and Input options. Use Jump to for the mixer,
 routing, hardware and Advanced. Open Reset saved audio state and cancel it.
 Compare the same controls in Light. Changes in Settings act on real devices.
 
-Rebuild both packages for shared library changes. Use `scripts/stage-studio.sh`
-and `scripts/stage-settings.sh` with the respective source archive paths.
-Update the affected checksums and package releases. Settings embeds the
-library. The gallery stays optional and off the default ISO.
+For shared library changes, test and rebuild all three packages. Use
+`scripts/stage-studio.sh`, `scripts/stage-settings.sh` and
+`scripts/stage-launcher.sh` with the respective source archive paths.
+Update the checksums and package releases. The gallery stays optional and
+off the default ISO.
 
 Review the Volume flyout next. Check the compact size, focus order, live level
 and selection against Settings before adopting the shared controls there.

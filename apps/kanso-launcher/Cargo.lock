@@ -545,8 +545,16 @@ dependencies = [
  "clap",
  "gtk",
  "kanso-launcher-core",
+ "kanso-ui",
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

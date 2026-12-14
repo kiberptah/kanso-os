@@ -11,7 +11,9 @@ The Settings shell and Sound use the GTK3 library at
 the theme and typography. Studio is optional at runtime. The Settings package
 includes the library source through `scripts/stage-settings.sh`.
 
-Keep the sidebar headers outside the page selection model. Preserve page IDs,
+Use `kanso_ui::category::row` for every sidebar destination. Keep the muted
+group headings outside the selection model. Names and headings wrap as text
+grows. Selecting a page leaves its type size and weight unchanged. Preserve page IDs,
 the centering and width limits, shortcuts and per-page undo. Enter, Tab or Right
 moves into the current page. Escape returns to the selected sidebar row when
 a popup, text edit or shortcut capture does not own the key. Keyboard traversal

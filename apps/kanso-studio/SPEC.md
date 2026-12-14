@@ -4,7 +4,7 @@ An optional GTK3 reference app for the design system. Show real, reusable
 kanso-ui controls, compositions with synthetic data, and the difference between
 dense and quiet controls. The app starts on Sound. All controls are local
 examples. Never change audio, desktop settings, user files, or other processes.
-The GTK3 library in `crates/kanso-ui` also serves Kanso Settings. The
+The GTK3 library in `crates/kanso-ui` also serves Settings and the launcher. The
 gallery keeps all synthetic state, comparison variants and experiments in
 `kanso-studio-ui`. Installing the gallery remains optional.
 
@@ -41,7 +41,7 @@ and radios, the floating modal and keyboard focus behavior. Scope these
 styles to shared classes. Keep gradients and the other indicator variants
 available for comparison in Studio.
 
-After a library change, test both workspaces and stage both packages.
+After a library change, test and stage Studio, Settings and the launcher.
 A live dropdown must allow silent option and value updates. A floating
 modal must restore its opener and release the dim layer when the parent
 hides. Compare Sound in the gallery with `kanso-settings --page sound`
@@ -68,6 +68,15 @@ If it held focus, focus moves to the percentage button.
 
 On Buttons the state chart is a fixed reference. Moving or pressing the
 pointer over a sample must leave it unchanged. Use Actions for live input.
+
+## Category typography
+
+Open Foundations → Typography (`--page type`). Compare **Sound** and
+**Hardware & desktop** with the corresponding labels in Settings. Use the
+shared category roles for both samples. Category names use 1.2 rem bold
+and group headings use 1 rem medium in the muted foreground. Check the
+same weights in Light and Dark. Zoom to 150% and verify that long names
+wrap and that all three columns stay within the page.
 
 ## Sidebar
 

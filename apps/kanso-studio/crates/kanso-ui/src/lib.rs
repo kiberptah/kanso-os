@@ -2,6 +2,7 @@
 use gtk::prelude::*;
 use gtk::{Box, Button, IconSize, Image, Label, Orientation};
 
+pub mod category;
 pub mod dialog;
 mod dropdown;
 pub mod focus;
@@ -28,8 +29,6 @@ pub const CSS: &str = include_str!("components.css");
 pub const DARK_CSS: &str = include_str!("components-dark.css");
 pub const GAP: i32 = 12;
 pub const SECTION: i32 = 24;
-/// Give navigation more emphasis than ordinary choices and device lists.
-pub const SIDEBAR_ITEM_ROLE: &str = "kanso-subtitle";
 
 pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
     for class in classes.split_whitespace() {
@@ -89,6 +88,13 @@ pub fn label(text: &str, role: &str) -> Label {
     let l = styled(Label::new(Some(text)), role);
     l.set_xalign(0.);
     l
+}
+
+fn wrapping_label(text: &str, role: &str) -> Label {
+    let name = label(text, role);
+    name.set_line_wrap(true);
+    name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    name
 }
 
 pub fn body(text: &str) -> Label {
@@ -178,9 +184,14 @@ pub fn choices(items: &[(&str, &str)], initial: usize) -> gtk::ListBox {
     choices_with_role(items, initial, "kanso-body")
 }
 
-pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> gtk::ListBox {
+pub fn choice_list() -> gtk::ListBox {
     let list = styled(gtk::ListBox::new(), "ku-choices");
     list.set_selection_mode(gtk::SelectionMode::Browse);
+    list
+}
+
+pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> gtk::ListBox {
+    let list = choice_list();
     for &(symbol, text) in items {
         list.add(&choice_row(symbol, text, role));
     }
@@ -452,10 +463,7 @@ pub fn radio(text: &str, group: Option<&gtk::RadioButton>) -> gtk::RadioButton {
 pub fn choice_row(symbol: &str, text: &str, role: &str) -> gtk::ListBoxRow {
     let line = row();
     line.add(&icon(symbol));
-    let name = label(text, role);
-    name.set_line_wrap(true);
-    name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-    line.pack_start(&name, true, true, 0);
+    line.pack_start(&wrapping_label(text, role), true, true, 0);
     let item = gtk::ListBoxRow::new();
     if let Some(a) = item.accessible() {
         a.set_name(text);

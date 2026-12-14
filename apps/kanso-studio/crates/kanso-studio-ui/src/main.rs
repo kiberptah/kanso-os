@@ -427,17 +427,19 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     brand.add(&pages::mark());
     brand.add(&label("Kanso Studio", "kanso-subtitle"));
     sidebar.add(&brand);
-    let items = pages()
-        .map(|(_, icon, title)| (icon, title))
-        .collect::<Vec<_>>();
-    let index = pages().position(|p| p.0 == page).unwrap();
-    let nav = choices_with_role(&items, index, SIDEBAR_ITEM_ROLE);
-    crate::focus::mark_rows(&nav);
+    let title = label("", "kanso-page-title");
+    let nav = choice_list();
     let mut groups = Vec::new();
-    let mut start = 0;
-    for &(title, group) in SECTIONS {
-        groups.push((start, title));
-        start += group.len() as i32;
+    for &(section, group) in SECTIONS {
+        groups.push((nav.children().len() as i32, section));
+        for &(id, symbol, name) in group {
+            let row = category::row(symbol, name);
+            nav.add(&row);
+            if id == page {
+                nav.select_row(Some(&row));
+                title.set_text(name);
+            }
+        }
     }
     sidebar_headers(&nav, groups);
     let rail = scroll(&nav);
@@ -457,7 +459,6 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
         }
     });
     let header = styled(row(), "studio-header");
-    let title = label(items[index].1, "kanso-page-title");
     title.set_line_wrap(true);
     header.pack_start(&title, true, true, 0);
     header.add(&zoom());
@@ -864,6 +865,15 @@ mod tests {
                 .unwrap()
                 .downcast::<gtk::ScrolledWindow>()
                 .unwrap();
+            if id == "type" {
+                let samples = find::<gtk::Label>(view.upcast_ref());
+                let sample = |text: &str| samples.iter().find(|l| l.text() == text).unwrap();
+                let name = sample("Sound");
+                let group = sample("Hardware & desktop");
+                assert!(name.style_context().has_class("kanso-subtitle"));
+                assert!(group.style_context().has_class("kanso-body-medium"));
+                assert!(group.style_context().has_class("ku-muted"));
+            }
             if id == "specialized" {
                 let pointer = configure_focus(window.upcast_ref());
                 set_active(&window, true);
@@ -999,6 +1009,7 @@ mod tests {
                 let row = nav.row_at_index(offset).unwrap();
                 let labels = find::<gtk::Label>(row.upcast_ref());
                 assert_eq!(labels.len(), 1);
+                assert!(row.style_context().has_class("ku-side-mark"));
                 assert!(labels[0].style_context().has_class("kanso-subtitle"));
                 assert!(labels[0].is_line_wrap());
                 let heading = row.header().and_downcast::<gtk::Label>();
@@ -1006,6 +1017,7 @@ mod tests {
                     let heading = heading.unwrap();
                     assert_eq!(heading.text(), *title);
                     assert!(heading.style_context().has_class("kanso-body-medium"));
+                    assert!(heading.style_context().has_class("ku-muted"));
                     assert!(heading.is_line_wrap());
                     assert!(heading.is_mapped() && !heading.can_focus());
                 } else {

@@ -1,5 +1,5 @@
 //! A fixed acrylic fade behind the scrolling navigation pane.
-use crate::{column, label, styled, SECTION};
+use crate::{category, column, styled, SECTION};
 #[cfg(test)]
 use gtk::cairo::Context;
 use gtk::cairo::{Extend, Format, ImageSurface, SurfacePattern};
@@ -86,16 +86,11 @@ pub fn sidebar(width: i32) -> Box {
 pub fn sidebar_headers(list: &gtk::ListBox, groups: Vec<(i32, &'static str)>) {
     list.set_header_func(Some(std::boxed::Box::new(move |row, previous| {
         if let Some((_, name)) = groups.iter().find(|(index, _)| *index == row.index()) {
-            let heading = label(name, "kanso-body-medium ku-muted");
-            heading.set_line_wrap(true);
-            heading.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+            let heading = category::group(name);
             heading.set_margin_start(12);
             heading.set_margin_bottom(5);
             if previous.is_some() {
                 heading.set_margin_top(16);
-            }
-            if let Some(a) = heading.accessible() {
-                a.set_role(gtk::atk::Role::Heading);
             }
             row.set_header(Some(&heading));
         }

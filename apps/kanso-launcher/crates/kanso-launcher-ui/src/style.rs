@@ -448,7 +448,7 @@ button.kanso-rail-btn.active {
     padding: 5px 12px 5px 14px;
 }
 
-.kanso-pane-title {
+.ku-muted {
     color: @kanso_fg_muted;
 }
 
@@ -642,10 +642,6 @@ list.kanso-app-list row.kanso-section-header-row:selected {
 
 list.kanso-app-list row.kanso-section-header-row.kanso-section-header-first {
     padding-top: 2px;
-}
-
-.kanso-section-header-label {
-    color: @kanso_fg_muted;
 }
 
 list.kanso-app-list row.kanso-category-section-row,

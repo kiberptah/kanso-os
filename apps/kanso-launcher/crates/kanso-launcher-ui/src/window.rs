@@ -50,6 +50,7 @@ use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{
     load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
+use kanso_ui::category;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -290,12 +291,9 @@ impl LauncherDaemon {
         apps_header.style_context().add_class("kanso-pane-header");
         apps_header.set_hexpand(true);
 
-        let apps_title = Label::new(Some("All apps"));
-        apps_title.set_halign(Align::Start);
+        let apps_title = category::group("All apps");
         apps_title.set_valign(Align::Center);
         apps_title.set_hexpand(true);
-        apps_title.style_context().add_class("kanso-micro-heading");
-        apps_title.style_context().add_class("kanso-pane-title");
 
         let switch_group = GtkBox::new(Orientation::Horizontal, 2);
         switch_group
@@ -349,14 +347,9 @@ impl LauncherDaemon {
             .add_class("kanso-pinned-header");
         pinned_header.set_hexpand(true);
 
-        let pinned_title = Label::new(Some("Pinned"));
-        pinned_title.set_halign(Align::Start);
+        let pinned_title = category::group("Pinned");
         pinned_title.set_valign(Align::Center);
         pinned_title.set_hexpand(true);
-        pinned_title
-            .style_context()
-            .add_class("kanso-micro-heading");
-        pinned_title.style_context().add_class("kanso-pane-title");
 
         let btn_grid_toggle = build_grid_toggle_button();
         pinned_header.pack_start(&pinned_title, true, true, 0);
@@ -4452,13 +4445,7 @@ fn build_category_section_header_row(
     icon.set_pixel_size(18);
     icon.style_context().add_class("kanso-category-icon");
 
-    let label = Label::new(Some(title));
-    label.set_halign(Align::Fill);
-    label.set_xalign(0.0);
-    label.set_hexpand(true);
-    label.set_max_width_chars(1);
-    label.set_ellipsize(EllipsizeMode::End);
-    label.style_context().add_class("kanso-title-4");
+    let label = category::heading(title);
     label.style_context().add_class("kanso-category-label");
 
     let count_label = Label::new(Some(&count.to_string()));
@@ -4485,13 +4472,7 @@ fn build_section_header_row(title: &str, is_first: bool) -> ListBoxRow {
         row.style_context().add_class("kanso-section-header-first");
     }
 
-    let label = Label::new(Some(title));
-    label.set_halign(Align::Start);
-    label.style_context().add_class("kanso-micro-heading");
-    label
-        .style_context()
-        .add_class("kanso-section-header-label");
-    row.add(&label);
+    row.add(&category::group(title));
     row
 }
 
@@ -4542,4 +4523,43 @@ fn build_app_row(
     hbox.pack_start(&text_box, true, true, 0);
     row.add(&hbox);
     row
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn launcher_headings_wrap_and_stay_out_of_app_selection() {
+    gtk::init().unwrap();
+    let list = ListBox::new();
+    let category = build_category_section_header_row(
+        "Music and audio production tools",
+        "folder-symbolic",
+        123,
+        true,
+    );
+    let divider = build_section_header_row("Recently added", false);
+    for row in [&category, &divider] {
+        assert!(!row.is_selectable() && !row.is_activatable() && !row.can_focus());
+        list.add(row);
+    }
+    let window = gtk::OffscreenWindow::new();
+    window.set_default_size(172, 300);
+    window.add(&list);
+    window.show_all();
+    let line = category.child().and_downcast::<GtkBox>().unwrap();
+    let labels: Vec<_> = line
+        .children()
+        .into_iter()
+        .filter_map(|child| child.downcast::<Label>().ok())
+        .collect();
+    let name = &labels[0];
+    let count = &labels[1];
+    assert!(name.style_context().has_class("kanso-subtitle"));
+    assert_eq!(name.ellipsize(), EllipsizeMode::None);
+    assert!(name.layout().unwrap().is_wrapped());
+    assert_eq!(count.text(), "123");
+    assert!(count.allocated_width() >= count.preferred_width().0);
+    assert!(window.size().0 <= 172);
+    let group = divider.child().and_downcast::<Label>().unwrap();
+    assert!(group.style_context().has_class("kanso-body-medium"));
+    assert!(group.style_context().has_class("ku-muted"));
 }
