@@ -4,7 +4,10 @@
 # Pass a candidate Wayfire binary as $1 (defaults to wayfire in PATH).
 set -euo pipefail
 
-tmp=$(mktemp -d)
+if [[ ${KANSO_ISOLATED_SESSION:-} != /tmp/kanso-test-*/run || ${KANSO_ISOLATED_SESSION:-} != "${XDG_RUNTIME_DIR:-}" ]]; then
+    exec "$(dirname "$0")/../run-isolated-session.py" -- bash "$0" "$@"
+fi
+tmp=$XDG_RUNTIME_DIR
 cleanup() {
     if [[ -n ${client_pid:-} ]]; then
         kill "$client_pid" 2>/dev/null || true
@@ -14,14 +17,11 @@ cleanup() {
         kill "$wf_pid" 2>/dev/null || true
         wait "$wf_pid" 2>/dev/null || true
     fi
-    rm -rf "$tmp"
 }
 trap cleanup EXIT
 
 cc -Wall -Wextra "$(dirname "$0")/xwayland-embedded-focus.c" -lX11 -o "$tmp/embedded-focus"
 
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYFIRE_SOCKET DBUS_SESSION_BUS_ADDRESS
-export XDG_RUNTIME_DIR="$tmp"
 export WLR_BACKENDS=headless
 export WLR_HEADLESS_OUTPUTS=1
 export WLR_RENDERER=gles2

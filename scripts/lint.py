@@ -862,6 +862,36 @@ def check_icons(res: LintResult, _strict: bool) -> None:
         )
 
 
+SESSION_START = re.compile(
+    r"\b(?:dbus-run-session|broadwayd|Xvfb|xvfb-run)\b"
+    r"|\bdbus-daemon\b.*--session\b"
+    r"""|\bWLR_BACKENDS\b[\s'":=]+headless\b"""
+)
+
+
+def unguarded_session_line(source: str) -> int | None:
+    """Catch raw test sessions, including setting XDG_RUNTIME_DIR too late."""
+    preamble = []
+    for lineno, line in enumerate(source.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for start in SESSION_START.finditer(line):
+            if re.search(r"run-isolated-session\.py[^;&|]*--[^;&|]*$", line[:start.start()]):
+                continue
+            # A test can re-exec itself, or refuse to proceed outside the
+            # wrapper when deliberately exercising a competing private bus.
+            before = "\n".join(preamble)
+            if "XDG_RUNTIME_DIR" in before and re.search(
+                r"(?m)^\s*if\b.*\bKANSO_ISOLATED_SESSION\b.*\n"
+                r"(?:[ \t]+.*\n){0,2}[ \t]+(?:exec .*run-isolated-session\.py|raise\b|exit\b)",
+                before,
+            ):
+                return None
+            return lineno
+        preamble.append(line)
+    return None
+
+
 def check_scripts(res: LintResult, strict: bool) -> None:
     had_error = False
 
@@ -914,6 +944,14 @@ def check_scripts(res: LintResult, strict: bool) -> None:
 
     # 4. Bash strict header & shellcheck
     sh_files = [p for p in iter_repo_files(REPO_ROOT) if p.suffix == ".sh"] + extensionless_sh
+
+    for test in py_files + sh_files:
+        if test.is_relative_to(REPO_ROOT / "scripts" / "tests"):
+            line = unguarded_session_line(test.read_text(encoding="utf-8", errors="replace"))
+            if line is not None:
+                res.error(f"{test.relative_to(REPO_ROOT).as_posix()}:{line}: start desktop tests "
+                          "via scripts/run-isolated-session.py -- COMMAND before starting D-Bus or a display")
+                had_error = True
 
     for sh_path in sh_files:
         rel = sh_path.relative_to(REPO_ROOT).as_posix()

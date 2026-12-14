@@ -1,0 +1,6 @@
+dbus-run-session -- python3 ui.py
+subprocess.run(['/usr/bin/dbus-run-session', '--', command])
+dbus-daemon --session
+WLR_BACKENDS=headless wayfire
+broadwayd :5
+Xvfb :99

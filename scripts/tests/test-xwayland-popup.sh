@@ -2,19 +2,20 @@
 # Run on Kanso with pixdecor installed. Pass a candidate Wayfire binary as $1.
 set -euo pipefail
 
-tmp=$(mktemp -d)
+if [[ ${KANSO_ISOLATED_SESSION:-} != /tmp/kanso-test-*/run || ${KANSO_ISOLATED_SESSION:-} != "${XDG_RUNTIME_DIR:-}" ]]; then
+    exec "$(dirname "$0")/../run-isolated-session.py" -- bash "$0" "$@"
+fi
+tmp=$XDG_RUNTIME_DIR
 cleanup() {
     if [[ -n ${pid:-} ]]; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" || true
     fi
-    rm -rf "$tmp"
 }
 trap cleanup EXIT
 
 cc -Wall -Wextra "$(dirname "$0")/xwayland-popup.c" -lX11 -o "$tmp/popup"
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET WAYFIRE_SOCKET DBUS_SESSION_BUS_ADDRESS
-export XDG_RUNTIME_DIR="$tmp" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=gles2
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=gles2
 export WLR_RENDER_DRM_DEVICE="${WLR_RENDER_DRM_DEVICE:-/dev/dri/renderD128}"
 cat > "$tmp/wayfire.ini" <<'INI'
 [core]

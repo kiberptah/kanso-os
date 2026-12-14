@@ -32,6 +32,21 @@ def _load_sync_pacman_conf():
 
 
 class TestLintGuards(unittest.TestCase):
+    def test_require_isolation_before_nested_session_start(self) -> None:
+        fixture = SCRIPTS_DIR / "tests" / "fixtures" / "session-commands.txt"
+        commands = fixture.read_text(encoding="utf-8").splitlines()
+        for launch in commands:
+            self.assertEqual(lint.unguarded_session_line(f"# {launch}\n{launch}"), 2)
+        bus = commands[0]
+        self.assertEqual(lint.unguarded_session_line(f"{bus}\nexport XDG_RUNTIME_DIR=/tmp/late"), 1)
+        runner = "scripts/run-isolated-session.py --"
+        self.assertIsNone(lint.unguarded_session_line(f"{runner} {bus}"))
+        self.assertEqual(lint.unguarded_session_line(f"{runner} true; {bus}"), 1)
+        self.assertIsNone(lint.unguarded_session_line(
+            'if [[ $KANSO_ISOLATED_SESSION != "$XDG_RUNTIME_DIR" ]]; then\n'
+            f'    exec {runner} bash "$0" "$@"\nfi\n{bus}'
+        ))
+
     def test_forbidden_kde_packages_detected(self) -> None:
         for pkg in (
             "plasma-desktop",
