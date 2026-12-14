@@ -1,0 +1,404 @@
+diff --git a/plugins/scale/meson.build b/plugins/scale/meson.build
+index 6ef9b1a1..e3459579 100644
+--- a/plugins/scale/meson.build
++++ b/plugins/scale/meson.build
+@@ -1,7 +1,7 @@
+ all_include_dirs = [wayfire_api_inc, wayfire_conf_inc, plugins_common_inc, vswitch_inc, wobbly_inc, ipc_include_dirs, include_directories('.')]
+ all_deps = [wlroots, pixman, wfconfig, wftouch, cairo, pango, pangocairo, json, plugin_pch_dep]
+ 
+-shared_module('scale', ['scale.cpp', 'scale-title-overlay.cpp', 'scale-workspace-selector.cpp'],
++scale = shared_module('scale', ['scale.cpp', 'scale-title-overlay.cpp', 'scale-workspace-selector.cpp'],
+         include_directories: all_include_dirs,
+         dependencies: all_deps,
+         link_with: [move_drag_interface],
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index a21c4687..5bb56cf5 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -2844,43 +2844,46 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             return;
+         }
+ 
++        super_tap.on_other_input();
+         edge_hint.clear();
+         const auto old_ws = last_known_workspace;
+         const auto new_ws = ev->new_viewport;
+         last_known_workspace = new_ws;
+ 
+-        if (!all_workspaces)
++        if (all_workspaces)
++        {
++            all_workspaces = false;
++            pending_fixed_views_relayout = false;
++            layout_all_workspaces(false);
++        } else if (pending_fixed_views_relayout || has_any_sticky_view())
+         {
+-            if (pending_fixed_views_relayout || has_any_sticky_view())
++            pending_fixed_views_relayout = false;
++            layout_workspace(old_ws, false);
++            layout_workspace(new_ws, true);
++        } else
++        {
++            auto it = workspace_row_sizes.find({new_ws.x, new_ws.y});
++            if (it != workspace_row_sizes.end())
+             {
+-                pending_fixed_views_relayout = false;
+-                layout_workspace(old_ws, false);
+-                layout_workspace(new_ws, true);
++                current_row_sizes = it->second;
+             } else
+             {
+-                auto it = workspace_row_sizes.find({new_ws.x, new_ws.y});
+-                if (it != workspace_row_sizes.end())
+-                {
+-                    current_row_sizes = it->second;
+-                } else
+-                {
+-                    current_row_sizes.clear();
+-                }
++                current_row_sizes.clear();
+             }
++        }
+ 
+-            if (!drag_helper->view)
++        if (!drag_helper->view)
++        {
++            current_focus_view = pick_default_focus_view(new_ws);
++            fade_out_all_except(current_focus_view);
++            fade_in(current_focus_view);
++            show_title.set_keyboard_highlight(current_focus_view);
++            if (!current_workspace_scale_animation_running())
+             {
+-                current_focus_view = pick_default_focus_view(new_ws);
+-                fade_out_all_except(current_focus_view);
+-                fade_in(current_focus_view);
+-                show_title.set_keyboard_highlight(current_focus_view);
+-                if (!current_workspace_scale_animation_running())
+-                {
+-                    show_title.set_animating(false);
+-                }
+-
+-                show_title.refresh_all_overlays();
++                show_title.set_animating(false);
+             }
++
++            show_title.refresh_all_overlays();
+         }
+ 
+         workspace_selector.refresh(drag_helper->view);
+diff --git a/plugins/vswitch/vswitch.cpp b/plugins/vswitch/vswitch.cpp
+index 99eeb53a..bd88cef8 100644
+--- a/plugins/vswitch/vswitch.cpp
++++ b/plugins/vswitch/vswitch.cpp
+@@ -647,11 +647,20 @@ class wf_vswitch_global_plugin_t : public wf::per_output_plugin_t<vswitch>
+             switch_with_view = view;
+         }
+ 
+-        if (output_instance[wo]->set_capabilities(wf::CAPABILITY_MANAGE_COMPOSITOR))
++        wf::point_t new_viewport = {int(x), int(y)};
++        wf::point_t cur_viewport = wo->wset()->get_current_workspace();
++        wf::point_t delta = new_viewport - cur_viewport;
++
++        const bool scale_active = wo->is_plugin_active("scale");
++        if (scale_active && (delta == wf::point_t{0, 0}))
++        {
++            return wf::ipc::json_ok();
++        }
++
++        const uint32_t req_caps = wf::vswitch::ipc_set_workspace_required_caps(
++            scale_active, switch_with_view != nullptr, wf::CAPABILITY_MANAGE_COMPOSITOR);
++        if (output_instance[wo]->set_capabilities(req_caps))
+         {
+-            wf::point_t new_viewport = {int(x), int(y)};
+-            wf::point_t cur_viewport = wo->wset()->get_current_workspace();
+-            wf::point_t delta = new_viewport - cur_viewport;
+             output_instance[wo]->add_direction(delta, switch_with_view);
+         }
+ 
+diff --git a/plugins/vswitch/wayfire/plugins/vswitch.hpp b/plugins/vswitch/wayfire/plugins/vswitch.hpp
+index f4841413..dfb865e9 100644
+--- a/plugins/vswitch/wayfire/plugins/vswitch.hpp
++++ b/plugins/vswitch/wayfire/plugins/vswitch.hpp
+@@ -23,6 +23,20 @@ namespace wf
+ {
+ namespace vswitch
+ {
++/**
++ * Capabilities requested by the `vswitch/set-workspace` IPC handler before
++ * starting a workspace switch. When the `scale` overview plugin is active on
++ * the target output and no view is being grabbed across workspaces, allow
++ * vswitch to animate with only its custom-renderer base capability so taskbar
++ * workspace widgets (e.g. sfwbar workspaces.widget) can switch workspaces
++ * smoothly during Super+Tab without conflicting with scale's desktop/input grab.
++ */
++inline constexpr uint32_t ipc_set_workspace_required_caps(bool scale_active,
++    bool has_switch_view, uint32_t default_caps)
++{
++    return (scale_active && !has_switch_view) ? 0u : default_caps;
++}
++
+ /**
+  * A simple class to register the vswitch bindings and get a custom callback called.
+  */
+diff --git a/test/plugins/scale/meson.build b/test/plugins/scale/meson.build
+index 29221c33..3610b85f 100644
+--- a/test/plugins/scale/meson.build
++++ b/test/plugins/scale/meson.build
+@@ -9,3 +9,22 @@ scale_workspace_test = executable(
+ 
+ test('Scale overview workspace, scroll, super-tap, selector, and drag logic test',
+     scale_workspace_test)
++
++scale_vswitch_ipc_test = executable(
++    'scale-vswitch-ipc-test',
++    'scale-vswitch-ipc-test.cpp',
++    '../../support/headless-core-harness.cpp',
++    '../../support/ipc-client.cpp',
++    include_directories: [vswitch_inc],
++    dependencies: [doctest, libwayfire],
++    cpp_args: [
++        '-DTEST_METADATA_DIR="' + meson.project_source_root() + '/metadata"',
++        '-DTEST_DEFAULTS_INI="' + meson.project_source_root() + '/wayfire.ini"',
++        '-DTEST_PLUGIN_PATH="' + meson.project_build_root() + '/plugins/ipc:' +
++            meson.project_build_root() + '/plugins/vswitch:' +
++            meson.project_build_root() + '/plugins/scale"',
++    ],
++    install: false)
++
++test('Scale vswitch IPC workspace switch test', scale_vswitch_ipc_test,
++    depends: [ipc, vswitch, scale])
+diff --git a/test/plugins/scale/scale-vswitch-ipc-test.cpp b/test/plugins/scale/scale-vswitch-ipc-test.cpp
+new file mode 100644
+index 00000000..868d1529
+--- /dev/null
++++ b/test/plugins/scale/scale-vswitch-ipc-test.cpp
+@@ -0,0 +1,229 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <wayfire/core.hpp>
++#include <wayfire/nonstd/json.hpp>
++#include <wayfire/output.hpp>
++#include <wayfire/plugin.hpp>
++#include <wayfire/plugins/vswitch.hpp>
++#include <wayfire/workspace-set.hpp>
++
++#include <filesystem>
++#include <string>
++#include <unistd.h>
++
++#include "../../support/headless-core-harness.hpp"
++#include "../../support/ipc-client.hpp"
++
++namespace
++{
++class scoped_env_t
++{
++    std::string name;
++    std::string old_value;
++    bool had_old_value = false;
++
++  public:
++    scoped_env_t(std::string name, std::string value) : name(std::move(name))
++    {
++        if (const char *old = getenv(this->name.c_str()))
++        {
++            had_old_value = true;
++            old_value     = old;
++        }
++
++        setenv(this->name.c_str(), value.c_str(), 1);
++    }
++
++    ~scoped_env_t()
++    {
++        if (had_old_value)
++        {
++            setenv(name.c_str(), old_value.c_str(), 1);
++        } else
++        {
++            unsetenv(name.c_str());
++        }
++    }
++};
++
++wf::json_t set_workspace_req(uint64_t output_id, int x, int y)
++{
++    wf::json_t data;
++    data["output-id"] = output_id;
++    data["x"] = x;
++    data["y"] = y;
++    return data;
++}
++}
++
++TEST_CASE("ipc_set_workspace_required_caps relaxes capabilities only for viewless switches during scale")
++{
++    using wf::vswitch::ipc_set_workspace_required_caps;
++    constexpr uint32_t full = wf::CAPABILITY_MANAGE_COMPOSITOR;
++
++    CHECK(ipc_set_workspace_required_caps(true, false, full) == 0u);
++    CHECK(ipc_set_workspace_required_caps(true, true, full) == full);
++    CHECK(ipc_set_workspace_required_caps(false, false, full) == full);
++    CHECK(ipc_set_workspace_required_caps(false, true, full) == full);
++}
++
++TEST_CASE("vswitch/set-workspace IPC switches workspaces while scale overview is active")
++{
++    const auto ipc_path = (std::filesystem::temp_directory_path() /
++        ("wayfire-scale-vswitch-ipc-test-" + std::to_string(getpid()) + ".socket")).string();
++    unlink(ipc_path.c_str());
++
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "plugins = ipc vswitch scale\n"
++        "vwidth = 2\n"
++        "vheight = 2\n"
++        "\n"
++        "[scale]\n"
++        "duration = 0\n"
++        "layout_mode = mosaic\n"
++        "\n"
++        "[vswitch]\n"
++        "duration = 0\n",
++        true};
++
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++
++    auto *output = harness.output();
++    REQUIRE(output);
++    auto wset = output->wset();
++    REQUIRE(wset);
++    REQUIRE(wset->get_current_workspace() == wf::point_t{0, 0});
++
++    wf::test::ipc_client_t client{ipc_path};
++
++    // Enter Super+Tab scale overview via IPC activator
++    wf::json_t toggle_req;
++    toggle_req["output_id"] = output->get_id();
++    auto toggle_resp = wf::test::call_method(harness, client, "scale/toggle", toggle_req);
++    REQUIRE(toggle_resp.has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++
++    // Switch workspaces via vswitch/set-workspace (same IPC call sfwbar workspaces.widget uses)
++    auto resp1 = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 1, 0));
++    REQUIRE(resp1.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{1, 0});
++    CHECK(output->is_plugin_active("scale"));
++
++    // Subsequent workspace switch across rows while scale remains active
++    auto resp2 = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 1, 1));
++    REQUIRE(resp2.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{1, 1});
++    CHECK(output->is_plugin_active("scale"));
++
++    // No-op switch to the current workspace leaves scale active
++    auto resp_same = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 1, 1));
++    REQUIRE(resp_same.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{1, 1});
++    CHECK(output->is_plugin_active("scale"));
++
++    // Exit scale overview, then enter all-workspaces mode (Super+Shift+Tab) and switch via IPC
++    auto exit_first = wf::test::call_method(harness, client, "scale/toggle", toggle_req);
++    REQUIRE(exit_first.has_member("result"));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++
++    auto toggle_all_resp = wf::test::call_method(harness, client, "scale/toggle_all", toggle_req);
++    REQUIRE(toggle_all_resp.has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++
++    auto resp3 = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 0, 1));
++    REQUIRE(resp3.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{0, 1});
++    CHECK(output->is_plugin_active("scale"));
++
++    // Exit scale overview (after vswitch/set-workspace transitioned out of all_workspaces)
++    auto exit_resp = wf::test::call_method(harness, client, "scale/toggle", toggle_req);
++    REQUIRE(exit_resp.has_member("result"));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++
++    // Non-scale plugins holding desktop/input grab must still block vswitch/set-workspace
++    wf::plugin_activation_data_t blocker{
++        .name = "test-blocker",
++        .capabilities = wf::CAPABILITY_MANAGE_DESKTOP | wf::CAPABILITY_GRAB_INPUT,
++        .cancel = [] () {},
++    };
++    REQUIRE(output->activate_plugin(&blocker));
++
++    auto blocked_resp = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 0, 0));
++    REQUIRE(blocked_resp.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{0, 1});
++
++    output->deactivate_plugin(&blocker);
++    unlink(ipc_path.c_str());
++}
++
++TEST_CASE("vswitch/set-workspace IPC retargets animated switch during scale overview")
++{
++    const auto ipc_path = (std::filesystem::temp_directory_path() /
++        ("wayfire-scale-vswitch-anim-test-" + std::to_string(getpid()) + ".socket")).string();
++    unlink(ipc_path.c_str());
++
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "plugins = ipc vswitch scale\n"
++        "vwidth = 2\n"
++        "vheight = 2\n"
++        "\n"
++        "[scale]\n"
++        "duration = 0\n"
++        "layout_mode = mosaic\n"
++        "\n"
++        "[vswitch]\n"
++        "duration = 250ms\n",
++        true};
++
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++
++    auto *output = harness.output();
++    REQUIRE(output);
++    auto wset = output->wset();
++    REQUIRE(wset);
++    REQUIRE(wset->get_current_workspace() == wf::point_t{0, 0});
++
++    wf::test::ipc_client_t client{ipc_path};
++
++    wf::json_t toggle_req;
++    toggle_req["output_id"] = output->get_id();
++    auto toggle_resp = wf::test::call_method(harness, client, "scale/toggle", toggle_req);
++    REQUIRE(toggle_resp.has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++
++    // First rapid scroll step starts animated vswitch while scale stays active
++    auto resp1 = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 1, 0));
++    REQUIRE(resp1.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{1, 0});
++    CHECK(output->is_plugin_active("scale"));
++    CHECK(output->is_plugin_active("vswitch"));
++
++    // Second rapid scroll step retargets the still-running vswitch animation
++    auto resp2 = wf::test::call_method(harness, client, "vswitch/set-workspace",
++        set_workspace_req(output->get_id(), 1, 1));
++    REQUIRE(resp2.has_member("result"));
++    CHECK(wset->get_current_workspace() == wf::point_t{1, 1});
++    CHECK(output->is_plugin_active("scale"));
++    CHECK(output->is_plugin_active("vswitch"));
++
++    auto exit_resp = wf::test::call_method(harness, client, "scale/toggle", toggle_req);
++    REQUIRE(exit_resp.has_member("result"));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++
++    unlink(ipc_path.c_str());
++}

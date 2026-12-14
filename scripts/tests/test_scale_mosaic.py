@@ -112,6 +112,25 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("should_clear_surface_pointer_or_drag_focus", patch_text)
         self.assertIn("drag-grab-handoff-test", patch_text)
 
+    def test_wayfire_pkgbuild_wires_vswitch_ipc_during_scale_patch_with_valid_b2sum(self) -> None:
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "vswitch-ipc-during-scale.patch"
+        pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(
+            patch_path.is_file(), "packages/wayfire/vswitch-ipc-during-scale.patch is missing"
+        )
+        digest = hashlib.blake2b(patch_path.read_bytes()).hexdigest()
+        self.assertIn("'vswitch-ipc-during-scale.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/vswitch-ipc-during-scale.patch"', pkgbuild_text)
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("ipc_set_workspace_required_caps", patch_text)
+        self.assertIn('wo->is_plugin_active("scale")', patch_text)
+        self.assertIn("scale-vswitch-ipc-test", patch_text)
+        self.assertIn("layout_all_workspaces(false);", patch_text)
+
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"
         pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(

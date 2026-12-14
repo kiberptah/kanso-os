@@ -1,0 +1,1 @@
+- Allow `sfwbar`'s `workspaces.widget` (`vswitch/set-workspace` IPC) to switch workspaces smoothly while Wayfire's `Super+Tab` / `Super+Shift+Tab` (`scale`) overview is active without conflicting with `scale`'s desktop/input grab, and cleanly exit `all_workspaces` mode if triggered during `Super+Shift+Tab`.
