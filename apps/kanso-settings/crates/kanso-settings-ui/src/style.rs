@@ -181,17 +181,42 @@ label.kanso-setting-title-active {
 .kanso-undo-footer label.kanso-status-ok { color: @kanso_fg_muted; font-weight: 400; }
 .kanso-undo-footer button.ku-button:disabled { background: transparent; opacity: 0.55; }
 
-.kanso-wallpaper-hero {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
+.kanso-wallpaper-strip-host {
+    border: 1px solid transparent;
     border-radius: 12px;
-    padding: 12px;
     transition: border-color 140ms ease-out, background-color 140ms ease-out;
 }
 
-.kanso-wallpaper-hero.kanso-wallpaper-drop-active {
-    border-color: @kanso_accent;
+.kanso-wallpaper-strip-host.kanso-wallpaper-drop-active {
+    border: 1px dashed @kanso_accent;
     background-color: @kanso_accent_subtle;
+    padding: 4px;
+}
+
+scrolledwindow.kanso-wallpaper-scroller,
+scrolledwindow.kanso-wallpaper-scroller > viewport {
+    background-color: transparent;
+    border: none;
+}
+
+button.kanso-wallpaper-nav-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid @kanso_border_hi;
+    background-color: @kanso_bg_popover;
+    background-image: none;
+    color: @kanso_fg;
+    opacity: 0.92;
+    transition: opacity 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+button.kanso-wallpaper-nav-btn:hover {
+    opacity: 1;
+    border-color: @kanso_accent_edge;
+    background-color: @kanso_bg_elevated;
 }
 
 button.kanso-wallpaper-tile-btn,

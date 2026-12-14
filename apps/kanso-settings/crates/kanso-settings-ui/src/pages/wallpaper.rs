@@ -3,12 +3,11 @@ use gdk::prelude::GdkContextExt;
 use gtk::cairo;
 use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::glib;
-use gtk::pango;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DestDefaults, DrawingArea, EventBox, FileChooserAction,
-    FileChooserDialog, FileFilter, Image, Label, Orientation, Overlay, ReliefStyle, ResponseType,
-    StateFlags, TargetEntry, TargetFlags, Window,
+    Align, Box as GtkBox, Button, DestDefaults, DrawingArea, FileChooserAction, FileChooserDialog,
+    FileFilter, Image, Label, Orientation, Overlay, PolicyType, ReliefStyle, ResponseType,
+    ScrolledWindow, ShadowType, StateFlags, TargetEntry, TargetFlags, Window,
 };
 use kanso_settings_core::acrylic::read_current_wallpaper;
 use kanso_settings_core::paths::KansoPaths;
@@ -21,19 +20,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-const HERO_WIDTH: i32 = 224;
-const HERO_HEIGHT: i32 = 126;
-const TILE_MIN_WIDTH: i32 = 120;
-const TILE_HEIGHT: i32 = 114;
-const DECODE_MAX_WIDTH: i32 = 448;
-const DECODE_MAX_HEIGHT: i32 = 280;
-const GRID_COLUMNS: usize = 3;
+const TILE_WIDTH: i32 = 186;
+const TILE_HEIGHT: i32 = 108;
+const TILE_SPACING: i32 = 10;
+const DECODE_MAX_WIDTH: i32 = 384;
+const DECODE_MAX_HEIGHT: i32 = 240;
 
 #[derive(Clone)]
 struct CachedWallpaper {
@@ -118,18 +114,22 @@ fn fallback_ext_label(path: &Path) -> String {
         .unwrap_or_else(|| "IMG".to_string())
 }
 
-fn format_hero_meta(paths: &KansoPaths, path: &Path, cached: Option<&CachedWallpaper>) -> String {
+fn format_tile_tooltip(
+    paths: &KansoPaths,
+    path: &Path,
+    cached: Option<&CachedWallpaper>,
+) -> String {
+    let name = wallpaper_display_name(path);
     let source = wallpaper_source_hint(paths, path);
     if let Some(info) = cached {
         if info.orig_width > 0 && info.orig_height > 0 {
             return format!(
-                "{} × {} · {} · {}",
+                "{name}\n{} × {} · {} · {}",
                 info.orig_width, info.orig_height, info.format_name, source
             );
         }
-        return format!("{} · {}", info.format_name, source);
     }
-    format!("{} · {}", fallback_ext_label(path), source)
+    format!("{name}\n{source}")
 }
 
 type SyncWallpaperFn = Rc<dyn Fn(&Path, WallpaperFit)>;
@@ -194,107 +194,97 @@ where
         Some("Desktop and lock screen share the same image. Drop an image here to apply it."),
     );
 
-    // ── Hero Preview Card ───────────────────────────────────────────
-    let hero_box = kanso_ui::styled(
-        GtkBox::new(Orientation::Horizontal, 16),
-        "kanso-wallpaper-hero",
+    // ── Single-Line Scrollable Wallpaper Strip ──────────────────────
+    let presets_row = kanso_ui::styled(
+        GtkBox::new(Orientation::Vertical, 0),
+        "kanso-wallpaper-strip-host kanso-wallpaper-preview",
     );
-    hero_box.set_valign(Align::Center);
+    presets_row.set_hexpand(true);
 
-    let hero_canvas = DrawingArea::new();
-    hero_canvas.set_size_request(HERO_WIDTH, HERO_HEIGHT);
-    hero_canvas.set_valign(Align::Center);
-    hero_canvas
+    let strip_overlay = Overlay::new();
+    strip_overlay.set_hexpand(true);
+
+    let scroller = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroller.set_policy(PolicyType::Automatic, PolicyType::Never);
+    scroller.set_shadow_type(ShadowType::None);
+    scroller.set_propagate_natural_height(true);
+    scroller.set_propagate_natural_width(false);
+    scroller.set_overlay_scrolling(true);
+    scroller.set_hexpand(true);
+    scroller
         .style_context()
-        .add_class("kanso-wallpaper-preview");
-    hero_canvas.set_tooltip_text(Some("Click to choose a wallpaper image"));
+        .add_class("kanso-wallpaper-scroller");
 
-    let hero_click = EventBox::new();
-    hero_click.set_visible_window(false);
-    hero_click.add(&hero_canvas);
-    hero_click.add_events(
-        gdk::EventMask::BUTTON_PRESS_MASK
-            | gdk::EventMask::ENTER_NOTIFY_MASK
-            | gdk::EventMask::LEAVE_NOTIFY_MASK,
-    );
-    hero_click.connect_enter_notify_event(|w, ev| {
-        if let Some(win) = ev.window() {
-            let cursor = gdk::Cursor::from_name(&win.display(), "pointer");
-            win.set_cursor(cursor.as_ref());
-        }
-        w.queue_draw();
-        glib::Propagation::Proceed
-    });
-    hero_click.connect_leave_notify_event(|w, ev| {
-        if let Some(win) = ev.window() {
-            win.set_cursor(None);
-        }
-        w.queue_draw();
-        glib::Propagation::Proceed
-    });
+    let strip_box = GtkBox::new(Orientation::Horizontal, TILE_SPACING);
+    strip_box.set_valign(Align::Center);
+    strip_box.set_margin_top(2);
+    strip_box.set_margin_bottom(2);
+    scroller.add(&strip_box);
+    strip_overlay.add(&scroller);
 
+    // Subtle edge scroll buttons shown only when the strip overflows in that direction.
+    let left_nav = build_strip_nav_button("go-previous-symbolic", "Scroll wallpapers left");
+    left_nav.set_halign(Align::Start);
+    left_nav.set_valign(Align::Center);
+    left_nav.set_margin_start(6);
+    left_nav.set_no_show_all(true);
+    left_nav.set_visible(false);
+
+    let right_nav = build_strip_nav_button("go-next-symbolic", "Scroll wallpapers right");
+    right_nav.set_halign(Align::End);
+    right_nav.set_valign(Align::Center);
+    right_nav.set_margin_end(6);
+    right_nav.set_no_show_all(true);
+    right_nav.set_visible(false);
+
+    strip_overlay.add_overlay(&left_nav);
+    strip_overlay.add_overlay(&right_nav);
+    strip_overlay.set_overlay_pass_through(&left_nav, false);
+    strip_overlay.set_overlay_pass_through(&right_nav, false);
+
+    presets_row.pack_start(&strip_overlay, true, true, 0);
+    section.pack_start(&presets_row, false, false, 0);
+
+    let hadj = scroller.hadjustment();
+    let update_nav_visibility: Rc<dyn Fn()> = {
+        let hadj = hadj.clone();
+        let left_nav = left_nav.clone();
+        let right_nav = right_nav.clone();
+        Rc::new(move || {
+            let val = hadj.value();
+            let upper = hadj.upper();
+            let page = hadj.page_size();
+            let max_scroll = (upper - page).max(0.0);
+            left_nav.set_visible(val > 2.0);
+            right_nav.set_visible(max_scroll - val > 2.0);
+        })
+    };
     {
-        let current_wp = current_wp.clone();
-        let current_fit = current_fit.clone();
-        let cache = cache.clone();
-        let drop_hover = drop_hover.clone();
-        hero_canvas.connect_draw(move |area, cr| {
-            let alloc = area.allocation();
-            let w = alloc.width() as f64;
-            let h = alloc.height() as f64;
-            let wp = current_wp.borrow().clone();
-            let fit = *current_fit.borrow();
-            let cached = cache.borrow().get(&wp).cloned();
-            draw_hero_preview(area, cr, w, h, cached.as_ref(), fit, drop_hover.get());
-            glib::Propagation::Proceed
+        let update = update_nav_visibility.clone();
+        hadj.connect_value_changed(move |_| update());
+    }
+    {
+        let update = update_nav_visibility.clone();
+        hadj.connect_changed(move |_| update());
+    }
+    {
+        let hadj = hadj.clone();
+        left_nav.connect_clicked(move |_| {
+            let step = (TILE_WIDTH + TILE_SPACING) as f64;
+            let target = (hadj.value() - step).max(0.0);
+            hadj.set_value(target);
+        });
+    }
+    {
+        let hadj = hadj.clone();
+        right_nav.connect_clicked(move |_| {
+            let step = (TILE_WIDTH + TILE_SPACING) as f64;
+            let max_val = (hadj.upper() - hadj.page_size()).max(0.0);
+            let target = (hadj.value() + step).min(max_val);
+            hadj.set_value(target);
         });
     }
 
-    let meta_col = GtkBox::new(Orientation::Vertical, 4);
-    meta_col.set_valign(Align::Center);
-    meta_col.set_hexpand(true);
-
-    let active_name = Label::new(Some(&wallpaper_display_name(&initial_wp)));
-    active_name.set_halign(Align::Start);
-    active_name.set_xalign(0.0);
-    active_name.set_ellipsize(pango::EllipsizeMode::End);
-    active_name.set_max_width_chars(34);
-    active_name.style_context().add_class("kanso-body-lg");
-    active_name.style_context().add_class("kanso-setting-title");
-    active_name.set_tooltip_text(Some(&initial_wp.to_string_lossy()));
-
-    let active_meta = Label::new(Some(&format_hero_meta(&paths, &initial_wp, None)));
-    active_meta.set_halign(Align::Start);
-    active_meta.set_xalign(0.0);
-    active_meta.set_ellipsize(pango::EllipsizeMode::End);
-    active_meta.style_context().add_class("kanso-caption");
-    active_meta.style_context().add_class("kanso-muted");
-    active_meta.set_tooltip_text(Some(&initial_wp.to_string_lossy()));
-
-    let hero_actions = GtkBox::new(Orientation::Horizontal, 8);
-    hero_actions.set_margin_top(6);
-    let choose_btn = kanso_ui::button("Choose Image…", kanso_ui::Action::Secondary);
-    let open_folder_btn = kanso_ui::icon_button("folder-open-symbolic", "Show in Files");
-    open_folder_btn.style_context().add_class("ku-compact");
-    open_folder_btn.set_tooltip_text(Some("Show in Files"));
-    open_folder_btn.set_no_show_all(true);
-    open_folder_btn.set_visible(!is_builtin_wallpaper(&paths, &initial_wp));
-
-    hero_actions.pack_start(&choose_btn, false, false, 0);
-    hero_actions.pack_start(&open_folder_btn, false, false, 0);
-
-    meta_col.pack_start(&active_name, false, false, 0);
-    meta_col.pack_start(&active_meta, false, false, 0);
-    meta_col.pack_start(&hero_actions, false, false, 0);
-
-    hero_box.pack_start(&hero_click, false, false, 0);
-    hero_box.pack_start(&meta_col, true, true, 0);
-    section.pack_start(&hero_box, false, false, 0);
-
-    // ── Unified 3-Column Wallpaper Gallery ──────────────────────────
-    let presets_row = GtkBox::new(Orientation::Vertical, 10);
-    presets_row.set_hexpand(true);
-    section.pack_start(&presets_row, false, false, 0);
     let tile_handles: Rc<RefCell<Vec<TileHandle>>> = Rc::new(RefCell::new(Vec::new()));
 
     // ── Image Fit Row ───────────────────────────────────────────────
@@ -310,39 +300,24 @@ where
     }
     section.pack_start(&custom_row, false, false, 0);
 
-    // Helper: update hero labels, folder button visibility, and fit button selection.
-    let refresh_hero: Rc<dyn Fn()> = {
-        let paths = paths.clone();
-        let current_wp = current_wp.clone();
+    let refresh_fit_buttons: Rc<dyn Fn()> = {
         let current_fit = current_fit.clone();
-        let cache = cache.clone();
-        let active_name = active_name.clone();
-        let active_meta = active_meta.clone();
-        let open_folder_btn = open_folder_btn.clone();
-        let hero_canvas = hero_canvas.clone();
         let fit_buttons = fit_buttons.clone();
         Rc::new(move || {
-            let wp = current_wp.borrow().clone();
             let fit = *current_fit.borrow();
-            let cached = cache.borrow().get(&wp).cloned();
-            active_name.set_text(&wallpaper_display_name(&wp));
-            active_name.set_tooltip_text(Some(&wp.to_string_lossy()));
-            active_meta.set_text(&format_hero_meta(&paths, &wp, cached.as_ref()));
-            active_meta.set_tooltip_text(Some(&wp.to_string_lossy()));
-            open_folder_btn.set_visible(!is_builtin_wallpaper(&paths, &wp));
             for (mode, btn) in &fit_buttons {
                 super::set_current(btn, *mode == fit);
             }
-            hero_canvas.queue_draw();
         })
     };
 
     // Helper: decode any uncached image paths on a background worker thread and trigger redraws.
     let request_decode: Rc<dyn Fn(Vec<PathBuf>)> = {
+        let paths = paths.clone();
         let cache = cache.clone();
         let inflight = inflight.clone();
-        let grid_weak = presets_row.downgrade();
-        let refresh_hero = refresh_hero.clone();
+        let strip_weak = strip_box.downgrade();
+        let tile_handles = tile_handles.clone();
         Rc::new(move |candidates: Vec<PathBuf>| {
             let mut to_decode = Vec::new();
             {
@@ -366,10 +341,11 @@ where
                     }
                 }
             });
+            let paths = paths.clone();
             let cache = cache.clone();
             let inflight = inflight.clone();
-            let grid_weak = grid_weak.clone();
-            let refresh_hero = refresh_hero.clone();
+            let strip_weak = strip_weak.clone();
+            let tile_handles = tile_handles.clone();
             glib::timeout_add_local(Duration::from_millis(16), move || {
                 let mut updated = false;
                 let mut disconnected = false;
@@ -397,9 +373,13 @@ where
                     }
                 }
                 if updated {
-                    refresh_hero();
-                    if let Some(g) = grid_weak.upgrade() {
-                        g.queue_draw();
+                    let c = cache.borrow();
+                    for h in tile_handles.borrow().iter() {
+                        let tip = format_tile_tooltip(&paths, &h.path, c.get(&h.path));
+                        h.button.set_tooltip_text(Some(&tip));
+                    }
+                    if let Some(s) = strip_weak.upgrade() {
+                        s.queue_draw();
                     }
                 }
                 if disconnected {
@@ -411,8 +391,8 @@ where
         })
     };
 
-    // Forward-declared closures so grid tiles, chooser, DnD, and remove actions share one source of truth.
-    let rebuild_grid_slot: RebuildSlot = Rc::new(RefCell::new(None));
+    // Forward-declared closures so strip tiles, chooser, DnD, and remove actions share one source of truth.
+    let rebuild_strip_slot: RebuildSlot = Rc::new(RefCell::new(None));
     let on_applied: SyncWallpaperFn = Rc::new(on_applied);
 
     let apply_selection: ApplySelectionFn = {
@@ -422,8 +402,8 @@ where
         let library = library.clone();
         let footer = footer.clone();
         let on_applied = on_applied.clone();
-        let refresh_hero = refresh_hero.clone();
-        let rebuild_grid_slot = rebuild_grid_slot.clone();
+        let refresh_fit_buttons = refresh_fit_buttons.clone();
+        let rebuild_strip_slot = rebuild_strip_slot.clone();
         Rc::new(move |wp: &Path, fit: WallpaperFit, record: bool| {
             match apply_wallpaper_with_fit(&paths, wp, fit, false) {
                 Ok(_) => {
@@ -433,8 +413,8 @@ where
                     if added_to_lib {
                         let _ = library.borrow().save(&paths, false);
                     }
-                    refresh_hero();
-                    if let Some(rebuild) = rebuild_grid_slot.borrow().as_ref() {
+                    refresh_fit_buttons();
+                    if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
                         rebuild();
                     }
                     if record {
@@ -459,7 +439,7 @@ where
         let current_fit = current_fit.clone();
         let library = library.clone();
         let apply_selection = apply_selection.clone();
-        let rebuild_grid_slot = rebuild_grid_slot.clone();
+        let rebuild_strip_slot = rebuild_strip_slot.clone();
         Rc::new(move |anchor: &gtk::Widget| {
             let parent_win = anchor.toplevel().and_then(|w| w.downcast::<Window>().ok());
             let initial_dir = initial_chooser_dir(&paths, &current_wp.borrow());
@@ -467,7 +447,6 @@ where
             if picked.is_empty() {
                 return;
             }
-            // Add any extra selected images to the library first so the first picked image lands at the front.
             let mut lib_changed = false;
             {
                 let mut lib = library.borrow_mut();
@@ -484,18 +463,18 @@ where
                 let fit = *current_fit.borrow();
                 apply_selection(first, fit, true);
             } else if lib_changed {
-                if let Some(rebuild) = rebuild_grid_slot.borrow().as_ref() {
+                if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
                     rebuild();
                 }
             }
         })
     };
 
-    // Build or update in-place the 3-column thumbnail gallery + "+ Add image" tile.
+    // Build or update in-place the single-line horizontal strip + "+ Add image" tile at the end.
     // Updating selection in-place preserves keyboard focus and avoids widget churn on clicks/Undo.
-    let rebuild_grid: Rc<dyn Fn()> = {
+    let rebuild_strip: Rc<dyn Fn()> = {
         let paths = paths.clone();
-        let presets_row = presets_row.clone();
+        let strip_box = strip_box.clone();
         let tile_handles = tile_handles.clone();
         let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
@@ -505,15 +484,12 @@ where
         let apply_selection = apply_selection.clone();
         let open_chooser = open_chooser.clone();
         let footer = footer.clone();
-        let rebuild_grid_slot = rebuild_grid_slot.clone();
+        let rebuild_strip_slot = rebuild_strip_slot.clone();
+        let update_nav_visibility = update_nav_visibility.clone();
         Rc::new(move || {
             let active_wp = current_wp.borrow().clone();
             let entries = library.borrow().all_entries(&paths, &active_wp);
-            let mut decode_queue = Vec::with_capacity(entries.len() + 1);
-            decode_queue.push(active_wp.clone());
-            for entry in &entries {
-                decode_queue.push(entry.path.clone());
-            }
+            let decode_queue: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
 
             let same_entries = {
                 let handles = tile_handles.borrow();
@@ -537,14 +513,14 @@ where
                 return;
             }
 
-            for child in presets_row.children() {
-                presets_row.remove(&child);
+            for child in strip_box.children() {
+                strip_box.remove(&child);
             }
             tile_handles.borrow_mut().clear();
 
-            let mut cells: Vec<gtk::Widget> = Vec::with_capacity(entries.len() + 1);
             for entry in &entries {
                 let (tile_widget, handle) = build_gallery_tile(
+                    &paths,
                     entry,
                     &current_wp,
                     &cache,
@@ -563,11 +539,11 @@ where
                         let paths = paths.clone();
                         let library = library.clone();
                         let footer = footer.clone();
-                        let rebuild_grid_slot = rebuild_grid_slot.clone();
+                        let rebuild_strip_slot = rebuild_strip_slot.clone();
                         Some(Box::new(move || {
                             if library.borrow_mut().remove(&path) {
                                 let _ = library.borrow().save(&paths, false);
-                                if let Some(rebuild) = rebuild_grid_slot.borrow().as_ref() {
+                                if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
                                     rebuild();
                                 }
                                 footer.set_status_ok(&format!(
@@ -580,71 +556,25 @@ where
                     },
                 );
                 tile_handles.borrow_mut().push(handle);
-                cells.push(tile_widget.upcast());
+                strip_box.pack_start(&tile_widget, false, false, 0);
             }
 
-            // Final tile: "+ Add image"
+            // Final item at the end of the one-line strip: "+ Add image"
             let add_tile = build_add_image_tile({
                 let open_chooser = open_chooser.clone();
                 move |btn| open_chooser(btn.upcast_ref())
             });
-            cells.push(add_tile.upcast());
+            strip_box.pack_start(&add_tile, false, false, 0);
 
-            for chunk in cells.chunks(GRID_COLUMNS) {
-                let row_box = GtkBox::new(Orientation::Horizontal, 10);
-                row_box.set_homogeneous(true);
-                row_box.set_hexpand(true);
-                for cell in chunk {
-                    row_box.pack_start(cell, true, true, 0);
-                }
-                for _ in chunk.len()..GRID_COLUMNS {
-                    let spacer = GtkBox::new(Orientation::Horizontal, 0);
-                    spacer.set_hexpand(true);
-                    row_box.pack_start(&spacer, true, true, 0);
-                }
-                presets_row.pack_start(&row_box, false, false, 0);
-            }
-
-            presets_row.show_all();
+            strip_box.show_all();
             request_decode(decode_queue);
+            let update_nav = update_nav_visibility.clone();
+            glib::idle_add_local_once(move || update_nav());
         })
     };
-    *rebuild_grid_slot.borrow_mut() = Some(rebuild_grid.clone());
+    *rebuild_strip_slot.borrow_mut() = Some(rebuild_strip.clone());
 
-    // Wire Hero actions & Image Fit buttons.
-    {
-        let open_chooser = open_chooser.clone();
-        choose_btn.connect_clicked(move |btn| open_chooser(btn.upcast_ref()));
-    }
-    {
-        let open_chooser = open_chooser.clone();
-        hero_click.connect_button_press_event(move |evbox, ev| {
-            if ev.button() == 1 {
-                open_chooser(evbox.upcast_ref());
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    {
-        let current_wp = current_wp.clone();
-        let footer = footer.clone();
-        open_folder_btn.connect_clicked(move |_| {
-            let wp = current_wp.borrow().clone();
-            if let Some(parent) = wp.parent() {
-                if let Err(err) = Command::new("xdg-open")
-                    .arg(parent)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    footer.set_status_warn(&format!("Could not open folder: {err}"));
-                }
-            }
-        });
-    }
+    // Wire Image Fit buttons.
     for (fit, btn) in &fit_buttons {
         let fit = *fit;
         let current_wp = current_wp.clone();
@@ -664,48 +594,42 @@ where
     section.drag_dest_set(DestDefaults::ALL, &drop_targets, gdk::DragAction::COPY);
     {
         let drop_hover = drop_hover.clone();
-        let hero_box = hero_box.clone();
-        let hero_canvas = hero_canvas.clone();
+        let presets_row = presets_row.clone();
         section.connect_drag_motion(move |_, _, _, _, _| {
             if !drop_hover.get() {
                 drop_hover.set(true);
-                hero_box
+                presets_row
                     .style_context()
                     .add_class("kanso-wallpaper-drop-active");
-                hero_canvas.queue_draw();
             }
             true
         });
     }
     {
         let drop_hover = drop_hover.clone();
-        let hero_box = hero_box.clone();
-        let hero_canvas = hero_canvas.clone();
+        let presets_row = presets_row.clone();
         section.connect_drag_leave(move |_, _, _| {
             if drop_hover.get() {
                 drop_hover.set(false);
-                hero_box
+                presets_row
                     .style_context()
                     .remove_class("kanso-wallpaper-drop-active");
-                hero_canvas.queue_draw();
             }
         });
     }
     {
         let paths = paths.clone();
         let drop_hover = drop_hover.clone();
-        let hero_box = hero_box.clone();
-        let hero_canvas = hero_canvas.clone();
+        let presets_row = presets_row.clone();
         let current_fit = current_fit.clone();
         let library = library.clone();
         let apply_selection = apply_selection.clone();
         let footer = footer.clone();
         section.connect_drag_data_received(move |_, _, _, _, data, _, _| {
             drop_hover.set(false);
-            hero_box
+            presets_row
                 .style_context()
                 .remove_class("kanso-wallpaper-drop-active");
-            hero_canvas.queue_draw();
 
             let raw_text = data
                 .text()
@@ -745,8 +669,8 @@ where
         let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
         let library = library.clone();
-        let refresh_hero = refresh_hero.clone();
-        let rebuild_grid = rebuild_grid.clone();
+        let refresh_fit_buttons = refresh_fit_buttons.clone();
+        let rebuild_strip = rebuild_strip.clone();
         Rc::new(move |wp: &Path, fit: WallpaperFit| {
             let wp_changed = *current_wp.borrow() != wp;
             let fit_changed = *current_fit.borrow() != fit;
@@ -757,17 +681,17 @@ where
                 let _ = library.borrow().save(&paths, false);
             }
             if wp_changed || fit_changed {
-                refresh_hero();
-                rebuild_grid();
+                refresh_fit_buttons();
+                rebuild_strip();
             } else {
-                refresh_hero();
+                refresh_fit_buttons();
             }
         })
     };
 
     // Initial render
-    refresh_hero();
-    rebuild_grid();
+    refresh_fit_buttons();
+    rebuild_strip();
 
     WallpaperSection {
         section,
@@ -778,7 +702,23 @@ where
     }
 }
 
+fn build_strip_nav_button(icon_name: &str, description: &str) -> Button {
+    let btn = kanso_ui::styled(Button::new(), "kanso-wallpaper-nav-btn");
+    btn.set_relief(ReliefStyle::None);
+    btn.set_tooltip_text(Some(description));
+    if let Some(a) = btn.accessible() {
+        a.set_name(description);
+    }
+    let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
+    icon.set_pixel_size(14);
+    icon.show();
+    btn.set_image(Some(&icon));
+    btn.set_always_show_image(true);
+    btn
+}
+
 fn build_gallery_tile<F>(
+    paths: &KansoPaths,
     entry: &WallpaperEntry,
     current_wp: &Rc<RefCell<PathBuf>>,
     cache: &Rc<RefCell<HashMap<PathBuf, CachedWallpaper>>>,
@@ -792,23 +732,21 @@ where
 
     let wrap = Overlay::new();
     wrap.style_context().add_class("kanso-wallpaper-tile-wrap");
-    wrap.set_hexpand(true);
 
     let btn = kanso_ui::styled(
         Button::new(),
         "kanso-wallpaper-tile kanso-wallpaper-tile-btn",
     );
     btn.set_relief(ReliefStyle::None);
-    btn.set_hexpand(true);
-    btn.set_tooltip_text(Some(&entry.path.to_string_lossy()));
+    let initial_tip = format_tile_tooltip(paths, &entry.path, cache.borrow().get(&entry.path));
+    btn.set_tooltip_text(Some(&initial_tip));
     super::set_current(&btn, is_initially_active);
     if let Some(a) = btn.accessible() {
         a.set_name(&entry.label);
     }
 
     let canvas = DrawingArea::new();
-    canvas.set_size_request(TILE_MIN_WIDTH, TILE_HEIGHT);
-    canvas.set_hexpand(true);
+    canvas.set_size_request(TILE_WIDTH, TILE_HEIGHT);
 
     {
         let path = entry.path.clone();
@@ -875,8 +813,7 @@ where
 {
     let btn = kanso_ui::styled(Button::new(), "kanso-wallpaper-add-tile");
     btn.set_relief(ReliefStyle::None);
-    btn.set_hexpand(true);
-    btn.set_size_request(TILE_MIN_WIDTH, TILE_HEIGHT);
+    btn.set_size_request(TILE_WIDTH, TILE_HEIGHT);
     btn.set_tooltip_text(Some("Browse or drop a custom wallpaper image"));
     if let Some(a) = btn.accessible() {
         a.set_name("Add image");
@@ -1052,124 +989,21 @@ fn lookup_rgba(
         .unwrap_or(fallback)
 }
 
-fn draw_pixbuf_with_fit(
-    cr: &cairo::Context,
-    pb: &Pixbuf,
-    w: f64,
-    h: f64,
-    fit: WallpaperFit,
-    orig_w: i32,
-    orig_h: i32,
-) {
+fn draw_pixbuf_cover(cr: &cairo::Context, pb: &Pixbuf, w: f64, h: f64) {
     let pw = pb.width().max(1) as f64;
     let ph = pb.height().max(1) as f64;
+    let scale = (w / pw).max(h / ph);
+    let draw_w = pw * scale;
+    let draw_h = ph * scale;
+    let ox = (w - draw_w) * 0.5;
+    let oy = (h - draw_h) * 0.5;
 
     let _ = cr.save();
-    match fit {
-        WallpaperFit::Crop => {
-            let scale = (w / pw).max(h / ph);
-            let draw_w = pw * scale;
-            let draw_h = ph * scale;
-            let ox = (w - draw_w) * 0.5;
-            let oy = (h - draw_h) * 0.5;
-            cr.translate(ox, oy);
-            cr.scale(scale, scale);
-            cr.set_source_pixbuf(pb, 0.0, 0.0);
-            let _ = cr.paint();
-        }
-        WallpaperFit::Fit => {
-            let scale = (w / pw).min(h / ph);
-            let draw_w = pw * scale;
-            let draw_h = ph * scale;
-            let ox = (w - draw_w) * 0.5;
-            let oy = (h - draw_h) * 0.5;
-            cr.translate(ox, oy);
-            cr.scale(scale, scale);
-            cr.set_source_pixbuf(pb, 0.0, 0.0);
-            let _ = cr.paint();
-        }
-        WallpaperFit::Stretch => {
-            cr.scale(w / pw, h / ph);
-            cr.set_source_pixbuf(pb, 0.0, 0.0);
-            let _ = cr.paint();
-        }
-        WallpaperFit::No => {
-            // Simulate unscaled centering relative to a 1920x1080 display so users see the effect clearly.
-            let ref_w = if orig_w > 0 { orig_w as f64 } else { pw };
-            let ref_h = if orig_h > 0 { orig_h as f64 } else { ph };
-            let target_w = (ref_w / 1920.0) * w;
-            let target_h = (ref_h / 1080.0) * h;
-            let sx = target_w / pw;
-            let sy = target_h / ph;
-            let ox = (w - target_w) * 0.5;
-            let oy = (h - target_h) * 0.5;
-            cr.translate(ox, oy);
-            cr.scale(sx, sy);
-            cr.set_source_pixbuf(pb, 0.0, 0.0);
-            let _ = cr.paint();
-        }
-    }
-    let _ = cr.restore();
-}
-
-fn draw_hero_preview(
-    area: &DrawingArea,
-    cr: &cairo::Context,
-    w: f64,
-    h: f64,
-    cached: Option<&CachedWallpaper>,
-    fit: WallpaperFit,
-    drop_active: bool,
-) {
-    if w <= 2.0 || h <= 2.0 {
-        return;
-    }
-    let radius = 8.0;
-    let bg = lookup_rgba(area, "kanso_bg_recessed", (0.12, 0.12, 0.12, 1.0));
-    let border = lookup_rgba(area, "kanso_border_hi", (1.0, 1.0, 1.0, 0.18));
-    let accent = lookup_rgba(area, "kanso_accent", (0.89, 0.89, 0.91, 1.0));
-
-    let _ = cr.save();
-    rounded_rect_path(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
-    cr.clip();
-
-    // Theme-matched backdrop (visible in Fit/Center modes or while decoding).
-    cr.set_source_rgba(bg.0, bg.1, bg.2, 1.0);
+    cr.translate(ox, oy);
+    cr.scale(scale, scale);
+    cr.set_source_pixbuf(pb, 0.0, 0.0);
     let _ = cr.paint();
-
-    if let Some(info) = cached {
-        if let Some(pb) = info.pixbuf.as_ref() {
-            draw_pixbuf_with_fit(cr, pb, w, h, fit, info.orig_width, info.orig_height);
-        }
-    }
-
-    if drop_active {
-        cr.set_source_rgba(0.06, 0.06, 0.06, 0.58);
-        let _ = cr.paint();
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-        cr.set_font_size(12.5);
-        let prompt = "Drop image to apply";
-        if let Ok(ext) = cr.text_extents(prompt) {
-            let tx = (w - ext.width()) * 0.5 - ext.x_bearing();
-            let ty = (h - ext.height()) * 0.5 - ext.y_bearing();
-            cr.move_to(tx, ty);
-            cr.set_source_rgba(0.96, 0.96, 0.96, 0.96);
-            let _ = cr.show_text(prompt);
-        }
-    }
-
     let _ = cr.restore();
-
-    // Crisp outer border
-    rounded_rect_path(cr, 0.75, 0.75, w - 1.5, h - 1.5, radius);
-    if drop_active {
-        cr.set_source_rgba(accent.0, accent.1, accent.2, 0.95);
-        cr.set_line_width(2.0);
-    } else {
-        cr.set_source_rgba(border.0, border.1, border.2, border.3.max(0.18));
-        cr.set_line_width(1.0);
-    }
-    let _ = cr.stroke();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1203,19 +1037,10 @@ fn draw_gallery_tile(
 
     if let Some(info) = cached {
         if let Some(pb) = info.pixbuf.as_ref() {
-            draw_pixbuf_with_fit(
-                cr,
-                pb,
-                w,
-                h,
-                WallpaperFit::Crop,
-                info.orig_width,
-                info.orig_height,
-            );
+            draw_pixbuf_cover(cr, pb, w, h);
         }
     }
 
-    // Subtle interactive lift on hover
     if hovered && !is_active {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.06);
         let _ = cr.paint();
@@ -1245,7 +1070,6 @@ fn draw_gallery_tile(
     let shown = truncate_for_width(cr, label, (w - pad_x * 2.0).max(20.0));
     let baseline_y = (h - 10.0).max(16.0);
 
-    // Subtle dark text shadow for crispness
     cr.move_to(pad_x, baseline_y + 1.0);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
     let _ = cr.show_text(&shown);
@@ -1259,7 +1083,6 @@ fn draw_gallery_tile(
         let badge_r = 10.0;
         let cx = w - 16.0;
         let cy = 16.0;
-        // Soft drop halo behind badge
         cr.arc(cx, cy + 1.0, badge_r + 1.0, 0.0, 2.0 * PI);
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.32);
         let _ = cr.fill();
@@ -1268,7 +1091,6 @@ fn draw_gallery_tile(
         cr.set_source_rgba(accent.0, accent.1, accent.2, 1.0);
         let _ = cr.fill();
 
-        // Crisp vector checkmark
         cr.set_source_rgba(accent_fg.0, accent_fg.1, accent_fg.2, 1.0);
         cr.set_line_width(2.0);
         cr.set_line_cap(cairo::LineCap::Round);

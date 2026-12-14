@@ -1,0 +1,1 @@
+- Streamlined the Wallpaper section in `kanso-settings` by removing the redundant large hero preview and replacing the multi-row grid with a single-line horizontally scrollable wallpaper strip (with overflow edge-scroll buttons and `+ Add image` at the end).
