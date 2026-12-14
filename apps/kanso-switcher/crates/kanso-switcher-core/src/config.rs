@@ -95,7 +95,7 @@ impl Default for SwitcherConfig {
             vertical_width_px: 560,
             vertical_icon_size_px: 72,
             vertical_row_spacing_px: 6,
-            vertical_max_height_ratio: 0.50,
+            vertical_max_height_ratio: 0.60,
             workspace_filter: WorkspaceFilter::Current,
             include_minimized: true,
             show_selected_title: true,
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(cfg.vertical_icon_size_px, 72);
         assert_eq!(cfg.vertical_icon_size_px, cfg.icon_size_px * 2);
         assert_eq!(cfg.vertical_width_px, 560);
-        assert!((cfg.vertical_max_height_ratio - 0.50).abs() < f64::EPSILON);
+        assert!((cfg.vertical_max_height_ratio - 0.60).abs() < f64::EPSILON);
         assert_eq!(cfg.workspace_filter, WorkspaceFilter::Current);
         assert!(cfg.include_minimized);
         assert_eq!(cfg.capture_interval_ms(), 83);

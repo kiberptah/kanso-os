@@ -1,0 +1,1 @@
+- Increased the default `kanso-switcher` vertical list maximum height (`vertical_max_height_ratio`) from `0.50` to `0.60` (`648px` max panel height / `554px` scroll viewport on 1080p) so one additional window item fits in the Alt+Tab list before and during scrolling.

@@ -5,7 +5,7 @@
 //!
 //! Constraints:
 //! - Strictly fixed outer width regardless of window count or title lengths.
-//! - Total panel height capped at <= 50% of active monitor vertical resolution.
+//! - Total panel height capped at <= 60% of active monitor vertical resolution.
 //! - Identical mouse-hover & pointer rules to the horizontal switcher:
 //!   subtle colorless hover highlight without altering keyboard selection,
 //!   left-click activates immediately, middle-click closes the clicked window,

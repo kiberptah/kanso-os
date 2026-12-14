@@ -47,7 +47,7 @@ pub struct VerticalListLayout {
 /// - `panel_width` is strictly fixed (independent of window count or title lengths),
 ///   only clamped to fit inside the monitor with horizontal margin.
 /// - `panel_height <= max_panel_height`, where `max_panel_height` is at most
-///   `floor(monitor_height_px * cfg.vertical_max_height_ratio)` (default 50%).
+///   `floor(monitor_height_px * cfg.vertical_max_height_ratio)` (default 60%).
 /// - Every row pairs a square preview of size `cfg.vertical_icon_size_px` alongside
 ///   an icon of the exact same size (`72px` default = 2× horizontal `36px`).
 pub fn compute_vertical_layout(
@@ -238,10 +238,10 @@ mod tests {
     }
 
     #[test]
-    fn never_exceeds_fifty_percent_of_vertical_screen_space() {
+    fn never_exceeds_max_height_ratio_of_vertical_screen_space() {
         let cfg = SwitcherConfig::default();
         for &(mw, mh) in &[(1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
-            let max_allowed = mh / 2;
+            let max_allowed = (f64::from(mh) * cfg.vertical_max_height_ratio).floor() as i32;
             for count in 1..=24 {
                 let wins: Vec<WindowEntry> = (0..count)
                     .map(|i| sample_win(i, &format!("Window {i}")))
@@ -249,7 +249,7 @@ mod tests {
                 let layout = compute_vertical_layout(&wins, mw, mh, &cfg);
                 assert!(
                     layout.panel_height <= max_allowed,
-                    "panel_height {} exceeded 50% ({}) on {}x{} with {} windows",
+                    "panel_height {} exceeded max ratio ({}) on {}x{} with {} windows",
                     layout.panel_height,
                     max_allowed,
                     mw,
@@ -262,22 +262,23 @@ mod tests {
     }
 
     #[test]
-    fn engages_scroll_only_when_exceeding_half_screen_height() {
+    fn engages_scroll_only_when_exceeding_max_height() {
         let cfg = SwitcherConfig::default();
-        // On 1080p (50% = 540px):
-        // 5 rows = 5*86 + 4*6 + 26 = 480 <= 540 -> no scroll
-        let five: Vec<WindowEntry> = (0..5).map(|i| sample_win(i, "W")).collect();
-        let l5 = compute_vertical_layout(&five, 1920, 1080, &cfg);
-        assert!(!l5.needs_scroll);
-        assert_eq!(l5.panel_height, 480);
-
-        // 6 rows = 6*86 + 5*6 + 26 = 572 > 540 -> scroll engaged, capped at 540
+        // On 1080p (60% = 648px):
+        // 6 rows = 6*86 + 5*6 + 26 = 572 <= 648 -> no scroll
         let six: Vec<WindowEntry> = (0..6).map(|i| sample_win(i, "W")).collect();
         let l6 = compute_vertical_layout(&six, 1920, 1080, &cfg);
-        assert!(l6.needs_scroll);
-        assert_eq!(l6.panel_height, 540);
-        assert_eq!(scroll_offset_for_row(&l6, 0), 0.0);
-        assert!(scroll_offset_for_row(&l6, 5) > 0.0);
+        assert!(!l6.needs_scroll);
+        assert_eq!(l6.panel_height, 572);
+
+        // 7 rows = 7*86 + 6*6 + 26 = 664 > 648 -> scroll engaged, capped at 648
+        let seven: Vec<WindowEntry> = (0..7).map(|i| sample_win(i, "W")).collect();
+        let l7 = compute_vertical_layout(&seven, 1920, 1080, &cfg);
+        assert!(l7.needs_scroll);
+        assert_eq!(l7.panel_height, 648);
+        assert_eq!(l7.viewport_height, 554);
+        assert_eq!(scroll_offset_for_row(&l7, 0), 0.0);
+        assert!(scroll_offset_for_row(&l7, 6) > 0.0);
     }
 
     #[test]

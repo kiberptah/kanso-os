@@ -12,7 +12,7 @@ Both layouts list one entry per eligible Wayfire parent tree. A focused dialog c
 
 
 1. **Dual Switchable Layouts (Vertical List Default, Instantly Revertable to Horizontal Strip):**
-   * **Vertical List (`layout_mode = "vertical"`, default):** Displays open windows in a centered, fixed-width Acrylic vertical list ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC). Each row shows `[resolved XDG/GTK app icon (72×72px, 2× horizontal icon size)] — [live rounded preview (72×72px, matching icon size)] — [left-aligned window title on a locked primary-font baseline]`. Total panel height is capped at `<= 50%` of active monitor vertical resolution; when open windows overflow, top/bottom Up/Down arrow bars with hidden-item counts and gradual edge gradient fades engage smoothly.
+   * **Vertical List (`layout_mode = "vertical"`, default):** Displays open windows in a centered, fixed-width Acrylic vertical list ordered by Most-Recently-Used (`last-focus-timestamp` from Wayfire IPC). Each row shows `[resolved XDG/GTK app icon (72×72px, 2× horizontal icon size)] — [live rounded preview (72×72px, matching icon size)] — [left-aligned window title on a locked primary-font baseline]`. Total panel height is capped at `<= 60%` of active monitor vertical resolution; when open windows overflow, top/bottom Up/Down arrow bars with hidden-item counts and gradual edge gradient fades engage smoothly.
    * **Classic Horizontal Strip (`layout_mode = "horizontal"`):** Preserves the original centered horizontal rounded-preview strip with app icons underneath, selected-window caption, side scroll arrows with counts, and left/right edge fade.
    * Switching or reverting between layouts is instant with zero restart or rebuild via `kanso-switcher layout horizontal` / `kanso-switcher layout vertical` (or editing `"layout_mode"` in `~/.config/kanso/switcher.json`).
 2. **Resident Daemon + Instant Hold-`Alt` / Release-`Alt` Semantics:**
@@ -59,7 +59,7 @@ Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 * `vertical_width_px` (default `560`): Fixed outer width of the vertical list switcher panel.
 * `vertical_icon_size_px` (default `72`): App icon and matching square preview size (`72×72px`, 2× horizontal `icon_size_px`) in vertical list rows.
 * `vertical_row_spacing_px` (default `6`): Vertical gap between rows in vertical list mode.
-* `vertical_max_height_ratio` (default `0.50`): Maximum fraction of active monitor height (`<= 50%`) before vertical scrolling, top/bottom Up/Down arrow+count bars, and top/bottom edge fade engage.
+* `vertical_max_height_ratio` (default `0.60`): Maximum fraction of active monitor height (`<= 60%`) before vertical scrolling, top/bottom Up/Down arrow+count bars, and top/bottom edge fade engage.
 * `preview_width_px` (default `248`): Maximum preview width per card (horizontal mode).
 * `preview_height_px` (default `148`): Uniform preview height across the horizontal row.
 * `preview_corner_radius_px` (default `10`): Rounded corner radius for every window preview.
