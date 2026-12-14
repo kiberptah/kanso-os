@@ -5,7 +5,9 @@ use kanso_ui::*;
 fn elevation(widget: &impl IsA<gtk::Widget>, strong: &gtk::Switch) {
     let style = widget.style_context();
     style.add_class("float-sample");
-    style.add_class("high");
+    if strong.is_active() {
+        style.add_class("high");
+    }
     strong.connect_active_notify(move |s| {
         if s.is_active() {
             style.add_class("high");
@@ -112,7 +114,7 @@ fn open_below(menu: &gtk::Menu, button: &gtk::Button) {
 
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
-    let strong = crate::settings::toggle(true);
+    let strong = crate::settings::toggle(false);
     page.add(&crate::settings::preference("Strong elevation", &strong));
 
     let scene = styled(column(0), "coast-scene");
@@ -261,7 +263,11 @@ pub(super) fn draw_coast(
 
 #[cfg(test)]
 pub fn verify_surfaces() {
-    let strong = crate::settings::toggle(true);
+    let gallery = page();
+    let strong = crate::find::<gtk::Switch>(gallery.upcast_ref())
+        .pop()
+        .unwrap();
+    assert!(!strong.is_active());
     let status = body("");
     let menu = actions(&strong, &status);
     let submenu = menu.children()[1]
@@ -271,9 +277,10 @@ pub fn verify_surfaces() {
         .unwrap()
         .downcast::<gtk::Menu>()
         .unwrap();
-    for high in [true, false, true] {
+    for high in [false, true, false, true] {
         strong.set_active(high);
         for popup in [&menu, &submenu] {
+            assert_eq!(popup.style_context().has_class("high"), high);
             assert_eq!(
                 popup.toplevel().unwrap().style_context().has_class("high"),
                 high

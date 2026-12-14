@@ -145,23 +145,26 @@ fn compare() -> Box {
     let page = column(SECTION);
     let pair = row();
     pair.set_homogeneous(true);
-    for (heading, dense) in [("Framed", true), ("Quiet", false)] {
-        let group = styled(section(heading), "ku-panel");
+    for (heading, dense) in [("Quiet · Default", false), ("Framed", true)] {
+        let group = section(heading);
         let caption = |text| {
             let hint = label(text, "kanso-caption ku-muted");
             hint.set_line_wrap(true);
             hint
         };
         if dense {
-            styled(group.clone(), "studio-dense");
+            styled(group.clone(), "ku-panel studio-dense");
             group.add(&caption("Choose the default audio output device."));
+        } else {
+            group.set_margin_top(18);
         }
         let list = if dense {
-            choices_with_role(DEVICES, 0, "kanso-caption-strong")
+            let list = choices_with_role(DEVICES, 0, "kanso-caption-strong");
+            crate::focus::mark_rows(&list);
+            list
         } else {
-            choices(DEVICES, 0)
+            devices()
         };
-        crate::focus::mark_rows(&list);
         group.add(&list);
         if dense {
             group.add(&caption("Master volume for the active output device."));
@@ -170,7 +173,20 @@ fn compare() -> Box {
         pair.add(&group);
     }
     page.add(&pair);
-    page.add(&supporting("Try both lists with the mouse and the arrow keys. The fill shows selection. A short mark beside the icon shows keyboard focus."));
+    page.add(&supporting(
+        "The fill shows selection. A short mark beside the icon shows keyboard focus.",
+    ));
+    let studies = gtk::Expander::new(None);
+    studies.set_label_widget(Some(&label("Compare indicator styles", "kanso-subtitle")));
+    let indicators = column(GAP);
+    indicators.set_margin_top(GAP);
+    indicators.add(&supporting(
+        "Selection uses B · Extruded for checkboxes and radio buttons.",
+    ));
+    indicators.add(&crate::indicators::comparison());
+    studies.add(&indicators);
+    crate::focus::side_mark(&studies);
+    page.add(&studies);
     page
 }
 
@@ -412,10 +428,8 @@ fn inputs() -> Box {
 
 fn selection() -> Box {
     let page = column(SECTION);
-    page.add(&crate::indicators::comparison());
-    let switches = row();
-    switches.set_spacing(28);
-    switches.set_homogeneous(true);
+    let controls = styled(crate::indicators::controls(), "parallel-columns");
+    let switches = column(2);
     for (name, on, enabled) in [
         ("Play sounds", true, true),
         ("Repeat alerts", false, true),
@@ -426,17 +440,20 @@ fn selection() -> Box {
         control.set_valign(gtk::Align::Center);
         control.set_halign(gtk::Align::Start);
         let caption = label(name, "kanso-body");
+        caption.set_line_wrap(true);
         caption.set_sensitive(enabled);
         caption.set_mnemonic_widget(Some(&control));
         if let Some(accessible) = control.accessible() {
             accessible.set_name(name);
         }
         let sample = row();
+        sample.set_height_request(32);
         sample.add(&control);
         sample.add(&caption);
         switches.add(&sample);
     }
-    page.add(&switches);
+    controls.add(&group("Switches", &switches));
+    page.add(&controls);
     let list = column(8);
     let heading = row();
     heading.add(&label("Single selection", "kanso-subtitle"));

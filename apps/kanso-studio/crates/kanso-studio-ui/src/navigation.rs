@@ -11,12 +11,13 @@ use std::rc::Rc;
 type Rows = Vec<Vec<Widget>>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Order {
+enum Order<'a> {
     Visual,
+    Vertical(&'a Widget),
     Logical,
 }
 
-fn rows(widget: &Widget, order: Order) -> Rows {
+fn rows(widget: &Widget, order: Order<'_>) -> Rows {
     if !widget.is_mapped() || !widget.is_sensitive() {
         return vec![];
     }
@@ -60,10 +61,22 @@ fn rows(widget: &Widget, order: Order) -> Rows {
         let horizontal = widget
             .downcast_ref::<gtk::Box>()
             .is_some_and(|b| b.orientation() == gtk::Orientation::Horizontal);
+        // Stay in the active column when neighboring groups have more rows.
+        if let Order::Vertical(current) = order {
+            if horizontal && widget.style_context().has_class("parallel-columns") {
+                if let Some(column) = container
+                    .children()
+                    .iter()
+                    .find(|c| current.is_ancestor(*c))
+                {
+                    return rows(column, order);
+                }
+            }
+        }
         // Include the internal toggle of GtkComboBoxText.
         container.forall(|child| {
             let group = rows(child, order);
-            if horizontal && order == Order::Visual {
+            if horizontal && order != Order::Logical {
                 for (i, row) in group.into_iter().enumerate() {
                     if i == result.len() {
                         result.push(row);
@@ -267,7 +280,11 @@ impl Navigation {
                 scroll.set_value(scroll.value() + if cmd == Down { step } else { -step });
             }
             _ => {
-                let grid = rows(root, Order::Visual);
+                let order = match cmd {
+                    Up | Down => Order::Vertical(current),
+                    _ => Order::Visual,
+                };
+                let grid = rows(root, order);
                 let (y, x) = grid
                     .iter()
                     .enumerate()

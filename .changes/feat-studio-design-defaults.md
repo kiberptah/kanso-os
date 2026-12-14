@@ -1,0 +1,1 @@
+Group Kanso Studio’s 22 pages by purpose. Use Quiet settings, extruded checkboxes and radios, flat selection, floating acrylic dialogs and light shadows. Keep the alternative indicator styles and gradients under Experiments.

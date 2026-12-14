@@ -39,54 +39,85 @@ pub(crate) fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
 }
 
 const STUDIO: &str = include_str!("studio.css");
-const PAGES: &[(&str, &str, &str)] = &[
-    ("sound", "audio-volume-high-symbolic", "Sound"),
+type Page = (&'static str, &'static str, &'static str);
+const SECTIONS: &[(&str, &[Page])] = &[
     (
-        "gradients",
-        "preferences-desktop-appearance-symbolic",
-        "Gradients",
+        "Examples",
+        &[
+            ("sound", "audio-volume-high-symbolic", "Sound"),
+            (
+                "examples",
+                "preferences-system-symbolic",
+                "Settings examples",
+            ),
+        ],
     ),
-    ("compare", "view-dual-symbolic", "Compare"),
     (
-        "foundations",
-        "preferences-desktop-theme-symbolic",
         "Foundations",
+        &[
+            (
+                "foundations",
+                "preferences-desktop-theme-symbolic",
+                "Colors and spacing",
+            ),
+            ("materials", "view-grid-symbolic", "Materials"),
+            ("type", "preferences-desktop-font-symbolic", "Typography"),
+        ],
     ),
-    ("materials", "view-grid-symbolic", "Materials"),
-    ("type", "preferences-desktop-font-symbolic", "Typography"),
-    ("buttons", "input-mouse-symbolic", "Buttons"),
-    ("layouts", "window-restore-symbolic", "Button layouts"),
-    ("inputs", "input-keyboard-symbolic", "Inputs"),
     (
-        "specialized",
-        "input-keyboard-symbolic",
-        "Specialized inputs",
+        "Controls",
+        &[
+            ("buttons", "input-mouse-symbolic", "Buttons"),
+            ("layouts", "window-restore-symbolic", "Button layouts"),
+            ("inputs", "input-keyboard-symbolic", "Inputs"),
+            (
+                "specialized",
+                "appointment-new-symbolic",
+                "Specialized inputs",
+            ),
+            ("selection", "edit-select-all-symbolic", "Selection"),
+            ("progress", "process-working-symbolic", "Progress"),
+        ],
     ),
     (
-        "examples",
-        "preferences-system-symbolic",
-        "Settings examples",
+        "Navigation",
+        &[
+            ("navigation", "go-next-symbolic", "Tabs and segments"),
+            ("scrolling", "view-list-symbolic", "Scrolling"),
+            ("content", "folder-symbolic", "Content and organization"),
+            ("windows", "focus-windows-symbolic", "Window-level elements"),
+        ],
     ),
-    ("floating", "view-restore-symbolic", "Floating surfaces"),
-    ("dialogs", "window-restore-symbolic", "Dialogs"),
     (
-        "feedback",
-        "preferences-system-notifications-symbolic",
-        "Feedback and notifications",
+        "Surfaces",
+        &[
+            ("floating", "view-restore-symbolic", "Floating surfaces"),
+            ("dialogs", "dialog-question-symbolic", "Dialogs"),
+            (
+                "feedback",
+                "preferences-system-notifications-symbolic",
+                "Feedback and notifications",
+            ),
+            ("overlays", "view-more-horizontal-symbolic", "Overlays"),
+        ],
     ),
-    ("content", "folder-symbolic", "Content and organization"),
-    ("windows", "view-dual-symbolic", "Window-level elements"),
-    ("scrolling", "view-list-symbolic", "Scrolling"),
-    ("navigation", "view-grid-symbolic", "Navigation"),
-    ("progress", "content-loading-symbolic", "Progress"),
-    ("selection", "view-list-symbolic", "Selection"),
     (
-        "overlays",
-        "preferences-system-notifications-symbolic",
-        "Overlays",
+        "Experiments",
+        &[
+            ("compare", "view-dual-symbolic", "Compare"),
+            (
+                "gradients",
+                "preferences-desktop-appearance-symbolic",
+                "Gradients",
+            ),
+            ("lab", "applications-development-symbolic", "CSS lab"),
+        ],
     ),
-    ("lab", "applications-development-symbolic", "CSS lab"),
 ];
+
+fn pages() -> impl Iterator<Item = Page> {
+    SECTIONS.iter().flat_map(|(_, group)| group.iter().copied())
+}
 
 #[derive(Parser)]
 #[command(
@@ -94,7 +125,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     about = "Explore the Kanso design system using simulated data"
 )]
 struct Args {
-    #[arg(long, default_value="sound", value_parser=clap::builder::PossibleValuesParser::new(PAGES.iter().map(|p| p.0)))]
+    #[arg(long, default_value="sound", value_parser=clap::builder::PossibleValuesParser::new(pages().map(|p| p.0)))]
     page: String,
     #[arg(long, value_parser=["dark", "light"])]
     mode: Option<String>,
@@ -489,8 +520,7 @@ fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
     pointer.connect_pressed(move |_, _, x, y| {
         if let Some(window) = weak.upgrade() {
             window.set_focus_visible(false);
-            // Modal dialogs and sheets own a default action. Keep focus
-            // inside them when a click on the dimmed backdrop is ignored.
+            // A modal dialog keeps its active field on background clicks.
             if window.default_widget().is_some() {
                 return;
             }
@@ -526,12 +556,28 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     brand.add(&pages::mark());
     brand.add(&label("Kanso Studio", "kanso-subtitle"));
     sidebar.add(&brand);
-    let items = PAGES
-        .iter()
-        .map(|&(_, icon, title)| (icon, title))
+    let items = pages()
+        .map(|(_, icon, title)| (icon, title))
         .collect::<Vec<_>>();
-    let index = PAGES.iter().position(|p| p.0 == page).unwrap();
+    let index = pages().position(|p| p.0 == page).unwrap();
     let nav = crate::focus::choices(&items, index);
+    // Native list headers leave row indices, keyboard navigation and the
+    // single selection shared by all six sections intact.
+    nav.set_header_func(Some(std::boxed::Box::new(|row, previous| {
+        let (id, _, _) = pages().nth(row.index() as usize).unwrap();
+        if let Some((name, _)) = SECTIONS.iter().find(|(_, group)| group[0].0 == id) {
+            let heading = label(name, "kanso-caption-strong ku-muted");
+            heading.set_margin_start(12);
+            heading.set_margin_bottom(5);
+            if previous.is_some() {
+                heading.set_margin_top(16);
+            }
+            if let Some(a) = heading.accessible() {
+                a.set_role(gtk::atk::Role::Heading);
+            }
+            row.set_header(Some(&heading));
+        }
+    })));
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
@@ -549,7 +595,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
         }
     });
     let header = styled(row(), "studio-header");
-    let title = label(PAGES[index].2, "kanso-page-title");
+    let title = label(items[index].1, "kanso-page-title");
     title.set_line_wrap(true);
     header.pack_start(&title, true, true, 0);
     header.add(&zoom());
@@ -557,7 +603,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     content.add(&preview.error);
     let stack = gtk::Stack::new();
     stack.set_homogeneous(false);
-    for &(id, _, _) in PAGES {
+    for (id, _, _) in pages() {
         let child = styled(pages::build(id, &preview.editor), "studio-page");
         stack.add_named(&scroll(&child), id);
     }
@@ -569,7 +615,7 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     let displayed = stack.clone();
     nav.connect_row_selected(move |_, selected| {
         if let Some(item) = selected {
-            let (id, _, name) = PAGES[item.index() as usize];
+            let (id, _, name) = pages().nth(item.index() as usize).unwrap();
             title.set_text(name);
             displayed.set_visible_child_name(id);
         }
@@ -663,10 +709,14 @@ mod tests {
 
     #[test]
     fn cli_and_page_catalog_agree() {
-        for (page, _, _) in PAGES {
+        assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
+        assert_eq!(pages().count(), 22);
+        let mut ids = std::collections::HashSet::new();
+        for (page, _, _) in pages() {
+            assert!(ids.insert(page), "duplicate page {page}");
             let args = Args::try_parse_from(["studio", "--page", page, "--dry-run"]).unwrap();
             assert!(args.check);
-            assert_eq!(args.page, *page);
+            assert_eq!(args.page, page);
         }
         assert!(Args::try_parse_from(["studio", "--page", "missing"]).is_err());
         assert!(Args::try_parse_from(["studio", "--mode", "missing"]).is_err());
@@ -939,7 +989,7 @@ mod tests {
         indicators::verify_depth(preview.mode.get());
         floating::verify_surfaces();
         dialogs::verify();
-        for &(id, _, _) in PAGES {
+        for (id, _, _) in pages() {
             let window = styled(gtk::OffscreenWindow::new(), "studio");
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
@@ -1040,7 +1090,7 @@ mod tests {
                 assert!(reset.is_focus() && !larger.is_sensitive());
                 window.set_size_request(width, 720);
             }
-            for (i, &(id, _, _)) in PAGES.iter().enumerate() {
+            for (i, (id, _, _)) in pages().enumerate() {
                 nav.select_row(nav.row_at_index(i as i32).as_ref());
                 layout();
                 assert_eq!(window.size(), (width, 720));
@@ -1079,7 +1129,26 @@ mod tests {
         let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
         assert!(!nav.style_context().has_class("gradient-list"));
         window.show_all();
-        nav.selected_row().unwrap().grab_focus();
+        assert_eq!(stack.visible_child_name().as_deref(), Some("sound"));
+        assert_eq!(nav.children().len(), pages().count());
+        let mut offset = 0;
+        for (title, group) in SECTIONS {
+            for i in 0..group.len() {
+                let row = nav.row_at_index(offset).unwrap();
+                let heading = row.header().and_downcast::<gtk::Label>();
+                if i == 0 {
+                    let heading = heading.unwrap();
+                    assert_eq!(heading.text(), *title);
+                    assert!(heading.is_mapped() && !heading.can_focus());
+                } else {
+                    assert!(heading.is_none());
+                }
+                offset += 1;
+            }
+        }
+        let first = nav.row_at_index(0).unwrap();
+        assert_eq!(nav.selected_row().as_ref(), Some(&first));
+        first.grab_focus();
         let pointer = configure_focus(window.upcast_ref());
         set_active(&window, true);
         let send = keyboard(&window);
@@ -1093,7 +1162,8 @@ mod tests {
             send(gdk::EventType::KeyRelease, value, mods);
             window.focused_widget().unwrap()
         };
-        for (i, &(id, _, _)) in PAGES.iter().enumerate() {
+        assert_eq!(press(key::Up), first.upcast::<gtk::Widget>());
+        for (i, (id, _, _)) in pages().enumerate() {
             if i > 0 {
                 press(key::Down);
             }
@@ -1137,7 +1207,7 @@ mod tests {
         assert_eq!(press(key::Left), last);
 
         let choose = |name| {
-            let i = PAGES.iter().position(|p| p.0 == name).unwrap();
+            let i = pages().position(|p| p.0 == name).unwrap();
             let row = nav.row_at_index(i as i32).unwrap();
             nav.select_row(Some(&row));
             row.grab_focus();
@@ -1247,6 +1317,14 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(press(key::Left), first);
         let first = choose("compare");
+        let comparison = stack.visible_child().unwrap();
+        let columns = find::<gtk::ListBox>(&comparison);
+        assert_eq!(columns.len(), 2);
+        for (i, list) in columns.iter().enumerate() {
+            let style = list.parent().unwrap().style_context();
+            assert_eq!(style.has_class("studio-dense"), i == 1);
+            assert_eq!(style.has_class("ku-panel"), i == 1);
+        }
         let below = press(key::Down);
         assert_ne!(first, below);
         let peer = press(key::Right);
@@ -1259,6 +1337,19 @@ mod tests {
         assert_eq!(press(key::ISO_Left_Tab), peer);
         assert_eq!(press(key::Left), below);
         assert_eq!(press(key::Up), first);
+        let studies = &find::<gtk::Expander>(&comparison)[0];
+        assert!(!studies.is_expanded());
+        studies.set_expanded(true);
+        window.check_resize();
+        let reference = &find::<gtk::CheckButton>(&comparison)[0];
+        reference.grab_focus();
+        assert!(reference.is_inconsistent());
+        press(key::space);
+        assert!(reference.is_active() && !reference.is_inconsistent());
+        let next = press(key::Right).downcast::<gtk::CheckButton>().unwrap();
+        assert!(next.is_inconsistent());
+        assert_eq!(press(key::Left), reference.clone().upcast::<gtk::Widget>());
+        studies.set_expanded(false);
         let first = choose("scrolling")
             .downcast::<gtk::ScrolledWindow>()
             .unwrap();
@@ -1374,12 +1465,17 @@ mod tests {
             assert!(save.has_visible_focus());
         }
         let all = choose("selection").downcast::<gtk::CheckButton>().unwrap();
+        let indicators = find::<gtk::CheckButton>(&stack.visible_child().unwrap());
+        assert_eq!(indicators.len(), 7);
+        for item in indicators {
+            assert!(std::iter::successors(item.parent(), |w| w.parent())
+                .any(|w| w.style_context().has_class("extruded")));
+        }
         verify_pointer(all.upcast_ref());
         assert!(all.is_inconsistent() && all.has_visible_focus());
         press(key::space);
         assert!(all.is_active() && !all.is_inconsistent());
-        let next = press(key::Right).downcast::<gtk::CheckButton>().unwrap();
-        assert!(next.is_inconsistent());
+        assert!(press(key::Right).is::<gtk::RadioButton>());
         assert_eq!(press(key::Left), all.upcast_ref::<gtk::Widget>().clone());
         let messages = press(key::Down).downcast::<gtk::CheckButton>().unwrap();
         assert!(messages.is_active());
@@ -1387,15 +1483,15 @@ mod tests {
         assert!(!messages.is_active() && all.is_inconsistent());
         press(key::Down);
         press(key::Down);
-        let play = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
+        let play = press(key::Tab).downcast::<gtk::RadioButton>().unwrap();
         verify_pointer(play.upcast_ref());
         assert!(play.is_active());
         let wait = press(key::Down).downcast::<gtk::RadioButton>().unwrap();
         assert!(wait.is_active() && !play.is_active());
-        let sounds = press(key::Down).downcast::<gtk::Switch>().unwrap();
+        let sounds = press(key::Tab).downcast::<gtk::Switch>().unwrap();
         assert!(sounds.is_active());
         press(key::space);
-        let repeat = press(key::Right).downcast::<gtk::Switch>().unwrap();
+        let repeat = press(key::Down).downcast::<gtk::Switch>().unwrap();
         assert!(!repeat.is_active());
         assert_eq!(repeat.allocated_width(), sounds.allocated_width());
         assert_eq!(repeat.allocated_height(), sounds.allocated_height());
@@ -1876,7 +1972,7 @@ mod tests {
         assert_eq!(controls[1].label().as_deref(), Some("150%"));
         let window = gtk::OffscreenWindow::new();
         window.set_default_size(850, 600);
-        for (id, _, _) in PAGES {
+        for (id, _, _) in pages() {
             let child = scroll(&pages::build(id, &preview.editor));
             window.add(&child);
             window.show_all();

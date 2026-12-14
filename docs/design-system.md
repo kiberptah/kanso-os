@@ -5,33 +5,34 @@ glass, bevels and attached panels give a window its shape. Inside the window,
 people should be able to find the current choice, the next action and keyboard
 focus without reading every label.
 
-These are proposed defaults for native interfaces. The reference is
+These are the defaults in
 [Kanso Studio](../apps/kanso-studio/SPEC.md), an optional developer application.
 Existing apps and toolkit themes retain their current appearance.
 The [Studio review and decision list](design-system/studio-review.md)
-records which examples still need a product choice.
+records the approved choices and the questions that remain before reuse.
 
 ## Try it in three minutes
 
-1. Open **Kanso Studio → Sound**. Change devices, mute the slider and expand
-   Advanced. Everything uses sample data. Decide which details you
-   needed before opening the expander.
-2. Open **Compare** (`--page compare`). Choose the same row on both sides. The left sample
-   combines a selected border, compact labels and explanatory text. The right
-   sample gives each choice more space. Both are live examples.
-3. Open **Settings examples** (`--page examples`), **Button layouts** (`--page layouts`)
-   and **Gradients** (`--page gradients`) to test raised dropdowns, recessed fields,
-   top-lit button feedback and the Roomy highlight reference. The comparison
-   switch applies only to the examples on **Gradients**.
+1. Open **Examples → Sound**. Change devices, mute the slider and expand
+   Advanced. Use this hierarchy and Quiet spacing for settings.
+2. In **Controls → Selection**, toggle All alerts and choose a playback
+   option. Check how B · Extruded responds to a press. Move through the flat
+   device list with Ctrl+Down to separate focus from selection.
+3. In **Surfaces → Dialogs**, open Rename with Translucent acrylic on and
+   off. Both dialogs float. In **Surfaces → Floating surfaces**, inspect the
+   light shadow on Details and the actions menu.
 4. Switch to **Light**, increase text to 150% and navigate with Tab, Escape and
    the arrow keys (Right/Enter enters a page from the sidebar; Escape returns).
    Click the percentage to restore system size.
-5. In **CSS lab** (`--page lab`), try squared rows and revisit Sound. Edit the rule
-   or clear it. The experiment affects only this process. Close Studio to discard it.
-
-![Framed and quiet device controls in Studio](design-system/studio-compare.png)
+5. In **Experiments → Compare**, compare Quiet on the left with Framed on the
+   right and expand Compare indicator styles for A, B and C. **Gradients**
+   keeps the Roomy reference local to that page. **CSS lab** lets you try
+   overrides for the current process.
 
 ## Phase 1 audit
+
+The [original comparison](design-system/studio-compare.png) shows the
+earlier gallery, with Framed first. Studio now leads with Quiet.
 
 The baseline captures use Kanso Settings 0.1.0-172, Kanso desktop config
 0.1.0-188, Google Sans 10, stock profiles, 1280 × 720 at 1× and a dummy
@@ -65,6 +66,8 @@ diagnostics and testing. A future migration must keep those functions reachable.
 | Surface | Use | Treatment |
 | --- | --- | --- |
 | Window | Outermost glass | One Acrylic background and top bevel. Wayfire owns blur. |
+| Dialog | Preferences, Rename and Delete | Always float above a dimmed parent. Start with translucent acrylic and a light shadow. Keep text and controls opaque. |
+| Floating surface | Menus and popups | Use a light shadow even over imagery. Strong elevation is available for comparison. |
 | Elevated | Sidebar or a group that needs separation | Soft fill and a top highlight; sidebar tint fades seamlessly from the window background under the header into full strength by the first menu row. Try open spacing first. |
 | Extruded | Flyout attached to an edge | Shared extruded surface, matching parent fill, square seam and bevel opposite the seam. |
 | Recessed | Text entry, search field or well | Subdued inner fill with a discernible edge, visually lower than raised controls. |
@@ -97,6 +100,8 @@ visible without depending on a tooltip.
 
 ### Controls and interaction
 
+- Use **B · Extruded** for checkboxes and radio buttons. A 1 px lip and
+  matching press travel provide feedback without moving the label.
 - Start at 36 px for actions and 36 × 36 for icon targets. Use 30 px compact
   actions for dense toolbars. Settings rows grow beyond 40 px (single-line) and
   56 px (two-line) minimum heights; compact choice lists start at 36 px plus

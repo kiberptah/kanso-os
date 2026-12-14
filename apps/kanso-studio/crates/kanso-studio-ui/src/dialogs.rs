@@ -1,4 +1,4 @@
-//! Compare a transient window with a sheet on the same simulated photo.
+//! Floating modal dialogs for the simulated photo. Wayfire blurs each window.
 use crate::settings::{preference, toggle};
 use gtk::{gdk, glib, prelude::*};
 use kanso_ui::*;
@@ -22,12 +22,8 @@ struct Photo {
 
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
-    let sheet = toggle(false);
-    let acrylic = toggle(false);
-    let options = column(GAP);
-    options.add(&preference("Attach dialogs to the top of Studio", &sheet));
-    options.add(&preference("Translucent acrylic", &acrylic));
-    page.add(&options);
+    let acrylic = toggle(true);
+    page.add(&preference("Translucent acrylic", &acrylic));
     let scene = styled(column(0), "coast-scene");
     let bar = styled(row(), "coast-toolbar");
     let photo = Photo {
@@ -47,11 +43,10 @@ pub fn page() -> gtk::Box {
         ("Delete", Example::Delete),
     ] {
         let open = button(name, Action::Secondary);
-        let sheet = sheet.clone();
         let acrylic = acrylic.clone();
         let photo = photo.clone();
         open.connect_clicked(move |b| {
-            show(b, sheet.is_active(), acrylic.is_active(), example, &photo);
+            show(b, acrylic.is_active(), example, &photo);
         });
         bar.add(&open);
     }
@@ -64,68 +59,7 @@ pub fn page() -> gtk::Box {
     page
 }
 
-// Wayfire blurs separate windows, but a sheet shares Studio's surface.
-// Sample the dimmed gallery before GTK paints the sheet and its controls.
-fn frost_sheet(card: &gtk::Box) {
-    use gtk::cairo::{Context, Extend, Filter, Format, ImageSurface, Operator};
-    use std::f64::consts::{FRAC_PI_2, PI};
-
-    const STEP: i32 = 18;
-    const R: f64 = 18.; // .dialog-card.attached bottom corners
-    let cache = std::cell::RefCell::new(None);
-    card.connect_draw(move |card, cr| {
-        let (w, h) = (card.allocated_width(), card.allocated_height());
-        let (x, y) = cr.user_to_device(0., 0.);
-        let key = (x, y, w, h);
-        let mut last = cache.borrow_mut();
-        let buffer = match last.as_ref() {
-            Some((old, buffer)) if *old == key => buffer,
-            _ => {
-                let Ok(buffer) = ImageSurface::create(Format::ARgb32, w / STEP + 1, h / STEP + 1)
-                else {
-                    return glib::Propagation::Proceed;
-                };
-                let Ok(small) = Context::new(&buffer) else {
-                    return glib::Propagation::Proceed;
-                };
-                small.scale(1. / STEP as f64, 1. / STEP as f64);
-                let _ = small.set_source_surface(cr.target(), -x, -y);
-                small.source().set_filter(Filter::Good);
-                let _ = small.paint();
-                &last.insert((key, buffer)).1
-            }
-        };
-        // The CSS margins reserve space for the shadow outside the glass.
-        let style = card.style_context();
-        let margin = style.margin(style.state());
-        let left = f64::from(margin.left);
-        let top = f64::from(margin.top);
-        let right = f64::from(w) - f64::from(margin.right);
-        let bottom = f64::from(h) - f64::from(margin.bottom);
-        let _ = cr.save();
-        cr.move_to(left, top);
-        cr.line_to(right, top);
-        cr.arc(right - R, bottom - R, R, 0., FRAC_PI_2);
-        cr.arc(left + R, bottom - R, R, FRAC_PI_2, PI);
-        cr.clip();
-        cr.scale(STEP as f64, STEP as f64);
-        let _ = cr.set_source_surface(buffer, 0., 0.);
-        cr.source().set_extend(Extend::Pad);
-        cr.source().set_filter(Filter::Bilinear);
-        cr.set_operator(Operator::Source);
-        let _ = cr.paint();
-        let _ = cr.restore();
-        glib::Propagation::Proceed
-    });
-}
-
-fn show(
-    opener: &gtk::Button,
-    attached: bool,
-    acrylic: bool,
-    example: Example,
-    photo: &Photo,
-) -> gtk::Button {
+fn show(opener: &gtk::Button, acrylic: bool, example: Example, photo: &Photo) {
     let parent = opener
         .toplevel()
         .unwrap()
@@ -226,39 +160,27 @@ fn show(
         }
     }
     card.add(&buttons);
-    let window = if attached {
-        card.style_context().add_class("attached");
-        if acrylic {
-            frost_sheet(&card);
-        }
-        card.set_halign(gtk::Align::Center);
-        card.set_valign(gtk::Align::Start);
-        shade.add(&card);
-        parent.clone()
-    } else {
-        let dialog = styled(
-            gtk::Window::new(gtk::WindowType::Toplevel),
-            "studio dialog-window",
-        );
-        dialog.set_title(heading);
-        dialog.set_transient_for(Some(&parent));
-        dialog.set_modal(true);
-        dialog.set_destroy_with_parent(true);
-        // An explicit titlebar requests client-side decoration on Wayland.
-        // Keep it hidden because the card already contains the heading.
-        let titlebar = column(0);
-        titlebar.set_no_show_all(true);
-        dialog.set_titlebar(Some(&titlebar));
-        dialog.set_resizable(false);
-        dialog.set_position(gtk::WindowPosition::CenterOnParent);
-        if let Some(visual) = parent.visual() {
-            dialog.set_visual(Some(&visual));
-        }
-        dialog.add(&card);
-        let pointer = crate::configure_focus(&dialog);
-        dialog.connect_destroy(move |_| pointer.reset());
-        dialog
-    };
+    let window = styled(
+        gtk::Window::new(gtk::WindowType::Toplevel),
+        "studio dialog-window",
+    );
+    window.set_title(heading);
+    window.set_transient_for(Some(&parent));
+    window.set_modal(true);
+    window.set_destroy_with_parent(true);
+    // An explicit titlebar requests client-side decoration on Wayland.
+    // Keep it hidden because the card already contains the heading.
+    let titlebar = column(0);
+    titlebar.set_no_show_all(true);
+    window.set_titlebar(Some(&titlebar));
+    window.set_resizable(false);
+    window.set_position(gtk::WindowPosition::CenterOnParent);
+    if let Some(visual) = parent.visual() {
+        window.set_visual(Some(&visual));
+    }
+    window.add(&card);
+    let pointer = crate::configure_focus(&window);
+    window.connect_destroy(move |_| pointer.reset());
     let default = if example == Example::Delete {
         &cancel
     } else {
@@ -267,7 +189,7 @@ fn show(
     default.set_can_default(true);
     window.set_default(Some(default));
     let quit = cancel.downgrade();
-    let handler = window.connect_key_press_event(move |_, e| {
+    window.connect_key_press_event(move |_, e| {
         if e.keyval() == gdk::keys::constants::Escape {
             if let Some(button) = quit.upgrade() {
                 button.emit_clicked();
@@ -280,84 +202,72 @@ fn show(
     let dim = shade.downgrade();
     let background = gallery.downgrade();
     let host = host.downgrade();
-    let handler = Cell::new(Some(handler));
-    let dismiss = move |w: &gtk::Window| {
-        if let Some(id) = handler.take() {
-            if !attached {
-                if let Some(parent) = w.transient_for() {
-                    crate::transfer_focus_cue(w, &parent);
-                }
-            }
-            w.disconnect(id);
-            w.set_default(None::<&gtk::Widget>);
-            if let (Some(host), Some(dim)) = (host.upgrade(), dim.upgrade()) {
-                host.remove(&dim);
-            }
-            if let Some(gallery) = background.upgrade() {
-                gallery.set_sensitive(true);
-            }
-            if let Some(opener) = restore.upgrade() {
-                opener.grab_focus();
-            }
+    window.connect_destroy(move |w| {
+        if let Some(parent) = w.transient_for() {
+            crate::transfer_focus_cue(w, &parent);
         }
-    };
-    if attached {
-        let dismiss = Rc::new(dismiss);
-        for b in [&cancel, &confirm] {
-            let owner = window.downgrade();
-            let dismiss = dismiss.clone();
-            b.connect_clicked(move |_| {
-                if let Some(w) = owner.upgrade() {
-                    dismiss(&w);
-                }
-            });
+        if let (Some(host), Some(dim)) = (host.upgrade(), dim.upgrade()) {
+            host.remove(&dim);
         }
-    } else {
-        window.connect_destroy(dismiss);
-        for b in [&cancel, &confirm] {
-            let owner = window.downgrade();
-            b.connect_clicked(move |_| {
-                if let Some(w) = owner.upgrade() {
-                    w.close();
-                }
-            });
+        if let Some(gallery) = background.upgrade() {
+            gallery.set_sensitive(true);
         }
+        if let Some(opener) = restore.upgrade() {
+            opener.grab_focus();
+        }
+    });
+    for b in [&cancel, &confirm] {
+        let owner = window.downgrade();
+        b.connect_clicked(move |_| {
+            if let Some(w) = owner.upgrade() {
+                w.close();
+            }
+        });
     }
     shade.show_all();
-    if !attached {
-        window.show_all();
-    }
+    window.show_all();
     focus.grab_focus();
-    cancel
 }
 
 #[cfg(test)]
 pub fn verify() {
     let parent = gtk::Window::new(gtk::WindowType::Toplevel);
     let host = gtk::Overlay::new();
-    let opener = button("Open", Action::Secondary);
-    host.add(&opener);
+    let gallery = page();
+    host.add(&gallery);
     parent.add(&host);
     let pointer = crate::configure_focus(&parent);
     parent.show_all();
-    let photo = Photo {
-        name: body("Coast.jpg"),
-        status: supporting("Unchanged"),
-        captions: Rc::new(Cell::new(true)),
-        location: Rc::new(Cell::new(false)),
-        date: Rc::new(Cell::new(true)),
+    let options = crate::find::<gtk::Switch>(gallery.upcast_ref());
+    assert_eq!(options.len(), 1);
+    let acrylic_switch = &options[0];
+    assert!(acrylic_switch.is_active());
+    let button = |root: &gtk::Widget, label: &str| {
+        crate::find::<gtk::Button>(root)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some(label))
+            .unwrap()
     };
-    for (attached, acrylic) in [(false, false), (false, true), (true, true), (true, false)] {
-        for example in [Example::Delete, Example::Preferences, Example::Rename] {
+    let status = crate::find::<gtk::Label>(gallery.upcast_ref())
+        .into_iter()
+        .find(|l| l.text().starts_with("Preview only"))
+        .unwrap();
+    let original = status.text();
+    for acrylic in [true, false, true] {
+        acrylic_switch.set_active(acrylic);
+        for example in ["Delete", "Preferences", "Rename"] {
+            let opener = button(gallery.upcast_ref(), example);
             parent.set_focus_visible(true);
-            let cancel = show(&opener, attached, acrylic, example, &photo);
+            opener.emit_clicked();
             assert!(!opener.is_sensitive());
-            let owner = cancel
-                .toplevel()
-                .unwrap()
-                .downcast::<gtk::Window>()
+            let owner = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.transient_for().as_ref() == Some(&parent))
                 .unwrap();
-            assert_eq!(owner == parent, attached);
+            assert!(owner != parent && owner.is_modal());
+            assert!(owner.titlebar().is_some_and(|t| !t.is_visible()));
+            let cancel = button(owner.upcast_ref(), "Cancel");
             let card = crate::find::<gtk::Box>(owner.upcast_ref())
                 .into_iter()
                 .find(|b| b.style_context().has_class("dialog-card"))
@@ -373,18 +283,13 @@ pub fn verify() {
             assert!(
                 owner.gets_focus_visible() && owner.style_context().has_class("keyboard-focus")
             );
-            if !attached {
-                assert!(!owner.titlebar().unwrap().is_visible());
-            }
-            if example == Example::Delete {
+            if example == "Delete" {
                 assert!(cancel.has_default());
             }
-            if example == Example::Rename {
+            if example == "Rename" {
                 let entry = owner.focused_widget().and_downcast::<gtk::Entry>().unwrap();
-                if attached {
-                    pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
-                    assert!(entry.is_focus());
-                }
+                pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
+                assert!(entry.is_focus());
                 let confirm = owner.default_widget().unwrap();
                 entry.set_text("   ");
                 assert!(entry.style_context().has_class("error") && !confirm.is_sensitive());
@@ -400,7 +305,7 @@ pub fn verify() {
             assert!(!parent.gets_focus_visible());
             assert_eq!(parent.focused_widget().as_ref(), Some(opener.upcast_ref()));
             assert_eq!(host.children().len(), 1);
-            assert_eq!(photo.status.text(), "Unchanged");
+            assert_eq!(status.text(), original);
         }
     }
     parent.close();

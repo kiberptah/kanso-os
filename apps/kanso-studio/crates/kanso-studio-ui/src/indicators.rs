@@ -1,10 +1,44 @@
-//! Compare native check and radio indicators without changing GTK's hit targets.
+//! Extruded checkboxes and radios, with alternative faces in Compare.
 use gtk::cairo::{Context, RadialGradient};
 use gtk::prelude::*;
 use kanso_ui::*;
 use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::rc::Rc;
+
+const DEFAULT_FACE: &str = "extruded";
+
+pub fn controls() -> gtk::Box {
+    let samples = styled(row(), DEFAULT_FACE);
+    samples.set_homogeneous(true);
+    samples.set_spacing(28);
+    samples.add(&crate::settings::group("Alerts", &alerts()));
+    let playback = column(2);
+    add_playback(&playback, DEFAULT_FACE);
+    samples.add(&crate::settings::group("Playback", &playback));
+    samples
+}
+
+fn add_playback(playback: &gtk::Box, class: &str) {
+    let play = gtk::RadioButton::with_label("Play immediately");
+    let wait = gtk::RadioButton::with_label_from_widget(&play, "Ask before playing");
+    let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
+    disabled.set_sensitive(false);
+    for option in [play, wait, disabled] {
+        // Draw the selection mark over GTK's socket.
+        let intruded = class == "intruded";
+        let raised = class == DEFAULT_FACE;
+        option.connect_local("draw", true, move |args| {
+            let button = args[0].get::<gtk::RadioButton>().unwrap();
+            if button.is_active() {
+                let cr = args[1].get::<Context>().unwrap();
+                let _ = draw_mark(&button, &cr, raised, intruded);
+            }
+            Some(false.to_value())
+        });
+        playback.add(&styled(option, "studio-indicator kanso-body"));
+    }
+}
 
 pub fn comparison() -> gtk::Box {
     let samples = row();
@@ -20,24 +54,7 @@ pub fn comparison() -> gtk::Box {
         panel.add(&alerts());
         let playback = column(2);
         playback.add(&label("Playback", "kanso-body-medium"));
-        let play = gtk::RadioButton::with_label("Play immediately");
-        let wait = gtk::RadioButton::with_label_from_widget(&play, "Ask before playing");
-        let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
-        disabled.set_sensitive(false);
-        for option in [play, wait, disabled] {
-            // Draw the selection mark over GTK's socket.
-            let intruded = class == "intruded";
-            let raised = class == "extruded";
-            option.connect_local("draw", true, move |args| {
-                let button = args[0].get::<gtk::RadioButton>().unwrap();
-                if button.is_active() {
-                    let cr = args[1].get::<Context>().unwrap();
-                    let _ = draw_mark(&button, &cr, raised, intruded);
-                }
-                Some(false.to_value())
-            });
-            playback.add(&styled(option, "studio-indicator kanso-body"));
-        }
+        add_playback(&playback, class);
         panel.add(&playback);
         samples.add(&panel);
     }

@@ -54,6 +54,12 @@ pointer over a sample must leave it unchanged. Use Actions for live input.
 
 ## Sidebar
 
+Studio opens at Examples → Sound. The 22 pages are grouped under Examples,
+Foundations, Controls, Navigation, Surfaces and Experiments. Use the arrow
+keys across section boundaries. Headings are never selectable or Tab stops.
+The page IDs for Colors and spacing and Tabs and segments remain
+`foundations` and `navigation`. Check direct launch with `--page`.
+
 In both themes, check that the sidebar starts flush with the window background
 under the title bar. Its tint should build through the brand area and reach
 full strength by the first menu row. Scroll the menu and verify the fade
@@ -167,6 +173,11 @@ in Dark. Hover adds four percentage points to the selected fill.
 
 ## Settings typography and density
 
+Use Quiet for settings. On Experiments → Compare, the left sample should
+match the unframed device list on Sound. The compact Framed alternative
+on the right is for comparison. Change the volume and device on each side
+and check that the other side keeps its values.
+
 Compare Sound, Inputs and Settings examples (`--page examples`) in Dark and
 Light at 1280 × 720 and 100% text size. The page content should fit without
 scrolling with Advanced collapsed. Use subtitle for section headings, body-lg
@@ -206,7 +217,11 @@ menu styling in Settings examples, Button layouts and Materials.
 
 ## Selection indicators
 
-At 1280 × 720, compare Illuminated, Extruded and Intruded on Selection.
+At 1280 × 720, open Controls → Selection. Verify that Alerts and Playback
+use B · Extruded, alongside Switches and above the flat Single selection list.
+Down from Repeat alerts moves to the list even though Alerts has more rows.
+For the three independent samples, open Experiments → Compare and expand
+Compare indicator styles. Compare A · Illuminated, B · Extruded and C · Intruded.
 Check the empty and selected states of both controls. In Dark, both shapes
 should stand out on the window and over lighter wallpaper without bright
 outlines. The disabled radio should stay subdued. Extruded catches
@@ -303,7 +318,7 @@ glows only for keyboard focus.
 ## Floating surfaces
 
 Run `--page floating` in both themes at 1280 × 720. Strong elevation
-starts on. Compare it with the lighter shadow using the same acrylic
+starts off. Compare the default light shadow with the stronger one using the same acrylic
 material. Hover over the three dots for a tooltip, open Details, and
 right-click the illustration for the context menu. Open Add to album
 and choose Travel. The status should change without writing any files.
@@ -311,7 +326,7 @@ Check Escape and keyboard access through the three-dot button. Inspect
 backdrop blur on Wayfire, which supplies the popup blur effect.
 
 Open Details and the actions menu before switching elevation, then reopen
-each after switching off and back on. Check that the entire contents fit
+each after switching on and back off. Check that the entire contents fit
 without scroll arrows, including the album submenu. Inspect the rounded
 corners over the sky for square patches of blurred shadow.
 
@@ -321,15 +336,14 @@ image and verify that the same menu still opens at the pointer.
 
 ## Dialogs
 
-Run `--page dialogs` at 1280 × 720 in Dark and Light. Open Preferences,
-Rename and Delete as transient windows, then turn on the attachment switch
-and repeat as top-aligned sheets. In both layouts, enable Translucent acrylic
-and reopen each example. Only the background should become translucent.
-Check that the sheet blurs the controls behind it up to its rounded edges.
-Turn it off to restore the default opaque fill. Verify the gallery dims, keyboard focus
+Run `--page dialogs` at 1280 × 720 in Dark and Light. Translucent acrylic
+starts on. Preferences, Rename and Delete always open in floating modal
+windows. Check the background blur on Wayfire and verify that the text and
+controls remain opaque. Turn the switch off and reopen all three examples.
+Only the fill should change to opaque. Verify the gallery dims, keyboard focus
 stays inside the dialog and Escape or Cancel restores the opening button.
 Open by keyboard and verify the focus cue follows into the dialog and back.
-Click the shaded backdrop of a Rename sheet. The file name keeps focus.
+Click the shaded parent while Rename is open. The file name keeps focus.
 Delete defaults to Cancel and only simulates deletion. Rename rejects blank
 names with an inline explanation. Saved preferences and names persist only
 within the running preview.
