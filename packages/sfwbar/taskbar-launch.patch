@@ -1,0 +1,127 @@
+Launch resolved taskbar entries and new-window desktop actions via the
+Kanso launcher. A failed or interrupted IPC exchange may already have
+started an application, so retry locally only on an explicit decline
+or when the launcher is unavailable.
+
+--- a/src/appinfo.c
++++ b/src/appinfo.c
+@@ -642,54 +642,117 @@
+     if(exec && *exec)
+     {
+       if(g_desktop_app_info_get_boolean(app, "Terminal"))
+         exec_cmd_in_term(exec);
+       else
+         exec_cmd(exec);
+       launched = TRUE;
+     }
+     g_free(exec);
+     g_free(group);
+   }
+   g_key_file_unref(kf);
+   return launched;
+ }
+
++typedef struct {
++  GDesktopAppInfo *app;
++  const gchar *action;  /* Owned by app, from g_desktop_app_info_list_actions(). */
++} taskbar_launch_t;
++
++static void app_info_launch_done ( GObject *source, GAsyncResult *result,
++    gpointer data )
++{
++  GSubprocess *child = G_SUBPROCESS(source);
++  taskbar_launch_t *request = data;
++  g_autoptr(GError) error = NULL;
++
++  if(!g_subprocess_wait_finish(child, result, &error))
++    g_warning("Cannot check kanso-launcher result: %s", error->message);
++  else if(!g_subprocess_get_if_exited(child))
++    g_warning("kanso-launcher terminated without a launch result");
++  else if(g_subprocess_get_exit_status(child) == 3)
++  {
++    /* Only the explicit 'unhandled' reply guarantees no app was started. */
++    if(!request->action ||
++        !app_info_launch_desktop_action(request->app, request->action))
++      exec_launch(request->app);
++  }
++  else if(!g_subprocess_get_successful(child))
++    g_warning("kanso-launcher failed with status %d",
++        g_subprocess_get_exit_status(child));
++
++  g_object_unref(request->app);
++  g_free(request);
++}
++
++/* FALSE means the caller can still use the original sfwbar launch path. */
++static gboolean app_info_request_launch ( GDesktopAppInfo *app,
++    const gchar *action )
++{
++  const gchar *id = g_app_info_get_id(G_APP_INFO(app));
++  const gchar *argv[] = { "kanso-launcher", "launch", id,
++      action ? "--action" : NULL, action, NULL };
++  g_autoptr(GSubprocess) child = NULL;
++  g_autoptr(GError) error = NULL;
++  taskbar_launch_t *request;
++
++  if(!id || !*id || *id == '-')
++    return FALSE;
++  child = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_NONE, &error);
++  if(!child)
++  {
++    if(g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) ||
++        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
++      return FALSE;
++    g_warning("Cannot start kanso-launcher: %s", error->message);
++    return TRUE;
++  }
++
++  request = g_new(taskbar_launch_t, 1);
++  request->app = g_object_ref(app);
++  request->action = action;
++  g_subprocess_wait_async(child, NULL, app_info_launch_done, request);
++  return TRUE;
++}
++
+ gboolean app_info_launch_app ( const gchar *app_id,
+     const gchar *desktop_id, gboolean new_window )
+ {
+   GDesktopAppInfo *app;
+   gchar *bin;
+
+   if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
+   {
+     if(new_window)
+     {
+       const gchar *const *actions = g_desktop_app_info_list_actions(app);
+       gint i;
+       for(i = 0; actions && actions[i]; i++)
+       {
+         if(!g_ascii_strcasecmp(actions[i], "new-window") ||
+             !g_ascii_strcasecmp(actions[i], "new-empty-window"))
+         {
+-          if(app_info_launch_desktop_action(app, actions[i]))
++          if(app_info_request_launch(app, actions[i]) ||
++              app_info_launch_desktop_action(app, actions[i]))
+           {
+             g_object_unref(app);
+             return TRUE;
+           }
+         }
+       }
+     }
+-    exec_launch(app);
++    if(!app_info_request_launch(app, NULL))
++      exec_launch(app);
+     g_object_unref(app);
+     return TRUE;
+   }
+
+   if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
+   {
+     exec_cmd(bin);
+     g_free(bin);
+     return TRUE;
+   }
+
+   return FALSE;
+ }

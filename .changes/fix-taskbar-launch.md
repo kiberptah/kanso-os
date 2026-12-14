@@ -1,0 +1,1 @@
+- Routed taskbar pins and New Window actions through Kanso Launcher so they share startup diagnostics and avoid duplicate launches after an uncertain result.

@@ -182,12 +182,14 @@
 #     (vswitch/send-view + wm-actions/bring-to-front) whenever the active
 #     workspace changes mid-drag, while keeping the icon actively dragged across
 #     single- and multi-icon workspaces without cancellation
+#   - taskbar-launch.patch: share application launch handling and failure
+#     notifications with kanso-launcher for pins and new-window actions
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.114
+pkgrel=1.115
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -212,6 +214,7 @@ makedepends=(
   'pipewire'
 )
 optdepends=(
+  'kanso-launcher: shared application launch handling and failure notifications'
   'alsa-lib: ALSA audio volume control'
   'libpulse: pulse audio volume control'
   'libxkbcommon: xkb layout conversion support'
@@ -266,6 +269,7 @@ source=(
   'preview-tree.patch'
   'volume-osd-hover-leave.patch'
   'taskbar-drag-workspace-move.patch'
+  'taskbar-launch.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -316,6 +320,7 @@ sha256sums=(
   'cd7a4ed465deced81f0f70b8a064b99019404f3c7ca2695a1aa89cab58d6985a'
   'a9ab7737301a371f48109d4c7c1735df32ed6727fe9b65ba074bca025431278b'
   '402362f96c6fc659207205a64716b3df27b1f05ab8b474dfc29ced910373b6e2'
+  '3108060835850e3f0fdf07f0a952aba71fbb789f8dc52f539f6b38165271e26a'
 )
 
 prepare() {
@@ -368,6 +373,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/preview-tree.patch"
   patch -Np1 -i "${srcdir}/volume-osd-hover-leave.patch"
   patch -Np1 -i "${srcdir}/taskbar-drag-workspace-move.patch"
+  patch -Np1 -i "${srcdir}/taskbar-launch.patch"
 }
 
 build() {
