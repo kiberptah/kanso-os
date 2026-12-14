@@ -181,12 +181,94 @@ label.kanso-setting-title-active {
 .kanso-undo-footer label.kanso-status-ok { color: @kanso_fg_muted; font-weight: 400; }
 .kanso-undo-footer button.ku-button:disabled { background: transparent; opacity: 0.55; }
 
-.kanso-wallpaper-preview {
-    border-radius: 10px;
+.kanso-wallpaper-hero {
+    background-color: @kanso_bg_elevated;
     border: 1px solid @kanso_border;
+    border-radius: 12px;
+    padding: 12px;
+    transition: border-color 140ms ease-out, background-color 140ms ease-out;
 }
 
-button.ku-choice.kanso-wallpaper-tile { padding: 8px; }
+.kanso-wallpaper-hero.kanso-wallpaper-drop-active {
+    border-color: @kanso_accent;
+    background-color: @kanso_accent_subtle;
+}
+
+button.kanso-wallpaper-tile-btn,
+button.kanso-wallpaper-tile-btn:hover,
+button.kanso-wallpaper-tile-btn:active,
+button.kanso-wallpaper-tile-btn:checked,
+button.kanso-wallpaper-tile-btn:focus {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+    border-radius: 10px;
+}
+
+button.kanso-wallpaper-tile-btn.ku-key-target:focus,
+window.keyboard-focus button.kanso-wallpaper-tile-btn:focus {
+    box-shadow: 0 0 0 2px @kanso_focus_ring;
+}
+
+button.kanso-wallpaper-remove-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid @kanso_border_hi;
+    background-color: @kanso_bg_popover;
+    background-image: none;
+    color: @kanso_fg;
+    opacity: 0;
+    transition: opacity 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.kanso-wallpaper-tile-wrap:hover button.kanso-wallpaper-remove-btn,
+button.kanso-wallpaper-remove-btn:focus {
+    opacity: 0.94;
+}
+
+button.kanso-wallpaper-remove-btn:hover {
+    opacity: 1;
+    background-color: @kanso_close_hover;
+    border-color: transparent;
+    color: @kanso_close_fg;
+}
+
+button.kanso-wallpaper-add-tile {
+    background-color: @kanso_control_bg;
+    background-image: none;
+    border: 1px dashed @kanso_border_hi;
+    border-radius: 10px;
+    box-shadow: none;
+    padding: 8px;
+    transition: background-color 140ms ease-out, border-color 140ms ease-out;
+}
+
+button.kanso-wallpaper-add-tile:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_accent_edge;
+}
+
+button.kanso-wallpaper-add-tile:hover label,
+button.kanso-wallpaper-add-tile:hover image {
+    color: @kanso_fg;
+}
+
+button.kanso-wallpaper-add-tile:active {
+    background-color: @kanso_pressed;
+}
+
+button.kanso-wallpaper-add-tile.ku-key-target:focus,
+window.keyboard-focus button.kanso-wallpaper-add-tile:focus {
+    border-color: @kanso_focus_ring;
+    box-shadow: 0 0 0 2px @kanso_focus_ring;
+}
 button.kanso-accent-circle-btn.ku-key-target:focus,
 window.keyboard-focus button.kanso-accent-circle-btn:focus {
     box-shadow: 0 0 7px 2px @ku_control_focus;

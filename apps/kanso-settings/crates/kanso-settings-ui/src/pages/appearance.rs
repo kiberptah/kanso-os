@@ -13,12 +13,13 @@ use gtk::{
     Separator, StateFlags, Switch,
 };
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, apply_acrylic_config_with_mode_switch, apply_wallpaper,
-    load_acrylic_config, parse_app_list_csv, read_current_wallpaper, switch_theme_mode,
-    AccentPreset, AcrylicConfig, AcrylicPreset, ThemeMode,
+    apply_acrylic_config, apply_acrylic_config_with_mode_switch, load_acrylic_config,
+    parse_app_list_csv, read_current_wallpaper, switch_theme_mode, AccentPreset, AcrylicConfig,
+    AcrylicPreset, ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
+use kanso_settings_core::wallpaper::{apply_wallpaper_with_fit, read_wallpaper_fit, WallpaperFit};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -28,6 +29,7 @@ use std::time::Duration;
 struct AppearanceSnapshot {
     acrylic: AcrylicConfig,
     wallpaper: PathBuf,
+    wallpaper_fit: WallpaperFit,
 }
 
 struct AppearanceHandles {
@@ -92,12 +94,15 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     let state = Rc::new(RefCell::new(load_acrylic_config(&paths)));
     let wallpaper_state = Rc::new(RefCell::new(read_current_wallpaper(&paths)));
+    let wallpaper_fit_state = Rc::new(RefCell::new(read_wallpaper_fit(&paths)));
     let snapshot_now = {
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_fit_state = wallpaper_fit_state.clone();
         Rc::new(move || AppearanceSnapshot {
             acrylic: state.borrow().clone(),
             wallpaper: wallpaper_state.borrow().clone(),
+            wallpaper_fit: *wallpaper_fit_state.borrow(),
         })
     };
     let history = Rc::new(RefCell::new(UndoStack::new(snapshot_now())));
@@ -289,9 +294,11 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     // ── Wallpaper ───────────────────────────────────────────────────
     let wallpaper_section = {
         let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_fit_state = wallpaper_fit_state.clone();
         let record_history_now = record_history_now.clone();
-        wallpaper::build_wallpaper_section(paths.clone(), footer.clone(), move |wp| {
+        wallpaper::build_wallpaper_section(paths.clone(), footer.clone(), move |wp, fit| {
             *wallpaper_state.borrow_mut() = wp.to_path_buf();
+            *wallpaper_fit_state.borrow_mut() = fit;
             record_history_now();
         })
     };
@@ -757,6 +764,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let paths = paths.clone();
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_fit_state = wallpaper_fit_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
@@ -765,6 +773,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         Rc::new(move |target: AppearanceSnapshot, msg: &str| {
             let prev_acrylic = state.borrow().clone();
             let prev_wallpaper = wallpaper_state.borrow().clone();
+            let prev_fit = *wallpaper_fit_state.borrow();
             let acrylic_changed = prev_acrylic != target.acrylic;
             let switched = target.acrylic.mode != prev_acrylic.mode;
             let mut wallpaper_err: Option<String> = None;
@@ -778,21 +787,32 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             }
 
             if switched {
-                if read_current_wallpaper(&paths) != target.wallpaper {
-                    if let Err(err) = apply_wallpaper(&paths, &target.wallpaper, false) {
+                if read_current_wallpaper(&paths) != target.wallpaper
+                    || read_wallpaper_fit(&paths) != target.wallpaper_fit
+                {
+                    if let Err(err) = apply_wallpaper_with_fit(
+                        &paths,
+                        &target.wallpaper,
+                        target.wallpaper_fit,
+                        false,
+                    ) {
                         wallpaper_err = Some(err.to_string());
                     }
                 }
                 if wallpaper_err.is_none() {
                     *wallpaper_state.borrow_mut() = target.wallpaper.clone();
-                    wallpaper_section.sync(&target.wallpaper);
+                    *wallpaper_fit_state.borrow_mut() = target.wallpaper_fit;
+                    wallpaper_section.sync(&target.wallpaper, target.wallpaper_fit);
                 }
-            } else if prev_wallpaper != target.wallpaper {
-                if let Err(err) = apply_wallpaper(&paths, &target.wallpaper, false) {
+            } else if prev_wallpaper != target.wallpaper || prev_fit != target.wallpaper_fit {
+                if let Err(err) =
+                    apply_wallpaper_with_fit(&paths, &target.wallpaper, target.wallpaper_fit, false)
+                {
                     wallpaper_err = Some(err.to_string());
                 } else {
                     *wallpaper_state.borrow_mut() = target.wallpaper.clone();
-                    wallpaper_section.sync(&target.wallpaper);
+                    *wallpaper_fit_state.borrow_mut() = target.wallpaper_fit;
+                    wallpaper_section.sync(&target.wallpaper, target.wallpaper_fit);
                 }
             }
 
@@ -1463,6 +1483,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let paths = paths.clone();
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_fit_state = wallpaper_fit_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let pending_apply = pending_apply.clone();
         let suppress = suppress.clone();
@@ -1481,8 +1502,9 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 Ok(_) => {
                     let reloaded = load_acrylic_config(&paths);
                     *state.borrow_mut() = reloaded.clone();
-                    let reloaded_wp = wallpaper_section.reload();
+                    let (reloaded_wp, reloaded_fit) = wallpaper_section.reload();
                     *wallpaper_state.borrow_mut() = reloaded_wp;
+                    *wallpaper_fit_state.borrow_mut() = reloaded_fit;
                     sync_widgets_from_state(&handles, &reloaded, &suppress);
                     style::reload_provider(&css_provider, &paths);
                     schedule_refocus_own_window();
@@ -1555,6 +1577,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let paths = paths.clone();
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_fit_state = wallpaper_fit_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let history = history.clone();
         let handles = handles.clone();
@@ -1571,12 +1594,14 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             }
             let reloaded = load_acrylic_config(&paths);
             *state.borrow_mut() = reloaded.clone();
-            let reloaded_wp = wallpaper_section.reload();
+            let (reloaded_wp, reloaded_fit) = wallpaper_section.reload();
             *wallpaper_state.borrow_mut() = reloaded_wp.clone();
+            *wallpaper_fit_state.borrow_mut() = reloaded_fit;
             sync_widgets_from_state(&handles, &reloaded, &suppress);
             history.borrow_mut().reset(AppearanceSnapshot {
                 acrylic: reloaded,
                 wallpaper: reloaded_wp,
+                wallpaper_fit: reloaded_fit,
             });
             refresh_undo_buttons();
         })

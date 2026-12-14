@@ -2997,9 +2997,12 @@ fn apply_appearance_pipeline(
             actions.push("[DRY-RUN] exec kanso-settings reload".to_string());
         }
         if swapped_default_wallpaper {
+            let fit = crate::wallpaper::read_wallpaper_fit(paths);
+            let fill_color = crate::wallpaper::fill_color_hex_for_mode(cfg.mode);
             actions.push(format!(
-                "[DRY-RUN] exec awww img {} --transition-type fade --transition-duration 0.5",
-                default_wall.display()
+                "[DRY-RUN] exec awww img {} --resize {} --fill-color {fill_color} --transition-type fade --transition-duration 0.35 --transition-fps 60",
+                default_wall.display(),
+                fit.awww_arg()
             ));
         }
         actions.push(format!(
@@ -3049,26 +3052,9 @@ fn apply_appearance_pipeline(
 
         if swapped_default_wallpaper {
             let wp_str = default_wall.display().to_string();
-            let _ = Command::new("awww")
-                .args([
-                    "img",
-                    &wp_str,
-                    "--transition-type",
-                    "fade",
-                    "--transition-duration",
-                    "0.5",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map(|mut c| {
-                    let _ = std::thread::Builder::new()
-                        .name("kanso-awww-reaper".into())
-                        .spawn(move || {
-                            let _ = c.wait();
-                        });
-                });
+            let fit = crate::wallpaper::read_wallpaper_fit(paths);
+            let fill_color = crate::wallpaper::fill_color_hex_for_mode(cfg.mode);
+            crate::wallpaper::spawn_awww_img(&wp_str, fit, fill_color);
         }
 
         let _ = apply_live_window_opacity_ipc(&cfg);
@@ -3992,46 +3978,8 @@ pub fn apply_wallpaper(
     wallpaper: &Path,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
-    let mut actions = Vec::new();
-    let wp_str = wallpaper.display().to_string();
-
-    let hyprlock_path = paths.hyprlock_conf();
-    if hyprlock_path.is_file() {
-        let text = fs::read_to_string(&hyprlock_path)?;
-        let mut updated = Vec::new();
-        for line in text.lines() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("path") && trimmed.contains('=') {
-                let indent = &line[..line.len() - trimmed.len()];
-                updated.push(format!("{indent}path = {wp_str}"));
-            } else {
-                updated.push(line.to_string());
-            }
-        }
-        let mut out = updated.join("\n");
-        out.push('\n');
-        actions.push(write_or_plan(&hyprlock_path, &out, dry_run)?);
-    }
-
-    if dry_run {
-        actions.push(format!(
-            "[DRY-RUN] exec awww img {wp_str} --transition-type fade --transition-duration 0.5"
-        ));
-    } else if paths.is_live_home() {
-        let _ = Command::new("awww")
-            .args([
-                "img",
-                &wp_str,
-                "--transition-type",
-                "fade",
-                "--transition-duration",
-                "0.5",
-            ])
-            .status();
-        actions.push(format!("[WALLPAPER] {wp_str}"));
-    }
-
-    Ok(actions)
+    let fit = crate::wallpaper::read_wallpaper_fit(paths);
+    crate::wallpaper::apply_wallpaper_with_fit(paths, wallpaper, fit, dry_run)
 }
 
 pub fn parse_app_list_csv(raw: &str) -> Vec<String> {

@@ -357,18 +357,29 @@ impl KansoPaths {
         self.sys_root.join("etc").join("os-release")
     }
 
+    pub fn system_wallpapers_dir(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("backgrounds")
+            .join("kanso")
+    }
+
     pub fn default_wallpaper(&self, dark: bool) -> PathBuf {
         let name = if dark {
             "kanso-dark.png"
         } else {
             "kanso-light.png"
         };
-        self.sys_root
-            .join("usr")
-            .join("share")
-            .join("backgrounds")
-            .join("kanso")
-            .join(name)
+        self.system_wallpapers_dir().join(name)
+    }
+
+    pub fn wallpapers_json(&self) -> PathBuf {
+        self.kanso_dir().join("wallpapers.json")
+    }
+
+    pub fn user_pictures_dir(&self) -> PathBuf {
+        self.home.join("Pictures")
     }
 
     /// Runtime directory for ephemeral per-user IPC sockets and single-instance lock files.
