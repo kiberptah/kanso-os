@@ -533,63 +533,78 @@ pub fn render_gradient_rgb(
         }
         ThemeMode::Light => {
             if chromatic {
+                // Rich, sunlit, high-chroma Light mesh palette (vibrant without feeling dark).
                 let vivid_primary = rgb_arr(RgbaColor::from_hsv(
                     hsv.h,
-                    hsv.s.clamp(0.45, 0.88),
-                    hsv.v.clamp(0.72, 0.94),
+                    (hsv.s * 0.94).clamp(0.56, 0.92),
+                    rng.range(0.84, 0.97),
                 ));
                 let vivid_secondary = rgb_arr(RgbaColor::from_hsv(
-                    hsv.h + shift_dir * rng.range(24.0, 52.0),
-                    (hsv.s * 0.84).clamp(0.36, 0.82),
-                    rng.range(0.74, 0.92),
+                    hsv.h + shift_dir * rng.range(30.0, 66.0),
+                    (hsv.s * 0.88).clamp(0.48, 0.88),
+                    rng.range(0.82, 0.96),
                 ));
-                let vivid_kiss = rgb_arr(RgbaColor::from_hsv(
-                    hsv.h - shift_dir * rng.range(8.0, 26.0),
-                    (hsv.s * 0.92).clamp(0.42, 0.88),
-                    rng.range(0.66, 0.86),
+                let vivid_deep = rgb_arr(RgbaColor::from_hsv(
+                    hsv.h - shift_dir * rng.range(16.0, 42.0),
+                    (hsv.s * 0.96).clamp(0.58, 0.94),
+                    rng.range(0.68, 0.85),
                 ));
-                let primary = mix3([0.975, 0.980, 0.990], vivid_primary, rng.range(0.34, 0.48));
+                let vivid_highlight = rgb_arr(RgbaColor::from_hsv(
+                    hsv.h + shift_dir * rng.range(12.0, 32.0),
+                    (hsv.s * 0.42).clamp(0.18, 0.45),
+                    0.99,
+                ));
+                let primary = mix3([0.985, 0.988, 0.995], vivid_primary, rng.range(0.66, 0.82));
                 let secondary = mix3(
-                    [0.960, 0.968, 0.982],
+                    [0.980, 0.984, 0.992],
                     vivid_secondary,
-                    rng.range(0.26, 0.40),
+                    rng.range(0.58, 0.76),
                 );
-                let kiss = mix3([0.950, 0.960, 0.978], vivid_kiss, rng.range(0.40, 0.54));
-                let pearl = [0.996, 0.997, 1.000];
-                let ba = mix3([0.962, 0.968, 0.978], vivid_primary, 0.05);
-                let bb = mix3([0.924, 0.934, 0.952], vivid_secondary, 0.09);
+                let deep = mix3([0.960, 0.968, 0.985], vivid_deep, rng.range(0.66, 0.82));
+                let glow = mix3(
+                    [0.995, 0.992, 0.988],
+                    vivid_highlight,
+                    rng.range(0.32, 0.48),
+                );
+                let ba = mix3([0.960, 0.966, 0.982], vivid_primary, rng.range(0.22, 0.34));
+                let bb = mix3(
+                    [0.925, 0.935, 0.960],
+                    vivid_secondary,
+                    rng.range(0.30, 0.44),
+                );
                 (
                     ba,
                     bb,
-                    [primary, secondary, kiss, pearl],
+                    [primary, secondary, deep, glow],
                     [
-                        rng.range(0.78, 0.92),
-                        rng.range(0.64, 0.80),
-                        rng.range(0.44, 0.62),
-                        rng.range(0.55, 0.74),
+                        rng.range(0.82, 0.95),
+                        rng.range(0.72, 0.88),
+                        rng.range(0.62, 0.80),
+                        rng.range(0.34, 0.50),
                     ],
-                    7.0 / 255.0,
+                    7.5 / 255.0,
                 )
             } else {
-                // Architectural Graphite studio light gradient
-                let tint = rng.range(-0.010, 0.014);
-                let ba = [0.972, 0.975, (0.982 + tint).clamp(0.95, 0.998)];
-                let bb = [0.912, 0.918, (0.932 + tint).clamp(0.89, 0.96)];
-                let primary = [0.78, 0.80, (0.835 + tint).clamp(0.75, 0.88)];
-                let secondary = [0.85, 0.865, (0.89 + tint).clamp(0.82, 0.93)];
-                let kiss = [0.71, 0.735, (0.77 + tint).clamp(0.68, 0.82)];
-                let pearl = [0.996, 0.997, 1.000];
+                // Sculptural sunlit silver-slate Graphite light gradient with gentle warmth/cool depth.
+                let cool = rng.range(0.015, 0.042);
+                let warm = rng.range(0.008, 0.024);
+                let ba = [(0.92 + warm).min(0.98), 0.93, (0.95 + cool * 0.5).min(0.99)];
+                let bb = [0.78, 0.81, (0.85 + cool).min(0.94)];
+                let primary = [0.58, 0.63, (0.71 + cool).min(0.82)];
+                let secondary = [(0.74 + warm).min(0.84), 0.73, 0.78];
+                let deep = [0.46, 0.51, (0.59 + cool).min(0.70)];
+                let glow = [0.97, 0.975, 0.99];
                 (
                     ba,
                     bb,
-                    [primary, secondary, kiss, pearl],
+                    [primary, secondary, deep, glow],
                     [
-                        rng.range(0.66, 0.82),
-                        rng.range(0.54, 0.72),
+                        rng.range(0.76, 0.90),
+                        rng.range(0.64, 0.80),
+                        rng.range(0.56, 0.72),
                         rng.range(0.36, 0.52),
-                        rng.range(0.58, 0.76),
                     ],
-                    7.0 / 255.0,
+                    7.5 / 255.0,
                 )
             }
         }
@@ -621,7 +636,10 @@ pub fn render_gradient_rgb(
     for i in 0..4 {
         let (cx, cy) = quads[i];
         let rx = if i == 2 {
-            rng.range(0.34, 0.58)
+            rng.range(0.38, 0.62)
+        } else if i == 3 && mode == ThemeMode::Light {
+            // Keep the Light highlight lobe compact so it adds airy shimmer without bleaching color.
+            rng.range(0.30, 0.48)
         } else {
             rng.range(0.46, 0.82)
         };
@@ -1196,8 +1214,21 @@ mod tests {
             "dark gradient must remain dark"
         );
         assert!(
-            mean_luma(&light_rgb) > 0.65,
-            "light gradient must remain light"
+            mean_luma(&light_rgb) > 0.55,
+            "light gradient must remain bright"
+        );
+        let mean_sat = |buf: &[u8]| -> f64 {
+            let (pixels, _) = buf.as_chunks::<3>();
+            let sum: f64 = pixels
+                .iter()
+                .map(|px| RgbaColor::from_rgb_u8(px[0], px[1], px[2]).to_hsv().s)
+                .sum();
+            sum / pixels.len() as f64
+        };
+        assert!(
+            mean_sat(&light_rgb) >= 0.25,
+            "chromatic light gradient must stay colorful rather than washed out (sat={:.3})",
+            mean_sat(&light_rgb)
         );
 
         // Verify fine film grain creates pixel-to-pixel micro-variance.

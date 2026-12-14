@@ -1,0 +1,1 @@
+Boost saturation, harmonic hue spread, and tinted base colors for Light theme generated gradient wallpapers (and shrink the highlight lobe) so Light gradients are rich and colorful instead of bleached white.
