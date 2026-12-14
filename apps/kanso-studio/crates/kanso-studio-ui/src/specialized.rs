@@ -99,7 +99,7 @@ fn number(title: &str, min: f64, max: f64, initial: f64) -> gtk::SpinButton {
 
 fn password() -> gtk::Box {
     let line = row();
-    let input = styled(gtk::Entry::new(), "ku-entry kanso-body");
+    let input = kanso_ui::entry();
     input.set_visibility(false);
     input.set_input_purpose(gtk::InputPurpose::Password);
     input.set_text("Blue hour");
@@ -207,7 +207,7 @@ fn notes() -> gtk::Box {
     let select = button("Select all", Action::Quiet);
     head.add(&select);
     group.add(&head);
-    let editor = styled(gtk::TextView::new(), "studio-editor kanso-body");
+    let editor = styled(gtk::TextView::new(), "ku-editor kanso-body");
     name(&editor, "Session notes");
     editor.set_wrap_mode(gtk::WrapMode::WordChar);
     editor.set_pixels_below_lines(4);
@@ -259,7 +259,7 @@ fn palette() -> gtk::Box {
     group.add(&label("Label color", "kanso-subtitle"));
     let line = row();
     line.set_spacing(4);
-    let hex = styled(gtk::Entry::new(), "ku-entry kanso-body");
+    let hex = kanso_ui::entry();
     hex.set_width_chars(11);
     hex.set_max_width_chars(11);
     name(&hex, "Hex color");

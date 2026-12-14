@@ -63,9 +63,9 @@ fn segment_path(cr: &cairo::Context, w: f64, h: f64, seconds: f64) {
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
     let elapsed = Rc::new(Cell::new(5.4_f64));
-    let hero = styled(column(18), "ku-panel studio-hero");
+    let hero = styled(column(18), "ku-panel ku-hero");
     let heading = row();
-    let badge = styled(icon("folder-symbolic"), "studio-badge");
+    let badge = styled(icon("folder-symbolic"), "ku-badge");
     badge.set_pixel_size(24);
     heading.add(&badge);
     let info = column(3);
@@ -75,7 +75,7 @@ pub fn page() -> gtk::Box {
     let percent = label("", "kanso-subtitle");
     heading.add(&percent);
     hero.add(&heading);
-    let bar = styled(gtk::ProgressBar::new(), "studio-progress");
+    let bar = styled(gtk::ProgressBar::new(), "ku-progress");
     if let Some(a) = bar.accessible() {
         a.set_name("Copying files");
     }
@@ -85,7 +85,7 @@ pub fn page() -> gtk::Box {
     let samples = row();
     samples.set_homogeneous(true);
     samples.set_spacing(SECTION);
-    let segment = styled(gtk::DrawingArea::new(), "studio-pulse");
+    let segment = styled(gtk::DrawingArea::new(), "ku-pulse");
     segment.set_height_request(8);
     segment.set_valign(gtk::Align::Center);
     let arc = styled(gtk::DrawingArea::new(), "studio-arc");

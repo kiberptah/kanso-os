@@ -2110,6 +2110,31 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_server_allows_live_client_retry() {
+        // libpulse reads the process environment. Isolate the invalid socket
+        // and a possible native assertion from all other tests.
+        const PROBE: &str = "KANSO_TEST_DISCONNECTED_AUDIO";
+        if std::env::var_os(PROBE).is_some() {
+            let client = LiveSoundClient::new(|_| {});
+            client.refresh();
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sound::tests::unavailable_server_allows_live_client_retry",
+            ])
+            .env(PROBE, "1")
+            .env("PULSE_SERVER", "unix:/dev/null/kanso-unavailable")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "libpulse failed during connection cleanup"
+        );
+    }
+
+    #[test]
     fn formats_db_balance_latency_and_sample_specs() {
         assert_eq!(format_db(-12.34, false), "-12.3 dB");
         assert_eq!(format_db(0.01, false), "0.0 dB");

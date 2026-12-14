@@ -2,6 +2,27 @@
 use gtk::prelude::*;
 use gtk::{Box, Button, IconSize, Image, Label, Orientation};
 
+pub mod dialog;
+mod dropdown;
+pub mod focus;
+pub use dropdown::Dropdown;
+pub mod settings;
+mod sidebar;
+pub use sidebar::{sidebar, sidebar_fade, sidebar_headers};
+
+/// Load after the palette and type roles, before application overrides.
+pub fn stylesheet(dark: bool) -> &'static str {
+    if dark {
+        concat!(
+            include_str!("components.css"),
+            "\n",
+            include_str!("components-dark.css")
+        )
+    } else {
+        CSS
+    }
+}
+
 pub const CSS: &str = include_str!("components.css");
 /// Append to CSS in dark mode, before any user overrides.
 pub const DARK_CSS: &str = include_str!("components-dark.css");
@@ -107,16 +128,32 @@ pub enum Action {
 }
 
 pub fn button(text: &str, action: Action) -> Button {
+    action_button(Button::with_label(text), action)
+}
+
+pub fn action_button<T: IsA<Button>>(button: T, action: Action) -> T {
+    set_action(&button, action);
+    button
+}
+
+pub fn set_action(button: &impl IsA<Button>, action: Action) {
     let class = match action {
         Action::Primary => "ku-primary",
         Action::Secondary => "ku-secondary",
         Action::Quiet => "ku-quiet",
         Action::Destructive => "ku-destructive",
     };
-    styled(
-        styled(Button::with_label(text), "ku-button kanso-body-medium"),
-        class,
-    )
+    let btn = button.upcast_ref::<Button>();
+    let style = btn.style_context();
+    for old in ["ku-primary", "ku-secondary", "ku-quiet", "ku-destructive"] {
+        if old != class {
+            style.remove_class(old);
+        }
+    }
+    for c in ["ku-button", "kanso-body-medium", class] {
+        style.add_class(c);
+    }
+    pointer_feedback(btn.upcast_ref());
 }
 
 pub fn icon(name: &str) -> Image {
@@ -143,17 +180,7 @@ pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> 
     let list = styled(gtk::ListBox::new(), "ku-choices");
     list.set_selection_mode(gtk::SelectionMode::Browse);
     for &(symbol, text) in items {
-        let line = row();
-        line.add(&icon(symbol));
-        let name = label(text, role);
-        name.set_line_wrap(true);
-        line.add(&name);
-        let item = gtk::ListBoxRow::new();
-        if let Some(a) = item.accessible() {
-            a.set_name(text);
-        }
-        item.add(&line);
-        list.add(&item);
+        list.add(&choice_row(symbol, text, role));
     }
     list.select_row(list.row_at_index(initial as i32).as_ref());
     list
@@ -213,18 +240,25 @@ pub fn range_pointer(scale: &gtk::Range) {
 }
 
 pub fn slider(value: f64, name: &str) -> gtk::Scale {
-    let scale = styled(
-        gtk::Scale::with_range(Orientation::Horizontal, 0., 100., 1.),
-        "ku-scale",
-    );
-    range_pointer(scale.upcast_ref());
-    scale.set_draw_value(false);
+    let scale = range(0., 100., 1., name);
     scale.set_value(value);
     scale.set_hexpand(true);
+    scale
+}
+
+pub fn range(min: f64, max: f64, step: f64, name: &str) -> gtk::Scale {
+    let scale = gtk::Scale::with_range(Orientation::Horizontal, min, max, step);
+    scale.set_draw_value(false);
+    style_range(&scale, name);
+    scale
+}
+
+pub fn style_range(scale: &gtk::Scale, name: &str) {
+    scale.style_context().add_class("ku-scale");
+    range_pointer(scale.upcast_ref());
     if let Some(accessible) = scale.accessible() {
         accessible.set_name(name);
     }
-    scale
 }
 
 fn update_button_cursor(button: &gtk::Button) {
@@ -361,4 +395,69 @@ fn mark_selection(combo: &gtk::ComboBoxText) {
             }
         }
     }
+}
+
+pub fn entry() -> gtk::Entry {
+    styled(gtk::Entry::new(), "ku-entry kanso-body")
+}
+
+pub fn checkbox(text: &str) -> gtk::CheckButton {
+    styled(
+        gtk::CheckButton::with_label(text),
+        "ku-indicator ku-extruded kanso-body",
+    )
+}
+
+pub fn radio(text: &str, group: Option<&gtk::RadioButton>) -> gtk::RadioButton {
+    let button = match group {
+        Some(peer) => gtk::RadioButton::with_label_from_widget(peer, text),
+        None => gtk::RadioButton::with_label(text),
+    };
+    // Draw the solid accent dot after GTK's indicator background.
+    button.connect_local("draw", true, |args| {
+        let button = args[0].get::<gtk::RadioButton>().unwrap();
+        if button.is_active() {
+            let cr = args[1].get::<gtk::cairo::Context>().unwrap();
+            let style = button.style_context();
+            let color = style
+                .lookup_color("kanso_accent")
+                .unwrap_or_else(|| style.color(style.state()));
+            let travel = if style.state().contains(gtk::StateFlags::ACTIVE) {
+                1.
+            } else {
+                0.
+            };
+            let x = if button.direction() == gtk::TextDirection::Rtl {
+                f64::from(button.allocated_width()) - 10.
+            } else {
+                10.
+            };
+            cr.set_source_rgb(color.red(), color.green(), color.blue());
+            cr.arc(
+                x,
+                f64::from(button.allocated_height()) / 2. + travel,
+                6.,
+                0.,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        }
+        Some(false.to_value())
+    });
+    styled(button, "ku-indicator ku-extruded kanso-body")
+}
+
+pub fn choice_row(symbol: &str, text: &str, role: &str) -> gtk::ListBoxRow {
+    let line = row();
+    line.add(&icon(symbol));
+    let name = label(text, role);
+    name.set_line_wrap(true);
+    name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    line.pack_start(&name, true, true, 0);
+    let item = gtk::ListBoxRow::new();
+    if let Some(a) = item.accessible() {
+        a.set_name(text);
+    }
+    item.add(&line);
+    item
 }

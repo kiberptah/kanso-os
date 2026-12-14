@@ -5,11 +5,10 @@ glass, bevels and attached panels give a window its shape. Inside the window,
 people should be able to find the current choice, the next action and keyboard
 focus without reading every label.
 
-These are the defaults in
-[Kanso Studio](../apps/kanso-studio/SPEC.md), an optional developer application.
-Existing apps and toolkit themes retain their current appearance.
-The [Studio review and decision list](design-system/studio-review.md)
-records the approved choices and the questions that remain before reuse.
+[Kanso Studio](../apps/kanso-studio/SPEC.md) shows the approved controls
+with example data. The [Settings window and Sound page](../apps/kanso-settings/SPEC.md)
+use the same library with real devices. The [Studio review and decision list](design-system/studio-review.md)
+records the approved choices and open questions for other surfaces.
 
 ## Try it in three minutes
 
@@ -48,9 +47,9 @@ blur, noise, contrast over wallpaper and window edges in Wayfire.
 
 Studio's Sound scene explores the everyday task of picking an output and
 setting a level. The production page also handles routing, profiles, channels,
-diagnostics and testing. A future migration must keep those functions reachable.
+diagnostics and testing. Use **Jump to** in Settings to reach those sections.
 
-| Area | Finding in the current implementation | First experiment |
+| Area | Finding at baseline | First experiment |
 | --- | --- | --- |
 | [Settings navigation, cards and actions](../apps/kanso-settings/crates/kanso-settings-ui/src/style.rs) | The sidebar uses a selection fill. Active buttons add a border and a heavier label. A small icon button has a 24 px content minimum plus padding and border. | Use the same quiet selection treatment for comparable choices. Measure the complete clickable allocation. |
 | [Sound](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound.rs) and [routing](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound_routing.rs) | Device names, metadata, badges, tooltips and help text compete within a row. | Keep device and current value visible. Show distinguishing metadata for duplicate names. Move channel details into a disclosure. |
@@ -142,22 +141,24 @@ visible without depending on a tooltip.
 | Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) (`settings.rs`, `layouts.rs`, `gradients.rs`, `navigation.rs`, `focus.rs`) |
 | Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
 
-Studio hosts the first consumer of the independent GTK3 library. The library
-has no dependency on Studio. A native consumer can depend on the crate by
-path, load `kanso_ui::CSS` (plus `kanso_ui::DARK_CSS` in Dark mode) after
-existing theme layers and use `choices`, `choices_with_role`, `setting`,
-`section`, `button`, `icon_button`, `slider` and `menu`. Include the crate
-and its workspace manifest in that consumer's package sources when migrating.
-Keep page layout in the application and reusable widget behavior in the
-library. Third-party apps only reflect the parts their toolkit exposes.
+The GTK3 library lives in the Studio workspace. Settings depends on it by
+path. Both applications load the component styles after the theme and
+typography. The application owns navigation between pages, state and data.
+Studio alone supplies the comparison variants and simulated data.
 
-The shared crate supplies the basic widgets, dropdowns and slider hit
-geometry. Studio still owns the [focus behavior](../apps/kanso-studio/crates/kanso-studio-ui/src/main.rs),
-[drawing helpers](../apps/kanso-studio/crates/kanso-studio-ui/src/focus.rs)
-and [gallery CSS](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css),
-including the switch face, grooved grip and indicator studies. Loading
-the shared styles alone gives a consumer only part of the Studio appearance.
-Extract approved behavior and test it outside the gallery before adoption.
+- Use [settings rows, summaries and disclosures](../apps/kanso-studio/crates/kanso-ui/src/settings.rs)
+  for Quiet layouts. Name the control and connect its label to the active
+  state. Keep keyboard focus distinct from selection.
+- Use [shared focus handling](../apps/kanso-studio/crates/kanso-ui/src/focus.rs)
+  on each window. Retain the pointer gesture for the life of the window.
+  The [sidebar](../apps/kanso-studio/crates/kanso-ui/src/sidebar.rs) draws
+  its fade and groups rows without adding selectable headers.
+- Use the [live dropdown](../apps/kanso-studio/crates/kanso-ui/src/dropdown.rs)
+  when choices or the selection can change outside the application. Updating
+  the list from a server must never send another command.
+- [Floating confirmations](../apps/kanso-studio/crates/kanso-ui/src/dialog.rs)
+  use a transient window over an overlay. Use acrylic by default and put
+  initial focus on Cancel for destructive actions.
 
 The desktop's active palette lives behind `~/.config/kanso/tokens.css`.
 Studio reads the corresponding mode files directly so it can preview either
@@ -184,9 +185,17 @@ Repeat with a narrow window, long labels, 150% text, higher display scaling,
 and bright, dark and busy wallpapers. Check keyboard navigation and verify
 that inactive selections remain legible. Capture only the app under test.
 
-For packaging, run `scripts/stage-studio.sh /tmp/kanso-studio-src.tar.gz`.
-Update the package checksum and release when the archived sources change.
-The package is optional and has a desktop entry. It stays off the default ISO.
+## Production checks
 
-The next adoption review is Settings Sound followed by the Volume flyout.
-Decide which states and sizes to keep in Studio before migrating either.
+Open Settings → Sound. Check the flat active-device highlight and the level
+meter, then open Output options and Input options. Use Jump to for the mixer,
+routing, hardware and Advanced. Open Reset saved audio state and cancel it.
+Compare the same controls in Light. Changes in Settings act on real devices.
+
+Rebuild both packages for shared library changes. Use `scripts/stage-studio.sh`
+and `scripts/stage-settings.sh` with the respective source archive paths.
+Update the affected checksums and package releases. Settings embeds the
+library. The gallery stays optional and off the default ISO.
+
+Review the Volume flyout next. Check the compact size, focus order, live level
+and selection against Settings before adopting the shared controls there.

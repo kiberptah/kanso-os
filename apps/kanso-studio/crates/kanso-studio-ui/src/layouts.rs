@@ -16,7 +16,7 @@ pub fn page() -> Box {
 
 fn summary(symbol: &str, title: &str, detail: &gtk::Label) -> Box {
     let line = row();
-    let glyph = styled(icon(symbol), "studio-badge");
+    let glyph = styled(icon(symbol), "ku-badge");
     glyph.set_pixel_size(24);
     glyph.set_valign(Align::Center);
     line.add(&glyph);

@@ -12,7 +12,7 @@ pub fn controls() -> gtk::Box {
     let samples = styled(row(), DEFAULT_FACE);
     samples.set_homogeneous(true);
     samples.set_spacing(28);
-    samples.add(&crate::settings::group("Alerts", &alerts()));
+    samples.add(&crate::settings::group("Alerts", &alerts(DEFAULT_FACE)));
     let playback = column(2);
     add_playback(&playback, DEFAULT_FACE);
     samples.add(&crate::settings::group("Playback", &playback));
@@ -20,6 +20,16 @@ pub fn controls() -> gtk::Box {
 }
 
 fn add_playback(playback: &gtk::Box, class: &str) {
+    if class == DEFAULT_FACE {
+        let play = radio("Play immediately", None);
+        let wait = radio("Ask before playing", Some(&play));
+        let disabled = radio("Unavailable", Some(&play));
+        disabled.set_sensitive(false);
+        for button in [play, wait, disabled] {
+            playback.add(&button);
+        }
+        return;
+    }
     let play = gtk::RadioButton::with_label("Play immediately");
     let wait = gtk::RadioButton::with_label_from_widget(&play, "Ask before playing");
     let disabled = gtk::RadioButton::with_label_from_widget(&play, "Unavailable");
@@ -27,16 +37,15 @@ fn add_playback(playback: &gtk::Box, class: &str) {
     for option in [play, wait, disabled] {
         // Draw the selection mark over GTK's socket.
         let intruded = class == "intruded";
-        let raised = class == DEFAULT_FACE;
         option.connect_local("draw", true, move |args| {
             let button = args[0].get::<gtk::RadioButton>().unwrap();
             if button.is_active() {
                 let cr = args[1].get::<Context>().unwrap();
-                let _ = draw_mark(&button, &cr, raised, intruded);
+                let _ = draw_mark(&button, &cr, intruded);
             }
             Some(false.to_value())
         });
-        playback.add(&styled(option, "studio-indicator kanso-body"));
+        playback.add(&styled(option, "ku-indicator kanso-body"));
     }
 }
 
@@ -51,7 +60,7 @@ pub fn comparison() -> gtk::Box {
     ] {
         let panel = styled(column(12), class);
         panel.add(&label(name, "kanso-subtitle"));
-        panel.add(&alerts());
+        panel.add(&alerts(class));
         let playback = column(2);
         playback.add(&label("Playback", "kanso-body-medium"));
         add_playback(&playback, class);
@@ -64,7 +73,6 @@ pub fn comparison() -> gtk::Box {
 fn draw_mark(
     button: &gtk::RadioButton,
     cr: &Context,
-    raised: bool,
     intruded: bool,
 ) -> Result<(), gtk::cairo::Error> {
     let style = button.style_context();
@@ -78,12 +86,11 @@ fn draw_mark(
         10.
     };
     let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
-    let travel = if raised && pressed { 1. } else { 0. };
-    let y = f64::from(button.allocated_height()) / 2. + travel;
+    let y = f64::from(button.allocated_height()) / 2.;
     if intruded {
         return draw_ball(cr, &color, x, y, pressed);
     }
-    let radius = if pressed && !raised { 5. } else { 6. };
+    let radius = if pressed { 5. } else { 6. };
     cr.set_source_rgb(color.red(), color.green(), color.blue());
     cr.arc(x, y, radius, 0., TAU);
     cr.fill()
@@ -158,18 +165,24 @@ fn intruded_ball_has_a_soft_edge_at_both_scales() {
     }
 }
 
-fn alerts() -> gtk::Box {
+fn alerts(class: &str) -> gtk::Box {
     let group = column(2);
-    let all = styled(
-        gtk::CheckButton::with_label("All alerts"),
-        "studio-indicator kanso-body-medium",
-    );
+    let make = |name| {
+        if class == DEFAULT_FACE {
+            checkbox(name)
+        } else {
+            styled(
+                gtk::CheckButton::with_label(name),
+                "ku-indicator kanso-body",
+            )
+        }
+    };
+    let all = make("All alerts");
+    all.style_context().remove_class("kanso-body");
+    all.style_context().add_class("kanso-body-medium");
     group.add(&all);
     let children = ["Messages", "Reminders", "System events"].map(|name| {
-        let check = styled(
-            gtk::CheckButton::with_label(name),
-            "studio-indicator kanso-body",
-        );
+        let check = make(name);
         check.set_margin_start(20);
         check.set_active(name != "Reminders");
         group.add(&check);

@@ -1,9 +1,9 @@
-use crate::pages::{bind_setting_label_highlight, make_setting_row, DropdownButton};
+use crate::pages::{bind_setting_label_highlight, quiet_setting_row as make_setting_row};
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, Entry, EventBox, FlowBox, IconSize, Image, Label,
-    Orientation, SelectionMode, Switch,
+    Align, Box as GtkBox, Button, EventBox, FlowBox, IconSize, Image, Label, Orientation,
+    SelectionMode,
 };
 use kanso_settings_core::audio_routing::{
     clean_device_label, find_pro_audio_preview_candidates, sanitize_id, stable_source_device_match,
@@ -11,6 +11,7 @@ use kanso_settings_core::audio_routing::{
     VirtualChannel,
 };
 use kanso_settings_core::sound::SoundSnapshot;
+use kanso_ui::{self as ui, settings::toggle, Action, Dropdown};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -129,7 +130,9 @@ pub fn render_split_builder(
     close_btn.set_relief(gtk::ReliefStyle::None);
     close_btn.set_focus_on_click(false);
     close_btn.set_tooltip_text(Some("Close pair builder"));
-    close_btn.style_context().add_class("kanso-icon-btn-sm");
+    ui::set_action(&close_btn, Action::Quiet);
+    close_btn.style_context().add_class("ku-icon");
+    close_btn.style_context().add_class("ku-compact");
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(14);
     close_btn.set_image(Some(&close_icon));
@@ -164,7 +167,9 @@ pub fn render_split_builder(
         let icon_btn = Button::new();
         icon_btn.set_relief(gtk::ReliefStyle::None);
         icon_btn.set_focus_on_click(false);
-        icon_btn.style_context().add_class("kanso-icon-btn-sm");
+        ui::set_action(&icon_btn, Action::Quiet);
+        icon_btn.style_context().add_class("ku-icon");
+        icon_btn.style_context().add_class("ku-compact");
         icon_btn.set_tooltip_text(Some(if is_hp {
             "Icon: Headphones (click to switch to Speakers)"
         } else {
@@ -207,11 +212,10 @@ pub fn render_split_builder(
             });
         }
 
-        let name_entry = Entry::new();
+        let name_entry = ui::entry();
         name_entry.set_hexpand(true);
         name_entry.set_text(&pair.name);
         name_entry.set_placeholder_text(Some("Output name (e.g. Monitors, Headphones)"));
-        name_entry.style_context().add_class("kanso-test-entry");
         {
             let dcell = Rc::clone(draft_cell);
             name_entry.connect_changed(move |e| {
@@ -227,7 +231,9 @@ pub fn render_split_builder(
         del_btn.set_relief(gtk::ReliefStyle::None);
         del_btn.set_focus_on_click(false);
         del_btn.set_tooltip_text(Some("Remove stereo pair"));
-        del_btn.style_context().add_class("kanso-icon-btn-sm");
+        ui::set_action(&del_btn, Action::Quiet);
+        del_btn.style_context().add_class("ku-icon");
+        del_btn.style_context().add_class("ku-compact");
         del_btn.set_sensitive(pair_total > 1);
         let del_img = Image::from_icon_name(Some("edit-delete-symbolic"), IconSize::Menu);
         del_img.set_pixel_size(14);
@@ -283,7 +289,7 @@ pub fn render_split_builder(
         let l_lbl = Label::new(Some("Left"));
         l_lbl.style_context().add_class("kanso-caption");
         l_lbl.style_context().add_class("kanso-muted");
-        let l_dd = DropdownButton::new(
+        let l_dd = Dropdown::new(
             &ch_refs,
             ch_labels.get(cur_l).map(String::as_str).unwrap_or("Ch 1"),
         );
@@ -306,7 +312,7 @@ pub fn render_split_builder(
         let r_lbl = Label::new(Some("Right"));
         r_lbl.style_context().add_class("kanso-caption");
         r_lbl.style_context().add_class("kanso-muted");
-        let r_dd = DropdownButton::new(
+        let r_dd = Dropdown::new(
             &ch_refs,
             ch_labels.get(cur_r).map(String::as_str).unwrap_or("Ch 2"),
         );
@@ -407,9 +413,7 @@ pub fn render_split_builder(
         pro_apply_btn.set_focus_on_click(false);
         pro_apply_btn.set_valign(Align::Center);
         pro_apply_btn.set_sensitive(!draft_snapshot.pro_audio_switching);
-        pro_apply_btn
-            .style_context()
-            .add_class("kanso-btn-secondary");
+        ui::set_action(&pro_apply_btn, Action::Secondary);
         pro_apply_btn.set_tooltip_text(Some(
             "Switch this interface to Pro Audio now to reveal all hardware channels for splitting and testing (reverts if you Cancel)",
         ));
@@ -434,9 +438,7 @@ pub fn render_split_builder(
     add_pair_box.pack_start(&Label::new(Some("Add Pair")), false, false, 0);
     add_pair_btn.add(&add_pair_box);
     add_pair_btn.set_focus_on_click(false);
-    add_pair_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    ui::set_action(&add_pair_btn, Action::Secondary);
     {
         let dcell = Rc::clone(draft_cell);
         let cont = container.clone();
@@ -484,7 +486,7 @@ pub fn render_split_builder(
         } else {
             prof_options[0]
         };
-    let prof_dd = DropdownButton::new(&prof_options, cur_prof);
+    let prof_dd = Dropdown::new(&prof_options, cur_prof);
     prof_dd.set_width(196);
     {
         let dcell = Rc::clone(draft_cell);
@@ -521,7 +523,7 @@ pub fn render_split_builder(
     let footer_row = GtkBox::new(Orientation::Horizontal, 8);
     let apply_btn = Button::with_label("Apply Split");
     apply_btn.set_focus_on_click(false);
-    apply_btn.style_context().add_class("kanso-btn-primary");
+    ui::set_action(&apply_btn, Action::Primary);
     {
         let dcell = Rc::clone(draft_cell);
         let on_apply = Rc::clone(&callbacks.on_apply);
@@ -535,7 +537,7 @@ pub fn render_split_builder(
 
     let cancel_btn = Button::with_label("Cancel");
     cancel_btn.set_focus_on_click(false);
-    cancel_btn.style_context().add_class("kanso-btn-secondary");
+    ui::set_action(&cancel_btn, Action::Secondary);
     {
         let on_cancel = Rc::clone(&callbacks.on_cancel);
         cancel_btn.connect_clicked(move |_| on_cancel());
@@ -544,7 +546,7 @@ pub fn render_split_builder(
     if let Some(edit_id) = draft_snapshot.editing_id.clone() {
         let remove_btn = Button::with_label("Remove Split");
         remove_btn.set_focus_on_click(false);
-        remove_btn.style_context().add_class("kanso-btn-secondary");
+        ui::set_action(&remove_btn, Action::Destructive);
         let on_remove = Rc::clone(&callbacks.on_remove);
         remove_btn.connect_clicked(move |_| on_remove(edit_id.clone()));
         footer_row.pack_start(&remove_btn, false, false, 0);
@@ -561,7 +563,8 @@ fn make_compact_play_btn(label: &str, tooltip: &str) -> Button {
     let btn = Button::new();
     btn.set_focus_on_click(false);
     btn.set_tooltip_text(Some(tooltip));
-    btn.style_context().add_class("kanso-sound-test-ch-btn");
+    ui::set_action(&btn, Action::Secondary);
+    btn.style_context().add_class("ku-compact");
     let bx = GtkBox::new(Orientation::Horizontal, 4);
     let icon = Image::from_icon_name(Some("media-playback-start-symbolic"), IconSize::Menu);
     icon.set_pixel_size(12);
@@ -670,6 +673,7 @@ pub fn render_virtual_add_panel(
                 let btn = Button::new();
                 btn.set_relief(gtk::ReliefStyle::None);
                 btn.set_focus_on_click(false);
+                ui::set_action(&btn, Action::Secondary);
                 btn.style_context().add_class("kanso-sound-template-btn");
 
                 let row = GtkBox::new(Orientation::Horizontal, 10);
@@ -738,6 +742,7 @@ pub fn render_virtual_add_panel(
                         let btn = Button::new();
                         btn.set_relief(gtk::ReliefStyle::None);
                         btn.set_focus_on_click(false);
+                        ui::set_action(&btn, Action::Secondary);
                         btn.style_context().add_class("kanso-sound-template-btn");
                         let bx = GtkBox::new(Orientation::Horizontal, 8);
                         let lbl = Label::new(Some(&format!(
@@ -783,7 +788,7 @@ pub fn render_virtual_add_panel(
                         let apply_btn = Button::with_label("Apply");
                         apply_btn.set_focus_on_click(false);
                         apply_btn.set_valign(Align::Center);
-                        apply_btn.style_context().add_class("kanso-btn-secondary");
+                        ui::set_action(&apply_btn, Action::Secondary);
                         apply_btn.set_tooltip_text(Some(
                             "Switch this card to Pro Audio to reveal all physical outputs",
                         ));
@@ -841,7 +846,7 @@ pub fn render_virtual_add_panel(
                 let selected_ch = Rc::new(RefCell::new(0u32));
 
                 let (dev_row, dev_ctrl) = make_setting_row("Hardware Input", "");
-                let dev_dd = DropdownButton::new(&src_refs, &src_labels[0]);
+                let dev_dd = Dropdown::new(&src_refs, &src_labels[0]);
                 dev_dd.set_width(210);
                 dev_ctrl.pack_start(&dev_dd.button, false, false, 0);
                 container.pack_start(&dev_row, false, false, 0);
@@ -850,16 +855,15 @@ pub fn render_virtual_add_panel(
                 let ch_opts: Vec<String> = (1..=max_ch).map(|n| format!("Channel {n}")).collect();
                 let ch_refs: Vec<&str> = ch_opts.iter().map(String::as_str).collect();
                 let (ch_row, ch_ctrl) = make_setting_row("Extract Channel", "");
-                let ch_dd = DropdownButton::new(&ch_refs, &ch_opts[0]);
+                let ch_dd = Dropdown::new(&ch_refs, &ch_opts[0]);
                 ch_dd.set_width(140);
                 ch_ctrl.pack_start(&ch_dd.button, false, false, 0);
                 container.pack_start(&ch_row, false, false, 0);
 
                 let (name_row, name_ctrl) = make_setting_row("Microphone Name", "");
-                let name_entry = Entry::new();
+                let name_entry = ui::entry();
                 name_entry.set_width_request(210);
                 name_entry.set_text(&format!("{} Mic 1 (Mono)", src_data[0].1));
-                name_entry.style_context().add_class("kanso-test-entry");
                 name_ctrl.pack_start(&name_entry, false, false, 0);
                 container.pack_start(&name_row, false, false, 0);
 
@@ -898,7 +902,7 @@ pub fn render_virtual_add_panel(
                 let foot = GtkBox::new(Orientation::Horizontal, 8);
                 let create_btn = Button::with_label("Create Mono Mic");
                 create_btn.set_focus_on_click(false);
-                create_btn.style_context().add_class("kanso-btn-primary");
+                ui::set_action(&create_btn, Action::Primary);
                 {
                     let sel_src = Rc::clone(&selected_src);
                     let sel_ch = Rc::clone(&selected_ch);
@@ -950,11 +954,10 @@ pub fn render_virtual_add_panel(
             );
 
             let (name_row, name_ctrl) = make_setting_row("Virtual Output Name", "");
-            let name_entry = Entry::new();
+            let name_entry = ui::entry();
             name_entry.set_width_request(220);
             name_entry.set_text(name);
             name_entry.set_placeholder_text(Some("Simultaneous Output"));
-            name_entry.style_context().add_class("kanso-test-entry");
             name_ctrl.pack_start(&name_entry, false, false, 0);
             container.pack_start(&name_row, false, false, 0);
 
@@ -973,7 +976,7 @@ pub fn render_virtual_add_panel(
                 "Create Mirror"
             });
             apply_btn.set_focus_on_click(false);
-            apply_btn.style_context().add_class("kanso-btn-primary");
+            ui::set_action(&apply_btn, Action::Primary);
             apply_btn.set_sensitive(targets.len() >= 2);
 
             let eligible: Vec<_> = snapshot
@@ -997,7 +1000,7 @@ pub fn render_virtual_add_panel(
             } else {
                 let checks_box = GtkBox::new(Orientation::Vertical, 4);
                 for sink in eligible {
-                    let cb = CheckButton::with_label(&sink.description);
+                    let cb = ui::checkbox(&sink.description);
                     cb.set_focus_on_click(false);
                     cb.set_active(targets.iter().any(|t| t == &sink.name));
                     let sname = sink.name.clone();
@@ -1023,8 +1026,7 @@ pub fn render_virtual_add_panel(
                 "Latency Compensation",
                 "Align playback timing across mismatched outputs (e.g. speakers + Bluetooth)",
             );
-            let lat_sw = Switch::new();
-            lat_sw.set_active(*latency_compensate);
+            let lat_sw = toggle(*latency_compensate);
             {
                 let lc = Rc::clone(&lat_comp);
                 lat_sw.connect_state_set(move |_, active| {
@@ -1091,11 +1093,10 @@ pub fn render_virtual_add_panel(
             let target_cell = Rc::new(RefCell::new(target_sink.clone()));
 
             let (name_row, name_ctrl) = make_setting_row("Channel Name", "");
-            let name_entry = Entry::new();
+            let name_entry = ui::entry();
             name_entry.set_width_request(210);
             name_entry.set_text(name);
             name_entry.set_placeholder_text(Some("e.g. Game Audio, Voice Chat"));
-            name_entry.style_context().add_class("kanso-test-entry");
             name_ctrl.pack_start(&name_entry, false, false, 0);
 
             // Preset quick-select pills
@@ -1116,7 +1117,7 @@ pub fn render_virtual_add_panel(
             for (label, r_slug) in presets {
                 let pill = Button::with_label(label);
                 pill.set_focus_on_click(false);
-                pill.style_context().add_class("kanso-display-pill");
+                ui::set_action(&pill, Action::Secondary);
                 if role == r_slug {
                     pill.style_context().add_class("kanso-display-pill-active");
                 }
@@ -1156,7 +1157,7 @@ pub fn render_virtual_add_panel(
                 "Target Output",
                 "Where apps routed to this channel will play",
             );
-            let tgt_dd = DropdownButton::new(&tgt_refs, &cur_tgt_label);
+            let tgt_dd = Dropdown::new(&tgt_refs, &cur_tgt_label);
             tgt_dd.set_width(210);
             {
                 let tc = Rc::clone(&target_cell);
@@ -1187,7 +1188,7 @@ pub fn render_virtual_add_panel(
                 "Create Channel"
             });
             save_btn.set_focus_on_click(false);
-            save_btn.style_context().add_class("kanso-btn-primary");
+            ui::set_action(&save_btn, Action::Primary);
             {
                 let edit_id = editing_id.clone();
                 let entry_c = name_entry.clone();
@@ -1234,7 +1235,9 @@ fn pack_form_header(
     back_btn.set_relief(gtk::ReliefStyle::None);
     back_btn.set_focus_on_click(false);
     back_btn.set_tooltip_text(Some("Back to templates"));
-    back_btn.style_context().add_class("kanso-icon-btn-sm");
+    ui::set_action(&back_btn, Action::Quiet);
+    back_btn.style_context().add_class("ku-icon");
+    back_btn.style_context().add_class("ku-compact");
     let back_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
     back_icon.set_pixel_size(14);
     back_btn.set_image(Some(&back_icon));
@@ -1252,7 +1255,9 @@ fn pack_form_header(
     close_btn.set_relief(gtk::ReliefStyle::None);
     close_btn.set_focus_on_click(false);
     close_btn.set_tooltip_text(Some("Close"));
-    close_btn.style_context().add_class("kanso-icon-btn-sm");
+    ui::set_action(&close_btn, Action::Quiet);
+    close_btn.style_context().add_class("ku-icon");
+    close_btn.style_context().add_class("ku-compact");
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(14);
     close_btn.set_image(Some(&close_icon));
@@ -1434,8 +1439,7 @@ pub fn build_virtual_route_row(
     let controls = GtkBox::new(Orientation::Horizontal, 6);
     controls.set_valign(Align::Center);
 
-    let sw = Switch::new();
-    sw.set_active(enabled);
+    let sw = toggle(enabled);
     sw.set_valign(Align::Center);
     sw.connect_state_set(move |_, active| {
         on_toggle(active);
@@ -1449,7 +1453,9 @@ pub fn build_virtual_route_row(
             edit_btn.set_relief(gtk::ReliefStyle::None);
             edit_btn.set_focus_on_click(false);
             edit_btn.set_tooltip_text(Some("Edit virtual device"));
-            edit_btn.style_context().add_class("kanso-icon-btn-sm");
+            ui::set_action(&edit_btn, Action::Quiet);
+            edit_btn.style_context().add_class("ku-icon");
+            edit_btn.style_context().add_class("ku-compact");
             let edit_img = Image::from_icon_name(Some("document-edit-symbolic"), IconSize::Menu);
             edit_img.set_pixel_size(14);
             edit_btn.set_image(Some(&edit_img));
@@ -1462,7 +1468,9 @@ pub fn build_virtual_route_row(
     del_btn.set_relief(gtk::ReliefStyle::None);
     del_btn.set_focus_on_click(false);
     del_btn.set_tooltip_text(Some("Remove virtual device"));
-    del_btn.style_context().add_class("kanso-icon-btn-sm");
+    ui::set_action(&del_btn, Action::Quiet);
+    del_btn.style_context().add_class("ku-icon");
+    del_btn.style_context().add_class("ku-compact");
     let del_img = Image::from_icon_name(Some("edit-delete-symbolic"), IconSize::Menu);
     del_img.set_pixel_size(14);
     del_btn.set_image(Some(&del_img));

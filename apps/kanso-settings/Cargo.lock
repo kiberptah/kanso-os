@@ -527,6 +527,7 @@ dependencies = [
  "gdk",
  "gtk",
  "kanso-settings-core",
+ "kanso-ui",
  "serde_json",
 ]
 
@@ -538,6 +539,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

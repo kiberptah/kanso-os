@@ -2,11 +2,6 @@ window.studio.background {
     background: @kanso_bg;
     color: @kanso_fg;
 }
-.studio-sidebar {
-    background: transparent;
-    padding: 26px 14px 18px;
-}
-.studio-brand { padding: 0 10px; color: @kanso_fg; }
 .studio-mark { color: @kanso_accent_text; }
 .studio-header { padding: 22px 34px 18px; }
 .studio-page { padding: 4px 34px 32px; }
@@ -18,11 +13,6 @@ window.studio.background {
 .studio-modes { background: @kanso_bg_recessed; padding: 4px; border-radius: 12px; }
 /* Leave room for the action mark below descenders at large text sizes. */
 .studio-modes button.ku-button.ku-compact { min-height: 16px; padding: 7px 10px; }
-.studio-hero {
-    background-image: linear-gradient(115deg, @kanso_accent_subtle, @kanso_control_bg);
-    padding: 20px 24px;
-}
-.studio-badge { background: @kanso_active; border-radius: 32px; min-width: 52px; min-height: 52px; color: @kanso_accent_text; }
 .studio-error { color: @kanso_urgent; padding: 10px 34px; }
 .studio-swatch { min-width: 68px; min-height: 38px; border-radius: 8px; box-shadow: inset 0 0 0 1px @kanso_border; }
 .studio-accent { background: @kanso_accent; }
@@ -47,9 +37,9 @@ window.studio.background {
     font-weight: 700;
 }
 .studio-dense button.ku-button { min-height: 28px; min-width: 28px; border: 1px solid @kanso_border; }
-.studio-editor { background: @kanso_bg_recessed; color: @kanso_fg; border-radius: 10px; }
-.studio-editor { padding: 14px; }
-.studio-editor text { background: transparent; color: @kanso_fg; }
+.ku-editor { background: @kanso_bg_recessed; color: @kanso_fg; border-radius: 10px; }
+.ku-editor { padding: 14px; }
+.ku-editor text { background: transparent; color: @kanso_fg; }
 
 /* Cairo reads the animated color of the zero-width border. Start clear
    even before the preview is enabled, so toggling never flashes a solid row. */
@@ -105,72 +95,7 @@ button.ku-button.gradient-sample { min-height: 42px; padding: 0 12px; }
 .gradient-sample .gradient-check { opacity: 0; }
 .gradient-sample:checked .gradient-check { opacity: 1; }
 
-/* Give the sidebar viewport the same breathing room as the sample rows. */
-.studio-sidebar scrolledwindow { margin-left: -10px; margin-right: -10px; }
-.studio-sidebar list.ku-choices { padding-left: 10px; padding-right: 10px; }
 
-/* Keep the leading cursor in GTK's paint clip without shifting content. */
-.studio .studio-side-mark { box-shadow: -10px 0 transparent, 10px 0 transparent; }
-.studio .studio-side-mark:focus,
-.studio expander title,
-.studio button.ku-button:focus,
-.studio combobox button.combo:focus,
-.studio entry.ku-entry:focus,
-.studio .studio-editor:focus,
-.studio scrolledwindow:focus,
-.studio switch.ku-switch:focus,
-.studio scale.ku-scale:focus,
-.studio scale.ku-scale trough { outline: none; }
-
-/* Center the fade on the arrow (10px padding plus half a 16px icon).
-   Paint on the button so the glow can extend past the arrow's bounds. */
-window.keyboard-focus combobox.ku-dropdown button.combo:focus {
-    background-image: radial-gradient(circle closest-side,
-        alpha(@kanso_focus_ring, 0.38), transparent);
-    background-size: 36px 36px;
-    background-repeat: no-repeat;
-    background-position: right center;
-}
-window.keyboard-focus combobox.ku-dropdown button.combo:dir(rtl):focus {
-    background-position: left center;
-}
-window.keyboard-focus combobox.ku-dropdown button.combo:focus arrow {
-    color: @kanso_focus_ring;
-}
-
-/* Draw the mark over the primary face without replacing its gradient. */
-window.keyboard-focus button.ku-button.ku-primary:focus > label,
-button.ku-button.ku-primary.studio-focus-sample > label,
-window.keyboard-focus button.ku-button:not(.gradient-sample):not(.ku-primary):focus,
-button.ku-button.studio-focus-sample:not(.ku-primary) {
-    background-image: linear-gradient(to right, transparent, currentColor 10%, currentColor 90%, transparent),
-                      radial-gradient(ellipse closest-side, alpha(currentColor, 0.22), transparent);
-    background-size: 22px 3px, 34px 11px;
-    background-repeat: no-repeat;
-    background-position: center 92%, center bottom;
-}
-
-window.keyboard-focus entry.ku-entry:focus,
-window.keyboard-focus spinbutton.session-number:focus,
-window.keyboard-focus .studio-editor:focus,
-window.keyboard-focus scrolledwindow:focus {
-    background-image: linear-gradient(to right, transparent 4px, @kanso_focus_ring 4px, @kanso_focus_ring 7px, transparent 7px),
-                      radial-gradient(ellipse closest-side, alpha(@kanso_focus_ring, 0.22), transparent);
-    background-repeat: no-repeat;
-    background-size: 11px 20px, 11px 34px;
-    background-position: left center;
-}
-window.keyboard-focus .studio-editor:focus,
-window.keyboard-focus scrolledwindow:focus { background-position: left 13px, left 6px; }
-
-window.keyboard-focus entry.ku-entry:dir(rtl):focus,
-window.keyboard-focus spinbutton.session-number:dir(rtl):focus {
-    background-position: right center;
-}
-window.keyboard-focus .studio-editor:dir(rtl):focus,
-window.keyboard-focus scrolledwindow:dir(rtl):focus {
-    background-position: right 13px, right 6px;
-}
 
 .studio-device { padding: 0 18px; }
 .studio-dialog {
@@ -198,58 +123,12 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     border-top-color: mix(@studio_selected_hover, @kanso_accent_edge, 0.35);
 }
 
-/* Selection studies. Only the indicator changes, the full label stays clickable. */
-.studio-indicator {
-    min-height: 32px;
-    padding: 0;
-    background: transparent;
-    outline: none;
-    color: @kanso_fg;
-}
-.studio-indicator check, .studio-indicator radio {
-    min-width: 18px;
-    min-height: 18px;
-    margin: 0 10px 0 0;
-    padding: 0;
-    border: 1px solid @kanso_border_hi;
-    border-radius: 6px;
-    color: @kanso_fg;
-    background: @kanso_bg_recessed;
-    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
-    -gtk-icon-source: none;
-    transition: background-color 120ms ease-out, box-shadow 120ms ease-out, border-color 120ms ease-out;
-}
-.studio-indicator:dir(rtl) check, .studio-indicator:dir(rtl) radio { margin: 0 0 0 10px; }
-.studio-indicator radio { border-radius: 50%; }
-.studio-indicator check:checked { -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
-.studio-indicator check:indeterminate { -gtk-icon-source: -gtk-icontheme("list-remove-symbolic"); }
-.studio-indicator check:checked, .studio-indicator check:indeterminate {
-    -gtk-icon-shadow: 0 0 4px alpha(@kanso_accent, 0.6);
-    -gtk-icon-transform: scale(0.86);
-}
-.studio-indicator check:indeterminate { -gtk-icon-transform: scale(0.65); }
-.illuminated .studio-indicator radio:checked {
+.illuminated .ku-indicator radio:checked {
     background-image: radial-gradient(circle closest-side, alpha(@kanso_accent, 0.65), transparent);
-}
-/* Extruded has a lit face, a solid lower lip and a cast shadow.
-   Keep the same silhouette and hit area in both states. */
-@define-color studio_key_face mix(@ku_dropdown_face, @kanso_fg, 0.075);
-.extruded .studio-indicator check, .extruded .studio-indicator radio {
-    background-color: @studio_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.13));
-    border-color: alpha(black, 0.32);
-    box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.30);
-    /* Reserve travel without moving the label or changing the hit area. */
-    margin-top: 2px;
-    margin-bottom: 2px;
-    color: @kanso_fg;
-    -gtk-icon-shadow: none;
-    transition: box-shadow 50ms ease-out;
 }
 /* Light from above left shades the near wall and reaches the opposite side. */
 @define-color studio_well_shadow alpha(shade(@window_bg_color, 0.45), 0.85);
-.intruded .studio-indicator check, .intruded .studio-indicator radio {
+.intruded .ku-indicator check, .intruded .ku-indicator radio {
     /* Replace the border with padding to keep the 20px indicator and mark. */
     border: 0;
     padding: 1px;
@@ -257,132 +136,17 @@ menu.ku-popup.gradient-menu menuitem.ku-current:active {
     box-shadow: inset 0 0 1px 1px @kanso_shadow, inset 1px 2px 2px 2px @studio_well_shadow;
     -gtk-icon-shadow: none;
 }
-/* Let the halo fade outward without tracing the indicator border. */
-@define-color studio_indicator_glow alpha(@kanso_focus_ring, 0.48);
-.studio-indicator:active check, .studio-indicator:active radio {
-    box-shadow: inset 0 3px 4px @kanso_shadow;
-    -gtk-icon-transform: scale(0.76);
-}
-.intruded .studio-indicator:active check, .intruded .studio-indicator:active radio {
+.intruded .ku-indicator:active check, .intruded .ku-indicator:active radio {
     box-shadow: inset 0 0 1px 1px @kanso_shadow, inset 1px 2px 2px 3px @studio_well_shadow;
 }
-window.keyboard-focus .studio-indicator:focus check,
-window.keyboard-focus .studio-indicator:focus radio {
-    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel,
-                0 0 8px 2px @studio_indicator_glow;
-}
-/* Keep the lower lip and inner shading visible under keyboard focus. */
-window.keyboard-focus .extruded .studio-indicator:focus check,
-window.keyboard-focus .extruded .studio-indicator:focus radio {
-    box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
-                0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.30),
-                0 0 4px 0 @studio_key_glow;
-}
-window.keyboard-focus .intruded .studio-indicator:focus check,
-window.keyboard-focus .intruded .studio-indicator:focus radio {
+.intruded .ku-indicator.ku-key-target:focus check,
+window.keyboard-focus .intruded .ku-indicator:focus check,
+.intruded .ku-indicator.ku-key-target:focus radio,
+window.keyboard-focus .intruded .ku-indicator:focus radio {
     box-shadow: inset 0 0 1px 1px @kanso_shadow, inset 1px 2px 2px 2px @studio_well_shadow,
-                0 0 8px 2px @studio_indicator_glow;
+                0 0 8px 2px @ku_indicator_glow;
 }
-/* Press takes precedence over hover and keyboard focus. */
-.extruded .studio-indicator:active check, .extruded .studio-indicator:active radio,
-window.keyboard-focus .extruded .studio-indicator:focus:active check,
-window.keyboard-focus .extruded .studio-indicator:focus:active radio {
-    /* The lip disappears as the face seats just below the glass. */
-    margin-top: 3px;
-    margin-bottom: 1px;
-    box-shadow: inset 0 1px 1px alpha(black, 0.28), inset 0 0 3px 1px alpha(black, 0.32);
-    transition: none;
-}
-/* Reduce the bright gradient showing through the rounded corners in Dark. */
-.extruded .studio-indicator:active check {
-    background-image: linear-gradient(to bottom, @studio_pressed_light, transparent 50%, alpha(black, 0.13));
-}
-.extruded .studio-indicator:active check:checked { -gtk-icon-transform: scale(0.86); }
-.extruded .studio-indicator:active check:indeterminate { -gtk-icon-transform: scale(0.65); }
-.studio-indicator:disabled { color: @kanso_fg_disabled; }
-.studio-indicator:disabled radio {
-    background: @kanso_control_bg;
-    box-shadow: none;
-    border-color: @kanso_border;
-}
-
-/* Use one raised thumb and recessed track throughout the gallery. */
-switch.ku-switch.studio-switch {
-    min-width: 40px;
-    min-height: 20px;
-    padding: 3px;
-    border: 1px solid @kanso_border;
-    border-radius: 20px;
-    background: alpha(black, 0.12);
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.48);
-    transition: background-color 140ms ease-out;
-}
-switch.ku-switch.studio-switch:checked {
-    background-color: @kanso_accent;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.30);
-}
-switch.ku-switch.studio-switch image { color: transparent; -gtk-icon-shadow: none; }
-scale.ku-scale slider, switch.ku-switch.studio-switch slider {
-    min-width: 18px;
-    min-height: 18px;
-    margin: 0;
-    border-radius: 50%;
-    border: 1px solid alpha(black, 0.25);
-    background-color: mix(@studio_key_face, white, 0.15);
-    background-image: linear-gradient(to bottom, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
-    box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35);
-    transition: box-shadow 50ms ease-out;
-}
-/* Keep the cue outside the track so it reads against either fill. */
-@define-color studio_control_focus alpha(@kanso_focus_ring, 0.68);
-window.keyboard-focus switch.ku-switch.studio-switch:focus {
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.48), 0 0 9px 2px @studio_control_focus;
-}
-window.keyboard-focus switch.ku-switch.studio-switch:checked:focus {
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.30), 0 0 9px 2px @studio_control_focus;
-}
-window.keyboard-focus switch.ku-switch.studio-switch:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35);
-}
-switch.ku-switch.studio-switch:active slider,
-switch.ku-switch.studio-switch slider:active {
-    box-shadow: inset 0 1px 2px alpha(black, 0.36), inset 0 0 2px alpha(black, 0.24);
-    transition: none;
-}
-switch.ku-switch.studio-switch:disabled { opacity: 0.48; }
-
-/* A recessed rail and a raised grip. Keep the thumb centered on the value. */
-scale.ku-scale.horizontal { padding: 14px 12px; }
-progressbar.studio-progress trough, .studio-pulse,
-scale.ku-scale.horizontal trough,
-progressbar.studio-progress progress,
-scale.ku-scale.horizontal highlight {
-    min-height: 8px;
-    border: none;
-    border-radius: 8px;
-    background: alpha(black, 0.12);
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.48);
-}
-progressbar.studio-progress progress,
-scale.ku-scale.horizontal highlight {
-    background: @kanso_accent;
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
-}
-scale.ku-scale.horizontal slider {
-    background-image:
-        repeating-linear-gradient(to right, alpha(black, 0.32) 0px, alpha(black, 0.32) 1px,
-            alpha(white, 0.24) 1px, alpha(white, 0.24) 2px, transparent 2px, transparent 4px),
-        linear-gradient(to bottom, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
-    background-size: 10px 8px, 100% 100%;
-    background-position: center;
-    background-repeat: no-repeat;
-}
-window.keyboard-focus scale.ku-scale.horizontal:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @studio_key_lip, 0 2px 3px alpha(black, 0.35),
-                0 0 9px 2px @studio_control_focus;
-}
-scale.ku-scale.horizontal:disabled { opacity: 0.48; }
-.studio-pulse, .studio-arc { color: @kanso_accent; }
+.ku-pulse, .studio-arc { color: @kanso_accent; }
 button.ku-button.progress-toggle { min-width: 4em; }
 
 /* Navigation samples */
@@ -406,9 +170,9 @@ button.ku-button.progress-toggle { min-width: 4em; }
 }
 .file-views.segment-face {
     border-radius: 9px;
-    background-color: @studio_key_face;
+    background-color: @ku_key_face;
     background-image: linear-gradient(to bottom, alpha(white,0.16), transparent 50%, alpha(black,0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @studio_key_lip, 0 2px 3px alpha(black,0.32);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black,0.32);
 }
 .file-views button.ku-button { min-width: 52px; color: @kanso_fg_muted; }
 .file-views button.ku-button:checked { background-color: transparent; color: @kanso_fg; }
@@ -440,9 +204,11 @@ button.ku-button.progress-toggle { min-width: 4em; }
     box-shadow: none;
     transition: none;
 }
+.scroll-sample scrolledwindow.ku-key-target:focus,
 window.keyboard-focus .scroll-sample scrolledwindow:focus { background-image: none; }
+.scroll-sample scrolledwindow.ku-key-target:focus scrollbar.vertical slider,
 window.keyboard-focus .scroll-sample scrolledwindow:focus scrollbar.vertical slider {
-    box-shadow: 0 0 7px 1px @studio_control_focus;
+    box-shadow: 0 0 7px 1px @ku_control_focus;
 }
 
 /* Floating surfaces use the compositor's popup material and CSD shadow margins. */
@@ -495,25 +261,7 @@ menu.float-sample menuitem:hover {
 }
 menu.float-sample separator { margin: 5px 8px; background: @kanso_border; min-height: 1px; }
 
-.dialog-dim { background: alpha(black, 0.26); }
-window.studio.dialog-window.background { background: transparent; border: none; box-shadow: none; }
-.dialog-card {
-    padding: 26px;
-    min-width: 314px;
-    border-radius: 18px;
-    border: 1px solid @kanso_border;
-    background-color: @popover_bg_color;
-    background-image: linear-gradient(160deg, @kanso_control_bg, transparent 70%);
-    color: @kanso_fg;
-    box-shadow: inset 0 1px @kanso_top_bevel;
-}
-.dialog-card.acrylic { background-color: @kanso_bg; }
-.dialog-card button.ku-button { min-width: 76px; }
-.dialog-card.preferences { min-width: 400px; }
-window.dialog-window decoration {
-    border: none; background: transparent; border-radius: 18px; margin: 0;
-    box-shadow: 0 3px 7px alpha(black,0.22);
-}
+.ku-dialog-card.preferences { min-width: 400px; }
 
 .feedback-glass {
     padding: 10px 12px;
@@ -603,7 +351,7 @@ button.ku-button.feedback-task:disabled spinner {
     background-color: @kanso_accent;
     color: @kanso_accent_fg;
 }
-.specialized .studio-editor, spinbutton.session-number {
+.specialized .ku-editor, spinbutton.session-number {
     background-color: @kanso_bg_recessed;
     border: 1px solid @kanso_border;
     border-radius: 10px;
@@ -680,8 +428,9 @@ button.ku-button.date-day.chosen {
 }
 button.ku-button.date-day.chosen:hover { background-color: mix(@kanso_accent,white,0.12); }
 button.ku-button.date-day.chosen:active { background-color: shade(@kanso_accent,0.90); }
+button.ku-button.date-day.chosen.ku-key-target:focus,
 window.keyboard-focus button.ku-button.date-day.chosen:focus {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 8px @studio_key_glow;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 8px @ku_key_glow;
 }
 button.ku-button.color-choice { min-width: 36px; padding: 0; }
 button.ku-button.shortcut-recording { background-color: @kanso_accent_hover; color: @kanso_accent_text; }
@@ -721,6 +470,7 @@ paned.album-split > separator {
         linear-gradient(@kanso_border, @kanso_border) center / 1px 100% no-repeat;
 }
 paned.album-split > separator:hover, paned.album-split > separator:active,
+paned.album-split.ku-key-target:focus > separator,
 window.keyboard-focus paned.album-split:focus > separator {
     background: linear-gradient(@kanso_accent, @kanso_accent) center / 3px 36px no-repeat,
         radial-gradient(ellipse closest-side, @kanso_accent_hover, transparent) center / 13px 70px no-repeat,
@@ -738,3 +488,5 @@ window.keyboard-focus paned.album-split:focus > separator {
 }
 .album-frame.inactive .album-bar, window:backdrop .album-bar { opacity: 0.60; }
 .album-frame.inactive .album-pane, window:backdrop .album-pane { opacity: 0.76; }
+
+.studio .ku-editor:focus, .studio scrolledwindow:focus, .studio expander title { outline: none; }

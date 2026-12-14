@@ -19,6 +19,7 @@ use clap::Parser;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, Box, CssProvider, Settings, StyleContext};
 use kanso_studio_core::{check, Mode, Sources};
+use kanso_ui::focus::{configure_focus, end_edit};
 use kanso_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -138,21 +139,19 @@ struct Args {
 }
 
 fn studio_css(mode: Mode) -> String {
-    let (weight, selected, hover, key_glow, pressed_light, lip, overrides) = match mode {
-        Mode::Light => (600, 0.36, 0.40, 0.40, 0.16, 0.87, ""),
-        Mode::Dark => (500, 0.30, 0.34, 0.30, 0.055, 0.62, DARK_CSS),
+    let (weight, selected, hover) = match mode {
+        Mode::Light => (600, 0.36, 0.40),
+        Mode::Dark => (500, 0.30, 0.34),
     };
+    let components = kanso_ui::stylesheet(mode == Mode::Dark);
     let studio_overrides = match mode {
         Mode::Dark => include_str!("studio-dark.css"),
         Mode::Light => "",
     };
     format!(
-        "{CSS}\n{overrides}\n\
+        "{components}\n\
          @define-color studio_selected alpha(@kanso_accent, {selected});\n\
          @define-color studio_selected_hover alpha(@kanso_accent, {hover});\n\
-         @define-color studio_key_glow alpha(@kanso_focus_ring, {key_glow});\n\
-         @define-color studio_pressed_light alpha(white, {pressed_light});\n\
-         @define-color studio_key_lip shade(@studio_key_face, {lip});\n\
          {STUDIO}\n{studio_overrides}\n\
          list.gradient-list.mist row:selected label.kanso-body, \
          list.gradient-list.mist row:selected label.kanso-body-lg {{ font-weight: {weight}; }}"
@@ -414,145 +413,17 @@ fn zoom() -> Box {
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    view.style_context().add_class("ku-scroll");
     view.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
     view.add(child);
     view
 }
 
-fn text_field(widget: &gtk::Widget) -> bool {
-    widget.is::<gtk::Entry>() || widget.is::<gtk::TextView>()
-}
-
-fn end_edit(window: &gtk::Window, field: &gtk::Widget) {
-    window.set_focus(None::<&gtk::Widget>);
-    if let Some(entry) = field.downcast_ref::<gtk::Entry>() {
-        entry.select_region(entry.position(), entry.position());
-    } else if let Some(label) = field.downcast_ref::<gtk::Label>() {
-        label.select_region(0, 0);
-    } else if let Some(view) = field.downcast_ref::<gtk::TextView>() {
-        if let Some(buf) = view.buffer() {
-            buf.place_cursor(&buf.iter_at_offset(buf.cursor_position()));
-        }
-    }
-}
-
-fn reveals_focus(event: &gdk::EventKey, focused: Option<&gtk::Widget>) -> bool {
-    use gdk::{keys::constants as key, ModifierType as Mod};
-    if event.event_type() != gdk::EventType::KeyPress {
-        return false;
-    }
-    let mods = event.state() & gtk::accelerator_get_default_mod_mask();
-    if matches!(event.keyval(), key::Tab | key::ISO_Left_Tab | key::KP_Tab) {
-        return (mods - Mod::SHIFT_MASK).is_empty();
-    }
-    if focused.is_some_and(|w| text_field(w) || w.style_context().has_class("shortcut-recording")) {
-        return false;
-    }
-    (mods - Mod::SHIFT_MASK - Mod::CONTROL_MASK).is_empty()
-        && matches!(
-            event.keyval(),
-            key::Left
-                | key::Right
-                | key::Up
-                | key::Down
-                | key::Home
-                | key::End
-                | key::Page_Up
-                | key::Page_Down
-                | key::KP_Left
-                | key::KP_Right
-                | key::KP_Up
-                | key::KP_Down
-                | key::KP_Home
-                | key::KP_End
-                | key::KP_Page_Up
-                | key::KP_Page_Down
-        )
-}
-
-fn transfer_focus_cue(from: &gtk::Window, to: &gtk::Window) {
-    let visible = from.gets_focus_visible();
-    if visible {
-        to.style_context().add_class("keyboard-focus");
-    } else {
-        to.style_context().remove_class("keyboard-focus");
-    }
-    to.set_focus_visible(visible);
-}
-
-fn configure_focus(window: &gtk::Window) -> gtk::GestureMultiPress {
-    if let Some(parent) = window.transient_for() {
-        transfer_focus_cue(&parent, window);
-    } else {
-        window.set_focus_visible(false);
-    }
-    // GTK may reveal focus on either half of any keystroke. Filter only
-    // transitions into keyboard mode so an existing cue survives typing.
-    window.connect_focus_visible_notify(|window| {
-        if !window.gets_focus_visible() || window.style_context().has_class("keyboard-focus") {
-            return;
-        }
-        let Some(event) = gtk::current_event().and_then(|e| e.downcast::<gdk::EventKey>().ok())
-        else {
-            return;
-        };
-        if !reveals_focus(&event, window.focused_widget().as_ref()) {
-            window.set_focus_visible(false);
-        }
-    });
-    window.connect_focus_visible_notify(|window| {
-        let style = window.style_context();
-        if window.gets_focus_visible() {
-            style.add_class("keyboard-focus");
-        } else {
-            style.remove_class("keyboard-focus");
-        }
-        // The focused row may not change when the input method changes.
-        window.queue_draw();
-    });
-
-    // Observe the press before a child consumes it. Keep GTK focus and leave
-    // the sequence unclaimed so dragging the thumb or selecting a row works.
-    let pointer = gtk::GestureMultiPress::new(window);
-    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
-    pointer.set_button(0);
-    let weak = window.downgrade();
-    pointer.connect_pressed(move |_, _, x, y| {
-        if let Some(window) = weak.upgrade() {
-            window.set_focus_visible(false);
-            // A modal dialog keeps its active field on background clicks.
-            if window.default_widget().is_some() {
-                return;
-            }
-            if let Some(field) = window.focused_widget().filter(|w| {
-                text_field(w)
-                    || w.downcast_ref::<gtk::Label>()
-                        .is_some_and(|l| l.is_selectable())
-            }) {
-                let inside = window
-                    .translate_coordinates(&field, x as i32, y as i32)
-                    .is_some_and(|(x, y)| {
-                        x >= 0
-                            && y >= 0
-                            && x < field.allocated_width()
-                            && y < field.allocated_height()
-                    });
-                if !inside {
-                    end_edit(&window, &field);
-                }
-            }
-        }
-    });
-    pointer
-}
-
 fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::ListBox, gtk::Stack) {
     let layout = row();
     layout.set_spacing(0);
-    let sidebar = styled(column(SECTION), "studio-sidebar");
-    sidebar.set_width_request(244);
-    gradients::sidebar_fade(&sidebar);
-    let brand = styled(row(), "studio-brand");
+    let sidebar = sidebar(244);
+    let brand = styled(row(), "ku-brand");
     brand.add(&pages::mark());
     brand.add(&label("Kanso Studio", "kanso-subtitle"));
     sidebar.add(&brand);
@@ -561,23 +432,13 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
         .collect::<Vec<_>>();
     let index = pages().position(|p| p.0 == page).unwrap();
     let nav = crate::focus::choices(&items, index);
-    // Native list headers leave row indices, keyboard navigation and the
-    // single selection shared by all six sections intact.
-    nav.set_header_func(Some(std::boxed::Box::new(|row, previous| {
-        let (id, _, _) = pages().nth(row.index() as usize).unwrap();
-        if let Some((name, _)) = SECTIONS.iter().find(|(_, group)| group[0].0 == id) {
-            let heading = label(name, "kanso-caption-strong ku-muted");
-            heading.set_margin_start(12);
-            heading.set_margin_bottom(5);
-            if previous.is_some() {
-                heading.set_margin_top(16);
-            }
-            if let Some(a) = heading.accessible() {
-                a.set_role(gtk::atk::Role::Heading);
-            }
-            row.set_header(Some(&heading));
-        }
-    })));
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for &(title, group) in SECTIONS {
+        groups.push((start, title));
+        start += group.len() as i32;
+    }
+    sidebar_headers(&nav, groups);
     let rail = scroll(&nav);
     rail.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     sidebar.pack_start(&rail, true, true, 0);
@@ -702,7 +563,7 @@ mod tests {
     fn extruded_glow_strength_by_theme() {
         for (mode, alpha) in [(Mode::Light, "0.4"), (Mode::Dark, "0.3")] {
             assert!(studio_css(mode).contains(&format!(
-                "@define-color studio_key_glow alpha(@kanso_focus_ring, {alpha});"
+                "@define-color ku_key_glow alpha(@kanso_focus_ring, {alpha});"
             )));
         }
     }
@@ -1887,10 +1748,12 @@ mod tests {
         }
         send_key(KeyPress, key::Tab, none);
         assert!(volume.has_visible_focus());
+        assert!(volume.style_context().has_class("ku-key-target"));
         assert!(window.style_context().has_class("keyboard-focus"));
         pointer.emit_by_name::<()>("pressed", &[&1i32, &0f64, &0f64]);
         assert!(volume.has_focus());
         assert!(!volume.has_visible_focus());
+        assert!(!volume.style_context().has_class("ku-key-target"));
         assert!(!window.style_context().has_class("keyboard-focus"));
         send_key(KeyPress, key::Right, none);
         assert!(volume.has_visible_focus());

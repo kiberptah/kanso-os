@@ -1740,7 +1740,9 @@ static void connect_live_context_locked(KansoSoundBridge *b) {
         return;
     }
     pa_context_set_state_callback(b->ctx, on_live_context_state, b);
-    if (pa_context_connect(b->ctx, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0) {
+    /* The state callback can report PA_CONTEXT_FAILED synchronously, release
+     * the context and schedule the reconnect before connect() returns. */
+    if (pa_context_connect(b->ctx, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0 && b->ctx) {
         pa_context_set_state_callback(b->ctx, NULL, NULL);
         pa_context_unref(b->ctx);
         b->ctx = NULL;

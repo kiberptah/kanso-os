@@ -1148,9 +1148,18 @@ impl EditableSlider {
         decimals: usize,
         unit: Option<&str>,
     ) -> Self {
-        let (row, ctrl, title_label) = make_setting_row_with_label(title, description);
+        let quiet = card.style_context().has_class("ku-settings");
+        let (row, ctrl, title_label) = if quiet {
+            quiet_setting_row_with_label(title, description)
+        } else {
+            make_setting_row_with_label(title, description)
+        };
 
-        let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
+        let scale = if quiet {
+            kanso_ui::range(min, max, step, title)
+        } else {
+            Scale::with_range(Orientation::Horizontal, min, max, step)
+        };
         scale.set_draw_value(false);
         scale.set_width_request(SLIDER_TRACK_WIDTH);
         scale.set_hexpand(false);
@@ -1742,7 +1751,9 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
         sub_lbl.style_context().add_class("kanso-page-subtitle");
         header.pack_start(&sub_lbl, false, false, 0);
     }
-    outer.pack_start(&header, false, false, 4);
+    if !title.is_empty() || !subtitle.is_empty() {
+        outer.pack_start(&header, false, false, 4);
+    }
 
     clamp.add(&outer);
     scrolled.add(&clamp);
@@ -1781,29 +1792,18 @@ pub fn make_page_scaffold_with_undo(
     let status_lbl = Label::new(Some(initial_status));
     status_lbl.set_halign(Align::Start);
     status_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    status_lbl.style_context().add_class("kanso-micro-strong");
+    status_lbl.style_context().add_class("kanso-caption");
     status_lbl.style_context().add_class("kanso-status-ok");
 
     let btn_box = GtkBox::new(Orientation::Horizontal, 4);
     btn_box.set_valign(Align::Center);
 
-    let undo_btn = Button::new();
-    let undo_img = Image::from_icon_name(Some("edit-undo-symbolic"), IconSize::Menu);
-    undo_img.set_pixel_size(14);
-    undo_btn.set_image(Some(&undo_img));
-    undo_btn.set_tooltip_text(Some("Undo (Ctrl+Z)"));
-    undo_btn.set_sensitive(false);
-    undo_btn.set_can_focus(false);
-    undo_btn.style_context().add_class("kanso-icon-btn-sm");
-
-    let redo_btn = Button::new();
-    let redo_img = Image::from_icon_name(Some("edit-redo-symbolic"), IconSize::Menu);
-    redo_img.set_pixel_size(14);
-    redo_btn.set_image(Some(&redo_img));
-    redo_btn.set_tooltip_text(Some("Redo (Ctrl+Shift+Z / Ctrl+Y)"));
-    redo_btn.set_sensitive(false);
-    redo_btn.set_can_focus(false);
-    redo_btn.style_context().add_class("kanso-icon-btn-sm");
+    let undo_btn = kanso_ui::icon_button("edit-undo-symbolic", "Undo (Ctrl+Z)");
+    let redo_btn = kanso_ui::icon_button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z / Ctrl+Y)");
+    for button in [&undo_btn, &redo_btn] {
+        button.set_sensitive(false);
+        button.set_focus_on_click(false);
+    }
 
     btn_box.pack_start(&undo_btn, false, false, 0);
     btn_box.pack_start(&redo_btn, false, false, 0);
@@ -2289,6 +2289,37 @@ pub fn bind_setting_label_highlights(label: &Label, interactive_roots: &[&Widget
 pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     let (row, right, _) = make_setting_row_with_label(title, description);
     (row, right)
+}
+
+pub fn quiet_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
+    let (row, ctrl, _) = quiet_setting_row_with_label(title, description);
+    (row, ctrl)
+}
+
+fn quiet_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {
+    let (row, name) =
+        kanso_ui::settings::setting_row(title, (!description.is_empty()).then_some(description));
+    name.style_context().add_class("kanso-setting-title");
+    let controls = GtkBox::new(Orientation::Horizontal, 8);
+    controls.set_valign(Align::Center);
+    controls.set_halign(Align::End);
+    bind_setting_label_highlight(&name, &controls);
+    let name_weak = name.downgrade();
+    controls.connect_show(move |group| {
+        let Some(name) = name_weak.upgrade() else {
+            return;
+        };
+        for child in group.children() {
+            if child.is::<Switch>() || child.is::<ComboBox>() || child.is::<Entry>() {
+                child.set_valign(Align::Center);
+                if let Some(a) = child.accessible() {
+                    a.set_name(&name.text());
+                }
+            }
+        }
+    });
+    row.add(&controls);
+    (row, controls, name)
 }
 
 pub fn make_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {

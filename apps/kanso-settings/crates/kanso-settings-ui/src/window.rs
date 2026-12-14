@@ -10,9 +10,8 @@ use gtk::gio::{ApplicationFlags, ApplicationHoldGuard};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Application, ApplicationWindow, Box as GtkBox, CssProvider, IconSize, Image, Label,
-    ListBox, ListBoxRow, Orientation, PolicyType, ScrolledWindow, SelectionMode, Separator, Stack,
-    StackTransitionType,
+    Application, ApplicationWindow, Box as GtkBox, CssProvider, ListBox, ListBoxRow, Orientation,
+    PolicyType, ScrolledWindow, SelectionMode, Stack, StackTransitionType,
 };
 use kanso_settings_core::acrylic::{
     compute_centered_full_height_geometry, present_and_position_process_view, present_process_view,
@@ -26,6 +25,7 @@ use kanso_settings_core::instance::{
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::UTILITY_CATEGORIES;
 use kanso_settings_core::updates::{parse_mirrorlist_snapshot_date, parse_os_pretty_name};
+use kanso_ui as ui;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -174,7 +174,7 @@ impl MainWindowHandle {
             self.suppress_row_select.set(true);
             self.nav_list.select_row(Some(row));
             self.suppress_row_select.set(false);
-            ensure_row_visible_in_scroller(&self.nav_scroll, row);
+            ensure_widget_visible(&self.nav_scroll, row);
         }
         self.stack.set_visible_child_name(&target);
     }
@@ -222,6 +222,10 @@ impl MainWindowHandle {
             self.visible.set(true);
             self.visible_shared.store(true, Ordering::SeqCst);
             self.window.show();
+            if let Some(row) = self.nav_list.selected_row() {
+                row.grab_focus();
+                ensure_widget_visible(&self.nav_scroll, &row);
+            }
             self.window.present();
             let visible_check = self.visible.clone();
             let pid = std::process::id();
@@ -252,7 +256,27 @@ impl MainWindowHandle {
         }
 
         if let Some((scroller, target_widget)) = anchor_focus {
+            if let Some(details) = target_widget.downcast_ref::<gtk::Expander>() {
+                details.set_expanded(true);
+            }
             let _ = scroll_to_widget(&scroller, &target_widget);
+            if target == "sound" {
+                // Initial device and stream snapshots change the height above
+                // the anchor. Follow allocations only during the opening glint.
+                let nav = self.nav_generation.clone();
+                let scroll = scroller.downgrade();
+                let id = target_widget.connect_size_allocate(move |widget, _| {
+                    if nav.get() == nav_gen {
+                        if let Some(scroll) = scroll.upgrade() {
+                            scroll_to_widget(&scroll, widget);
+                        }
+                    }
+                });
+                let widget = target_widget.clone();
+                glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                    widget.disconnect(id)
+                });
+            }
 
             // Re-apply scroll once GTK finishes mapping/allocating lazily-built pages;
             // generation-guarded so subsequent navigation or window hide never gets overwritten.
@@ -715,6 +739,8 @@ fn build_main_window(
 
     let window = ApplicationWindow::new(app);
     window.set_title(MAIN_WINDOW_TITLE);
+    let focus = ui::focus::configure_focus(window.upcast_ref());
+    window.connect_destroy(move |_| focus.reset());
     window.set_default_size(DEFAULT_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT);
     window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     window.set_icon_name(Some("preferences-desktop-tweaks"));
@@ -729,22 +755,17 @@ fn build_main_window(
     root.style_context().add_class("kanso-main-shell");
 
     // ── Left Navigation Pane ────────────────────────────────────────────────
-    let nav_pane = GtkBox::new(Orientation::Vertical, 8);
-    nav_pane.set_width_request(NAV_PANE_WIDTH);
+    let nav_pane = ui::sidebar(NAV_PANE_WIDTH);
     nav_pane.set_hexpand(false);
     nav_pane.set_vexpand(true);
-    nav_pane.style_context().add_class("kanso-nav-pane");
-
-    let brand_box = GtkBox::new(Orientation::Vertical, 2);
-    brand_box.set_margin_start(10);
-    brand_box.set_margin_end(8);
-    brand_box.set_margin_top(4);
-    brand_box.set_margin_bottom(6);
-
-    let brand_title = Label::new(Some("Kanso Settings"));
-    brand_title.set_halign(Align::Start);
-    brand_title.style_context().add_class("kanso-subtitle");
-    brand_title.style_context().add_class("kanso-brand-title");
+    let brand = ui::styled(ui::row(), "ku-brand");
+    let icon = ui::styled(ui::icon("preferences-system-symbolic"), "settings-symbol");
+    icon.set_pixel_size(28);
+    brand.add(&icon);
+    let brand_box = ui::column(2);
+    let brand_title = ui::label(MAIN_WINDOW_TITLE, "kanso-subtitle");
+    brand_title.set_line_wrap(true);
+    brand_title.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
 
     let os_name = fs::read_to_string(paths.os_release())
         .ok()
@@ -755,28 +776,24 @@ fn build_main_window(
         .and_then(|s| parse_mirrorlist_snapshot_date(&s));
     let sub_text = match snap {
         Some(d) => format!("{os_name} • {d}"),
-        None => os_name,
+        None => os_name.clone(),
     };
-    let brand_sub = Label::new(Some(&sub_text));
-    brand_sub.set_halign(Align::Start);
+    let brand_sub = ui::label(&os_name, "kanso-caption ku-muted");
     brand_sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    brand_sub.style_context().add_class("kanso-micro");
-    brand_sub.style_context().add_class("kanso-brand-subtitle");
-
-    brand_box.pack_start(&brand_title, false, false, 0);
-    brand_box.pack_start(&brand_sub, false, false, 0);
-    nav_pane.pack_start(&brand_box, false, false, 0);
-
-    let nav_sep = Separator::new(Orientation::Horizontal);
-    nav_pane.pack_start(&nav_sep, false, false, 2);
+    brand_sub.set_max_width_chars(16);
+    brand_sub.set_tooltip_text(Some(&sub_text));
+    brand_box.add(&brand_title);
+    brand_box.add(&brand_sub);
+    brand.pack_start(&brand_box, true, true, 0);
+    nav_pane.add(&brand);
 
     let nav_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     nav_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     nav_scroll.set_vexpand(true);
 
     let nav_list = ListBox::new();
-    nav_list.set_selection_mode(SelectionMode::Single);
-    nav_list.style_context().add_class("kanso-nav-list");
+    nav_list.set_selection_mode(SelectionMode::Browse);
+    nav_list.style_context().add_class("ku-choices");
     nav_scroll.add(&nav_list);
     nav_pane.pack_start(&nav_scroll, true, true, 0);
 
@@ -793,128 +810,55 @@ fn build_main_window(
     let mut page_rows: HashMap<String, ListBoxRow> = HashMap::new();
     let mut row_to_page: HashMap<i32, String> = HashMap::new();
 
-    // Section 1: Personalization
-    add_section_header(&nav_list, "PERSONALIZATION");
-    add_category_row(
-        &nav_list,
+    let mut groups = Vec::new();
+    let mut add = |id: &str, text: &str, symbol: &str| {
+        let row = ui::choice_row(symbol, text, "kanso-body");
+        ui::focus::side_mark(&row);
+        nav_list.add(&row);
+        row_to_page.insert(row.index(), id.to_owned());
+        page_rows.insert(id.to_owned(), row);
+    };
+    groups.push((nav_list.children().len() as i32, "Personalization"));
+    add(
         "appearance",
         "Appearance & Acrylic",
         "preferences-desktop-appearance-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
     );
-    add_category_row(
-        &nav_list,
+    add(
         "wallpaper",
         "Wallpaper",
         "preferences-desktop-wallpaper-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
     );
-    add_category_row(
-        &nav_list,
-        "fonts",
-        "Fonts",
-        "preferences-desktop-font-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
+    add("fonts", "Fonts", "preferences-desktop-font-symbolic");
+    add(
         "taskbar",
         "Taskbar",
         "preferences-desktop-multitasking-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
     );
-    add_category_row(
-        &nav_list,
-        "workspaces",
-        "Workspaces",
-        "view-grid-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-
-    // Section 2: Hardware & Desktop
-    add_section_header(&nav_list, "HARDWARE & DESKTOP");
-    add_category_row(
-        &nav_list,
-        "displays",
-        "Displays",
-        "video-display-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
-        "input",
-        "Input",
-        "input-mouse-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
-        "sound",
-        "Sound",
-        "audio-volume-high-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
-        "bluetooth",
-        "Bluetooth",
-        "bluetooth-active-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
-        "storage",
-        "Storage & Drives",
-        "drive-harddisk-usb-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
+    add("workspaces", "Workspaces", "view-grid-symbolic");
+    groups.push((nav_list.children().len() as i32, "Hardware & desktop"));
+    add("displays", "Displays", "video-display-symbolic");
+    add("input", "Input", "input-mouse-symbolic");
+    add("sound", "Sound", "audio-volume-high-symbolic");
+    add("bluetooth", "Bluetooth", "bluetooth-active-symbolic");
+    add("storage", "Storage & Drives", "drive-harddisk-usb-symbolic");
+    groups.push((nav_list.children().len() as i32, "Tools"));
     for cat in UTILITY_CATEGORIES {
-        add_category_row(
-            &nav_list,
-            cat.id,
-            cat.title,
-            cat.icon_name,
-            &mut page_rows,
-            &mut row_to_page,
-        );
+        add(cat.id, cat.title, cat.icon_name);
     }
-
-    // Section 3: System (at bottom)
-    add_section_header(&nav_list, "SYSTEM");
-    add_category_row(
-        &nav_list,
+    groups.push((nav_list.children().len() as i32, "System"));
+    add(
         "language",
         "Language & Region",
         "preferences-desktop-locale-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
     );
-    add_category_row(
-        &nav_list,
-        "time",
-        "Time & Date",
-        "preferences-system-time-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
-    );
-    add_category_row(
-        &nav_list,
+    add("time", "Time & Date", "preferences-system-time-symbolic");
+    add(
         "updates",
         "System Updates",
         "software-update-available-symbolic",
-        &mut page_rows,
-        &mut row_to_page,
     );
+    ui::sidebar_headers(&nav_list, groups);
 
     let pages: Rc<RefCell<HashMap<String, BuiltPage>>> = Rc::new(RefCell::new(HashMap::new()));
     let dirty_pages: Rc<RefCell<HashSet<String>>> = Rc::new(RefCell::new(HashSet::new()));
@@ -984,6 +928,78 @@ fn build_main_window(
                     stack.set_visible_child_name(page_id);
                 }
             }
+        });
+    }
+
+    // The page viewport detaches GTK's default focus scrolling to avoid
+    // jumps after mouse clicks and popups. Reveal keyboard targets explicitly.
+    {
+        let pages = Rc::downgrade(&pages);
+        let active_page = Rc::downgrade(&active_page);
+        window.connect_set_focus(move |win, focused| {
+            if !win.gets_focus_visible() {
+                return;
+            }
+            let (Some(pages), Some(active), Some(widget)) =
+                (pages.upgrade(), active_page.upgrade(), focused)
+            else {
+                return;
+            };
+            let pages = pages.borrow();
+            if let Some(page) = pages.get(&*active.borrow()) {
+                if widget.is_ancestor(&page.scroller) {
+                    ensure_widget_visible(&page.scroller, widget);
+                }
+            };
+        });
+    }
+
+    // Let GTK handle editing keys and popups. Enter or Right moves from
+    // the sidebar into the open page, as does Tab. Escape returns to its selected row.
+    {
+        let stack = stack.downgrade();
+        let nav = nav_list.downgrade();
+        window.connect_key_press_event(move |win, event| {
+            use gdk::keys::constants as key;
+            let (Some(nav), Some(stack), Some(focused)) =
+                (nav.upgrade(), stack.upgrade(), win.focused_widget())
+            else {
+                return glib::Propagation::Proceed;
+            };
+            if !(event.state() & gtk::accelerator_get_default_mod_mask()).is_empty()
+                || gtk::grab_get_current().is_some()
+                || focused.style_context().has_class("kanso-recording")
+            {
+                return glib::Propagation::Proceed;
+            }
+            let forward = if nav.direction() == gtk::TextDirection::Rtl {
+                key::Left
+            } else {
+                key::Right
+            };
+            if focused.is_ancestor(&nav)
+                && (event.keyval() == forward
+                    || matches!(
+                        event.keyval(),
+                        key::Return | key::KP_Enter | key::Tab | key::KP_Tab
+                    ))
+            {
+                if let Some(page) = stack.visible_child() {
+                    page.child_focus(gtk::DirectionType::TabForward);
+                }
+                return glib::Propagation::Stop;
+            }
+            if event.keyval() == key::Escape
+                && focused.is_ancestor(&stack)
+                && !focused.is::<gtk::Entry>()
+                && !focused.is::<gtk::TextView>()
+            {
+                if let Some(row) = nav.selected_row() {
+                    row.grab_focus();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         });
     }
 
@@ -1140,8 +1156,10 @@ fn build_main_window(
 
     // Show child widgets inside `root_clamp` without mapping the toplevel window yet so hidden
     // daemon startup produces zero flash and zero taskbar entry until `show_and_present()`.
-    root_clamp.show_all();
-    window.add(&root_clamp);
+    let host = gtk::Overlay::new();
+    host.add(&root_clamp);
+    host.show_all();
+    window.add(&host);
 
     MainWindowHandle {
         paths,
@@ -1162,7 +1180,7 @@ fn build_main_window(
     }
 }
 
-fn ensure_row_visible_in_scroller(scroller: &ScrolledWindow, row: &ListBoxRow) {
+fn ensure_widget_visible(scroller: &ScrolledWindow, row: &impl IsA<gtk::Widget>) {
     let Some(scroll_child) = scroller.child() else {
         return;
     };
@@ -1180,7 +1198,13 @@ fn ensure_row_visible_in_scroller(scroller: &ScrolledWindow, row: &ListBoxRow) {
         return;
     }
     let y = y_i32 as f64;
-    let h = (row.allocated_height() as f64).max(32.0);
+    // An expanded disclosure can be taller than the viewport. Only its
+    // heading receives focus and should be revealed.
+    let h = if row.is::<gtk::Expander>() {
+        32.
+    } else {
+        (row.allocated_height() as f64).max(32.)
+    };
     let cur = adj.value();
     let max_val = (upper - page_size).max(0.0);
     if y < cur {
@@ -1188,48 +1212,6 @@ fn ensure_row_visible_in_scroller(scroller: &ScrolledWindow, row: &ListBoxRow) {
     } else if y + h > cur + page_size {
         adj.set_value((y + h - page_size + 6.0).clamp(0.0, max_val));
     }
-}
-
-fn add_section_header(list: &ListBox, title: &str) {
-    let row = ListBoxRow::new();
-    row.set_selectable(false);
-    row.set_activatable(false);
-    row.style_context().add_class("kanso-nav-header-row");
-
-    let lbl = Label::new(Some(title));
-    lbl.set_halign(Align::Start);
-    lbl.style_context().add_class("kanso-overline");
-    lbl.style_context().add_class("kanso-nav-section");
-    row.add(&lbl);
-    list.add(&row);
-}
-
-fn add_category_row(
-    list: &ListBox,
-    id: &str,
-    label: &str,
-    icon_name: &str,
-    page_rows: &mut HashMap<String, ListBoxRow>,
-    row_to_page: &mut HashMap<i32, String>,
-) {
-    let row = ListBoxRow::new();
-    let hbox = GtkBox::new(Orientation::Horizontal, 10);
-
-    let icon = Image::from_icon_name(Some(icon_name), IconSize::Menu);
-    icon.set_pixel_size(16);
-    let lbl = Label::new(Some(label));
-    lbl.set_halign(Align::Start);
-    lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    lbl.style_context().add_class("kanso-title-4");
-
-    hbox.pack_start(&icon, false, false, 0);
-    hbox.pack_start(&lbl, true, true, 0);
-    row.add(&hbox);
-    list.add(&row);
-
-    let idx = row.index();
-    page_rows.insert(id.to_string(), row);
-    row_to_page.insert(idx, id.to_string());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1319,6 +1301,57 @@ mod tests {
         );
     }
 
+    fn assert_live_sound_controls(page: &BuiltPage) {
+        for anchor in ["output", "input", "apps", "routing", "hardware", "advanced"] {
+            assert!(
+                page.anchors[anchor].is_ancestor(&page.scroller),
+                "missing sound#{anchor}"
+            );
+        }
+        let details = page.anchors["advanced"]
+            .downcast_ref::<gtk::Expander>()
+            .unwrap();
+        assert!(!details.is_expanded());
+        details.set_expanded(true);
+        // The layout test keeps the toplevel hidden. Check both the child's
+        // own visibility and its participation in the expanded layout.
+        let child = details.child().unwrap();
+        assert!(child.get_visible() && child.is_child_visible());
+
+        fn count_class(widget: &gtk::Widget, class: &str) -> usize {
+            let count = usize::from(widget.style_context().has_class(class));
+            if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+                return count
+                    + container
+                        .children()
+                        .iter()
+                        .map(|w| count_class(w, class))
+                        .sum::<usize>();
+            }
+            count
+        }
+        assert_eq!(count_class(&page.root, "ku-hero"), 2);
+        assert!(count_class(&page.root, "ku-scale") >= 4);
+        assert!(count_class(&page.root, "ku-switch") >= 4);
+        assert!(count_class(&page.root, "ku-dropdown") >= 2);
+
+        // Updating the available devices or the active device from PulseAudio
+        // must not write a second routing change back to the server.
+        let menu = ui::Dropdown::new(&[], "");
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let recorder = changes.clone();
+        menu.connect_selected(move |index, name| {
+            recorder.borrow_mut().push((index, name.to_owned()));
+        });
+        menu.set_options(&["USB".into(), "Headset".into()], "Headset");
+        assert_eq!(menu.button.active(), Some(1));
+        menu.set_label_quiet("USB");
+        menu.set_options(&["HDMI".into(), "USB".into()], "USB");
+        assert!(changes.borrow().is_empty());
+        menu.button.set_active(Some(0));
+        assert_eq!(*changes.borrow(), [(0, "HDMI".to_owned())]);
+    }
+
     #[test]
     fn no_settings_page_forces_window_minimum_size_above_baseline() {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
@@ -1359,6 +1392,23 @@ mod tests {
             page_ids.push(cat.id.to_string());
         }
 
+        assert_eq!(handle.nav_list.children().len(), page_ids.len());
+        let headings: Vec<_> = (0..page_ids.len() as i32)
+            .filter_map(|index| {
+                handle
+                    .nav_list
+                    .row_at_index(index)?
+                    .header()?
+                    .downcast::<gtk::Label>()
+                    .ok()
+            })
+            .map(|header| header.text().to_string())
+            .collect();
+        assert_eq!(
+            headings,
+            ["Personalization", "Hardware & desktop", "Tools", "System"]
+        );
+
         let nav_min_w = handle
             .nav_scroll
             .parent()
@@ -1372,6 +1422,13 @@ mod tests {
                 "failed to build {page_id}"
             );
             handle.select_page(page_id, true);
+            assert_eq!(
+                handle.nav_list.selected_row().as_ref(),
+                handle.page_rows.get(page_id)
+            );
+            if page_id == "sound" {
+                assert_live_sound_controls(&handle.pages.borrow()[page_id]);
+            }
             let (win_min_w, _) = handle.window.preferred_width();
             let (win_min_h, _) = handle.window.preferred_height();
             let content_min_w = handle
@@ -1419,6 +1476,9 @@ mod tests {
         // letting either column drift to the screen edge.
         let top_clamp = handle
             .window
+            .child()
+            .and_downcast::<gtk::Overlay>()
+            .expect("the modal backdrop must cover both panes")
             .child()
             .and_then(|c| c.downcast::<KansoClamp>().ok())
             .expect("main window child must be top-level KansoClamp");
@@ -1471,7 +1531,7 @@ mod tests {
         // Verify KansoClamp centers at MAX_PAGE_CONTENT_WIDTH on wide allocations and shrinks cleanly below it.
         let clamp_probe = KansoClamp::new(MAX_PAGE_CONTENT_WIDTH);
         let probe_child = GtkBox::new(Orientation::Vertical, 0);
-        let wide_lbl = Label::new(Some(&"Settings description word ".repeat(60)));
+        let wide_lbl = gtk::Label::new(Some(&"Settings description word ".repeat(60)));
         wide_lbl.set_line_wrap(true);
         probe_child.pack_start(&wide_lbl, false, false, 0);
         clamp_probe.add(&probe_child);

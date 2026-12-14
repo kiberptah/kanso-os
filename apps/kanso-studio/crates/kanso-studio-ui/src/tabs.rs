@@ -173,7 +173,7 @@ pub fn page() -> gtk::Box {
     toolbar.pack_start(&title, true, true, 0);
     toolbar.add(&well);
     page.add(&tabs);
-    let panel = styled(column(18), "ku-panel studio-hero");
+    let panel = styled(column(18), "ku-panel ku-hero");
     panel.add(&toolbar);
     panel.add(&grid);
     page.add(&panel);

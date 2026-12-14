@@ -23,19 +23,26 @@ Experiments keeps the alternative treatments available for comparison.
 | Light shadows | Surfaces → Floating surfaces | Check Details and the actions menu over the photo. Strong elevation starts off and remains available to compare. |
 | Grouped sidebar | Start on Sound and move down the sidebar | Examples comes first, followed by Foundations, Controls, Navigation, Surfaces and Experiments. All 22 page IDs still work. |
 
-## Open questions before reuse
+## First production use
+
+Settings uses the approved sidebar and the Quiet Sound layout. The shared
+library supplies keyboard cues, switches, grooved scales, extruded indicators,
+rows, dropdowns and floating confirmations. The gallery still owns the
+experiments. Compare **Settings → Sound** with **Studio → Sound** and check
+the mixer, routing and hardware through **Jump to** in Settings.
+
+## Open questions
 
 | Priority | Choice | Recommendation and trade-off |
 | --- | --- | --- |
-| 1 | Shared controls | Graduate keyboard cues, the recessed switch, grooved slider and chosen indicators together. Test a small consumer with only the shared layers. Pilot Sound in Settings, then Volume. Keep page traversal and sample data local to Studio. |
+| 1 | Volume | Check the flyout's compact layout, pointer targets and keyboard behavior against the shared Sound controls. Preserve quick access to the default device. |
 | 1 | Interactive floating content | Keep native menus for commands and the interactive volume popover for controls. Details currently uses a read-only panel in a menu to get a separate blur surface. Prototype a focusable popup on Wayfire if interactive content also needs independent blur. Verify outside clicks, Escape, focus return and assistive technology before adopting it. |
 | 2 | Status color | Promote information, success and warning colors to theme roles when a second app adopts them. Keep icon and text cues as well as color. |
 | 2 | Calendar commitment | Keep immediate selection in this inline, reversible example. For a form where browsing could submit a change, separate the browsed month from the value committed by choosing a day or applying the form. |
 
 ## Page review
 
-The changes below are in Studio and its local GTK library. They leave the
-desktop theme, Settings and Volume unchanged.
+These findings describe the original Studio review, before the Settings migration.
 
 | Page | Finding and disposition |
 | --- | --- |

@@ -4,7 +4,9 @@ An optional GTK3 reference app for the design system. Show real, reusable
 kanso-ui controls, compositions with synthetic data, and the difference between
 dense and quiet controls. The app starts on Sound. All controls are local
 examples. Never change audio, desktop settings, user files, or other processes.
-No production app migration or global theme installation belongs in this phase.
+The GTK3 library in `crates/kanso-ui` also serves Kanso Settings. The
+gallery keeps all synthetic state, comparison variants and experiments in
+`kanso-studio-ui`. Installing the gallery remains optional.
 
 ## CLI
 
@@ -29,6 +31,21 @@ No production app migration or global theme installation belongs in this phase.
    remain in sync with the last valid rules. Fix the rule without restarting.
 5. Exercise the gallery at 1280 × 720 and inspect scrolling at large text
    sizes. No page needs a running audio server. Studio stays off the ISO list.
+
+## Shared controls
+
+The library owns the Quiet setting rows, device summary, disclosure,
+navigation rows and sidebar fade. It also supplies button roles, entries,
+live dropdowns, recessed switches, grooved scales, B extruded checkboxes
+and radios, the floating modal and keyboard focus behavior. Scope these
+styles to shared classes. Keep gradients and the other indicator variants
+available for comparison in Studio.
+
+After a library change, test both workspaces and stage both packages.
+A live dropdown must allow silent option and value updates. A floating
+modal must restore its opener and release the dim layer when the parent
+hides. Compare Sound in the gallery with `kanso-settings --page sound`
+in both themes. Only Settings connects to the audio server.
 
 ## Test commands
 

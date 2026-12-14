@@ -11,7 +11,7 @@ use std::fs;
 
 const APP_CSS_BODY: &str = r#"
 window.kanso-settings-window {
-    background-color: @kanso_bg;
+    background: @kanso_bg;
     color: @kanso_fg;
 }
 
@@ -29,64 +29,10 @@ window.kanso-dropdown-popup-window.background {
     box-shadow: none;
 }
 
-.kanso-nav-pane {
-    background-color: @kanso_bg_elevated;
-    border-right: 1px solid @kanso_border;
-    padding: 14px 10px 14px 10px;
-}
-
-.kanso-main-shell.kanso-main-shell-clamped .kanso-nav-pane {
-    box-shadow: inset 1px 0 0 @kanso_border;
-}
-
-.kanso-main-shell.kanso-main-shell-clamped .kanso-content-pane,
-.kanso-main-shell.kanso-main-shell-clamped .kanso-undo-footer {
-    box-shadow: inset -1px 0 0 @kanso_border;
-}
-
-.kanso-brand-title {
-    color: @kanso_fg;
-}
-
-.kanso-brand-subtitle {
-    color: @kanso_fg_muted;
-}
-
-.kanso-nav-section {
-    color: @kanso_fg_muted;
-    margin-top: 12px;
-    margin-bottom: 4px;
-    margin-left: 10px;
-}
-
-list.kanso-nav-list {
-    background-color: transparent;
-}
-
-list.kanso-nav-list row {
-    border-radius: 8px;
-    padding: 8px 10px;
-    margin: 2px 0;
-    background-color: transparent;
-    color: @kanso_fg;
-}
-
-list.kanso-nav-list row:hover {
-    background-color: @kanso_hover;
-}
-
-list.kanso-nav-list row:selected {
-    background-color: @kanso_active;
-    color: @kanso_fg;
-    font-weight: 600;
-}
-
-list.kanso-nav-list row.kanso-nav-header-row,
-list.kanso-nav-list row.kanso-nav-header-row:hover,
-list.kanso-nav-list row.kanso-nav-header-row:selected {
-    background-color: transparent;
-    padding: 2px 0;
-    margin: 0;
+.settings-symbol { color: @kanso_accent_text; }
+.ku-sidebar viewport, .ku-sidebar scrolledwindow, .kanso-content-pane > viewport {
+    background: transparent;
+    border: 0;
 }
 
 .kanso-content-pane {
@@ -304,10 +250,12 @@ button.kanso-btn-active {
 }
 
 .kanso-undo-footer {
-    background-color: @kanso_bg_elevated;
+    background-color: alpha(@kanso_bg_elevated, 0.6);
     border-top: 1px solid @kanso_border;
     padding: 6px 24px;
 }
+.kanso-undo-footer label.kanso-status-ok { color: @kanso_fg_muted; font-weight: 400; }
+.kanso-undo-footer button.ku-button:disabled { background: transparent; opacity: 0.55; }
 
 button.kanso-icon-btn-sm {
     background-image: none;
@@ -776,25 +724,24 @@ button.kanso-record-btn.kanso-recording {
     padding: 2px 0;
 }
 
-button.kanso-sound-device-row {
-    background-image: none;
-    background-color: @kanso_hover;
-    color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 9px 12px;
-    box-shadow: none;
+.ku-settings .kanso-value-field {
+    min-height: 34px;
+    border-radius: 9px;
+    background: @kanso_bg_recessed;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
 }
-
-button.kanso-sound-device-row:hover {
-    border-color: @kanso_border_hi;
-    background-color: @kanso_active;
+.ku-settings .kanso-value-field.kanso-value-field-focused {
+    border-color: @kanso_focus_ring;
 }
-
-button.kanso-sound-device-row.kanso-sound-device-active,
-button.kanso-sound-device-row.kanso-sound-device-active:hover {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
+.ku-settings label.kanso-value-badge {
+    border: 0;
+    background: transparent;
+    padding: 0;
+}
+.ku-settings button.ku-button.kanso-display-pill-active,
+.ku-settings button.ku-button.kanso-btn-active {
+    background: @kanso_active;
+    color: @kanso_accent_text;
 }
 
 .kanso-sound-devices-loading {
@@ -815,32 +762,11 @@ button.kanso-sound-device-row.kanso-sound-device-active:hover {
 }
 
 .kanso-sound-app-row {
-    background-color: @kanso_hover;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 10px 12px;
+    padding: 8px 0;
 }
 
-button.kanso-sound-mute-btn {
-    background-image: none;
-    background-color: @kanso_hover;
-    color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    padding: 4px 6px;
-    min-width: 28px;
-    min-height: 28px;
-    box-shadow: none;
-}
-
-button.kanso-sound-mute-btn:hover {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
-}
-
-button.kanso-sound-mute-btn.kanso-sound-mute-active {
+button.ku-button.kanso-sound-mute-active {
     background-color: @kanso_urgent_subtle;
-    border-color: @kanso_urgent_edge;
     color: @kanso_urgent;
 }
 
@@ -848,12 +774,7 @@ button.kanso-sound-mute-btn.kanso-sound-mute-active {
     background-color: transparent;
 }
 
-.kanso-sound-route-row {
-    background-color: @kanso_hover;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 9px 12px;
-}
+.kanso-sound-route-row { padding: 8px 0; }
 
 .kanso-sound-hw-row {
     border: 1px solid transparent;
@@ -881,34 +802,8 @@ button.kanso-sound-mute-btn.kanso-sound-mute-active {
     padding: 8px 10px;
 }
 
-button.kanso-sound-test-ch-btn {
-    background-image: none;
-    background-color: @kanso_hover;
-    color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 6px;
-    padding: 3px 7px;
-    min-height: 24px;
-}
-
-button.kanso-sound-test-ch-btn:hover {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
-}
-
-button.kanso-sound-template-btn {
-    background-image: none;
-    background-color: @kanso_bg_elevated;
-    color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 9px;
+button.ku-button.kanso-sound-template-btn {
     padding: 9px 11px;
-    box-shadow: none;
-}
-
-button.kanso-sound-template-btn:hover {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
 }
 
 .kanso-sound-diag-row {
@@ -947,10 +842,12 @@ pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> Strin
                 .filter(|raw| !raw.trim().is_empty())
         })
         .unwrap_or_else(|| render_geometry_css(20));
-    if inherit_theme_tokens {
-        return format!("{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}");
-    }
     let mode = read_theme_mode(paths);
+    let controls = kanso_ui::stylesheet(mode == ThemeMode::Dark);
+    let app = format!("{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}\n{controls}");
+    if inherit_theme_tokens {
+        return app;
+    }
     let (skel_tokens_path, active_tokens_file) = match mode {
         ThemeMode::Dark => (
             "/etc/skel/.config/kanso/tokens-dark.css",
@@ -975,7 +872,7 @@ pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> Strin
         })
         .unwrap_or_default();
 
-    format!("{base_tokens}\n{user_tokens}\n{typography_defs}\n{APP_CSS_BODY}\n{geometry_defs}")
+    format!("{base_tokens}\n{user_tokens}\n{app}")
 }
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

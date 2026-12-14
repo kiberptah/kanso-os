@@ -1,0 +1,1 @@
+Kanso Settings now shares its sidebar and Sound controls with Studio. Sound puts the active device and level first, adds a Jump to menu and confirms audio resets. Opening Sound offline and undoing and redoing live audio changes are more reliable.

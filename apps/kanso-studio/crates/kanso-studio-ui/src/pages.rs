@@ -103,39 +103,23 @@ fn devices() -> gtk::ListBox {
 
 fn sound() -> Box {
     let page = settings::page();
-    let panel = styled(column(16), "ku-panel studio-hero");
-    let top = row();
-    let badge = styled(icon(DEVICES[0].0), "studio-badge");
-    badge.set_pixel_size(24);
-    top.add(&badge);
-    let caption = column(3);
-    caption.add(&supporting("Output volume"));
-    let name = label(DEVICES[0].1, "kanso-subtitle");
-    caption.add(&name);
-    top.pack_start(&caption, true, true, 0);
-    panel.add(&top);
-    panel.add(&volume());
-    page.add(&panel);
+    let summary = settings::Summary::new("Output volume", DEVICES[0].1, DEVICES[0].0);
+    summary.panel.add(&volume());
+    page.add(&summary.panel);
     let devices = devices();
     devices.connect_row_selected(move |_, item| {
         if let Some(item) = item {
             let (symbol, text) = DEVICES[item.index() as usize];
-            badge.set_from_icon_name(Some(symbol), gtk::IconSize::Dialog);
-            name.set_text(text);
+            summary.set_device(symbol, text);
         }
     });
     page.add(&group("Output device", &devices));
     let options = column(GAP);
     options.add(&preference("System sounds", &toggle(true)));
-    let advanced = gtk::Expander::new(None);
-    advanced.set_label_widget(Some(&label("Advanced", "kanso-body-lg")));
     let extra = column(GAP);
-    extra.set_margin_top(GAP);
     extra.add(&preference("Balance", &slider(50., "Balance")));
     extra.add(&preference("Mono audio", &toggle(false)));
-    advanced.add(&extra);
-    crate::focus::side_mark(&advanced);
-    options.add(&advanced);
+    options.add(&settings::disclosure("Advanced", &extra));
     page.add(&options);
     page.add(&supporting("Preview only. System settings stay unchanged."));
     page
@@ -356,7 +340,7 @@ fn buttons() -> Box {
             }
             if flag == gtk::StateFlags::FOCUSED {
                 // Show the real action cue without adding a tab stop.
-                b.style_context().add_class("studio-focus-sample");
+                b.style_context().add_class("ku-focus-sample");
             } else if flag == gtk::StateFlags::INSENSITIVE {
                 b.set_sensitive(false);
             } else {
@@ -378,7 +362,7 @@ fn buttons() -> Box {
 fn inputs() -> Box {
     let page = settings::page();
     let form = column(GAP);
-    let device = styled(gtk::Entry::new(), "ku-entry kanso-body");
+    let device = kanso_ui::entry();
     device.set_text("Studio headphones");
     let name = column(3);
     name.add(&field("Name", &device));
@@ -530,7 +514,7 @@ fn lab(buffer: &TextBuffer) -> Box {
     edit.add(&supporting("Try a rule here, then visit any page. Changes stay inside Studio and disappear when you close it."));
     let editor = styled(
         gtk::TextView::with_buffer(buffer),
-        "studio-editor kanso-monospace",
+        "ku-editor kanso-monospace",
     );
     editor.set_wrap_mode(gtk::WrapMode::WordChar);
     if let Some(a) = editor.accessible() {

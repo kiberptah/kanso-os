@@ -2,3 +2,15 @@
 @define-color ku_primary_fill mix(@kanso_accent, black, 0.08);
 @define-color ku_primary_hover mix(@kanso_accent, white, 0.54);
 @define-color ku_primary_press mix(@kanso_accent, black, 0.19);
+
+@define-color ku_key_glow alpha(@kanso_focus_ring, 0.3);
+@define-color ku_pressed_light alpha(white, 0.055);
+@define-color ku_key_lip shade(@ku_key_face, 0.62);
+.ku-extruded.ku-indicator check, .ku-extruded.ku-indicator radio {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.24);
+    border-color: alpha(black, 0.60);
+}
+.ku-indicator:disabled radio {
+    background: alpha(@kanso_fg, 0.10);
+    border-color: transparent;
+}

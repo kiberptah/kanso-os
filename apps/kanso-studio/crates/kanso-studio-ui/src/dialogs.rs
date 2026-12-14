@@ -1,6 +1,8 @@
 //! Floating modal dialogs for the simulated photo. Wayfire blurs each window.
 use crate::settings::{preference, toggle};
-use gtk::{gdk, glib, prelude::*};
+#[cfg(test)]
+use gtk::gdk;
+use gtk::prelude::*;
 use kanso_ui::*;
 use std::{cell::Cell, rc::Rc};
 
@@ -60,20 +62,7 @@ pub fn page() -> gtk::Box {
 }
 
 fn show(opener: &gtk::Button, acrylic: bool, example: Example, photo: &Photo) {
-    let parent = opener
-        .toplevel()
-        .unwrap()
-        .downcast::<gtk::Window>()
-        .unwrap();
-    let host = parent.child().unwrap().downcast::<gtk::Overlay>().unwrap();
-    let gallery = host.child().unwrap();
-    let shade = styled(gtk::EventBox::new(), "dialog-dim");
-    host.add_overlay(&shade);
-    gallery.set_sensitive(false);
-    let card = styled(column(SECTION), "dialog-card");
-    if acrylic {
-        card.style_context().add_class("acrylic");
-    }
+    let card = dialog::card(acrylic);
     let (heading, action) = match example {
         Example::Rename => ("Rename photo", "Rename"),
         Example::Delete => ("Delete photo?", "Delete"),
@@ -112,7 +101,7 @@ fn show(opener: &gtk::Button, acrylic: bool, example: Example, photo: &Photo) {
             });
         }
         Example::Rename => {
-            let entry = styled(gtk::Entry::new(), "ku-entry kanso-body");
+            let entry = kanso_ui::entry();
             if let Some(a) = entry.accessible() {
                 a.set_name("File name");
             }
@@ -160,73 +149,15 @@ fn show(opener: &gtk::Button, acrylic: bool, example: Example, photo: &Photo) {
         }
     }
     card.add(&buttons);
-    let window = styled(
-        gtk::Window::new(gtk::WindowType::Toplevel),
-        "studio dialog-window",
+    dialog::present(
+        opener,
+        heading,
+        &card,
+        &cancel,
+        &confirm,
+        example == Example::Delete,
+        &focus,
     );
-    window.set_title(heading);
-    window.set_transient_for(Some(&parent));
-    window.set_modal(true);
-    window.set_destroy_with_parent(true);
-    // An explicit titlebar requests client-side decoration on Wayland.
-    // Keep it hidden because the card already contains the heading.
-    let titlebar = column(0);
-    titlebar.set_no_show_all(true);
-    window.set_titlebar(Some(&titlebar));
-    window.set_resizable(false);
-    window.set_position(gtk::WindowPosition::CenterOnParent);
-    if let Some(visual) = parent.visual() {
-        window.set_visual(Some(&visual));
-    }
-    window.add(&card);
-    let pointer = crate::configure_focus(&window);
-    window.connect_destroy(move |_| pointer.reset());
-    let default = if example == Example::Delete {
-        &cancel
-    } else {
-        &confirm
-    };
-    default.set_can_default(true);
-    window.set_default(Some(default));
-    let quit = cancel.downgrade();
-    window.connect_key_press_event(move |_, e| {
-        if e.keyval() == gdk::keys::constants::Escape {
-            if let Some(button) = quit.upgrade() {
-                button.emit_clicked();
-            }
-            return glib::Propagation::Stop;
-        }
-        glib::Propagation::Proceed
-    });
-    let restore = opener.downgrade();
-    let dim = shade.downgrade();
-    let background = gallery.downgrade();
-    let host = host.downgrade();
-    window.connect_destroy(move |w| {
-        if let Some(parent) = w.transient_for() {
-            crate::transfer_focus_cue(w, &parent);
-        }
-        if let (Some(host), Some(dim)) = (host.upgrade(), dim.upgrade()) {
-            host.remove(&dim);
-        }
-        if let Some(gallery) = background.upgrade() {
-            gallery.set_sensitive(true);
-        }
-        if let Some(opener) = restore.upgrade() {
-            opener.grab_focus();
-        }
-    });
-    for b in [&cancel, &confirm] {
-        let owner = window.downgrade();
-        b.connect_clicked(move |_| {
-            if let Some(w) = owner.upgrade() {
-                w.close();
-            }
-        });
-    }
-    shade.show_all();
-    window.show_all();
-    focus.grab_focus();
 }
 
 #[cfg(test)]
@@ -270,7 +201,7 @@ pub fn verify() {
             let cancel = button(owner.upcast_ref(), "Cancel");
             let card = crate::find::<gtk::Box>(owner.upcast_ref())
                 .into_iter()
-                .find(|b| b.style_context().has_class("dialog-card"))
+                .find(|b| b.style_context().has_class("ku-dialog-card"))
                 .unwrap();
             let style = card.style_context();
             let fill = style
@@ -308,5 +239,15 @@ pub fn verify() {
             assert_eq!(status.text(), original);
         }
     }
+    // A daemon-style parent can be hidden without being destroyed.
+    let opener = button(gallery.upcast_ref(), "Delete");
+    opener.emit_clicked();
+    assert!(!opener.is_sensitive());
+    parent.hide();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    assert!(opener.is_sensitive());
+    assert_eq!(host.children().len(), 1);
     parent.close();
 }
