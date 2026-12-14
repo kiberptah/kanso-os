@@ -26,12 +26,15 @@ removes application locks, resets the compositor or ends the login session.
 
 ## Launch and recovery
 
-Taskbar pins and desktop actions ask the launcher to start the indexed
-desktop entry. A missing launcher or an explicit decline allows a local
-fallback. An uncertain reply cannot trigger a second launch. Early failures
-produce a short notification. Inspect detailed errors locally with
-`journalctl --user -u kanso-launcher.service -b`. Application stderr can
-contain private information, so review it before sharing.
+Taskbar pins and New Window desktop actions ask the launcher to start the
+indexed desktop entry. A missing or unstartable launcher, or an explicit
+decline, allows a local fallback; unresolved applications still fall back
+to executable lookup. An uncertain reply cannot trigger a second launch and
+produces a warning notification instead. Early launch failures also produce
+a short notification. Inspect launcher-side errors locally with
+`journalctl --user -u kanso-launcher.service -b` and taskbar handoff
+warnings with `journalctl --user -u kanso-sfwbar.service -b`. Application
+stderr can contain private information, so review it before sharing.
 
 Before closing a Flatpak, Restart verifies its deployment, instance and
 portal. `kanso-doctor --check-portal` may activate an idle document portal
@@ -61,7 +64,7 @@ From the repository root on Kanso OS, run the following against the installed
 binaries, or substitute the candidate binaries from an extracted package.
 
 ```sh
-python3 -m unittest scripts.tests.test_session_doctor scripts.tests.test_session_isolation
+python3 -m unittest scripts.tests.test_session_doctor scripts.tests.test_session_isolation scripts.tests.test_sfwbar_launch
 scripts/run-isolated-session.py -- python3 scripts/tests/test_document_portal.py /usr/lib/xdg-document-portal
 scripts/run-isolated-session.py -- python3 scripts/tests/test_launcher_session.py /usr/bin
 ```

@@ -210,7 +210,8 @@ fn run_launch(socket: &Path, desktop_id: String, action: Option<String>) -> Exit
         }
         Err(err) => {
             eprintln!("[kanso-launcher] launch could not be confirmed: {err}");
-            ExitCode::FAILURE
+            // Distinct from exit 1 (daemon already notified) so callers can notify without retrying.
+            ExitCode::from(4)
         }
     }
 }
@@ -541,7 +542,7 @@ mod tests {
             }
         });
         assert_eq!(send(), ExitCode::from(3));
-        assert_eq!(send(), ExitCode::FAILURE);
+        assert_eq!(send(), ExitCode::from(4));
         assert_eq!(send(), ExitCode::FAILURE);
         assert_eq!(send(), ExitCode::SUCCESS);
         worker.join().unwrap();

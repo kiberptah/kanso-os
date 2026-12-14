@@ -7,8 +7,11 @@ scripts/run-isolated-session.py -- python3 scripts/tests/test_launcher_session.p
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -106,6 +109,81 @@ def exercise(binaries: Path, runtime: Path):
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=4)
+
+    # Uncertain IPC (accepted request, closed without reply) must exit 4.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(sock))
+        srv.listen(1)
+
+        def drop_reply():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(4096)
+
+        worker = threading.Thread(target=drop_reply, daemon=True)
+        worker.start()
+        client("launch", "--", desktop, expected=4)
+        worker.join(timeout=3)
+    sock.unlink(missing_ok=True)
+
+    # Verify sfwbar's taskbar launch helper notifies on uncertain exit 4 but not exit 1.
+    if shutil.which("cc") and shutil.which("pkg-config"):
+        flags = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "gio-unix-2.0"],
+            capture_output=True, text=True,
+        )
+        if flags.returncode == 0:
+            repo_root = Path(__file__).resolve().parents[2]
+            sys.path.insert(0, str(repo_root))
+            from scripts.tests.test_sfwbar_launch import extract_new_file
+
+            code = extract_new_file(
+                (repo_root / "packages/sfwbar/taskbar-launch.patch").read_text(encoding="utf-8"),
+                "src/appinfo-launch.h",
+            )
+            probe_src = (
+                "#include <gio/gdesktopappinfo.h>\n"
+                "static GDesktopAppInfo *app_info_desktop_resolve(const gchar *a, const gchar *d)"
+                " { (void)a; return g_desktop_app_info_new(d); }\n"
+                "static void exec_cmd(const gchar *c) { (void)c; }\n"
+                "static void exec_launch(GDesktopAppInfo *a) { (void)a; }\n"
+                "static gboolean app_info_launch_desktop_action(GDesktopAppInfo *a, const gchar *act)"
+                " { (void)a; (void)act; return FALSE; }\n"
+                + code
+                + "\nstatic gboolean quit_loop(gpointer loop) { g_main_loop_quit(loop); return G_SOURCE_REMOVE; }\n"
+                "int main(int argc, char **argv) {\n"
+                "  GMainLoop *loop = g_main_loop_new(NULL, FALSE);\n"
+                "  g_assert_true(app_info_launch_app_impl(NULL, argv[1], FALSE));\n"
+                "  g_timeout_add(200, quit_loop, loop);\n"
+                "  g_main_loop_run(loop);\n"
+                "  g_main_loop_unref(loop);\n"
+                "  return 0;\n"
+                "}\n"
+            )
+            probe = runtime / "sfwbar-notify-probe"
+            subprocess.run(
+                ["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", probe, *flags.stdout.split()],
+                input=probe_src, text=True, check=True,
+            )
+            stub_dir = runtime / "stub-bin"
+            stub_dir.mkdir(exist_ok=True)
+            stub = stub_dir / "kanso-launcher"
+            for code_val in (1, 4):
+                stub.write_text(f"#!/bin/sh\nexit {code_val}\n", encoding="utf-8")
+                stub.chmod(0o700)
+                probe_env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}")
+                probe_proc = subprocess.Popen(
+                    [probe, desktop], env=probe_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                )
+                wait_for(lambda p=probe_proc: (received(), p.poll() is not None)[1])
+                assert probe_proc.wait(timeout=1) == 0, probe_proc.stderr.read()
+                received()
+                if code_val == 1:
+                    assert len(messages) == 1, f"unexpected duplicate notify on exit 1: {messages}"
+                else:
+                    wait_for(lambda: (received(), len(messages) == 2)[1])
+                    assert "PRIVATE" not in repr(messages[1]) and "<" not in messages[1][3]
+                    assert "Could not confirm application launch" in messages[1][4]
     print("PASS launcher IPC, socket ownership, desktop actions and sanitized startup failure")
 
 

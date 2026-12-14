@@ -1,11 +1,232 @@
 Launch resolved taskbar entries and new-window desktop actions via the
 Kanso launcher. A failed or interrupted IPC exchange may already have
-started an application, so retry locally only on an explicit decline
-or when the launcher is unavailable.
+started an application, so retry locally only on an explicit decline or
+when the launcher did not run. Notify the user on uncertain IPC failures
+without triggering a duplicate launch.
 
+diff --git a/src/appinfo-launch.h b/src/appinfo-launch.h
+new file mode 100644
+--- /dev/null
++++ b/src/appinfo-launch.h
+@@ -0,0 +1,214 @@
++#ifndef __APPINFO_LAUNCH_H__
++#define __APPINFO_LAUNCH_H__
++
++#include <gio/gdesktopappinfo.h>
++
++typedef struct {
++  GDesktopAppInfo *app;
++  gchar *action;
++  gboolean new_window;
++  gint next_action_index;
++} taskbar_launch_t;
++
++static void app_info_launch_step ( GDesktopAppInfo *app,
++    gboolean new_window, gint start_index );
++
++static gchar *app_info_notify_label ( GDesktopAppInfo *app )
++{
++  const gchar *name = app ? g_app_info_get_name(G_APP_INFO(app)) : NULL;
++  GString *out = g_string_sized_new(64);
++  const gchar *p;
++  gsize count = 0;
++
++  if(name && g_utf8_validate(name, -1, NULL))
++  {
++    for(p = name; *p && count < 80; p = g_utf8_next_char(p))
++    {
++      gunichar c = g_utf8_get_char(p);
++      if(g_unichar_iscntrl(c) || c == '<' || c == '>' || c == '&' ||
++          (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
++        continue;
++      g_string_append_unichar(out, c);
++      count++;
++    }
++  }
++  g_strstrip(out->str);
++  if(!out->str[0])
++    g_string_assign(out, "Application");
++  return g_string_free(out, FALSE);
++}
++
++static void app_info_notify_call_cb ( GObject *source, GAsyncResult *result,
++    gpointer data )
++{
++  g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
++      G_DBUS_CONNECTION(source), result, NULL);
++  (void)data;
++  (void)reply;
++}
++
++static void app_info_notify_bus_cb ( GObject *source, GAsyncResult *result,
++    gpointer data )
++{
++  gchar *label = data;
++  g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, NULL);
++
++  (void)source;
++  if(bus)
++  {
++    GVariantBuilder actions, hints;
++    g_variant_builder_init(&actions, G_VARIANT_TYPE("as"));
++    g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
++    g_dbus_connection_call(bus,
++        "org.freedesktop.Notifications",
++        "/org/freedesktop/Notifications",
++        "org.freedesktop.Notifications",
++        "Notify",
++        g_variant_new("(susssasa{sv}i)",
++          "Kanso Launcher", (guint32)0, "dialog-warning", label,
++          "Could not confirm application launch. Run kanso-doctor if the launcher is unresponsive.",
++          &actions, &hints, (gint32)6000),
++        NULL, G_DBUS_CALL_FLAGS_NONE, 2000, NULL,
++        app_info_notify_call_cb, NULL);
++  }
++  g_free(label);
++}
++
++static void app_info_notify_uncertain_launch ( GDesktopAppInfo *app )
++{
++  g_bus_get(G_BUS_TYPE_SESSION, NULL, app_info_notify_bus_cb,
++      app_info_notify_label(app));
++}
++
++static void app_info_launch_done ( GObject *source, GAsyncResult *result,
++    gpointer data )
++{
++  GSubprocess *child = G_SUBPROCESS(source);
++  taskbar_launch_t *request = data;
++  g_autoptr(GError) error = NULL;
++
++  if(!g_subprocess_wait_finish(child, result, &error))
++  {
++    g_warning("Cannot check kanso-launcher result: %s", error->message);
++    app_info_notify_uncertain_launch(request->app);
++  }
++  else if(!g_subprocess_get_if_exited(child))
++  {
++    g_warning("kanso-launcher terminated without a launch result");
++    app_info_notify_uncertain_launch(request->app);
++  }
++  else
++  {
++    gint status = g_subprocess_get_exit_status(child);
++    if(status == 3)
++    {
++      /* Only the explicit 'unhandled' reply guarantees no app was started. */
++      if(!request->action)
++        exec_launch(request->app);
++      else if(!app_info_launch_desktop_action(request->app, request->action))
++        app_info_launch_step(request->app, request->new_window,
++            request->next_action_index);
++    }
++    else if(!g_subprocess_get_successful(child))
++    {
++      g_warning("kanso-launcher failed with status %d", status);
++      /* Status 1 means the daemon already notified the user about a spawn failure. */
++      if(status != 1)
++        app_info_notify_uncertain_launch(request->app);
++    }
++  }
++
++  g_object_unref(request->app);
++  g_free(request->action);
++  g_free(request);
++}
++
++/* FALSE means kanso-launcher did not run and local fallback is still safe. */
++static gboolean app_info_request_launch ( GDesktopAppInfo *app,
++    const gchar *action, gboolean new_window, gint next_action_index )
++{
++  const gchar *id = g_app_info_get_id(G_APP_INFO(app));
++  g_autofree gchar *action_arg = NULL;
++  const gchar *argv[6];
++  gint argc = 0;
++  g_autoptr(GSubprocess) child = NULL;
++  g_autoptr(GError) error = NULL;
++  taskbar_launch_t *request;
++
++  if(!id || !*id)
++    return FALSE;
++  argv[argc++] = "kanso-launcher";
++  argv[argc++] = "launch";
++  if(action && *action)
++  {
++    action_arg = g_strdup_printf("--action=%s", action);
++    argv[argc++] = action_arg;
++  }
++  argv[argc++] = "--";
++  argv[argc++] = id;
++  argv[argc] = NULL;
++
++  child = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_NONE, &error);
++  if(!child)
++  {
++    if(!g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) &&
++        !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
++      g_warning("Cannot start kanso-launcher: %s", error->message);
++    return FALSE;
++  }
++
++  request = g_new(taskbar_launch_t, 1);
++  request->app = g_object_ref(app);
++  request->action = g_strdup(action);
++  request->new_window = new_window;
++  request->next_action_index = next_action_index;
++  g_subprocess_wait_async(child, NULL, app_info_launch_done, request);
++  return TRUE;
++}
++
++static void app_info_launch_step ( GDesktopAppInfo *app,
++    gboolean new_window, gint start_index )
++{
++  if(new_window)
++  {
++    const gchar *const *actions = g_desktop_app_info_list_actions(app);
++    gint i;
++    for(i = start_index; actions && actions[i]; i++)
++    {
++      if(!g_ascii_strcasecmp(actions[i], "new-window") ||
++          !g_ascii_strcasecmp(actions[i], "new-empty-window"))
++      {
++        if(app_info_request_launch(app, actions[i], TRUE, i + 1) ||
++            app_info_launch_desktop_action(app, actions[i]))
++          return;
++      }
++    }
++  }
++  if(!app_info_request_launch(app, NULL, FALSE, 0))
++    exec_launch(app);
++}
++
++static gboolean app_info_launch_app_impl ( const gchar *app_id,
++    const gchar *desktop_id, gboolean new_window )
++{
++  GDesktopAppInfo *app;
++  gchar *bin;
++
++  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
++  {
++    app_info_launch_step(app, new_window, 0);
++    g_object_unref(app);
++    return TRUE;
++  }
++
++  if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
++  {
++    exec_cmd(bin);
++    g_free(bin);
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
++#endif
+diff --git a/src/appinfo.c b/src/appinfo.c
 --- a/src/appinfo.c
 +++ b/src/appinfo.c
-@@ -642,54 +642,117 @@
+@@ -642,54 +642,22 @@
      if(exec && *exec)
      {
        if(g_desktop_app_info_get_boolean(app, "Terminal"))
@@ -20,108 +241,291 @@ or when the launcher is unavailable.
    g_key_file_unref(kf);
    return launched;
  }
-
-+typedef struct {
-+  GDesktopAppInfo *app;
-+  const gchar *action;  /* Owned by app, from g_desktop_app_info_list_actions(). */
-+} taskbar_launch_t;
-+
-+static void app_info_launch_done ( GObject *source, GAsyncResult *result,
-+    gpointer data )
-+{
-+  GSubprocess *child = G_SUBPROCESS(source);
-+  taskbar_launch_t *request = data;
-+  g_autoptr(GError) error = NULL;
-+
-+  if(!g_subprocess_wait_finish(child, result, &error))
-+    g_warning("Cannot check kanso-launcher result: %s", error->message);
-+  else if(!g_subprocess_get_if_exited(child))
-+    g_warning("kanso-launcher terminated without a launch result");
-+  else if(g_subprocess_get_exit_status(child) == 3)
-+  {
-+    /* Only the explicit 'unhandled' reply guarantees no app was started. */
-+    if(!request->action ||
-+        !app_info_launch_desktop_action(request->app, request->action))
-+      exec_launch(request->app);
-+  }
-+  else if(!g_subprocess_get_successful(child))
-+    g_warning("kanso-launcher failed with status %d",
-+        g_subprocess_get_exit_status(child));
-+
-+  g_object_unref(request->app);
-+  g_free(request);
-+}
-+
-+/* FALSE means the caller can still use the original sfwbar launch path. */
-+static gboolean app_info_request_launch ( GDesktopAppInfo *app,
-+    const gchar *action )
-+{
-+  const gchar *id = g_app_info_get_id(G_APP_INFO(app));
-+  const gchar *argv[] = { "kanso-launcher", "launch", id,
-+      action ? "--action" : NULL, action, NULL };
-+  g_autoptr(GSubprocess) child = NULL;
-+  g_autoptr(GError) error = NULL;
-+  taskbar_launch_t *request;
-+
-+  if(!id || !*id || *id == '-')
-+    return FALSE;
-+  child = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_NONE, &error);
-+  if(!child)
-+  {
-+    if(g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) ||
-+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-+      return FALSE;
-+    g_warning("Cannot start kanso-launcher: %s", error->message);
-+    return TRUE;
-+  }
-+
-+  request = g_new(taskbar_launch_t, 1);
-+  request->app = g_object_ref(app);
-+  request->action = action;
-+  g_subprocess_wait_async(child, NULL, app_info_launch_done, request);
-+  return TRUE;
-+}
+ 
++#include "appinfo-launch.h"
 +
  gboolean app_info_launch_app ( const gchar *app_id,
      const gchar *desktop_id, gboolean new_window )
  {
-   GDesktopAppInfo *app;
-   gchar *bin;
-
-   if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
-   {
-     if(new_window)
-     {
-       const gchar *const *actions = g_desktop_app_info_list_actions(app);
-       gint i;
-       for(i = 0; actions && actions[i]; i++)
-       {
-         if(!g_ascii_strcasecmp(actions[i], "new-window") ||
-             !g_ascii_strcasecmp(actions[i], "new-empty-window"))
-         {
+-  GDesktopAppInfo *app;
+-  gchar *bin;
+-
+-  if( (app = app_info_desktop_resolve(app_id, desktop_id)) )
+-  {
+-    if(new_window)
+-    {
+-      const gchar *const *actions = g_desktop_app_info_list_actions(app);
+-      gint i;
+-      for(i = 0; actions && actions[i]; i++)
+-      {
+-        if(!g_ascii_strcasecmp(actions[i], "new-window") ||
+-            !g_ascii_strcasecmp(actions[i], "new-empty-window"))
+-        {
 -          if(app_info_launch_desktop_action(app, actions[i]))
-+          if(app_info_request_launch(app, actions[i]) ||
-+              app_info_launch_desktop_action(app, actions[i]))
-           {
-             g_object_unref(app);
-             return TRUE;
-           }
-         }
-       }
-     }
+-          {
+-            g_object_unref(app);
+-            return TRUE;
+-          }
+-        }
+-      }
+-    }
 -    exec_launch(app);
-+    if(!app_info_request_launch(app, NULL))
-+      exec_launch(app);
-     g_object_unref(app);
-     return TRUE;
-   }
-
-   if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
-   {
-     exec_cmd(bin);
-     g_free(bin);
-     return TRUE;
-   }
-
-   return FALSE;
+-    g_object_unref(app);
+-    return TRUE;
+-  }
+-
+-  if(app_id && *app_id && (bin = g_find_program_in_path(app_id)) )
+-  {
+-    exec_cmd(bin);
+-    g_free(bin);
+-    return TRUE;
+-  }
+-
+-  return FALSE;
++  return app_info_launch_app_impl(app_id, desktop_id, new_window);
  }
+diff --git a/taskbar-launch-test.c b/taskbar-launch-test.c
+new file mode 100644
+--- /dev/null
++++ b/taskbar-launch-test.c
+@@ -0,0 +1,240 @@
++#include <gio/gdesktopappinfo.h>
++#include <glib/gstdio.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static gboolean released;
++static gint local_app_calls;
++static gint local_action_calls;
++static gint exec_cmd_calls;
++static gboolean resolve_null;
++static gboolean fail_first_action;
++
++static void release ( gpointer data, GObject *obj )
++{
++  (void)data;
++  (void)obj;
++  released = TRUE;
++}
++
++static GDesktopAppInfo *app_info_desktop_resolve ( const gchar *app_id,
++    const gchar *desktop_id )
++{
++  GDesktopAppInfo *app;
++  (void)app_id;
++  if(resolve_null)
++    return NULL;
++  app = g_desktop_app_info_new(desktop_id);
++  g_assert_nonnull(app);
++  g_object_weak_ref(G_OBJECT(app), release, NULL);
++  return app;
++}
++
++static void exec_cmd ( const gchar *cmd )
++{
++  g_assert_nonnull(cmd);
++  exec_cmd_calls++;
++  g_print("exec_cmd\n");
++}
++
++static void exec_launch ( GDesktopAppInfo *app )
++{
++  g_assert_nonnull(app);
++  local_app_calls++;
++  g_print("local app\n");
++}
++
++static gboolean app_info_launch_desktop_action ( GDesktopAppInfo *app,
++    const gchar *action )
++{
++  (void)app;
++  local_action_calls++;
++  if(fail_first_action && g_str_equal(action, "New-Window"))
++  {
++    g_print("local action failed %s\n", action);
++    return FALSE;
++  }
++  g_print("local action %s\n", action);
++  return TRUE;
++}
++
++#include "src/appinfo-launch.h"
++
++static void test_notify_label_sanitization ( void )
++{
++  GKeyFile *kf;
++  GDesktopAppInfo *app;
++  gchar *label;
++  GString *long_name;
++  gint i;
++
++  kf = g_key_file_new();
++  g_key_file_set_string(kf, "Desktop Entry", "Type", "Application");
++  g_key_file_set_string(kf, "Desktop Entry", "Name", "  <b>Bad\n\xe2\x80\xae&Name</b>  ");
++  g_key_file_set_string(kf, "Desktop Entry", "Exec", "/usr/bin/true");
++  app = g_desktop_app_info_new_from_keyfile(kf);
++  g_assert_nonnull(app);
++  label = app_info_notify_label(app);
++  g_assert_cmpstr(label, ==, "bBadName/b");
++  g_free(label);
++  g_object_unref(app);
++
++  g_key_file_set_string(kf, "Desktop Entry", "Name", " \t\n<> ");
++  app = g_desktop_app_info_new_from_keyfile(kf);
++  label = app_info_notify_label(app);
++  g_assert_cmpstr(label, ==, "Application");
++  g_free(label);
++  g_object_unref(app);
++
++  long_name = g_string_new(NULL);
++  for(i = 0; i < 120; i++)
++    g_string_append(long_name, "\xc3\xa4");
++  g_key_file_set_string(kf, "Desktop Entry", "Name", long_name->str);
++  app = g_desktop_app_info_new_from_keyfile(kf);
++  label = app_info_notify_label(app);
++  g_assert_cmpuint(g_utf8_strlen(label, -1), ==, 80);
++  g_free(label);
++  g_object_unref(app);
++  g_string_free(long_name, TRUE);
++  g_key_file_unref(kf);
++}
++
++static void write_desktop ( const gchar *apps_dir, const gchar *id,
++    const gchar *actions )
++{
++  g_autofree gchar *path = g_build_filename(apps_dir, id, NULL);
++  g_autofree gchar *content = g_strdup_printf(
++      "[Desktop Entry]\nType=Application\nName=Test\nExec=/usr/bin/true\n"
++      "Actions=%s;\n"
++      "[Desktop Action New-Window]\nName=New\nExec=/usr/bin/true\n"
++      "[Desktop Action new-empty-window]\nName=Empty\nExec=/usr/bin/true\n",
++      actions);
++  g_assert_true(g_file_set_contents(path, content, -1, NULL));
++}
++
++static void run_case ( const gchar *self_exe, const gchar *mode,
++    const gchar *desktop_id, gboolean new_window, const gchar *actions,
++    const gchar *expected_stdout )
++{
++  g_autofree gchar *tmp = g_dir_make_tmp("kanso-taskbar-launch-XXXXXX", NULL);
++  g_autofree gchar *apps = g_build_filename(tmp, "applications", NULL);
++  g_autofree gchar *launcher = g_build_filename(tmp, "kanso-launcher", NULL);
++  g_autofree gchar *out = NULL;
++  g_autofree gchar *err = NULL;
++  gint wait_status = 0;
++  gchar **env;
++  const gchar *argv[] = { self_exe, "--run", mode, desktop_id,
++      new_window ? "1" : "0", NULL };
++
++  g_assert_nonnull(tmp);
++  g_assert_cmpint(g_mkdir_with_parents(apps, 0700), ==, 0);
++  write_desktop(apps, desktop_id, actions);
++
++  if(g_str_equal(mode, "eacces"))
++  {
++    g_assert_true(g_file_set_contents(launcher, "#!/bin/sh\nexit 0\n", -1, NULL));
++    g_assert_cmpint(g_chmod(launcher, 0644), ==, 0);
++  }
++  else if(!g_str_equal(mode, "missing"))
++    g_assert_cmpint(symlink(self_exe, launcher), ==, 0);
++
++  env = g_get_environ();
++  env = g_environ_setenv(env, "PATH", tmp, TRUE);
++  env = g_environ_setenv(env, "HOME", tmp, TRUE);
++  env = g_environ_setenv(env, "XDG_DATA_HOME", tmp, TRUE);
++  env = g_environ_setenv(env, "XDG_DATA_DIRS", tmp, TRUE);
++  env = g_environ_setenv(env, "XDG_RUNTIME_DIR", tmp, TRUE);
++  env = g_environ_setenv(env, "GIO_USE_VFS", "local", TRUE);
++  env = g_environ_setenv(env, "RESULT", mode, TRUE);
++  env = g_environ_unsetenv(env, "DBUS_SESSION_BUS_ADDRESS");
++  env = g_environ_unsetenv(env, "DISPLAY");
++
++  g_assert_true(g_spawn_sync(tmp, (gchar **)argv, env, G_SPAWN_DEFAULT,
++      NULL, NULL, &out, &err, &wait_status, NULL));
++  g_assert_true(g_spawn_check_wait_status(wait_status, NULL));
++  g_assert_cmpstr(out, ==, expected_stdout);
++
++  g_strfreev(env);
++  g_unlink(launcher);
++  {
++    g_autofree gchar *df = g_build_filename(apps, desktop_id, NULL);
++    g_autofree gchar *ret = g_build_filename(tmp, "returned", NULL);
++    g_unlink(df);
++    g_unlink(ret);
++  }
++  g_rmdir(apps);
++  g_rmdir(tmp);
++}
++
++int main ( int argc, char **argv )
++{
++  if(argc >= 2 && g_str_equal(argv[1], "launch"))
++  {
++    const gchar *res = g_getenv("RESULT");
++    gint i;
++    for(i = 0; i < 1000 && !g_file_test("returned", G_FILE_TEST_EXISTS); i++)
++      g_usleep(1000);
++    if(!g_file_test("returned", G_FILE_TEST_EXISTS))
++      return 127;
++    for(i = 1; i < argc; i++)
++      g_print("arg %s\n", argv[i]);
++    if(g_str_equal(res, "signal"))
++      raise(SIGTERM);
++    if(g_str_equal(res, "decline-first"))
++      return (argc == 5 && g_str_equal(argv[2], "--action=New-Window")) ? 3 : 0;
++    return atoi(res);
++  }
++
++  if(argc >= 5 && g_str_equal(argv[1], "--run"))
++  {
++    if(g_str_equal(argv[2], "decline-first"))
++      fail_first_action = TRUE;
++    g_assert_true(app_info_launch_app_impl("different-app-id", argv[3], atoi(argv[4])));
++    g_assert_true(g_file_set_contents("returned", "", 0, NULL));
++    while(!released)
++      g_main_context_iteration(NULL, TRUE);
++    return 0;
++  }
++
++  test_notify_label_sanitization();
++
++  {
++    g_autofree gchar *self_exe = g_file_read_link("/proc/self/exe", NULL);
++    g_assert_nonnull(self_exe);
++
++    run_case(self_exe, "0", "-weird.desktop", FALSE, "New-Window",
++        "arg launch\narg --\narg -weird.desktop\n");
++    run_case(self_exe, "0", "-weird.desktop", TRUE, "New-Window",
++        "arg launch\narg --action=New-Window\narg --\narg -weird.desktop\n");
++    run_case(self_exe, "missing", "org.example.App.desktop", FALSE, "New-Window",
++        "local app\n");
++    run_case(self_exe, "eacces", "org.example.App.desktop", FALSE, "New-Window",
++        "local app\n");
++    run_case(self_exe, "3", "org.example.App.desktop", FALSE, "New-Window",
++        "arg launch\narg --\narg org.example.App.desktop\nlocal app\n");
++    run_case(self_exe, "decline-first", "org.example.App.desktop", TRUE,
++        "New-Window;new-empty-window",
++        "arg launch\narg --action=New-Window\narg --\narg org.example.App.desktop\n"
++        "local action failed New-Window\n"
++        "arg launch\narg --action=new-empty-window\narg --\narg org.example.App.desktop\n");
++    run_case(self_exe, "decline-first", "org.example.App.desktop", TRUE,
++        "New-Window",
++        "arg launch\narg --action=New-Window\narg --\narg org.example.App.desktop\n"
++        "local action failed New-Window\n"
++        "arg launch\narg --\narg org.example.App.desktop\n");
++    run_case(self_exe, "4", "org.example.App.desktop", FALSE, "New-Window",
++        "arg launch\narg --\narg org.example.App.desktop\n");
++    run_case(self_exe, "signal", "org.example.App.desktop", FALSE, "New-Window",
++        "arg launch\narg --\narg org.example.App.desktop\n");
++  }
++
++  resolve_null = TRUE;
++  g_assert_true(app_info_launch_app_impl("sh", NULL, FALSE));
++  g_assert_cmpint(exec_cmd_calls, ==, 1);
++  g_assert_false(app_info_launch_app_impl("definitely-nonexistent-kanso-bin-xyz", NULL, FALSE));
++
++  return 0;
++}

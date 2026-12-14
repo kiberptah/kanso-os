@@ -67,7 +67,7 @@
 | `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
 | `kanso-launcher hide` | Hide launcher if visible. |
-| `kanso-launcher launch <desktop-id> [--action <action-id>]` | Ask the running daemon to launch an indexed entry or its declared desktop action. Exit 0 means accepted. Exit 3 permits taskbar fallback when the request was never sent or explicitly declined. Other failures must not be retried automatically. |
+| `kanso-launcher launch [--action <action-id>] -- <desktop-id>` | Ask the running daemon to launch an indexed entry or its declared desktop action. Exit 0 means accepted. Exit 1 means the daemon rejected or failed to spawn it (and already notified the user). Exit 3 permits taskbar fallback when the request was never sent or explicitly declined. Exit 4 means the IPC outcome was uncertain (no retry; caller may notify). Other failures must not be retried automatically. |
 | `kanso-launcher reload` | Reload config, Acrylic CSS tokens, taskbar anchor geometry, and `.desktop` index in the running daemon. |
 | `kanso-launcher status [--json]` | Report daemon reachability and visibility state. |
 | `kanso-launcher quit` | Gracefully stop the running daemon. |
