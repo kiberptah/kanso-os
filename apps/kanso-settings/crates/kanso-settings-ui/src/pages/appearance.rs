@@ -192,7 +192,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let tip = format!(
             "{}{}\nLight {} · Dark {}\n{}",
             preset.name(),
-            if preset == AccentPreset::Iris {
+            if preset == AccentPreset::Graphite {
                 " (Default)"
             } else {
                 ""

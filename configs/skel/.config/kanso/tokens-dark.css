@@ -9,13 +9,13 @@
 @define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);
-@define-color kanso_outline      rgba(0, 0, 0, 0.00);
-@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);
+@define-color kanso_outline      rgba(0, 0, 0, 0.16);
+@define-color kanso_shell_outline rgba(0, 0, 0, 0.16);
 @define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);
 @define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.07);
 @define-color kanso_hover        rgba(255, 255, 255, 0.09);
-@define-color kanso_active       rgba(231, 154, 212, 0.24);
-@define-color kanso_accent       #e79ad4;
+@define-color kanso_active       rgba(228, 228, 231, 0.24);
+@define-color kanso_accent       #e4e4e7;
 @define-color kanso_accent_fg    #141414;
 @define-color kanso_fg           #f2f2f2;
 @define-color kanso_fg_muted     #a6a6a6;
@@ -23,7 +23,7 @@
 
 /* Semantic interactive, surface & contrast tokens (zero inline alpha stacking) */
 @define-color kanso_fg_disabled           #777777;
-@define-color kanso_accent_text           #e79ad4;
+@define-color kanso_accent_text           #e4e4e7;
 @define-color kanso_bg_recessed           rgba(0, 0, 0, 0.12);
 @define-color kanso_control_bg            rgba(255, 255, 255, 0.045);
 @define-color kanso_pressed               rgba(255, 255, 255, 0.14);
@@ -35,9 +35,9 @@
 @define-color kanso_tab_selected          rgba(255, 255, 255, 0.105);
 @define-color kanso_tab_selected_inactive rgba(255, 255, 255, 0.076);
 @define-color kanso_shadow                rgba(0, 0, 0, 0.30);
-@define-color kanso_accent_subtle         rgba(231, 154, 212, 0.10);
-@define-color kanso_accent_hover          rgba(231, 154, 212, 0.30);
-@define-color kanso_accent_edge           rgba(231, 154, 212, 0.55);
+@define-color kanso_accent_subtle         rgba(228, 228, 231, 0.10);
+@define-color kanso_accent_hover          rgba(228, 228, 231, 0.30);
+@define-color kanso_accent_edge           rgba(228, 228, 231, 0.55);
 @define-color kanso_urgent_subtle         rgba(248, 113, 113, 0.14);
 @define-color kanso_urgent_hover          rgba(248, 113, 113, 0.22);
 @define-color kanso_urgent_edge           rgba(248, 113, 113, 0.55);
@@ -46,11 +46,11 @@
 @define-color kanso_close_fg              #ffffff;
 
 /* Patched Thunar per-mode translucent selection & hover roles */
-@define-color kanso_thunar_selected_bg          rgba(231, 154, 212, 0.22);
-@define-color kanso_thunar_selected_hover_bg    rgba(231, 154, 212, 0.25);
-@define-color kanso_thunar_selected_bg_backdrop rgba(231, 154, 212, 0.14);
-@define-color kanso_thunar_hover_bg             rgba(231, 154, 212, 0.20);
-@define-color kanso_thunar_hover_bg_backdrop    rgba(231, 154, 212, 0.12);
+@define-color kanso_thunar_selected_bg          rgba(228, 228, 231, 0.22);
+@define-color kanso_thunar_selected_hover_bg    rgba(228, 228, 231, 0.25);
+@define-color kanso_thunar_selected_bg_backdrop rgba(228, 228, 231, 0.14);
+@define-color kanso_thunar_hover_bg             rgba(228, 228, 231, 0.20);
+@define-color kanso_thunar_hover_bg_backdrop    rgba(228, 228, 231, 0.12);
 @define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);
 @define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);
 

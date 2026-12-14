@@ -346,13 +346,13 @@ impl AccentPreset {
             Self::Cobalt => "Crisp focus rings and primary actions",
             Self::Ice => "Cool, airy feel that matches frosted glass refraction",
             Self::Sage => "Low-fatigue productivity; pairs cleanly with muted wallpapers",
-            Self::Iris => {
-                "Default system anchor; refined creative tone without harsh neon saturation"
-            }
+            Self::Iris => "Refined creative tone without harsh neon saturation",
             Self::Rose => "Expressive warmth without triggering \"error red\" reflexes",
             Self::Amber => "Warm metallic glow on dark smoked glass",
             Self::Copper => "Grounded, editorial warmth on neutral desktops",
-            Self::Graphite => "Pure minimalism; lets wallpaper blur supply all the color",
+            Self::Graphite => {
+                "Default system anchor; pure minimalism that lets wallpaper blur supply all the color"
+            }
         }
     }
 
@@ -427,11 +427,11 @@ impl AccentPreset {
             "cobalt" => Some(Self::Cobalt),
             "ice" => Some(Self::Ice),
             "sage" => Some(Self::Sage),
-            "iris" | "default" => Some(Self::Iris),
+            "iris" => Some(Self::Iris),
             "rose" => Some(Self::Rose),
             "amber" => Some(Self::Amber),
             "copper" => Some(Self::Copper),
-            "graphite" => Some(Self::Graphite),
+            "graphite" | "default" => Some(Self::Graphite),
             _ => None,
         }
     }
@@ -452,8 +452,8 @@ impl AccentPreset {
     }
 }
 
-pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Iris.dark_color();
-pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Iris.light_color();
+pub const DEFAULT_ACCENT_DARK: RgbaColor = AccentPreset::Graphite.dark_color();
+pub const DEFAULT_ACCENT_LIGHT: RgbaColor = AccentPreset::Graphite.light_color();
 pub const DEFAULT_ACCENT_COLOR: RgbaColor = DEFAULT_ACCENT_DARK;
 pub const FIXED_OUTLINE_WIDTH: f64 = 1.0;
 pub const DEFAULT_TOP_BEVEL_WIDTH: f64 = 2.0;
@@ -464,7 +464,7 @@ pub const DEFAULT_SHELL_OUTLINE_LIGHT: RgbaColor = RgbaColor::new(0.000, 0.000, 
 pub const DEFAULT_BEVEL_DARK: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.150);
 pub const DEFAULT_BEVEL_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.780);
 pub const DEFAULT_TINT_DARK: RgbaColor = RgbaColor::new(0.000, 0.000, 0.000, 0.000);
-pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(0.965, 0.965, 0.965, 0.060);
+pub const DEFAULT_TINT_LIGHT: RgbaColor = RgbaColor::new(1.000, 1.000, 1.000, 0.060);
 
 // Versioned legacy v1 defaults used exclusively for value-guarded home migration so future
 // palette adjustments never alter v1 -> v2 upgrade detection.
@@ -499,9 +499,9 @@ pub struct AcrylicMaterial {
 pub const DEFAULT_MATERIAL_DARK: AcrylicMaterial = AcrylicMaterial {
     surface_opacity: 0.50,
     inner_surface_opacity: 0.35,
-    kawase_offset: 2.00,
+    kawase_offset: 3.00,
     kawase_iterations: 3,
-    kawase_degrade: 3,
+    kawase_degrade: 2,
     noise_strength: 0.020,
     vibrancy: 0.25,
     contrast: 1.00,
@@ -979,12 +979,12 @@ impl AcrylicConfig {
             window_opacity: 1.00,
             corner_radius: 20,
             shadow_radius: 12,
-            outline_enabled: false,
+            outline_enabled: true,
             outline_dark: DEFAULT_OUTLINE_DARK,
             outline_light: DEFAULT_OUTLINE_LIGHT,
             outline_same_for_both: false,
             shell_outline_enabled: true,
-            shell_outline_follow_window: false,
+            shell_outline_follow_window: true,
             shell_outline_dark: DEFAULT_SHELL_OUTLINE_DARK,
             shell_outline_light: DEFAULT_SHELL_OUTLINE_LIGHT,
             shell_outline_same_for_both: false,
@@ -1685,13 +1685,16 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
 
         if !is_v2 {
             // Legacy v1 home migration from wayfire.ini [blur] and [pixdecor]:
-            // Stock v1 blur values leave each mode at its v2 default; customized v1 shared blur
-            // values migrate to both modes so existing user blur tuning is preserved.
+            // Stock v1 or current active-mode blur values leave each mode at its v2 default;
+            // customized v1 shared blur values migrate to both modes so existing user tuning is preserved.
+            let active_def = AcrylicMaterial::default_for(mode);
             if let Some(v) =
                 get_key(wf_text, "blur", "kawase_offset").and_then(|s| parse_finite_f64(&s))
             {
                 let v = v.clamp(0.0, 10.0);
-                if !approx_eq(v, LEGACY_V1_KAWASE_OFFSET, 0.005) {
+                if !approx_eq(v, LEGACY_V1_KAWASE_OFFSET, 0.005)
+                    && !approx_eq(v, active_def.kawase_offset, 0.005)
+                {
                     cfg.material_dark.kawase_offset = v;
                     cfg.material_light.kawase_offset = v;
                 }
@@ -1700,7 +1703,7 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
                 .and_then(|s| s.trim().parse::<i32>().ok())
             {
                 let v = v.clamp(0, 6);
-                if v != LEGACY_V1_KAWASE_ITERATIONS {
+                if v != LEGACY_V1_KAWASE_ITERATIONS && v != active_def.kawase_iterations {
                     cfg.material_dark.kawase_iterations = v;
                     cfg.material_light.kawase_iterations = v;
                 }
@@ -1709,7 +1712,7 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
                 .and_then(|s| s.trim().parse::<i32>().ok())
             {
                 let v = v.clamp(1, 6);
-                if v != LEGACY_V1_KAWASE_DEGRADE {
+                if v != LEGACY_V1_KAWASE_DEGRADE && v != active_def.kawase_degrade {
                     cfg.material_dark.kawase_degrade = v;
                     cfg.material_light.kawase_degrade = v;
                 }
@@ -4937,9 +4940,9 @@ mod tests {
     fn focused_window_always_stays_opaque_and_defaults_have_shadow_12() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 12);
-        assert!((cfg.active_material().kawase_offset - 2.00).abs() < 1e-6);
+        assert!((cfg.active_material().kawase_offset - 3.00).abs() < 1e-6);
         assert_eq!(cfg.active_material().kawase_iterations, 3);
-        assert_eq!(cfg.active_material().kawase_degrade, 3);
+        assert_eq!(cfg.active_material().kawase_degrade, 2);
         assert!((cfg.active_material().noise_strength - 0.020).abs() < 1e-6);
         assert!((cfg.active_material().surface_opacity - 0.50).abs() < 1e-6);
         assert!((cfg.active_material().inner_surface_opacity - 0.35).abs() < 1e-6);
@@ -5061,7 +5064,7 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf, "pixdecor", "outline_width").as_deref(),
-            Some("0.0")
+            Some("1.0")
         );
 
         let reloaded = load_acrylic_config(&paths);
@@ -5113,14 +5116,14 @@ mod tests {
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let wf_perf = fs::read_to_string(paths.wayfire_ini()).unwrap();
-        // Top bevel keeps overlay_engine enabled even when corners/shadow/outline are 0.
+        // Top bevel & outline keep overlay_engine enabled even when corners/shadow are 0.
         assert_eq!(
             get_key(&wf_perf, "pixdecor", "overlay_engine").as_deref(),
             Some("rounded_corners")
         );
         assert_eq!(
             get_key(&wf_perf, "pixdecor", "outline_width").as_deref(),
-            Some("0.0")
+            Some("1.0")
         );
         let fg = RgbaColor::from_wayfire_str(&get_key(&wf_perf, "pixdecor", "fg_color").unwrap())
             .unwrap();
@@ -5348,17 +5351,24 @@ mod tests {
             assert_eq!(preset.dark_color().contrasting_fg_hex(), dark_fg);
         }
 
-        // Default is Iris adaptive pair
+        // Default is Graphite adaptive pair
         let dark_def = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert_eq!(dark_def.active_accent().to_hex_upper(), "#E79AD4");
-        assert_eq!(dark_def.accent_light.to_hex_upper(), "#6D28D9");
-        assert_eq!(dark_def.active_accent_preset(), Some(AccentPreset::Iris));
+        assert_eq!(dark_def.active_accent().to_hex_upper(), "#E4E4E7");
+        assert_eq!(dark_def.accent_light.to_hex_upper(), "#3F3F46");
+        assert_eq!(
+            dark_def.active_accent_preset(),
+            Some(AccentPreset::Graphite)
+        );
         assert!(!dark_def.accent_same_for_both);
 
         let light_def = AcrylicConfig::kanso_default(ThemeMode::Light);
-        assert_eq!(light_def.active_accent().to_hex_upper(), "#6D28D9");
-        assert_eq!(light_def.accent_dark.to_hex_upper(), "#E79AD4");
-        assert_eq!(light_def.active_accent_preset(), Some(AccentPreset::Iris));
+        assert_eq!(light_def.active_accent().to_hex_upper(), "#3F3F46");
+        assert_eq!(light_def.accent_dark.to_hex_upper(), "#E4E4E7");
+        assert_eq!(
+            light_def.active_accent_preset(),
+            Some(AccentPreset::Graphite)
+        );
+        assert_eq!(AccentPreset::parse("default"), Some(AccentPreset::Graphite));
     }
 
     #[test]
@@ -5573,7 +5583,7 @@ mod tests {
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "outline_width").as_deref(),
-            Some("0.0")
+            Some("1.0")
         );
         assert_eq!(
             get_key(&wf_dark, "pixdecor", "outline_color").as_deref(),
@@ -5605,7 +5615,7 @@ mod tests {
         );
         let dark_tokens = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         assert!(dark_tokens.contains("@define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);"));
-        assert!(dark_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
+        assert!(dark_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.16);"));
         assert!(dark_tokens
             .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.15);"));
         assert!(dark_tokens
@@ -5617,7 +5627,7 @@ mod tests {
         assert!(
             light_tokens.contains("@define-color kanso_bg_popover   rgba(250, 250, 250, 0.92);")
         );
-        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
+        assert!(light_tokens.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.20);"));
         let wf_light = fs::read_to_string(paths.wayfire_ini()).unwrap();
         assert_eq!(
             get_key(&wf_light, "pixdecor", "outline_color").as_deref(),
@@ -5686,16 +5696,16 @@ mod tests {
     #[test]
     fn default_acrylic_settings_match_standard_preset() {
         let dark = AcrylicConfig::kanso_default(ThemeMode::Dark);
-        assert!((dark.active_material().kawase_offset - 2.00).abs() < 1e-6);
+        assert!((dark.active_material().kawase_offset - 3.00).abs() < 1e-6);
         assert_eq!(dark.active_material().kawase_iterations, 3);
-        assert_eq!(dark.active_material().kawase_degrade, 3);
+        assert_eq!(dark.active_material().kawase_degrade, 2);
         assert_eq!(
             dark.active_tint().with_alpha(1.0).to_wayfire_str(),
             "0.000 0.000 0.000 1.000"
         );
         assert!((dark.active_tint().a - 0.00).abs() < 1e-6);
         assert!((dark.active_material().noise_strength - 0.020).abs() < 1e-6);
-        assert_eq!(dark.active_accent_preset(), Some(AccentPreset::Iris));
+        assert_eq!(dark.active_accent_preset(), Some(AccentPreset::Graphite));
         assert_eq!(dark.detect_preset(), Some(AcrylicPreset::Standard));
 
         let light = AcrylicConfig::kanso_default(ThemeMode::Light);
@@ -5704,13 +5714,13 @@ mod tests {
         assert_eq!(light.active_material().kawase_degrade, 3);
         assert_eq!(
             light.active_tint().with_alpha(1.0).to_wayfire_str(),
-            "0.965 0.965 0.965 1.000"
+            "1.000 1.000 1.000 1.000"
         );
         assert!((light.active_tint().a - 0.06).abs() < 1e-6);
         assert!((light.active_material().noise_strength - 0.015).abs() < 1e-6);
         assert!((light.active_material().vibrancy - 0.12).abs() < 1e-6);
         assert!((light.active_material().contrast - 0.96).abs() < 1e-6);
-        assert_eq!(light.active_accent_preset(), Some(AccentPreset::Iris));
+        assert_eq!(light.active_accent_preset(), Some(AccentPreset::Graphite));
         assert_eq!(light.detect_preset(), Some(AcrylicPreset::Standard));
     }
 
@@ -6009,9 +6019,9 @@ mod tests {
         )
         .unwrap();
 
-        // 1. Customize Dark outline & bevel color + opacity (outline starts disabled by default)
+        // 1. Customize Dark outline & bevel color + opacity (outline & bevel start enabled by default)
         let mut cfg = load_acrylic_config(&paths);
-        assert!(!cfg.outline_enabled);
+        assert!(cfg.outline_enabled);
         assert!(cfg.bevel_enabled);
         cfg.outline_enabled = true;
         cfg.set_active_outline_color(RgbaColor::from_hex_str("#3366ff").unwrap());
@@ -6305,7 +6315,7 @@ mod tests {
         assert_eq!(light_cfg.mode, ThemeMode::Light);
         assert!(!light_cfg.bevel_enabled);
         assert!(!light_cfg.outline_enabled);
-        assert_eq!(light_cfg.active_tint().to_hex(), "#f6f6f6");
+        assert_eq!(light_cfg.active_tint().to_hex(), "#ffffff");
         assert!((light_cfg.active_tint().a - 0.06).abs() < 0.01);
         assert!((light_cfg.active_material().surface_opacity - 0.82).abs() < 1e-4);
         assert!((light_cfg.active_material().noise_strength - 0.015).abs() < 1e-4);
@@ -6569,20 +6579,26 @@ mod tests {
         fs::write(paths.tokens_dark_css(), "").unwrap();
         fs::write(paths.tokens_light_css(), "").unwrap();
 
-        // 1. Default values emit mode-appropriate @kanso_shell_outline even when window outline is off.
+        // 1. Default values have Window Outline ON and Shell Outline following Window Outline.
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert!(cfg.shell_outline_enabled);
-        assert!(!cfg.shell_outline_follow_window);
-        assert!(!cfg.outline_enabled);
+        assert!(cfg.shell_outline_follow_window);
+        assert!(cfg.outline_enabled);
         apply_acrylic_config(&paths, &cfg, false).unwrap();
 
         let dark_css = fs::read_to_string(paths.tokens_dark_css()).unwrap();
         let light_css = fs::read_to_string(paths.tokens_light_css()).unwrap();
-        assert!(dark_css.contains("@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);"));
+        assert!(dark_css.contains("@define-color kanso_shell_outline rgba(0, 0, 0, 0.16);"));
         assert!(light_css.contains("@define-color kanso_shell_outline rgba(0, 0, 0, 0.20);"));
-        assert!(dark_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.00);"));
+        assert!(dark_css.contains("@define-color kanso_outline      rgba(0, 0, 0, 0.16);"));
 
-        // 2. Custom independent Shell Outline persists across reload and disabling sets alpha to 0.00.
+        // 2. Switching Follow OFF exposes independent Shell Outline; custom values persist across reload and disabling sets alpha to 0.00.
+        cfg.shell_outline_follow_window = false;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let dark_indep_default = fs::read_to_string(paths.tokens_dark_css()).unwrap();
+        assert!(dark_indep_default
+            .contains("@define-color kanso_shell_outline rgba(255, 255, 255, 0.11);"));
+
         cfg.set_active_shell_outline_color(RgbaColor::from_rgb_u8(0x22, 0x88, 0xEE));
         cfg.set_active_shell_outline_opacity(0.45);
         apply_acrylic_config(&paths, &cfg, false).unwrap();
@@ -6739,11 +6755,26 @@ mod tests {
         assert!((migrated.material_light.noise_strength - 0.015).abs() < 1e-4);
         assert!((migrated.material_light.vibrancy - 0.12).abs() < 1e-4);
         assert!((migrated.material_light.contrast - 0.96).abs() < 1e-4);
-        assert_eq!(migrated.tint_light.to_hex(), "#f6f6f6");
+        assert_eq!(migrated.tint_light.to_hex(), "#ffffff");
         assert!((migrated.tint_light.a - 0.06).abs() < 1e-4);
         assert!((migrated.bevel_light.a - 0.78).abs() < 1e-4);
         assert!((migrated.shell_outline_light.a - 0.20).abs() < 1e-4);
         assert!((migrated.outline_light.a - 0.20).abs() < 1e-4);
+
+        // Fresh skel Dark home (no appearance.ini, wayfire.ini with Dark default 3.00/2) keeps Light at 2.00/3
+        let tmp_skel = TempDir::new().unwrap();
+        let spaths = KansoPaths::new(tmp_skel.path(), tmp_skel.path().join("sys"));
+        fs::create_dir_all(spaths.kanso_dir()).unwrap();
+        fs::write(spaths.theme_state(), "dark\n").unwrap();
+        fs::write(
+            spaths.wayfire_ini(),
+            "[blur]\nmethod = kawase\nkawase_offset = 3.00\nkawase_iterations = 3\nkawase_degrade = 2\nnoise_strength = 0.020\nvibrancy = 0.25\ncontrast = 1.00\ntint_color = 0.000 0.000 0.000 1.000\ntint_alpha = 0.00\n\n[pixdecor]\noutline_width = 1.0\ntop_bevel_width = 2.0\n",
+        )
+        .unwrap();
+        let skel_loaded = load_acrylic_config(&spaths);
+        assert_eq!(skel_loaded.material_dark, DEFAULT_MATERIAL_DARK);
+        assert_eq!(skel_loaded.material_light, DEFAULT_MATERIAL_LIGHT);
+        assert_eq!(skel_loaded.detect_preset(), Some(AcrylicPreset::Standard));
 
         // Case B: Customized legacy v1 home preserves custom Light opacities, Performance blur, and custom bevel
         let tmp_custom = TempDir::new().unwrap();

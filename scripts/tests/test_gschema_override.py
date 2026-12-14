@@ -60,7 +60,7 @@ class TestGSchemaOverride(unittest.TestCase):
 
         iface = override["org.gnome.desktop.interface"]
         self.assertEqual(_strip_gvariant_str(iface["color-scheme"]), "prefer-dark")
-        self.assertEqual(_strip_gvariant_str(iface["accent-color"]), "pink")
+        self.assertEqual(_strip_gvariant_str(iface["accent-color"]), "slate")
         self.assertEqual(_strip_gvariant_str(iface["gtk-theme"]), gtk.get("Settings", "gtk-theme-name"))
         self.assertEqual(gtk.get("Settings", "gtk-application-prefer-dark-theme"), "0")
         self.assertEqual(_strip_gvariant_str(iface["icon-theme"]), gtk.get("Settings", "gtk-icon-theme-name"))

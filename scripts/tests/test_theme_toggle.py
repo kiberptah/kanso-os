@@ -102,7 +102,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             wf_text = (cfg / "wayfire.ini").read_text(encoding="utf-8")
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string(wf_text)
-            self.assertEqual(parser["blur"]["tint_color"], "0.965 0.965 0.965 1.000")
+            self.assertEqual(parser["blur"]["tint_color"], "1.000 1.000 1.000 1.000")
             self.assertEqual(parser["blur"]["tint_alpha"], "0.06")
             self.assertEqual(parser["blur"]["opaque_background_color"], "0.965 0.965 0.965 1.000")
             self.assertEqual(parser["blur"]["noise_strength"], "0.015")
@@ -620,7 +620,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(wf_parser["blur"]["noise_strength"], "0.042")
             self.assertEqual(wf_parser["blur"]["vibrancy"], "0.65")
             self.assertEqual(wf_parser["blur"]["contrast"], "1.18")
-            self.assertEqual(wf_parser["blur"]["tint_color"], "0.965 0.965 0.965 1.000")
+            self.assertEqual(wf_parser["blur"]["tint_color"], "1.000 1.000 1.000 1.000")
             self.assertEqual(wf_parser["blur"]["tint_alpha"], "0.06")
 
     def test_shipped_wayfire_ini_excludes_required_overlays_from_fade(self) -> None:
@@ -762,11 +762,11 @@ def rgb(name):
     return (round(col.red * 255), round(col.green * 255), round(col.blue * 255))
 
 assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
-assert rgb("accent_bg_color") == (0xE7, 0x9A, 0xD4), rgb("accent_bg_color")
+assert rgb("accent_bg_color") == (0xE4, 0xE4, 0xE7), rgb("accent_bg_color")
 
 # Update Dark accent color -> flip Kanso-a-dark -> Kanso-b-dark (zero restart)
 dark_tok = pathlib.Path({str(home / ".config" / "kanso" / "tokens-dark.css")!r})
-dark_tok.write_text(dark_tok.read_text(encoding="utf-8").replace("#e79ad4", "#4499ff"), encoding="utf-8")
+dark_tok.write_text(dark_tok.read_text(encoding="utf-8").replace("#e4e4e7", "#4499ff"), encoding="utf-8")
 g.set_string("gtk-theme", "Kanso-b-dark")
 while Gtk.events_pending():
     Gtk.main_iteration()
@@ -778,7 +778,7 @@ g.set_string("gtk-theme", "Kanso-a")
 while Gtk.events_pending():
     Gtk.main_iteration()
 assert rgb("window_bg_color") == (246, 246, 246), rgb("window_bg_color")
-assert rgb("accent_bg_color") == (0x6D, 0x28, 0xD9), rgb("accent_bg_color")
+assert rgb("accent_bg_color") == (0x3F, 0x3F, 0x46), rgb("accent_bg_color")
 """
             proc = subprocess.run(
                 [sys.executable, "-c", code],
