@@ -1,18 +1,18 @@
-use crate::style::{install_css, reload_css};
+use crate::style::install_css;
 use gtk::gdk::keys::constants as keys;
 use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::pango::WrapMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, CssProvider, Entry, EntryIconPosition, IconSize,
-    Image, InputPurpose, Label, LevelBar, LevelBarMode, Orientation, Window, WindowPosition,
-    WindowType,
+    Align, Box as GtkBox, Button, CheckButton, Entry, EntryIconPosition, IconSize, Image,
+    InputPurpose, Label, LevelBar, LevelBarMode, Orientation, Window, WindowPosition, WindowType,
 };
 use kanso_prompter_core::paths::KansoPrompterPaths;
 use kanso_prompter_core::protocol::{
     password_strength_score, validate_password_input, PasswordValidation, PromptProperties,
     PromptType,
 };
+use kanso_ui::{self as ui, Action};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -47,8 +47,7 @@ struct ActivePromptSlot {
 
 struct PromptDialog {
     window: Window,
-    provider: CssProvider,
-    paths: KansoPrompterPaths,
+    provider: ui::foundation::LiveStyle,
     message_label: Label,
     description_label: Label,
     warning_box: GtkBox,
@@ -73,6 +72,7 @@ impl PromptDialog {
         let provider = install_css(&paths);
 
         let window = Window::new(WindowType::Toplevel);
+        ui::foundation::bind_window(&window);
         window.set_title("Authentication Required");
         window.set_role("kanso-prompter");
         window.set_position(WindowPosition::Center);
@@ -81,7 +81,7 @@ impl PromptDialog {
         window.set_size_request(430, -1);
         window.set_keep_above(true);
         window.set_icon_name(Some("dialog-password-symbolic"));
-        window.style_context().add_class("kanso-prompter-window");
+        window.style_context().add_class("ku-prompt");
 
         // Enable RGBA visual so GTK3 paints @kanso_bg translucently for Wayfire Acrylic blur
         if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
@@ -91,11 +91,7 @@ impl PromptDialog {
         }
 
         let root = GtkBox::new(Orientation::Vertical, 14);
-        root.set_margin_top(20);
-        root.set_margin_bottom(20);
-        root.set_margin_start(22);
-        root.set_margin_end(22);
-        root.style_context().add_class("kanso-prompter-root");
+        root.style_context().add_class("ku-prompt-body");
 
         // Header: icon badge + message & description
         let header = GtkBox::new(Orientation::Horizontal, 14);
@@ -103,12 +99,9 @@ impl PromptDialog {
 
         let icon_badge = GtkBox::new(Orientation::Vertical, 0);
         icon_badge.set_valign(Align::Start);
-        icon_badge
-            .style_context()
-            .add_class("kanso-prompter-icon-badge");
+        icon_badge.style_context().add_class("ku-app-icon-compact");
         let icon = Image::from_icon_name(Some("dialog-password-symbolic"), IconSize::LargeToolbar);
         icon.set_pixel_size(24);
-        icon.style_context().add_class("kanso-prompter-icon");
         icon_badge.pack_start(&icon, false, false, 0);
 
         let text_col = GtkBox::new(Orientation::Vertical, 5);
@@ -121,9 +114,6 @@ impl PromptDialog {
         message_label.set_line_wrap_mode(WrapMode::WordChar);
         message_label.set_max_width_chars(38);
         message_label.style_context().add_class("kanso-title-4");
-        message_label
-            .style_context()
-            .add_class("kanso-prompter-message");
 
         let description_label = Label::new(None);
         description_label.set_halign(Align::Start);
@@ -132,9 +122,7 @@ impl PromptDialog {
         description_label.set_line_wrap_mode(WrapMode::WordChar);
         description_label.set_max_width_chars(46);
         description_label.style_context().add_class("kanso-body");
-        description_label
-            .style_context()
-            .add_class("kanso-prompter-description");
+        description_label.style_context().add_class("ku-muted");
 
         text_col.pack_start(&message_label, false, false, 0);
         text_col.pack_start(&description_label, false, false, 0);
@@ -145,22 +133,15 @@ impl PromptDialog {
 
         // Warning banner (shown on wrong password or destructive warning)
         let warning_box = GtkBox::new(Orientation::Horizontal, 8);
-        warning_box
-            .style_context()
-            .add_class("kanso-prompter-warning-box");
+        warning_box.style_context().add_class("ku-alert");
         let warning_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-        warning_icon
-            .style_context()
-            .add_class("kanso-prompter-warning-icon");
+        warning_icon.style_context().add_class("ku-error");
         let warning_label = Label::new(None);
         warning_label.set_halign(Align::Start);
         warning_label.set_xalign(0.0);
         warning_label.set_line_wrap(true);
         warning_label.set_max_width_chars(44);
         warning_label.style_context().add_class("kanso-body-medium");
-        warning_label
-            .style_context()
-            .add_class("kanso-prompter-warning-label");
         warning_box.pack_start(&warning_icon, false, false, 0);
         warning_box.pack_start(&warning_label, true, true, 0);
         root.pack_start(&warning_box, false, false, 0);
@@ -174,10 +155,8 @@ impl PromptDialog {
         password_label
             .style_context()
             .add_class("kanso-body-strong");
-        password_label
-            .style_context()
-            .add_class("kanso-prompter-field-label");
         let password_entry = make_password_entry("Enter password");
+        password_label.set_mnemonic_widget(Some(&password_entry));
         pw_group.pack_start(&password_label, false, false, 0);
         pw_group.pack_start(&password_entry, false, false, 0);
         password_section.pack_start(&pw_group, false, false, 0);
@@ -186,10 +165,8 @@ impl PromptDialog {
         let confirm_label = Label::new(Some("Confirm password"));
         confirm_label.set_halign(Align::Start);
         confirm_label.style_context().add_class("kanso-body-strong");
-        confirm_label
-            .style_context()
-            .add_class("kanso-prompter-field-label");
         let confirm_entry = make_password_entry("Re-enter password");
+        confirm_label.set_mnemonic_widget(Some(&confirm_entry));
         confirm_box.pack_start(&confirm_label, false, false, 0);
         confirm_box.pack_start(&confirm_entry, false, false, 0);
         password_section.pack_start(&confirm_box, false, false, 0);
@@ -205,9 +182,7 @@ impl PromptDialog {
             .add_class("kanso-prompter-strength");
         let strength_label = Label::new(None);
         strength_label.style_context().add_class("kanso-caption");
-        strength_label
-            .style_context()
-            .add_class("kanso-prompter-hint");
+        strength_label.style_context().add_class("ku-muted");
         strength_box.pack_start(&strength_bar, true, true, 0);
         strength_box.pack_start(&strength_label, false, false, 0);
         password_section.pack_start(&strength_box, false, false, 0);
@@ -224,7 +199,7 @@ impl PromptDialog {
         root.pack_start(&password_section, false, false, 0);
 
         // Optional choice checkbox
-        let choice_check = CheckButton::with_label("");
+        let choice_check = ui::checkbox("");
         choice_check.set_halign(Align::Start);
         root.pack_start(&choice_check, false, false, 0);
 
@@ -233,16 +208,9 @@ impl PromptDialog {
         actions.set_halign(Align::End);
         actions.set_margin_top(4);
 
-        let cancel_btn = Button::with_label("Cancel");
-        cancel_btn
-            .style_context()
-            .add_class("kanso-prompter-cancel");
+        let cancel_btn = ui::button("Cancel", Action::Secondary);
 
-        let confirm_btn = Button::with_label("Unlock");
-        confirm_btn.style_context().add_class("suggested-action");
-        confirm_btn
-            .style_context()
-            .add_class("kanso-prompter-confirm");
+        let confirm_btn = ui::button("Unlock", Action::Primary);
         confirm_btn.set_can_default(true);
 
         actions.pack_start(&cancel_btn, false, false, 0);
@@ -257,7 +225,6 @@ impl PromptDialog {
         let dialog = Rc::new(Self {
             window,
             provider,
-            paths,
             message_label,
             description_label,
             warning_box,
@@ -359,7 +326,7 @@ impl PromptDialog {
         }
 
         // Reload Kanso Acrylic tokens so Dark/Light & accent changes apply immediately
-        reload_css(&self.provider, &self.paths);
+        self.provider.reload();
 
         self.window.set_title(properties.effective_title());
 
@@ -449,21 +416,23 @@ impl PromptDialog {
         let validation = validate_password_input(prompt_type, password_new, &pw, &cf);
 
         let fb_ctx = self.feedback_label.style_context();
-        fb_ctx.remove_class("kanso-prompter-hint");
-        fb_ctx.remove_class("kanso-prompter-mismatch");
+        fb_ctx.remove_class("ku-muted");
+        fb_ctx.remove_class("ku-error");
 
+        self.confirm_entry.style_context().remove_class("error");
         match validation {
             PasswordValidation::Mismatch => {
                 self.confirm_btn.set_sensitive(false);
+                self.confirm_entry.style_context().add_class("error");
                 self.feedback_label.set_text("Passwords do not match.");
-                fb_ctx.add_class("kanso-prompter-mismatch");
+                fb_ctx.add_class("ku-error");
                 self.feedback_label.show();
             }
             PasswordValidation::Valid { hint } => {
                 self.confirm_btn.set_sensitive(true);
                 if let Some(text) = hint {
                     self.feedback_label.set_text(text);
-                    fb_ctx.add_class("kanso-prompter-hint");
+                    fb_ctx.add_class("ku-muted");
                     self.feedback_label.show();
                 } else {
                     self.feedback_label.hide();
@@ -560,7 +529,7 @@ impl PromptDialog {
 }
 
 fn make_password_entry(placeholder: &str) -> Entry {
-    let entry = Entry::new();
+    let entry = ui::entry();
     entry.set_visibility(false);
     entry.set_input_purpose(InputPurpose::Password);
     entry.set_placeholder_text(Some(placeholder));
@@ -568,7 +537,6 @@ fn make_password_entry(placeholder: &str) -> Entry {
     entry.set_icon_from_icon_name(EntryIconPosition::Secondary, Some("view-reveal-symbolic"));
     entry.set_icon_activatable(EntryIconPosition::Secondary, true);
     entry.set_icon_tooltip_text(EntryIconPosition::Secondary, Some("Show or hide password"));
-    entry.style_context().add_class("kanso-prompter-entry");
 
     entry.connect_icon_press(|e, pos, _| {
         if pos == EntryIconPosition::Secondary {
@@ -734,4 +702,36 @@ pub fn run_demo(mode: &str, paths: KansoPrompterPaths) -> Result<(), String> {
 
     gtk::main();
     Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn shared_fields_preserve_password_validation_and_masking() {
+    gtk::init().unwrap();
+    let dialog = PromptDialog::new(KansoPrompterPaths::from_env());
+    let (tx, mut rx) = oneshot::channel();
+    dialog.show_or_update(
+        PromptType::Password,
+        PromptProperties {
+            password_new: true,
+            ..Default::default()
+        },
+        tx,
+    );
+    assert!(dialog.confirm_btn.is_sensitive());
+    assert!(dialog.confirm_btn.style_context().has_class("ku-primary"));
+    assert!(dialog.password_entry.style_context().has_class("ku-entry"));
+    assert!(!EntryExt::is_visible(&dialog.password_entry));
+    dialog.password_entry.set_text("sample");
+    dialog.confirm_entry.set_text("different");
+    assert!(!dialog.confirm_btn.is_sensitive());
+    assert!(dialog.confirm_entry.style_context().has_class("error"));
+    assert!(dialog.feedback_label.style_context().has_class("ku-error"));
+    dialog.confirm_entry.set_text("sample");
+    assert!(dialog.confirm_btn.is_sensitive());
+    assert!(!dialog.confirm_entry.style_context().has_class("error"));
+    dialog.cancel_btn.emit_clicked();
+    assert!(matches!(rx.try_recv(), Ok(UiResponse::Cancelled)));
+    assert!(dialog.password_entry.text().is_empty());
+    assert!(dialog.confirm_entry.text().is_empty());
 }

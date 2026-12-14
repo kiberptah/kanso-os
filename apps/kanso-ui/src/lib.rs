@@ -6,6 +6,7 @@ pub mod category;
 pub mod dialog;
 mod dropdown;
 pub mod focus;
+pub mod foundation;
 pub use dropdown::Dropdown;
 pub mod settings;
 mod sidebar;
@@ -366,6 +367,14 @@ pub fn attach_scrollbars(view: &gtk::ScrolledWindow) {
 pub fn style_scroll(view: &gtk::ScrolledWindow) {
     view.style_context().add_class("ku-scroll");
     view.set_overlay_scrolling(false);
+    attach_scrollbars(view);
+}
+
+/// Calendar and Notifications have narrow, fixed-width feeds. Keep their
+/// vertical overlay clear of row actions until those layouts are redesigned.
+pub fn compact_scroll(view: &gtk::ScrolledWindow) {
+    view.style_context().add_class("ku-compact-scroll");
+    view.set_overlay_scrolling(true);
     attach_scrollbars(view);
 }
 

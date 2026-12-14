@@ -6,9 +6,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
 gtk = "0.18"
 clap = { version = "4", features = ["derive"] }
-kanso-ui = { path = "../kanso-ui" }
 kanso-studio-core = { path = "../kanso-studio-core" }
 
 [[bin]]

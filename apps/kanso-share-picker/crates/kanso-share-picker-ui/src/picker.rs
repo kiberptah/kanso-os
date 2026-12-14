@@ -31,10 +31,11 @@ use kanso_share_picker_core::layout::{
     screen_capture_interval_ms, window_capture_interval_ms, ArrangementRect, PickerSessionLayout,
     TabGridMetrics,
 };
-use kanso_share_picker_core::paths::{KansoSharePickerPaths, ThemeMode};
+use kanso_share_picker_core::paths::KansoSharePickerPaths;
 use kanso_share_picker_core::protocol::{
     GridNav, MonitorSource, ParsedSources, PickerState, SourceTab, WindowSource,
 };
+use kanso_ui::{self as ui, Action};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -136,7 +137,6 @@ struct PickerUi {
     self_weak: Weak<RefCell<Self>>,
     state: PickerState,
     layout: PickerSessionLayout,
-    theme_mode: ThemeMode,
     display_refresh_mhz: i32,
     app_index: DesktopAppIndex,
     icon_cache: IconCache,
@@ -178,7 +178,6 @@ pub fn run_picker(
     gtk::init().map_err(|e| format!("failed to initialize GTK3 display: {e}"))?;
 
     let _provider = install_css(paths);
-    let theme_mode = paths.read_theme_mode();
     let app_index = DesktopAppIndex::build(&paths.application_dirs());
 
     let frame_registry = Rc::new(FrameRegistry {
@@ -238,7 +237,6 @@ pub fn run_picker(
 
     let ui = PickerUi::new(
         sources,
-        theme_mode,
         monitor_w,
         monitor_h,
         display_refresh_mhz,
@@ -284,10 +282,8 @@ pub fn run_picker(
 }
 
 impl PickerUi {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         sources: ParsedSources,
-        theme_mode: ThemeMode,
         monitor_w: i32,
         monitor_h: i32,
         display_refresh_mhz: i32,
@@ -337,6 +333,7 @@ impl PickerUi {
 
         // Centered Acrylic overlay window (never shown in taskbar or Alt+Tab).
         let window = Window::new(WindowType::Toplevel);
+        ui::foundation::bind_window(&window);
         window.set_title(state.sources.dialog_title());
         window.set_role("kanso-share-picker");
         window.set_position(WindowPosition::Center);
@@ -391,11 +388,10 @@ impl PickerUi {
             .style_context()
             .add_class("kanso-share-titlebar-label");
 
-        let close_btn = Button::new();
+        let close_btn = ui::styled(Button::new(), "kanso-share-close-btn");
         close_btn.set_relief(ReliefStyle::None);
         close_btn.set_can_focus(false);
         close_btn.set_tooltip_text(Some("Close"));
-        close_btn.style_context().add_class("kanso-share-close-btn");
         let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
         close_icon.set_pixel_size(16);
         close_btn.add(&close_icon);
@@ -530,6 +526,7 @@ impl PickerUi {
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         screens_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
         screens_scroll.set_overlay_scrolling(true);
+        ui::attach_scrollbars(&screens_scroll);
         screens_scroll.set_propagate_natural_width(false);
         screens_scroll.set_propagate_natural_height(false);
         screens_scroll.set_hexpand(true);
@@ -560,20 +557,22 @@ impl PickerUi {
         windows_page.set_hexpand(true);
         windows_page.set_vexpand(true);
 
-        let search_entry = Entry::new();
+        let search_entry = ui::entry();
         search_entry.set_placeholder_text(Some("Filter windows by title or app…"));
         search_entry
             .set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
         search_entry.set_icon_activatable(EntryIconPosition::Primary, false);
         search_entry.set_icon_activatable(EntryIconPosition::Secondary, true);
-        search_entry.style_context().add_class("kanso-share-search");
-        search_entry.style_context().add_class("kanso-body");
+        if let Some(accessible) = search_entry.accessible() {
+            accessible.set_name("Filter windows");
+        }
         windows_page.pack_start(&search_entry, false, false, 0);
 
         let windows_scroll =
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         windows_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
         windows_scroll.set_overlay_scrolling(true);
+        ui::attach_scrollbars(&windows_scroll);
         windows_scroll.set_propagate_natural_width(false);
         windows_scroll.set_propagate_natural_height(false);
         windows_scroll.set_hexpand(true);
@@ -616,14 +615,10 @@ impl PickerUi {
             .style_context()
             .add_class("kanso-share-footer-status");
 
-        let cancel_btn = Button::with_label("Cancel");
-        cancel_btn
-            .style_context()
-            .add_class("kanso-share-secondary");
+        let cancel_btn = ui::button("Cancel", Action::Secondary);
 
-        let share_btn = Button::with_label("Share");
+        let share_btn = ui::button("Share", Action::Primary);
         share_btn.set_can_default(true);
-        share_btn.style_context().add_class("kanso-share-primary");
 
         footer.pack_start(&footer_status, true, true, 0);
         footer.pack_end(&share_btn, false, false, 0);
@@ -641,7 +636,6 @@ impl PickerUi {
             self_weak: Weak::new(),
             state,
             layout,
-            theme_mode,
             display_refresh_mhz,
             app_index,
             icon_cache: IconCache::default(),
@@ -822,7 +816,6 @@ impl PickerUi {
                     &rects,
                     this.state.selected_monitor_id,
                     hovered_ref.get(),
-                    this.theme_mode == ThemeMode::Light,
                 );
                 Propagation::Stop
             });
@@ -1049,15 +1042,13 @@ impl PickerUi {
         let cols = metrics.columns.max(1);
         let selected_id = self.state.selected_monitor_id;
         let multi_monitor = self.state.sources.monitors.len() > 1;
-        let is_light = self.theme_mode == ThemeMode::Light;
         let monitors = self.state.sources.monitors.clone();
 
         for (idx, mon) in monitors.iter().enumerate() {
             let col = (idx % cols) as i32;
             let row = (idx / cols) as i32;
             let is_selected = selected_id == Some(mon.id);
-            let handle =
-                self.build_monitor_card(ui_rc, mon, metrics, is_selected, multi_monitor, is_light);
+            let handle = self.build_monitor_card(ui_rc, mon, metrics, is_selected, multi_monitor);
             self.frame_registry
                 .areas
                 .borrow_mut()
@@ -1083,7 +1074,6 @@ impl PickerUi {
         let visible_ids = self.state.visible_window_ids();
         let selected_id = self.state.selected_window_id;
         let cols = metrics.columns.max(1);
-        let is_light = self.theme_mode == ThemeMode::Light;
         let icon_theme = IconTheme::default();
 
         // Keep results neatly anchored at top while actively filtering; center when unfiltered & small.
@@ -1145,15 +1135,8 @@ impl PickerUi {
                 icon_theme.as_ref(),
                 48,
             );
-            let handle = self.build_window_card(
-                ui_rc,
-                &win,
-                metrics,
-                is_selected,
-                is_light,
-                app_pb,
-                placeholder_pb,
-            );
+            let handle =
+                self.build_window_card(ui_rc, &win, metrics, is_selected, app_pb, placeholder_pb);
             self.frame_registry
                 .areas
                 .borrow_mut()
@@ -1171,7 +1154,6 @@ impl PickerUi {
         metrics: TabGridMetrics,
         is_selected: bool,
         multi_monitor: bool,
-        is_light: bool,
     ) -> BuiltCard {
         let source_id = mon.id;
         let disp_badge = if multi_monitor {
@@ -1200,7 +1182,6 @@ impl PickerUi {
                     mode_badge.as_deref(),
                     sel.get(),
                     hov.get(),
-                    is_light,
                     true,
                 );
                 Propagation::Stop
@@ -1225,14 +1206,12 @@ impl PickerUi {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_window_card(
         &self,
         ui_rc: &Rc<RefCell<Self>>,
         win: &WindowSource,
         metrics: TabGridMetrics,
         is_selected: bool,
-        is_light: bool,
         app_icon_pb: Option<Pixbuf>,
         placeholder_pb: Option<Pixbuf>,
     ) -> BuiltCard {
@@ -1257,7 +1236,6 @@ impl PickerUi {
                     None,
                     sel.get(),
                     hov.get(),
-                    is_light,
                     false,
                 );
                 Propagation::Stop
@@ -1565,10 +1543,9 @@ fn apply_rgba_visual(window: &Window) {
 }
 
 fn build_tab_button(icon_name: &str, text: &str) -> Button {
-    let btn = Button::new();
+    let btn = ui::styled(Button::new(), "kanso-share-tab-btn");
     btn.set_relief(ReliefStyle::None);
     btn.set_can_focus(false);
-    btn.style_context().add_class("kanso-share-tab-btn");
 
     let row = GtkBox::new(Orientation::Horizontal, 6);
     let icon = Image::from_icon_name(Some(icon_name), IconSize::Menu);
@@ -1602,26 +1579,21 @@ fn active_monitor_workarea() -> (i32, i32) {
     (1920, 1080)
 }
 
-fn lookup_accent_rgba(widget: &impl IsA<gtk::Widget>) -> (f64, f64, f64) {
+// Read colors during each draw so previews and the arrangement map follow
+// live theme changes without restarting capture or resetting the selection.
+fn lookup_token_rgba(widget: &impl IsA<gtk::Widget>, token: &str) -> (f64, f64, f64, f64) {
     let ctx = widget.style_context();
-    for name in ["kanso_accent", "accent_bg_color", "theme_selected_bg_color"] {
-        if let Some(rgba) = ctx.lookup_color(name) {
-            return (rgba.red(), rgba.green(), rgba.blue());
-        }
-    }
-    (0.655, 0.545, 0.980)
-}
-
-fn lookup_token_rgba(
-    widget: &impl IsA<gtk::Widget>,
-    token: &str,
-    fallback: (f64, f64, f64, f64),
-) -> (f64, f64, f64, f64) {
-    widget
-        .style_context()
+    let fallback = match token {
+        "kanso_accent" | "kanso_active" => "theme_selected_bg_color",
+        "kanso_accent_fg" => "theme_selected_fg_color",
+        "kanso_bg" | "kanso_bg_recessed" | "kanso_hover" | "kanso_control_bg" => "theme_bg_color",
+        _ => "theme_fg_color",
+    };
+    let rgba = ctx
         .lookup_color(token)
-        .map(|rgba| (rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()))
-        .unwrap_or(fallback)
+        .or_else(|| ctx.lookup_color(fallback))
+        .unwrap_or_else(|| ctx.color(widget.state_flags()));
+    (rgba.red(), rgba.green(), rgba.blue(), rgba.alpha())
 }
 
 fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
@@ -1645,27 +1617,18 @@ fn draw_preview_surface(
     bottom_right_badge: Option<&str>,
     selected: bool,
     hovered: bool,
-    is_light: bool,
     is_monitor: bool,
 ) {
     let w = f64::from(area.allocated_width()).max(1.0);
     let h = f64::from(area.allocated_height()).max(1.0);
     let radius = crate::style::current_preview_corner_radius();
-    let (ar, ag, ab) = lookup_accent_rgba(area);
+    let (ar, ag, ab, _) = lookup_token_rgba(area, "kanso_accent");
 
     let _ = cr.save();
     cairo_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     cr.clip();
 
-    let backdrop = lookup_token_rgba(
-        area,
-        "kanso_bg_recessed",
-        if is_light {
-            (0.0, 0.0, 0.0, 0.04)
-        } else {
-            (0.0, 0.0, 0.0, 0.12)
-        },
-    );
+    let backdrop = lookup_token_rgba(area, "kanso_bg_recessed");
     cr.set_source_rgba(backdrop.0, backdrop.1, backdrop.2, backdrop.3);
     let _ = cr.paint();
 
@@ -1699,64 +1662,44 @@ fn draw_preview_surface(
         let bh = h * 0.44;
         cairo_rounded_rect(cr, bx, by, bw, bh, 6.0);
         if is_monitor {
-            let active = lookup_token_rgba(area, "kanso_active", (ar, ag, ab, 0.22));
+            let active = lookup_token_rgba(area, "kanso_active");
             cr.set_source_rgba(active.0, active.1, active.2, active.3);
         } else {
-            let fill = lookup_token_rgba(
-                area,
-                "kanso_hover",
-                if is_light {
-                    (0.0, 0.0, 0.0, 0.08)
-                } else {
-                    (1.0, 1.0, 1.0, 0.09)
-                },
-            );
+            let fill = lookup_token_rgba(area, "kanso_hover");
             cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3);
         }
         let _ = cr.fill();
     }
 
-    if let Some(badge) = top_left_badge {
-        let selected_fg = lookup_token_rgba(
-            area,
-            "kanso_accent_fg",
-            if is_light {
-                (1.0, 1.0, 1.0, 1.0)
+    if top_left_badge.is_some() || bottom_right_badge.is_some() {
+        // Keep the material opaque over arbitrary captured pixels. A translucent
+        // live wallpaper fill can make the monitor identity unreadable here.
+        let (r, g, b, _) = lookup_token_rgba(area, "kanso_bg");
+        let background = (r, g, b, 1.0);
+        let foreground = lookup_token_rgba(area, "kanso_fg");
+        if let Some(badge) = top_left_badge {
+            let (fill, text) = if selected {
+                (
+                    (ar, ag, ab, 1.0),
+                    lookup_token_rgba(area, "kanso_accent_fg"),
+                )
             } else {
-                (0.08, 0.08, 0.08, 1.0)
-            },
-        );
-        draw_pill_badge(
-            area,
-            cr,
-            badge,
-            8.0,
-            8.0,
-            false,
-            if selected {
-                (ar, ag, ab, 0.92)
-            } else {
-                (0.08, 0.08, 0.08, 0.78)
-            },
-            if selected {
-                selected_fg
-            } else {
-                (0.96, 0.96, 0.96, 1.0)
-            },
-        );
-    }
-
-    if let Some(badge) = bottom_right_badge {
-        draw_pill_badge(
-            area,
-            cr,
-            badge,
-            w - 8.0,
-            h - 8.0,
-            true,
-            (0.06, 0.06, 0.06, 0.76),
-            (0.94, 0.94, 0.94, 0.95),
-        );
+                (background, foreground)
+            };
+            draw_pill_badge(area, cr, badge, 8.0, 8.0, false, fill, text);
+        }
+        if let Some(badge) = bottom_right_badge {
+            draw_pill_badge(
+                area,
+                cr,
+                badge,
+                w - 8.0,
+                h - 8.0,
+                true,
+                background,
+                foreground,
+            );
+        }
     }
 
     let _ = cr.restore();
@@ -1766,27 +1709,11 @@ fn draw_preview_surface(
         cr.set_source_rgba(ar, ag, ab, 0.85);
         cr.set_line_width(1.5);
     } else if hovered {
-        let b = lookup_token_rgba(
-            area,
-            "kanso_border_hi",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.26)
-            } else {
-                (1.0, 1.0, 1.0, 0.18)
-            },
-        );
+        let b = lookup_token_rgba(area, "kanso_border_hi");
         cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     } else {
-        let b = lookup_token_rgba(
-            area,
-            "kanso_border",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.16)
-            } else {
-                (1.0, 1.0, 1.0, 0.11)
-            },
-        );
+        let b = lookup_token_rgba(area, "kanso_border");
         cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.0);
     }
@@ -1856,64 +1783,15 @@ fn draw_arrangement_diagram(
     rects: &[ArrangementRect],
     selected_id: Option<usize>,
     hovered_id: Option<usize>,
-    is_light: bool,
 ) {
-    let (ar, ag, ab) = lookup_accent_rgba(area);
-    let active_fill = lookup_token_rgba(area, "kanso_active", (ar, ag, ab, 0.24));
-    let hover_fill = lookup_token_rgba(
-        area,
-        "kanso_hover",
-        if is_light {
-            (0.0, 0.0, 0.0, 0.08)
-        } else {
-            (1.0, 1.0, 1.0, 0.09)
-        },
-    );
-    let base_fill = lookup_token_rgba(
-        area,
-        "kanso_control_bg",
-        if is_light {
-            (0.0, 0.0, 0.0, 0.045)
-        } else {
-            (1.0, 1.0, 1.0, 0.045)
-        },
-    );
-    let hover_border = lookup_token_rgba(
-        area,
-        "kanso_border_hi",
-        if is_light {
-            (0.0, 0.0, 0.0, 0.26)
-        } else {
-            (1.0, 1.0, 1.0, 0.18)
-        },
-    );
-    let base_border = lookup_token_rgba(
-        area,
-        "kanso_border",
-        if is_light {
-            (0.0, 0.0, 0.0, 0.16)
-        } else {
-            (1.0, 1.0, 1.0, 0.11)
-        },
-    );
-    let num_rgba = lookup_token_rgba(
-        area,
-        "kanso_fg",
-        if is_light {
-            (0.09, 0.09, 0.09, 1.0)
-        } else {
-            (0.95, 0.95, 0.95, 1.0)
-        },
-    );
-    let conn_rgba = lookup_token_rgba(
-        area,
-        "kanso_fg_muted",
-        if is_light {
-            (0.28, 0.28, 0.28, 1.0)
-        } else {
-            (0.65, 0.65, 0.65, 1.0)
-        },
-    );
+    let (ar, ag, ab, _) = lookup_token_rgba(area, "kanso_accent");
+    let active_fill = lookup_token_rgba(area, "kanso_active");
+    let hover_fill = lookup_token_rgba(area, "kanso_hover");
+    let base_fill = lookup_token_rgba(area, "kanso_control_bg");
+    let hover_border = lookup_token_rgba(area, "kanso_border_hi");
+    let base_border = lookup_token_rgba(area, "kanso_border");
+    let num_rgba = lookup_token_rgba(area, "kanso_fg");
+    let conn_rgba = lookup_token_rgba(area, "kanso_fg_muted");
 
     for r in rects {
         let is_sel = selected_id == Some(r.monitor_id);
@@ -1993,4 +1871,33 @@ fn draw_arrangement_diagram(
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn shared_search_filters_sources_and_guards_share() {
+    gtk::init().unwrap();
+    let _provider = install_css(&KansoSharePickerPaths::discover());
+    let line = "Window: Example (abc-123)";
+    let picker = PickerUi::new(
+        ParsedSources::parse_xdpw_stdin(line),
+        1280,
+        720,
+        60_000,
+        DesktopAppIndex::default(),
+        Rc::new(FrameRegistry {
+            areas: RefCell::new(HashMap::new()),
+        }),
+        Rc::new(RefCell::new(None)),
+    );
+    let entry = picker.borrow().search_entry.clone();
+    let share = picker.borrow().share_btn.clone();
+    assert!(entry.style_context().has_class("ku-entry"));
+    assert!(share.style_context().has_class("ku-primary"));
+    entry.set_text("unmatched");
+    assert!(!share.is_sensitive());
+    assert_eq!(picker.borrow().state.confirm_raw_line(), None);
+    entry.set_text("");
+    assert!(share.is_sensitive());
+    assert_eq!(picker.borrow().state.confirm_raw_line(), Some(line));
 }

@@ -279,13 +279,13 @@ build_one_pkgdir() {
     elif [[ "${pkgname}" == "kanso-switcher" ]]; then
         bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-switcher "${stage_dir}/kanso-switcher-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-prompter" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-prompter "${stage_dir}/kanso-prompter-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-appimage" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-appimage-src.tar.gz" kanso-appimage
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-appimage "${stage_dir}/kanso-appimage-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-flatpak" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-flatpak-src.tar.gz" kanso-flatpak
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-flatpak "${stage_dir}/kanso-flatpak-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-share-picker-src.tar.gz" kanso-share-picker
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-share-picker "${stage_dir}/kanso-share-picker-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-volume" ]]; then
         bash "${REPO_ROOT}/scripts/stage-volume.sh" "${stage_dir}/kanso-volume-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-studio" ]]; then

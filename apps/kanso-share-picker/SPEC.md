@@ -25,7 +25,7 @@
    * Zero background daemon and zero idle overhead: capture sessions run only for visible cards on the active tab and are torn down immediately on tab switch or dialog close.
 4. **Transient Layer-Shell Overlay & Unified Kanso Acrylic Design System:**
    * Runs as a centered `gtk-layer-shell` `Layer::Overlay` surface paired with a fullscreen transparent click-outside backdrop so it never appears in the `sfwbar` taskbar or `Alt+Tab` switcher and dismisses automatically on click-outside or focus change.
-   * Renders a close-only 36px Kanso header (no minimize or maximize buttons) inside a rounded Acrylic glass frame (`@kanso_bg_popover`, `@kanso_shell_outline`, `@kanso_top_bevel`), inheriting Dark/Light & custom accent tokens from `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, canonical `.kanso-*` typography from `~/.config/kanso/typography.css`, and GTK3 icon/font settings from `~/.config/gtk-3.0/settings.ini`.
+   * Renders a close-only 36 px Kanso header inside a floating acrylic frame. Repaint previews and the arrangement map when the shared palette changes, keeping the current selection.
    * Locks outer width and body viewport height once per session across a homogeneous crossfade `Gtk::Stack` (`PickerSessionLayout`) so switching between **Screens** and **Windows** tabs or filtering windows never resizes the dialog, with balanced layouts across single-monitor, multi-monitor, and small or large window lists.
    * Ships a hidden `NoDisplay=true` `kanso-share-picker.desktop` (`Icon=video-display-symbolic`) so any desktop fallback resolves a native Kanso icon.
    * Supports instant keyboard navigation (`Arrow` keys, `Home`/`End`, `Tab`, `Enter`, `Escape`, `Ctrl+F` search), single-click select, and double-click immediate share.
@@ -65,3 +65,13 @@
 3. `kanso-share-picker --dry-run --sample --select-index 0` prints the exact verbatim source line to `stdout` and exits `0`.
 4. `cargo fmt --check`, `cargo clippy -- -D warnings`, `python3 scripts/lint.py`, and `bash scripts/check-pkg-deps.sh` all pass cleanly.
 5. On live Kanso OS, clicking **Share a window → Make Selection** and **Share entire screen → Make Selection** in Discord invokes `kanso-share-picker` through `xdg-desktop-portal-wlr` with zero `command not found` or `no output found` errors.
+
+### Dialog controls
+
+Use [kanso-ui](../kanso-ui/SPEC.md) for search, actions, keyboard cues
+and scrollbar gestures. Keep overlay scrolling inside the fixed preview
+grid. Draw the monitor map and previews using current palette values,
+with opaque badges over captured pixels. Run
+`shared_search_filters_sources_and_guards_share` in an isolated GTK session
+to verify that an empty result disables Share and clearing the filter
+restores the original source line.

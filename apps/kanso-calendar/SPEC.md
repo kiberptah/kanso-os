@@ -71,3 +71,4 @@
 * Headless CLI checks (`kanso-calendar check --json`, `kanso-calendar --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 * Live Wayfire verification: clicking the `sfwbar` taskbar clock toggles the flush-docked Acrylic flyout with seamless border cutout, stationary integrated icon rail slides Calendar left and reveals Plans / Timer / Zones, typing `hh:mm` in Plans catches time with inline accent highlight + glare sweep, Timer presets edit H/M/S in one column, and Zones adds/removes cities from `/usr/share/zoneinfo`.
+* Check the [shared controls](../kanso-ui/SPEC.md) in both themes. Toggle a task by its text and checkbox, including text containing markup characters. Check Start, Reset and the preset editor. The calendar canvas, timer ring and separate unit suffixes keep their own drawing and layout.

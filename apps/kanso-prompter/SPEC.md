@@ -20,7 +20,7 @@
    * Provides a one-shot `kanso-prompter unlock-blank` helper invoked on Wayfire session start: for accounts with no login password (`passwd -S` == `NP` or `unix_chkpwd` empty check), silently probes `oo7-daemon` once with an empty secret — unlocking brand-new or unencrypted `Login` keyrings with zero UI flash while leaving any explicitly password-encrypted keyring securely locked.
    * Initializes GTK lazily only when an interactive dialog is required, so silent blank-password unlock never fails or blocks on display initialization.
 4. **Unified Kanso Acrylic Design System:**
-   * Loads `~/.config/kanso/tokens-dark.css` / `tokens-light.css` and `~/.config/gtk-3.0/settings.ini` before presenting any dialog so Dark/Light mode, `Google Sans`, `@kanso_accent`, and Acrylic surfaces stay cohesive automatically.
+   * Initialize the shared prompt style only for interactive requests. A theme change must preserve the prompt and the current masking state.
 5. **Decoupled Headless Core:**
    * All `sx-aes-1` cryptography, D-Bus property parsing, prompt validation, queue state transitions, theme path resolution, and blank-password detection live in `kanso-prompter-core` with zero GTK/Wayland linkage and full headless unit tests.
 
@@ -52,3 +52,11 @@
 * Headless CLI checks (`kanso-prompter check`, `kanso-prompter check --json`, `kanso-prompter --dry-run`, `kanso-prompter unlock-blank --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 * Live Kanso OS verification: D-Bus activation of `org.gnome.keyring.SystemPrompter` starts `kanso-prompter`, `oo7-daemon` unlocks the `Login` collection cleanly via `sx-aes-1`, `kanso-prompter unlock-blank` unlocks an unencrypted/fresh `Login` keyring silently on blank-password accounts, and `kanso-prompter` exits cleanly after the idle timeout.
+
+### Dialog controls
+
+Use [kanso-ui](../kanso-ui/SPEC.md) for the standalone prompt, password
+fields, choice, warning and actions. Password strength remains a local meter.
+Run `shared_fields_preserve_password_validation_and_masking` in an isolated
+GTK session to check that blank input is permitted, a mismatch disables
+confirmation and cancellation clears both masked entries.

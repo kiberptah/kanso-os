@@ -18,9 +18,9 @@ use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CssProvider, EventBox, Fixed, IconTheme, Image, Label, ListBox,
-    ListBoxRow, Menu, MenuItem, Orientation, Overlay, PolicyType, ReliefStyle, ScrolledWindow,
-    SearchEntry, SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
+    Align, Box as GtkBox, Button, EventBox, Fixed, IconTheme, Image, Label, ListBox, ListBoxRow,
+    Menu, MenuItem, Orientation, Overlay, PolicyType, ReliefStyle, ScrolledWindow, SearchEntry,
+    SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
 };
 use kanso_launcher_core::config::{
     load_launcher_config, save_launcher_config, AppGroupingMode, LauncherConfig, PinnedAppEntry,
@@ -132,7 +132,7 @@ struct LauncherDaemon {
     pinned_drag_scroll_last_tick: Option<Instant>,
 
     // GTK widgets
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
     root_overlay: Overlay,
@@ -212,6 +212,7 @@ impl LauncherDaemon {
 
         // Main Start Menu layer-shell surface.
         let window = Window::new(WindowType::Toplevel);
+        kanso_ui::foundation::bind_window(&window);
         window.set_title("Kanso Launcher");
         window.set_decorated(false);
         window.set_resizable(false);
@@ -242,7 +243,7 @@ impl LauncherDaemon {
         let search_bar = GtkBox::new(Orientation::Horizontal, 0);
         search_bar.style_context().add_class("kanso-search-bar");
 
-        let search_entry = SearchEntry::new();
+        let search_entry = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
         search_entry.set_placeholder_text(Some("Search apps..."));
         search_entry.set_hexpand(true);
         search_entry.style_context().add_class("kanso-search-entry");
@@ -3469,13 +3470,7 @@ impl LauncherDaemon {
             let style_fp = self.paths.style_fingerprint();
             if force_reload || anchor_css_changed || style_fp != self.style_fingerprint {
                 self.style_fingerprint = style_fp;
-                let outcome = reload_provider(
-                    &self.provider,
-                    &mut self.style_state,
-                    &self.paths,
-                    &self.anchor,
-                );
-                if outcome.icon_theme_changed {
+                if reload_provider(&self.provider, &mut self.style_state, &self.anchor) {
                     self.icon_cache.invalidate(self.config.icon_size_px);
                     self.apps_dirty = true;
                     self.pinned_dirty = true;
@@ -4342,12 +4337,11 @@ fn find_monitor_by_name(name: &str) -> Option<Monitor> {
 }
 
 fn build_rail_button(icon_name: &str, tooltip: &str) -> Button {
-    let btn = Button::new();
+    let btn = kanso_ui::styled(Button::new(), "kanso-rail-btn");
     btn.set_relief(ReliefStyle::None);
     btn.set_tooltip_text(Some(tooltip));
     btn.set_halign(Align::Center);
     btn.set_valign(Align::Center);
-    btn.style_context().add_class("kanso-rail-btn");
 
     let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::LargeToolbar);
     icon.set_pixel_size(18);
@@ -4356,10 +4350,9 @@ fn build_rail_button(icon_name: &str, tooltip: &str) -> Button {
 }
 
 fn build_header_icon_button(icon_name: &str) -> Button {
-    let btn = Button::new();
+    let btn = kanso_ui::styled(Button::new(), "kanso-header-icon-btn");
     btn.set_relief(ReliefStyle::None);
     btn.set_can_focus(false);
-    btn.style_context().add_class("kanso-header-icon-btn");
     btn.add_events(EventMask::BUTTON_PRESS_MASK);
 
     let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
@@ -4369,11 +4362,10 @@ fn build_header_icon_button(icon_name: &str) -> Button {
 }
 
 fn build_grid_toggle_button() -> Button {
-    let btn = Button::new();
+    let btn = kanso_ui::styled(Button::new(), "kanso-grid-toggle-btn");
     btn.set_relief(ReliefStyle::None);
     btn.set_can_focus(false);
     btn.style_context().add_class("kanso-micro-strong");
-    btn.style_context().add_class("kanso-grid-toggle-btn");
 
     let hbox = GtkBox::new(Orientation::Horizontal, 5);
     let icon = Image::from_icon_name(Some("view-grid-symbolic"), gtk::IconSize::Menu);

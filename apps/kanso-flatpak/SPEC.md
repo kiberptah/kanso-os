@@ -17,7 +17,7 @@
    * `flatpak+https://...` links strictly enforce HTTPS-only transport (rejecting `flatpak+http://` and non-HTTPS schemes), bounded downloads (<= 1 MiB, strict timeout), and INI descriptor validation before displaying the confirmation dialog.
    * `appstream://...` links validate reverse-DNS AppStream IDs and resolve against configured remotes (preferring `flathub`).
 3. **Minimalistic Acrylic UX with Rich Metadata & Sandbox Clarity:**
-   * Follows Kanso OS's unified Acrylic design system (`tokens-dark.css` / `tokens-light.css`, `typography.css`, `gtk-3.0/settings.ini`, `72px` top-aligned icon badge).
+   * Use the shared standalone prompt with a top-aligned 72 px app icon. Keep permission details and operation progress intact when the theme changes.
    * Enriches Flathub apps with clean display names, summaries, publisher names, latest version, verified badges, and 128×128 icons (preferring local AppStream cache, falling back to Flathub API v2 when remote is Flathub, and degrading gracefully offline).
    * Summarizes Flatpak sandbox permissions cleanly (highlighting broad host/home filesystem access while keeping details neatly collapsible) and supports in-place live progress with clean cancellation and one-click **Open** upon completion.
 4. **Seamless Desktop, Launcher & Thumbnailer Integration:**
@@ -61,3 +61,13 @@
 * Headless unit & integration tests verify `.flatpakref`, `.flatpakrepo`, real `.flatpak` single-file bundles (built via `ostree` + `flatpak build-bundle`), `flatpak+https://` & `appstream://` URI parsing/validation, Flathub API JSON parsing, sandbox permission classification, PTY progress parsing, and `.flatpak` thumbnail PNG rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Headless CLI checks (`kanso-flatpak check`, `kanso-flatpak check --json`, `kanso-flatpak --dry-run`, `kanso-flatpak list --json`, `kanso-flatpak remotes --json`) succeed without a display server.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+
+### Dialog controls
+
+Use [kanso-ui](../kanso-ui/SPEC.md) for actions, permission disclosures,
+checkboxes, status panels and progress. Keep the titlebar aligned with
+pixdecor and hide scrollbars during size transitions. Cancel is the default
+for removal and data deletion starts unchecked. Run
+`confirmation_roles_match_the_default_action` in an isolated GTK session to
+check that the highlighted action matches the default for install, launch,
+update and repository previews.

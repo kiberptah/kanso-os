@@ -2,7 +2,7 @@
 
 pkgname=kanso-share-picker
 pkgver=0.1.0
-pkgrel=9
+pkgrel=10
 pkgdesc='Kanso OS Native Acrylic Screen & Window Share Picker for xdg-desktop-portal-wlr (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,30 +24,31 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-share-picker-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('a4b04d282c39dc9a3a3a1547e6461074151bd8357ca765ed4e3e70eb45a2bf48')
 
 prepare() {
-  cd "${srcdir}/kanso-share-picker"
+  cd "${srcdir}/apps/kanso-share-picker"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-share-picker"
+  cd "${srcdir}/apps/kanso-share-picker"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-share-picker
 }
 
 check() {
-  cd "${srcdir}/kanso-share-picker"
+  cd "${srcdir}/apps/kanso-share-picker"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-share-picker"
+  cd "${srcdir}/apps/kanso-share-picker"
   install -Dm755 "target/release/kanso-share-picker" \
     "${pkgdir}/usr/bin/kanso-share-picker"
   install -Dm644 "kanso-share-picker.desktop" \

@@ -11,6 +11,7 @@ name = "kanso-share-picker"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-share-picker-core = { path = "../kanso-share-picker-core" }

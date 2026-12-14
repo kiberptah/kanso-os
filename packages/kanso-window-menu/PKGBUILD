@@ -2,7 +2,7 @@
 
 pkgname=kanso-window-menu
 pkgver=0.1.0
-pkgrel=10
+pkgrel=11
 pkgdesc='Kanso OS Acrylic Window Header Context Menu (GTK3 / gtk-layer-shell / Wayfire IPC / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -23,31 +23,31 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-window-menu-src.tar.gz')
-sha256sums=('821b869f4b0f7966f966e61bb22543f85d6dae435fb106527ab0e2a0e8abf860')
+sha256sums=('249be36aa2dcf496f1106ce89d1c13cc9bf9c7f56c7fe07fe1cb742afb1c8bf6')
 
 prepare() {
-  cd "${srcdir}/kanso-window-menu"
+  cd "${srcdir}/apps/kanso-window-menu"
   export RUSTUP_TOOLCHAIN=stable
-  find crates ../kanso-ipc/src -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-window-menu"
+  cd "${srcdir}/apps/kanso-window-menu"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-window-menu --bin kanso-window-menu-daemon
 }
 
 check() {
-  cd "${srcdir}/kanso-window-menu"
+  cd "${srcdir}/apps/kanso-window-menu"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-window-menu"
+  cd "${srcdir}/apps/kanso-window-menu"
   install -Dm755 "target/release/kanso-window-menu" \
     "${pkgdir}/usr/bin/kanso-window-menu"
   install -Dm755 "target/release/kanso-window-menu-daemon" \

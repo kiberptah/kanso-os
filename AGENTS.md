@@ -7,7 +7,10 @@ Canonical architecture & stage tracker: `docs/custom_arch_wayland_system_plan.md
 For desktop, theme or app UI changes, read the [global Kanso UI rules](docs/design-system.md).
 Reuse the listed tokens and components. Record shared decisions there and keep
 component specs focused on local behavior and acceptance tests. Studio's
-experiments stay local until a shared treatment is approved.
+experiments stay local until a shared treatment is approved. Native GTK3 apps
+use [kanso-ui](apps/kanso-ui/SPEC.md). Record scoped exceptions in the
+[registry](docs/design-system/exceptions.toml). When shared controls change,
+run `make test-ui-visuals` and rebuild every affected consumer.
 
 ---
 

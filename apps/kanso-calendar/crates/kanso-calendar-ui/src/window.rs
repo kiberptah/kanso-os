@@ -2,9 +2,9 @@ use crate::calendar_canvas::CalendarCanvas;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::glint::{self, GlintOptions};
 use crate::layer_shell::{self, Edge, KeyboardMode};
-use crate::style::{create_provider, reload_provider};
+use crate::style::create_provider;
 use gtk::cairo::{Context, LineCap, Operator, RectangleInt, Region};
-use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType, RGBA};
+use gtk::gdk::{Display, EventMask, Monitor, NotifyType, RGBA};
 use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
 use gtk::glib;
 use gtk::pango::{
@@ -12,10 +12,9 @@ use gtk::pango::{
 };
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, EventBox, FlowBox, IconSize,
-    Image, Label, Orientation, Overlay, PolicyType, Revealer, RevealerTransitionType,
-    ScrolledWindow, SelectionMode, Stack, StackTransitionType, StateFlags, Widget, Window,
-    WindowType,
+    Align, Box as GtkBox, Button, DrawingArea, Entry, EventBox, FlowBox, Label, Orientation,
+    Overlay, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SelectionMode, Stack,
+    StackTransitionType, StateFlags, Widget, Window, WindowType,
 };
 use kanso_calendar_core::calendar::{
     refresh_local_timezone, CalendarLocaleNames, CivilDate, LocalDateTime,
@@ -37,6 +36,7 @@ use kanso_calendar_core::taskbar::{
 use kanso_calendar_core::tz::{
     load_zone_catalog, resolve_zone_now, search_zones, ZoneCatalogEntry,
 };
+use kanso_ui as ui;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::fs::{self, OpenOptions};
@@ -58,10 +58,6 @@ const RAIL_WIDTH_PX: i32 = 46;
 const COLLAPSED_WIDTH_PX: i32 = CAL_PANE_WIDTH_PX + RAIL_WIDTH_PX;
 const MENU_SLIDE_MS: u32 = 240;
 const TIMER_TICK_MS: u64 = 100;
-
-thread_local! {
-    static HAND_HOVER_DEPTH: Cell<usize> = const { Cell::new(0) };
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComposerMode {
@@ -90,76 +86,51 @@ fn rgba_to_pango_u16(c: f64) -> u16 {
 }
 
 fn reset_window_cursor(window: &Window) {
-    HAND_HOVER_DEPTH.with(|c| c.set(0));
     if let Some(gdk_win) = window.window() {
         gdk_win.set_cursor(None);
     }
 }
 
-fn set_widget_cursor<W: WidgetExt>(widget: &W, name: Option<&str>) {
-    if let Some(gdk_win) = widget.window() {
-        let cursor = name.and_then(|n| Cursor::from_name(&gdk_win.display(), n));
-        gdk_win.set_cursor(cursor.as_ref());
-    }
+/// Size to the compact rail, keeping its tooltip and accessible action in sync.
+fn panel_icon(symbol: &str, description: &str, size: i32, class: &str) -> Button {
+    let (button, image) = ui::icon_button_with_image(symbol, description);
+    image.set_pixel_size(size);
+    button.style_context().add_class(class);
+    button.set_can_focus(false);
+    button
 }
 
-/// Shows a hand (`pointer`) cursor while hovering sensitive interactive controls,
-/// using a ref-counted hover depth so moving directly across adjacent windowless GTK3
-/// buttons never flickers back to the default arrow.
-fn set_hand_cursor(widget: &impl IsA<Widget>) {
-    let w = widget.upcast_ref::<Widget>();
-    w.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
-    let active = Rc::new(Cell::new(false));
-    let enter_flag = Rc::clone(&active);
-    w.connect_enter_notify_event(move |w, _| {
-        if w.is_sensitive() && !enter_flag.replace(true) {
-            HAND_HOVER_DEPTH.with(|c| {
-                let next = c.get().saturating_add(1);
-                c.set(next);
-                if next == 1 {
-                    set_widget_cursor(w, Some("pointer"));
-                }
-            });
+fn todo_checkbox(text: &str, done: bool) -> gtk::CheckButton {
+    let check = ui::checkbox(text);
+    check.set_active(done);
+    check.set_hexpand(true);
+    check.set_tooltip_text(Some(text));
+    if let Some(label) = check.child().and_downcast::<Label>() {
+        label.set_xalign(0.0);
+        label.set_ellipsize(EllipsizeMode::End);
+        label.style_context().add_class("kanso-caption");
+        if done {
+            label.style_context().add_class("ku-muted");
+            let escaped = glib::markup_escape_text(text);
+            label.set_markup(&format!("<s>{escaped}</s>"));
         }
-        glib::Propagation::Proceed
-    });
-    let leave_flag = Rc::clone(&active);
-    w.connect_leave_notify_event(move |w, ev| {
-        if ev.detail() != NotifyType::Inferior && leave_flag.replace(false) {
-            HAND_HOVER_DEPTH.with(|c| {
-                let next = c.get().saturating_sub(1);
-                c.set(next);
-                if next == 0 {
-                    set_widget_cursor(w, None);
-                }
-            });
-        }
-        glib::Propagation::Proceed
-    });
-    let hide_flag = Rc::clone(&active);
-    w.connect_hide(move |w| {
-        if hide_flag.replace(false) {
-            HAND_HOVER_DEPTH.with(|c| {
-                let next = c.get().saturating_sub(1);
-                c.set(next);
-                if next == 0 {
-                    set_widget_cursor(w, None);
-                }
-            });
-        }
-    });
-    let unmap_flag = Rc::clone(&active);
-    w.connect_unmap(move |w| {
-        if unmap_flag.replace(false) {
-            HAND_HOVER_DEPTH.with(|c| {
-                let next = c.get().saturating_sub(1);
-                c.set(next);
-                if next == 0 {
-                    set_widget_cursor(w, None);
-                }
-            });
-        }
-    });
+    }
+    check
+}
+
+/// The inline caption and dashed frame identify an insertion point within a list.
+fn add_row(text: &str) -> Button {
+    let button = ui::action_button(Button::new(), ui::Action::Quiet);
+    button.set_can_focus(false);
+    button.style_context().add_class("kanso-cal-add-dashed");
+    let inner = GtkBox::new(Orientation::Horizontal, 5);
+    inner.set_halign(Align::Center);
+    let plus = ui::icon("list-add-symbolic");
+    plus.set_pixel_size(13);
+    inner.add(&plus);
+    inner.add(&ui::label(text, "kanso-micro-strong"));
+    button.add(&inner);
+    button
 }
 
 /// Wraps a `GtkBox` row in an invisible `EventBox` so `.hovered` CSS rules activate cleanly
@@ -260,7 +231,7 @@ struct DaemonState {
     zone_catalog: Vec<ZoneCatalogEntry>,
     locale_names: CalendarLocaleNames,
 
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
     frame: GtkBox,
@@ -736,7 +707,7 @@ impl DaemonState {
         self.plans = PlansStore::load(&self.paths);
         self.locale_names = CalendarLocaleNames::from_env();
         self.refresh_anchor(None);
-        reload_provider(&self.provider, &self.paths, &self.anchor);
+        self.provider.reload();
         self.refresh_clock_labels();
         self.sync_time_pill_label();
         self.calendar_canvas.sync_config(
@@ -880,8 +851,12 @@ impl DaemonState {
             CalendarZoom::Months => ("Previous year", "Next year"),
             CalendarZoom::Years => ("Previous 12 years", "Next 12 years"),
         };
-        self.prev_btn.set_tooltip_text(Some(prev_tip));
-        self.next_btn.set_tooltip_text(Some(next_tip));
+        for (button, tip) in [(&self.prev_btn, prev_tip), (&self.next_btn, next_tip)] {
+            button.set_tooltip_text(Some(tip));
+            if let Some(accessible) = button.accessible() {
+                accessible.set_name(tip);
+            }
+        }
 
         let show_today = view_y != self.today.year
             || view_m != self.today.month
@@ -979,7 +954,7 @@ impl DaemonState {
             let empty = Label::new(Some("No scheduled events"));
             empty.set_halign(Align::Start);
             empty.style_context().add_class("kanso-micro");
-            empty.style_context().add_class("kanso-cal-muted");
+            empty.style_context().add_class("ku-muted");
             self.plans_list_box.pack_start(&empty, false, false, 2);
         } else {
             for ev in events {
@@ -1002,22 +977,19 @@ impl DaemonState {
                     Label::new(Some(&ev.formatted_time_mode(self.taskbar_hints.clock_24h)));
                 time_lbl.set_halign(Align::Start);
                 time_lbl.style_context().add_class("kanso-micro");
-                time_lbl.style_context().add_class("kanso-cal-muted");
+                time_lbl.style_context().add_class("ku-muted");
                 time_lbl.style_context().add_class("kanso-cal-tnum");
 
                 text_col.pack_start(&title_lbl, false, false, 0);
                 text_col.pack_start(&time_lbl, false, false, 0);
                 row.pack_start(&text_col, true, true, 0);
 
-                let del_btn = Button::new();
-                del_btn.set_relief(gtk::ReliefStyle::None);
-                del_btn.set_can_focus(false);
-                del_btn.style_context().add_class("kanso-cal-row-del");
-                del_btn.set_tooltip_text(Some("Delete"));
-                let del_img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-                del_img.set_pixel_size(12);
-                del_btn.set_image(Some(&del_img));
-                set_hand_cursor(&del_btn);
+                let del_btn = panel_icon(
+                    "window-close-symbolic",
+                    "Delete event",
+                    12,
+                    "kanso-cal-row-del",
+                );
                 let ev_id = ev.id;
                 let w_del = weak.clone();
                 del_btn.connect_clicked(move |_| {
@@ -1052,30 +1024,17 @@ impl DaemonState {
             let empty = Label::new(Some("No tasks for this day"));
             empty.set_halign(Align::Start);
             empty.style_context().add_class("kanso-micro");
-            empty.style_context().add_class("kanso-cal-muted");
+            empty.style_context().add_class("ku-muted");
             self.plans_list_box.pack_start(&empty, false, false, 2);
         } else {
             for td in todos {
                 let row = GtkBox::new(Orientation::Horizontal, 8);
                 row.style_context().add_class("kanso-cal-todo-row");
 
-                let chk = Button::new();
-                chk.set_relief(gtk::ReliefStyle::None);
-                chk.set_can_focus(false);
-                chk.set_valign(Align::Center);
-                chk.style_context().add_class("kanso-cal-todo-check");
-                if td.done {
-                    chk.style_context().add_class("done");
-                    let ok_img =
-                        Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
-                    ok_img.set_pixel_size(11);
-                    chk.set_image(Some(&ok_img));
-                }
-                set_hand_cursor(&chk);
-
+                let chk = todo_checkbox(&td.text, td.done);
                 let tid = td.id;
                 let w_tog = weak.clone();
-                chk.connect_clicked(move |_| {
+                chk.connect_toggled(move |_| {
                     if let Some(rc) = w_tog.upgrade() {
                         let mut st = rc.borrow_mut();
                         if st.plans.toggle_todo(sel_date, tid).is_some() {
@@ -1086,54 +1045,14 @@ impl DaemonState {
                         }
                     }
                 });
-                row.pack_start(&chk, false, false, 0);
+                row.pack_start(&chk, true, true, 0);
 
-                let txt = Label::new(None);
-                txt.set_halign(Align::Start);
-                txt.set_xalign(0.0);
-                txt.set_hexpand(true);
-                txt.set_ellipsize(EllipsizeMode::End);
-                txt.set_tooltip_text(Some(&td.text));
-                txt.style_context().add_class("kanso-caption");
-                if td.done {
-                    txt.style_context().add_class("kanso-cal-todo-done");
-                    let escaped = glib::markup_escape_text(&td.text);
-                    txt.set_markup(&format!("<s>{escaped}</s>"));
-                } else {
-                    txt.set_text(&td.text);
-                }
-                let txt_btn = Button::new();
-                txt_btn.set_relief(gtk::ReliefStyle::None);
-                txt_btn.set_can_focus(false);
-                txt_btn.set_hexpand(true);
-                txt_btn.style_context().add_class("kanso-cal-todo-text");
-                txt_btn.add(&txt);
-                set_hand_cursor(&txt_btn);
-                {
-                    let w_tog_txt = weak.clone();
-                    txt_btn.connect_clicked(move |_| {
-                        if let Some(rc) = w_tog_txt.upgrade() {
-                            let mut st = rc.borrow_mut();
-                            if st.plans.toggle_todo(sel_date, tid).is_some() {
-                                let _ = st.plans.save(&st.paths);
-                                st.rebuild_plans_list();
-                                st.sync_calendar_ui();
-                                st.sync_rail_buttons();
-                            }
-                        }
-                    });
-                }
-                row.pack_start(&txt_btn, true, true, 0);
-
-                let del_btn = Button::new();
-                del_btn.set_relief(gtk::ReliefStyle::None);
-                del_btn.set_can_focus(false);
-                del_btn.style_context().add_class("kanso-cal-row-del");
-                del_btn.set_tooltip_text(Some("Delete"));
-                let del_img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-                del_img.set_pixel_size(12);
-                del_btn.set_image(Some(&del_img));
-                set_hand_cursor(&del_btn);
+                let del_btn = panel_icon(
+                    "window-close-symbolic",
+                    "Delete task",
+                    12,
+                    "kanso-cal-row-del",
+                );
                 let w_del = weak.clone();
                 del_btn.connect_clicked(move |_| {
                     if let Some(rc) = w_del.upgrade() {
@@ -1192,17 +1111,15 @@ impl DaemonState {
         // Segmented mode toggle: To-do | Scheduled
         let mode_row = GtkBox::new(Orientation::Horizontal, 4);
         mode_row.set_homogeneous(true);
-        let todo_btn = Button::with_label("To-do");
+        let todo_btn = ui::styled(Button::with_label("To-do"), "kanso-cal-seg-btn");
         todo_btn.set_relief(gtk::ReliefStyle::None);
         todo_btn.set_can_focus(false);
-        todo_btn.style_context().add_class("kanso-cal-seg-btn");
         todo_btn.style_context().add_class("kanso-micro-strong");
         set_css_class(
             &todo_btn,
             "active",
             self.composer_mode == ComposerMode::Todo,
         );
-        set_hand_cursor(&todo_btn);
         {
             let w = weak.clone();
             todo_btn.connect_clicked(move |_| {
@@ -1217,17 +1134,15 @@ impl DaemonState {
             });
         }
 
-        let sched_btn = Button::with_label("Scheduled");
+        let sched_btn = ui::styled(Button::with_label("Scheduled"), "kanso-cal-seg-btn");
         sched_btn.set_relief(gtk::ReliefStyle::None);
         sched_btn.set_can_focus(false);
-        sched_btn.style_context().add_class("kanso-cal-seg-btn");
         sched_btn.style_context().add_class("kanso-micro-strong");
         set_css_class(
             &sched_btn,
             "active",
             self.composer_mode == ComposerMode::Scheduled,
         );
-        set_hand_cursor(&sched_btn);
         {
             let w = weak.clone();
             sched_btn.connect_clicked(move |_| {
@@ -1252,7 +1167,7 @@ impl DaemonState {
             hm_row.set_halign(Align::Center);
             hm_row.set_margin_top(6);
 
-            let h_entry = Entry::new();
+            let h_entry = ui::entry();
             h_entry.set_width_chars(3);
             h_entry.set_max_length(2);
             h_entry.set_alignment(0.5);
@@ -1300,9 +1215,9 @@ impl DaemonState {
 
             let colon = Label::new(Some(":"));
             colon.style_context().add_class("kanso-monospace");
-            colon.style_context().add_class("kanso-cal-muted");
+            colon.style_context().add_class("ku-muted");
 
-            let m_entry = Entry::new();
+            let m_entry = ui::entry();
             m_entry.set_width_chars(3);
             m_entry.set_max_length(2);
             m_entry.set_alignment(0.5);
@@ -1372,13 +1287,11 @@ impl DaemonState {
                 } else {
                     format_duration_short(dur)
                 };
-                let chip = Button::with_label(&text);
+                let chip = ui::styled(Button::with_label(&text), "kanso-cal-chip");
                 chip.set_relief(gtk::ReliefStyle::None);
                 chip.set_can_focus(false);
-                chip.style_context().add_class("kanso-cal-chip");
                 chip.style_context().add_class("kanso-micro-strong");
                 set_css_class(&chip, "active", self.composer_duration_min == dur);
-                set_hand_cursor(&chip);
                 let w = weak.clone();
                 chip.connect_clicked(move |_| {
                     if let Some(rc) = w.upgrade() {
@@ -1395,7 +1308,7 @@ impl DaemonState {
             let hint = Label::new(Some("Saves to To-Do list without a time"));
             hint.set_margin_top(4);
             hint.style_context().add_class("kanso-micro");
-            hint.style_context().add_class("kanso-cal-muted");
+            hint.style_context().add_class("ku-muted");
             self.time_popover_box.pack_start(&hint, false, false, 0);
         }
 
@@ -1626,13 +1539,11 @@ impl DaemonState {
             if secs == 0 {
                 continue;
             }
-            let chip = Button::with_label(&preset.format_chip());
+            let chip = ui::styled(Button::with_label(&preset.format_chip()), "kanso-cal-chip");
             chip.set_relief(gtk::ReliefStyle::None);
             chip.set_can_focus(false);
-            chip.style_context().add_class("kanso-cal-chip");
             chip.style_context().add_class("kanso-micro-strong");
             set_css_class(&chip, "active", self.timer_total_secs == secs);
-            set_hand_cursor(&chip);
             let w = weak.clone();
             chip.connect_clicked(move |_| {
                 if let Some(rc) = w.upgrade() {
@@ -1670,14 +1581,13 @@ impl DaemonState {
                 let hms_box = GtkBox::new(Orientation::Horizontal, 2);
                 hms_box.style_context().add_class("kanso-cal-hms-box");
 
-                let ent = Entry::new();
+                // Embed only the digits. The enclosing field also contains a unit.
+                let ent = ui::styled(Entry::new(), "kanso-cal-hms-entry kanso-monospace");
                 ent.set_width_chars(2);
                 ent.set_max_length(2);
                 ent.set_alignment(1.0);
                 ent.set_hexpand(true);
                 ent.set_text(&format!("{val:02}"));
-                ent.style_context().add_class("kanso-cal-hms-entry");
-                ent.style_context().add_class("kanso-monospace");
                 let guard = Rc::new(Cell::new(false));
                 {
                     let w_e = weak.clone();
@@ -1738,21 +1648,17 @@ impl DaemonState {
 
             row.pack_start(&fields, true, true, 0);
 
-            let del = Button::new();
-            del.set_relief(gtk::ReliefStyle::None);
-            del.set_can_focus(false);
+            let del = panel_icon(
+                "window-close-symbolic",
+                "Remove preset",
+                12,
+                "kanso-cal-row-del",
+            );
             del.set_sensitive(can_delete);
-            del.set_tooltip_text(Some(if can_delete {
-                "Remove preset"
-            } else {
-                "At least one preset is required"
-            }));
-            del.style_context().add_class("kanso-cal-row-del");
             del.style_context().add_class("preset-del");
-            let img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-            img.set_pixel_size(12);
-            del.set_image(Some(&img));
-            set_hand_cursor(&del);
+            if !can_delete {
+                del.set_tooltip_text(Some("At least one preset is required"));
+            }
             let w_d = weak.clone();
             del.connect_clicked(move |_| {
                 if let Some(rc) = w_d.upgrade() {
@@ -1791,7 +1697,7 @@ impl DaemonState {
         l_city.style_context().add_class("kanso-caption-strong");
         let l_off = Label::new(Some(&now.format_utc_offset()));
         l_off.style_context().add_class("kanso-micro");
-        l_off.style_context().add_class("kanso-cal-muted");
+        l_off.style_context().add_class("ku-muted");
         l_left.pack_start(&l_city, false, false, 0);
         l_left.pack_start(&l_off, false, false, 0);
         let (l_hm, l_mer) = now.format_hm_mode(use_24h);
@@ -1831,7 +1737,7 @@ impl DaemonState {
             city_lbl.style_context().add_class("kanso-caption-strong");
             let abbr_lbl = Label::new(Some(&zc.abbrev));
             abbr_lbl.style_context().add_class("kanso-micro");
-            abbr_lbl.style_context().add_class("kanso-cal-muted");
+            abbr_lbl.style_context().add_class("ku-muted");
             left.pack_start(&city_lbl, false, false, 0);
             left.pack_start(&abbr_lbl, false, false, 0);
 
@@ -1846,15 +1752,12 @@ impl DaemonState {
             time_lbl.style_context().add_class("kanso-caption-heading");
             time_lbl.style_context().add_class("kanso-monospace");
 
-            let del = Button::new();
-            del.set_relief(gtk::ReliefStyle::None);
-            del.set_can_focus(false);
-            del.set_tooltip_text(Some("Remove timezone"));
-            del.style_context().add_class("kanso-cal-row-del");
-            let img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-            img.set_pixel_size(12);
-            del.set_image(Some(&img));
-            set_hand_cursor(&del);
+            let del = panel_icon(
+                "window-close-symbolic",
+                "Remove timezone",
+                12,
+                "kanso-cal-row-del",
+            );
             let z_id = iana.clone();
             let w_d = weak.clone();
             del.connect_clicked(move |_| {
@@ -1890,24 +1793,20 @@ impl DaemonState {
                 .add_class("kanso-cal-search-card");
 
             let top = GtkBox::new(Orientation::Horizontal, 4);
-            let entry = Entry::new();
+            let entry = ui::entry();
             entry.set_width_chars(8);
             entry.set_hexpand(true);
             entry.set_placeholder_text(Some("Search city or timezone..."));
             entry.set_text(&self.zone_search_query);
             entry.style_context().add_class("kanso-cal-entry");
-            entry.style_context().add_class("kanso-micro");
 
-            let close_btn = Button::new();
-            close_btn.set_relief(gtk::ReliefStyle::None);
-            close_btn.set_can_focus(false);
-            close_btn.set_tooltip_text(Some("Close search"));
-            close_btn.style_context().add_class("kanso-cal-row-del");
+            let close_btn = panel_icon(
+                "window-close-symbolic",
+                "Close search",
+                12,
+                "kanso-cal-row-del",
+            );
             close_btn.style_context().add_class("always-visible");
-            let close_img = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-            close_img.set_pixel_size(12);
-            close_btn.set_image(Some(&close_img));
-            set_hand_cursor(&close_btn);
             {
                 let w = weak.clone();
                 close_btn.connect_clicked(move |_| {
@@ -1993,20 +1892,7 @@ impl DaemonState {
                 }
             });
         } else {
-            let add_btn = Button::new();
-            add_btn.set_relief(gtk::ReliefStyle::None);
-            add_btn.set_can_focus(false);
-            add_btn.style_context().add_class("kanso-cal-add-dashed");
-            add_btn.style_context().add_class("kanso-micro-strong");
-            let inner = GtkBox::new(Orientation::Horizontal, 5);
-            inner.set_halign(Align::Center);
-            let plus = Image::from_icon_name(Some("list-add-symbolic"), IconSize::Menu);
-            plus.set_pixel_size(13);
-            let lbl = Label::new(Some("Add timezone"));
-            inner.pack_start(&plus, false, false, 0);
-            inner.pack_start(&lbl, false, false, 0);
-            add_btn.add(&inner);
-            set_hand_cursor(&add_btn);
+            let add_btn = add_row("Add timezone");
             let w = weak.clone();
             add_btn.connect_clicked(move |_| {
                 if let Some(rc) = w.upgrade() {
@@ -2070,16 +1956,13 @@ fn populate_zone_results(
         let none = Label::new(Some("No matching cities"));
         none.set_halign(Align::Start);
         none.style_context().add_class("kanso-micro");
-        none.style_context().add_class("kanso-cal-muted");
+        none.style_context().add_class("ku-muted");
         results_box.pack_start(&none, false, false, 2);
     } else {
         for entry in hits {
-            let btn = Button::new();
-            btn.set_relief(gtk::ReliefStyle::None);
+            let btn = ui::styled(Button::new(), "ku-choice kanso-cal-zone-result");
             btn.set_can_focus(false);
             btn.set_tooltip_text(Some(&entry.iana));
-            btn.style_context().add_class("kanso-cal-zone-result");
-            set_hand_cursor(&btn);
 
             let row = GtkBox::new(Orientation::Horizontal, 6);
             row.set_hexpand(true);
@@ -2093,7 +1976,7 @@ fn populate_zone_results(
                 reg_lbl.set_halign(Align::Start);
                 reg_lbl.set_ellipsize(EllipsizeMode::End);
                 reg_lbl.style_context().add_class("kanso-overline");
-                reg_lbl.style_context().add_class("kanso-cal-muted");
+                reg_lbl.style_context().add_class("ku-muted");
                 row.pack_start(&reg_lbl, false, false, 0);
             }
 
@@ -2239,11 +2122,12 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let config = CalendarConfig::load(&paths);
     let plans = PlansStore::load(&paths);
     let zone_catalog = load_zone_catalog();
-    let provider = create_provider(&paths, &anchor);
+    let provider = create_provider(&paths);
 
     let backdrop = build_backdrop(layer_shell::surface_layer_to_layer(anchor.layer));
 
     let window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&window);
     window.set_decorated(false);
     window.set_resizable(false);
     window.set_skip_taskbar_hint(true);
@@ -2319,14 +2203,11 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     clock_box.pack_start(&clock_sec_label, false, false, 0);
     clock_box.pack_start(&clock_meridiem_label, false, false, 0);
 
-    let date_sub_btn = Button::new();
+    let date_sub_btn = ui::styled(Button::new(), "kanso-cal-date-sub-btn");
     date_sub_btn.set_relief(gtk::ReliefStyle::None);
     date_sub_btn.set_can_focus(false);
     date_sub_btn.set_valign(Align::Center);
     date_sub_btn.set_tooltip_text(Some("Jump to today"));
-    date_sub_btn
-        .style_context()
-        .add_class("kanso-cal-date-sub-btn");
     let date_sub_label = Label::new(Some(""));
     date_sub_label.set_ellipsize(EllipsizeMode::End);
     date_sub_label.set_max_width_chars(20);
@@ -2334,7 +2215,6 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .style_context()
         .add_class("kanso-micro-medium");
     date_sub_btn.add(&date_sub_label);
-    set_hand_cursor(&date_sub_btn);
 
     head_row.pack_start(&clock_box, false, false, 0);
     head_row.pack_end(&date_sub_btn, false, false, 0);
@@ -2350,13 +2230,10 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     let nav_row = GtkBox::new(Orientation::Horizontal, 2);
     nav_row.set_margin_bottom(6);
 
-    let month_pill_btn = Button::new();
+    let month_pill_btn = ui::styled(Button::new(), "kanso-cal-nav-pill");
     month_pill_btn.set_relief(gtk::ReliefStyle::None);
     month_pill_btn.set_can_focus(false);
     month_pill_btn.set_tooltip_text(Some("Choose month"));
-    month_pill_btn
-        .style_context()
-        .add_class("kanso-cal-nav-pill");
     month_pill_btn.style_context().add_class("month-pill");
     let month_pill_label = Label::new(Some(""));
     month_pill_label.set_ellipsize(EllipsizeMode::End);
@@ -2364,53 +2241,37 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .style_context()
         .add_class("kanso-body-strong");
     month_pill_btn.add(&month_pill_label);
-    set_hand_cursor(&month_pill_btn);
 
-    let year_pill_btn = Button::new();
+    let year_pill_btn = ui::styled(Button::new(), "kanso-cal-nav-pill");
     year_pill_btn.set_relief(gtk::ReliefStyle::None);
     year_pill_btn.set_can_focus(false);
     year_pill_btn.set_tooltip_text(Some("Choose year"));
-    year_pill_btn
-        .style_context()
-        .add_class("kanso-cal-nav-pill");
     year_pill_btn.style_context().add_class("year-pill");
     let year_pill_label = Label::new(Some(""));
     year_pill_label
         .style_context()
         .add_class("kanso-body-strong");
     year_pill_btn.add(&year_pill_label);
-    set_hand_cursor(&year_pill_btn);
 
     let today_revealer = Revealer::new();
     today_revealer.set_transition_type(RevealerTransitionType::Crossfade);
     today_revealer.set_transition_duration(140);
     today_revealer.set_reveal_child(false);
-    let today_btn = Button::with_label("Today");
+    let today_btn = ui::styled(Button::with_label("Today"), "kanso-cal-today-pill");
     today_btn.set_relief(gtk::ReliefStyle::None);
     today_btn.set_can_focus(false);
     today_btn.set_tooltip_text(Some("Jump to today (Home / T)"));
-    today_btn.style_context().add_class("kanso-cal-today-pill");
     today_btn.style_context().add_class("kanso-micro-strong");
-    set_hand_cursor(&today_btn);
     today_revealer.add(&today_btn);
 
-    let prev_btn = Button::new();
-    prev_btn.set_relief(gtk::ReliefStyle::None);
-    prev_btn.set_can_focus(false);
-    prev_btn.style_context().add_class("kanso-cal-icon-btn");
-    let prev_img = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
-    prev_img.set_pixel_size(14);
-    prev_btn.set_image(Some(&prev_img));
-    set_hand_cursor(&prev_btn);
+    let prev_btn = panel_icon(
+        "pan-up-symbolic",
+        "Previous month",
+        14,
+        "kanso-cal-icon-btn",
+    );
 
-    let next_btn = Button::new();
-    next_btn.set_relief(gtk::ReliefStyle::None);
-    next_btn.set_can_focus(false);
-    next_btn.style_context().add_class("kanso-cal-icon-btn");
-    let next_img = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-    next_img.set_pixel_size(14);
-    next_btn.set_image(Some(&next_img));
-    set_hand_cursor(&next_btn);
+    let next_btn = panel_icon("pan-down-symbolic", "Next month", 14, "kanso-cal-icon-btn");
 
     nav_row.pack_start(&month_pill_btn, false, false, 0);
     nav_row.pack_start(&year_pill_btn, false, false, 0);
@@ -2444,19 +2305,15 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .style_context()
         .add_class("kanso-cal-footer-rel");
 
-    let footer_plans_btn = Button::new();
+    let footer_plans_btn = ui::styled(Button::new(), "kanso-cal-footer-action");
     footer_plans_btn.set_relief(gtk::ReliefStyle::None);
     footer_plans_btn.set_can_focus(false);
     footer_plans_btn.set_tooltip_text(Some("Open plans for selected day"));
-    footer_plans_btn
-        .style_context()
-        .add_class("kanso-cal-footer-action");
     let footer_plans_label = Label::new(Some("+ Add plan"));
     footer_plans_label
         .style_context()
         .add_class("kanso-micro-strong");
     footer_plans_btn.add(&footer_plans_label);
-    set_hand_cursor(&footer_plans_btn);
 
     cal_footer.pack_start(&footer_week_label, false, false, 0);
     cal_footer.pack_start(&footer_rel_label, false, false, 0);
@@ -2490,14 +2347,13 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     plans_title.style_context().add_class("kanso-body-strong");
     let plans_date_label = Label::new(Some(""));
     plans_date_label.style_context().add_class("kanso-micro");
-    plans_date_label
-        .style_context()
-        .add_class("kanso-cal-muted");
+    plans_date_label.style_context().add_class("ku-muted");
     plans_head.pack_start(&plans_title, false, false, 0);
     plans_head.pack_end(&plans_date_label, false, false, 0);
     plans_view.pack_start(&plans_head, false, false, 0);
 
     let plans_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    ui::compact_scroll(&plans_scroll);
     plans_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     plans_scroll.set_vexpand(true);
     plans_scroll.style_context().add_class("kanso-cal-scroll");
@@ -2524,36 +2380,26 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     composer_wrap.pack_start(&time_popover_revealer, false, false, 0);
 
     let composer_row = GtkBox::new(Orientation::Horizontal, 5);
-    let time_pill_btn = Button::with_label("To-do");
+    let time_pill_btn = ui::styled(Button::with_label("To-do"), "kanso-cal-time-pill");
     time_pill_btn.set_relief(gtk::ReliefStyle::None);
     time_pill_btn.set_can_focus(false);
     time_pill_btn
         .style_context()
-        .add_class("kanso-cal-time-pill");
-    time_pill_btn
-        .style_context()
         .add_class("kanso-micro-strong");
     time_pill_btn.set_tooltip_text(Some("Toggle To-do / Scheduled time & duration"));
-    set_hand_cursor(&time_pill_btn);
 
-    let plans_entry = Entry::new();
+    let plans_entry = ui::entry();
     plans_entry.set_width_chars(8);
     plans_entry.set_hexpand(true);
     plans_entry.set_placeholder_text(Some("17:00 event or task..."));
     plans_entry.style_context().add_class("kanso-cal-entry");
-    plans_entry.style_context().add_class("kanso-micro");
 
-    let plans_add_btn = Button::new();
-    plans_add_btn.set_relief(gtk::ReliefStyle::None);
-    plans_add_btn.set_can_focus(false);
-    plans_add_btn.set_tooltip_text(Some("Add plan"));
-    plans_add_btn
-        .style_context()
-        .add_class("kanso-cal-composer-add");
-    let plans_add_img = Image::from_icon_name(Some("list-add-symbolic"), IconSize::Menu);
-    plans_add_img.set_pixel_size(14);
-    plans_add_btn.set_image(Some(&plans_add_img));
-    set_hand_cursor(&plans_add_btn);
+    let plans_add_btn = panel_icon(
+        "list-add-symbolic",
+        "Add plan",
+        14,
+        "kanso-cal-composer-add",
+    );
 
     composer_row.pack_start(&time_pill_btn, false, false, 0);
     composer_row.pack_start(&plans_entry, true, true, 0);
@@ -2575,21 +2421,14 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .add_class("kanso-body-strong");
     let timer_header_status = Label::new(Some("Ready"));
     timer_header_status.style_context().add_class("kanso-micro");
-    timer_header_status
-        .style_context()
-        .add_class("kanso-cal-muted");
+    timer_header_status.style_context().add_class("ku-muted");
 
-    let timer_gear_btn = Button::new();
-    timer_gear_btn.set_relief(gtk::ReliefStyle::None);
-    timer_gear_btn.set_can_focus(false);
-    timer_gear_btn
-        .style_context()
-        .add_class("kanso-cal-icon-btn");
-    timer_gear_btn.set_tooltip_text(Some("Edit timer presets"));
-    let gear_img = Image::from_icon_name(Some("preferences-system-symbolic"), IconSize::Menu);
-    gear_img.set_pixel_size(14);
-    timer_gear_btn.set_image(Some(&gear_img));
-    set_hand_cursor(&timer_gear_btn);
+    let timer_gear_btn = panel_icon(
+        "preferences-system-symbolic",
+        "Edit timer presets",
+        14,
+        "kanso-cal-icon-btn",
+    );
 
     timer_head.pack_start(&timer_header_title, false, false, 0);
     timer_head.pack_end(&timer_gear_btn, false, false, 0);
@@ -2612,6 +2451,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     timer_ring_page.pack_start(&timer_ring_area, false, false, 0);
 
     let timer_presets_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    ui::compact_scroll(&timer_presets_scroll);
     timer_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     timer_presets_scroll.set_propagate_natural_height(true);
     timer_presets_scroll.set_max_content_height(74);
@@ -2629,27 +2469,11 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
 
     let timer_actions = GtkBox::new(Orientation::Horizontal, 8);
     timer_actions.set_halign(Align::Center);
-    let timer_start_btn = Button::with_label("Start");
-    timer_start_btn.set_relief(gtk::ReliefStyle::None);
+    let timer_start_btn = ui::button("Start", ui::Action::Primary);
     timer_start_btn.set_can_focus(false);
-    timer_start_btn
-        .style_context()
-        .add_class("kanso-cal-accent-pill");
-    timer_start_btn
-        .style_context()
-        .add_class("kanso-micro-heading");
-    set_hand_cursor(&timer_start_btn);
 
-    let timer_reset_btn = Button::with_label("Reset");
-    timer_reset_btn.set_relief(gtk::ReliefStyle::None);
+    let timer_reset_btn = ui::button("Reset", ui::Action::Secondary);
     timer_reset_btn.set_can_focus(false);
-    timer_reset_btn
-        .style_context()
-        .add_class("kanso-cal-ghost-pill");
-    timer_reset_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    set_hand_cursor(&timer_reset_btn);
 
     timer_actions.pack_start(&timer_start_btn, false, false, 0);
     timer_actions.pack_start(&timer_reset_btn, false, false, 0);
@@ -2658,6 +2482,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     // Timer Preset Editor subpage (One-column H/M/S list + bottom "+ Add preset")
     let timer_edit_page = GtkBox::new(Orientation::Vertical, 6);
     let timer_edit_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    ui::compact_scroll(&timer_edit_scroll);
     timer_edit_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     timer_edit_scroll.set_vexpand(true);
     timer_edit_scroll
@@ -2667,48 +2492,16 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     timer_edit_scroll.add(&timer_edit_list);
     timer_edit_page.pack_start(&timer_edit_scroll, true, true, 0);
 
-    let timer_add_preset_btn = Button::new();
-    timer_add_preset_btn.set_relief(gtk::ReliefStyle::None);
-    timer_add_preset_btn.set_can_focus(false);
-    timer_add_preset_btn
-        .style_context()
-        .add_class("kanso-cal-add-dashed");
-    timer_add_preset_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    let add_p_inner = GtkBox::new(Orientation::Horizontal, 5);
-    add_p_inner.set_halign(Align::Center);
-    let add_p_img = Image::from_icon_name(Some("list-add-symbolic"), IconSize::Menu);
-    add_p_img.set_pixel_size(13);
-    add_p_inner.pack_start(&add_p_img, false, false, 0);
-    add_p_inner.pack_start(&Label::new(Some("Add preset")), false, false, 0);
-    timer_add_preset_btn.add(&add_p_inner);
-    set_hand_cursor(&timer_add_preset_btn);
+    let timer_add_preset_btn = add_row("Add preset");
     timer_edit_page.pack_start(&timer_add_preset_btn, false, false, 0);
 
     let timer_edit_foot = GtkBox::new(Orientation::Horizontal, 6);
     timer_edit_foot.set_margin_top(4);
-    let timer_defaults_btn = Button::with_label("Defaults");
-    timer_defaults_btn.set_relief(gtk::ReliefStyle::None);
+    let timer_defaults_btn = ui::button("Defaults", ui::Action::Secondary);
     timer_defaults_btn.set_can_focus(false);
-    timer_defaults_btn
-        .style_context()
-        .add_class("kanso-cal-ghost-pill");
-    timer_defaults_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    set_hand_cursor(&timer_defaults_btn);
 
-    let timer_done_btn = Button::with_label("Done");
-    timer_done_btn.set_relief(gtk::ReliefStyle::None);
+    let timer_done_btn = ui::button("Done", ui::Action::Primary);
     timer_done_btn.set_can_focus(false);
-    timer_done_btn
-        .style_context()
-        .add_class("kanso-cal-accent-pill");
-    timer_done_btn
-        .style_context()
-        .add_class("kanso-micro-heading");
-    set_hand_cursor(&timer_done_btn);
 
     timer_edit_foot.pack_start(&timer_defaults_btn, false, false, 0);
     timer_edit_foot.pack_end(&timer_done_btn, false, false, 0);
@@ -2730,14 +2523,13 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     zones_title.style_context().add_class("kanso-body-strong");
     let zones_count_label = Label::new(Some(""));
     zones_count_label.style_context().add_class("kanso-micro");
-    zones_count_label
-        .style_context()
-        .add_class("kanso-cal-muted");
+    zones_count_label.style_context().add_class("ku-muted");
     zones_head.pack_start(&zones_title, false, false, 0);
     zones_head.pack_end(&zones_count_label, false, false, 0);
     zones_view.pack_start(&zones_head, false, false, 0);
 
     let zones_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    ui::compact_scroll(&zones_scroll);
     zones_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     zones_scroll.set_vexpand(true);
     zones_scroll.style_context().add_class("kanso-cal-scroll");
@@ -2752,18 +2544,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     icon_rail.set_size_request(RAIL_WIDTH_PX, -1);
     icon_rail.style_context().add_class("kanso-cal-rail");
 
-    let make_rail_btn = |icon_name: &str, tooltip: &str| {
-        let btn = Button::new();
-        btn.set_relief(gtk::ReliefStyle::None);
-        btn.set_can_focus(false);
-        btn.set_tooltip_text(Some(tooltip));
-        btn.style_context().add_class("kanso-cal-rail-btn");
-        let img = Image::from_icon_name(Some(icon_name), IconSize::Menu);
-        img.set_pixel_size(16);
-        btn.set_image(Some(&img));
-        set_hand_cursor(&btn);
-        btn
-    };
+    let make_rail_btn =
+        |icon_name: &str, tooltip: &str| panel_icon(icon_name, tooltip, 16, "kanso-cal-rail-btn");
 
     let rail_plans_btn = make_rail_btn("x-office-calendar-symbolic", "Plans");
     let rail_timer_btn = make_rail_btn("alarm-symbolic", "Timer");
@@ -2972,6 +2754,12 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
                 .is_some_and(|w| w.is_mapped() && w.downcast_ref::<Entry>().is_some());
             if focus_is_entry {
                 return glib::Propagation::Proceed;
+            }
+            if matches!(key, keys::Return | keys::KP_Enter) {
+                if let Some(check) = win.focused_widget().and_downcast::<gtk::CheckButton>() {
+                    check.set_active(!check.is_active());
+                    return glib::Propagation::Stop;
+                }
             }
 
             let mut s = st.borrow_mut();
@@ -3465,7 +3253,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         });
     }
 
-    // Watch Kanso theme, GTK3 settings & sfwbar config directories for zero-restart reload
+    // The canvas and in-entry Pango time highlight also cache palette values.
     attach_file_monitors(&state);
 
     // Event-driven Unix IPC socket listener
@@ -3724,4 +3512,34 @@ fn attach_ipc_listener(state: &Rc<RefCell<DaemonState>>, listener: UnixListener)
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn plans_widgets_share_controls_and_preserve_user_text() {
+        gtk::init().unwrap();
+        let _style = create_provider(&KansoCalendarPaths::detect());
+        let text = "<b>tea & coffee</b>";
+        for done in [false, true] {
+            let check = todo_checkbox(text, done);
+            assert!(check.style_context().has_class("ku-extruded"));
+            assert_eq!(check.is_active(), done);
+            let label = check.child().and_downcast::<Label>().unwrap();
+            assert_eq!(label.text(), text);
+            assert_eq!(label.style_context().has_class("ku-muted"), done);
+        }
+        let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        ui::compact_scroll(&scroll);
+        assert!(scroll.is_overlay_scrolling());
+        assert!(scroll.style_context().has_class("ku-compact-scroll"));
+        assert!(scroll
+            .vscrollbar()
+            .unwrap()
+            .style_context()
+            .has_class("ku-scrollbar-drag"));
+    }
 }

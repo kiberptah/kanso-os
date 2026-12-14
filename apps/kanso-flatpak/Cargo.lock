@@ -536,9 +536,17 @@ dependencies = [
  "clap",
  "gtk",
  "kanso-flatpak-core",
+ "kanso-ui",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

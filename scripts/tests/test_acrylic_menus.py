@@ -91,8 +91,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
         for css in (gtk3, gtk4, sfwbar, notifications, switcher, window_menu):
             self.assertIn("border: 1px solid @kanso_shell_outline;", css)
             self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
-        # kanso-volume inherits extruded/floating chrome from extruded.css
-        self.assertIn("border-color: @kanso_shell_outline;", volume)
+        # Verify inherited chrome in its canonical file and ensure each shell loads it.
+        extruded = (REPO_ROOT / "configs/skel/.config/kanso/extruded.css").read_text(encoding="utf-8")
+        self.assertIn("border-color: @kanso_shell_outline;", extruded)
         self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", volume)
 
         # Native shell providers load at USER + 1 so active Kanso tokens always win cleanly
@@ -100,7 +101,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
             REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs"
         ).read_text(encoding="utf-8")
         for app_css in (volume, calendar, notifications, window_menu):
-            self.assertIn("STYLE_PROVIDER_PRIORITY_USER + 1", app_css)
+            self.assertRegex(app_css, r"LiveStyle::(?:install|with_frame)\(")
+        foundation = (REPO_ROOT / "apps/kanso-ui/src/foundation.rs").read_text(encoding="utf-8")
+        self.assertIn("STYLE_PROVIDER_PRIORITY_USER + 1", foundation)
 
         # Taskbar bar window itself keeps plain material without a top bevel
         win_block = sfwbar.split("window {", 1)[1].split("}", 1)[0]
@@ -114,7 +117,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", cal_block)
 
         # Native notification center and floating toast cards have Acrylic outline + top bevel
-        self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", notifications)
+        self.assertIn("box-shadow: inset 0px 2px 0 @kanso_top_bevel;", extruded)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", notifications)
 
         # Both horizontal and vertical switcher frames have Acrylic outline + top bevel
@@ -247,7 +250,8 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("popup_at_rect", win_rs)
         self.assertIn("popup_menu_open", win_rs)
         self.assertIn("menu.kanso-context-menu", style_rs)
-        self.assertIn("border-color: @kanso_shell_outline;", style_rs)
+        self.assertIn("LiveStyle::with_frame", style_rs)
+        self.assertIn("border-color: @kanso_shell_outline;", (REPO_ROOT / "configs/skel/.config/kanso/extruded.css").read_text())
         self.assertIn("background-color: @kanso_bg_popover;", style_rs)
         self.assertIn("border: 1px solid @kanso_shell_outline;", style_rs)
         self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
@@ -389,7 +393,9 @@ class AcrylicContextMenuTests(unittest.TestCase):
         style_rs = (
             REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs"
         ).read_text(encoding="utf-8")
-        self.assertIn("load_extruded_css", style_rs)
+        self.assertIn("LiveStyle::with_frame", style_rs)
+        foundation = (REPO_ROOT / "apps/kanso-ui/src/foundation.rs").read_text(encoding="utf-8")
+        self.assertIn('layer("extruded.css", FALLBACK_EXTRUDED)', foundation)
         self.assertIn("background-color: transparent;\n    padding: 10px 12px 12px 12px;", style_rs)
 
         taskbar_rs = (

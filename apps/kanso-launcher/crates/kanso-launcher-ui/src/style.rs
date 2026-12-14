@@ -1,342 +1,6 @@
-use gtk::gdk::Screen;
-use gtk::prelude::{CssProviderExt, ObjectExt};
-use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_launcher_core::paths::{read_theme_mode, KansoLauncherPaths, ThemeMode};
+use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::taskbar::{AnchorGeometry, BevelSide};
-use std::fs;
-
-const FALLBACK_TYPOGRAPHY: &str = r#"
-.kanso-large-title,
-.large-title {
-    font-size: 2.4rem;
-    font-weight: 300;
-}
-
-.kanso-title-1,
-.title-1 {
-    font-size: 2.0rem;
-    font-weight: 800;
-}
-
-.kanso-page-title {
-    font-size: 1.65rem;
-    font-weight: 700;
-}
-
-.kanso-title-2,
-.title-2 {
-    font-size: 1.5rem;
-    font-weight: 800;
-}
-
-.kanso-title-3,
-.title-3 {
-    font-size: 1.5rem;
-    font-weight: 700;
-}
-
-.kanso-title-4,
-.title-4 {
-    font-size: 1.3rem;
-    font-weight: 700;
-}
-
-.kanso-window-title,
-headerbar .title,
-.titlebar .title,
-windowtitle > .title {
-    font-size: 1.0rem;
-    font-weight: 700;
-    opacity: 0.6;
-}
-
-.kanso-subtitle {
-    font-size: 1.2rem;
-    font-weight: 700;
-}
-
-.kanso-heading,
-.heading {
-    font-size: 1.1rem;
-    font-weight: 700;
-}
-
-.kanso-subheading {
-    font-size: 1.05rem;
-    font-weight: 700;
-}
-
-.kanso-body-lg,
-.body {
-    font-size: 1.1rem;
-    font-weight: 400;
-}
-
-.kanso-body {
-    font-size: 1.0rem;
-    font-weight: 400;
-}
-
-.kanso-body-medium {
-    font-size: 1.0rem;
-    font-weight: 500;
-}
-
-.kanso-body-strong {
-    font-size: 0.975rem;
-    font-weight: 600;
-}
-
-.kanso-caption-heading,
-.caption-heading {
-    font-size: 0.9rem;
-    font-weight: 700;
-}
-
-.kanso-caption-strong {
-    font-size: 0.9rem;
-    font-weight: 600;
-}
-
-.kanso-caption,
-.caption {
-    font-size: 0.9rem;
-    font-weight: 400;
-}
-
-.kanso-micro-heading {
-    font-size: 0.825rem;
-    font-weight: 700;
-}
-
-.kanso-micro-strong {
-    font-size: 0.825rem;
-    font-weight: 600;
-}
-
-.kanso-micro-medium {
-    font-size: 0.825rem;
-    font-weight: 500;
-}
-
-.kanso-micro {
-    font-size: 0.825rem;
-    font-weight: 400;
-}
-
-.kanso-overline {
-    font-size: 0.75rem;
-    font-weight: 700;
-}
-
-.kanso-monospace,
-.monospace {
-    font-family: monospace;
-}
-
-.h1 {
-    font-size: 2.0rem;
-}
-
-.h2 {
-    font-size: 1.6rem;
-}
-
-.h3 {
-    font-size: 1.1rem;
-}
-
-.welcome {
-    font-size: 1.0rem;
-}
-"#;
-
-const FALLBACK_EXTRUDED: &str = r#"/* Kanso OS — Shared Extruded Surface Design Primitive
- * System-wide styling for surfaces that grow seamlessly out of a parent surface
- * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
- * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
- *
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso apps.
- *
- * Canonical classes:
- *   .kanso-extruded-shell    Transparent outer window/popup chrome host
- *   .kanso-extruded          Extruded surface frame (matches parent fill & border)
- *   .kanso-extruded-bevel    Pass-through bevel overlay for multi-pane surfaces
- *   .seam-bottom             Seam on bottom edge (extrudes upward)
- *   .seam-top                Seam on top edge (extrudes downward)
- *   .seam-left               Seam on left edge (extrudes rightward)
- *   .seam-right              Seam on right edge (extrudes leftward)
- *   .flush-left              Adjacent left edge flush with screen corner
- *   .flush-right             Adjacent right edge flush with screen corner
- *   .flush-top               Adjacent top edge flush with screen corner
- *   .flush-bottom            Adjacent bottom edge flush with screen corner
- *   .compact                 Compact extruded chip/pill variant (8px radius)
- *   .floating                Detached fallback when parent floats (all corners 12px)
- *   .host-window             Parent surface fill override for window/headerbar hosts
- *   .host-elevated           Parent surface fill override for sidebar/rail hosts
- */
-
-window.kanso-extruded-shell,
-window.kanso-extruded-shell decoration {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0px;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 0px;
-    min-height: 0px;
-}
-
-.kanso-extruded {
-    background-color: @kanso_bg_bar;
-    color: @kanso_fg;
-    border-style: solid;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-.kanso-extruded.host-window {
-    background-color: @kanso_bg;
-}
-
-.kanso-extruded.host-elevated {
-    background-color: @kanso_bg_elevated;
-}
-
-.kanso-extruded-bevel {
-    background-color: transparent;
-    background-image: none;
-    border-style: solid;
-    border-color: transparent;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-/* Seam-side border removal, squared seam corners, and opposite-edge 2px inset bevel */
-
-.kanso-extruded.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-/* Compact extruded variant (shares unified 10px shell radius; scaled live via geometry.css) */
-
-.kanso-extruded.compact.seam-bottom {
-    border-radius: 10px 10px 0px 0px;
-}
-
-.kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 10px 10px;
-}
-
-.kanso-extruded.compact.seam-left {
-    border-radius: 0px 10px 10px 0px;
-}
-
-.kanso-extruded.compact.seam-right {
-    border-radius: 10px 0px 0px 10px;
-}
-
-/* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
-
-.kanso-extruded.bevel-overlay-host {
-    box-shadow: none;
-}
-
-.kanso-extruded-bevel.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-/* Adjacent screen-edge flush modifiers (corner-anchored extruded surfaces) */
-
-.kanso-extruded.flush-left,
-.kanso-extruded-bevel.flush-left {
-    border-left-width: 0px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
-}
-
-.kanso-extruded.flush-right,
-.kanso-extruded-bevel.flush-right {
-    border-right-width: 0px;
-    border-top-right-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-.kanso-extruded.flush-top,
-.kanso-extruded-bevel.flush-top {
-    border-top-width: 0px;
-    border-top-left-radius: 0px;
-    border-top-right-radius: 0px;
-}
-
-.kanso-extruded.flush-bottom,
-.kanso-extruded-bevel.flush-bottom {
-    border-bottom-width: 0px;
-    border-bottom-left-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-/* Detached floating fallback (when parent host is floating with outer margin) */
-
-.kanso-extruded.floating {
-    background-color: @kanso_bg_popover;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-}
-
-.kanso-extruded-bevel.floating {
-    border-width: 1px;
-    border-radius: 10px;
-}
-"#;
+use kanso_ui::foundation::LiveStyle;
 
 const STATIC_LAUNCHER_CSS: &str = r#"
 window.kanso-launcher-window,
@@ -357,23 +21,6 @@ window.menu decoration {
     padding: 10px 10px;
     border-bottom: 1px solid @kanso_border;
     background-color: transparent;
-}
-
-entry.kanso-search-entry {
-    background-color: @kanso_bg_elevated;
-    background-image: none;
-    color: @kanso_fg;
-    caret-color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    padding: 7px 10px;
-    min-height: 20px;
-    box-shadow: none;
-}
-
-entry.kanso-search-entry:focus {
-    border-color: @kanso_accent;
-    box-shadow: none;
 }
 
 entry.kanso-search-entry image {
@@ -746,36 +393,6 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 }
 "#;
 
-/// Tracks the last applied GTK settings and CSS stylesheet so reloads skip
-/// redundant `settings.set_property(...)` and `provider.load_from_data(...)`
-/// calls (which otherwise invalidate GTK3's entire style and icon caches).
-#[derive(Default)]
-pub struct AppliedStyleState {
-    gtk_theme_name: Option<String>,
-    gtk_icon_theme_name: Option<String>,
-    gtk_font_name: Option<String>,
-    prefer_dark: Option<bool>,
-    last_css: String,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct StyleReloadOutcome {
-    pub icon_theme_changed: bool,
-}
-
-pub fn create_provider(
-    paths: &KansoLauncherPaths,
-    geo: &AnchorGeometry,
-) -> (CssProvider, AppliedStyleState) {
-    let provider = CssProvider::new();
-    let mut state = AppliedStyleState::default();
-    let _ = reload_provider(&provider, &mut state, paths, geo);
-    if let Some(screen) = Screen::default() {
-        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
-    }
-    (provider, state)
-}
-
 pub(crate) fn tokens_have_visible_bevel(tokens_css: &str) -> bool {
     let mut visible = true;
     for line in tokens_css.lines() {
@@ -855,152 +472,46 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
     )
 }
 
-fn load_tokens_css(paths: &KansoLauncherPaths, mode: ThemeMode) -> String {
-    let (skel_path, active_tokens_file) = match mode {
-        ThemeMode::Dark => (
-            "/etc/skel/.config/kanso/tokens-dark.css",
-            paths.tokens_dark_css(),
-        ),
-        ThemeMode::Light => (
-            "/etc/skel/.config/kanso/tokens-light.css",
-            paths.tokens_light_css(),
-        ),
-    };
-    let mut combined = String::new();
-    if let Ok(base) = fs::read_to_string(skel_path) {
-        if !base.trim().is_empty() {
-            combined.push_str(&base);
-            combined.push('\n');
-        }
-    }
-    let user = fs::read_to_string(&active_tokens_file)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string(paths.tokens_css())
-                .ok()
-                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
-        });
-    if let Some(user_css) = user {
-        combined.push_str(&user_css);
-        combined.push('\n');
-    }
-    combined
+// The launcher's decoded icon cache has its own lifecycle. Compare against
+// the last index refresh even when the file monitor has already reloaded GTK.
+pub struct AppliedStyleState(Option<gtk::glib::GString>);
+
+fn icon_theme() -> Option<gtk::glib::GString> {
+    use gtk::prelude::*;
+    gtk::Settings::default().and_then(|s| s.gtk_icon_theme_name())
+}
+
+fn frame(geo: &AnchorGeometry) -> impl Fn(&str) -> String {
+    let geo = geo.clone();
+    move |tokens| build_frame_css(&geo, tokens_have_visible_bevel(tokens))
+}
+
+pub fn create_provider(
+    paths: &KansoLauncherPaths,
+    geo: &AnchorGeometry,
+) -> (LiveStyle, AppliedStyleState) {
+    let provider = LiveStyle::with_frame(paths.kanso_config_dir(), STATIC_LAUNCHER_CSS, frame(geo));
+    (provider, AppliedStyleState(icon_theme()))
 }
 
 pub fn reload_provider(
-    provider: &CssProvider,
+    provider: &LiveStyle,
     state: &mut AppliedStyleState,
-    paths: &KansoLauncherPaths,
     geo: &AnchorGeometry,
-) -> StyleReloadOutcome {
-    let icon_theme_changed = sync_gtk_settings(paths, state);
-
-    let mode = read_theme_mode(paths);
-    let token_defs = load_tokens_css(paths, mode);
-    let typography_defs = fs::read_to_string(paths.typography_css())
-        .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
-        .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
-    let extruded_defs = fs::read_to_string(paths.extruded_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string());
-
-    let geometry_defs = fs::read_to_string(paths.geometry_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_default();
-
-    let has_bevel = tokens_have_visible_bevel(&token_defs);
-    let frame_css = build_frame_css(geo, has_bevel);
-    let components = kanso_ui::stylesheet(mode == ThemeMode::Dark);
-
-    let css = format!(
-        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{components}\n{STATIC_LAUNCHER_CSS}\n{geometry_defs}\n{frame_css}"
-    );
-    if css != state.last_css {
-        let _ = provider.load_from_data(css.as_bytes());
-        state.last_css = css;
-    }
-
-    StyleReloadOutcome { icon_theme_changed }
-}
-
-/// Syncs live GTK3 theme, icon theme, font, and dark preference from
-/// `~/.config/gtk-3.0/settings.ini` only when a property actually changed so
-/// GTK3 does not unnecessarily flush style contexts or icon caches.
-fn sync_gtk_settings(paths: &KansoLauncherPaths, state: &mut AppliedStyleState) -> bool {
-    let Some(settings) = Settings::default() else {
-        return false;
-    };
-    let Ok(raw) = fs::read_to_string(paths.gtk3_settings_ini()) else {
-        return false;
-    };
-
-    let mut icon_theme_changed = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            match key {
-                "gtk-theme-name" => {
-                    if !val.is_empty() && state.gtk_theme_name.as_deref() != Some(val) {
-                        settings.set_property(key, val);
-                        state.gtk_theme_name = Some(val.to_string());
-                    }
-                }
-                "gtk-icon-theme-name" => {
-                    if !val.is_empty() && state.gtk_icon_theme_name.as_deref() != Some(val) {
-                        let had_previous = state.gtk_icon_theme_name.is_some();
-                        settings.set_property(key, val);
-                        state.gtk_icon_theme_name = Some(val.to_string());
-                        if had_previous {
-                            icon_theme_changed = true;
-                        }
-                    }
-                }
-                "gtk-font-name" => {
-                    if !val.is_empty() && state.gtk_font_name.as_deref() != Some(val) {
-                        settings.set_property(key, val);
-                        state.gtk_font_name = Some(val.to_string());
-                    }
-                }
-                "gtk-application-prefer-dark-theme" => {
-                    let prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
-                    if state.prefer_dark != Some(prefer_dark) {
-                        settings.set_property(key, prefer_dark);
-                        state.prefer_dark = Some(prefer_dark);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    icon_theme_changed
+) -> bool {
+    provider.update_frame(frame(geo));
+    let current = icon_theme();
+    let changed = state.0 != current;
+    state.0 = current;
+    changed
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        build_frame_css, tokens_have_visible_bevel, FALLBACK_EXTRUDED, STATIC_LAUNCHER_CSS,
-    };
+    use super::{build_frame_css, tokens_have_visible_bevel, STATIC_LAUNCHER_CSS};
     use kanso_launcher_core::config::LauncherConfig;
     use kanso_launcher_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+    use kanso_ui::foundation::FALLBACK_EXTRUDED;
 
     #[test]
     fn launcher_keeps_shared_group_labels_and_scrollbars() {

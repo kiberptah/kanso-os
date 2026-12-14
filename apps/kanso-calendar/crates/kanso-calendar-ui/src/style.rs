@@ -1,308 +1,5 @@
-use gtk::gdk::Screen;
-use gtk::prelude::{CssProviderExt, ObjectExt};
-use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_calendar_core::paths::{read_theme_mode, KansoCalendarPaths, ThemeMode};
-use kanso_calendar_core::taskbar::AnchorGeometry;
-use std::fs;
-
-const FALLBACK_TYPOGRAPHY: &str = r#"
-.kanso-large-title,
-.large-title {
-    font-size: 2.4rem;
-    font-weight: 300;
-}
-
-.kanso-title-1,
-.title-1 {
-    font-size: 2.0rem;
-    font-weight: 800;
-}
-
-.kanso-page-title {
-    font-size: 1.65rem;
-    font-weight: 700;
-}
-
-.kanso-title-2,
-.title-2 {
-    font-size: 1.5rem;
-    font-weight: 800;
-}
-
-.kanso-title-3,
-.title-3 {
-    font-size: 1.5rem;
-    font-weight: 700;
-}
-
-.kanso-title-4,
-.title-4 {
-    font-size: 1.3rem;
-    font-weight: 700;
-}
-
-.kanso-window-title,
-headerbar .title,
-.titlebar .title,
-windowtitle > .title {
-    font-size: 1.0rem;
-    font-weight: 700;
-    opacity: 0.6;
-}
-
-.kanso-subtitle {
-    font-size: 1.2rem;
-    font-weight: 700;
-}
-
-.kanso-heading,
-.heading {
-    font-size: 1.1rem;
-    font-weight: 700;
-}
-
-.kanso-subheading {
-    font-size: 1.05rem;
-    font-weight: 700;
-}
-
-.kanso-body-lg,
-.body {
-    font-size: 1.1rem;
-    font-weight: 400;
-}
-
-.kanso-body {
-    font-size: 1.0rem;
-    font-weight: 400;
-}
-
-.kanso-body-medium {
-    font-size: 1.0rem;
-    font-weight: 500;
-}
-
-.kanso-body-strong {
-    font-size: 0.975rem;
-    font-weight: 600;
-}
-
-.kanso-caption-heading,
-.caption-heading {
-    font-size: 0.9rem;
-    font-weight: 700;
-}
-
-.kanso-caption-strong {
-    font-size: 0.9rem;
-    font-weight: 600;
-}
-
-.kanso-caption,
-.caption {
-    font-size: 0.9rem;
-    font-weight: 400;
-}
-
-.kanso-micro-heading {
-    font-size: 0.825rem;
-    font-weight: 700;
-}
-
-.kanso-micro-strong {
-    font-size: 0.825rem;
-    font-weight: 600;
-}
-
-.kanso-micro-medium {
-    font-size: 0.825rem;
-    font-weight: 500;
-}
-
-.kanso-micro {
-    font-size: 0.825rem;
-    font-weight: 400;
-}
-
-.kanso-overline {
-    font-size: 0.75rem;
-    font-weight: 700;
-}
-
-.kanso-monospace,
-.monospace {
-    font-family: monospace;
-}
-
-.h1 {
-    font-size: 2.0rem;
-}
-
-.h2 {
-    font-size: 1.6rem;
-}
-
-.h3 {
-    font-size: 1.1rem;
-}
-
-.welcome {
-    font-size: 1.0rem;
-}
-"#;
-
-const FALLBACK_EXTRUDED: &str = r#"
-window.kanso-extruded-shell,
-window.kanso-extruded-shell decoration {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0px;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 0px;
-    min-height: 0px;
-}
-
-.kanso-extruded {
-    background-color: @kanso_bg_bar;
-    color: @kanso_fg;
-    border-style: solid;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-.kanso-extruded.host-window {
-    background-color: @kanso_bg;
-}
-
-.kanso-extruded.host-elevated {
-    background-color: @kanso_bg_elevated;
-}
-
-.kanso-extruded-bevel {
-    background-color: transparent;
-    background-image: none;
-    border-style: solid;
-    border-color: transparent;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-.kanso-extruded.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.compact.seam-bottom {
-    border-radius: 10px 10px 0px 0px;
-}
-
-.kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 10px 10px;
-}
-
-.kanso-extruded.compact.seam-left {
-    border-radius: 0px 10px 10px 0px;
-}
-
-.kanso-extruded.compact.seam-right {
-    border-radius: 10px 0px 0px 10px;
-}
-
-.kanso-extruded.bevel-overlay-host {
-    box-shadow: none;
-}
-
-.kanso-extruded-bevel.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.flush-left,
-.kanso-extruded-bevel.flush-left {
-    border-left-width: 0px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
-}
-
-.kanso-extruded.flush-right,
-.kanso-extruded-bevel.flush-right {
-    border-right-width: 0px;
-    border-top-right-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-.kanso-extruded.flush-top,
-.kanso-extruded-bevel.flush-top {
-    border-top-width: 0px;
-    border-top-left-radius: 0px;
-    border-top-right-radius: 0px;
-}
-
-.kanso-extruded.flush-bottom,
-.kanso-extruded-bevel.flush-bottom {
-    border-bottom-width: 0px;
-    border-bottom-left-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-.kanso-extruded.floating {
-    background-color: @kanso_bg_popover;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-}
-
-.kanso-extruded-bevel.floating {
-    border-width: 1px;
-    border-radius: 10px;
-}
-"#;
+use kanso_calendar_core::paths::KansoCalendarPaths;
+use kanso_ui::foundation::LiveStyle;
 
 const STATIC_CALENDAR_CSS: &str = r#"
 window.kanso-calendar-window,
@@ -342,17 +39,11 @@ window.kanso-calendar-backdrop {
     border-right: 1px solid @kanso_border;
 }
 
-button.kanso-cal-rail-btn {
-    background-color: transparent;
-    background-image: none;
+button.ku-icon.kanso-cal-rail-btn {
     border: 1px solid transparent;
-    border-radius: 8px;
     min-width: 34px;
     min-height: 34px;
-    padding: 0px;
     color: @kanso_fg_muted;
-    box-shadow: none;
-    outline-style: none;
 }
 
 button.kanso-cal-rail-btn:hover {
@@ -479,17 +170,11 @@ button.kanso-cal-today-pill:hover {
     border-color: @kanso_accent;
 }
 
-button.kanso-cal-icon-btn {
-    background-color: transparent;
-    background-image: none;
+button.ku-icon.kanso-cal-icon-btn {
     border: 1px solid transparent;
-    border-radius: 6px;
     min-width: 26px;
     min-height: 26px;
-    padding: 0px;
     color: @kanso_fg_muted;
-    box-shadow: none;
-    outline-style: none;
 }
 
 button.kanso-cal-icon-btn:hover {
@@ -510,55 +195,9 @@ button.kanso-cal-icon-btn.active:hover {
     color: @kanso_accent_text;
 }
 
-button.kanso-cal-ghost-pill {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 6px;
-    padding: 4px 9px;
-    min-height: 24px;
-    color: @kanso_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-ghost-pill:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-button.kanso-cal-composer-add {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 6px;
-    min-width: 28px;
-    min-height: 28px;
-    padding: 0px;
-    color: @kanso_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-composer-add:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-button.kanso-cal-accent-pill {
-    background-color: @kanso_accent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 5px 12px;
-    min-height: 26px;
-    color: @kanso_accent_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-accent-pill:hover {
-    opacity: 0.92;
+button.ku-icon.kanso-cal-composer-add {
+    min-width: 30px;
+    min-height: 30px;
 }
 
 /* Calendar interactive footer */
@@ -624,32 +263,10 @@ button.kanso-cal-footer-action.has-plans:hover {
     margin-bottom: 2px;
 }
 
-.kanso-cal-muted {
-    color: @kanso_fg_muted;
-}
-
 scrolledwindow.kanso-cal-scroll,
 scrolledwindow.kanso-cal-scroll viewport {
     background-color: transparent;
     border: none;
-}
-
-scrolledwindow.kanso-cal-scroll scrollbar {
-    background-color: transparent;
-    border: none;
-    min-width: 6px;
-}
-
-scrolledwindow.kanso-cal-scroll scrollbar slider {
-    background-color: @kanso_border_hi;
-    border-radius: 999px;
-    min-width: 4px;
-    min-height: 24px;
-    margin: 2px 1px;
-}
-
-scrolledwindow.kanso-cal-scroll scrollbar slider:hover {
-    background-color: @kanso_fg_muted;
 }
 
 /* Plans, Zones & Timer Preset rows */
@@ -681,57 +298,11 @@ scrolledwindow.kanso-cal-scroll scrollbar slider:hover {
     background-color: @kanso_accent;
 }
 
-button.kanso-cal-todo-check {
-    background-color: transparent;
-    background-image: none;
-    border: 1.5px solid @kanso_fg_muted;
-    border-radius: 4px;
-    min-width: 16px;
-    min-height: 16px;
-    padding: 0px;
-    color: @kanso_accent_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-todo-check.done {
-    background-color: @kanso_accent;
-    border-color: @kanso_accent;
-}
-
-label.kanso-cal-todo-done {
-    color: @kanso_fg_muted;
-}
-
-button.kanso-cal-todo-text {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    padding: 0px;
-    margin: 0px;
-    min-height: 0px;
-    min-width: 0px;
-    color: @kanso_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-todo-text:hover {
-    background-color: transparent;
-}
-
-button.kanso-cal-row-del {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 5px;
+button.ku-icon.kanso-cal-row-del {
     min-width: 20px;
     min-height: 20px;
-    padding: 0px;
     color: @kanso_fg_muted;
-    box-shadow: none;
-    outline-style: none;
-    opacity: 0.0;
+    opacity: 0;
     transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
 }
 
@@ -796,19 +367,7 @@ button.kanso-cal-time-pill.has-time:hover {
 }
 
 entry.kanso-cal-entry {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 6px;
-    padding: 4px 8px;
-    min-height: 28px;
-    color: @kanso_fg;
-    caret-color: @kanso_fg;
-    box-shadow: none;
-}
-
-entry.kanso-cal-entry:focus {
-    border-color: @kanso_accent;
+    padding: 0 8px;
 }
 
 /* Inline Time & Duration Popover Card */
@@ -912,15 +471,8 @@ entry.kanso-cal-hms-entry {
 
 /* Dashed + Add button (Timer presets & Zones) */
 button.kanso-cal-add-dashed {
-    background-color: transparent;
-    background-image: none;
     border: 1px dashed @kanso_border_hi;
-    border-radius: 7px;
-    padding: 6px 8px;
-    min-height: 28px;
     color: @kanso_fg_muted;
-    box-shadow: none;
-    outline-style: none;
 }
 
 button.kanso-cal-add-dashed:hover {
@@ -938,18 +490,8 @@ button.kanso-cal-add-dashed:hover {
 }
 
 button.kanso-cal-zone-result {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 5px;
-    padding: 4px 6px;
-    color: @kanso_fg;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-zone-result:hover {
-    background-color: @kanso_active;
+    min-height: 28px;
+    padding: 0 6px;
 }
 
 .kanso-cal-accent-text {
@@ -960,164 +502,15 @@ button.kanso-cal-zone-result:hover {
 .kanso-cal-tnum {
     font-feature-settings: "tnum";
 }
-
-tooltip {
-    background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_shell_outline;
-    border-radius: 8px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    color: @kanso_fg;
-}
 "#;
 
-fn load_tokens_css(paths: &KansoCalendarPaths) -> String {
-    let (skel_path, mode_path) = match read_theme_mode(paths) {
-        ThemeMode::Dark => (
-            "/etc/skel/.config/kanso/tokens-dark.css",
-            paths.tokens_dark_css_path(),
-        ),
-        ThemeMode::Light => (
-            "/etc/skel/.config/kanso/tokens-light.css",
-            paths.tokens_light_css_path(),
-        ),
-    };
-    let mut combined = String::new();
-    if let Ok(base) = fs::read_to_string(skel_path) {
-        if !base.trim().is_empty() {
-            combined.push_str(&base);
-            combined.push('\n');
-        }
-    }
-    let user = fs::read_to_string(&mode_path)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string(paths.tokens_css_path())
-                .ok()
-                .filter(|raw| !raw.trim().is_empty() && !raw.trim_start().starts_with("@import"))
-        });
-    if let Some(user_css) = user {
-        combined.push_str(&user_css);
-        combined.push('\n');
-    }
-    combined
-}
-
-fn load_typography_css(paths: &KansoCalendarPaths) -> String {
-    fs::read_to_string(paths.typography_css_path())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/typography.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
-}
-
-fn load_extruded_css(paths: &KansoCalendarPaths) -> String {
-    fs::read_to_string(paths.extruded_css_path())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
-}
-
-fn load_geometry_css(paths: &KansoCalendarPaths) -> String {
-    fs::read_to_string(paths.geometry_css_path())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_default()
-}
-
-pub fn sync_gtk_theme_settings(paths: &KansoCalendarPaths) {
-    let Some(settings) = Settings::default() else {
-        return;
-    };
-    let dark = read_theme_mode(paths) == ThemeMode::Dark;
-    let mut theme_name = if dark {
-        "adw-gtk3-dark".to_string()
-    } else {
-        "adw-gtk3".to_string()
-    };
-    let mut icon_theme = if dark {
-        "Kanso-Dark".to_string()
-    } else {
-        "Kanso-Light".to_string()
-    };
-    let mut font_name: Option<String> = None;
-    let mut prefer_dark = dark;
-
-    if let Ok(raw) = fs::read_to_string(paths.gtk3_settings_ini()) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                if val.is_empty() {
-                    continue;
-                }
-                match key {
-                    "gtk-theme-name" => theme_name = val.to_string(),
-                    "gtk-icon-theme-name" => icon_theme = val.to_string(),
-                    "gtk-font-name" => font_name = Some(val.to_string()),
-                    "gtk-application-prefer-dark-theme" => {
-                        prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    settings.set_property("gtk-application-prefer-dark-theme", prefer_dark);
-    settings.set_property("gtk-theme-name", &theme_name);
-    settings.set_property("gtk-icon-theme-name", &icon_theme);
-    if let Some(font) = font_name {
-        settings.set_property("gtk-font-name", &font);
-    }
-}
-
-pub fn create_provider(paths: &KansoCalendarPaths, anchor: &AnchorGeometry) -> CssProvider {
-    let provider = CssProvider::new();
-    reload_provider(&provider, paths, anchor);
-    if let Some(screen) = Screen::default() {
-        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
-    }
-    provider
-}
-
-pub fn reload_provider(
-    provider: &CssProvider,
-    paths: &KansoCalendarPaths,
-    _anchor: &AnchorGeometry,
-) {
-    sync_gtk_theme_settings(paths);
-    let tokens = load_tokens_css(paths);
-    let typography = load_typography_css(paths);
-    let extruded = load_extruded_css(paths);
-    let geometry = load_geometry_css(paths);
-    let combined = format!("{tokens}\n{typography}\n{extruded}\n{STATIC_CALENDAR_CSS}\n{geometry}");
-    if let Err(err) = provider.load_from_data(combined.as_bytes()) {
-        eprintln!("[WARN] kanso-calendar CSS load error: {err}");
-    }
+pub fn create_provider(paths: &KansoCalendarPaths) -> LiveStyle {
+    LiveStyle::install(paths.kanso_config_dir(), STATIC_CALENDAR_CSS)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use kanso_ui::foundation::{FALLBACK_EXTRUDED, FALLBACK_TYPOGRAPHY};
 
     #[test]
     fn fallback_constants_include_core_extruded_and_typography_rules() {

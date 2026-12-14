@@ -2,7 +2,7 @@
 
 pkgname=kanso-volume
 pkgver=0.1.0
-pkgrel=27
+pkgrel=28
 pkgdesc='Kanso OS Taskbar-Attached Acrylic Volume Controller (GTK3 / gtk-layer-shell / libpulse / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,31 +24,31 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-volume-src.tar.gz')
-sha256sums=('2b08fc4ca6a7fc45881610919335d01c6862ce2b0e6cf46d5f8e4b5446df521a')
+sha256sums=('a7a50ffdac04f702c7e12e3522337f7c9dc306aa8b3181d71b62d7e91af3e9d6')
 
 prepare() {
-  cd "${srcdir}/kanso-volume"
+  cd "${srcdir}/apps/kanso-volume"
   export RUSTUP_TOOLCHAIN=stable
-  find crates ../kanso-ipc/src ../kanso-studio/crates/kanso-ui -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-volume"
+  cd "${srcdir}/apps/kanso-volume"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-volume --bin kanso-volume-daemon
 }
 
 check() {
-  cd "${srcdir}/kanso-volume"
+  cd "${srcdir}/apps/kanso-volume"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-volume"
+  cd "${srcdir}/apps/kanso-volume"
   install -Dm755 "target/release/kanso-volume" \
     "${pkgdir}/usr/bin/kanso-volume"
   install -Dm755 "target/release/kanso-volume-daemon" \

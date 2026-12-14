@@ -185,16 +185,17 @@ class TestThemeTokenContract(unittest.TestCase):
             rel = path.relative_to(REPO_ROOT)
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("const FALLBACK_TOKENS", text, f"{rel} must not embed FALLBACK_TOKENS")
-            self.assertIn(
-                "/etc/skel/.config/kanso/tokens-dark.css",
-                text,
-                f"{rel} must support /etc/skel dark base token layer",
-            )
-            self.assertIn(
-                "/etc/skel/.config/kanso/tokens-light.css",
-                text,
-                f"{rel} must support /etc/skel light base token layer",
-            )
+            self.assertIn("kanso_ui::foundation::", text, rel)
+            self.assertRegex(text, r"(?:Theme::load|LiveStyle::(?:install|with_frame))\(", rel)
+            self.assertNotRegex(text, r'"[^"]*/tokens-(?:dark|light)\.css"', rel)
+        shared = (REPO_ROOT / "apps/kanso-ui/src/foundation.rs").read_text(encoding="utf-8")
+        self.assertIn('Path::new("/etc/skel/.config/kanso")', shared)
+        self.assertIn("read(base.join(palette))", shared)
+        self.assertIn("read(dir.join(palette))", shared)
+        self.assertIn(r'format!("{installed}\n{user}")', shared)
+        for mode in ("light", "dark"):
+            self.assertIn(f'"tokens-{mode}.css"', shared)
+            self.assertIn(f'configs/skel/.config/kanso/tokens-{mode}.css', shared)
 
     def test_two_layer_token_loading_in_gtk_wrappers_and_sfwbar_patch(self) -> None:
         themes_root = REPO_ROOT / "configs/skel/.local/share/themes"

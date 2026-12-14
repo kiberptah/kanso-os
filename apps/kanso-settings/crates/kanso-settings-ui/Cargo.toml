@@ -11,9 +11,9 @@ name = "kanso-settings"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
 clap = { version = "4", features = ["derive"] }
 gdk = { version = "0.18", features = ["v3_24"] }
 gtk = "0.18"
-kanso-ui = { path = "../../../kanso-studio/crates/kanso-ui" }
 kanso-settings-core = { path = "../kanso-settings-core" }
 serde_json = "1"

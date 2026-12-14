@@ -12,9 +12,9 @@ use gtk::glib;
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, EventBox, IconSize, IconTheme,
-    Image, Label, Orientation, Overlay, PolicyType, ProgressBar, ReliefStyle, Revealer,
-    RevealerTransitionType, ScrolledWindow, Separator, StateFlags, Window, WindowType,
+    Align, Box as GtkBox, Button, DrawingArea, Entry, EventBox, IconSize, IconTheme, Image, Label,
+    Orientation, Overlay, PolicyType, ProgressBar, Revealer, RevealerTransitionType,
+    ScrolledWindow, Separator, StateFlags, Window, WindowType,
 };
 use kanso_notifications_core::config::NotificationsConfig;
 use kanso_notifications_core::desktop::DesktopAppIndex;
@@ -33,6 +33,7 @@ use kanso_notifications_core::taskbar::{
     resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState,
     SurfaceRect, TaskbarEdge, TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
 };
+use kanso_ui::{self as ui, Action};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -119,7 +120,7 @@ struct DaemonState {
     anchor: AnchorGeometry,
     toast_anchor: ToastAnchorGeometry,
     widget_hint: Option<WidgetAnchorHint>,
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     last_center_output: Option<String>,
     focused_output: Option<String>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
@@ -251,6 +252,47 @@ fn active_monitor_height(output_name: Option<&str>) -> i32 {
     FALLBACK_MONITOR_HEIGHT_PX
 }
 
+/// Keep the overlay tooltip in this layer surface, including when a toast
+/// overlaps the taskbar. The shared icon still supplies its accessible name.
+fn card_icon(symbol: &str, description: &str, toast: bool) -> Button {
+    let (button, image) = ui::icon_button_with_image(symbol, description);
+    image.set_pixel_size(13);
+    button.set_tooltip_text(None);
+    button.set_focus_on_click(false);
+    button.set_can_focus(!toast);
+    button.style_context().add_class("kanso-notif-mini-btn");
+    button
+}
+
+fn card_action(text: &str, toast: bool) -> Button {
+    let button = ui::action_button(Button::new(), Action::Secondary);
+    button.set_focus_on_click(false);
+    button.set_can_focus(!toast);
+    button.style_context().add_class("ku-compact");
+    let label = ui::label(text, "kanso-caption-strong");
+    label.set_ellipsize(EllipsizeMode::End);
+    label.set_max_width_chars(1);
+    label.set_hexpand(true);
+    label.set_halign(Align::Fill);
+    label.set_xalign(0.5);
+    button.add(&label);
+    button
+}
+
+fn reply_controls(placeholder: &str, toast: bool) -> (Entry, Button) {
+    let entry = ui::entry();
+    entry.set_width_chars(1);
+    entry.set_hexpand(true);
+    entry.set_placeholder_text(Some(placeholder));
+    if let Some(accessible) = entry.accessible() {
+        accessible.set_name(placeholder);
+    }
+    let send = ui::button("Send", Action::Primary);
+    send.set_focus_on_click(false);
+    send.set_can_focus(!toast);
+    (entry, send)
+}
+
 fn reset_window_cursor(window: &Window) {
     if let Some(gdk_win) = window.window() {
         gdk_win.set_cursor(None);
@@ -264,9 +306,9 @@ fn set_widget_cursor<W: WidgetExt>(widget: &W, name: Option<&str>) {
     }
 }
 
-/// Shows a hand (`pointer`) cursor while hovering sensitive interactive buttons,
-/// and resets cleanly on leave, disable, hide, or unmap so the cursor never sticks.
-fn attach_pointer_cursor<W: WidgetExt>(widget: &W) {
+/// Event boxes own nested targets such as links, progress and action buttons.
+/// Keep the card cursor on the parent while crossing child GDK windows.
+fn attach_pointer_cursor(widget: &EventBox) {
     widget.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
     widget.connect_enter_notify_event(|w, _| {
         set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
@@ -1527,7 +1569,7 @@ impl DaemonState {
                 self.anchor.is_extruded(),
                 !self.anchor.is_extruded(),
             );
-            reload_provider(&self.provider, &self.paths, &self.anchor);
+            reload_provider(&self.provider, &self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::set_layer(
                     &self.backdrop,
@@ -2842,22 +2884,12 @@ fn build_notification_card(
         header.pack_start(&expiry_ring, false, false, 0);
     }
 
-    let close_btn = Button::new();
-    close_btn.set_relief(ReliefStyle::None);
-    close_btn.set_focus_on_click(false);
-    if is_toast {
-        close_btn.set_can_focus(false);
-    }
-    attach_pointer_cursor(&close_btn);
-    close_btn.style_context().add_class("kanso-notif-close-btn");
-    let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-    close_icon.set_pixel_size(13);
-    close_btn.set_image(Some(&close_icon));
     let close_tip: &'static str = match surface {
         CardSurface::Toast => "Hide banner to Notifications",
         CardSurface::ActiveCenter => "Move to Archive",
         CardSurface::ArchiveCenter => "Delete permanently",
     };
+    let close_btn = card_icon("window-close-symbolic", close_tip, is_toast);
     if is_toast {
         attach_toast_tooltip(state_rc, &close_btn, close_tip);
     } else {
@@ -2874,16 +2906,7 @@ fn build_notification_card(
     header.pack_end(&close_btn, false, false, 0);
 
     if is_archive {
-        let restore_btn = Button::new();
-        restore_btn.set_relief(ReliefStyle::None);
-        restore_btn.set_focus_on_click(false);
-        attach_pointer_cursor(&restore_btn);
-        restore_btn
-            .style_context()
-            .add_class("kanso-notif-mini-btn");
-        let restore_icon = Image::from_icon_name(Some("edit-undo-symbolic"), IconSize::Menu);
-        restore_icon.set_pixel_size(13);
-        restore_btn.set_image(Some(&restore_icon));
+        let restore_btn = card_icon("edit-undo-symbolic", "Restore to Notifications", false);
         attach_center_tooltip(state_rc, &restore_btn, |_| {
             Some("Restore to Notifications".to_string())
         });
@@ -2967,16 +2990,16 @@ fn build_notification_card(
         let is_long = rec.body_plain.chars().count() > BODY_EXPAND_CHAR_THRESHOLD
             || rec.body_plain.lines().count() > 3;
         if !is_toast && is_long {
-            let toggle_btn = Button::with_label(if is_expanded {
-                "Show less"
-            } else {
-                "Show more"
-            });
-            toggle_btn.set_relief(ReliefStyle::None);
+            let toggle_btn = ui::button(
+                if is_expanded {
+                    "Show less"
+                } else {
+                    "Show more"
+                },
+                Action::Quiet,
+            );
             toggle_btn.set_focus_on_click(false);
             toggle_btn.set_halign(Align::Start);
-            attach_pointer_cursor(&toggle_btn);
-            toggle_btn.style_context().add_class("kanso-micro-strong");
             toggle_btn
                 .style_context()
                 .add_class("kanso-notif-expand-btn");
@@ -3013,9 +3036,8 @@ fn build_notification_card(
 
     // 4. Optional Progress Bar (`value` 0..100 hint)
     if let Some(val) = rec.hints.value {
-        let bar = ProgressBar::new();
+        let bar = ui::styled(ProgressBar::new(), "ku-progress");
         bar.set_fraction(f64::from(val.clamp(0, 100)) / 100.0);
-        bar.style_context().add_class("kanso-notif-progress");
         card.pack_start(&bar, false, false, 2);
     }
 
@@ -3023,20 +3045,7 @@ fn build_notification_card(
     if !is_archive && !rec.restored_from_disk {
         if let Some(ref placeholder) = rec.inline_reply_label {
             let reply_row = GtkBox::new(Orientation::Horizontal, 6);
-            let entry = Entry::new();
-            entry.set_hexpand(true);
-            entry.set_placeholder_text(Some(placeholder));
-            entry.style_context().add_class("kanso-caption");
-            entry.style_context().add_class("kanso-notif-reply-entry");
-
-            let send_btn = Button::with_label("Send");
-            send_btn.set_focus_on_click(false);
-            if is_toast {
-                send_btn.set_can_focus(false);
-            }
-            attach_pointer_cursor(&send_btn);
-            send_btn.style_context().add_class("kanso-caption-strong");
-            send_btn.style_context().add_class("kanso-notif-reply-send");
+            let (entry, send_btn) = reply_controls(placeholder, is_toast);
 
             if is_toast {
                 {
@@ -3141,21 +3150,7 @@ fn build_notification_card(
         let actions_row = GtkBox::new(Orientation::Horizontal, 6);
         actions_row.set_homogeneous(visible_actions.len() <= 3);
         for act in visible_actions.into_iter().take(4) {
-            let btn = Button::new();
-            btn.set_focus_on_click(false);
-            if is_toast {
-                btn.set_can_focus(false);
-            }
-            attach_pointer_cursor(&btn);
-            btn.style_context().add_class("kanso-caption-strong");
-            btn.style_context().add_class("kanso-notif-action-btn");
-            let act_lbl = Label::new(Some(&act.label));
-            act_lbl.set_ellipsize(EllipsizeMode::End);
-            act_lbl.set_max_width_chars(1);
-            act_lbl.set_hexpand(true);
-            act_lbl.set_halign(Align::Fill);
-            act_lbl.set_xalign(0.5);
-            btn.add(&act_lbl);
+            let btn = card_action(&act.label, is_toast);
             let rc = state_rc.clone();
             let key = act.key.clone();
             btn.connect_clicked(move |_| {
@@ -3448,20 +3443,11 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         .style_context()
                         .add_class("kanso-notif-group-chevron");
 
-                    let clear_grp_btn = Button::new();
-                    clear_grp_btn.set_relief(ReliefStyle::None);
-                    clear_grp_btn.set_focus_on_click(false);
-                    attach_pointer_cursor(&clear_grp_btn);
-                    clear_grp_btn
-                        .style_context()
-                        .add_class("kanso-notif-close-btn");
+                    let clear_grp_btn =
+                        card_icon("window-close-symbolic", "Archive app group", false);
                     attach_center_tooltip(state_rc, &clear_grp_btn, |_| {
                         Some("Archive app group".to_string())
                     });
-                    let x_icon =
-                        Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
-                    x_icon.set_pixel_size(13);
-                    clear_grp_btn.set_image(Some(&x_icon));
                     {
                         let rc = state_rc.clone();
                         let gk = group.group_key.clone();
@@ -3738,17 +3724,17 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     }
 
     let overflow_btn = if overflow_count > 0 {
-        let btn = Button::with_label(&format!("+{overflow_count} more in Notifications"));
+        let btn = ui::styled(
+            Button::with_label(&format!("+{overflow_count} more in Notifications")),
+            "kanso-notif-overflow-btn kanso-micro-strong",
+        );
         btn.set_focus_on_click(false);
         btn.set_can_focus(false);
-        attach_pointer_cursor(&btn);
         btn.set_halign(if state_rc.borrow().toast_anchor.anchor_right {
             Align::End
         } else {
             Align::Start
         });
-        btn.style_context().add_class("kanso-micro-strong");
-        btn.style_context().add_class("kanso-notif-overflow-btn");
         let rc = state_rc.clone();
         btn.connect_clicked(move |_| {
             DaemonState::show_center(&rc, None);
@@ -4202,17 +4188,11 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                 let Some(name) = file.basename().and_then(|b| b.to_str().map(str::to_owned)) else {
                     return;
                 };
+                // LiveStyle owns palette changes. Rebuild the feed only when
+                // configuration, taskbar geometry or font and icon metrics change.
                 let interesting = matches!(
                     name.as_str(),
-                    "tokens.css"
-                        | "tokens-dark.css"
-                        | "tokens-light.css"
-                        | "typography.css"
-                        | "extruded.css"
-                        | "theme-state"
-                        | "notifications.json"
-                        | "sfwbar.config"
-                        | "settings.ini"
+                    "notifications.json" | "sfwbar.config" | "settings.ini"
                 );
                 if !interesting {
                     return;
@@ -4341,6 +4321,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     // 2. Notification Center window (Adaptive floating card)
     let center_window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&center_window);
     center_window.set_title("Notifications");
     center_window.set_decorated(false);
     center_window.set_resizable(false);
@@ -4379,18 +4360,11 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let header_bar = GtkBox::new(Orientation::Horizontal, 6);
     header_bar.style_context().add_class("kanso-notif-header");
 
-    let center_back_btn = Button::new();
-    center_back_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&center_back_btn);
-    center_back_btn
-        .style_context()
-        .add_class("kanso-notif-back-btn");
-    let back_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
-    back_icon.set_pixel_size(14);
-    center_back_btn.set_image(Some(&back_icon));
+    let center_back_btn = card_icon("go-previous-symbolic", "Back to Notifications", false);
 
     let center_title_lbl = Label::new(Some("Notifications"));
     center_title_lbl.set_halign(Align::Start);
+    center_title_lbl.set_ellipsize(EllipsizeMode::End);
     center_title_lbl.style_context().add_class("kanso-heading");
     center_title_lbl
         .style_context()
@@ -4408,9 +4382,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
 
-    let center_dnd_btn = Button::new();
+    let center_dnd_btn = ui::action_button(Button::new(), Action::Quiet);
     center_dnd_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&center_dnd_btn);
     center_dnd_btn
         .style_context()
         .add_class("kanso-notif-dnd-btn");
@@ -4429,25 +4402,14 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     dnd_inner.pack_start(&center_dnd_lbl, false, false, 0);
     center_dnd_btn.add(&dnd_inner);
 
-    let center_clear_btn = Button::with_label("Clear All");
+    let center_clear_btn = ui::button("Clear All", Action::Quiet);
+    center_clear_btn.style_context().add_class("ku-compact");
     center_clear_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&center_clear_btn);
-    center_clear_btn
+    let center_delete_all_btn = ui::button("Delete All", Action::Destructive);
+    center_delete_all_btn
         .style_context()
-        .add_class("kanso-micro-strong");
-    center_clear_btn
-        .style_context()
-        .add_class("kanso-notif-clear-btn");
-
-    let center_delete_all_btn = Button::with_label("Delete All");
+        .add_class("ku-compact");
     center_delete_all_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&center_delete_all_btn);
-    center_delete_all_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    center_delete_all_btn
-        .style_context()
-        .add_class("kanso-notif-delete-all-btn");
 
     header_bar.pack_start(&center_back_btn, false, false, 0);
     header_bar.pack_start(&center_title_lbl, false, false, 0);
@@ -4480,15 +4442,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     inhibit_label
         .style_context()
         .add_class("kanso-notif-inhibit-label");
-    let inhibit_resume_btn = Button::with_label("Resume");
+    let inhibit_resume_btn = ui::button("Resume", Action::Quiet);
     inhibit_resume_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&inhibit_resume_btn);
-    inhibit_resume_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    inhibit_resume_btn
-        .style_context()
-        .add_class("kanso-notif-resume-btn");
+    inhibit_resume_btn.style_context().add_class("ku-compact");
     inhibit_banner.pack_start(&inhibit_icon, false, false, 0);
     inhibit_banner.pack_start(&inhibit_label, true, true, 0);
     inhibit_banner.pack_end(&inhibit_resume_btn, false, false, 0);
@@ -4507,11 +4463,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     undo_label
         .style_context()
         .add_class("kanso-notif-undo-label");
-    let undo_btn = Button::with_label("Undo");
+    let undo_btn = ui::button("Undo", Action::Quiet);
     undo_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&undo_btn);
-    undo_btn.style_context().add_class("kanso-micro-strong");
-    undo_btn.style_context().add_class("kanso-notif-undo-btn");
+    undo_btn.style_context().add_class("ku-compact");
     undo_bar.pack_start(&undo_label, true, true, 0);
     undo_bar.pack_end(&undo_btn, false, false, 0);
 
@@ -4524,7 +4478,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_scroll.set_max_content_width(scroll_inner_width);
     center_scroll.set_propagate_natural_height(false);
     center_scroll.set_max_content_height(640);
-    center_scroll.set_overlay_scrolling(true);
+    ui::compact_scroll(&center_scroll);
     center_scroll.set_hexpand(true);
     center_scroll.set_halign(Align::Fill);
     center_scroll
@@ -4594,13 +4548,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-footer");
 
-    let center_archive_btn = Button::new();
+    let center_archive_btn = ui::action_button(Button::new(), Action::Quiet);
     center_archive_btn.set_focus_on_click(false);
     center_archive_btn.set_halign(Align::End);
-    attach_pointer_cursor(&center_archive_btn);
-    center_archive_btn
-        .style_context()
-        .add_class("kanso-notif-archive-btn");
     let archive_inner = GtkBox::new(Orientation::Horizontal, 6);
     archive_inner.set_halign(Align::Center);
     let archive_icon = Image::from_icon_name(Some("document-open-recent-symbolic"), IconSize::Menu);
@@ -4632,12 +4582,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     footer_note
         .style_context()
         .add_class("kanso-notif-footer-note");
-    let center_footer_back_btn = Button::new();
+    let center_footer_back_btn = ui::action_button(Button::new(), Action::Quiet);
     center_footer_back_btn.set_focus_on_click(false);
-    attach_pointer_cursor(&center_footer_back_btn);
-    center_footer_back_btn
-        .style_context()
-        .add_class("kanso-notif-archive-btn");
     let back_footer_inner = GtkBox::new(Orientation::Horizontal, 5);
     let back_footer_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
     back_footer_icon.set_pixel_size(13);
@@ -4685,6 +4631,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     // 3. Floating Toast Stack Window (`Layer::Overlay`)
     let toast_window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&toast_window);
     toast_window.set_title("Kanso Notifications Toasts");
     toast_window.set_decorated(false);
     toast_window.set_resizable(false);
@@ -5297,6 +5244,30 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn toast_controls_keep_focus_outside_actions_until_reply() {
+        gtk::init().unwrap();
+        let paths = KansoNotificationPaths::new(None);
+        let _style = create_provider(
+            &paths,
+            &resolve_anchor_geometry(&load_taskbar_hints(&paths)),
+        );
+        for toast in [true, false] {
+            let close = card_icon("window-close-symbolic", "Dismiss", toast);
+            let action = card_action("Open", toast);
+            let (entry, send) = reply_controls("Reply", toast);
+            assert!(entry.style_context().has_class("ku-entry") && entry.can_focus());
+            assert!(send.style_context().has_class("ku-primary"));
+            assert!(action.style_context().has_class("ku-secondary"));
+            assert!(close.tooltip_text().is_none());
+            for button in [close, action, send] {
+                assert_eq!(button.can_focus(), !toast);
+                assert!(button.style_context().has_class("ku-pointer"));
+            }
+        }
+    }
 
     #[test]
     fn xdg_open_args_never_pass_double_dash() {

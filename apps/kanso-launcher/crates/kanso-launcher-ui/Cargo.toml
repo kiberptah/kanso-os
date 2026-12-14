@@ -11,11 +11,11 @@ name = "kanso-launcher-daemon"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
 kanso-ipc = { path = "../../../kanso-ipc" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-launcher-core = { path = "../kanso-launcher-core" }
-kanso-ui = { path = "../../../kanso-studio/crates/kanso-ui" }
 libc = "0.2"
 serde_json = "1"
 

@@ -2,7 +2,7 @@
 
 pkgname=kanso-prompter
 pkgver=0.1.0
-pkgrel=13
+pkgrel=14
 pkgdesc='Kanso OS Standalone D-Bus-Activated Secret Service Prompter (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -21,30 +21,31 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-prompter-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('553bf9f549f5ac2e55bdabe812cc5e85fc3fbfe5858617948699455481d512c2')
 
 prepare() {
-  cd "${srcdir}/kanso-prompter"
+  cd "${srcdir}/apps/kanso-prompter"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-prompter"
+  cd "${srcdir}/apps/kanso-prompter"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-prompter
 }
 
 check() {
-  cd "${srcdir}/kanso-prompter"
+  cd "${srcdir}/apps/kanso-prompter"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-prompter"
+  cd "${srcdir}/apps/kanso-prompter"
   install -Dm755 "target/release/kanso-prompter" \
     "${pkgdir}/usr/bin/kanso-prompter"
   install -Dm644 "org.gnome.keyring.SystemPrompter.service" \

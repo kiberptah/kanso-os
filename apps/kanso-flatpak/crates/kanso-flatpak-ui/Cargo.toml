@@ -11,6 +11,7 @@ name = "kanso-flatpak"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-flatpak-core = { path = "../kanso-flatpak-core" }

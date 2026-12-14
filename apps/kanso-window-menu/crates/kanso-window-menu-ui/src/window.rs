@@ -1,14 +1,14 @@
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
-use crate::style::{create_provider, reload_provider};
+use crate::style::create_provider;
 use gtk::cairo::{Operator, RectangleInt, Region};
-use gtk::gdk::{Cursor, CursorType, Display, EventMask, Monitor};
-use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
+use gtk::gdk::{Display, EventMask, Monitor};
 use gtk::glib::{self, ControlFlow, IOCondition};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CssProvider, IconSize, Image, Label, Orientation, ReliefStyle,
-    Separator, Window, WindowType,
+    Align, Box as GtkBox, Button, IconSize, Image, Label, Orientation, Separator, Window,
+    WindowType,
 };
+use kanso_ui as ui;
 use kanso_window_menu_core::ipc::{DaemonRequest, DaemonResponse, DaemonStatus};
 use kanso_window_menu_core::model::{
     build_menu_items, compute_resolved_menu_placement, MenuItemSpec, MenuSurfaceMode, Rect,
@@ -44,7 +44,7 @@ struct MenuRow {
 
 struct DaemonState {
     paths: KansoWindowMenuPaths,
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
     frame: GtkBox,
@@ -61,8 +61,6 @@ struct DaemonState {
     wayfire_decoder: FrameDecoder,
     wayfire_event_supported: bool,
     unsupported_logged: bool,
-    reload_timer: Option<glib::SourceId>,
-    _monitors: Vec<FileMonitor>,
 }
 
 impl DaemonState {
@@ -242,7 +240,7 @@ impl DaemonState {
     }
 
     fn reload_styles(&mut self) {
-        reload_provider(&self.provider, &self.paths);
+        self.provider.reload();
         if self.visible {
             self.window.queue_draw();
         }
@@ -329,22 +327,6 @@ fn apply_rgba_visual(window: &Window) {
         if let Some(visual) = screen.rgba_visual() {
             window.set_visual(Some(&visual));
         }
-    }
-}
-
-fn set_hand_cursor(widget: &impl WidgetExt, hand: bool) {
-    let Some(gdk_win) = widget.window() else {
-        return;
-    };
-    if hand && widget.is_sensitive() {
-        let cursor = Display::default().and_then(|d| Cursor::from_name(&d, "pointer"));
-        if let Some(c) = cursor {
-            gdk_win.set_cursor(Some(&c));
-        } else if let Some(d) = Display::default() {
-            gdk_win.set_cursor(Cursor::for_display(&d, CursorType::Hand2).as_ref());
-        }
-    } else {
-        gdk_win.set_cursor(None);
     }
 }
 
@@ -551,60 +533,6 @@ fn connect_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) {
     s.wayfire_watch_source = Some(source_id);
 }
 
-fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> {
-    let dirs = {
-        let s = state.borrow();
-        vec![s.paths.kanso_dir(), s.paths.gtk3_dir()]
-    };
-    let mut monitors = Vec::new();
-    for dir in dirs {
-        if !dir.exists() {
-            continue;
-        }
-        let gfile = File::for_path(&dir);
-        if let Ok(mon) = gfile.monitor_directory(FileMonitorFlags::NONE, Cancellable::NONE) {
-            let state_weak = Rc::downgrade(state);
-            mon.connect_changed(move |_, file, _, _| {
-                let Some(name) = file.basename().and_then(|b| b.to_str().map(str::to_owned)) else {
-                    return;
-                };
-                let interesting = matches!(
-                    name.as_str(),
-                    "tokens.css"
-                        | "tokens-dark.css"
-                        | "tokens-light.css"
-                        | "typography.css"
-                        | "extruded.css"
-                        | "theme-state"
-                        | "settings.ini"
-                );
-                if !interesting {
-                    return;
-                }
-                if let Some(state_rc) = state_weak.upgrade() {
-                    let mut s = state_rc.borrow_mut();
-                    if let Some(src) = s.reload_timer.take() {
-                        src.remove();
-                    }
-                    let weak2 = Rc::downgrade(&state_rc);
-                    s.reload_timer = Some(glib::timeout_add_local_once(
-                        Duration::from_millis(90),
-                        move || {
-                            if let Some(rc) = weak2.upgrade() {
-                                let mut s2 = rc.borrow_mut();
-                                s2.reload_timer = None;
-                                s2.reload_styles();
-                            }
-                        },
-                    ));
-                }
-            });
-            monitors.push(mon);
-        }
-    }
-    monitors
-}
-
 fn handle_control_client(stream: UnixStream, state: &Rc<RefCell<DaemonState>>) -> bool {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -678,28 +606,22 @@ fn build_menu_rows(frame: &GtkBox) -> Vec<MenuRow> {
             None
         };
 
-        let button = Button::new();
-        button.set_relief(ReliefStyle::None);
+        let button = ui::styled(Button::new(), "ku-choice kanso-wmenu-item");
         button.set_can_focus(false);
         button.set_focus_on_click(false);
-        button.style_context().add_class("kanso-wmenu-item");
         if spec.danger {
             button.style_context().add_class("kanso-wmenu-item-danger");
         }
-        button.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
 
-        let inner = GtkBox::new(Orientation::Horizontal, 0);
-        let icon = Image::from_icon_name(Some(&spec.icon_name), IconSize::Menu);
+        let inner = GtkBox::new(Orientation::Horizontal, 8);
+        let icon = ui::icon(&spec.icon_name);
         icon.set_pixel_size(16);
         icon.set_valign(Align::Center);
         icon.style_context().add_class("kanso-wmenu-item-icon");
 
-        let label = Label::new(Some(&spec.label));
+        let label = ui::body(&spec.label);
         label.set_halign(Align::Start);
-        label.set_xalign(0.0);
         label.set_hexpand(true);
-        label.style_context().add_class("kanso-body");
-        label.style_context().add_class("kanso-wmenu-item-label");
 
         inner.pack_start(&icon, false, false, 0);
         inner.pack_start(&label, true, true, 0);
@@ -761,6 +683,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
 
     // Floating Acrylic context menu surface
     let window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&window);
     window.set_title("Kanso Window Menu");
     window.set_decorated(false);
     window.set_resizable(false);
@@ -801,7 +724,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     window.add(&frame);
 
     let state = Rc::new(RefCell::new(DaemonState {
-        paths: paths.clone(),
+        paths,
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
@@ -819,11 +742,9 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         wayfire_decoder: FrameDecoder::new(),
         wayfire_event_supported: false,
         unsupported_logged: false,
-        reload_timer: None,
-        _monitors: Vec::new(),
     }));
 
-    // Connect button clicks and hover cursors
+    // A pointer entering a row takes over from keyboard selection.
     let row_count = state.borrow().rows.len();
     for idx in 0..row_count {
         let btn = state.borrow().rows[idx].button.clone();
@@ -841,18 +762,13 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         }
         {
             let state_rc = state.clone();
-            btn.connect_enter_notify_event(move |w, _| {
+            btn.connect_enter_notify_event(move |_, _| {
                 if let Ok(mut s) = state_rc.try_borrow_mut() {
                     s.set_selected_idx(None);
                 }
-                set_hand_cursor(w, true);
                 glib::Propagation::Proceed
             });
         }
-        btn.connect_leave_notify_event(|w, _| {
-            set_hand_cursor(w, false);
-            glib::Propagation::Proceed
-        });
     }
 
     // Outside click dismisses immediately (button-press only so CSD press-to-open works smoothly)
@@ -961,10 +877,6 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         });
     }
 
-    // Watch ~/.config/kanso & ~/.config/gtk-3.0 for live theme/font reload
-    let monitors = attach_config_monitors(&state);
-    state.borrow_mut()._monitors = monitors;
-
     // Control socket watcher
     let control_fd = listener.as_raw_fd();
     let state_ctrl = state.clone();
@@ -996,4 +908,25 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     gtk::main();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn menu_uses_flat_choices_with_one_window_keyboard_handler() {
+        gtk::init().unwrap();
+        let _style = create_provider(&KansoWindowMenuPaths::resolve());
+        let rows = build_menu_rows(&ui::column(0));
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let style = row.button.style_context();
+            assert!(style.has_class("ku-choice") && style.has_class("ku-pointer"));
+            assert_eq!(style.has_class("kanso-wmenu-item-danger"), row.danger);
+            assert!(!row.button.can_focus());
+            assert!(row.label.style_context().has_class("kanso-body"));
+        }
+    }
 }

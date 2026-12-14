@@ -9,9 +9,9 @@ use gtk::glib;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Adjustment, Align, Box as GtkBox, Button, CssProvider, EventBox, IconSize, IconTheme, Image,
-    Label, Orientation, Overlay, PolicyType, PositionType, Scale, ScrolledWindow, Separator,
-    Window, WindowType,
+    Adjustment, Align, Box as GtkBox, Button, EventBox, IconSize, IconTheme, Image, Label,
+    Orientation, Overlay, PolicyType, PositionType, Scale, ScrolledWindow, Separator, Window,
+    WindowType,
 };
 use kanso_ui as ui;
 use kanso_volume_core::ipc::{IpcRequest, IpcResponse, MicMuteAction};
@@ -91,7 +91,7 @@ struct DaemonState {
     widget_hint: Option<WidgetAnchorHint>,
     last_popup_size: (i32, i32),
     last_published_state: Option<ExtrudedSurfaceState>,
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
     frame: GtkBox,
@@ -685,7 +685,7 @@ impl DaemonState {
                 self.anchor.is_extruded(),
                 !self.anchor.is_extruded(),
             );
-            reload_provider(&self.provider, &self.paths, &self.anchor);
+            reload_provider(&self.provider, &self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::set_layer(
                     &self.backdrop,
@@ -1310,8 +1310,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 
     // Main volume popup window
     let window = Window::new(WindowType::Toplevel);
-    let pointer = ui::focus::configure_focus(&window);
-    window.connect_destroy(move |_| pointer.reset());
+    ui::foundation::bind_window(&window);
     window.set_title("Kanso Volume");
     window.set_decorated(false);
     window.set_resizable(false);

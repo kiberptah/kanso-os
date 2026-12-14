@@ -16,7 +16,7 @@ import lint  # noqa: E402
 THEME = ROOT / "configs/skel/.config/kanso"
 CRATES = ROOT / "apps/kanso-studio/crates"
 STUDIO = CRATES / "kanso-studio-ui/src"
-UI = CRATES / "kanso-ui/src"
+UI = ROOT / "apps/kanso-ui/src"
 RULES = (ROOT / "docs/design-system.md").read_text(encoding="utf-8")
 
 

@@ -2,7 +2,7 @@
 
 pkgname=kanso-settings
 pkgver=0.1.0
-pkgrel=190
+pkgrel=191
 pkgdesc='Kanso OS Unified Settings Hub (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -33,32 +33,32 @@ makedepends=(
   'wayland'
 )
 source=('kanso-settings-src.tar.gz')
-sha256sums=('6e8991c05f36b3e02f4a322f6b4368c2f09033bb262fecc6f4cdb7f85b36eeb7')
+sha256sums=('1f0710f5338de5eab16ae0ab00ab422d5ade9cc41f5bbc76836154e945a1347c')
 
 prepare() {
-  cd "${srcdir}/kanso-settings"
+  cd "${srcdir}/apps/kanso-settings"
   export RUSTUP_TOOLCHAIN=stable
   # Source timestamps are normalized. Refresh both local crates on incremental builds.
-  find crates ../kanso-studio/crates/kanso-ui -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-settings"
+  cd "${srcdir}/apps/kanso-settings"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-settings
 }
 
 check() {
-  cd "${srcdir}/kanso-settings"
+  cd "${srcdir}/apps/kanso-settings"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-settings"
+  cd "${srcdir}/apps/kanso-settings"
   install -Dm755 "target/release/kanso-settings" \
     "${pkgdir}/usr/bin/kanso-settings"
   install -Dm644 "kanso-settings.desktop" \

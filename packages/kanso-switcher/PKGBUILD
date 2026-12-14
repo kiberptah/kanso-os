@@ -2,7 +2,7 @@
 
 pkgname=kanso-switcher
 pkgver=0.1.0
-pkgrel=35
+pkgrel=36
 pkgdesc='Kanso OS Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -25,31 +25,31 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-switcher-src.tar.gz')
-sha256sums=('54baea8977e437ad363c9f66bbb8fbcc1d9f336a952ea7ceec6bc232840b68d7')
+sha256sums=('754b5c3aa3b3e9cd4a49b3981677eccf927b3756bd3cd84d7371157a7a2d1b63')
 
 prepare() {
-  cd "${srcdir}/kanso-switcher"
+  cd "${srcdir}/apps/kanso-switcher"
   export RUSTUP_TOOLCHAIN=stable
-  find crates ../kanso-ipc/src -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "${srcdir}/kanso-switcher"
+  cd "${srcdir}/apps/kanso-switcher"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --bin kanso-switcher --bin kanso-switcher-daemon
 }
 
 check() {
-  cd "${srcdir}/kanso-switcher"
+  cd "${srcdir}/apps/kanso-switcher"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo test --frozen --workspace
 }
 
 package() {
-  cd "${srcdir}/kanso-switcher"
+  cd "${srcdir}/apps/kanso-switcher"
   install -Dm755 "target/release/kanso-switcher" \
     "${pkgdir}/usr/bin/kanso-switcher"
   install -Dm755 "target/release/kanso-switcher-daemon" \

@@ -22,7 +22,7 @@
    * Ships `/usr/share/thumbnailers/kanso-appimage.thumbnailer` so `tumbler` renders real app icons on `.AppImage` files in Thunar.
    * Ships `kanso-appimage-prune.path` + `kanso-appimage-prune.service` systemd user units watching `~/Applications` via `PathChanged=%h/Applications` so manually deleting an `.AppImage` in Thunar automatically cleans up its `.desktop` shortcut and icon.
 5. **Unified Kanso Acrylic Design System:**
-   * Loads `~/.config/kanso/tokens-dark.css` / `tokens-light.css`, `~/.config/kanso/typography.css`, and `~/.config/gtk-3.0/settings.ini` so Dark/Light mode, `Google Sans`, `@kanso_accent`, and Wayfire Acrylic blur stay cohesive automatically.
+   * Use the shared standalone prompt. Keep the chosen file operation and move-file state when the desktop theme changes.
 
 ---
 
@@ -59,3 +59,11 @@
 * Headless unit & integration tests build real ELF + SquashFS Type 2 test bundles via `mksquashfs` and verify safe offset detection, `.desktop`/icon extraction (including symlinked `.DirIcon`), install/update/uninstall/prune lifecycles, and PNG thumbnail rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Headless CLI checks (`kanso-appimage check`, `kanso-appimage check --json`, `kanso-appimage --dry-run`, `kanso-appimage list --json`) succeed without a display server.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+
+### Dialog controls
+
+Use [kanso-ui](../kanso-ui/SPEC.md) for the standalone prompt, actions,
+metadata, warnings and file-move checkbox. The uninstall dialog opens with
+Cancel focused and set as the default. Exercise `uninstall_defaults_to_cancel`
+in an isolated GTK session using a sample record. Closing the window must
+leave the removal unconfirmed.

@@ -4,8 +4,9 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, lookup_accent_rgba,
-    set_window_input_passthrough, snapshot_widget, IconCache,
+    apply_rgba_visual, build_nav_button, cairo_rounded_rect, is_emulated_scroll_event,
+    lookup_accent_rgba, set_nav_indicator, set_window_input_passthrough, snapshot_widget,
+    IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -15,8 +16,8 @@ use gtk::glib;
 use gtk::pango::{self, EllipsizeMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DrawingArea, EventBox, IconSize, IconTheme, Image, Label,
-    Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window, WindowType,
+    Align, Box as GtkBox, Button, DrawingArea, EventBox, IconTheme, Image, Label, Orientation,
+    PolicyType, ScrolledWindow, Window, WindowType,
 };
 use kanso_switcher_core::animation::{
     animated_viewport_extent, collapse_content_offset, sample_close_collapse,
@@ -138,6 +139,7 @@ impl HorizontalSwitcher {
         }
 
         let window = Window::new(WindowType::Toplevel);
+        kanso_ui::foundation::bind_window(&window);
         window.set_title("Kanso Switcher");
         window.set_decorated(false);
         window.set_resizable(false);
@@ -182,7 +184,7 @@ impl HorizontalSwitcher {
 
         let scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
-        scroll.set_overlay_scrolling(false);
+        kanso_ui::style_scroll(&scroll);
         scroll.set_propagate_natural_height(true);
         scroll.set_propagate_natural_width(false);
         scroll.add_events(
@@ -277,8 +279,8 @@ impl HorizontalSwitcher {
             });
         }
 
-        let (left_nav_btn, left_count_label) = build_nav_button("go-previous-symbolic", true);
-        let (right_nav_btn, right_count_label) = build_nav_button("go-next-symbolic", false);
+        let (left_nav_btn, left_count_label) = build_nav_button(Edge::Left);
+        let (right_nav_btn, right_count_label) = build_nav_button(Edge::Right);
 
         let strip_hbox = GtkBox::new(Orientation::Horizontal, 8);
         strip_hbox.set_valign(Align::Center);
@@ -1804,58 +1806,6 @@ impl HorizontalSwitcher {
             self.window.destroy();
             self.backdrop.destroy();
         }
-    }
-}
-
-fn build_nav_button(icon_name: &str, arrow_first: bool) -> (Button, Label) {
-    let btn = Button::new();
-    btn.set_relief(ReliefStyle::None);
-    btn.set_can_focus(false);
-    btn.set_valign(Align::Center);
-    btn.set_halign(Align::Center);
-    btn.add_events(
-        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
-    );
-    btn.style_context().add_class("kanso-switcher-nav-btn");
-    btn.style_context().add_class("empty");
-    btn.set_sensitive(false);
-
-    let hbox = GtkBox::new(Orientation::Horizontal, 6);
-    hbox.set_halign(Align::Center);
-    hbox.set_valign(Align::Center);
-
-    let icon = Image::from_icon_name(Some(icon_name), IconSize::Dialog);
-    icon.set_pixel_size(44);
-    icon.set_valign(Align::Center);
-
-    let count_label = Label::new(None);
-    count_label.set_valign(Align::Center);
-    count_label
-        .style_context()
-        .add_class("kanso-switcher-nav-count");
-
-    if arrow_first {
-        hbox.pack_start(&icon, false, false, 0);
-        hbox.pack_start(&count_label, false, false, 0);
-    } else {
-        hbox.pack_start(&count_label, false, false, 0);
-        hbox.pack_start(&icon, false, false, 0);
-    }
-    btn.add(&hbox);
-
-    (btn, count_label)
-}
-
-fn set_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
-    let ctx = btn.style_context();
-    if count > 0 {
-        count_label.set_text(&count.to_string());
-        ctx.remove_class("empty");
-        btn.set_sensitive(true);
-    } else {
-        count_label.set_text("");
-        ctx.add_class("empty");
-        btn.set_sensitive(false);
     }
 }
 

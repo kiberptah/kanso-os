@@ -738,8 +738,7 @@ fn build_main_window(
 
     let window = ApplicationWindow::new(app);
     window.set_title(MAIN_WINDOW_TITLE);
-    let focus = ui::focus::configure_focus(window.upcast_ref());
-    window.connect_destroy(move |_| focus.reset());
+    ui::foundation::bind_window(&window);
     window.set_default_size(DEFAULT_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT);
     window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     window.set_icon_name(Some("preferences-desktop-tweaks"));

@@ -2,7 +2,7 @@
 //! prompt. The system bus delivers method calls on GTK's main context.
 use super::{tray::notify, BLUEZ};
 use glib::{variant::ObjectPath, Variant};
-use gtk::{gio, glib, prelude::*, Dialog, Entry, Label, ResponseType};
+use gtk::{gio, glib, prelude::*, Dialog, Label, ResponseType};
 use kanso_settings_core::bluetooth::{passkey, Snapshot};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -200,6 +200,7 @@ fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
             ResponseType::Cancel,
         )],
     );
+    kanso_ui::foundation::bind_window(&dialog);
     dialog.set_icon_name(Some("bluetooth-active"));
     dialog.set_default_width(390);
     dialog.set_resizable(false);
@@ -229,7 +230,7 @@ fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
     dialog.set_default_response(ResponseType::Cancel);
     let numeric = method == "RequestPasskey";
     let pin = method == "RequestPinCode";
-    let entry = Entry::new();
+    let entry = kanso_ui::entry();
     if numeric || pin {
         entry.set_max_length(if numeric { 6 } else { 16 });
         entry.set_placeholder_text(Some(if numeric { "Passkey" } else { "PIN" }));

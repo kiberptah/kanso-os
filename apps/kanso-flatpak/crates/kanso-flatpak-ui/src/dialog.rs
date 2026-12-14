@@ -17,9 +17,9 @@ use gtk::glib::{self, ControlFlow, Propagation};
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, DrawingArea, EventBox, Expander, GestureDrag,
-    HeaderBar, IconSize, Image, Label, Orientation, PolicyType, ProgressBar, ReliefStyle,
-    ScrolledWindow, ShadowType, TextView, Viewport, Window, WindowPosition, WindowType,
+    Align, Box as GtkBox, Button, CheckButton, DrawingArea, EventBox, GestureDrag, HeaderBar,
+    IconSize, Image, Label, Orientation, PolicyType, ProgressBar, ReliefStyle, ScrolledWindow,
+    ShadowType, TextView, Viewport, Window, WindowPosition, WindowType,
 };
 use kanso_flatpak_core::format::{format_bytes, LoadedIcon};
 use kanso_flatpak_core::manager::{
@@ -33,6 +33,7 @@ use kanso_flatpak_core::target::{
     InspectedApp, InspectedRepo, InspectedTarget, TargetKind,
 };
 use kanso_flatpak_core::wayfire_pivot::{PixdecorChromeMetrics, WayfireCenterPivot};
+use kanso_ui::{self as ui, Action};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::io::Write;
@@ -129,9 +130,9 @@ impl UnifiedDialogShell {
         let icon_badge = GtkBox::new(Orientation::Vertical, 0);
         icon_badge.set_valign(Align::Start);
         icon_badge.style_context().add_class(if compact_badge {
-            "kanso-flatpak-icon-badge-compact"
+            "ku-app-icon-compact"
         } else {
-            "kanso-flatpak-icon-badge"
+            "ku-app-icon"
         });
 
         let icon_slot = GtkBox::new(Orientation::Vertical, 0);
@@ -151,7 +152,6 @@ impl UnifiedDialogShell {
         title_lbl.set_line_wrap_mode(WrapMode::WordChar);
         title_lbl.set_max_width_chars(34);
         title_lbl.style_context().add_class("kanso-title-4");
-        title_lbl.style_context().add_class("kanso-flatpak-title");
 
         let subtitle_lbl = Label::new(None);
         subtitle_lbl.set_halign(Align::Start);
@@ -160,9 +160,7 @@ impl UnifiedDialogShell {
         subtitle_lbl.set_line_wrap_mode(WrapMode::WordChar);
         subtitle_lbl.set_max_width_chars(44);
         subtitle_lbl.style_context().add_class("kanso-body");
-        subtitle_lbl
-            .style_context()
-            .add_class("kanso-flatpak-subtitle");
+        subtitle_lbl.style_context().add_class("ku-muted");
         subtitle_lbl.set_no_show_all(true);
 
         let trust_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -177,9 +175,6 @@ impl UnifiedDialogShell {
         let meta_primary_lbl = Label::new(None);
         meta_primary_lbl.set_halign(Align::Start);
         meta_primary_lbl.style_context().add_class("kanso-caption");
-        meta_primary_lbl
-            .style_context()
-            .add_class("kanso-flatpak-meta-primary");
         meta_primary_lbl.set_no_show_all(true);
 
         let meta_subtle_lbl = Label::new(None);
@@ -189,9 +184,7 @@ impl UnifiedDialogShell {
         meta_subtle_lbl.set_ellipsize(EllipsizeMode::Middle);
         meta_subtle_lbl.set_max_width_chars(38);
         meta_subtle_lbl.style_context().add_class("kanso-caption");
-        meta_subtle_lbl
-            .style_context()
-            .add_class("kanso-flatpak-meta-subtle");
+        meta_subtle_lbl.style_context().add_class("ku-muted");
         meta_subtle_lbl.set_no_show_all(true);
 
         meta_row.pack_start(&meta_primary_lbl, false, false, 0);
@@ -215,6 +208,7 @@ impl UnifiedDialogShell {
         viewport.add(&content_box);
 
         let content_scroller = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        ui::attach_scrollbars(&content_scroller);
         content_scroller.set_shadow_type(ShadowType::None);
         content_scroller.set_policy(PolicyType::External, PolicyType::External);
         content_scroller.set_propagate_natural_width(false);
@@ -306,9 +300,7 @@ impl UnifiedDialogShell {
             dev_lbl.set_ellipsize(EllipsizeMode::End);
             dev_lbl.set_max_width_chars(24);
             dev_lbl.style_context().add_class("kanso-micro");
-            dev_lbl
-                .style_context()
-                .add_class("kanso-flatpak-meta-subtle");
+            dev_lbl.style_context().add_class("ku-muted");
             self.trust_row.pack_start(&dev_lbl, false, false, 0);
         }
         for child in self.trust_row.children() {
@@ -526,17 +518,11 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
     shell.set_trust_row(None, None);
     shell.set_meta(None, Some(&hint.meta_subtle));
 
-    let loading_bar = ProgressBar::new();
-    loading_bar
-        .style_context()
-        .add_class("kanso-flatpak-progress");
+    let loading_bar = ui::styled(ProgressBar::new(), "ku-progress");
     loading_bar.set_pulse_step(0.18);
     shell.body_box.pack_start(&loading_bar, false, false, 0);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-flatpak-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
     {
         let win = shell.window.clone();
         cancel_btn.connect_clicked(move |_| win.close());
@@ -646,14 +632,12 @@ fn show_uninstall_dialog_for_app(
 
     // Detail card: App ID + installation scope & size
     let card = GtkBox::new(Orientation::Vertical, 4);
-    card.style_context().add_class("kanso-flatpak-detail-card");
+    card.style_context().add_class("ku-detail");
 
     let key_lbl = Label::new(Some("Application ID"));
     key_lbl.set_halign(Align::Start);
     key_lbl.style_context().add_class("kanso-micro-heading");
-    key_lbl
-        .style_context()
-        .add_class("kanso-flatpak-detail-key");
+    key_lbl.style_context().add_class("ku-muted");
 
     let val_lbl = Label::new(Some(&app.app_id));
     val_lbl.set_halign(Align::Start);
@@ -662,9 +646,6 @@ fn show_uninstall_dialog_for_app(
     val_lbl.set_max_width_chars(46);
     val_lbl.style_context().add_class("kanso-caption");
     val_lbl.style_context().add_class("kanso-monospace");
-    val_lbl
-        .style_context()
-        .add_class("kanso-flatpak-detail-val");
 
     let mut meta_parts = vec![app.scope.display_label().to_string()];
     if !app.origin.is_empty() {
@@ -676,9 +657,7 @@ fn show_uninstall_dialog_for_app(
     let meta_lbl = Label::new(Some(&meta_parts.join("  ·  ")));
     meta_lbl.set_halign(Align::Start);
     meta_lbl.style_context().add_class("kanso-micro");
-    meta_lbl
-        .style_context()
-        .add_class("kanso-flatpak-meta-subtle");
+    meta_lbl.style_context().add_class("ku-muted");
 
     card.pack_start(&key_lbl, false, false, 0);
     card.pack_start(&val_lbl, false, false, 0);
@@ -687,7 +666,7 @@ fn show_uninstall_dialog_for_app(
 
     // Optional delete-data checkbox (unchecked by default)
     let data_dir = paths.user_app_data_dir(&app.app_id);
-    let delete_data_chk = CheckButton::with_label("Also delete app data (~/.var/app)");
+    let delete_data_chk = ui::checkbox("Also delete app data (~/.var/app)");
     delete_data_chk.set_active(false);
     delete_data_chk.set_halign(Align::Start);
     delete_data_chk.set_tooltip_text(Some(&format!(
@@ -696,20 +675,18 @@ fn show_uninstall_dialog_for_app(
     )));
     shell.body_box.pack_start(&delete_data_chk, false, false, 0);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-flatpak-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
     {
         let win = shell.window.clone();
         cancel_btn.connect_clicked(move |_| win.close());
     }
 
-    let remove_btn = Button::with_label("Uninstall");
-    remove_btn.style_context().add_class("kanso-flatpak-danger");
+    let remove_btn = ui::button("Uninstall", Action::Destructive);
 
     shell.action_row.pack_end(&remove_btn, false, false, 0);
     shell.action_row.pack_end(&cancel_btn, false, false, 0);
+    cancel_btn.set_can_default(true);
+    shell.window.set_default(Some(&cancel_btn));
 
     {
         let shell_ui = shell.clone();
@@ -880,17 +857,11 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
             shell.set_trust_row(None, None);
             shell.set_meta(None, Some("com.discordapp.Discord.flatpakref  ·  Flathub"));
 
-            let loading_bar = ProgressBar::new();
-            loading_bar
-                .style_context()
-                .add_class("kanso-flatpak-progress");
+            let loading_bar = ui::styled(ProgressBar::new(), "ku-progress");
             loading_bar.set_pulse_step(0.18);
             shell.body_box.pack_start(&loading_bar, false, false, 0);
 
-            let cancel_btn = Button::with_label("Cancel");
-            cancel_btn
-                .style_context()
-                .add_class("kanso-flatpak-secondary");
+            let cancel_btn = ui::button("Cancel", Action::Secondary);
             {
                 let win = shell.window.clone();
                 cancel_btn.connect_clicked(move |_| win.close());
@@ -1047,11 +1018,8 @@ fn populate_app_confirm_state(
 
     if let Some(ref ex) = app.existing_install {
         let info_box = GtkBox::new(Orientation::Horizontal, 8);
-        info_box.style_context().add_class("kanso-flatpak-info-box");
+        info_box.style_context().add_class("ku-notice");
         let info_icon = Image::from_icon_name(Some("dialog-information-symbolic"), IconSize::Menu);
-        info_icon
-            .style_context()
-            .add_class("kanso-flatpak-info-icon");
 
         let ver_note = ex
             .version
@@ -1081,9 +1049,6 @@ fn populate_app_confirm_state(
         info_lbl.set_line_wrap(true);
         info_lbl.set_max_width_chars(44);
         info_lbl.style_context().add_class("kanso-caption");
-        info_lbl
-            .style_context()
-            .add_class("kanso-flatpak-info-label");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         shell.body_box.pack_start(&info_box, false, false, 0);
@@ -1094,11 +1059,7 @@ fn populate_app_confirm_state(
         shell.body_box.pack_start(&row, false, false, 0);
     }
 
-    let expander = Expander::new(Some("Details & Permissions"));
-    expander.style_context().add_class("kanso-flatpak-expander");
-    expander.set_expanded(false);
-    let details_body = build_app_details_card(app);
-    expander.add(&details_body);
+    let expander = ui::settings::disclosure("Details & Permissions", &build_app_details_card(app));
     {
         let shell_exp = shell.clone();
         expander.connect_expanded_notify(move |_| {
@@ -1110,7 +1071,7 @@ fn populate_app_confirm_state(
     }
     shell.body_box.pack_start(&expander, false, false, 0);
 
-    let user_only_chk = CheckButton::with_label("Install for current user only");
+    let user_only_chk = ui::checkbox("Install for current user only");
     user_only_chk.set_active(app.preferred_scope == InstallScope::User);
     user_only_chk.set_halign(Align::Start);
     user_only_chk.set_tooltip_text(Some(
@@ -1123,10 +1084,7 @@ fn populate_app_confirm_state(
 
     clear_box(&shell.action_row);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-flatpak-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
     {
         let win = shell.window.clone();
         cancel_btn.connect_clicked(move |_| win.close());
@@ -1142,7 +1100,14 @@ fn populate_app_confirm_state(
     let default_focus_btn: Button;
 
     if is_installed {
-        let action_btn = Button::with_label(if same_version { "Reinstall" } else { "Update" });
+        let action_btn = ui::button(
+            if same_version { "Reinstall" } else { "Update" },
+            if is_runtime || !same_version {
+                Action::Primary
+            } else {
+                Action::Secondary
+            },
+        );
         action_btn.set_tooltip_text(Some(if same_version {
             "Re-downloads and reinstalls this Flatpak while keeping user data."
         } else {
@@ -1150,16 +1115,19 @@ fn populate_app_confirm_state(
         }));
 
         if is_runtime {
-            action_btn.style_context().add_class("suggested-action");
-            action_btn
-                .style_context()
-                .add_class("kanso-flatpak-primary");
             action_btn.set_can_default(true);
             shell.action_row.pack_end(&action_btn, false, false, 0);
             shell.window.set_default(Some(&action_btn));
             default_focus_btn = action_btn.clone();
         } else {
-            let launch_btn = Button::with_label("Launch");
+            let launch_btn = ui::button(
+                "Launch",
+                if same_version {
+                    Action::Primary
+                } else {
+                    Action::Secondary
+                },
+            );
             launch_btn
                 .set_tooltip_text(Some("Launch the currently installed version immediately."));
             {
@@ -1187,27 +1155,13 @@ fn populate_app_confirm_state(
             }
 
             if same_version {
-                launch_btn.style_context().add_class("suggested-action");
-                launch_btn
-                    .style_context()
-                    .add_class("kanso-flatpak-primary");
                 launch_btn.set_can_default(true);
-                action_btn
-                    .style_context()
-                    .add_class("kanso-flatpak-secondary");
                 shell.action_row.pack_end(&launch_btn, false, false, 0);
                 shell.action_row.pack_end(&action_btn, false, false, 0);
                 shell.window.set_default(Some(&launch_btn));
                 default_focus_btn = launch_btn;
             } else {
-                action_btn.style_context().add_class("suggested-action");
-                action_btn
-                    .style_context()
-                    .add_class("kanso-flatpak-primary");
                 action_btn.set_can_default(true);
-                launch_btn
-                    .style_context()
-                    .add_class("kanso-flatpak-secondary");
                 shell.action_row.pack_end(&action_btn, false, false, 0);
                 shell.action_row.pack_end(&launch_btn, false, false, 0);
                 shell.window.set_default(Some(&action_btn));
@@ -1241,14 +1195,10 @@ fn populate_app_confirm_state(
             demo_mode,
         );
     } else {
-        let install_btn = Button::with_label("Install");
+        let install_btn = ui::button("Install", Action::Primary);
         install_btn.set_tooltip_text(Some(
             "Installs this Flatpak app and any required runtimes, then adds it to Kanso Launcher.",
         ));
-        install_btn.style_context().add_class("suggested-action");
-        install_btn
-            .style_context()
-            .add_class("kanso-flatpak-primary");
         install_btn.set_can_default(true);
         shell.action_row.pack_end(&install_btn, false, false, 0);
         shell.window.set_default(Some(&install_btn));
@@ -1310,13 +1260,11 @@ fn populate_repo_confirm_state(
     clear_box(&shell.body_box);
 
     let card = GtkBox::new(Orientation::Vertical, 4);
-    card.style_context().add_class("kanso-flatpak-detail-card");
+    card.style_context().add_class("ku-detail");
     let key_lbl = Label::new(Some("Repository URL"));
     key_lbl.set_halign(Align::Start);
     key_lbl.style_context().add_class("kanso-micro-heading");
-    key_lbl
-        .style_context()
-        .add_class("kanso-flatpak-detail-key");
+    key_lbl.style_context().add_class("ku-muted");
 
     let url_lbl = Label::new(Some(&repo.url));
     url_lbl.set_halign(Align::Start);
@@ -1325,20 +1273,14 @@ fn populate_repo_confirm_state(
     url_lbl.set_max_width_chars(48);
     url_lbl.style_context().add_class("kanso-caption");
     url_lbl.style_context().add_class("kanso-monospace");
-    url_lbl
-        .style_context()
-        .add_class("kanso-flatpak-detail-val");
     card.pack_start(&key_lbl, false, false, 0);
     card.pack_start(&url_lbl, false, false, 0);
     shell.body_box.pack_start(&card, false, false, 0);
 
     if !repo.configured_scopes.is_empty() {
         let info_box = GtkBox::new(Orientation::Horizontal, 8);
-        info_box.style_context().add_class("kanso-flatpak-info-box");
+        info_box.style_context().add_class("ku-notice");
         let info_icon = Image::from_icon_name(Some("dialog-information-symbolic"), IconSize::Menu);
-        info_icon
-            .style_context()
-            .add_class("kanso-flatpak-info-icon");
         let scope_names: Vec<&str> = repo.configured_scopes.iter().map(|s| s.label()).collect();
         let info_lbl = Label::new(Some(&format!(
             "Already configured ({}).",
@@ -1346,15 +1288,12 @@ fn populate_repo_confirm_state(
         )));
         info_lbl.set_halign(Align::Start);
         info_lbl.style_context().add_class("kanso-caption");
-        info_lbl
-            .style_context()
-            .add_class("kanso-flatpak-info-label");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         shell.body_box.pack_start(&info_box, false, false, 0);
     }
 
-    let user_only_chk = CheckButton::with_label("Add for current user only");
+    let user_only_chk = ui::checkbox("Add for current user only");
     user_only_chk.set_active(repo.preferred_scope == InstallScope::User);
     user_only_chk.set_halign(Align::Start);
     shell.body_box.pack_start(&user_only_chk, false, false, 0);
@@ -1362,18 +1301,13 @@ fn populate_repo_confirm_state(
 
     clear_box(&shell.action_row);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-flatpak-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
     {
         let win = shell.window.clone();
         cancel_btn.connect_clicked(move |_| win.close());
     }
 
-    let add_btn = Button::with_label("Add Repository");
-    add_btn.style_context().add_class("suggested-action");
-    add_btn.style_context().add_class("kanso-flatpak-primary");
+    let add_btn = ui::button("Add Repository", Action::Primary);
     add_btn.set_can_default(true);
 
     shell.action_row.pack_start(&cancel_btn, false, false, 0);
@@ -1578,7 +1512,7 @@ fn populate_progress_state(
     clear_box(&shell.action_row);
 
     let card = GtkBox::new(Orientation::Vertical, 8);
-    card.style_context().add_class("kanso-flatpak-detail-card");
+    card.style_context().add_class("ku-detail");
 
     let status_lbl = Label::new(Some("Preparing transaction…"));
     status_lbl.set_halign(Align::Start);
@@ -1586,12 +1520,8 @@ fn populate_progress_state(
     status_lbl.set_ellipsize(EllipsizeMode::End);
     status_lbl.set_max_width_chars(46);
     status_lbl.style_context().add_class("kanso-caption");
-    status_lbl
-        .style_context()
-        .add_class("kanso-flatpak-detail-val");
 
-    let bar = ProgressBar::new();
-    bar.style_context().add_class("kanso-flatpak-progress");
+    let bar = ui::styled(ProgressBar::new(), "ku-progress");
     bar.set_pulse_step(0.16);
 
     card.pack_start(&status_lbl, false, false, 0);
@@ -1599,10 +1529,7 @@ fn populate_progress_state(
     shell.body_box.pack_start(&card, false, false, 0);
     shell.body_box.show_all();
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-flatpak-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
     {
         let h = Arc::clone(cancel_handle);
         cancel_btn.connect_clicked(move |b| {
@@ -1630,7 +1557,7 @@ fn populate_done_state(
     clear_box(&shell.action_row);
 
     let info_box = GtkBox::new(Orientation::Horizontal, 10);
-    info_box.style_context().add_class("kanso-flatpak-info-box");
+    info_box.style_context().add_class("ku-notice");
     let ok_icon = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
     ok_icon
         .style_context()
@@ -1641,9 +1568,6 @@ fn populate_done_state(
     head_lbl.set_halign(Align::Start);
     head_lbl.set_xalign(0.0);
     head_lbl.style_context().add_class("kanso-caption-strong");
-    head_lbl
-        .style_context()
-        .add_class("kanso-flatpak-info-label");
 
     let sub_lbl = Label::new(Some(done_detail));
     sub_lbl.set_halign(Align::Start);
@@ -1651,7 +1575,7 @@ fn populate_done_state(
     sub_lbl.set_line_wrap(true);
     sub_lbl.set_max_width_chars(44);
     sub_lbl.style_context().add_class("kanso-caption");
-    sub_lbl.style_context().add_class("kanso-flatpak-subtitle");
+    sub_lbl.style_context().add_class("ku-muted");
 
     col.pack_start(&head_lbl, false, false, 0);
     col.pack_start(&sub_lbl, false, false, 0);
@@ -1661,18 +1585,13 @@ fn populate_done_state(
     shell.body_box.show_all();
 
     if let Some((app_id, branch, scope)) = launch_spec {
-        let close_btn = Button::with_label("Close");
-        close_btn
-            .style_context()
-            .add_class("kanso-flatpak-secondary");
+        let close_btn = ui::button("Close", Action::Secondary);
         {
             let win = shell.window.clone();
             close_btn.connect_clicked(move |_| win.close());
         }
 
-        let open_btn = Button::with_label("Open");
-        open_btn.style_context().add_class("suggested-action");
-        open_btn.style_context().add_class("kanso-flatpak-primary");
+        let open_btn = ui::button("Open", Action::Primary);
         open_btn.set_can_default(true);
         {
             let shell_open = shell.clone();
@@ -1696,9 +1615,7 @@ fn populate_done_state(
         shell.morph_to_natural_size(true);
         open_btn.grab_focus();
     } else {
-        let done_btn = Button::with_label("Done");
-        done_btn.style_context().add_class("suggested-action");
-        done_btn.style_context().add_class("kanso-flatpak-primary");
+        let done_btn = ui::button("Done", Action::Primary);
         done_btn.set_can_default(true);
         {
             let win = shell.window.clone();
@@ -1722,9 +1639,7 @@ fn populate_error_state(
     shell.reset_scroll();
     let err_icon = Image::from_icon_name(Some("dialog-error-symbolic"), IconSize::Dialog);
     err_icon.set_pixel_size(36);
-    err_icon
-        .style_context()
-        .add_class("kanso-flatpak-warning-icon");
+    err_icon.style_context().add_class("ku-error");
     shell.set_icon(err_icon);
     shell.set_title_text(title_text);
     shell.set_subtitle(Some(detail));
@@ -1735,8 +1650,6 @@ fn populate_error_state(
     clear_box(&shell.action_row);
 
     if let Some(log) = log_output.filter(|s| !s.trim().is_empty()) {
-        let exp = Expander::new(Some("Technical Details"));
-        exp.style_context().add_class("kanso-flatpak-expander");
         let scroller = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroller.set_policy(PolicyType::Automatic, PolicyType::Automatic);
         scroller.set_min_content_height(110);
@@ -1751,7 +1664,8 @@ fn populate_error_state(
             buf.set_text(log);
         }
         scroller.add(&tv);
-        exp.add(&scroller);
+        ui::style_scroll(&scroller);
+        let exp = ui::settings::disclosure("Technical Details", &scroller);
         {
             let shell_exp = shell.clone();
             exp.connect_expanded_notify(move |_| {
@@ -1765,8 +1679,7 @@ fn populate_error_state(
     }
     shell.body_box.show_all();
 
-    let ok_btn = Button::with_label("Close");
-    ok_btn.style_context().add_class("kanso-flatpak-primary");
+    let ok_btn = ui::button("Close", Action::Primary);
     ok_btn.set_can_default(true);
     {
         let win = shell.window.clone();
@@ -1811,12 +1724,9 @@ fn build_sandbox_headline_row(sandbox: &SandboxSummary) -> GtkBox {
     lbl.set_ellipsize(EllipsizeMode::End);
     lbl.set_max_width_chars(46);
     lbl.style_context().add_class("kanso-caption");
-    lbl.style_context()
-        .add_class(if sandbox.overall_risk == Some(PermissionRisk::High) {
-            "kanso-flatpak-warning-label"
-        } else {
-            "kanso-flatpak-detail-val"
-        });
+    if sandbox.overall_risk == Some(PermissionRisk::High) {
+        lbl.style_context().add_class("ku-error");
+    }
 
     row.pack_start(&icon, false, false, 0);
     row.pack_start(&lbl, true, true, 0);
@@ -1825,8 +1735,7 @@ fn build_sandbox_headline_row(sandbox: &SandboxSummary) -> GtkBox {
 
 fn build_app_details_card(app: &InspectedApp) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 6);
-    card.set_margin_top(6);
-    card.style_context().add_class("kanso-flatpak-detail-card");
+    card.style_context().add_class("ku-detail");
 
     let add_kv = |k: &str, v: &str, mono: bool| {
         let row = GtkBox::new(Orientation::Horizontal, 8);
@@ -1835,7 +1744,7 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         key.set_xalign(0.0);
         key.set_width_chars(11);
         key.style_context().add_class("kanso-micro-heading");
-        key.style_context().add_class("kanso-flatpak-detail-key");
+        key.style_context().add_class("ku-muted");
 
         let val = Label::new(Some(v));
         val.set_halign(Align::Start);
@@ -1847,7 +1756,6 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         if mono {
             val.style_context().add_class("kanso-monospace");
         }
-        val.style_context().add_class("kanso-flatpak-detail-val");
 
         row.pack_start(&key, false, false, 0);
         row.pack_start(&val, true, true, 0);
@@ -1872,9 +1780,7 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         perm_hdr.set_halign(Align::Start);
         perm_hdr.set_margin_top(4);
         perm_hdr.style_context().add_class("kanso-micro-heading");
-        perm_hdr
-            .style_context()
-            .add_class("kanso-flatpak-detail-key");
+        perm_hdr.style_context().add_class("ku-muted");
         card.pack_start(&perm_hdr, false, false, 0);
 
         for item in &app.sandbox.items {
@@ -1882,8 +1788,8 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
             let bullet = Label::new(Some("•"));
             bullet.style_context().add_class("kanso-micro-strong");
             bullet.style_context().add_class(match item.risk {
-                PermissionRisk::High => "kanso-flatpak-warning-label",
-                PermissionRisk::Notice => "kanso-flatpak-detail-key",
+                PermissionRisk::High => "ku-error",
+                PermissionRisk::Notice => "ku-muted",
                 PermissionRisk::Safe => "kanso-flatpak-sandbox-safe-icon",
             });
 
@@ -1893,12 +1799,9 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
             plbl.set_line_wrap(true);
             plbl.set_max_width_chars(44);
             plbl.style_context().add_class("kanso-micro");
-            plbl.style_context()
-                .add_class(if item.risk == PermissionRisk::High {
-                    "kanso-flatpak-warning-label"
-                } else {
-                    "kanso-flatpak-detail-val"
-                });
+            if item.risk == PermissionRisk::High {
+                plbl.style_context().add_class("ku-error");
+            }
 
             prow.pack_start(&bullet, false, false, 0);
             prow.pack_start(&plbl, true, true, 0);
@@ -2051,11 +1954,13 @@ fn build_kanso_dialog_window(
     chrome: PixdecorChromeMetrics,
 ) -> (Window, HeaderBar, Vec<GestureDrag>) {
     let window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&window);
     window.set_title(title);
     window.set_role("kanso-flatpak");
     window.set_position(WindowPosition::Center);
     window.set_resizable(false);
     window.set_icon_name(Some("software-update-available-symbolic"));
+    window.style_context().add_class("ku-prompt");
     window.style_context().add_class("kanso-flatpak-window");
 
     // Kanso-standard 38px CSD HeaderBar (mounted DIRECTLY as window titlebar with zero Overlay /
@@ -2080,12 +1985,10 @@ fn build_kanso_dialog_window(
     btn_box.set_valign(Align::Fill);
     btn_box.style_context().add_class("kanso-win-btn-box");
 
-    let min_btn = Button::new();
+    let min_btn = ui::styled(Button::new(), "kanso-win-btn kanso-win-min");
     min_btn.set_relief(ReliefStyle::None);
     min_btn.set_can_focus(false);
     min_btn.set_tooltip_text(Some("Minimize"));
-    min_btn.style_context().add_class("kanso-win-btn");
-    min_btn.style_context().add_class("kanso-win-min");
     let min_icon = Image::from_icon_name(Some("window-minimize-symbolic"), IconSize::Menu);
     min_icon.set_pixel_size(18);
     min_btn.add(&min_icon);
@@ -2094,12 +1997,10 @@ fn build_kanso_dialog_window(
         min_btn.connect_clicked(move |_| win.iconify());
     }
 
-    let close_btn = Button::new();
+    let close_btn = ui::styled(Button::new(), "kanso-win-btn kanso-win-close");
     close_btn.set_relief(ReliefStyle::None);
     close_btn.set_can_focus(false);
     close_btn.set_tooltip_text(Some("Close"));
-    close_btn.style_context().add_class("kanso-win-btn");
-    close_btn.style_context().add_class("kanso-win-close");
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(18);
     close_btn.add(&close_icon);
@@ -2363,6 +2264,45 @@ fn build_icon_for_installed(
 fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
     let img = Image::from_icon_name(Some(name), IconSize::Dialog);
     img.set_pixel_size((size_px * 2 / 3).max(24));
-    img.style_context().add_class("kanso-flatpak-icon-fallback");
     img
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn confirmation_roles_match_the_default_action() {
+    gtk::init().unwrap();
+    let chrome = PixdecorChromeMetrics::default();
+    let _provider = install_css(&KansoFlatpakPaths::from_env(), chrome);
+    for (mode, expected) in [
+        ("install", "Install"),
+        ("installed", "Launch"),
+        ("update", "Update"),
+        ("repo", "Add Repository"),
+    ] {
+        let shell = UnifiedDialogShell::new("Preview", 500, 72, false, chrome, None);
+        populate_confirm_state(
+            &shell,
+            Rc::new(RefCell::new(Some(build_demo_target(mode)))),
+            Rc::new(RefCell::new(None)),
+            Rc::new(Cell::new(false)),
+            false,
+            true,
+        );
+        let default = shell
+            .window
+            .default_widget()
+            .unwrap()
+            .downcast::<Button>()
+            .unwrap();
+        assert_eq!(default.label().as_deref(), Some(expected));
+        for button in shell.action_row.children() {
+            let role = if button == default {
+                "ku-primary"
+            } else {
+                "ku-secondary"
+            };
+            assert!(button.style_context().has_class(role), "{mode}: {role}");
+        }
+        shell.window.close();
+    }
 }

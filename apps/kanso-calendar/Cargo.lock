@@ -546,6 +546,7 @@ dependencies = [
  "gtk",
  "kanso-calendar-core",
  "kanso-ipc",
+ "kanso-ui",
  "libc",
  "serde_json",
 ]
@@ -556,6 +557,13 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "socket2",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kanso-ui", "crates/kanso-studio-core", "crates/kanso-studio-ui"]
+members = ["crates/kanso-studio-core", "crates/kanso-studio-ui"]
 
 [workspace.package]
 version = "0.1.0"

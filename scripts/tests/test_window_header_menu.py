@@ -97,8 +97,10 @@ class WindowHeaderMenuTests(unittest.TestCase):
         self.assertIn("flush-left", win_rs)
         self.assertIn("flush-right", win_rs)
         self.assertIn("compute_resolved_menu_placement", win_rs)
-        self.assertIn("FALLBACK_EXTRUDED", style_rs)
-        self.assertIn("resolve_extruded_css", style_rs)
+        self.assertIn("LiveStyle::install", style_rs)
+        foundation = (REPO_ROOT / "apps/kanso-ui/src/foundation.rs").read_text(encoding="utf-8")
+        self.assertIn('layer("extruded.css", FALLBACK_EXTRUDED)', foundation)
+        self.assertIn("&self.extruded,", foundation)
 
     def test_wayfire_acrylic_patch_shares_pre_window_blur_with_extruded_window_menu(self) -> None:
         patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")

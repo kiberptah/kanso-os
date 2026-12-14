@@ -788,11 +788,19 @@ dependencies = [
  "futures-util",
  "gtk",
  "kanso-prompter-core",
+ "kanso-ui",
  "serde",
  "serde_json",
  "tokio",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

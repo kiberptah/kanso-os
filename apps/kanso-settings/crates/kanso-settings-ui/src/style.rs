@@ -1,13 +1,9 @@
 use gtk::gdk::Screen;
 use gtk::prelude::*;
 use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_APPLICATION};
-use kanso_settings_core::acrylic::{
-    read_theme_mode, render_default_tokens_css, render_geometry_css, ThemeMode,
-};
 use kanso_settings_core::paths::KansoPaths;
-use kanso_settings_core::typography::load_typography_css;
+use kanso_ui::foundation::Theme;
 use std::cell::RefCell;
-use std::fs;
 
 const APP_CSS_BODY: &str = r#"
 window.kanso-settings-window {
@@ -680,47 +676,11 @@ fn active_theme_supplies_kanso_tokens() -> bool {
 }
 
 pub fn build_stylesheet(paths: &KansoPaths, inherit_theme_tokens: bool) -> String {
-    let typography_defs = load_typography_css(paths);
-    let geometry_defs = fs::read_to_string(paths.geometry_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| render_geometry_css(20));
-    let mode = read_theme_mode(paths);
-    let controls = kanso_ui::stylesheet(mode == ThemeMode::Dark);
-    let app = format!("{typography_defs}\n{controls}\n{APP_CSS_BODY}\n{geometry_defs}");
+    let mut theme = Theme::load(&paths.kanso_dir());
     if inherit_theme_tokens {
-        return app;
+        theme.tokens.clear();
     }
-    let (skel_tokens_path, active_tokens_file) = match mode {
-        ThemeMode::Dark => (
-            "/etc/skel/.config/kanso/tokens-dark.css",
-            paths.tokens_dark_css(),
-        ),
-        ThemeMode::Light => (
-            "/etc/skel/.config/kanso/tokens-light.css",
-            paths.tokens_light_css(),
-        ),
-    };
-    let base_tokens = fs::read_to_string(skel_tokens_path)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .unwrap_or_else(|| render_default_tokens_css(mode));
-    let user_tokens = fs::read_to_string(&active_tokens_file)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string(paths.tokens_css())
-                .ok()
-                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
-        })
-        .unwrap_or_default();
-
-    format!("{base_tokens}\n{user_tokens}\n{app}")
+    theme.stylesheet(APP_CSS_BODY, "")
 }
 
 pub fn create_provider(paths: &KansoPaths) -> CssProvider {

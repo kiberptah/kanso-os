@@ -19,7 +19,9 @@ use clap::Parser;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, Box, CssProvider, Settings, StyleContext};
 use kanso_studio_core::{check, Mode, Sources};
-use kanso_ui::focus::{configure_focus, end_edit};
+#[cfg(test)]
+use kanso_ui::focus::configure_focus;
+use kanso_ui::focus::end_edit;
 use kanso_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -517,7 +519,7 @@ fn run(page: &str, mode: Mode, sources: Sources) -> Result<(), String> {
     let (nav, _) = gallery(&window, &preview, page);
     window.show_all();
     nav.selected_row().unwrap().grab_focus();
-    let _pointer = configure_focus(&window);
+    foundation::bind_window(&window);
     let _monitors = preview.watch()?;
     gtk::main();
     Ok(())

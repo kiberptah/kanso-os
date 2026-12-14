@@ -628,3 +628,70 @@ scrolledwindow.ku-scroll.ku-key-target:focus scrollbar slider,
 window.keyboard-focus scrolledwindow.ku-scroll:focus scrollbar slider {
     box-shadow: 0 0 7px 1px @ku_control_focus;
 }
+
+/* Preserve the compact vertical overlays in Calendar and Notifications,
+   including GTK's idle, hovering and dragging indicator states. */
+scrolledwindow.ku-compact-scroll scrollbar.vertical,
+scrolledwindow.ku-compact-scroll scrollbar.vertical trough {
+    min-width: 6px;
+}
+scrolledwindow.ku-compact-scroll scrollbar.vertical slider,
+scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator:not(.dragging):not(.hovering) slider,
+scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator.hovering slider,
+scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator.dragging slider {
+    min-width: 4px;
+    min-height: 24px;
+    margin: 2px 1px;
+}
+
+/* Standalone prompts have no parent to dim. Keep one acrylic fill. */
+window.ku-prompt,
+window.ku-prompt.background {
+    background-color: @kanso_bg;
+    color: @kanso_fg;
+}
+.ku-prompt-body {
+    margin: 20px 22px;
+    background-color: transparent;
+}
+
+/* Metadata and feedback in standalone prompts and installers. */
+.ku-app-icon,
+.ku-app-icon-compact {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 20px;
+    padding: 12px;
+}
+.ku-app-icon-compact { border-radius: 14px; padding: 8px; }
+.ku-detail {
+    background-color: @kanso_bg_elevated;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+.ku-notice,
+.ku-alert {
+    background-color: @kanso_active;
+    border: 1px solid @kanso_border_hi;
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.ku-alert {
+    background-color: @kanso_urgent_subtle;
+    border-color: @kanso_urgent_edge;
+}
+.ku-notice image,
+.ku-app-icon image,
+.ku-app-icon-compact image { color: @kanso_accent_text; }
+.ku-alert image,
+.ku-alert label,
+image.ku-error { color: @kanso_urgent; }
+
+/* Generated shell geometry sets the tooltip radius. */
+tooltip {
+    background-color: @kanso_bg_popover;
+    border: 1px solid @kanso_shell_outline;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    color: @kanso_fg;
+}

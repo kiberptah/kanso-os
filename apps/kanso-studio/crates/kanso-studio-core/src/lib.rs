@@ -114,8 +114,8 @@ mod tests {
             extra: None,
         };
         let css = concat!(
-            include_str!("../../kanso-ui/src/components.css"),
-            include_str!("../../kanso-ui/src/components-dark.css"),
+            include_str!("../../../../kanso-ui/src/components.css"),
+            include_str!("../../../../kanso-ui/src/components-dark.css"),
             include_str!("../../kanso-studio-ui/src/studio.css")
         );
         for mode in Mode::ALL {

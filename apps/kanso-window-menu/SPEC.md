@@ -56,3 +56,4 @@
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-window-menu`.
 * Headless CLI checks (`kanso-window-menu check`, `kanso-window-menu --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+* Verify [shared choice rows](../kanso-ui/SPEC.md) in both themes. Keyboard navigation skips disabled actions. Moving the pointer to a row clears the keyboard selection. Close retains its danger cue.

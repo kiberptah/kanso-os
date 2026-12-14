@@ -1,0 +1,135 @@
+# Reviewed native styling exceptions, keyed by application.
+# Each allow entry identifies a source path relative to the UI crate, check
+# and control or selector. Remove the entry when its implementation changes.
+# Platform entries describe limits, never permission to bypass native checks.
+# Technical details live in custom_arch_wayland_system_plan.md under
+# Acrylic Context Menus, Popups & Tracked Tradeoffs.
+
+[platform]
+gtk3 = "Interactive popovers share their parent surface. Use native menus for commands that need independent Wayfire blur."
+qt = "Kvantum uses separate menu artwork. Reopen Qt applications to pick up opacity changes."
+browser = "Gecko and Chromium supply their own menu content. Opaque browser menus cannot show the blur underneath."
+sandbox = "Sandboxed apps may lack access to host CSS. XWayland helper surfaces and custom renderers have separate drawing and blur rules."
+
+[kanso-calendar]
+reason = "The date grid and timer are drawn with Cairo. Compact overlays keep row actions visible. Rail icons, date navigation, timer chips and recessed digit groups must fit the fixed clock panel."
+allow = [
+    "style.rs override button.ku-icon.kanso-cal-composer-add",
+    "style.rs override button.ku-icon.kanso-cal-icon-btn",
+    "style.rs override button.ku-icon.kanso-cal-rail-btn",
+    "style.rs override button.ku-icon.kanso-cal-row-del",
+    "window.rs compact scrollbars",
+    "window.rs control kanso-cal-chip",
+    "window.rs control kanso-cal-date-sub-btn",
+    "window.rs control kanso-cal-footer-action",
+    "window.rs control kanso-cal-hms-entry kanso-monospace",
+    "window.rs control kanso-cal-nav-pill",
+    "window.rs control kanso-cal-seg-btn",
+    "window.rs control kanso-cal-time-pill",
+    "window.rs control kanso-cal-today-pill",
+]
+
+[kanso-flatpak]
+reason = "The installer matches pixdecor titlebar buttons. External scrolling keeps the animated progress window stable during resizing."
+allow = [
+    "dialog.rs control kanso-win-btn kanso-win-close",
+    "dialog.rs control kanso-win-btn kanso-win-min",
+]
+
+[kanso-launcher]
+reason = "Compact rail, grouping and grid toggles have separate pointer and keyboard navigation. Tiles keep their drag targets and their icon cache refreshes separately from theme reload."
+allow = [
+    "window.rs control kanso-grid-toggle-btn",
+    "window.rs control kanso-header-icon-btn",
+    "window.rs control kanso-rail-btn",
+]
+
+[kanso-notifications]
+reason = "Compact overlays and miniature actions leave room for reply and dismissal. Toast stacks need a separate overflow chip. Cards retain their hover, grouping and DND states."
+allow = [
+    "style.rs override button.ku-icon.kanso-notif-mini-btn",
+    "window.rs compact scrollbars",
+    "window.rs control kanso-notif-overflow-btn kanso-micro-strong",
+]
+
+[kanso-prompter]
+reason = "The password strength meter conveys a local credential estimate. Password entry and actions use shared controls."
+
+[kanso-settings]
+reason = "The live GTK wrapper supplies colors at theme priority. Appearance previews need a separate local provider. A hidden radio represents custom shortcuts. Digit editors sit inside a shared frame. Wallpaper swatches and selectors, undo, device states and value badges retain page-specific geometry and focus cues."
+allow = [
+    "pages/appearance.rs control kanso-accent-circle-btn",
+    "pages/appearance.rs local CSS provider",
+    "pages/language.rs control RadioButton.other_shortcut",
+    "pages/mod.rs control Entry.entry",
+    "pages/wallpaper.rs control kanso-wallpaper-add-tile",
+    "pages/wallpaper.rs control kanso-wallpaper-nav-btn",
+    "pages/wallpaper.rs control kanso-wallpaper-remove-btn",
+    "pages/wallpaper.rs control kanso-wallpaper-tile kanso-wallpaper-tile-btn",
+    "pages/wallpaper.rs control kanso-wallpaper-tile kanso-wallpaper-tile-btn kanso-wallpaper-gradient-tile",
+    "style.rs local CSS provider",
+    "style.rs override .kanso-undo-footer button.ku-button:disabled",
+    "style.rs override .ku-settings button.ku-button.kanso-display-pill-active, .ku-settings button.ku-button.kanso-btn-active",
+    "style.rs override .ku-settings label.kanso-value-badge",
+    "style.rs override .ku-sidebar viewport, .ku-sidebar scrolledwindow, .kanso-content-pane > viewport",
+    "style.rs override button.kanso-accent-circle-btn.ku-key-target:focus, window.keyboard-focus button.kanso-accent-circle-btn:focus",
+    "style.rs override button.kanso-wallpaper-add-tile.ku-key-target:focus, window.keyboard-focus button.kanso-wallpaper-add-tile:focus",
+    "style.rs override button.kanso-wallpaper-tile-btn.ku-key-target:focus, window.keyboard-focus button.kanso-wallpaper-tile-btn:focus",
+    "style.rs override button.ku-button.kanso-sound-mute-active",
+    "style.rs override button.ku-button.kanso-sound-template-btn",
+    "style.rs override progressbar progress",
+    "style.rs override spinbutton.ku-entry, .ku-settings .kanso-value-field",
+    "style.rs override spinbutton.ku-entry:focus, .ku-settings .kanso-value-field.kanso-value-field-focused",
+]
+
+[kanso-share-picker]
+reason = "The portal picker has a close-only header, view tabs and an independently drawn map of capture targets. Overlay scrolling preserves fixed preview widths."
+allow = [
+    "picker.rs control kanso-share-close-btn",
+    "picker.rs control kanso-share-tab-btn",
+]
+
+[kanso-studio]
+reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs, mode and window-state radios, illustration and experimental feedback colors stay in the preview process."
+allow = [
+    "indicators.rs control RadioButton.disabled",
+    "indicators.rs control RadioButton.play",
+    "indicators.rs control RadioButton.wait",
+    "main.rs control RadioButton.dark",
+    "main.rs control RadioButton.light",
+    "main.rs local CSS provider",
+    "pages.rs override list.ku-choices row:selected",
+    "pages.rs override list.ku-choices row",
+    "studio-dark.css override gallery comparisons",
+    "studio.css literal .coast-scene",
+    "studio.css literal .feedback-alert.tone-info",
+    "studio.css literal .feedback-alert.tone-info image",
+    "studio.css literal .feedback-alert.tone-success",
+    "studio.css literal .feedback-alert.tone-success image",
+    "studio.css literal .feedback-alert.tone-warning",
+    "studio.css literal .feedback-alert.tone-warning image",
+    "studio.css literal .studio-backdrop.dim",
+    "studio.css override gallery comparisons",
+    "tabs.rs control RadioButton.anonymous",
+    "tabs.rs control RadioButton.first",
+    "windows.rs control RadioButton.active",
+    "windows.rs control RadioButton.inactive",
+]
+
+[kanso-switcher]
+reason = "Preview tiles carry live Wayland buffers. Preserve 18 px vertical and 8 px horizontal scrollbar space for centered thumbs at fixed panel sizes. Both use shared drag behavior."
+
+[kanso-volume]
+reason = "The output drawer previews a keyboard choice separately from the active device. Muted audio keeps its level. Margins clear the bevel and seam."
+allow = [
+    "style.rs override button.ku-button.kanso-volume-output-btn",
+    "style.rs override button.ku-button.kanso-volume-output-btn.expanded",
+    "style.rs override button.ku-button.kanso-volume-output-btn:disabled",
+    "style.rs override button.ku-choice.kanso-volume-output-row",
+    "style.rs override button.ku-choice.output-cursor",
+    "style.rs override button.ku-choice.output-cursor:dir(rtl)",
+    "style.rs override scale.ku-scale.kanso-volume-slider.muted contents trough highlight",
+]
+
+[kanso-window-menu]
+reason = "Flat choice rows follow compositor actions. Keep the compact width, active keyboard row and destructive Close hover."

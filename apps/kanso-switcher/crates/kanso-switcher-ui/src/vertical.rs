@@ -18,8 +18,9 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, cairo_rounded_rect, is_emulated_scroll_event, lookup_accent_rgba,
-    set_window_input_passthrough, snapshot_widget, IconCache,
+    apply_rgba_visual, build_nav_button, cairo_rounded_rect, is_emulated_scroll_event,
+    lookup_accent_rgba, set_nav_indicator, set_window_input_passthrough, snapshot_widget,
+    IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::constants as keys;
@@ -29,7 +30,7 @@ use gtk::pango::{self, EllipsizeMode};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, EventBox, IconSize, IconTheme, Image, Label,
-    Orientation, PolicyType, ReliefStyle, ScrolledWindow, Window, WindowType,
+    Orientation, PolicyType, ScrolledWindow, Window, WindowType,
 };
 use kanso_switcher_core::animation::{
     animated_viewport_extent, collapse_content_offset, sample_close_collapse,
@@ -151,6 +152,7 @@ impl VerticalSwitcher {
 
         // Centered fixed-width Acrylic vertical switcher panel on Overlay layer.
         let window = Window::new(WindowType::Toplevel);
+        kanso_ui::foundation::bind_window(&window);
         window.set_title("Kanso Switcher");
         window.set_decorated(false);
         window.set_resizable(false);
@@ -190,12 +192,12 @@ impl VerticalSwitcher {
         let frame = GtkBox::new(Orientation::Vertical, VERTICAL_NAV_GAP_PX);
         frame.style_context().add_class("kanso-vswitcher-frame");
 
-        let (top_nav_btn, top_count_label) = build_vertical_nav_button("go-up-symbolic");
-        let (bottom_nav_btn, bottom_count_label) = build_vertical_nav_button("go-down-symbolic");
+        let (top_nav_btn, top_count_label) = build_nav_button(Edge::Top);
+        let (bottom_nav_btn, bottom_count_label) = build_nav_button(Edge::Bottom);
 
         let scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_overlay_scrolling(false);
+        kanso_ui::style_scroll(&scroll);
         scroll.set_propagate_natural_width(false);
         scroll.set_propagate_natural_height(false);
         scroll.add_events(
@@ -1631,8 +1633,8 @@ impl VerticalSwitcher {
             .unwrap_or(false);
         if !self.visible || !needs_scroll {
             let changed = self.fade_top.replace(false) || self.fade_bottom.replace(false);
-            set_vertical_nav_indicator(&self.top_nav_btn, &self.top_count_label, 0);
-            set_vertical_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, 0);
+            set_nav_indicator(&self.top_nav_btn, &self.top_count_label, 0);
+            set_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, 0);
             if changed {
                 if let Some(vp) = self.scroll.child() {
                     vp.queue_draw();
@@ -1684,8 +1686,8 @@ impl VerticalSwitcher {
         let fade_changed = self.fade_top.replace(next_ft) != next_ft
             || self.fade_bottom.replace(next_fb) != next_fb;
 
-        set_vertical_nav_indicator(&self.top_nav_btn, &self.top_count_label, top_count);
-        set_vertical_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, bottom_count);
+        set_nav_indicator(&self.top_nav_btn, &self.top_count_label, top_count);
+        set_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, bottom_count);
 
         // Always redraw viewport when scrolling with an active gradient mask so GTK's
         // bin_window scroll blit cannot smear faded edge pixels.
@@ -1785,55 +1787,6 @@ impl VerticalSwitcher {
             self.window.destroy();
             self.backdrop.destroy();
         }
-    }
-}
-
-fn build_vertical_nav_button(icon_name: &str) -> (Button, Label) {
-    let btn = Button::new();
-    btn.set_relief(ReliefStyle::None);
-    btn.set_can_focus(false);
-    btn.set_hexpand(true);
-    btn.set_halign(Align::Fill);
-    btn.set_valign(Align::Center);
-    btn.add_events(
-        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
-    );
-    btn.style_context().add_class("kanso-vswitcher-nav-btn");
-    btn.style_context().add_class("empty");
-    btn.set_sensitive(false);
-
-    let hbox = GtkBox::new(Orientation::Horizontal, 8);
-    hbox.set_halign(Align::Center);
-    hbox.set_valign(Align::Center);
-
-    let icon = Image::from_icon_name(Some(icon_name), IconSize::LargeToolbar);
-    icon.set_pixel_size(22);
-    icon.set_valign(Align::Center);
-
-    let count_label = Label::new(None);
-    count_label.set_valign(Align::Center);
-    count_label.style_context().add_class("kanso-subtitle");
-    count_label
-        .style_context()
-        .add_class("kanso-vswitcher-nav-count");
-
-    hbox.pack_start(&icon, false, false, 0);
-    hbox.pack_start(&count_label, false, false, 0);
-    btn.add(&hbox);
-
-    (btn, count_label)
-}
-
-fn set_vertical_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
-    let ctx = btn.style_context();
-    if count > 0 {
-        count_label.set_text(&count.to_string());
-        ctx.remove_class("empty");
-        btn.set_sensitive(true);
-    } else {
-        count_label.set_text("");
-        ctx.add_class("empty");
-        btn.set_sensitive(false);
     }
 }
 

@@ -7,14 +7,14 @@
 
 use crate::capture;
 use crate::horizontal::HorizontalSwitcher;
-use crate::style::{create_provider, reload_provider};
+use crate::style::create_provider;
 use crate::ui_common::IconCache;
 use crate::vertical::VerticalSwitcher;
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
 use gtk::glib;
 use gtk::prelude::IconThemeExt;
-use gtk::{CssProvider, IconTheme};
+use gtk::IconTheme;
 use kanso_switcher_core::config::{
     load_switcher_config, SwitcherConfig, SwitcherLayoutMode, WorkspaceFilter,
 };
@@ -268,7 +268,7 @@ struct DaemonHost {
     apps_fingerprint: u64,
     theme_fingerprint: u64,
     theme_mode: ThemeMode,
-    provider: CssProvider,
+    provider: kanso_ui::foundation::LiveStyle,
     active_ui: ActiveUi,
     monitors: Vec<FileMonitor>,
     monitored_dirs: HashSet<PathBuf>,
@@ -475,7 +475,7 @@ impl DaemonHost {
             {
                 self.theme_mode = current_mode;
                 self.theme_fingerprint = current_theme_fp;
-                reload_provider(&self.provider, &self.paths);
+                self.provider.reload();
                 self.icon_cache.clear();
                 ui_needs_reload = true;
             }

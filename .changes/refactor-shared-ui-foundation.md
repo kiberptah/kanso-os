@@ -1,0 +1,1 @@
+Move Kanso UI into a standalone library and use it in all twelve native GTK apps. Share live theme loading, focus and controls, document custom surfaces and check visual baselines in both themes at normal and enlarged text sizes.

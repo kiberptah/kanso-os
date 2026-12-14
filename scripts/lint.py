@@ -721,26 +721,8 @@ def check_icons(res: LintResult, _strict: bool) -> None:
         (REPO_ROOT / "configs" / "bin" / "kanso-theme-toggle", "kanso-settings"),
         (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{dark_name}"),
         (REPO_ROOT / "packages" / "kanso-desktop-config" / "kanso-desktop-config.install", f"/usr/share/icons/{light_name}"),
-        (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{dark_name}"'),
-        (REPO_ROOT / "apps" / "kanso-volume" / "crates" / "kanso-volume-ui" / "src" / "style.rs", f'"{light_name}"'),
-        (REPO_ROOT / "apps" / "kanso-calendar" / "crates" / "kanso-calendar-ui" / "src" / "style.rs", f'"{dark_name}"'),
-        (REPO_ROOT / "apps" / "kanso-calendar" / "crates" / "kanso-calendar-ui" / "src" / "style.rs", f'"{light_name}"'),
-        (
-            REPO_ROOT / "apps" / "kanso-notifications" / "crates" / "kanso-notifications-ui" / "src" / "style.rs",
-            f'"{dark_name}"',
-        ),
-        (
-            REPO_ROOT / "apps" / "kanso-notifications" / "crates" / "kanso-notifications-ui" / "src" / "style.rs",
-            f'"{light_name}"',
-        ),
-        (
-            REPO_ROOT / "apps" / "kanso-window-menu" / "crates" / "kanso-window-menu-ui" / "src" / "style.rs",
-            f'"{dark_name}"',
-        ),
-        (
-            REPO_ROOT / "apps" / "kanso-window-menu" / "crates" / "kanso-window-menu-ui" / "src" / "style.rs",
-            f'"{light_name}"',
-        ),
+        (REPO_ROOT / "apps/kanso-ui/src/foundation.rs", f'"{dark_name}"'),
+        (REPO_ROOT / "apps/kanso-ui/src/foundation.rs", f'"{light_name}"'),
     )
     for target_path, needle in expected_snippets:
         rel = target_path.relative_to(REPO_ROOT).as_posix()
@@ -1177,6 +1159,15 @@ def parse_css_rules(text: str) -> dict[str, dict[str, str]]:
     return rules
 
 
+def check_embedded_css(res: LintResult, source: Path, constant: str, canonical: Path) -> bool:
+    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+    match = re.search(rf'const\s+{constant}\s*:\s*&str\s*=\s*include_str!\("([^"]+)"\);', text)
+    if not match or (source.parent / match[1]).resolve() != canonical.resolve():
+        res.error(f"{source.relative_to(REPO_ROOT)}: {constant} must embed {canonical.relative_to(REPO_ROOT)}")
+        return False
+    return True
+
+
 def check_typography(res: LintResult, _strict: bool) -> None:
     """Enforce single-source-of-truth Kanso typography scale across GTK, Wayfire, and apps."""
     typo_path = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "typography.css"
@@ -1303,6 +1294,7 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css",
         *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/style.rs")),
         *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/**/*.css")),
+        *sorted((REPO_ROOT / "apps/kanso-ui/src").rglob("*.css")),
     ]
     for path in css_scan_paths:
         if not path.is_file():
@@ -1313,74 +1305,13 @@ def check_typography(res: LintResult, _strict: bool) -> None:
             res.error(f"{rel}: fixed font-size '{m.group(0)}' detected (use rem or typography.css class)")
             had_error = True
 
-    # 5. Verify compiled FALLBACK_TYPOGRAPHY constants across all Kanso apps match typography.css
+    # Both UI and headless Settings must embed the exact canonical file.
     fallback_sources = (
-        (
-            REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs",
-            "FALLBACK_TYPOGRAPHY_CSS",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-switcher/crates/kanso-switcher-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-prompter/crates/kanso-prompter-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-appimage/crates/kanso-appimage-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-flatpak/crates/kanso-flatpak-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-share-picker/crates/kanso-share-picker-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs",
-            "FALLBACK_TYPOGRAPHY",
-        ),
+        (REPO_ROOT / "apps/kanso-settings/crates/kanso-settings-core/src/typography.rs", "FALLBACK_TYPOGRAPHY_CSS"),
+        (REPO_ROOT / "apps/kanso-ui/src/foundation.rs", "FALLBACK_TYPOGRAPHY"),
     )
-    for src_path, const_name in fallback_sources:
-        rel = src_path.relative_to(REPO_ROOT).as_posix()
-        if not src_path.is_file():
-            res.error(f"Missing {rel}")
-            had_error = True
-            continue
-        src_text = src_path.read_text(encoding="utf-8")
-        m_const = re.search(
-            rf'const\s+{re.escape(const_name)}\s*:\s*&str\s*=\s*r#"(.*?)"#;',
-            src_text,
-            re.DOTALL,
-        )
-        if not m_const:
-            res.error(f"{rel}: could not locate {const_name} raw string literal")
-            had_error = True
-            continue
-        fb_rules = parse_css_rules(m_const.group(1))
-        if fb_rules != canonical_rules:
-            res.error(
-                f"{rel}: {const_name} drifted from configs/skel/.config/kanso/typography.css"
-            )
+    for source, constant in fallback_sources:
+        if not check_embedded_css(res, source, constant, typo_path):
             had_error = True
 
     # 6. Verify DEFAULT_TITLE_4_SCALE / DEFAULT_WINDOW_TITLE_SCALE in kanso-settings
@@ -1456,7 +1387,7 @@ def check_typography(res: LintResult, _strict: bool) -> None:
     legacy_class_re = re.compile(
         r'\.add_class\(\s*"(large-title|title-[1-4]|heading|body|caption-heading|caption|monospace)"\s*\)'
     )
-    for rs_path in sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/**/*.rs")):
+    for rs_path in sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/**/*.rs")) + sorted((REPO_ROOT / "apps/kanso-ui/src").rglob("*.rs")):
         text = rs_path.read_text(encoding="utf-8")
         for m in legacy_class_re.finditer(text):
             rel = rs_path.relative_to(REPO_ROOT).as_posix()
@@ -1525,60 +1456,28 @@ def check_extruded(res: LintResult, strict: bool) -> None:
             )
             had_error = True
 
-    # Verify compiled FALLBACK_EXTRUDED constants match extruded.css
-    fallback_sources = (
-        (
-            REPO_ROOT / "apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs",
-            "FALLBACK_EXTRUDED",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-volume/crates/kanso-volume-ui/src/style.rs",
-            "FALLBACK_EXTRUDED",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs",
-            "FALLBACK_EXTRUDED",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs",
-            "FALLBACK_EXTRUDED",
-        ),
-        (
-            REPO_ROOT / "apps/kanso-window-menu/crates/kanso-window-menu-ui/src/style.rs",
-            "FALLBACK_EXTRUDED",
-        ),
-    )
-    for src_path, const_name in fallback_sources:
-        rel = src_path.relative_to(REPO_ROOT).as_posix()
-        if not src_path.is_file():
-            res.error(f"Missing {rel}")
-            had_error = True
-            continue
-        src_text = src_path.read_text(encoding="utf-8")
-        m_const = re.search(
-            rf'const\s+{re.escape(const_name)}\s*:\s*&str\s*=\s*r#"(.*?)"#;',
-            src_text,
-            re.DOTALL,
-        )
-        if not m_const:
-            res.error(f"{rel}: could not locate {const_name} raw string literal")
-            had_error = True
-            continue
-        fb_rules = parse_css_rules(m_const.group(1))
-        if fb_rules != canonical_rules:
-            res.error(
-                f"{rel}: {const_name} drifted from configs/skel/.config/kanso/extruded.css"
-            )
-            had_error = True
+    if not check_embedded_css(res, REPO_ROOT / "apps/kanso-ui/src/foundation.rs", "FALLBACK_EXTRUDED", extruded_path):
+        had_error = True
 
     if not had_error:
         res.ok(
             f"extruded surface single source of truth verified ({len(required_selectors)} core selectors, "
-            f"{len(fallback_sources)} synced app fallbacks)"
+            f"canonical embedded fallback)"
         )
 
 
+def check_ui(res: LintResult, _strict: bool) -> None:
+    from ui_policy import violations
+
+    items = list(violations(REPO_ROOT))
+    for item in items:
+        res.error(item)
+    if not items:
+        res.ok("Shared GTK foundation, component usage and documented exceptions verified")
+
+
 CHECKS = {
+    "ui": check_ui,
     "snapshot": check_snapshot,
     "deps": check_deps,
     "packages": check_packages,

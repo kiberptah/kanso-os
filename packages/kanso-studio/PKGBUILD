@@ -2,7 +2,7 @@
 # kanso:optional
 pkgname=kanso-studio
 pkgver=0.1.0
-pkgrel=98
+pkgrel=99
 pkgdesc='Interactive Kanso design reference and GTK3 component gallery'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -10,30 +10,30 @@ license=('MIT')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-studio-src.tar.gz')
-sha256sums=('26c12baf66cf522c7b2223d4458a2112568020c2e51c0c5f450c7ee8119558b7')
+sha256sums=('c8d4846aa6f6c7c4382771197949f9c7ed1922c3def24214eaf2163267f6c8de')
 
 prepare() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/apps/$pkgname"
   # The source archive normalizes mtimes. Invalidate stale local Cargo builds on re-extraction.
-  find crates -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/apps/$pkgname"
   CARGO_TARGET_DIR=target cargo build --frozen --release --bin kanso-studio
 }
 
 check() {
-  cd "$srcdir/$pkgname"
-  export KANSO_STUDIO_TEST_THEME=/etc/skel/.config/kanso
+  cd "$srcdir/apps/$pkgname"
+  export KANSO_STUDIO_TEST_THEME="$srcdir/configs/skel/.config/kanso"
   CARGO_TARGET_DIR=target cargo test --frozen --workspace
   env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-studio --check
   env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-studio --page gradients --dry-run
 }
 
 package() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/apps/$pkgname"
   install -Dm755 target/release/kanso-studio "$pkgdir/usr/bin/kanso-studio"
   install -Dm644 kanso-studio.desktop "$pkgdir/usr/share/applications/kanso-studio.desktop"
   install -Dm644 kanso-studio.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/kanso-studio.svg"

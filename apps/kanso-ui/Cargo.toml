@@ -1,0 +1,9 @@
+[package]
+name = "kanso-ui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/kiberptah/kanso-os"
+
+[dependencies]
+gtk = "0.18"

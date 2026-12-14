@@ -23,19 +23,37 @@ timers, item counts and comparison variants stay local to the gallery.
 | Appearance, per-mode material and accent values | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [Dark](../configs/skel/.config/kanso/tokens-dark.css) and [Light](../configs/skel/.config/kanso/tokens-light.css) defaults |
 | Type scale and icon theme | [typography.css](../configs/skel/.config/kanso/typography.css) and [theme.toml](../configs/icons/theme.toml) |
 | Attached surfaces and shell corners | [extruded.css](../configs/skel/.config/kanso/extruded.css) and Settings-generated [geometry.css](../configs/skel/.config/kanso/geometry.css) |
-| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs), [settings layout](../apps/kanso-studio/crates/kanso-ui/src/settings.rs), [focus](../apps/kanso-studio/crates/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-studio/crates/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-studio/crates/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-studio/crates/kanso-ui/src/dialog.rs) |
-| Native control geometry, lighting and states | [components.css](../apps/kanso-studio/crates/kanso-ui/src/components.css) with [Dark adjustments](../apps/kanso-studio/crates/kanso-ui/src/components-dark.css) |
+| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-ui/src/lib.rs), [settings layout](../apps/kanso-ui/src/settings.rs), [focus](../apps/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-ui/src/dialog.rs) |
+| Native control geometry, lighting and states | [components.css](../apps/kanso-ui/src/components.css) with [Dark adjustments](../apps/kanso-ui/src/components-dark.css) |
 | Toolkit equivalents | [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Kvantum](../configs/kvantum/) |
 | Examples and experiments | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) and [gallery styles](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) |
 
-Use the owner's implementation for exact values. Extend shared controls in
-`kanso-ui` before adding app-specific styling. Keep business logic, data and
-page navigation in the app. Studio, [Settings](../apps/kanso-settings/SPEC.md),
-[Volume](../apps/kanso-volume/SPEC.md) and [Launcher](../apps/kanso-launcher/SPEC.md)
-load the component stylesheet after the theme and typography. Launcher uses
-the category and scrollbar helpers. Other shell apps still have custom controls.
-Preserve toolkit-native editing, accessibility, inactive and multi-selection
-behavior when mapping the rules to other toolkits.
+## Native app integration
+
+All twelve GTK3 app crates depend on the independent [Kanso UI library](../apps/kanso-ui/SPEC.md).
+Use [foundation::initialize](../apps/kanso-ui/src/foundation.rs) for a new
+single-window app. Retain the handle to keep live styles active. For resident
+and multi-window apps, install one live style per screen and bind focus on
+each interactive window. The [exception registry](design-system/exceptions.toml)
+records custom controls, providers, compact layouts and toolkit limits. Explain why the
+shared behavior does not fit before adding a narrow exception. Run
+`python3 scripts/lint.py --only ui` to check ownership and stale entries.
+
+The live loader watches user theme and GTK files, including atomic replacements.
+Changing the system palette, typography or geometry updates running clients.
+Settings inherits the live GTK palette at theme priority to avoid masking it.
+Studio previews a chosen mode independently. Both use the shared controls.
+Keep app-specific reactions such as redrawing the calendar canvas or updating
+the launcher's icon cache in the application. Component code and styles are
+compiled into each consumer, so changing them requires rebuilding those apps.
+A gallery edit stays local until a shared treatment is approved.
+
+Extend shared controls before adding app-specific styling. Keep business
+logic, data and page navigation in the app. Preserve toolkit-native editing,
+accessibility, inactive and multi-selection behavior in other toolkits.
+The [platform plan](custom_arch_wayland_system_plan.md#acrylic-context-menus-popups--tracked-tradeoffs)
+records GTK popup limits, Qt artwork and reload requirements, and custom
+toolkits that draw their own menus.
 
 ## Color and materials
 
@@ -118,7 +136,7 @@ controls. Keep important instructions and errors visible without a tooltip.
 
 ### Category navigation
 
-Use [`kanso_ui::category`](../apps/kanso-studio/crates/kanso-ui/src/category.rs).
+Use [`kanso_ui::category`](../apps/kanso-ui/src/category.rs).
 Use `row` for selectable destinations such as Sound, `heading` for a named
 category above its contents such as Accessories, and `group` for organizers
 such as Hardware & desktop, All apps, Pinned or A–Z dividers. Keep headings
@@ -192,8 +210,8 @@ and counts visible. Selection and focus leave the type unchanged.
 
 ### Keyboard and pointer
 
-Use `focus::configure_focus` on each window and retain its gesture for the
-window's lifetime. Reveal cues on Tab, Shift+Tab, arrows, Home, End and Page
+Use `foundation::bind_window` to keep the focus gesture alive on each
+interactive window. Reveal cues on Tab, Shift+Tab, arrows, Home, End and Page
 Up/Down. Leave editing and shortcut capture in control of their keys. Typing,
 modifiers, activation and key releases preserve the cue state. Clear the
 cue on pointer press without stealing activation or a drag. Preserve the
@@ -239,6 +257,12 @@ clearance outside the target. Light the thumb with `@ku_control_focus`
 only for keyboard focus on its scrollable container.
 
 ### Feedback and motion
+
+Use the shared tooltip fill, shell outline and top bevel. The generated
+geometry layer supplies the radius. Standalone prompts use `.ku-prompt` and
+`.ku-prompt-body` for one window fill. Use `.ku-detail` for metadata,
+`.ku-notice` for neutral information and `.ku-alert` for important warnings
+and errors. Include an icon and explanatory text.
 
 - Use a short 120 ms ease-out for ordinary fill changes. Do not shift or
   resize on hover. Keep immediate press travel, the switch's 140 ms fill
@@ -300,7 +324,7 @@ IDs are listed by `--help`. To edit the shared component stylesheet directly
 from the repository, launch the following command and save edits in your editor.
 
 ```sh
-kanso-studio --page compare --css apps/kanso-studio/crates/kanso-ui/src/components.css
+kanso-studio --page compare --css apps/kanso-ui/src/components.css
 ```
 
 The watched sheet is an override. Rebuild to check a deletion from the
@@ -310,6 +334,19 @@ Repeat with a narrow window, long labels, 150% text, higher display scaling,
 and bright, dark and busy wallpapers. Check keyboard navigation and verify
 that inactive selections remain legible. Capture only the app under test.
 
+## Visual regression tests
+
+Run `make test-ui-visuals` on Kanso OS with Cage, GTK3, the adw-gtk3 themes,
+Google Sans and the Kanso icon themes installed. The [runner](../scripts/test-ui-visuals.sh)
+uses private headless sessions. It checks live reloads and renders a shared
+Sound layout at 10 and 15 pt in Dark and Light. The [fixture](../apps/kanso-ui/tests/visuals.rs)
+compares pixels against [reviewed PNGs](../apps/kanso-ui/tests/golden/).
+A mismatch writes the actual image and a difference mask under
+`build/ui-visuals/`. Inspect both. For an approved visual change, copy just
+the affected reviewed images into the golden directory and rerun. Keep
+compositor blur, wallpapers and app-specific interactions in separate
+Wayfire and application checks.
+
 ## Production checks
 
 Open Settings → Sound. Check the flat active-device highlight and the level
@@ -317,11 +354,10 @@ meter, then open Output options and Input options. Use Jump to for the mixer,
 routing, hardware and Advanced. Open Reset saved audio state and cancel it.
 Compare the same controls in Light. Changes in Settings act on real devices.
 
-For shared library changes, test and rebuild all four packages. Use
-`scripts/stage-studio.sh`, `scripts/stage-settings.sh`, `scripts/stage-volume.sh`
-and `scripts/stage-launcher.sh` with the respective source archive paths.
-Update the checksums and package releases. The gallery stays optional and
-off the default ISO.
+For shared library changes, test and rebuild all native GTK apps. Run
+`scripts/stage-ui-app.sh APP OUTPUT.tar.gz` for each one, refresh its source
+checksum and bump its package release. Verify each package with the dependency
+gate. Studio stays optional and off the default ISO.
 
 Check **Appearance → Jump to → App overrides** and **Workspaces →
 Jump to → Taskbar and shortcuts** at 10 pt and 15 pt. Verify the input fields

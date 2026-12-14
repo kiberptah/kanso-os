@@ -7,7 +7,7 @@
 ## Window and shared controls
 
 The Settings shell and every page use the GTK3 library at
-`apps/kanso-studio/crates/kanso-ui`. Load the selected shared styles after
+`apps/kanso-ui`. Load the selected shared styles after
 the theme and typography. Studio is optional at runtime. The Settings package
 includes the library source through `scripts/stage-settings.sh`.
 

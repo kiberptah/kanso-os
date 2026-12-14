@@ -7,13 +7,13 @@ use gtk::glib::{self, Propagation};
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, CheckButton, IconSize, Image, Label, Orientation, Window,
-    WindowPosition, WindowType,
+    Align, Box as GtkBox, IconSize, Image, Label, Orientation, Window, WindowPosition, WindowType,
 };
 use kanso_appimage_core::format::format_bytes;
 use kanso_appimage_core::inspect::{AppImageKind, AppImageMetadata, ExtractedIcon};
 use kanso_appimage_core::manager::IntegratedAppSummary;
 use kanso_appimage_core::paths::KansoAppImagePaths;
+use kanso_ui::{self as ui, Action};
 use std::cell::Cell;
 use std::io::Write;
 use std::path::Path;
@@ -80,11 +80,7 @@ pub fn show_open_dialog(
     );
 
     let root = GtkBox::new(Orientation::Vertical, 14);
-    root.set_margin_top(20);
-    root.set_margin_bottom(20);
-    root.set_margin_start(22);
-    root.set_margin_end(22);
-    root.style_context().add_class("kanso-appimage-root");
+    root.style_context().add_class("ku-prompt-body");
 
     // Header: extracted 72px (1.5x) icon badge top-aligned with App Name + Description + Metadata
     let header = GtkBox::new(Orientation::Horizontal, 16);
@@ -92,9 +88,7 @@ pub fn show_open_dialog(
 
     let icon_badge = GtkBox::new(Orientation::Vertical, 0);
     icon_badge.set_valign(Align::Start);
-    icon_badge
-        .style_context()
-        .add_class("kanso-appimage-icon-badge");
+    icon_badge.style_context().add_class("ku-app-icon");
     let icon_widget = build_icon_widget(input.icon, 72, "applications-other-symbolic");
     icon_badge.pack_start(&icon_widget, false, false, 0);
 
@@ -113,7 +107,6 @@ pub fn show_open_dialog(
     title_lbl.set_line_wrap_mode(WrapMode::WordChar);
     title_lbl.set_max_width_chars(34);
     title_lbl.style_context().add_class("kanso-title-4");
-    title_lbl.style_context().add_class("kanso-appimage-title");
     text_col.pack_start(&title_lbl, false, false, 0);
 
     if let Some(comment) = input
@@ -127,7 +120,7 @@ pub fn show_open_dialog(
         sub_lbl.set_line_wrap_mode(WrapMode::WordChar);
         sub_lbl.set_max_width_chars(44);
         sub_lbl.style_context().add_class("kanso-body");
-        sub_lbl.style_context().add_class("kanso-appimage-subtitle");
+        sub_lbl.style_context().add_class("ku-muted");
         text_col.pack_start(&sub_lbl, false, false, 0);
     }
 
@@ -139,9 +132,6 @@ pub fn show_open_dialog(
     let size_lbl = Label::new(Some(&format_bytes(input.file_size_bytes)));
     size_lbl.set_halign(Align::Start);
     size_lbl.style_context().add_class("kanso-caption");
-    size_lbl
-        .style_context()
-        .add_class("kanso-appimage-meta-size");
 
     let other_meta = format!("·  {}  ·  {}", input.file_name, input.kind.label());
     let other_lbl = Label::new(Some(&other_meta));
@@ -151,9 +141,7 @@ pub fn show_open_dialog(
     other_lbl.set_ellipsize(EllipsizeMode::Middle);
     other_lbl.set_max_width_chars(38);
     other_lbl.style_context().add_class("kanso-caption");
-    other_lbl
-        .style_context()
-        .add_class("kanso-appimage-meta-subtle");
+    other_lbl.style_context().add_class("ku-muted");
 
     meta_row.pack_start(&size_lbl, false, false, 0);
     meta_row.pack_start(&other_lbl, true, true, 0);
@@ -166,13 +154,8 @@ pub fn show_open_dialog(
     // Optional update banner if an earlier version is already integrated
     if let Some(existing) = input.existing_match {
         let info_box = GtkBox::new(Orientation::Horizontal, 8);
-        info_box
-            .style_context()
-            .add_class("kanso-appimage-info-box");
+        info_box.style_context().add_class("ku-notice");
         let info_icon = Image::from_icon_name(Some("dialog-information-symbolic"), IconSize::Menu);
-        info_icon
-            .style_context()
-            .add_class("kanso-appimage-info-icon");
         let ver_note = existing
             .version
             .as_deref()
@@ -188,9 +171,6 @@ pub fn show_open_dialog(
         info_lbl.set_line_wrap(true);
         info_lbl.set_max_width_chars(44);
         info_lbl.style_context().add_class("kanso-caption");
-        info_lbl
-            .style_context()
-            .add_class("kanso-appimage-info-label");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         root.pack_start(&info_box, false, false, 0);
@@ -199,13 +179,9 @@ pub fn show_open_dialog(
     // Optional FUSE 2 runtime warning
     if !input.fuse2_available {
         let warn_box = GtkBox::new(Orientation::Horizontal, 8);
-        warn_box
-            .style_context()
-            .add_class("kanso-appimage-warning-box");
+        warn_box.style_context().add_class("ku-alert");
         let warn_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-        warn_icon
-            .style_context()
-            .add_class("kanso-appimage-warning-icon");
+        warn_icon.style_context().add_class("ku-error");
         let warn_lbl = Label::new(Some(
             "FUSE 2 (fuse2) is not installed. Most Type 2 AppImages require fuse2 to launch.",
         ));
@@ -214,16 +190,13 @@ pub fn show_open_dialog(
         warn_lbl.set_line_wrap(true);
         warn_lbl.set_max_width_chars(44);
         warn_lbl.style_context().add_class("kanso-caption");
-        warn_lbl
-            .style_context()
-            .add_class("kanso-appimage-warning-label");
         warn_box.pack_start(&warn_icon, false, false, 0);
         warn_box.pack_start(&warn_lbl, true, true, 0);
         root.pack_start(&warn_box, false, false, 0);
     }
 
     // Move-to-~/Applications checkbox
-    let move_check = CheckButton::with_label("Move file to ~/Applications");
+    let move_check = ui::checkbox("Move file to ~/Applications");
     move_check.set_active(true);
     move_check.set_halign(Align::Start);
     if !input.already_in_applications {
@@ -234,18 +207,12 @@ pub fn show_open_dialog(
     let actions = GtkBox::new(Orientation::Horizontal, 8);
     actions.set_margin_top(4);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-appimage-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
 
-    let run_once_btn = Button::with_label("Run Once");
+    let run_once_btn = ui::button("Run Once", Action::Secondary);
     run_once_btn.set_tooltip_text(Some(
         "Launch this AppImage now without adding it to the launcher or modifying the file.",
     ));
-    run_once_btn
-        .style_context()
-        .add_class("kanso-appimage-secondary");
 
     let (primary_label, primary_tooltip) = if input.existing_match.is_some() {
         (
@@ -258,12 +225,8 @@ pub fn show_open_dialog(
             "Integrating adds this app to the Kanso launcher with its icon and makes it easy to uninstall later.",
         )
     };
-    let integrate_btn = Button::with_label(primary_label);
+    let integrate_btn = ui::button(primary_label, Action::Primary);
     integrate_btn.set_tooltip_text(Some(primary_tooltip));
-    integrate_btn.style_context().add_class("suggested-action");
-    integrate_btn
-        .style_context()
-        .add_class("kanso-appimage-primary");
     integrate_btn.set_can_default(true);
 
     actions.pack_start(&cancel_btn, false, false, 0);
@@ -341,20 +304,14 @@ pub fn show_uninstall_dialog(
     let window = build_kanso_dialog_window("Uninstall AppImage", 450);
 
     let root = GtkBox::new(Orientation::Vertical, 14);
-    root.set_margin_top(20);
-    root.set_margin_bottom(20);
-    root.set_margin_start(22);
-    root.set_margin_end(22);
-    root.style_context().add_class("kanso-appimage-root");
+    root.style_context().add_class("ku-prompt-body");
 
     let header = GtkBox::new(Orientation::Horizontal, 14);
     header.set_valign(Align::Center);
 
     let icon_badge = GtkBox::new(Orientation::Vertical, 0);
     icon_badge.set_valign(Align::Start);
-    icon_badge
-        .style_context()
-        .add_class("kanso-appimage-icon-badge-compact");
+    icon_badge.style_context().add_class("ku-app-icon-compact");
     let icon_widget = build_icon_from_path(record.icon_path.as_deref(), 44, "edit-delete-symbolic");
     icon_badge.pack_start(&icon_widget, false, false, 0);
 
@@ -367,7 +324,6 @@ pub fn show_uninstall_dialog(
     title.set_line_wrap(true);
     title.set_max_width_chars(34);
     title.style_context().add_class("kanso-title-4");
-    title.style_context().add_class("kanso-appimage-title");
 
     let subtitle = Label::new(Some(
         "This removes the AppImage bundle, launcher entry, and cached icon.",
@@ -377,9 +333,7 @@ pub fn show_uninstall_dialog(
     subtitle.set_line_wrap(true);
     subtitle.set_max_width_chars(44);
     subtitle.style_context().add_class("kanso-body");
-    subtitle
-        .style_context()
-        .add_class("kanso-appimage-subtitle");
+    subtitle.style_context().add_class("ku-muted");
 
     text_col.pack_start(&title, false, false, 0);
     text_col.pack_start(&subtitle, false, false, 0);
@@ -389,13 +343,11 @@ pub fn show_uninstall_dialog(
 
     // Show exact path being removed
     let card = GtkBox::new(Orientation::Vertical, 4);
-    card.style_context().add_class("kanso-appimage-detail-card");
+    card.style_context().add_class("ku-detail");
     let key_lbl = Label::new(Some("Location"));
     key_lbl.set_halign(Align::Start);
     key_lbl.style_context().add_class("kanso-micro-heading");
-    key_lbl
-        .style_context()
-        .add_class("kanso-appimage-detail-key");
+    key_lbl.style_context().add_class("ku-muted");
     let val_lbl = Label::new(Some(&record.appimage_path.to_string_lossy()));
     val_lbl.set_halign(Align::Start);
     val_lbl.set_xalign(0.0);
@@ -403,9 +355,6 @@ pub fn show_uninstall_dialog(
     val_lbl.set_max_width_chars(48);
     val_lbl.style_context().add_class("kanso-caption");
     val_lbl.style_context().add_class("kanso-monospace");
-    val_lbl
-        .style_context()
-        .add_class("kanso-appimage-detail-val");
     card.pack_start(&key_lbl, false, false, 0);
     card.pack_start(&val_lbl, false, false, 0);
     root.pack_start(&card, false, false, 0);
@@ -414,15 +363,9 @@ pub fn show_uninstall_dialog(
     actions.set_halign(Align::End);
     actions.set_margin_top(4);
 
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn
-        .style_context()
-        .add_class("kanso-appimage-secondary");
+    let cancel_btn = ui::button("Cancel", Action::Secondary);
 
-    let remove_btn = Button::with_label("Uninstall");
-    remove_btn
-        .style_context()
-        .add_class("kanso-appimage-danger");
+    let remove_btn = ui::button("Uninstall", Action::Destructive);
 
     actions.pack_start(&cancel_btn, false, false, 0);
     actions.pack_start(&remove_btn, false, false, 0);
@@ -430,6 +373,8 @@ pub fn show_uninstall_dialog(
 
     window.add(&root);
 
+    cancel_btn.set_can_default(true);
+    window.set_default(Some(&cancel_btn));
     let confirmed = Rc::new(Cell::new(false));
     {
         let c = Rc::clone(&confirmed);
@@ -481,17 +426,12 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     let window = build_kanso_dialog_window("AppImage Error", 430);
 
     let root = GtkBox::new(Orientation::Vertical, 14);
-    root.set_margin_top(20);
-    root.set_margin_bottom(20);
-    root.set_margin_start(22);
-    root.set_margin_end(22);
-    root.style_context().add_class("kanso-appimage-root");
+    root.style_context().add_class("ku-prompt-body");
 
     let header = GtkBox::new(Orientation::Horizontal, 12);
     let icon = Image::from_icon_name(Some("dialog-error-symbolic"), IconSize::Dialog);
     icon.set_pixel_size(28);
-    icon.style_context()
-        .add_class("kanso-appimage-warning-icon");
+    icon.style_context().add_class("ku-error");
 
     let col = GtkBox::new(Orientation::Vertical, 4);
     let title = Label::new(Some(title_text));
@@ -499,7 +439,6 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     title.set_xalign(0.0);
     title.set_line_wrap(true);
     title.style_context().add_class("kanso-title-4");
-    title.style_context().add_class("kanso-appimage-title");
 
     let body = Label::new(Some(detail));
     body.set_halign(Align::Start);
@@ -507,7 +446,7 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     body.set_line_wrap(true);
     body.set_max_width_chars(44);
     body.style_context().add_class("kanso-body");
-    body.style_context().add_class("kanso-appimage-subtitle");
+    body.style_context().add_class("ku-muted");
 
     col.pack_start(&title, false, false, 0);
     col.pack_start(&body, false, false, 0);
@@ -515,9 +454,8 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     header.pack_start(&col, true, true, 0);
     root.pack_start(&header, false, false, 0);
 
-    let ok_btn = Button::with_label("Close");
+    let ok_btn = ui::button("Close", Action::Primary);
     ok_btn.set_halign(Align::End);
-    ok_btn.style_context().add_class("kanso-appimage-primary");
     {
         let win = window.clone();
         ok_btn.connect_clicked(move |_| win.close());
@@ -552,6 +490,7 @@ fn init_gtk_app() -> Result<(), String> {
 
 fn build_kanso_dialog_window(title: &str, width: i32) -> Window {
     let window = Window::new(WindowType::Toplevel);
+    ui::foundation::bind_window(&window);
     window.set_title(title);
     window.set_role("kanso-appimage");
     window.set_position(WindowPosition::Center);
@@ -559,7 +498,7 @@ fn build_kanso_dialog_window(title: &str, width: i32) -> Window {
     window.set_default_size(width, -1);
     window.set_size_request(width, -1);
     window.set_icon_name(Some("applications-other-symbolic"));
-    window.style_context().add_class("kanso-appimage-window");
+    window.style_context().add_class("ku-prompt");
 
     if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
         if let Some(visual) = screen.rgba_visual() {
@@ -602,7 +541,47 @@ fn build_icon_from_path(path: Option<&Path>, size_px: i32, fallback_symbolic: &s
 fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
     let img = Image::from_icon_name(Some(name), IconSize::Dialog);
     img.set_pixel_size((size_px * 2 / 3).max(24));
-    img.style_context()
-        .add_class("kanso-appimage-icon-fallback");
     img
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn uninstall_defaults_to_cancel() {
+    let paths = KansoAppImagePaths::from_env();
+    let record = IntegratedAppSummary {
+        id: "sample".into(),
+        app_key: "sample".into(),
+        name: "Sample".into(),
+        version: None,
+        comment: None,
+        appimage_path: paths.applications_storage_dir().join("Sample.AppImage"),
+        desktop_path: paths.desktop_file_for_id("sample"),
+        icon_path: None,
+        binary_exists: false,
+    };
+    let safe_default = Rc::new(Cell::new(false));
+    let observed = Rc::clone(&safe_default);
+    glib::idle_add_local_once(move || {
+        for widget in Window::list_toplevels() {
+            if let Ok(win) = widget.downcast::<Window>() {
+                if win.title().as_deref() == Some("Uninstall AppImage") {
+                    let default = win.default_widget();
+                    observed.set(
+                        default == win.focused_widget()
+                            && default
+                                .and_then(|w| w.downcast::<gtk::Button>().ok())
+                                .is_some_and(|b| {
+                                    b.label().as_deref() == Some("Cancel")
+                                        && b.style_context().has_class("ku-secondary")
+                                }),
+                    );
+                    win.close();
+                    return;
+                }
+            }
+        }
+        gtk::main_quit();
+    });
+    assert!(!show_uninstall_dialog(&paths, &record).unwrap());
+    assert!(safe_default.get());
 }

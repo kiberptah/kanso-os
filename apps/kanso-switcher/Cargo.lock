@@ -521,8 +521,16 @@ dependencies = [
  "gtk",
  "kanso-ipc",
  "kanso-switcher-core",
+ "kanso-ui",
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "kanso-ui"
+version = "0.1.0"
+dependencies = [
+ "gtk",
 ]
 
 [[package]]

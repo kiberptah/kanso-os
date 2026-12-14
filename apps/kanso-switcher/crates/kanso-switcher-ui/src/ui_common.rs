@@ -1,11 +1,17 @@
 //! Shared low-level GTK3 / Cairo / icon utilities used by both the classic
 //! horizontal switcher and the from-scratch vertical list switcher.
 
+use crate::layer_shell::Edge;
 use gtk::cairo::{self, Operator};
+use gtk::gdk::EventMask;
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::prelude::*;
-use gtk::{DrawingArea, IconLookupFlags, IconTheme, Window};
+use gtk::{
+    Align, Box as GtkBox, Button, DrawingArea, IconLookupFlags, IconTheme, Label, Orientation,
+    Window,
+};
 use kanso_switcher_core::icon::DesktopIconIndex;
+use kanso_ui as ui;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -186,4 +192,94 @@ pub fn set_window_input_passthrough(window: &Window, passthrough: bool) {
 /// paired with a `ScrollDirection::Smooth` event from the same Wayland pointer frame.
 pub fn is_emulated_scroll_event(ev: &gtk::gdk::EventScroll) -> bool {
     unsafe { gtk::gdk::ffi::gdk_event_get_pointer_emulated(ev.as_ptr()) != 0 }
+}
+
+/// The two layouts use different hit areas, but share the same quiet action
+/// and overflow semantics. The switcher owns arrow keys and Alt release.
+pub fn build_nav_button(edge: Edge) -> (Button, Label) {
+    let (symbol, action) = match edge {
+        Edge::Left => ("go-previous-symbolic", "Show windows to the left"),
+        Edge::Right => ("go-next-symbolic", "Show windows to the right"),
+        Edge::Top => ("go-up-symbolic", "Show windows above"),
+        Edge::Bottom => ("go-down-symbolic", "Show windows below"),
+    };
+    let vertical = matches!(edge, Edge::Top | Edge::Bottom);
+    let btn = ui::action_button(Button::new(), ui::Action::Quiet);
+    btn.set_can_focus(false);
+    btn.set_hexpand(vertical);
+    btn.set_halign(if vertical { Align::Fill } else { Align::Center });
+    btn.set_valign(Align::Center);
+    btn.add_events(
+        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+    );
+    btn.style_context().add_class(if vertical {
+        "kanso-vswitcher-nav-btn"
+    } else {
+        "kanso-switcher-nav-btn"
+    });
+    if let Some(accessible) = btn.accessible() {
+        accessible.set_name(action);
+    }
+    let hbox = GtkBox::new(Orientation::Horizontal, if vertical { 8 } else { 6 });
+    hbox.set_halign(Align::Center);
+    hbox.set_valign(Align::Center);
+    let icon = ui::icon(symbol);
+    icon.set_pixel_size(if vertical { 22 } else { 44 });
+    let count = ui::label(
+        "",
+        if vertical {
+            "kanso-subtitle"
+        } else {
+            "kanso-page-title"
+        },
+    );
+    if edge == Edge::Right {
+        hbox.add(&count);
+        hbox.add(&icon);
+    } else {
+        hbox.add(&icon);
+        hbox.add(&count);
+    }
+    btn.add(&hbox);
+    set_nav_indicator(&btn, &count, 0);
+    (btn, count)
+}
+
+pub fn set_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
+    let ctx = btn.style_context();
+    if count > 0 {
+        count_label.set_text(&count.to_string());
+        ctx.remove_class("empty");
+    } else {
+        count_label.set_text("");
+        ctx.add_class("empty");
+    }
+    btn.set_sensitive(count > 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn overflow_actions_keep_keyboard_ownership_and_hide_when_empty() {
+        gtk::init().unwrap();
+        let _style = crate::style::create_provider(
+            &kanso_switcher_core::paths::KansoSwitcherPaths::new(None),
+        );
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let (button, count) = build_nav_button(edge);
+            let ctx = button.style_context();
+            assert!(ctx.has_class("ku-quiet") && ctx.has_class("ku-pointer"));
+            assert!(ctx.has_class("empty") && !button.is_sensitive());
+            assert!(!button.can_focus());
+            set_nav_indicator(&button, &count, 9);
+            assert!(button.is_sensitive() && !ctx.has_class("empty"));
+            assert_eq!(count.text(), "9");
+            set_nav_indicator(&button, &count, 0);
+            assert!(ctx.has_class("empty") && !button.is_sensitive());
+            assert_eq!(count.text(), "");
+        }
+    }
 }

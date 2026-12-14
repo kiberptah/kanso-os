@@ -1,342 +1,6 @@
-use gtk::gdk::Screen;
-use gtk::prelude::{CssProviderExt, ObjectExt};
-use gtk::{CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER};
-use kanso_notifications_core::paths::{read_theme_mode, KansoNotificationPaths, ThemeMode};
+use kanso_notifications_core::paths::KansoNotificationPaths;
 use kanso_notifications_core::taskbar::AnchorGeometry;
-use std::fs;
-
-const FALLBACK_TYPOGRAPHY: &str = r#"
-.kanso-large-title,
-.large-title {
-    font-size: 2.4rem;
-    font-weight: 300;
-}
-
-.kanso-title-1,
-.title-1 {
-    font-size: 2.0rem;
-    font-weight: 800;
-}
-
-.kanso-page-title {
-    font-size: 1.65rem;
-    font-weight: 700;
-}
-
-.kanso-title-2,
-.title-2 {
-    font-size: 1.5rem;
-    font-weight: 800;
-}
-
-.kanso-title-3,
-.title-3 {
-    font-size: 1.5rem;
-    font-weight: 700;
-}
-
-.kanso-title-4,
-.title-4 {
-    font-size: 1.3rem;
-    font-weight: 700;
-}
-
-.kanso-window-title,
-headerbar .title,
-.titlebar .title,
-windowtitle > .title {
-    font-size: 1.0rem;
-    font-weight: 700;
-    opacity: 0.6;
-}
-
-.kanso-subtitle {
-    font-size: 1.2rem;
-    font-weight: 700;
-}
-
-.kanso-heading,
-.heading {
-    font-size: 1.1rem;
-    font-weight: 700;
-}
-
-.kanso-subheading {
-    font-size: 1.05rem;
-    font-weight: 700;
-}
-
-.kanso-body-lg,
-.body {
-    font-size: 1.1rem;
-    font-weight: 400;
-}
-
-.kanso-body {
-    font-size: 1.0rem;
-    font-weight: 400;
-}
-
-.kanso-body-medium {
-    font-size: 1.0rem;
-    font-weight: 500;
-}
-
-.kanso-body-strong {
-    font-size: 0.975rem;
-    font-weight: 600;
-}
-
-.kanso-caption-heading,
-.caption-heading {
-    font-size: 0.9rem;
-    font-weight: 700;
-}
-
-.kanso-caption-strong {
-    font-size: 0.9rem;
-    font-weight: 600;
-}
-
-.kanso-caption,
-.caption {
-    font-size: 0.9rem;
-    font-weight: 400;
-}
-
-.kanso-micro-heading {
-    font-size: 0.825rem;
-    font-weight: 700;
-}
-
-.kanso-micro-strong {
-    font-size: 0.825rem;
-    font-weight: 600;
-}
-
-.kanso-micro-medium {
-    font-size: 0.825rem;
-    font-weight: 500;
-}
-
-.kanso-micro {
-    font-size: 0.825rem;
-    font-weight: 400;
-}
-
-.kanso-overline {
-    font-size: 0.75rem;
-    font-weight: 700;
-}
-
-.kanso-monospace,
-.monospace {
-    font-family: monospace;
-}
-
-.h1 {
-    font-size: 2.0rem;
-}
-
-.h2 {
-    font-size: 1.6rem;
-}
-
-.h3 {
-    font-size: 1.1rem;
-}
-
-.welcome {
-    font-size: 1.0rem;
-}
-"#;
-
-const FALLBACK_EXTRUDED: &str = r#"/* Kanso OS — Shared Extruded Surface Design Primitive
- * System-wide styling for surfaces that grow seamlessly out of a parent surface
- * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
- * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
- *
- * Imported by gtk-3.0/gtk.css, gtk-4.0/gtk.css, sfwbar, and native Kanso apps.
- *
- * Canonical classes:
- *   .kanso-extruded-shell    Transparent outer window/popup chrome host
- *   .kanso-extruded          Extruded surface frame (matches parent fill & border)
- *   .kanso-extruded-bevel    Pass-through bevel overlay for multi-pane surfaces
- *   .seam-bottom             Seam on bottom edge (extrudes upward)
- *   .seam-top                Seam on top edge (extrudes downward)
- *   .seam-left               Seam on left edge (extrudes rightward)
- *   .seam-right              Seam on right edge (extrudes leftward)
- *   .flush-left              Adjacent left edge flush with screen corner
- *   .flush-right             Adjacent right edge flush with screen corner
- *   .flush-top               Adjacent top edge flush with screen corner
- *   .flush-bottom            Adjacent bottom edge flush with screen corner
- *   .compact                 Compact extruded chip/pill variant (8px radius)
- *   .floating                Detached fallback when parent floats (all corners 12px)
- *   .host-window             Parent surface fill override for window/headerbar hosts
- *   .host-elevated           Parent surface fill override for sidebar/rail hosts
- */
-
-window.kanso-extruded-shell,
-window.kanso-extruded-shell decoration {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0px;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 0px;
-    min-height: 0px;
-}
-
-.kanso-extruded {
-    background-color: @kanso_bg_bar;
-    color: @kanso_fg;
-    border-style: solid;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-.kanso-extruded.host-window {
-    background-color: @kanso_bg;
-}
-
-.kanso-extruded.host-elevated {
-    background-color: @kanso_bg_elevated;
-}
-
-.kanso-extruded-bevel {
-    background-color: transparent;
-    background-image: none;
-    border-style: solid;
-    border-color: transparent;
-    border-width: 1px;
-    border-radius: 10px;
-    margin: 0px;
-    box-shadow: none;
-}
-
-/* Seam-side border removal, squared seam corners, and opposite-edge 2px inset bevel */
-
-.kanso-extruded.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-/* Compact extruded variant (shares unified 10px shell radius; scaled live via geometry.css) */
-
-.kanso-extruded.compact.seam-bottom {
-    border-radius: 10px 10px 0px 0px;
-}
-
-.kanso-extruded.compact.seam-top {
-    border-radius: 0px 0px 10px 10px;
-}
-
-.kanso-extruded.compact.seam-left {
-    border-radius: 0px 10px 10px 0px;
-}
-
-.kanso-extruded.compact.seam-right {
-    border-radius: 10px 0px 0px 10px;
-}
-
-/* Pass-through bevel overlay variants (for multi-pane surfaces with child fills) */
-
-.kanso-extruded.bevel-overlay-host {
-    box-shadow: none;
-}
-
-.kanso-extruded-bevel.seam-bottom {
-    border-bottom-width: 0px;
-    border-radius: 10px 10px 0px 0px;
-    box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-top {
-    border-top-width: 0px;
-    border-radius: 0px 0px 10px 10px;
-    box-shadow: inset 0px -2px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-left {
-    border-left-width: 0px;
-    border-radius: 0px 10px 10px 0px;
-    box-shadow: inset -2px 0px 0 @kanso_top_bevel;
-}
-
-.kanso-extruded-bevel.seam-right {
-    border-right-width: 0px;
-    border-radius: 10px 0px 0px 10px;
-    box-shadow: inset 2px 0px 0 @kanso_top_bevel;
-}
-
-/* Adjacent screen-edge flush modifiers (corner-anchored extruded surfaces) */
-
-.kanso-extruded.flush-left,
-.kanso-extruded-bevel.flush-left {
-    border-left-width: 0px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
-}
-
-.kanso-extruded.flush-right,
-.kanso-extruded-bevel.flush-right {
-    border-right-width: 0px;
-    border-top-right-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-.kanso-extruded.flush-top,
-.kanso-extruded-bevel.flush-top {
-    border-top-width: 0px;
-    border-top-left-radius: 0px;
-    border-top-right-radius: 0px;
-}
-
-.kanso-extruded.flush-bottom,
-.kanso-extruded-bevel.flush-bottom {
-    border-bottom-width: 0px;
-    border-bottom-left-radius: 0px;
-    border-bottom-right-radius: 0px;
-}
-
-/* Detached floating fallback (when parent host is floating with outer margin) */
-
-.kanso-extruded.floating {
-    background-color: @kanso_bg_popover;
-    border-color: @kanso_shell_outline;
-    border-width: 1px;
-    border-radius: 10px;
-}
-
-.kanso-extruded-bevel.floating {
-    border-width: 1px;
-    border-radius: 10px;
-}
-"#;
+use kanso_ui::foundation::LiveStyle;
 
 const STATIC_NOTIFICATIONS_CSS: &str = r#"
 window.kanso-notif-center-window,
@@ -371,16 +35,9 @@ window.kanso-notif-toast-window {
 /* Persistent state toggle pill (Mute / Muted) */
 button.kanso-notif-dnd-btn {
     background-color: @kanso_control_bg;
-    background-image: none;
     border: 1px solid @kanso_border;
-    border-radius: 8px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg;
-    padding: 4px 9px;
-    min-height: 26px;
+    padding: 0 9px;
     min-width: 72px;
-    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 button.kanso-notif-dnd-btn:hover {
@@ -392,69 +49,6 @@ button.kanso-notif-dnd-btn.active {
     background-color: @kanso_active;
     border-color: @kanso_accent_edge;
     color: @kanso_accent_text;
-}
-
-/* Quiet ghost actions (Clear All, Delete All, Back, Archived footer) */
-button.kanso-notif-clear-btn,
-button.kanso-notif-archive-btn,
-button.kanso-notif-back-btn,
-button.kanso-notif-delete-all-btn {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg_muted;
-    padding: 4px 9px;
-    min-height: 26px;
-    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-button.kanso-notif-back-btn {
-    padding: 4px 7px;
-    min-width: 26px;
-    color: @kanso_fg;
-}
-
-button.kanso-notif-clear-btn:hover,
-button.kanso-notif-archive-btn:hover,
-button.kanso-notif-back-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-    color: @kanso_fg;
-}
-
-button.kanso-notif-delete-all-btn:hover {
-    background-color: @kanso_urgent_subtle;
-    border-color: @kanso_urgent_edge;
-    color: @kanso_urgent;
-}
-
-button.kanso-notif-clear-btn:disabled,
-button.kanso-notif-delete-all-btn:disabled {
-    opacity: 0.36;
-}
-
-/* Accent-tinted banner action pills (Resume, Undo) */
-button.kanso-notif-resume-btn,
-button.kanso-notif-undo-btn {
-    background-color: @kanso_active;
-    background-image: none;
-    border: 1px solid @kanso_accent_edge;
-    border-radius: 7px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_accent_text;
-    padding: 2px 9px;
-    min-height: 22px;
-    transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-button.kanso-notif-resume-btn:hover,
-button.kanso-notif-undo-btn:hover {
-    background-color: @kanso_accent_hover;
-    border-color: @kanso_accent;
 }
 
 .kanso-notif-undo-bar {
@@ -475,12 +69,6 @@ button.kanso-notif-undo-btn:hover {
 
 .kanso-notif-footer-note {
     color: @kanso_fg_muted;
-}
-
-button.kanso-notif-archive-btn {
-    padding: 4px 12px;
-    min-height: 28px;
-    color: @kanso_fg;
 }
 
 .kanso-notif-archive-pill {
@@ -518,24 +106,6 @@ scrolledwindow.kanso-notif-scroll {
 
 scrolledwindow.kanso-notif-scroll viewport {
     background-color: transparent;
-}
-
-scrolledwindow.kanso-notif-scroll scrollbar {
-    background-color: transparent;
-    border: none;
-    min-width: 6px;
-}
-
-scrolledwindow.kanso-notif-scroll scrollbar slider {
-    background-color: @kanso_border_hi;
-    border-radius: 999px;
-    min-width: 4px;
-    min-height: 24px;
-    margin: 2px 1px;
-}
-
-scrolledwindow.kanso-notif-scroll scrollbar slider:hover {
-    background-color: @kanso_fg_muted;
 }
 
 .kanso-notif-feed {
@@ -803,113 +373,20 @@ button.kanso-notif-overflow-btn:hover {
     padding: 0px 5px;
 }
 
-button.kanso-notif-close-btn,
-button.kanso-notif-mini-btn {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg_muted;
-    min-width: 22px;
-    min-height: 22px;
-    padding: 1px 4px;
-}
-
-button.kanso-notif-close-btn:hover,
-button.kanso-notif-mini-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-    color: @kanso_fg;
+/* The heading also carries an app name, a timestamp and an expiry ring. */
+button.ku-icon.kanso-notif-mini-btn {
+    min-width: 32px;
+    min-height: 26px;
 }
 
 button.kanso-notif-expand-btn {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    outline-style: none;
     color: @kanso_accent_text;
-    padding: 0px;
-    min-height: 0px;
+    padding: 0;
+    min-height: 0;
 }
 
 button.kanso-notif-expand-btn:hover {
     text-decoration: underline;
-}
-
-button.kanso-notif-action-btn {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg;
-    padding: 4px 10px;
-    min-height: 26px;
-}
-
-button.kanso-notif-action-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-button.kanso-notif-action-btn:active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
-}
-
-/* ---------------- Progress Bar (`value` hint) ---------------- */
-
-progressbar.kanso-notif-progress trough {
-    background-color: @kanso_pressed;
-    border-radius: 999px;
-    min-height: 5px;
-    border: none;
-}
-
-progressbar.kanso-notif-progress progress {
-    background-color: @kanso_accent;
-    border-radius: 999px;
-    min-height: 5px;
-    border: none;
-}
-
-/* ---------------- Inline Reply Row ---------------- */
-
-entry.kanso-notif-reply-entry {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    color: @kanso_fg;
-    caret-color: @kanso_accent;
-    padding: 4px 8px;
-    min-height: 28px;
-    box-shadow: none;
-}
-
-entry.kanso-notif-reply-entry:focus {
-    border-color: @kanso_accent;
-    background-color: @kanso_hover;
-}
-
-button.kanso-notif-reply-send {
-    background-color: @kanso_accent;
-    background-image: none;
-    border: 1px solid @kanso_accent;
-    border-radius: 8px;
-    color: @kanso_accent_fg;
-    padding: 4px 10px;
-    min-height: 28px;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-notif-reply-send:hover {
-    opacity: 0.90;
 }
 
 .kanso-notif-tooltip {
@@ -919,14 +396,6 @@ button.kanso-notif-reply-send:hover {
     box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px @kanso_shadow;
     color: @kanso_fg;
     padding: 4px 9px;
-}
-
-tooltip {
-    background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_shell_outline;
-    border-radius: 8px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    color: @kanso_fg;
 }
 "#;
 
@@ -944,158 +413,23 @@ pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
     )
 }
 
-pub fn load_extruded_css(paths: &KansoNotificationPaths) -> String {
-    fs::read_to_string(paths.extruded_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/extruded.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
+pub fn create_provider(paths: &KansoNotificationPaths, anchor: &AnchorGeometry) -> LiveStyle {
+    let anchor = anchor.clone();
+    LiveStyle::with_frame(paths.kanso_dir(), STATIC_NOTIFICATIONS_CSS, move |_| {
+        build_frame_css(&anchor)
+    })
 }
 
-pub fn load_tokens_css(paths: &KansoNotificationPaths) -> String {
-    let (skel_path, active_file) = match read_theme_mode(paths) {
-        ThemeMode::Dark => (
-            "/etc/skel/.config/kanso/tokens-dark.css",
-            paths.tokens_dark_css(),
-        ),
-        ThemeMode::Light => (
-            "/etc/skel/.config/kanso/tokens-light.css",
-            paths.tokens_light_css(),
-        ),
-    };
-    let mut combined = String::new();
-    if let Ok(base) = fs::read_to_string(skel_path) {
-        if !base.trim().is_empty() {
-            combined.push_str(&base);
-            combined.push('\n');
-        }
-    }
-    let user = fs::read_to_string(&active_file)
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string(paths.tokens_css())
-                .ok()
-                .filter(|raw| !raw.trim().is_empty() && !raw.contains("@import"))
-        });
-    if let Some(user_css) = user {
-        combined.push_str(&user_css);
-        combined.push('\n');
-    }
-    combined
-}
-
-pub fn load_typography_css(paths: &KansoNotificationPaths) -> String {
-    fs::read_to_string(paths.typography_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/typography.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
-}
-
-pub fn load_geometry_css(paths: &KansoNotificationPaths) -> String {
-    fs::read_to_string(paths.geometry_css())
-        .ok()
-        .filter(|raw| !raw.trim().is_empty())
-        .or_else(|| {
-            fs::read_to_string("/etc/skel/.config/kanso/geometry.css")
-                .ok()
-                .filter(|raw| !raw.trim().is_empty())
-        })
-        .unwrap_or_default()
-}
-
-pub fn sync_gtk_theme_settings(paths: &KansoNotificationPaths) {
-    let Some(settings) = Settings::default() else {
-        return;
-    };
-    let dark = read_theme_mode(paths) == ThemeMode::Dark;
-    let mut theme_name = if dark {
-        "adw-gtk3-dark".to_string()
-    } else {
-        "adw-gtk3".to_string()
-    };
-    let mut icon_theme = if dark {
-        "Kanso-Dark".to_string()
-    } else {
-        "Kanso-Light".to_string()
-    };
-    let mut font_name: Option<String> = None;
-    let mut prefer_dark = dark;
-
-    if let Ok(raw) = fs::read_to_string(paths.gtk3_dir().join("settings.ini")) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                if val.is_empty() {
-                    continue;
-                }
-                match key {
-                    "gtk-theme-name" => theme_name = val.to_string(),
-                    "gtk-icon-theme-name" => icon_theme = val.to_string(),
-                    "gtk-font-name" => font_name = Some(val.to_string()),
-                    "gtk-application-prefer-dark-theme" => {
-                        prefer_dark = val == "1" || val.eq_ignore_ascii_case("true");
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    settings.set_property("gtk-application-prefer-dark-theme", prefer_dark);
-    settings.set_property("gtk-theme-name", &theme_name);
-    settings.set_property("gtk-icon-theme-name", &icon_theme);
-    if let Some(font) = font_name {
-        settings.set_property("gtk-font-name", &font);
-    }
-}
-
-pub fn create_provider(paths: &KansoNotificationPaths, anchor: &AnchorGeometry) -> CssProvider {
-    let provider = CssProvider::new();
-    reload_provider(&provider, paths, anchor);
-    if let Some(screen) = Screen::default() {
-        StyleContext::add_provider_for_screen(&screen, &provider, STYLE_PROVIDER_PRIORITY_USER + 1);
-    }
-    provider
-}
-
-pub fn reload_provider(
-    provider: &CssProvider,
-    paths: &KansoNotificationPaths,
-    anchor: &AnchorGeometry,
-) {
-    sync_gtk_theme_settings(paths);
-    let tokens = load_tokens_css(paths);
-    let typography = load_typography_css(paths);
-    let extruded = load_extruded_css(paths);
-    let geometry = load_geometry_css(paths);
-    let frame = build_frame_css(anchor);
-    let combined = format!(
-        "{tokens}\n{typography}\n{extruded}\n{STATIC_NOTIFICATIONS_CSS}\n{geometry}\n{frame}"
-    );
-    if let Err(err) = provider.load_from_data(combined.as_bytes()) {
-        eprintln!("[WARN] kanso-notifications CSS load error: {err}");
-    }
+pub fn reload_provider(provider: &LiveStyle, anchor: &AnchorGeometry) {
+    let anchor = anchor.clone();
+    provider.update_frame(move |_| build_frame_css(&anchor));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kanso_notifications_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+    use kanso_ui::foundation::FALLBACK_EXTRUDED;
 
     #[test]
     fn extruded_css_and_footer_radii_cover_all_taskbar_edges() {
