@@ -4,6 +4,9 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+/// A taskbar caller may fall back only when the daemon explicitly declined the item.
+pub const LAUNCH_UNHANDLED: &str = "desktop entry or action not indexed";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
@@ -24,6 +27,11 @@ pub enum IpcRequest {
         mode: Option<String>,
     },
     Hide,
+    Launch {
+        desktop_id: String,
+        #[serde(default)]
+        action: Option<String>,
+    },
     Reload,
     Status,
     Quit,
@@ -42,7 +50,10 @@ pub struct IpcResponse {
 }
 
 pub fn send_request(socket_path: &Path, request: &IpcRequest) -> io::Result<IpcResponse> {
-    let mut stream = UnixStream::connect(socket_path)?;
+    send_connected(UnixStream::connect(socket_path)?, request)
+}
+
+pub fn send_connected(mut stream: UnixStream, request: &IpcRequest) -> io::Result<IpcResponse> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
 

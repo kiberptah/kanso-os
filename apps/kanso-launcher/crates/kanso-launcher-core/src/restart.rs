@@ -56,24 +56,61 @@ const GENERIC_INTERPRETERS: &[&str] = &[
 
 /// Critical desktop/session processes that must never be terminated by an app restart.
 const PROTECTED_PROCESS_NAMES: &[&str] = &[
-    "wayfire",
+    "awww-daemon",
+    "blueman-applet",
+    "dbus-broker",
+    "dbus-daemon",
+    "flatpak-portal",
+    "flatpak-session",
+    "flatpak-session-helper",
+    "greetd",
+    "hyprlock",
+    "kanshi",
+    "kanso-audio-rou",
+    "kanso-audio-router",
+    "kanso-calendar",
+    "kanso-calendar-",
+    "kanso-calendar-daemon",
     "kanso-launcher",
+    "kanso-launcher-",
     "kanso-launcher-daemon",
+    "kanso-notificat",
     "kanso-notifications",
     "kanso-notifications-daemon",
-    "sfwbar",
-    "swaync",
-    "greetd",
-    "regreet",
-    "systemd",
-    "dbus-daemon",
-    "dbus-broker",
-    "pipewire",
-    "wireplumber",
-    "xdg-desktop-portal",
-    "polkitd",
+    "kanso-prompter",
+    "kanso-share-pic",
+    "kanso-share-picker",
+    "kanso-switcher",
+    "kanso-switcher-",
+    "kanso-switcher-daemon",
+    "kanso-volume",
+    "kanso-volume-",
+    "kanso-volume-daemon",
+    "kanso-window-me",
+    "kanso-window-menu",
+    "kanso-window-menu-daemon",
     "login",
+    "nm-applet",
+    "pipewire",
+    "polkitd",
+    "regreet",
+    "sfwbar",
     "sshd",
+    "swayidle",
+    "swaync",
+    "systemd",
+    "wayfire",
+    "wireplumber",
+    "xdg-desktop-por",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-wlr",
+    "xdg-document-po",
+    "xdg-document-portal",
+    "xdg-permission-",
+    "xdg-permission-store",
+    "xfce-polkit",
+    "xwayland",
 ];
 
 /// Linux `TASK_COMM_LEN - 1` maximum length of `/proc/<pid>/comm`.
@@ -90,19 +127,64 @@ pub struct RestartMatchSpec {
     pub exec_paths: Vec<String>,
     /// Lowercase executable basenames (e.g. `firefox`) when non-generic.
     pub exec_names: Vec<String>,
+    pub interpreter: Option<String>,
     /// Specific script/app arguments matched in `/proc/<pid>/cmdline` when launched via a generic runtime.
     pub script_args: Vec<String>,
 }
 
 /// Snapshot of a single `/proc/<pid>` entry owned by the current user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProcSnapshot {
     pub pid: u32,
     pub ppid: u32,
+    pub start_time: u64,
+    pub cgroup: String,
     pub comm: String,
     pub exe: Option<String>,
     pub cmdline: Vec<String>,
     pub appimage_env: Option<String>,
+}
+
+impl ProcSnapshot {
+    pub fn protected(&self) -> bool {
+        let exe = self.exe.as_deref();
+        let argv0 = self.cmdline.first().map(String::as_str);
+        if is_protected_process(&self.comm, exe) || is_protected_process("", argv0) {
+            return true;
+        }
+        let settings = [Some(self.comm.as_str()), exe, argv0]
+            .into_iter()
+            .flatten()
+            .any(|name| path_basename(name).eq_ignore_ascii_case("kanso-settings"));
+        let has = |arg: &str| self.cmdline.iter().skip(1).any(|s| s == arg);
+        settings && (has("watch-opacity") || has("bluetooth") && has("--applet"))
+    }
+
+    fn in_target_sandbox(&self, spec: &RestartMatchSpec) -> bool {
+        match spec.flatpak_id.as_deref() {
+            Some(id) => flatpak_instance(&self.cgroup, id).is_some(),
+            None => !self.cgroup.contains("/app-flatpak-"),
+        }
+    }
+}
+
+/// Return the exact instance from a unified cgroup path. Never match an ID prefix.
+pub fn flatpak_instance<'a>(cgroup: &'a str, id: &str) -> Option<&'a str> {
+    let (_, unit) = cgroup.rsplit_once("/app.slice/app-flatpak-")?;
+    let (app, instance) = unit.strip_suffix(".scope")?.rsplit_once('-')?;
+    if instance.is_empty() || !instance.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    (app.replace("\\x2d", "-") == id).then_some(instance)
+}
+
+/// Extract PPID and process start time. A process name can itself contain a ')'.
+pub fn process_identity(stat: &str) -> Option<(u32, u64)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if matches!(fields.next()?, "Z" | "X") {
+        return None;
+    }
+    Some((fields.next()?.parse().ok()?, fields.nth(17)?.parse().ok()?))
 }
 
 /// Builds a `RestartMatchSpec` from a `LauncherItem` without performing any OS side effects.
@@ -140,7 +222,12 @@ pub fn build_restart_match_spec(item: &LauncherItem) -> RestartMatchSpec {
                 }
             } else if is_generic_interpreter(&cmd_base) {
                 if let Some(script) = extract_interpreter_target_arg(&effective[1..]) {
-                    push_unique_string(&mut spec.script_args, script);
+                    // A relative filename, module name or subcommand can refer to
+                    // unrelated projects. Only use the window identity in that case.
+                    if Path::new(script).is_absolute() {
+                        spec.interpreter = Some(cmd_base);
+                        push_unique_string(&mut spec.script_args, script);
+                    }
                 }
             } else {
                 if cmd.contains('/') {
@@ -191,37 +278,38 @@ pub fn is_protected_process(comm: &str, exe: Option<&str>) -> bool {
 
 /// Returns `true` when a single `/proc/<pid>` snapshot directly matches `spec`.
 pub fn process_matches_spec(proc: &ProcSnapshot, spec: &RestartMatchSpec) -> bool {
-    if proc.pid <= 1 || is_protected_process(&proc.comm, proc.exe.as_deref()) {
+    if proc.pid <= 1 || proc.protected() || !proc.in_target_sandbox(spec) {
         return false;
     }
+    if spec.flatpak_id.is_some() {
+        return true;
+    }
 
-    // 1. Kanso AppImage ID match via APPIMAGE environment variable or cmdline.
+    // Kanso AppImage ID match via APPIMAGE environment variable or cmdline.
     if let Some(ref ai_id) = spec.appimage_id {
-        let needle = ai_id.to_ascii_lowercase();
-        if proc
-            .appimage_env
-            .as_deref()
-            .is_some_and(|env_val| env_val.to_ascii_lowercase().contains(&needle))
-        {
+        if proc.appimage_env.as_deref().is_some_and(|path| {
+            spec.exec_paths.iter().any(|p| p == path)
+                || Path::new(path)
+                    .file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(std::ffi::OsStr::new(ai_id)))
+        }) {
             return true;
         }
-        if proc
+        return proc
             .cmdline
-            .iter()
-            .any(|arg| arg.to_ascii_lowercase().contains(&needle))
-        {
-            return true;
+            .first()
+            .is_some_and(|cmd| path_basename(cmd) == "kanso-appimage")
+            && extract_kanso_appimage_id(&proc.cmdline).as_ref() == Some(ai_id);
+    }
+
+    // A known absolute executable path overrides basename and truncated comm matches.
+    if let Some(path) = &proc.exe {
+        if !spec.exec_paths.is_empty() {
+            return spec.exec_paths.contains(path);
         }
     }
 
-    // 2. Exact executable path match.
-    if let Some(ref exe_path) = proc.exe {
-        if spec.exec_paths.iter().any(|p| p == exe_path) {
-            return true;
-        }
-    }
-
-    // 3. Non-generic executable basename / comm / argv[0] match.
+    // Non-generic executable basename / comm / argv[0] match.
     if !spec.exec_names.is_empty() {
         let exe_base = proc
             .exe
@@ -243,26 +331,14 @@ pub fn process_matches_spec(proc: &ProcSnapshot, spec: &RestartMatchSpec) -> boo
         }
     }
 
-    // 4. Generic-runtime script/app argument match (only inspects args after argv[0]).
-    if !spec.script_args.is_empty() && proc.cmdline.len() > 1 {
-        for needle in &spec.script_args {
-            let needle_lower = needle.to_ascii_lowercase();
-            let needle_base = path_basename(needle).to_ascii_lowercase();
-            for arg in &proc.cmdline[1..] {
-                let arg_lower = arg.to_ascii_lowercase();
-                if arg_lower == needle_lower
-                    || (needle.contains('/') && arg_lower.ends_with(&needle_lower))
-                    || (!needle_base.is_empty()
-                        && path_basename(arg).eq_ignore_ascii_case(&needle_base)
-                        && !arg.starts_with('-'))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
+    // A filename anywhere in another process's argv (e.g. an editor) is not ownership.
+    proc.cmdline.split_first().is_some_and(|(program, args)| {
+        spec.interpreter
+            .as_ref()
+            .is_some_and(|name| path_basename(program).eq_ignore_ascii_case(name))
+            && extract_interpreter_target_arg(args)
+                .is_some_and(|arg| spec.script_args.iter().any(|target| target == arg))
+    })
 }
 
 /// Resolves all user PIDs to terminate for a restart:
@@ -297,17 +373,16 @@ pub fn collect_target_pids(
         if excluded.contains(&pid) {
             return false;
         }
-        if let Some(p) = by_pid.get(&pid) {
-            if is_protected_process(&p.comm, p.exe.as_deref()) {
-                return false;
-            }
-        }
-        true
+        by_pid
+            .get(&pid)
+            .is_some_and(|p| !p.protected() && p.in_target_sandbox(spec))
     };
 
     let mut matched: HashSet<u32> = HashSet::new();
     for &pid in wayfire_view_pids {
-        if is_killable(pid) {
+        if is_killable(pid)
+            && (spec.exec_paths.is_empty() || process_matches_spec(by_pid[&pid], spec))
+        {
             matched.insert(pid);
         }
     }
@@ -330,7 +405,10 @@ pub fn collect_target_pids(
     while let Some(pid) = stack.pop() {
         if let Some(children) = children_by_ppid.get(&pid) {
             for &child in children {
-                if is_killable(child) && matched.insert(child) {
+                if by_pid[&pid].cgroup == by_pid[&child].cgroup
+                    && is_killable(child)
+                    && matched.insert(child)
+                {
                     stack.push(child);
                 }
             }
@@ -342,7 +420,7 @@ pub fn collect_target_pids(
     out
 }
 
-fn unwrap_command_argv(argv: &[String]) -> &[String] {
+pub fn unwrap_command_argv(argv: &[String]) -> &[String] {
     let mut slice = argv;
     for _ in 0..8 {
         let Some(first) = slice.first() else {
@@ -416,20 +494,88 @@ fn unwrap_command_argv(argv: &[String]) -> &[String] {
     slice
 }
 
+fn flatpak_ref(argv: &[String]) -> Option<usize> {
+    let run = argv.iter().position(|tok| tok == "run")?;
+    (run + 1..argv.len()).find(|&i| !argv[i].starts_with('-'))
+}
+
 fn extract_flatpak_run_app_id(argv: &[String]) -> Option<String> {
-    let run_pos = argv.iter().position(|tok| tok == "run")?;
-    for tok in &argv[run_pos + 1..] {
-        if tok == "--" {
-            continue;
-        }
-        if tok.starts_with('-') {
-            continue;
-        }
-        if tok.contains('.') {
-            return Some(tok.clone());
+    let reference = &argv[flatpak_ref(argv)?];
+    let id = reference
+        .strip_prefix("app/")
+        .unwrap_or(reference)
+        .split('/')
+        .next()?;
+    (id.contains('.')
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+    .then(|| id.to_string())
+}
+
+/// Check the actual deployment selected by Exec, including its branch and architecture.
+/// A stale or inconsistent X-Flatpak key is never sufficient authority to stop an app.
+pub fn flatpak_info_args(argv: &[String], expected_id: &str) -> Option<Vec<String>> {
+    if path_basename(argv.first()?) != "flatpak" || extract_flatpak_run_app_id(argv)? != expected_id
+    {
+        return None;
+    }
+    let pos = flatpak_ref(argv)?;
+    let mut args = vec!["info".to_string(), "--show-ref".to_string()];
+    let mut branch = None;
+    for arg in &argv[1..pos] {
+        if let Some(value) = arg.strip_prefix("--branch=") {
+            branch = Some(value.to_string());
+        } else if arg.starts_with("--arch=")
+            || arg.starts_with("--installation=")
+            || matches!(arg.as_str(), "--system" | "--user")
+        {
+            args.push(arg.clone());
         }
     }
-    None
+    args.push("--".into());
+    args.push(argv[pos].clone());
+    args.extend(branch);
+    Some(args)
+}
+
+/// Check both the registered Flatpak wrappers and all discovered scopes, including tray apps.
+pub fn verified_instances(ps: &str, deployment: &str, procs: &[ProcSnapshot]) -> bool {
+    let Some((app, arch_branch)) = deployment
+        .strip_prefix("app/")
+        .and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    let Some((arch, branch)) = arch_branch.split_once('/') else {
+        return false;
+    };
+    let mut known = HashSet::new();
+    for line in ps.lines() {
+        let mut fields = line.split('\t');
+        if fields.next() != Some(app) {
+            continue;
+        }
+        let (Some(instance), Some(pid)) = (
+            fields.next(),
+            fields.next().and_then(|s| s.parse::<u32>().ok()),
+        ) else {
+            return false;
+        };
+        if fields.next() != Some(arch)
+            || fields.next() != Some(branch)
+            || !procs
+                .iter()
+                .any(|p| p.pid == pid && flatpak_instance(&p.cgroup, app) == Some(instance))
+        {
+            return false;
+        }
+        known.insert(instance);
+    }
+    procs
+        .iter()
+        .filter_map(|p| flatpak_instance(&p.cgroup, app))
+        .all(|instance| known.contains(instance))
 }
 
 fn extract_kanso_appimage_id(argv: &[String]) -> Option<String> {
@@ -549,6 +695,164 @@ mod tests {
     }
 
     #[test]
+    fn flatpak_identity_checks_exact_escaped_scope_and_wrapper() {
+        let id = "org.desktop_plus.desktop-plus";
+        let sandbox = |pid, app: &str, instance| ProcSnapshot {
+            pid,
+            cgroup: format!("/app.slice/app-flatpak-{app}-{instance}.scope"),
+            ..Default::default()
+        };
+        let app = r"org.desktop_plus.desktop\x2dplus";
+        let procs = vec![
+            sandbox(21, app, 192),
+            sandbox(22, app, 192),
+            sandbox(23, app, 193),
+            sandbox(24, "org.desktop_plus.desktop-plus-beta", 194),
+            ProcSnapshot {
+                pid: 25,
+                ..Default::default()
+            },
+        ];
+        let spec = build_restart_match_spec(&sample_item("test.desktop", &["flatpak", "run", id]));
+        assert_eq!(
+            collect_target_pids(&procs, &spec, &[24, 25, 99], 2),
+            [21, 22, 23]
+        );
+        let valid = format!("{id}\t192\t21\tx86_64\tstable\n{id}\t193\t23\tx86_64\tstable\n");
+        let deployment = &format!("app/{id}/x86_64/stable");
+        assert!(verified_instances(&valid, deployment, &procs));
+        assert!(!verified_instances(&valid, deployment, &[]));
+        assert!(!verified_instances(
+            &valid.replacen("stable", "beta", 1),
+            deployment,
+            &procs
+        ));
+        assert!(!verified_instances(
+            &valid.replace("193", "195"),
+            deployment,
+            &procs
+        ));
+        assert!(!verified_instances(
+            &valid.replace("21", "25"),
+            deployment,
+            &procs
+        ));
+        assert!(!verified_instances("", deployment, &procs));
+        assert!(verified_instances("", deployment, &[]));
+        let native = build_restart_match_spec(&sample_item("native.desktop", &["native"]));
+        assert_eq!(collect_target_pids(&procs, &native, &[21, 25, 99], 2), [25]);
+    }
+
+    #[test]
+    fn refuses_conflicting_executable_despite_duplicate_name_and_window_id() {
+        let spec = build_restart_match_spec(&sample_item("tool.desktop", &["/opt/foo/tool"]));
+        let proc = ProcSnapshot {
+            pid: 321,
+            comm: "tool".into(),
+            exe: Some("/opt/bar/tool".into()),
+            ..Default::default()
+        };
+        assert!(collect_target_pids(&[proc], &spec, &[321], 2).is_empty());
+    }
+
+    #[test]
+    fn flatpak_deployment_preflight_rejects_mismatched_metadata() {
+        let argv = [
+            "flatpak",
+            "run",
+            "--arch=x86_64",
+            "--branch=stable",
+            "--command=app",
+            "org.example.App",
+            "--branch=other",
+        ]
+        .map(String::from);
+        assert_eq!(
+            flatpak_info_args(&argv, "org.example.App").unwrap(),
+            [
+                "info",
+                "--show-ref",
+                "--arch=x86_64",
+                "--",
+                "org.example.App",
+                "stable"
+            ]
+        );
+        assert!(flatpak_info_args(&argv, "org.example.Other").is_none());
+    }
+
+    #[test]
+    fn process_ownership_ignores_script_basenames_and_other_scopes() {
+        let spec = build_restart_match_spec(&sample_item(
+            "tool.desktop",
+            &["python3", "/opt/app/main.py"],
+        ));
+        let process = |pid, cmd, arg, group: &str| ProcSnapshot {
+            pid,
+            ppid: 201,
+            cmdline: vec![String::from(cmd), String::from(arg)],
+            cgroup: group.to_string(),
+            ..Default::default()
+        };
+        let procs = vec![
+            ProcSnapshot {
+                ppid: 1,
+                ..process(201, "python3", "/opt/app/main.py", "tool")
+            },
+            process(202, "python3", "/other/main.py", "other"),
+            process(203, "editor", "/opt/app/main.py", "other"),
+            process(204, "helper", "", "tool"),
+            process(205, "node", "/opt/app/main.py", "other"),
+            process(206, "python3", "main.py", "other"),
+        ];
+        assert_eq!(collect_target_pids(&procs, &spec, &[], 2), [201, 204]);
+        let relative =
+            build_restart_match_spec(&sample_item("tool.desktop", &["python3", "main.py"]));
+        assert!(collect_target_pids(&procs, &relative, &[], 2).is_empty());
+        assert_eq!(collect_target_pids(&procs, &relative, &[206], 2), [206]);
+    }
+
+    #[test]
+    fn protects_session_infrastructure_by_exe_comm_or_argv() {
+        for name in [
+            "Xwayland",
+            "xdg-document-po",
+            "xdg-desktop-portal-wlr",
+            "flatpak-session-helper",
+            "kanso-switcher",
+            "kanso-audio-router",
+            "kanso-calendar",
+            "xfce-polkit",
+        ] {
+            assert!(is_protected_process(name, None));
+            assert!(ProcSnapshot {
+                cmdline: vec![format!("/usr/bin/{name}")],
+                ..Default::default()
+            }
+            .protected());
+        }
+        let settings = |args: &[&str]| ProcSnapshot {
+            comm: "kanso-settings".to_owned(),
+            cmdline: std::iter::once("kanso-settings")
+                .chain(args.iter().copied())
+                .map(String::from)
+                .collect(),
+            ..Default::default()
+        };
+        assert!(settings(&["watch-opacity"]).protected());
+        assert!(settings(&["bluetooth", "--applet"]).protected());
+        assert!(!settings(&["--page", "bluetooth"]).protected());
+    }
+
+    #[test]
+    fn parses_start_time_without_assuming_simple_process_names() {
+        let stat = "42 (worker ) thread) S 31 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 777 19";
+        assert_eq!(process_identity(stat), Some((31, 777)));
+        assert_eq!(process_identity(&stat.replace(" S ", " Z ")), None);
+        assert_eq!(process_identity("42 (truncated) S 31"), None);
+    }
+
+    #[test]
     fn unwraps_env_and_terminal_wrappers_without_targeting_terminal_emulator() {
         let term_app = sample_item("htop.desktop", &["foot", "-e", "htop"]);
         let spec = build_restart_match_spec(&term_app);
@@ -600,6 +904,7 @@ mod tests {
                 exe: Some("/usr/bin/wayfire".into()),
                 cmdline: vec!["wayfire".into()],
                 appimage_env: None,
+                ..Default::default()
             },
             ProcSnapshot {
                 pid: 200,
@@ -608,6 +913,7 @@ mod tests {
                 exe: Some("/usr/bin/kanso-launcher-daemon".into()),
                 cmdline: vec!["kanso-launcher-daemon".into()],
                 appimage_env: None,
+                ..Default::default()
             },
             ProcSnapshot {
                 pid: 300,
@@ -616,6 +922,7 @@ mod tests {
                 exe: Some("/usr/lib/firefox/firefox".into()),
                 cmdline: vec!["/usr/lib/firefox/firefox".into()],
                 appimage_env: None,
+                ..Default::default()
             },
             ProcSnapshot {
                 pid: 301,
@@ -624,6 +931,7 @@ mod tests {
                 exe: Some("/usr/lib/firefox/firefox".into()),
                 cmdline: vec!["/usr/lib/firefox/firefox".into(), "-contentproc".into()],
                 appimage_env: None,
+                ..Default::default()
             },
             ProcSnapshot {
                 pid: 302,
@@ -632,6 +940,7 @@ mod tests {
                 exe: Some("/usr/lib/firefox/glxtest".into()),
                 cmdline: vec!["/usr/lib/firefox/glxtest".into()],
                 appimage_env: None,
+                ..Default::default()
             },
             ProcSnapshot {
                 pid: 400,
@@ -640,6 +949,7 @@ mod tests {
                 exe: Some("/usr/bin/thunar".into()),
                 cmdline: vec!["thunar".into()],
                 appimage_env: None,
+                ..Default::default()
             },
         ];
 
@@ -662,6 +972,7 @@ mod tests {
             exe: None,
             cmdline: Vec::new(),
             appimage_env: None,
+            ..Default::default()
         };
         assert!(process_matches_spec(&proc_trunc, &long_spec));
 
@@ -675,6 +986,7 @@ mod tests {
             exe: Some("/tmp/.mount_Obsid/obsidian".into()),
             cmdline: vec!["/tmp/.mount_Obsid/obsidian".into()],
             appimage_env: Some("/home/test/.local/share/kanso-appimages/obsidian.AppImage".into()),
+            ..Default::default()
         };
         assert!(process_matches_spec(&proc_ai, &ai_spec));
     }

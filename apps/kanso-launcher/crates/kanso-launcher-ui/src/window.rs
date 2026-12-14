@@ -26,8 +26,8 @@ use kanso_launcher_core::config::{
     load_launcher_config, save_launcher_config, AppGroupingMode, LauncherConfig, PinnedAppEntry,
     PinnedTileSize,
 };
-use kanso_launcher_core::desktop::fingerprint_app_dirs;
-use kanso_launcher_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
+use kanso_launcher_core::desktop::{fingerprint_app_dirs, resolve_desktop_action};
+use kanso_launcher_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse, LAUNCH_UNHANDLED};
 use kanso_launcher_core::model::LauncherItem;
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
@@ -57,7 +57,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -4044,6 +4044,7 @@ impl LauncherDaemon {
 
     fn handle_ipc(&mut self, req: IpcRequest) -> (IpcResponse, bool) {
         let mut should_quit = false;
+        let mut message = None;
         match req {
             IpcRequest::Toggle {
                 output,
@@ -4062,6 +4063,16 @@ impl LauncherDaemon {
             IpcRequest::Hide => {
                 self.hide(false);
             }
+            IpcRequest::Launch { desktop_id, action } => {
+                let item = self.index.items.iter().find(|item| item.id == desktop_id);
+                let result = item.and_then(|item| match action {
+                    Some(action) => {
+                        resolve_desktop_action(item, &action).map(|app| launch_item(&app))
+                    }
+                    None => Some(launch_item(item)),
+                });
+                message = result.unwrap_or_else(|| Err(LAUNCH_UNHANDLED.into())).err();
+            }
             IpcRequest::Reload => {
                 self.sync_from_disk(true);
                 if self.visible {
@@ -4078,11 +4089,11 @@ impl LauncherDaemon {
         }
 
         let resp = IpcResponse {
-            ok: true,
+            ok: message.is_none(),
             visible: self.visible,
             app_count: Some(self.index.items.len()),
             category_count: Some(self.index.categories.len()),
-            message: None,
+            message,
         };
         (resp, should_quit)
     }
@@ -4092,31 +4103,22 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     let sock_path = paths.socket_path();
 
     // If an active daemon is already listening on this socket, exit cleanly (or show it).
-    if sock_path.exists() {
-        if kanso_launcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
-            if show_on_start {
-                let _ = kanso_launcher_core::ipc::send_request(
-                    &sock_path,
-                    &IpcRequest::Show {
-                        output: None,
-                        category: None,
-                        mode: None,
-                    },
-                );
-            }
-            return Ok(());
+    if kanso_launcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
+        if show_on_start {
+            let _ = kanso_launcher_core::ipc::send_request(
+                &sock_path,
+                &IpcRequest::Show {
+                    output: None,
+                    category: None,
+                    mode: None,
+                },
+            );
         }
-        let _ = fs::remove_file(&sock_path);
+        return Ok(());
     }
 
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
-    }
-
-    let listener = UnixListener::bind(&sock_path)
+    let (_socket_guard, listener) = kanso_ipc::bind(&sock_path)
         .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock_path.display()))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
@@ -4137,7 +4139,6 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
 
     let (tx, rx) = mpsc::channel::<(IpcRequest, mpsc::Sender<IpcResponse>)>();
 
-    let sock_for_cleanup = sock_path.clone();
     let daemon_for_loop = Rc::clone(&daemon);
     let wake_fd = wake_rx.as_raw_fd();
     glib::unix_fd_add_local(
@@ -4160,7 +4161,6 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
                 let (resp, should_quit) = daemon_for_loop.borrow_mut().handle_ipc(req);
                 let _ = reply_tx.send(resp);
                 if should_quit {
-                    let _ = fs::remove_file(&sock_for_cleanup);
                     gtk::main_quit();
                     return glib::ControlFlow::Break;
                 }
@@ -4230,7 +4230,6 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     });
 
     gtk::main();
-    let _ = fs::remove_file(&sock_path);
     Ok(())
 }
 

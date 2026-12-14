@@ -15,6 +15,7 @@
    * Autostarted hidden by Wayfire (`kanso-launcher daemon`, which `exec`s `kanso-launcher-daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock` with event-driven GLib FD wakeup (zero polling timer).
    * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke the tiny zero-GTK `kanso-launcher toggle` binary (no GTK/Wayland shared libraries loaded on toggle).
    * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns `kanso-launcher-daemon` detached so launcher activation never fails.
+   * The shared `kanso-ipc` guard holds the socket lock for the daemon lifetime. It refuses to displace a live listener and removes only its own socket on shutdown.
 3. **Unified Kanso Acrylic & Extruded Surface Design System:**
    * Inherits `@kanso_*` design tokens from `~/.config/kanso/tokens.css`, typography from `~/.config/kanso/typography.css`, and system-wide `.kanso-extruded` / `.kanso-extruded-bevel` / `.seam-*` / `.flush-*` styling from `~/.config/kanso/extruded.css` with live CSS reload on theme changes (`kanso-theme-toggle` / `kanso-settings`).
    * Publishes its live extruded span to `$XDG_RUNTIME_DIR/kanso-extruded-launcher.json` so `sfwbar` opens a seamless taskbar border cutout across the launcher junction, while rendering the opposite-edge 2px inset light bevel on a pass-through `.kanso-extruded-bevel` overlay above child panes.
@@ -47,6 +48,9 @@
 * **Fast Launch & Keyboard Navigation:**
   * `Up`/`Down` navigate the All Apps list from search, `Tab` switches between search and the All Apps list, `Enter`/`Space` launch the selected app, `Escape` closes any open popover or active drag before dismissing the launcher, and clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
+  * A separate systemd user scope inherits session, locale and font settings. GLib reaps each child. Application stderr and failed exits reach the service journal. A launch error or nonzero exit during the first three seconds produces a notification that omits command arguments and raw stderr. Successful handoffs to existing instances stay quiet.
+  * Restart verifies executable availability first. Flatpak restarts also check the installed deployment, the document portal via `kanso-doctor --check-portal`, and the running instance IDs, architecture, branch and cgroups. Uncertain identity or portal failure cancels the operation before window closure.
+  * Restart requests normal window closure first and backs off if windows remain, including save prompts. It signals only verified, unprotected survivors via Linux pidfds, allows time for graceful termination and rechecks identity before escalation. It never removes application locks or restarts the shared portal.
 * **Smooth Extrusion Animation:**
   * Smoothly extrudes out of the active taskbar seam (`170 ms`, ease-out cubic) and retracts cleanly back into it (`130 ms`, ease-out cubic) synced to the display frame clock via VSync Cairo clip+translate — never overlapping `sfwbar`, holding the taskbar border cutout open until retraction finishes, supporting smooth mid-flight reversals, and releasing keyboard/backdrop input immediately on close.
 * **Warm UI & Background Live Refresh:**
@@ -63,6 +67,7 @@
 | `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
 | `kanso-launcher hide` | Hide launcher if visible. |
+| `kanso-launcher launch <desktop-id> [--action <action-id>]` | Ask the running daemon to launch an indexed entry or its declared desktop action. Exit 0 means accepted. Exit 3 permits taskbar fallback when the request was never sent or explicitly declined. Other failures must not be retried automatically. |
 | `kanso-launcher reload` | Reload config, Acrylic CSS tokens, taskbar anchor geometry, and `.desktop` index in the running daemon. |
 | `kanso-launcher status [--json]` | Report daemon reachability and visibility state. |
 | `kanso-launcher quit` | Gracefully stop the running daemon. |
@@ -117,4 +122,5 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * Headless CLI checks (`kanso-launcher check`, `kanso-launcher list --json`, `kanso-launcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Run `cargo test --workspace -- --include-ignored` with a GTK display. Check a long custom category and its count in a narrow pane at 150% text size in both themes.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
+* Verify taskbar handoffs and ambiguous replies, early exit observation, missing executables, failed portal checks, exact sandbox identification, PID reuse, save prompts, and protected-process parity with `kanso-kill-app`.
 * Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, opens with All Apps (A–Z default, icon switcher to uncollapsed Categories) on the left and Pinned Apps (draggable grid/free-canvas with Big/Small tile sizing) on the right, launches apps detached, and toggles/dismisses cleanly.

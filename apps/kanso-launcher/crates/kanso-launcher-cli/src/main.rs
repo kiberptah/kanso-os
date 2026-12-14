@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use kanso_launcher_core::category::CategoryId;
 use kanso_launcher_core::config::load_launcher_config;
-use kanso_launcher_core::ipc::{send_request, IpcRequest};
+use kanso_launcher_core::ipc::{send_connected, send_request, IpcRequest, LAUNCH_UNHANDLED};
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
     resolve_installed_pins, seed_default_pins_if_needed, PinnedBoardMetrics,
@@ -9,6 +9,7 @@ use kanso_launcher_core::pinned::{
 use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry};
 use std::env;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -73,6 +74,13 @@ enum Commands {
 
     /// Hide the launcher if currently visible
     Hide,
+
+    /// Ask the resident launcher to start an indexed desktop entry or one of its actions
+    Launch {
+        desktop_id: String,
+        #[arg(long)]
+        action: Option<String>,
+    },
 
     /// Reload config, Kanso Acrylic CSS tokens, taskbar anchor, and .desktop index
     Reload,
@@ -152,6 +160,9 @@ fn main() -> ExitCode {
                 mode,
             },
         ),
+        Some(Commands::Launch { desktop_id, action }) => {
+            run_launch(&paths.socket_path(), desktop_id, action)
+        }
         Some(Commands::Hide) => match send_request(&paths.socket_path(), &IpcRequest::Hide) {
             Ok(_) => ExitCode::SUCCESS,
             Err(_) => ExitCode::SUCCESS, // Already not running -> hidden
@@ -178,6 +189,29 @@ fn main() -> ExitCode {
             query,
             json,
         }) => run_list(&paths, &category, query.as_deref(), json),
+    }
+}
+
+fn run_launch(socket: &Path, desktop_id: String, action: Option<String>) -> ExitCode {
+    // A write followed by a missing reply is ambiguous. Retrying can start a second copy.
+    let stream = match UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(err) => {
+            eprintln!("[kanso-launcher] daemon unavailable: {err}");
+            return ExitCode::from(3);
+        }
+    };
+    match send_connected(stream, &IpcRequest::Launch { desktop_id, action }) {
+        Ok(reply) if reply.ok => ExitCode::SUCCESS,
+        Ok(reply) if reply.message.as_deref() == Some(LAUNCH_UNHANDLED) => ExitCode::from(3),
+        Ok(_) => {
+            eprintln!("[kanso-launcher] launch failed");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("[kanso-launcher] launch could not be confirmed: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -476,6 +510,44 @@ fn run_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_fallback_requires_definite_non_delivery() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("launcher.sock");
+        let send = || run_launch(&socket, "editor.desktop".into(), Some("new-window".into()));
+        assert_eq!(send(), ExitCode::from(3));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let worker = thread::spawn(move || {
+            for reply in [
+                Some(serde_json::json!({"ok":false, "visible":false, "message":LAUNCH_UNHANDLED})),
+                None,
+                Some(serde_json::json!({"ok":false, "visible":false, "message":"spawn error"})),
+                Some(serde_json::json!({"ok":true, "visible":false})),
+            ] {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&client).read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<IpcRequest>(&line).unwrap(),
+                    IpcRequest::Launch {
+                        desktop_id: "editor.desktop".into(),
+                        action: Some("new-window".into())
+                    }
+                );
+                if let Some(reply) = reply {
+                    writeln!(client, "{reply}").unwrap();
+                }
+            }
+        });
+        assert_eq!(send(), ExitCode::from(3));
+        assert_eq!(send(), ExitCode::FAILURE);
+        assert_eq!(send(), ExitCode::FAILURE);
+        assert_eq!(send(), ExitCode::SUCCESS);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn builds_daemon_args_cleanly() {

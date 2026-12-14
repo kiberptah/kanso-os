@@ -1,4 +1,5 @@
 use crate::category::{map_xdg_categories, StandardCategory};
+use crate::model::{LaunchAction, LauncherItem};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -171,14 +172,8 @@ fn current_desktops() -> Vec<String> {
         .collect()
 }
 
-fn parse_desktop_file(
-    desktop_id: &str,
-    path: &Path,
-    content: &str,
-    desktops: &[String],
-) -> ParsedEntry {
-    let mut in_main_section = false;
-    let mut saw_main_section = false;
+fn section_values(content: &str, name: &str) -> Option<HashMap<String, String>> {
+    let mut found = false;
     let mut values: HashMap<String, String> = HashMap::new();
 
     for raw_line in content.lines() {
@@ -188,18 +183,13 @@ fn parse_desktop_file(
         }
         if line.starts_with('[') && line.ends_with(']') {
             let section = &line[1..line.len() - 1];
-            if section == "Desktop Entry" {
-                in_main_section = true;
-                saw_main_section = true;
-            } else {
-                if saw_main_section {
-                    break;
-                }
-                in_main_section = false;
+            if found {
+                break;
             }
+            found = section == name;
             continue;
         }
-        if !in_main_section {
+        if !found {
             continue;
         }
         if let Some((key, val)) = line.split_once('=') {
@@ -213,9 +203,45 @@ fn parse_desktop_file(
         }
     }
 
-    if !saw_main_section {
-        return ParsedEntry::Ignored;
+    found.then_some(values)
+}
+
+/// Only accept actions declared by an indexed desktop file. The taskbar never supplies argv.
+pub fn resolve_desktop_action(item: &LauncherItem, action: &str) -> Option<LauncherItem> {
+    let path = item.desktop_path.as_ref()?;
+    let text = fs::read_to_string(path).ok()?;
+    let entry = section_values(&text, "Desktop Entry")?;
+    if !split_list(entry.get("Actions")?)
+        .iter()
+        .any(|id| id == action)
+    {
+        return None;
     }
+    let group = section_values(&text, &format!("Desktop Action {action}"))?;
+    let argv = parse_exec_command(
+        &unescape_desktop_string(group.get("Exec")?),
+        &item.title,
+        item.icon.as_deref(),
+        path,
+        is_true(entry.get("Terminal")),
+    )?;
+    let mut app = item.clone();
+    let LaunchAction::ExecCommand { argv: args, .. } = &mut app.action else {
+        return None;
+    };
+    *args = argv;
+    Some(app)
+}
+
+fn parse_desktop_file(
+    desktop_id: &str,
+    path: &Path,
+    content: &str,
+    desktops: &[String],
+) -> ParsedEntry {
+    let Some(values) = section_values(content, "Desktop Entry") else {
+        return ParsedEntry::Ignored;
+    };
 
     if is_true(values.get("Hidden")) {
         return ParsedEntry::Hidden;
@@ -580,6 +606,29 @@ mod tests {
         assert_eq!(apps[0].name, "Firefox");
         assert_eq!(apps[0].exec, "firefox %u");
         assert_eq!(apps[0].categories, vec![StandardCategory::Internet]);
+    }
+
+    #[test]
+    fn taskbar_action_only_expands_advertised_actions_for_an_indexed_item() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("editor.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nActions=new-window;\nPath=/tmp\n\n[Desktop Action new-window]\nExec=editor --new-window %U --name %c\n\n[Desktop Action private]\nExec=other\n"
+        ).unwrap();
+        let index =
+            crate::provider::LauncherIndex::build(&[tmp.path().into()], &Default::default());
+        let item = &index.items[0];
+        let action = resolve_desktop_action(item, "new-window").unwrap();
+        assert_eq!(
+            action.action,
+            LaunchAction::ExecCommand {
+                argv: ["editor", "--new-window", "--name", "Editor"]
+                    .map(String::from)
+                    .to_vec(),
+                working_dir: Some("/tmp".to_string()),
+            }
+        );
+        assert!(resolve_desktop_action(item, "private").is_none());
+        assert!(resolve_desktop_action(item, "missing").is_none());
     }
 
     #[test]

@@ -1,0 +1,1 @@
+The launcher now reports startup failures, checks Flatpak readiness before Restart, respects pending save prompts and verifies process identity before stopping an app. Taskbar launches can share the same handling.
