@@ -431,7 +431,8 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
         .map(|(_, icon, title)| (icon, title))
         .collect::<Vec<_>>();
     let index = pages().position(|p| p.0 == page).unwrap();
-    let nav = crate::focus::choices(&items, index);
+    let nav = choices_with_role(&items, index, SIDEBAR_ITEM_ROLE);
+    crate::focus::mark_rows(&nav);
     let mut groups = Vec::new();
     let mut start = 0;
     for &(title, group) in SECTIONS {
@@ -996,10 +997,16 @@ mod tests {
         for (title, group) in SECTIONS {
             for i in 0..group.len() {
                 let row = nav.row_at_index(offset).unwrap();
+                let labels = find::<gtk::Label>(row.upcast_ref());
+                assert_eq!(labels.len(), 1);
+                assert!(labels[0].style_context().has_class("kanso-subtitle"));
+                assert!(labels[0].is_line_wrap());
                 let heading = row.header().and_downcast::<gtk::Label>();
                 if i == 0 {
                     let heading = heading.unwrap();
                     assert_eq!(heading.text(), *title);
+                    assert!(heading.style_context().has_class("kanso-body-medium"));
+                    assert!(heading.is_line_wrap());
                     assert!(heading.is_mapped() && !heading.can_focus());
                 } else {
                     assert!(heading.is_none());

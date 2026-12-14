@@ -28,6 +28,8 @@ pub const CSS: &str = include_str!("components.css");
 pub const DARK_CSS: &str = include_str!("components-dark.css");
 pub const GAP: i32 = 12;
 pub const SECTION: i32 = 24;
+/// Give navigation more emphasis than ordinary choices and device lists.
+pub const SIDEBAR_ITEM_ROLE: &str = "kanso-subtitle";
 
 pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
     for class in classes.split_whitespace() {

@@ -86,6 +86,7 @@ from Settings. Do not edit generated geometry by hand.
 | Purpose | Existing role | Guidance |
 | --- | --- | --- |
 | Page title | `.kanso-page-title` | One per page, 1.65 rem |
+| Sidebar | `.kanso-subtitle` / `.kanso-body-medium.ku-muted` | Use 1.2 rem bold for selectable page names and 1 rem muted text for group headings. Wrap long names at larger text sizes. |
 | Section | `.kanso-subtitle` / `.kanso-heading` | One per meaningful group (settings pages use `.kanso-subtitle`) |
 | Setting / device name | `.kanso-body-lg` | Primary row titles and device labels in settings pages |
 | Body | `.kanso-body` | General values, controls and essential help, 1 rem (use `.kanso-body-medium` for percentages and primary/secondary button labels) |

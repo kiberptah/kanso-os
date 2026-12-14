@@ -812,7 +812,7 @@ fn build_main_window(
 
     let mut groups = Vec::new();
     let mut add = |id: &str, text: &str, symbol: &str| {
-        let row = ui::choice_row(symbol, text, "kanso-body");
+        let row = ui::choice_row(symbol, text, ui::SIDEBAR_ITEM_ROLE);
         ui::focus::side_mark(&row);
         nav_list.add(&row);
         row_to_page.insert(row.index(), id.to_owned());
@@ -1393,6 +1393,16 @@ mod tests {
         }
 
         assert_eq!(handle.nav_list.children().len(), page_ids.len());
+        for row in handle.page_rows.values() {
+            let line = row.child().and_downcast::<GtkBox>().unwrap();
+            let name = line
+                .children()
+                .into_iter()
+                .find_map(|child| child.downcast::<gtk::Label>().ok())
+                .unwrap();
+            assert!(name.style_context().has_class("kanso-subtitle"));
+            assert!(name.is_line_wrap());
+        }
         let headings: Vec<_> = (0..page_ids.len() as i32)
             .filter_map(|index| {
                 handle

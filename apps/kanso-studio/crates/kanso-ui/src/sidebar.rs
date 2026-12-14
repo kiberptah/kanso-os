@@ -86,7 +86,9 @@ pub fn sidebar(width: i32) -> Box {
 pub fn sidebar_headers(list: &gtk::ListBox, groups: Vec<(i32, &'static str)>) {
     list.set_header_func(Some(std::boxed::Box::new(move |row, previous| {
         if let Some((_, name)) = groups.iter().find(|(index, _)| *index == row.index()) {
-            let heading = label(name, "kanso-caption-strong ku-muted");
+            let heading = label(name, "kanso-body-medium ku-muted");
+            heading.set_line_wrap(true);
+            heading.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
             heading.set_margin_start(12);
             heading.set_margin_bottom(5);
             if previous.is_some() {
