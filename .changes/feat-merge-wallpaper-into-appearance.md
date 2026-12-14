@@ -1,0 +1,1 @@
+Merge the Wallpaper settings page into the Appearance page in `kanso-settings`, rename the sidebar category and page heading from `Appearance & Acrylic` to `Appearance`, integrate wallpaper selection with Appearance live theme sync and Undo/Redo, and alias `--page wallpaper` to `appearance#wallpaper`.

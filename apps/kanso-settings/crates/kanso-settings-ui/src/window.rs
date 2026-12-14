@@ -1,8 +1,8 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
     appearance, bluetooth, displays, fonts, input, language, scroll_to_widget, sound, storage,
-    taskbar, time, updates, utility, wallpaper, workspaces, BuiltPage, KansoClamp,
-    MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
+    taskbar, time, updates, utility, workspaces, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE,
+    MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -42,7 +42,7 @@ pub struct LaunchOptions {
     pub daemon_mode: bool,
     /// When true, map and present the window immediately on startup.
     pub show_on_start: bool,
-    /// Optional page ID (`appearance`, `wallpaper`, `fonts`, `taskbar`, `input`, `updates`, ...).
+    /// Optional page ID (`appearance`, `fonts`, `taskbar`, `input`, `updates`, ...).
     pub requested_page: Option<String>,
 }
 
@@ -611,7 +611,7 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
             } else {
                 // Hidden resident daemon: pre-build ONLY the lightweight default "appearance"
                 // page on idle so the very first click on Settings opens in <10 ms while heavy
-                // pages (wallpaper, fonts, updates, utility probes) remain unbuilt until visited.
+                // pages (fonts, updates, utility probes) remain unbuilt until visited.
                 let handle_idle = Rc::clone(&handle);
                 glib::idle_add_local_once(move || {
                     if !handle_idle.visible.get() {
@@ -659,7 +659,6 @@ fn build_page_by_id(
             paths.clone(),
             css_provider.clone(),
         )),
-        "wallpaper" => Some(wallpaper::build_wallpaper_page(paths.clone())),
         "fonts" => Some(fonts::build_fonts_page(paths.clone())),
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
         "workspaces" => Some(workspaces::build_workspaces_page(paths.clone())),
@@ -818,13 +817,8 @@ fn build_main_window(
     groups.push((nav_list.children().len() as i32, "Personalization"));
     add(
         "appearance",
-        "Appearance & Acrylic",
+        "Appearance",
         "preferences-desktop-appearance-symbolic",
-    );
-    add(
-        "wallpaper",
-        "Wallpaper",
-        "preferences-desktop-wallpaper-symbolic",
     );
     add("fonts", "Fonts", "preferences-desktop-font-symbolic");
     add(
@@ -1335,8 +1329,9 @@ mod tests {
                 "ku-scale",
                 "ku-entry",
                 "ku-dropdown",
+                "kanso-wallpaper-preview",
+                "kanso-wallpaper-tile",
             ],
-            "wallpaper" => &["ku-choice"],
             "input" | "language" => &["ku-extruded", "ku-dropdown", "ku-switch"],
             "taskbar" | "workspaces" => &["ku-scale", "ku-dropdown", "ku-switch"],
             "fonts" => &["ku-entry", "ku-dropdown"],
@@ -1422,7 +1417,6 @@ mod tests {
 
         let mut page_ids: Vec<String> = vec![
             "appearance".into(),
-            "wallpaper".into(),
             "fonts".into(),
             "taskbar".into(),
             "workspaces".into(),
@@ -1438,6 +1432,22 @@ mod tests {
         for cat in UTILITY_CATEGORIES {
             page_ids.push(cat.id.to_string());
         }
+
+        assert!(!handle.page_rows.contains_key("wallpaper"));
+        assert_eq!(
+            handle.resolve_page_target("wallpaper"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
+        );
+        let appearance_row = &handle.page_rows["appearance"];
+        let appearance_row_label = appearance_row
+            .child()
+            .and_downcast::<GtkBox>()
+            .unwrap()
+            .children()
+            .into_iter()
+            .find_map(|child| child.downcast::<gtk::Label>().ok())
+            .unwrap();
+        assert_eq!(appearance_row_label.text().as_str(), "Appearance");
 
         assert_eq!(handle.nav_list.children().len(), page_ids.len());
         for row in handle.page_rows.values() {
@@ -1490,6 +1500,27 @@ mod tests {
                 handle.page_rows.get(page_id)
             );
             assert_quiet_page(page_id, &handle.pages.borrow()[page_id]);
+            if page_id == "appearance" {
+                let appearance_page = &handle.pages.borrow()[page_id];
+                for anchor in [
+                    "theme",
+                    "wallpaper",
+                    "wallpaper-presets",
+                    "wallpaper-custom",
+                    "acrylic",
+                    "borders",
+                    "outline",
+                    "shell-outline",
+                    "bevel",
+                    "rules",
+                ] {
+                    assert!(
+                        appearance_page.anchors[anchor].is_ancestor(&appearance_page.scroller),
+                        "missing appearance#{anchor}"
+                    );
+                }
+                appearance::assert_wallpaper_undo_and_theme_sync();
+            }
             if page_id == "sound" {
                 assert_live_sound_controls(&handle.pages.borrow()[page_id]);
             }

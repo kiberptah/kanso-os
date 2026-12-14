@@ -223,7 +223,7 @@ and `scripts/stage-launcher.sh` with the respective source archive paths.
 Update the checksums and package releases. The gallery stays optional and
 off the default ISO.
 
-Check **Appearance & Acrylic → Jump to → App overrides** and **Workspaces →
+Check **Appearance → Jump to → App overrides** and **Workspaces →
 Jump to → Taskbar and shortcuts** at 10 pt and 15 pt. Verify the input fields
 and long key combinations fit at the minimum window width. In **Input**, use
 the arrow keys in the acceleration group. In **Language & Region**, a custom

@@ -1,4 +1,5 @@
 use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
+use crate::pages::wallpaper;
 use crate::pages::{
     disable_scroll_wheel, make_page_scaffold_with_undo, make_section, make_setting_row,
     make_setting_row_with_label, schedule_refocus_own_window, BuiltPage, DropdownButton,
@@ -12,14 +13,22 @@ use gtk::{
     Separator, StateFlags, Switch,
 };
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config, apply_acrylic_config_with_mode_switch, load_acrylic_config,
-    parse_app_list_csv, switch_theme_mode, AccentPreset, AcrylicConfig, AcrylicPreset, ThemeMode,
+    apply_acrylic_config, apply_acrylic_config_with_mode_switch, apply_wallpaper,
+    load_acrylic_config, parse_app_list_csv, read_current_wallpaper, switch_theme_mode,
+    AccentPreset, AcrylicConfig, AcrylicPreset, ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq)]
+struct AppearanceSnapshot {
+    acrylic: AcrylicConfig,
+    wallpaper: PathBuf,
+}
 
 struct AppearanceHandles {
     preset_dropdown: DropdownButton,
@@ -67,9 +76,10 @@ fn mode_titled(base: &str, mode: ThemeMode) -> String {
 
 pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
-        "Appearance & Acrylic",
+        "Appearance",
         &[
             ("Theme and accent", "appearance#theme"),
+            ("Wallpaper", "appearance#wallpaper"),
             ("Acrylic glass", "appearance#acrylic"),
             ("Window borders", "appearance#borders"),
             ("Window outline", "appearance#outline"),
@@ -81,17 +91,26 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     );
 
     let state = Rc::new(RefCell::new(load_acrylic_config(&paths)));
-    let history = Rc::new(RefCell::new(UndoStack::new(state.borrow().clone())));
+    let wallpaper_state = Rc::new(RefCell::new(read_current_wallpaper(&paths)));
+    let snapshot_now = {
+        let state = state.clone();
+        let wallpaper_state = wallpaper_state.clone();
+        Rc::new(move || AppearanceSnapshot {
+            acrylic: state.borrow().clone(),
+            wallpaper: wallpaper_state.borrow().clone(),
+        })
+    };
+    let history = Rc::new(RefCell::new(UndoStack::new(snapshot_now())));
     let suppress = Rc::new(Cell::new(false));
     let pending_apply: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
     let pending_history: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
 
     let refresh_undo_buttons: Rc<dyn Fn()> = {
-        let state = state.clone();
+        let snapshot_now = snapshot_now.clone();
         let history = history.clone();
         let footer = footer.clone();
         Rc::new(move || {
-            let current = state.borrow().clone();
+            let current = snapshot_now();
             let h = history.borrow();
             let dirty = *h.current() != current;
             footer.update_sensitivity(h.can_undo() || dirty, h.can_redo() && !dirty);
@@ -99,7 +118,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     };
 
     let record_history_now: Rc<dyn Fn()> = {
-        let state = state.clone();
+        let snapshot_now = snapshot_now.clone();
         let history = history.clone();
         let pending_history = pending_history.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
@@ -107,13 +126,13 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
-            history.borrow_mut().record(state.borrow().clone());
+            history.borrow_mut().record(snapshot_now());
             refresh_undo_buttons();
         })
     };
 
     let schedule_history_commit: Rc<dyn Fn()> = {
-        let state = state.clone();
+        let snapshot_now = snapshot_now.clone();
         let history = history.clone();
         let pending_history = pending_history.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
@@ -122,13 +141,13 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 id.remove();
             }
             refresh_undo_buttons();
-            let state = state.clone();
+            let snapshot_now = snapshot_now.clone();
             let history = history.clone();
             let pending_history_inner = pending_history.clone();
             let refresh_undo_buttons = refresh_undo_buttons.clone();
             let source_id = glib::timeout_add_local_once(Duration::from_millis(350), move || {
                 pending_history_inner.borrow_mut().take();
-                history.borrow_mut().record(state.borrow().clone());
+                history.borrow_mut().record(snapshot_now());
                 refresh_undo_buttons();
             });
             *pending_history.borrow_mut() = Some(source_id);
@@ -266,6 +285,17 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     accent_ctrl.pack_start(&accent_color_btn.shade_label, false, false, 2);
     theme_card.pack_start(&accent_row, false, false, 0);
     body.pack_start(&theme_card, false, false, 0);
+
+    // ── Wallpaper ───────────────────────────────────────────────────
+    let wallpaper_section = {
+        let wallpaper_state = wallpaper_state.clone();
+        let record_history_now = record_history_now.clone();
+        wallpaper::build_wallpaper_section(paths.clone(), footer.clone(), move |wp| {
+            *wallpaper_state.borrow_mut() = wp.to_path_buf();
+            record_history_now();
+        })
+    };
+    body.pack_start(&wallpaper_section.section, false, false, 0);
 
     // ── Acrylic Glass (Live) ────────────────────────────────────────
     let acrylic_card = make_section("Acrylic glass", None);
@@ -721,30 +751,63 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         })
     };
 
-    // Helper to restore an entire AcrylicConfig (used by Undo & Redo)
-    type RestoreFn = Rc<dyn Fn(AcrylicConfig, &str)>;
+    // Helper to restore an entire AppearanceSnapshot (used by Undo & Redo)
+    type RestoreFn = Rc<dyn Fn(AppearanceSnapshot, &str)>;
     let restore_snapshot: RestoreFn = {
         let paths = paths.clone();
         let state = state.clone();
+        let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
         let css_provider = css_provider.clone();
         let footer = footer.clone();
-        Rc::new(move |target: AcrylicConfig, msg: &str| {
-            let prev_mode = state.borrow().mode;
-            let switched = target.mode != prev_mode;
-            *state.borrow_mut() = target.clone();
-            let _ = apply_acrylic_config_with_mode_switch(&paths, &target, switched, false);
-            style::reload_provider(&css_provider, &paths);
-            sync_widgets_from_state(&handles, &target, &suppress);
+        Rc::new(move |target: AppearanceSnapshot, msg: &str| {
+            let prev_acrylic = state.borrow().clone();
+            let prev_wallpaper = wallpaper_state.borrow().clone();
+            let acrylic_changed = prev_acrylic != target.acrylic;
+            let switched = target.acrylic.mode != prev_acrylic.mode;
+            let mut wallpaper_err: Option<String> = None;
+
+            if acrylic_changed {
+                *state.borrow_mut() = target.acrylic.clone();
+                let _ =
+                    apply_acrylic_config_with_mode_switch(&paths, &target.acrylic, switched, false);
+                style::reload_provider(&css_provider, &paths);
+                sync_widgets_from_state(&handles, &target.acrylic, &suppress);
+            }
+
+            if switched {
+                if read_current_wallpaper(&paths) != target.wallpaper {
+                    if let Err(err) = apply_wallpaper(&paths, &target.wallpaper, false) {
+                        wallpaper_err = Some(err.to_string());
+                    }
+                }
+                if wallpaper_err.is_none() {
+                    *wallpaper_state.borrow_mut() = target.wallpaper.clone();
+                    wallpaper_section.sync(&target.wallpaper);
+                }
+            } else if prev_wallpaper != target.wallpaper {
+                if let Err(err) = apply_wallpaper(&paths, &target.wallpaper, false) {
+                    wallpaper_err = Some(err.to_string());
+                } else {
+                    *wallpaper_state.borrow_mut() = target.wallpaper.clone();
+                    wallpaper_section.sync(&target.wallpaper);
+                }
+            }
+
             schedule_refocus_own_window();
-            footer.set_status_ok(msg);
+            if let Some(err) = wallpaper_err {
+                footer.set_status_warn(&format!("Wallpaper restore failed: {err}"));
+            } else {
+                footer.set_status_ok(msg);
+            }
         })
     };
 
     // Undo / Redo / Reset closures
     let do_undo: Rc<dyn Fn() -> bool> = {
-        let state = state.clone();
+        let snapshot_now = snapshot_now.clone();
         let history = history.clone();
         let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
@@ -757,7 +820,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
-            let current = state.borrow().clone();
+            let current = snapshot_now();
             let target = {
                 let mut h = history.borrow_mut();
                 if *h.current() != current {
@@ -765,8 +828,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 }
                 h.undo()
             };
-            if let Some(cfg) = target {
-                restore_snapshot(cfg, "Undid last Appearance change.");
+            if let Some(snap) = target {
+                restore_snapshot(snap, "Undid last Appearance change.");
                 refresh_undo_buttons();
                 true
             } else {
@@ -790,8 +853,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 id.remove();
             }
             let target = history.borrow_mut().redo();
-            if let Some(cfg) = target {
-                restore_snapshot(cfg, "Redid Appearance change.");
+            if let Some(snap) = target {
+                restore_snapshot(snap, "Redid Appearance change.");
                 refresh_undo_buttons();
                 true
             } else {
@@ -804,6 +867,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let do_reset_history: Rc<dyn Fn()> = {
         let paths = paths.clone();
         let state = state.clone();
+        let snapshot_now = snapshot_now.clone();
         let history = history.clone();
         let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
@@ -819,7 +883,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
-            history.borrow_mut().reset(state.borrow().clone());
+            history.borrow_mut().reset(snapshot_now());
             refresh_undo_buttons();
         })
     };
@@ -1398,6 +1462,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     ] {
         let paths = paths.clone();
         let state = state.clone();
+        let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let pending_apply = pending_apply.clone();
         let suppress = suppress.clone();
         let handles = handles.clone();
@@ -1415,6 +1481,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 Ok(_) => {
                     let reloaded = load_acrylic_config(&paths);
                     *state.borrow_mut() = reloaded.clone();
+                    let reloaded_wp = wallpaper_section.reload();
+                    *wallpaper_state.borrow_mut() = reloaded_wp;
                     sync_widgets_from_state(&handles, &reloaded, &suppress);
                     style::reload_provider(&css_provider, &paths);
                     schedule_refocus_own_window();
@@ -1486,6 +1554,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let do_reload: Rc<dyn Fn()> = {
         let paths = paths.clone();
         let state = state.clone();
+        let wallpaper_state = wallpaper_state.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let history = history.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
@@ -1501,8 +1571,13 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             }
             let reloaded = load_acrylic_config(&paths);
             *state.borrow_mut() = reloaded.clone();
+            let reloaded_wp = wallpaper_section.reload();
+            *wallpaper_state.borrow_mut() = reloaded_wp.clone();
             sync_widgets_from_state(&handles, &reloaded, &suppress);
-            history.borrow_mut().reset(reloaded);
+            history.borrow_mut().reset(AppearanceSnapshot {
+                acrylic: reloaded,
+                wallpaper: reloaded_wp,
+            });
             refresh_undo_buttons();
         })
     };
@@ -1520,6 +1595,9 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         anchors: Default::default(),
     }
     .with_anchor("theme", &theme_card)
+    .with_anchor("wallpaper", &wallpaper_section.section)
+    .with_anchor("wallpaper-presets", &wallpaper_section.presets_row)
+    .with_anchor("wallpaper-custom", &wallpaper_section.custom_row)
     .with_anchor("acrylic", &acrylic_card)
     .with_anchor("borders", &chrome_card)
     .with_anchor("outline", &outline_toggle_row)
@@ -1707,4 +1785,116 @@ fn set_slider_sensitive(slider: &EditableSlider, sensitive: bool) {
 fn style_mode_buttons(dark_btn: &Button, light_btn: &Button, mode: ThemeMode) {
     super::set_current(dark_btn, mode == ThemeMode::Dark);
     super::set_current(light_btn, mode == ThemeMode::Light);
+}
+
+#[cfg(test)]
+pub(crate) fn assert_wallpaper_undo_and_theme_sync() {
+    use std::fs;
+
+    fn find_widget<F>(widget: &gtk::Widget, predicate: &F) -> Option<gtk::Widget>
+    where
+        F: Fn(&gtk::Widget) -> bool,
+    {
+        if predicate(widget) {
+            return Some(widget.clone());
+        }
+        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+            for child in container.children() {
+                if let Some(found) = find_widget(&child, predicate) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn collect_buttons_by_class(widget: &gtk::Widget, class: &str, out: &mut Vec<Button>) {
+        if widget.style_context().has_class(class) {
+            if let Ok(btn) = widget.clone().downcast::<Button>() {
+                out.push(btn);
+            }
+        }
+        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+            for child in container.children() {
+                collect_buttons_by_class(&child, class, out);
+            }
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!(
+        "kanso-appearance-wallpaper-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let home = base.join("home");
+    let sys = base.join("sys");
+    let paths = KansoPaths::new(&home, &sys);
+
+    let dark_wp = paths.default_wallpaper(true);
+    let light_wp = paths.default_wallpaper(false);
+    fs::create_dir_all(dark_wp.parent().unwrap()).unwrap();
+    fs::write(&dark_wp, b"dark").unwrap();
+    fs::write(&light_wp, b"light").unwrap();
+
+    fs::create_dir_all(paths.hyprlock_conf().parent().unwrap()).unwrap();
+    fs::write(
+        paths.hyprlock_conf(),
+        format!("background {{\n    path = {}\n}}\n", dark_wp.display()),
+    )
+    .unwrap();
+
+    let css_provider = Rc::new(CssProvider::new());
+    let page = build_appearance_page(paths.clone(), css_provider);
+
+    let title = find_widget(&page.root, &|w| {
+        w.style_context().has_class("kanso-page-title")
+    })
+    .and_then(|w| w.downcast::<Label>().ok())
+    .expect("page title label");
+    assert_eq!(title.text().as_str(), "Appearance");
+
+    let mut tiles = Vec::new();
+    collect_buttons_by_class(&page.root, "kanso-wallpaper-tile", &mut tiles);
+    assert_eq!(tiles.len(), 2);
+    let dark_tile = &tiles[0];
+    let light_tile = &tiles[1];
+    assert!(dark_tile.style_context().has_class("ku-current"));
+    assert!(!light_tile.style_context().has_class("ku-current"));
+
+    // Selecting a wallpaper tile updates hyprlock.conf, tile selection, and Undo/Redo.
+    light_tile.clicked();
+    assert_eq!(read_current_wallpaper(&paths), light_wp);
+    assert!(!dark_tile.style_context().has_class("ku-current"));
+    assert!(light_tile.style_context().has_class("ku-current"));
+
+    let undo = page.undo.as_ref().expect("appearance undo handle");
+    assert!(undo.undo());
+    assert_eq!(read_current_wallpaper(&paths), dark_wp);
+    assert!(dark_tile.style_context().has_class("ku-current"));
+    assert!(!light_tile.style_context().has_class("ku-current"));
+
+    assert!(undo.redo());
+    assert_eq!(read_current_wallpaper(&paths), light_wp);
+    assert!(light_tile.style_context().has_class("ku-current"));
+
+    // Return to Dark wallpaper and switch Color Mode to Light: wallpaper syncs live.
+    assert!(undo.undo());
+    assert_eq!(read_current_wallpaper(&paths), dark_wp);
+
+    let light_mode_btn = find_widget(&page.root, &|w| {
+        w.downcast_ref::<Button>()
+            .is_some_and(|b| b.label().as_deref() == Some("Light"))
+    })
+    .and_then(|w| w.downcast::<Button>().ok())
+    .expect("Light mode button");
+    light_mode_btn.clicked();
+    assert_eq!(read_current_wallpaper(&paths), light_wp);
+    assert!(light_tile.style_context().has_class("ku-current"));
+
+    // Undoing the theme switch restores Dark mode and Kanso Dark wallpaper together.
+    assert!(undo.undo());
+    assert_eq!(read_current_wallpaper(&paths), dark_wp);
+    assert!(dark_tile.style_context().has_class("ku-current"));
+
+    let _ = fs::remove_dir_all(&base);
 }

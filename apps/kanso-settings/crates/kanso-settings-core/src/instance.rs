@@ -171,8 +171,11 @@ pub fn normalize_page_arg(page: Option<String>) -> Option<String> {
 pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim().to_ascii_lowercase();
     if let Some((page_part, anchor_part)) = trimmed.split_once('#') {
+        let raw_page = page_part.trim();
+        let raw_anchor = anchor_part.trim();
         let page =
-            match page_part.trim() {
+            match raw_page {
+                "wallpaper" | "wallpapers" => "appearance".to_string(),
                 "taskbar-clock" | "clock" | "time" | "date-time" | "time-date" | "timezone"
                 | "ntp" => "time".to_string(),
                 "languages" | "locale" | "region" | "language-region" => "language".to_string(),
@@ -185,16 +188,24 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
                 }
                 other => other.to_string(),
             };
-        let anchor = anchor_part.trim();
-        let anchor_opt = if anchor.is_empty() {
+        let anchor_opt = if matches!(raw_page, "wallpaper" | "wallpapers") {
+            let mapped = match raw_anchor {
+                "" | "current" | "wallpaper" => "wallpaper",
+                "presets" | "builtin" => "wallpaper-presets",
+                "custom" => "wallpaper-custom",
+                other => other,
+            };
+            Some(mapped.to_string())
+        } else if raw_anchor.is_empty() {
             None
         } else {
-            Some(anchor.to_string())
+            Some(raw_anchor.to_string())
         };
         return (page, anchor_opt);
     }
 
     match trimmed.as_str() {
+        "wallpaper" | "wallpapers" => ("appearance".to_string(), Some("wallpaper".to_string())),
         "time" | "date-time" | "time-date" | "taskbar-clock" => ("time".to_string(), None),
         "timezone" | "ntp" => ("time".to_string(), Some("system".to_string())),
         "clock" => ("time".to_string(), Some("clock".to_string())),
@@ -740,6 +751,40 @@ mod tests {
         assert_eq!(
             parse_page_target("appearance"),
             ("appearance".to_string(), None)
+        );
+        assert_eq!(
+            parse_page_target("appearance#wallpaper"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("wallpaper"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("wallpapers"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("wallpaper#current"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("wallpaper#presets"),
+            (
+                "appearance".to_string(),
+                Some("wallpaper-presets".to_string())
+            )
+        );
+        assert_eq!(
+            parse_page_target("wallpaper#custom"),
+            (
+                "appearance".to_string(),
+                Some("wallpaper-custom".to_string())
+            )
+        );
+        assert_eq!(
+            parse_page_target("wallpaper#"),
+            ("appearance".to_string(), Some("wallpaper".to_string()))
         );
         assert_eq!(
             parse_page_target("workspaces"),
