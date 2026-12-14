@@ -155,11 +155,15 @@ Check both themes at 100% and 150% text size.
   or edit a control's value. Escape dismisses the innermost interaction first.
 - Use a short 120 ms fill transition. Avoid movement or resizing on hover.
 - Use minimal static-thickness floating scrollbars globally across `kanso-ui`
-  (`components.css`) and system GTK3/GTK4 overlays (`gtk-3.0.css`, `gtk-4.0.css`):
-  a `4px`-wide vertical thumb (`4px`-tall horizontal thumb) inside a transparent
-  `14px` hit target with `transition: none`, never widening or painting an opaque
-  track box on hover or drag. Light the thumb with `@ku_control_focus` only when
-  its scrollable container holds keyboard focus.
+  (`components.css`, `kanso_ui::style_scroll`, `kanso_ui::attach_scrollbars`)
+  and system GTK3/GTK4 overlays (`gtk-3.0.css`, `gtk-4.0.css`): a `4px`-wide
+  vertical thumb (`4px`-tall horizontal thumb) inside a transparent `14px` hit
+  target with `transition: none`, never widening or painting an opaque track box
+  on hover or drag. In `kanso-ui` apps, scrollbars use non-overlay layout, show
+  open (`grab`) / closed (`grabbing`) hand cursors on thumb hover and drag, and
+  preserve the initial grab offset on thumb presses while centering only on
+  empty-track presses. Light the thumb with `@ku_control_focus` only when its
+  scrollable container holds keyboard focus.
 
 ## Phase 2 implementation and ownership
 

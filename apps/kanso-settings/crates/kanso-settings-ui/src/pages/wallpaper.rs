@@ -212,6 +212,7 @@ where
     scroller.set_propagate_natural_width(false);
     scroller.set_overlay_scrolling(false);
     scroller.set_hexpand(true);
+    kanso_ui::attach_scrollbars(&scroller);
     scroller.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
     scroller
         .style_context()

@@ -340,9 +340,11 @@ impl FontPickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(260);
         scroll.style_context().add_class("kanso-font-scroll");
+        kanso_ui::attach_scrollbars(&scroll);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
@@ -1519,6 +1521,7 @@ fn section_menu(title: &str, links: &[(&str, &'static str)]) -> MenuButton {
 /// A single clamped reading column for all Settings destinations.
 pub fn make_page_scaffold(title: &str, links: &[(&str, &'static str)]) -> (ScrolledWindow, GtkBox) {
     let scrolled = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    kanso_ui::style_scroll(&scrolled);
     scrolled.set_policy(PolicyType::Automatic, PolicyType::Automatic);
     scrolled.set_propagate_natural_width(false);
     scrolled.set_hexpand(true);
@@ -1530,7 +1533,6 @@ pub fn make_page_scaffold(title: &str, links: &[(&str, &'static str)]) -> (Scrol
     clamp.set_margin_end(PAGE_HORIZONTAL_MARGIN);
     clamp.set_vexpand(true);
 
-    scrolled.style_context().add_class("ku-scroll");
     let outer = kanso_ui::styled(kanso_ui::settings::page(), "ku-settings");
     outer.set_margin_top(22);
     outer.set_margin_bottom(kanso_ui::settings::SECTION_GAP);

@@ -319,6 +319,7 @@ impl LauncherDaemon {
         app_scroll.set_hexpand(false);
         app_scroll.set_vexpand(true);
         app_scroll.style_context().add_class("kanso-scroll");
+        kanso_ui::attach_scrollbars(&app_scroll);
 
         let app_list = ListBox::new();
         app_list.set_selection_mode(SelectionMode::Single);
@@ -364,6 +365,7 @@ impl LauncherDaemon {
         pinned_scroll.set_hexpand(true);
         pinned_scroll.set_vexpand(true);
         pinned_scroll.style_context().add_class("kanso-scroll");
+        kanso_ui::attach_scrollbars(&pinned_scroll);
 
         let pinned_event_box = EventBox::new();
         pinned_event_box.set_visible_window(false);

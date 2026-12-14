@@ -1373,6 +1373,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     scroll.set_overlay_scrolling(false);
     scroll.style_context().add_class("kanso-volume-scroll");
     scroll.style_context().add_class("ku-scroll");
+    kanso_ui::attach_scrollbars(&scroll);
 
     let scroll_inner = GtkBox::new(Orientation::Vertical, 0);
 
@@ -1575,6 +1576,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     output_scroll
         .style_context()
         .add_class("kanso-volume-output-scroll");
+    kanso_ui::attach_scrollbars(&output_scroll);
 
     let output_list_box = GtkBox::new(Orientation::Vertical, 3);
     output_list_box

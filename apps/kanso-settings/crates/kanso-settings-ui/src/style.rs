@@ -807,17 +807,20 @@ pub(crate) mod tests {
 
     pub(crate) fn assert_static_scrollbars_on_hover_and_drag() {
         use gtk::cairo::{Context, Format, ImageSurface};
+        use gtk::gdk::EventType;
+        use gtk::glib::translate::ToGlibPtr;
         use gtk::prelude::*;
         use gtk::{
-            Box as GtkBox, OffscreenWindow, Orientation, PolicyType, ScrolledWindow, StateFlags,
+            Box as GtkBox, OffscreenWindow, Orientation, PolicyType, Range, ScrolledWindow,
+            StateFlags,
         };
 
         let win = OffscreenWindow::new();
         win.set_default_size(240, 200);
         let root = GtkBox::new(Orientation::Vertical, 0);
         let sw = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        kanso_ui::style_scroll(&sw);
         sw.set_policy(PolicyType::Always, PolicyType::Always);
-        sw.set_overlay_scrolling(false);
         sw.set_size_request(240, 200);
         let content = GtkBox::new(Orientation::Vertical, 0);
         content.set_size_request(600, 600);
@@ -830,9 +833,9 @@ pub(crate) mod tests {
         }
         win.check_resize();
 
-        for (label, bar) in [
-            ("vertical", sw.vscrollbar().unwrap()),
-            ("horizontal", sw.hscrollbar().unwrap()),
+        for (label, horizontal, bar) in [
+            ("vertical", false, sw.vscrollbar().unwrap()),
+            ("horizontal", true, sw.hscrollbar().unwrap()),
         ] {
             let render = || {
                 win.check_resize();
@@ -858,7 +861,128 @@ pub(crate) mod tests {
                 );
                 bar.unset_state_flags(state);
             }
+
+            // Verify global grab/grabbing cursors and offset-preserving drag on both axes.
+            let range = bar.clone().downcast::<Range>().unwrap();
+            let target = range.window().unwrap();
+            let send = |kind: EventType, x: f64, y: f64| {
+                let mut event = gtk::gdk::Event::new(kind);
+                if let Some(b) = event.downcast_mut::<gtk::gdk::EventButton>() {
+                    let b = b.as_mut();
+                    b.window = target.to_glib_full();
+                    b.button = 1;
+                    b.x = x;
+                    b.y = y;
+                } else if let Some(m) = event.downcast_mut::<gtk::gdk::EventMotion>() {
+                    let m = m.as_mut();
+                    m.window = target.to_glib_full();
+                    m.x = x;
+                    m.y = y;
+                } else {
+                    event
+                        .downcast_mut::<gtk::gdk::EventCrossing>()
+                        .unwrap()
+                        .as_mut()
+                        .window = target.to_glib_full();
+                }
+                if matches!(kind, EventType::ButtonPress | EventType::ButtonRelease)
+                    || (kind == EventType::MotionNotify && range.has_grab())
+                {
+                    assert!(
+                        range.emit_by_name::<bool>("event", &[&event]),
+                        "{label} scrollbar_drag must handle {kind:?}"
+                    );
+                }
+                range.emit_by_name::<()>("event-after", &[&event]);
+                win.check_resize();
+                target.cursor()
+            };
+            let (start, end) = range.slider_range();
+            let mid = f64::from(start + end) / 2.;
+            let cross = f64::from(if horizontal {
+                range.allocated_height()
+            } else {
+                range.allocated_width()
+            }) / 2.;
+            let coords = |pos: f64| {
+                if horizontal {
+                    (pos, cross)
+                } else {
+                    (cross, pos)
+                }
+            };
+
+            let (hx, hy) = coords(mid);
+            let open = send(EventType::MotionNotify, hx, hy)
+                .unwrap_or_else(|| panic!("{label} scrollbar must show grab cursor on thumb"));
+            let (ox, oy) = coords(f64::from(end) + 12.);
+            assert!(
+                send(EventType::MotionNotify, ox, oy).is_none(),
+                "{label} scrollbar must clear cursor off thumb"
+            );
+            let grab_pos = f64::from(end - 2);
+            let (gx, gy) = coords(grab_pos);
+            let before = range.slider_range();
+            let closed = send(EventType::ButtonPress, gx, gy)
+                .unwrap_or_else(|| panic!("{label} scrollbar must show grabbing cursor on drag"));
+            assert_ne!(
+                open, closed,
+                "{label} scrollbar grab and grabbing cursors must differ"
+            );
+            assert_eq!(
+                range.slider_range(),
+                before,
+                "{label} scrollbar press on thumb must not jump"
+            );
+            let (dx, dy) = coords(grab_pos + 24.);
+            assert_eq!(send(EventType::MotionNotify, dx, dy), Some(closed));
+            assert_eq!(send(EventType::ButtonRelease, dx, dy), Some(open));
+            assert_eq!(
+                range.slider_range(),
+                (before.0 + 24, before.1 + 24),
+                "{label} scrollbar drag must preserve thumb grab offset"
+            );
+            assert!(send(EventType::LeaveNotify, 0., 0.).is_none());
         }
         win.close();
+
+        // Verify .ku-sidebar scrolledwindow never clips its vertical scrollbar with negative margins.
+        let sb_win = OffscreenWindow::new();
+        sb_win.set_size_request(244, 300);
+        let sidebar = kanso_ui::sidebar(244);
+        let list = kanso_ui::choice_list();
+        for i in 0..20 {
+            list.add(&kanso_ui::category::row(
+                "preferences-system-symbolic",
+                &format!("Category {i}"),
+            ));
+        }
+        let rail = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        kanso_ui::style_scroll(&rail);
+        rail.set_policy(PolicyType::Never, PolicyType::Automatic);
+        rail.add(&list);
+        sidebar.pack_start(&rail, true, true, 0);
+        sb_win.add(&sidebar);
+        sb_win.show_all();
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        sb_win.check_resize();
+
+        let margin = rail.style_context().margin(StateFlags::NORMAL);
+        assert!(
+            margin.left >= 0 && margin.right >= 0,
+            ".ku-sidebar scrolledwindow must not use negative horizontal margins"
+        );
+        let vbar = rail.vscrollbar().unwrap();
+        let valloc = vbar.allocation();
+        assert!(
+            valloc.x() >= 0 && valloc.x() + valloc.width() <= rail.allocated_width(),
+            "sidebar vscrollbar ({}, w={}) must remain unclipped within ScrolledWindow (w={})",
+            valloc.x(),
+            valloc.width(),
+            rail.allocated_width()
+        );
+        sb_win.close();
     }
 }

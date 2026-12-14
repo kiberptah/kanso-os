@@ -239,7 +239,11 @@ scale.ku-scale.horizontal slider {
 @define-color ku_key_lip shade(@ku_key_face, 0.87);
 .ku-sidebar {
     background: transparent;
-    padding: 26px 14px 18px;
+    padding: 26px 4px 18px;
+}
+.ku-sidebar > :not(scrolledwindow) {
+    margin-left: 10px;
+    margin-right: 10px;
 }
 .ku-brand { padding: 0 10px; color: @kanso_fg; }
 .ku-hero {
@@ -247,9 +251,11 @@ scale.ku-scale.horizontal slider {
     padding: 20px 24px;
 }
 .ku-badge { background: @kanso_active; border-radius: 32px; min-width: 52px; min-height: 52px; color: @kanso_accent_text; }
-/* Give the sidebar viewport the same breathing room as the sample rows. */
-.ku-sidebar scrolledwindow { margin-left: -10px; margin-right: -10px; }
-.ku-sidebar list.ku-choices { padding-left: 10px; padding-right: 10px; }
+/* Keep horizontal padding on non-scroll siblings rather than using negative
+   margins on scrolledwindow, which clip its child scrollbar GdkWindow. */
+.ku-sidebar scrolledwindow { margin: 0; }
+.ku-sidebar list.ku-choices { padding-left: 10px; padding-right: 4px; }
+.ku-sidebar:dir(rtl) list.ku-choices { padding-left: 4px; padding-right: 10px; }
 /* Keep the leading cursor in GTK's paint clip without shifting content. */
 button.ku-side-mark, list.ku-choices row.ku-side-mark, expander.ku-side-mark {
     box-shadow: -10px 0 transparent, 10px 0 transparent;

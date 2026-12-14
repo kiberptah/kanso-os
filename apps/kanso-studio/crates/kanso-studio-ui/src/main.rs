@@ -413,7 +413,7 @@ fn zoom() -> Box {
 
 fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    view.style_context().add_class("ku-scroll");
+    style_scroll(&view);
     view.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
     view.add(child);
     view
@@ -744,35 +744,54 @@ mod tests {
         use glib::translate::ToGlibPtr;
         let bar = view.vscrollbar().unwrap().downcast::<gtk::Range>().unwrap();
         let target = bar.window().unwrap();
+        let x = f64::from(bar.allocated_width()) / 2.;
         let send = |kind, y| {
             let mut event = gdk::Event::new(kind);
             if let Some(b) = event.downcast_mut::<gdk::EventButton>() {
                 let b = b.as_mut();
                 b.window = target.to_glib_full();
                 b.button = 1;
+                b.x = x;
                 b.y = f64::from(y);
-            } else {
-                let m = event.downcast_mut::<gdk::EventMotion>().unwrap().as_mut();
+            } else if let Some(m) = event.downcast_mut::<gdk::EventMotion>() {
+                let m = m.as_mut();
                 m.window = target.to_glib_full();
+                m.x = x;
                 m.y = f64::from(y);
+            } else {
+                event
+                    .downcast_mut::<gdk::EventCrossing>()
+                    .unwrap()
+                    .as_mut()
+                    .window = target.to_glib_full();
             }
-            assert!(bar.emit_by_name::<bool>("event", &[&event]));
+            if matches!(kind, ButtonPress | ButtonRelease)
+                || (kind == MotionNotify && bar.has_grab())
+            {
+                assert!(bar.emit_by_name::<bool>("event", &[&event]));
+            }
+            bar.emit_by_name::<()>("event-after", &[&event]);
             host.check_resize();
+            target.cursor()
         };
         let center = bar.allocated_height() / 2;
-        send(ButtonPress, center);
-        send(ButtonRelease, center);
+        let closed = send(ButtonPress, center).expect("scrollbar drag cursor");
+        let open = send(ButtonRelease, center).expect("scrollbar hover cursor");
+        assert_ne!(open, closed);
         let (top, bottom) = bar.slider_range();
         assert!(((top + bottom) / 2 - center).abs() <= 1);
+        assert_eq!(send(MotionNotify, (top + bottom) / 2), Some(open.clone()));
+        assert!(send(LeaveNotify, 0).is_none());
         for (y, delta) in [(bottom - 2, 35), (top + 37, -35)] {
             let before = bar.slider_range();
-            send(ButtonPress, y);
+            assert_eq!(send(ButtonPress, y), Some(closed.clone()));
             assert_eq!(bar.slider_range(), before);
-            send(MotionNotify, y + delta);
-            send(ButtonRelease, y + delta);
+            assert_eq!(send(MotionNotify, y + delta), Some(closed.clone()));
+            assert_eq!(send(ButtonRelease, y + delta), Some(open.clone()));
             assert_eq!(bar.slider_range(), (before.0 + delta, before.1 + delta));
             assert!(!bar.has_grab());
         }
+        assert!(send(LeaveNotify, 0).is_none());
     }
 
     fn verify_slider_grip() {
@@ -1001,6 +1020,25 @@ mod tests {
         let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
         assert!(!nav.style_context().has_class("gradient-list"));
         window.show_all();
+        window.check_resize();
+        let rail = nav
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .unwrap()
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        assert!(!rail.is_overlay_scrolling());
+        let rail_margin = rail.style_context().margin(gtk::StateFlags::NORMAL);
+        assert!(rail_margin.left >= 0 && rail_margin.right >= 0);
+        let rail_bar = rail.vscrollbar().unwrap();
+        let rail_bar_alloc = rail_bar.allocation();
+        assert!(
+            rail_bar_alloc.x() >= 0
+                && rail_bar_alloc.x() + rail_bar_alloc.width() <= rail.allocated_width(),
+            "categories sidebar scrollbar must stay inside its ScrolledWindow bounds"
+        );
+        verify_scrollbar_drag(&window, &rail);
+        rail.vadjustment().set_value(0.);
+        window.check_resize();
         assert_eq!(stack.visible_child_name().as_deref(), Some("sound"));
         assert_eq!(nav.children().len(), pages().count());
         let mut offset = 0;
@@ -1867,5 +1905,24 @@ mod tests {
         }
         controls[1].emit_clicked();
         assert_eq!(controls[1].label().as_deref(), Some("100%"));
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn sidebar_and_resizing_scrollbars() {
+        gtk::init().unwrap();
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../configs/skel/.config/kanso");
+        let preview = Preview::new(
+            Sources {
+                user: base.join("missing-user"),
+                base,
+                extra: None,
+            },
+            Mode::Dark,
+        );
+        preview.refresh();
+        verify_navigation(&preview);
+        verify_resizing(&preview);
     }
 }

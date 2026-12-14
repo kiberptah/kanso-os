@@ -141,9 +141,11 @@ impl LocalePickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(false);
         scroll.set_size_request(-1, 260);
         scroll.style_context().add_class("kanso-font-scroll");
+        kanso_ui::attach_scrollbars(&scroll);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
@@ -477,10 +479,12 @@ impl LayoutAddPickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(false);
         scroll.set_size_request(280, 235);
         scroll.set_vexpand(true);
         scroll.style_context().add_class("kanso-font-scroll");
+        kanso_ui::attach_scrollbars(&scroll);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
@@ -507,10 +511,12 @@ impl LayoutAddPickerButton {
 
         let var_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         var_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        var_scroll.set_overlay_scrolling(false);
         var_scroll.set_propagate_natural_height(false);
         var_scroll.set_size_request(225, 235);
         var_scroll.set_vexpand(true);
         var_scroll.style_context().add_class("kanso-font-scroll");
+        kanso_ui::attach_scrollbars(&var_scroll);
 
         let variant_list = ListBox::new();
         variant_list.set_selection_mode(SelectionMode::Single);

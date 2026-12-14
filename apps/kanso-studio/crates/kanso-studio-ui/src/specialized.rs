@@ -216,9 +216,11 @@ fn notes() -> gtk::Box {
     buffer.connect_changed(move |b| count.set_text(&format!("{} characters", b.char_count())));
     buffer.set_text("Meet at the harbor before sunset.\nBring a tripod and a spare battery.");
     let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_overlay_scrolling(false);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_min_content_height(194);
     scroll.set_can_focus(false);
+    attach_scrollbars(&scroll);
     scroll.add(&editor);
     group.pack_start(&scroll, true, true, 0);
     select.connect_clicked(move |_| {

@@ -116,9 +116,11 @@ impl TimezonePickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(false);
         scroll.set_size_request(-1, 290);
         scroll.style_context().add_class("kanso-font-scroll");
+        kanso_ui::attach_scrollbars(&scroll);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);

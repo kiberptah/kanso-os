@@ -36,6 +36,11 @@ pub fn styled<T: IsA<gtk::Widget>>(widget: T, classes: &str) -> T {
     }
     if widget.is::<gtk::Button>() || widget.is::<gtk::Switch>() {
         pointer_feedback(widget.upcast_ref());
+    } else if let Some(view) = widget
+        .upcast_ref::<gtk::Widget>()
+        .downcast_ref::<gtk::ScrolledWindow>()
+    {
+        attach_scrollbars(view);
     }
     widget
 }
@@ -207,6 +212,10 @@ pub fn choices_with_role(items: &[(&str, &str)], initial: usize, role: &str) -> 
 
 pub fn range_pointer(scale: &gtk::Range) {
     use gtk::gdk::{Cursor, EventMask, EventType};
+    if scale.style_context().has_class("ku-pointer") {
+        return;
+    }
+    scale.style_context().add_class("ku-pointer");
     let display = scale.display();
     let open = Cursor::from_name(&display, "grab");
     let closed = Cursor::from_name(&display, "grabbing");
@@ -230,7 +239,13 @@ pub fn range_pointer(scale: &gtk::Range) {
             return;
         }
         let Some(window) = event.window() else { return };
-        let cursor = if scale.has_grab() {
+        let scrollable = !scale.is::<gtk::Scrollbar>() || {
+            let adj = scale.adjustment();
+            adj.upper() - adj.lower() > adj.page_size()
+        };
+        let cursor = if !scale.is_sensitive() || !scrollable {
+            None
+        } else if scale.has_grab() {
             closed.as_ref()
         } else if event.event_type() != EventType::LeaveNotify
             && event.coords().is_some_and(|(x, y)| {
@@ -239,6 +254,10 @@ pub fn range_pointer(scale: &gtk::Range) {
                 if scale.orientation() == gtk::Orientation::Vertical {
                     return (f64::from(start)..f64::from(end)).contains(&y)
                         && (f64::from(rail.x())..f64::from(rail.x() + rail.width())).contains(&x);
+                }
+                if scale.is::<gtk::Scrollbar>() {
+                    return (f64::from(start)..f64::from(end)).contains(&x)
+                        && (f64::from(rail.y())..f64::from(rail.y() + rail.height())).contains(&y);
                 }
                 let dx = x - f64::from(start + end) / 2.;
                 let dy = y - f64::from(rail.y()) - f64::from(rail.height()) / 2.;
@@ -256,6 +275,98 @@ pub fn range_pointer(scale: &gtk::Range) {
             window.set_cursor(cursor);
         }
     });
+}
+
+/// Keep the pointer offset within the thumb for the entire drag. Only an
+/// initial press on the empty track centers the thumb under the pointer.
+pub fn scrollbar_drag(bar: &gtk::Range) {
+    use gtk::{gdk::EventType, glib::Propagation};
+    if bar.style_context().has_class("ku-scrollbar-drag") {
+        return;
+    }
+    bar.style_context().add_class("ku-scrollbar-drag");
+    let anchor = std::cell::Cell::new(None::<f64>);
+    bar.connect_event(move |bar, event| {
+        match event.event_type() {
+            EventType::ButtonRelease if event.button() == Some(1) && anchor.take().is_some() => {
+                bar.grab_remove();
+                return Propagation::Stop;
+            }
+            EventType::GrabBroken if anchor.take().is_some() => {
+                bar.grab_remove();
+                return Propagation::Proceed;
+            }
+            EventType::ButtonPress if event.button() == Some(1) => (),
+            EventType::MotionNotify if anchor.get().is_some() => (),
+            _ => return Propagation::Proceed,
+        }
+        let Some((x, y)) = event.coords() else {
+            return Propagation::Proceed;
+        };
+        let horizontal = bar.orientation() == gtk::Orientation::Horizontal;
+        let pos = if horizontal { x } else { y };
+        let (start, end) = bar.slider_range();
+        let thumb = f64::from(end - start);
+        let extent = if horizontal {
+            bar.allocated_width()
+        } else {
+            bar.allocated_height()
+        };
+        let travel = f64::from(extent) - thumb;
+        if travel <= 0. {
+            return Propagation::Proceed;
+        }
+        let adj = bar.adjustment();
+        let span = adj.upper() - adj.lower() - adj.page_size();
+        if span <= 0. {
+            return Propagation::Proceed;
+        }
+        let inverted =
+            bar.is_inverted() || (horizontal && bar.direction() == gtk::TextDirection::Rtl);
+        let frac = (adj.value() - adj.lower()) / span;
+        let thumb_origin = if inverted {
+            (1. - frac) * travel
+        } else {
+            frac * travel
+        };
+        if event.event_type() == EventType::ButtonPress {
+            bar.grab_add();
+            if (f64::from(start)..f64::from(end)).contains(&pos) {
+                anchor.set(Some(pos - thumb_origin));
+                return Propagation::Stop;
+            }
+            anchor.set(Some(thumb / 2.));
+        }
+        if let Some(offset) = anchor.get() {
+            let next_origin = (pos - offset).clamp(0., travel);
+            let next_frac = if inverted {
+                1. - next_origin / travel
+            } else {
+                next_origin / travel
+            };
+            adj.set_value(adj.lower() + next_frac * span);
+        }
+        Propagation::Stop
+    });
+}
+
+/// Attach open/closed hand cursors and offset-preserving thumb drag to both
+/// scrollbars of a scrolled window without altering its classes or overlay mode.
+pub fn attach_scrollbars(view: &gtk::ScrolledWindow) {
+    for bar in [view.vscrollbar(), view.hscrollbar()].into_iter().flatten() {
+        if let Ok(range) = bar.downcast::<gtk::Range>() {
+            scrollbar_drag(&range);
+            range_pointer(&range);
+        }
+    }
+}
+
+/// Style a scrolled window with Kanso's static-width floating scrollbars,
+/// open/closed hand cursors, and offset-preserving thumb drag.
+pub fn style_scroll(view: &gtk::ScrolledWindow) {
+    view.style_context().add_class("ku-scroll");
+    view.set_overlay_scrolling(false);
+    attach_scrollbars(view);
 }
 
 pub fn slider(value: f64, name: &str) -> gtk::Scale {
@@ -494,4 +605,22 @@ pub fn choice_row(symbol: &str, text: &str, role: &str) -> gtk::ListBoxRow {
     }
     item.add(&line);
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CSS;
+
+    #[test]
+    fn sidebar_scrolledwindow_avoids_negative_margins() {
+        let block = CSS
+            .split(".ku-sidebar scrolledwindow")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("missing .ku-sidebar scrolledwindow rule");
+        assert!(
+            !block.contains("-10px"),
+            "negative margins on .ku-sidebar scrolledwindow clip child scrollbar GdkWindows: {block}"
+        );
+    }
 }
