@@ -1,0 +1,1 @@
+- Promoted Kanso's minimal fixed-thickness (`4px`) floating scrollbar rule globally into `kanso-ui` (`components.css`) and system GTK3/GTK4 overlays (`gtk-3.0.css`, `gtk-4.0.css`) so vertical and horizontal scrollbars never widen or pop opaque tracks on hover or drag, and added mouse-wheel horizontal scrolling on hover to the `kanso-settings` Wallpaper strip.

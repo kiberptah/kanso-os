@@ -2,7 +2,7 @@
 
 pkgname=kanso-launcher
 pkgver=0.1.0
-pkgrel=57
+pkgrel=58
 pkgdesc='Kanso OS Taskbar-Attached Windows-Style Launcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -23,7 +23,7 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-launcher-src.tar.gz')
-sha256sums=('c2217057bee102137149abe6306939fd8c2ca8aa06c94760d0711d6492f8964f')
+sha256sums=('fdbe1f7d5dc448b30642930a2ea17a8c115ed7b5b6dda1c833807ff525cc6398')
 
 prepare() {
   cd "${srcdir}/kanso-launcher"

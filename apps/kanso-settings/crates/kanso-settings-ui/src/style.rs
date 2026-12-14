@@ -752,7 +752,7 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoPaths) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{build_stylesheet, is_live_kanso_gtk_theme, APP_CSS_BODY};
     use kanso_settings_core::paths::KansoPaths;
 
@@ -788,6 +788,77 @@ mod tests {
             fallback.contains("@define-color kanso_bg"),
             "non-Kanso themes must still receive fallback @define-color tokens"
         );
-        assert!(fallback.contains("window.kanso-settings-window"));
+        assert!(
+            fallback.contains("window.kanso-settings-window"),
+            "fallback stylesheet must include settings window rules"
+        );
+        for required in [
+            "scrollbar.vertical slider",
+            "scrollbar.horizontal slider",
+            "min-width: 4px;",
+            "min-height: 4px;",
+        ] {
+            assert!(
+                inherited.contains(required),
+                "settings stylesheet must inherit kanso-ui static 4px scrollbar rule: missing {required}"
+            );
+        }
+    }
+
+    pub(crate) fn assert_static_scrollbars_on_hover_and_drag() {
+        use gtk::cairo::{Context, Format, ImageSurface};
+        use gtk::prelude::*;
+        use gtk::{
+            Box as GtkBox, OffscreenWindow, Orientation, PolicyType, ScrolledWindow, StateFlags,
+        };
+
+        let win = OffscreenWindow::new();
+        win.set_default_size(240, 200);
+        let root = GtkBox::new(Orientation::Vertical, 0);
+        let sw = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        sw.set_policy(PolicyType::Always, PolicyType::Always);
+        sw.set_overlay_scrolling(false);
+        sw.set_size_request(240, 200);
+        let content = GtkBox::new(Orientation::Vertical, 0);
+        content.set_size_request(600, 600);
+        sw.add(&content);
+        root.pack_start(&sw, true, true, 0);
+        win.add(&root);
+        win.show_all();
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        win.check_resize();
+
+        for (label, bar) in [
+            ("vertical", sw.vscrollbar().unwrap()),
+            ("horizontal", sw.hscrollbar().unwrap()),
+        ] {
+            let render = || {
+                win.check_resize();
+                let w = bar.allocated_width().max(1);
+                let h = bar.allocated_height().max(1);
+                let surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+                let cr = Context::new(&surface).unwrap();
+                bar.draw(&cr);
+                drop(cr);
+                surface.take_data().unwrap().to_vec()
+            };
+            let rest = render();
+            assert!(
+                rest.iter().any(|&b| b != 0),
+                "{label} scrollbar must render visible thumb"
+            );
+            for state in [StateFlags::PRELIGHT, StateFlags::ACTIVE] {
+                bar.set_state_flags(state, false);
+                assert_eq!(
+                    render(),
+                    rest,
+                    "{label} scrollbar changed pixels on {state:?}"
+                );
+                bar.unset_state_flags(state);
+            }
+        }
+        win.close();
     }
 }

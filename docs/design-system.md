@@ -154,6 +154,12 @@ Check both themes at 100% and 150% text size.
   Tab follows groups in reading order. Arrows navigate neighboring controls
   or edit a control's value. Escape dismisses the innermost interaction first.
 - Use a short 120 ms fill transition. Avoid movement or resizing on hover.
+- Use minimal static-thickness floating scrollbars globally across `kanso-ui`
+  (`components.css`) and system GTK3/GTK4 overlays (`gtk-3.0.css`, `gtk-4.0.css`):
+  a `4px`-wide vertical thumb (`4px`-tall horizontal thumb) inside a transparent
+  `14px` hit target with `transition: none`, never widening or painting an opaque
+  track box on hover or drag. Light the thumb with `@ku_control_focus` only when
+  its scrollable container holds keyboard focus.
 
 ## Phase 2 implementation and ownership
 

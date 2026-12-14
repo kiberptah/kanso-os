@@ -1649,5 +1649,6 @@ mod tests {
         crate::pages::tests::assert_make_setting_row_highlights_label_for_pack_start_controls();
         crate::pages::tests::assert_editable_sliders_align_with_inline_units();
         crate::pages::color_picker::assert_picker_edits();
+        crate::style::tests::assert_static_scrollbars_on_hover_and_drag();
     }
 }

@@ -28,6 +28,7 @@ use std::time::Duration;
 const TILE_WIDTH: i32 = 186;
 const TILE_HEIGHT: i32 = 108;
 const TILE_SPACING: i32 = 10;
+const WHEEL_SCROLL_STEP_PX: f64 = 72.0;
 const DECODE_MAX_WIDTH: i32 = 384;
 const DECODE_MAX_HEIGHT: i32 = 240;
 
@@ -209,8 +210,9 @@ where
     scroller.set_shadow_type(ShadowType::None);
     scroller.set_propagate_natural_height(true);
     scroller.set_propagate_natural_width(false);
-    scroller.set_overlay_scrolling(true);
+    scroller.set_overlay_scrolling(false);
     scroller.set_hexpand(true);
+    scroller.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
     scroller
         .style_context()
         .add_class("kanso-wallpaper-scroller");
@@ -220,6 +222,9 @@ where
     strip_box.set_margin_top(2);
     strip_box.set_margin_bottom(2);
     scroller.add(&strip_box);
+    if let Some(viewport) = scroller.child() {
+        viewport.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
+    }
     strip_overlay.add(&scroller);
 
     // Subtle edge scroll buttons shown only when the strip overflows in that direction.
@@ -283,6 +288,35 @@ where
             let target = (hadj.value() + step).min(max_val);
             hadj.set_value(target);
         });
+    }
+
+    // Translate vertical mouse-wheel scrolling over the strip into horizontal scrolling when overflowing.
+    let handle_strip_wheel: Rc<dyn Fn(&gdk::EventScroll) -> glib::Propagation> = {
+        let hadj = hadj.clone();
+        Rc::new(move |ev: &gdk::EventScroll| {
+            let Some(delta) = scroll_event_horizontal_delta(ev) else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(next) = compute_horizontal_wheel_scroll(
+                hadj.value(),
+                hadj.upper(),
+                hadj.page_size(),
+                delta,
+            ) else {
+                return glib::Propagation::Proceed;
+            };
+            hadj.set_value(next);
+            glib::Propagation::Stop
+        })
+    };
+    {
+        let on_wheel = handle_strip_wheel.clone();
+        scroller.connect_scroll_event(move |_, ev| on_wheel(ev));
+    }
+    for nav in [&left_nav, &right_nav] {
+        nav.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
+        let on_wheel = handle_strip_wheel.clone();
+        nav.connect_scroll_event(move |_, ev| on_wheel(ev));
     }
 
     let tile_handles: Rc<RefCell<Vec<TileHandle>>> = Rc::new(RefCell::new(Vec::new()));
@@ -738,6 +772,7 @@ where
         "kanso-wallpaper-tile kanso-wallpaper-tile-btn",
     );
     btn.set_relief(ReliefStyle::None);
+    btn.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
     let initial_tip = format_tile_tooltip(paths, &entry.path, cache.borrow().get(&entry.path));
     btn.set_tooltip_text(Some(&initial_tip));
     super::set_current(&btn, is_initially_active);
@@ -775,6 +810,7 @@ where
     let remove_btn = on_remove.map(|remove_cb| {
         let rm = kanso_ui::styled(Button::new(), "kanso-wallpaper-remove-btn");
         rm.set_relief(ReliefStyle::None);
+        rm.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
         rm.set_halign(Align::End);
         rm.set_valign(Align::Start);
         rm.set_margin_top(6);
@@ -813,6 +849,7 @@ where
 {
     let btn = kanso_ui::styled(Button::new(), "kanso-wallpaper-add-tile");
     btn.set_relief(ReliefStyle::None);
+    btn.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
     btn.set_size_request(TILE_WIDTH, TILE_HEIGHT);
     btn.set_tooltip_text(Some("Browse or drop a custom wallpaper image"));
     if let Some(a) = btn.accessible() {
@@ -1137,4 +1174,75 @@ fn truncate_for_width(cr: &cairo::Context, text: &str, max_w: f64) -> String {
         }
     }
     String::new()
+}
+
+fn scroll_event_horizontal_delta(ev: &gdk::EventScroll) -> Option<f64> {
+    match ev.direction() {
+        gdk::ScrollDirection::Up | gdk::ScrollDirection::Left => Some(-1.0),
+        gdk::ScrollDirection::Down | gdk::ScrollDirection::Right => Some(1.0),
+        gdk::ScrollDirection::Smooth => {
+            let (dx, dy) = ev.delta();
+            if dx.abs() > 1e-6 {
+                Some(dx)
+            } else if dy.abs() > 1e-6 {
+                Some(dy)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn compute_horizontal_wheel_scroll(
+    current: f64,
+    upper: f64,
+    page_size: f64,
+    delta: f64,
+) -> Option<f64> {
+    let max_scroll = (upper - page_size).max(0.0);
+    if max_scroll <= 0.5 || !delta.is_finite() {
+        return None;
+    }
+    Some((current + delta * WHEEL_SCROLL_STEP_PX).clamp(0.0, max_scroll))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_wheel_scroll_maps_deltas_clamps_and_passes_through_without_overflow() {
+        // No overflow: return None so the parent page scrolls normally.
+        assert_eq!(
+            compute_horizontal_wheel_scroll(0.0, 580.0, 640.0, 1.0),
+            None
+        );
+        assert_eq!(
+            compute_horizontal_wheel_scroll(0.0, 640.0, 640.0, 1.0),
+            None
+        );
+
+        // Overflow present: vertical wheel down/up scrolls right/left and clamps cleanly.
+        assert_eq!(
+            compute_horizontal_wheel_scroll(0.0, 900.0, 600.0, 1.0),
+            Some(WHEEL_SCROLL_STEP_PX)
+        );
+        assert_eq!(
+            compute_horizontal_wheel_scroll(100.0, 900.0, 600.0, -1.0),
+            Some(100.0 - WHEEL_SCROLL_STEP_PX)
+        );
+        assert_eq!(
+            compute_horizontal_wheel_scroll(20.0, 900.0, 600.0, -1.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            compute_horizontal_wheel_scroll(280.0, 900.0, 600.0, 1.0),
+            Some(300.0)
+        );
+        assert_eq!(
+            compute_horizontal_wheel_scroll(0.0, 900.0, 600.0, 0.5),
+            Some(WHEEL_SCROLL_STEP_PX * 0.5)
+        );
+    }
 }
