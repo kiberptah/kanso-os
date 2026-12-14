@@ -4,6 +4,7 @@ use gtk::{
     gdk, gio, glib, prelude::*, CssProvider, Settings, StyleContext, STYLE_PROVIDER_PRIORITY_USER,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,8 +17,27 @@ pub const FALLBACK_EXTRUDED: &str =
 
 pub fn bind_window(window: &impl IsA<gtk::Window>) {
     let window: &gtk::Window = window.upcast_ref();
+    let context = window.style_context();
+    if context.has_class("ku-focus-bound") {
+        return;
+    }
+    context.add_class("ku-focus-bound");
     let gesture = crate::focus::configure_focus(window);
     window.connect_destroy(move |_| gesture.reset());
+}
+
+/// Call before initializing GTK or reading a profile in an application test.
+/// The isolated session helper creates both variables before starting D-Bus.
+#[track_caller]
+pub fn assert_isolated_session() {
+    let isolated = std::env::var_os("KANSO_ISOLATED_SESSION")
+        .filter(|value| !value.is_empty())
+        .expect("run make test-ui-apps or make test-ui-visuals");
+    assert_eq!(
+        Some(isolated),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        "GTK tests require the private runtime directory"
+    );
 }
 
 /// Default entry point for a single-window app. GTK must already be initialized.
@@ -154,7 +174,8 @@ type Frame = Box<dyn Fn(&str) -> String>;
 
 struct Style {
     dir: PathBuf,
-    ini: PathBuf,
+    gtk_dir: PathBuf,
+    monitors: RefCell<HashMap<PathBuf, gio::FileMonitor>>,
     app: &'static str,
     frame: RefCell<Frame>,
     active: RefCell<Option<(CssProvider, String)>>,
@@ -162,7 +183,9 @@ struct Style {
 }
 
 impl Style {
-    fn reload(&self) {
+    fn reload(self: &Rc<Self>) {
+        self.watch_directories();
+        let ini = self.gtk_dir.join("settings.ini");
         let theme = Theme::load(&self.dir);
         let css = theme.stylesheet(self.app, &(self.frame.borrow())(&theme.tokens));
         if self
@@ -171,7 +194,7 @@ impl Style {
             .as_ref()
             .is_some_and(|(_, prev)| *prev == css)
         {
-            sync_settings(&self.ini, theme.dark);
+            sync_settings(&ini, theme.dark);
             return;
         }
         // GtkCssProvider clears itself even on parse errors. Only replace the
@@ -184,12 +207,81 @@ impl Style {
             );
             return;
         }
-        sync_settings(&self.ini, theme.dark);
+        sync_settings(&ini, theme.dark);
         if let Some(screen) = gdk::Screen::default() {
             StyleContext::add_provider_for_screen(&screen, &next, STYLE_PROVIDER_PRIORITY_USER + 1);
             if let Some((old, _)) = self.active.replace(Some((next, css))) {
                 StyleContext::remove_provider_for_screen(&screen, &old);
             }
+        }
+    }
+
+    // A fresh profile can lack the entire config tree. Watch the closest
+    // existing ancestor until the directories appear, without creating them.
+    fn watch_directories(self: &Rc<Self>) {
+        let mut monitors = self.monitors.borrow_mut();
+        let parent = self.dir.ancestors().skip(1).find(|p| p.is_dir());
+        let paths = [
+            Some(self.dir.as_path()),
+            Some(self.gtk_dir.as_path()),
+            parent,
+        ];
+        monitors.retain(|path, monitor| {
+            let keep =
+                paths.contains(&Some(path.as_path())) && path.is_dir() && !monitor.is_cancelled();
+            if !keep {
+                monitor.cancel();
+            }
+            keep
+        });
+        for path in paths.into_iter().flatten() {
+            if monitors.contains_key(path) || !path.is_dir() {
+                continue;
+            }
+            let monitor = match gio::File::for_path(path)
+                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+            {
+                Ok(monitor) => monitor,
+                Err(err) => {
+                    eprintln!("kanso-ui: cannot monitor {}: {err}", path.display());
+                    continue;
+                }
+            };
+            let weak = Rc::downgrade(self);
+            monitor.connect_changed(move |_, file, other, _| {
+                let Some(style) = weak.upgrade() else { return };
+                for path in [Some(file), other]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.path())
+                {
+                    if style.dir.starts_with(&path) || style.gtk_dir.starts_with(&path) {
+                        // A replacement may have the old name and a new inode.
+                        if let Some(old) = style.monitors.borrow_mut().remove(&path) {
+                            old.cancel();
+                        }
+                        style.queue_reload();
+                    } else if (path.parent() == Some(&style.dir)
+                        && matches!(
+                            path.file_name().and_then(|name| name.to_str()),
+                            Some(
+                                "tokens-dark.css"
+                                    | "tokens-light.css"
+                                    | "tokens.css"
+                                    | "theme-state"
+                                    | "typography.css"
+                                    | "extruded.css"
+                                    | "geometry.css"
+                                    | "appearance.ini"
+                            )
+                        ))
+                        || path == style.gtk_dir.join("settings.ini")
+                    {
+                        style.queue_reload();
+                    }
+                }
+            });
+            monitors.insert(path.to_owned(), monitor);
         }
     }
 
@@ -212,7 +304,6 @@ impl Style {
 #[must_use]
 pub struct LiveStyle {
     style: Rc<Style>,
-    monitors: Vec<gio::FileMonitor>,
 }
 
 impl LiveStyle {
@@ -225,55 +316,18 @@ impl LiveStyle {
         app: &'static str,
         frame: impl Fn(&str) -> String + 'static,
     ) -> Self {
-        let ini = dir.with_file_name("gtk-3.0").join("settings.ini");
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         let style = Rc::new(Style {
+            gtk_dir: dir.with_file_name("gtk-3.0"),
             dir,
-            ini,
+            monitors: RefCell::default(),
             app,
             frame: RefCell::new(Box::new(frame)),
             active: RefCell::new(None),
             pending: Cell::new(false),
         });
-        let mut monitors = Vec::new();
-        for path in [&style.dir, style.ini.parent().unwrap()] {
-            let monitor = match gio::File::for_path(path)
-                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
-            {
-                Ok(monitor) => monitor,
-                Err(err) => {
-                    eprintln!("kanso-ui: cannot monitor {}: {err}", path.display());
-                    continue;
-                }
-            };
-            let weak = Rc::downgrade(&style);
-            monitor.connect_changed(move |_, file, other, _| {
-                let relevant = |f: &gio::File| {
-                    let name = f.basename();
-                    matches!(
-                        name.as_deref().and_then(Path::to_str),
-                        Some(
-                            "tokens-dark.css"
-                                | "tokens-light.css"
-                                | "tokens.css"
-                                | "theme-state"
-                                | "typography.css"
-                                | "extruded.css"
-                                | "geometry.css"
-                                | "settings.ini"
-                                | "appearance.ini"
-                        )
-                    )
-                };
-                if relevant(file) || other.is_some_and(relevant) {
-                    if let Some(style) = weak.upgrade() {
-                        style.queue_reload();
-                    }
-                }
-            });
-            monitors.push(monitor);
-        }
         style.reload();
-        Self { style, monitors }
+        Self { style }
     }
 
     pub fn reload(&self) {
@@ -288,7 +342,7 @@ impl LiveStyle {
 
 impl Drop for LiveStyle {
     fn drop(&mut self) {
-        for monitor in &self.monitors {
+        for monitor in self.style.monitors.borrow().values() {
             monitor.cancel();
         }
         if let (Some(screen), Some((provider, _))) =

@@ -8,30 +8,59 @@ from pathlib import Path
 
 # Only interactive controls with a shared constructor or styling helper.
 CONTROL = re.compile(
-    r"\b(Button|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
-    r"SpinButton|ProgressBar|ComboBoxText|ScrolledWindow)::(?:new|default|with_\w+|builder)\("
+    r"\b(Button|MenuButton|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
+    r"SpinButton|ProgressBar|ComboBoxText|ScrolledWindow)::(?:new|default|with_\w+|builder)\s*\("
 )
+STYLED_CLASSES = re.compile(r'[^;]*?\)\s*,\s*"([^"]+)"\s*,?\s*\)')
+CONTROL_NODE = re.compile(
+    r"(?<![.#\w-])(?:button|entry|switch|scale|scrollbar|radiobutton|checkbutton|"
+    r"progressbar|levelbar|combobox|spinbutton|scrolledwindow)(?![\w-])"
+)
+# Keep Rust strings intact when finding test item boundaries, including CSS
+# with unmatched braces and raw strings containing a lower hash delimiter.
+RUST_LITERAL = re.compile(
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)|b?r(?P<hashes>#*)"(?P<raw>.*?)"(?P=hashes)'
+    r'|"(?P<string>(?:[^"\\]|\\.)*)"|\'(?:\\.|[^\\\'\n])\'', re.S
+)
+TEST_ITEM = re.compile(r"#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]")
+DELIMITER = re.compile(r"[{}();\[\]]")
 LITERAL = re.compile(r"(?<![\w-])(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|(?:rgb|hsl)a?\(\s*[.\d])", re.I)
 BLOCK = re.compile(r"([^{};]+)\{([^{}]*)\}")
 
 
 def production(text: str) -> str:
-    """Drop trailing Rust test modules, retaining test-gated imports in the main file."""
-    return re.split(r"#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))?\s+)?mod tests\b", text, maxsplit=1)[0]
+    """Skip only test-gated items, preserving production code after their bodies."""
+    masked = RUST_LITERAL.sub(lambda m: " " * len(m[0]), text)
+    parts = []
+    start = 0
+    for attr in TEST_ITEM.finditer(masked):
+        if attr.start() < start:
+            continue
+        depth = 0
+        for token in DELIMITER.finditer(masked, attr.end()):
+            depth += (token[0] in "{([") - (token[0] in "})]")
+            if depth == 0 and token[0] in "};":
+                parts.append(text[start:attr.start()])
+                start = token.end()
+                break
+    parts.append(text[start:])
+    return RUST_LITERAL.sub(lambda m: " " if m["comment"] else m[0], "\n".join(parts))
 
 
 def custom_controls(text: str):
-    # styled() adds pointer feedback, but a custom face still needs review.
-    for classes in re.findall(
-        r'\bstyled\(\s*(?:gtk::)?(?:Button|RadioButton|Entry|ProgressBar|Switch|CheckButton|ToggleButton|Scale)'
-        r'::\w+\([^;]*?\),\s*"([^"]+)"', text
-    ):
-        if "ku-" not in classes:
-            yield classes
+    for response in re.finditer(r"(\bDialog::with_buttons|(?<=\.)add_buttons?)\s*\(", text):
+        yield response[1]
     for match in CONTROL.finditer(text):
         before = text[max(0, match.start() - 150):match.start()]
-        if re.search(r"\b(?:styled|action_button)\(\s*(?:gtk::)?$", before):
+        if re.search(r"\baction_button\(\s*(?:gtk::)?$", before):
             continue
+        if re.search(r"\bstyled\(\s*(?:gtk::)?$", before):
+            # styled() adds pointer feedback, but a custom face still needs review.
+            classes = STYLED_CLASSES.match(text, match.end())
+            if classes:
+                if not any(cls.startswith("ku-") for cls in classes[1].split()):
+                    yield classes[1]
+                continue
         binding = re.search(r"let (?:mut )?(\w+)\s*=\s*(?:gtk::)?$", before)
         name = binding[1] if binding else ""
         if name:
@@ -45,13 +74,28 @@ def custom_controls(text: str):
 def style_rules(text: str):
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     for block in BLOCK.finditer(text):
-        selector = " ".join(block[1].split())
-        if ".ku-" in selector or re.match(
-            r"^(?:button|entry|switch|scale|scrollbar|radiobutton|checkbutton|progressbar|combobox)(?![.\w-])", selector
-        ):
-            yield "override", selector
-        if LITERAL.search(block[2]) or re.search(r"\bfont-size\s*:\s*[.\d]+(?:pt|px)\b", block[2]):
-            yield "literal", selector
+        literal = LITERAL.search(block[2]) or re.search(r"\bfont-size\s*:\s*[.\d]+(?:pt|px)\b", block[2])
+        for raw in block[1].split(","):
+            selector = " ".join(raw.split())
+            if ".ku-" in selector or CONTROL_NODE.search(selector):
+                yield "override", selector
+            if literal:
+                yield "literal", selector
+
+
+def embedded_styles(text: str):
+    for token in RUST_LITERAL.finditer(text):
+        style = token["raw"] or token["string"] or ""
+        if "{" not in style:
+            continue
+        if "{{" in style:
+            # Preserve CSS braces while removing Rust format! arguments.
+            style = re.sub(r"(?<!\{)\{\w*(?::[^{}]*)?\}", "value", style)
+            style = style.replace("{{", "{").replace("}}", "}")
+        style = style.replace("\\n", "\n")
+        # Ignore log strings such as "scale {}: {}".
+        if re.search(r"\{[^{}]*[\w-]\s*:", style):
+            yield style
 
 
 def duplicated_faces(style: str, owner: str, faces: dict):
@@ -79,14 +123,10 @@ def exceptions_in(src: Path, faces=None):
                 yield f"{rel} compact scrollbars"
             if "CssProvider::new(" in text:
                 yield f"{rel} local CSS provider"
-            # Inspect embedded CSS too, including escaped braces in format! strings.
-            styles = re.findall(r'r#"(.*?)"#', text, flags=re.S)
-            plain = re.sub(r'r#".*?"#', "", text, flags=re.S)
-            styles.extend(re.findall(r'"([^"\n]*\{[^"\n]*:[^"\n]*\}[^"\n]*)"', plain))
+            styles = embedded_styles(text)
         else:
             styles = [text]
         for style in styles:
-            style = style.replace("{{", "{").replace("}}", "}").replace("\\n", "\n")
             if faces is not None and src.parent.name != "kanso-studio-ui":
                 for duplicate in duplicated_faces(style, src.parent.name, faces):
                     yield f"{rel} {duplicate}"
@@ -140,17 +180,22 @@ def violations(root: Path):
                 yield f"{app}: use the shared live theme loader"
         if re.search(r"const FALLBACK_(?:TYPOGRAPHY|EXTRUDED|TOKENS)\b", code):
             yield f"{app}: use the canonical fallbacks in kanso-ui"
+        registered = app in records
         record = records.pop(app, {})
         if not isinstance(record, dict) or set(record) - {"reason", "allow"}:
-            yield f"{app}: expected a table with reason and optional allow list in {registry.name}"
+            yield f"{app}: expected a table with reason and allow list in {registry.name}"
             continue
-        if record and (not isinstance(record.get("reason"), str) or not record["reason"].strip()):
+        if registered and (not isinstance(record.get("reason"), str) or not record["reason"].strip()):
             yield f"{app}: explain the design exception"
         entries = record.get("allow", [])
-        if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+        if not isinstance(entries, list) or not all(isinstance(item, str) and item.strip() for item in entries):
             yield f"{app}: allow must be an array of specific exceptions"
             continue
+        if registered and not entries:
+            yield f"{app}: remove empty exception record or list the specific exceptions in allow"
         allowed = set(entries)
+        if len(allowed) != len(entries):
+            yield f"{app}: remove duplicate exceptions in {registry.name}"
         actual = set(exceptions_in(src, faces))
         for item in sorted(actual - allowed):
             yield f"{app}: use shared controls or document this exception in {registry.name}: {item}"

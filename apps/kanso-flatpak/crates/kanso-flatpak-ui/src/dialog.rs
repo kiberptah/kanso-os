@@ -594,8 +594,8 @@ pub fn show_uninstall_flow(
     let _provider = install_css(paths, chrome);
 
     let Some(app) = find_installed_app(app_id, scope_filter) else {
-        show_error_dialog(
-            paths,
+        present_error(
+            chrome,
             "Flatpak not found",
             &format!("No installed Flatpak application matching '{app_id}' was found."),
         );
@@ -804,15 +804,8 @@ fn show_uninstall_dialog_for_app(
     Ok(uninstalled.get())
 }
 
-/// Shows a standalone centered Acrylic GTK3 error dialog.
-pub fn show_error_dialog(paths: &KansoFlatpakPaths, title_text: &str, detail: &str) {
-    if init_gtk_app().is_err() {
-        return;
-    }
-    let chrome = PixdecorChromeMetrics::load(paths);
-    let _provider = install_css(paths, chrome);
+fn present_error(chrome: PixdecorChromeMetrics, title_text: &str, detail: &str) {
     let pivot = WayfireCenterPivot::start_for_current_process("kanso-flatpak");
-
     let shell = UnifiedDialogShell::new("Flatpak Error", 440, 44, true, chrome, pivot);
     let active_cancel: ActiveCancelSlot = Rc::new(RefCell::new(None));
     populate_error_state(&shell, title_text, detail, None, false);
@@ -881,8 +874,8 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
             Ok(())
         }
         "error" => {
-            show_error_dialog(
-                paths,
+            present_error(
+                chrome,
                 "Cannot open Flatpak link",
                 "Insecure flatpak+http:// links are blocked for security. Use flatpak+https:// instead.",
             );
@@ -2267,42 +2260,48 @@ fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
     img
 }
 
-#[test]
-#[ignore = "requires an isolated GTK display"]
-fn confirmation_roles_match_the_default_action() {
-    gtk::init().unwrap();
-    let chrome = PixdecorChromeMetrics::default();
-    let _provider = install_css(&KansoFlatpakPaths::from_env(), chrome);
-    for (mode, expected) in [
-        ("install", "Install"),
-        ("installed", "Launch"),
-        ("update", "Update"),
-        ("repo", "Add Repository"),
-    ] {
-        let shell = UnifiedDialogShell::new("Preview", 500, 72, false, chrome, None);
-        populate_confirm_state(
-            &shell,
-            Rc::new(RefCell::new(Some(build_demo_target(mode)))),
-            Rc::new(RefCell::new(None)),
-            Rc::new(Cell::new(false)),
-            false,
-            true,
-        );
-        let default = shell
-            .window
-            .default_widget()
-            .unwrap()
-            .downcast::<Button>()
-            .unwrap();
-        assert_eq!(default.label().as_deref(), Some(expected));
-        for button in shell.action_row.children() {
-            let role = if button == default {
-                "ku-primary"
-            } else {
-                "ku-secondary"
-            };
-            assert!(button.style_context().has_class(role), "{mode}: {role}");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn confirmation_roles_match_the_default_action() {
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let chrome = PixdecorChromeMetrics::default();
+        let _provider = install_css(&KansoFlatpakPaths::from_env(), chrome);
+        for (mode, expected) in [
+            ("install", "Install"),
+            ("installed", "Launch"),
+            ("update", "Update"),
+            ("repo", "Add Repository"),
+        ] {
+            let shell = UnifiedDialogShell::new("Preview", 500, 72, false, chrome, None);
+            populate_confirm_state(
+                &shell,
+                Rc::new(RefCell::new(Some(build_demo_target(mode)))),
+                Rc::new(RefCell::new(None)),
+                Rc::new(Cell::new(false)),
+                false,
+                true,
+            );
+            let default = shell
+                .window
+                .default_widget()
+                .unwrap()
+                .downcast::<Button>()
+                .unwrap();
+            assert_eq!(default.label().as_deref(), Some(expected));
+            for button in shell.action_row.children() {
+                let role = if button == default {
+                    "ku-primary"
+                } else {
+                    "ku-secondary"
+                };
+                assert!(button.style_context().has_class(role), "{mode}: {role}");
+            }
+            shell.window.close();
         }
-        shell.window.close();
     }
 }

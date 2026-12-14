@@ -544,44 +544,50 @@ fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
     img
 }
 
-#[test]
-#[ignore = "requires an isolated GTK display"]
-fn uninstall_defaults_to_cancel() {
-    let paths = KansoAppImagePaths::from_env();
-    let record = IntegratedAppSummary {
-        id: "sample".into(),
-        app_key: "sample".into(),
-        name: "Sample".into(),
-        version: None,
-        comment: None,
-        appimage_path: paths.applications_storage_dir().join("Sample.AppImage"),
-        desktop_path: paths.desktop_file_for_id("sample"),
-        icon_path: None,
-        binary_exists: false,
-    };
-    let safe_default = Rc::new(Cell::new(false));
-    let observed = Rc::clone(&safe_default);
-    glib::idle_add_local_once(move || {
-        for widget in Window::list_toplevels() {
-            if let Ok(win) = widget.downcast::<Window>() {
-                if win.title().as_deref() == Some("Uninstall AppImage") {
-                    let default = win.default_widget();
-                    observed.set(
-                        default == win.focused_widget()
-                            && default
-                                .and_then(|w| w.downcast::<gtk::Button>().ok())
-                                .is_some_and(|b| {
-                                    b.label().as_deref() == Some("Cancel")
-                                        && b.style_context().has_class("ku-secondary")
-                                }),
-                    );
-                    win.close();
-                    return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn uninstall_defaults_to_cancel() {
+        kanso_ui::foundation::assert_isolated_session();
+        let paths = KansoAppImagePaths::from_env();
+        let record = IntegratedAppSummary {
+            id: "sample".into(),
+            app_key: "sample".into(),
+            name: "Sample".into(),
+            version: None,
+            comment: None,
+            appimage_path: paths.applications_storage_dir().join("Sample.AppImage"),
+            desktop_path: paths.desktop_file_for_id("sample"),
+            icon_path: None,
+            binary_exists: false,
+        };
+        let safe_default = Rc::new(Cell::new(false));
+        let observed = Rc::clone(&safe_default);
+        glib::idle_add_local_once(move || {
+            for widget in Window::list_toplevels() {
+                if let Ok(win) = widget.downcast::<Window>() {
+                    if win.title().as_deref() == Some("Uninstall AppImage") {
+                        let default = win.default_widget();
+                        observed.set(
+                            default == win.focused_widget()
+                                && default
+                                    .and_then(|w| w.downcast::<gtk::Button>().ok())
+                                    .is_some_and(|b| {
+                                        b.label().as_deref() == Some("Cancel")
+                                            && b.style_context().has_class("ku-secondary")
+                                    }),
+                        );
+                        win.close();
+                        return;
+                    }
                 }
             }
-        }
-        gtk::main_quit();
-    });
-    assert!(!show_uninstall_dialog(&paths, &record).unwrap());
-    assert!(safe_default.get());
+            gtk::main_quit();
+        });
+        assert!(!show_uninstall_dialog(&paths, &record).unwrap());
+        assert!(safe_default.get());
+    }
 }

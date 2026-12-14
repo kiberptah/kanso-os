@@ -1,6 +1,7 @@
 """Regression cases for new apps, shared controls and package source archives."""
 import hashlib
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -13,6 +14,61 @@ import ui_policy  # noqa: E402
 
 
 class NativeUiPolicy(unittest.TestCase):
+    def test_scoped_nodes_and_comma_lists_are_checked_individually(self):
+        rules = ui_policy.style_rules("""
+            .app scrollbar.horizontal slider, .app > scrollbar.vertical { margin: 0; }
+            .other, button, .pane > button.local:hover image { padding: 1px; }
+            entry.local, .ku-entry { color: #123; }
+            .button, #button, .my-button, .button-icon { padding: 2px; }
+        """)
+        self.assertCountEqual(rules, [
+            ("override", ".app scrollbar.horizontal slider"), ("override", ".app > scrollbar.vertical"),
+            ("override", "button"), ("override", ".pane > button.local:hover image"),
+            ("override", "entry.local"), ("override", ".ku-entry"),
+            ("literal", "entry.local"), ("literal", ".ku-entry"),
+        ])
+
+    def test_styled_controls_share_the_raw_control_list(self):
+        for widget in ("SearchEntry", "SpinButton", "ComboBoxText", "ScrolledWindow"):
+            with self.subTest(widget=widget):
+                source = f'ui::styled(gtk::{widget}::new(a, b), "custom", );'
+                self.assertEqual(list(ui_policy.custom_controls(source)), ["custom"])
+                self.assertEqual(list(ui_policy.custom_controls(source.replace("custom", "ku-shared"))), [])
+        self.assertEqual(list(ui_policy.custom_controls("""
+            let dialog = gtk::Dialog::with_buttons(title, parent, flags, buttons);
+            dialog.add_button(label, id);
+            dialog.add_buttons(buttons);
+            dialog.add_action_widget(&ui::button("OK", Action::Primary), id);
+        """)), ["Dialog::with_buttons", "add_button", "add_buttons"])
+
+    def test_ignore_only_test_items_and_preserve_embedded_css(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "main.rs").write_text('''
+                #[cfg(test)] use gtk::Button;
+                #[cfg(test)] mod smoke { #[test] fn verify() { Button::new(); } }
+                #[test]
+                #[ignore = "requires an isolated GTK display"]
+                fn check() {
+                    if true { let x = r##"button.unused { color: #fff; } }"##; }
+                    /* } */ let button = Button::new();
+                }
+                let before = Entry::new();
+                #[cfg(test)] pub(crate) fn fixture() -> [Button; 1] {
+                    let css = CssProvider::new();
+                    [Button::new()]
+                }
+                let css = r##"/* "# */ button.local { color: #123abc; }"##;
+                let frame = format!(r###".panel scrollbar.vertical {{ padding: {pad}px; }}"###);
+                // #[test] fn example() { Button::new(); }
+                let after = Button::new();
+            ''')
+            self.assertCountEqual(ui_policy.exceptions_in(src), [
+                "main.rs control Entry.before", "main.rs control Button.after",
+                "main.rs override button.local", "main.rs literal button.local",
+                "main.rs override .panel scrollbar.vertical",
+            ])
+
     def test_unregistered_controls_and_style_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)
@@ -69,6 +125,48 @@ class NativeUiPolicy(unittest.TestCase):
             self.assertEqual(list(ui_policy.violations(root)), [])
             main.write_text(init)
             self.assertIn("stale", next(ui_policy.violations(root)))
+            for entry in ("", "allow = []"):
+                registry.write_text('[kanso-test]\nreason = "No remaining controls"\n' + entry)
+                self.assertIn("empty exception", next(ui_policy.violations(root)))
+            registry.write_text(
+                '[kanso-test]\nreason = "Canvas action"\n'
+                'allow = ["local.css override button.draw", "local.css override button.draw"]\n'
+            )
+            (src / "local.css").write_text('button.draw, button.draw:focus { padding: 1px; }')
+            errors = list(ui_policy.violations(root))
+            self.assertTrue(any("duplicate" in error for error in errors))
+            self.assertTrue(any("button.draw:focus" in error for error in errors))
+            (src / "local.css").unlink()
+            registry.write_text("")
+            self.assertEqual(list(ui_policy.violations(root)), [])
+
+    def test_staging_recognizes_compact_and_inherited_ipc_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/stage-ui-app.sh"
+            script.parent.mkdir()
+            shutil.copyfile(ROOT / "scripts" / script.name, script)
+            app = root / "apps/kanso-test"
+            manifest = app / "crates/kanso-test-ui/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            for name in ("Cargo.toml", "Cargo.lock", "SPEC.md"):
+                (app / name).touch()
+            for name in ("kanso-ui", "kanso-ipc"):
+                lib = root / "apps" / name
+                (lib / "src").mkdir(parents=True)
+                (lib / "Cargo.toml").touch()
+            (root / "configs").symlink_to(ROOT / "configs")
+            output = root / "sources.tar.gz"
+            for dependency, include in [
+                ('kanso-ipc={ path = "../../../kanso-ipc" }', True),
+                ("  kanso-ipc.workspace = true", True),
+                ('kanso-ipc-other = "1"', False),
+            ]:
+                with self.subTest(dependency=dependency):
+                    manifest.write_text(f"[dependencies]\n{dependency}\n")
+                    subprocess.run(["bash", script, "kanso-test", output], check=True)
+                    with tarfile.open(output) as archive:
+                        self.assertEqual("apps/kanso-ipc/Cargo.toml" in archive.getnames(), include)
 
     def test_all_ui_packages_embed_the_shared_sources_and_canonical_styles(self):
         with tempfile.TemporaryDirectory() as tmp:

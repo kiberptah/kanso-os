@@ -1242,7 +1242,6 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     test_entry.set_placeholder_text(Some(
         "Type here to test your active layout or switching shortcut...",
     ));
-    test_entry.style_context().add_class("kanso-test-entry");
 
     test_row.pack_start(&test_icon, false, false, 0);
     test_row.pack_start(&active_kb_badge, false, false, 0);

@@ -64,38 +64,32 @@ fn wait_for(what: &str, ready: impl Fn() -> bool) {
 #[test]
 #[ignore = "scripts/test-ui-visuals.sh provides a private headless Wayland session"]
 fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
-    let isolated = env::var("KANSO_ISOLATED_SESSION").expect("run scripts/test-ui-visuals.sh");
-    assert_eq!(isolated, env::var("XDG_RUNTIME_DIR").unwrap());
+    foundation::assert_isolated_session();
+    let isolated = env::var("KANSO_ISOLATED_SESSION").unwrap();
     gtk::init().unwrap();
     let config = gtk::Settings::default().unwrap();
     config.set_gtk_enable_animations(false);
-    let root = Path::new(&isolated).join("test-style");
+    let root = Path::new(&isolated).join("test-style/profile");
     let dir = root.join("kanso");
     let ini = root.join("gtk-3.0/settings.ini");
-    fs::create_dir_all(&dir).unwrap();
-    fs::create_dir_all(ini.parent().unwrap()).unwrap();
+
     let light = dir.join("tokens-light.css");
     let state = dir.join("theme-state");
-    replace(&state, "dark");
-    replace(
-        &dir.join("tokens-dark.css"),
-        "@define-color kanso_accent #2468ad;",
-    );
-    replace(&light, "@define-color kanso_accent #ba6421;");
-    replace(&dir.join("geometry.css"), ".probe { padding-left: 7px; }");
-    replace(
-        &ini,
-        "[Settings]\ngtk-font-name=Google Sans 10\ngtk-icon-theme-name=Kanso-Dark\n",
-    );
-
     let window = gtk::OffscreenWindow::new();
+    window.set_default_size(240, 80);
     foundation::bind_window(&window);
+    window.set_focus_visible(true);
+    foundation::bind_window(&window);
+    assert!(
+        window.gets_focus_visible(),
+        "binding twice reset the input method"
+    );
     let label = kanso_ui::styled(kanso_ui::body("Sample"), "probe");
     window.add(&label);
     let seen_invalid = Rc::new(Cell::new(false));
     let seen = seen_invalid.clone();
     let style = LiveStyle::with_frame(
-        dir,
+        dir.clone(),
         ".probe { color: @kanso_accent; padding-left: 3px; }",
         move |tokens| {
             seen.set(tokens.contains("broken-input"));
@@ -108,7 +102,24 @@ fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
     let fill = || ctx.lookup_color("ku_primary_fill").unwrap();
     let padding = || ctx.padding(StateFlags::NORMAL).left;
     let height = || label.layout().unwrap().pixel_size().1;
-    assert_eq!(color(), RGBA::parse("#2468ad").unwrap());
+    assert!(!root.exists(), "loading defaults must not create a profile");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(ini.parent().unwrap()).unwrap();
+    replace(&state, "dark");
+    replace(
+        &dir.join("tokens-dark.css"),
+        "@define-color kanso_accent #2468ad;",
+    );
+    replace(&light, "@define-color kanso_accent #ba6421;");
+    replace(&dir.join("geometry.css"), ".probe { padding-left: 7px; }");
+    replace(
+        &ini,
+        "[Settings]\ngtk-font-name=Google Sans 10\ngtk-icon-theme-name=Kanso-Dark\n",
+    );
+
+    let dark_color = RGBA::parse("#2468ad").unwrap();
+    wait_for("new profile", || color() == dark_color && padding() == 7);
+    assert_eq!(color(), dark_color);
     assert_ne!(fill(), color());
     assert_eq!(padding(), 7);
     assert_eq!(config.gtk_icon_theme_name().as_deref(), Some("Kanso-Dark"));
@@ -133,6 +144,15 @@ fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
     let recovered = RGBA::parse("#287e65").unwrap();
     replace(&light, "@define-color kanso_accent #287e65;");
     wait_for("recovered CSS", || color() == recovered);
+    // Replace a whole directory before the debounce timer fires, then
+    // change a file in its replacement to prove the watch moved too.
+    fs::rename(&dir, root.join("old-kanso")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    replace(&state, "light");
+    replace(&light, "@define-color kanso_accent #ba6421;");
+    wait_for("replacement profile", || color() == light_color);
+    replace(&light, "@define-color kanso_accent #287e65;");
+    wait_for("edit in replacement profile", || color() == recovered);
     style.update_frame(|_| ".probe { padding-left: 12px; }".into());
     assert_eq!(padding(), 12);
     drop(style);

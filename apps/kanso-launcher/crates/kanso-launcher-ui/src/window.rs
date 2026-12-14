@@ -4510,6 +4510,7 @@ fn build_app_row(
 #[test]
 #[ignore = "requires a GTK display"]
 fn launcher_headings_wrap_and_stay_out_of_app_selection() {
+    kanso_ui::foundation::assert_isolated_session();
     gtk::init().unwrap();
     use kanso_launcher_core::pinned::SCROLLBAR_TARGET_PX;
     let cfg = LauncherConfig::default();

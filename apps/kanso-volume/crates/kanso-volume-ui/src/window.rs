@@ -1945,6 +1945,7 @@ mod tests {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
             return;
         }
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let paths = KansoVolumePaths::new(None);
         let anchor = resolve_anchor_geometry(&TaskbarHints::default());

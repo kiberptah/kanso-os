@@ -7,9 +7,9 @@ use gtk::{
     prelude::*,
 };
 use kanso_ui::{self as ui, foundation, settings, Action};
-use std::{env, fs, path::Path};
+use std::{fs, path::Path};
 
-fn sample() -> gtk::Box {
+fn sample() -> (gtk::Box, gtk::Button) {
     let page = settings::page();
     page.set_border_width(ui::SECTION as u32);
     let controls = ui::column(ui::GAP);
@@ -30,6 +30,15 @@ fn sample() -> gtk::Box {
     limit.set_active(true);
     options.add(&limit);
     controls.add(&options);
+    let output = ui::column(ui::GAP);
+    let rate = ui::menu(&["48 kHz", "44.1 kHz"]);
+    output.add(&settings::field("Sample rate", &rate));
+    let progress = ui::styled(gtk::ProgressBar::new(), "ku-progress");
+    progress.set_fraction(0.42);
+    output.add(&settings::field("Calibration", &progress));
+    let disclosure = settings::disclosure("Output options", &output);
+    disclosure.set_expanded(true);
+    controls.add(&disclosure);
     page.add(&settings::group("Sound", &controls));
 
     let list = ui::choice_list();
@@ -44,17 +53,39 @@ fn sample() -> gtk::Box {
     scroll.add(&list);
     page.add(&settings::group("Profile", &scroll));
 
+    let feedback = ui::column(ui::GAP);
+    for (class, icon, text) in [
+        (
+            "ku-notice",
+            "dialog-information-symbolic",
+            "Changes apply to this device.",
+        ),
+        (
+            "ku-alert",
+            "dialog-warning-symbolic",
+            "The microphone is muted.",
+        ),
+    ] {
+        let banner = ui::styled(ui::row(), class);
+        banner.add(&ui::icon(icon));
+        banner.add(&ui::body(text));
+        feedback.add(&banner);
+    }
+    page.add(&feedback);
+
     let actions = ui::row();
     let reset = ui::button("Reset", Action::Quiet);
     reset.set_sensitive(false);
     actions.add(&reset);
+    actions.add(&ui::button("Delete", Action::Destructive));
     actions.pack_end(&ui::button("Apply", Action::Primary), false, false, 0);
-    actions.pack_end(&ui::button("Cancel", Action::Secondary), false, false, 0);
+    let cancel = ui::button("Cancel", Action::Secondary);
+    actions.pack_end(&cancel, false, false, 0);
     page.add(&actions);
-    page
+    (page, cancel)
 }
 
-fn render(theme: &Path, mode: &str, points: i32) -> Pixbuf {
+fn render(theme: &Path, mode: &str, points: i32) -> (Pixbuf, Pixbuf) {
     let dark = mode == "dark";
     let config = gtk::Settings::default().unwrap();
     config.set_gtk_theme_name(Some(if dark { "adw-gtk3-dark" } else { "adw-gtk3" }));
@@ -89,8 +120,15 @@ fn render(theme: &Path, mode: &str, points: i32) -> Pixbuf {
     );
     window.set_decorated(false);
     window.set_default_size(520, -1);
-    window.add(&sample());
+    let (page, cancel) = sample();
+    window.add(&page);
     window.show_all();
+    cancel.grab_focus();
+    // Offscreen windows never receive a compositor focus-in event.
+    cancel.set_state_flags(gtk::StateFlags::FOCUSED, false);
+    window.set_focus_visible(true);
+    assert!(window.style_context().has_class("keyboard-focus"));
+    assert!(cancel.style_context().has_class("ku-key-target"));
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
     }
@@ -103,18 +141,23 @@ fn render(theme: &Path, mode: &str, points: i32) -> Pixbuf {
         .style_context()
         .lookup_color("window_bg_color")
         .unwrap();
-    context.set_source_rgb(bg.red(), bg.green(), bg.blue());
-    context.paint().unwrap();
-    window.draw(&context);
-    let image = gdk::pixbuf_get_from_surface(&surface, 0, 0, width, height).unwrap();
+    let capture = || {
+        context.set_source_rgb(bg.red(), bg.green(), bg.blue());
+        context.paint().unwrap();
+        window.draw(&context);
+        gdk::pixbuf_get_from_surface(&surface, 0, 0, width, height).unwrap()
+    };
+    let image = capture();
+    window.set_focus_visible(false);
+    let no_cue = capture();
     window.hide();
     gtk::StyleContext::remove_provider_for_screen(&screen, &provider);
-    image
+    (image, no_cue)
 }
 
 // Allow isolated antialiasing noise but catch a changed control or widespread
 // color drift. Width is a multiple of four so RGB rows have no padding.
-fn compare(actual: &Pixbuf, expected: &Pixbuf, diff: &Path) -> Result<(), String> {
+fn compare(actual: &Pixbuf, expected: &Pixbuf, diff: Option<&Path>) -> Result<(), String> {
     let (w, h) = (actual.width(), actual.height());
     if (w, h) != (expected.width(), expected.height()) {
         return Err(format!(
@@ -130,21 +173,27 @@ fn compare(actual: &Pixbuf, expected: &Pixbuf, diff: &Path) -> Result<(), String
     let reference = expected.read_pixel_bytes();
     let mut mask = Vec::with_capacity(current.len());
     let mut changed = 0;
+    let mut high_delta = 0;
     let mut total = 0;
     for (a, b) in current.chunks(3).zip(reference.chunks(3)) {
         let delta = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
         total += u64::from(delta);
         changed += usize::from(delta > 12);
+        high_delta += usize::from(delta > 32);
         mask.extend_from_slice(&[delta.saturating_mul(8), 0, 0]);
     }
     let pixels = (w * h) as usize;
     let mean = total as f64 / pixels as f64;
-    if changed > pixels / 2000 || mean > 0.5 {
-        Pixbuf::from_mut_slice(mask, Colorspace::Rgb, false, 8, w, h, w * 3)
-            .savev(diff, "png", &[])
-            .unwrap();
+    // Keep an absolute limit for small marks (check, radio dot, focus bar)
+    // even when a taller fixture increases the relative noise allowance.
+    if high_delta > 16 || changed > pixels / 2000 || mean > 0.5 {
+        if let Some(diff) = diff {
+            Pixbuf::from_mut_slice(mask, Colorspace::Rgb, false, 8, w, h, w * 3)
+                .savev(diff, "png", &[])
+                .unwrap();
+        }
         return Err(format!(
-            "{changed}/{pixels} pixels changed, mean peak channel difference {mean:.3}"
+            "{changed}/{pixels} pixels changed ({high_delta} above 32), mean peak channel difference {mean:.3}"
         ));
     }
     Ok(())
@@ -153,8 +202,7 @@ fn compare(actual: &Pixbuf, expected: &Pixbuf, diff: &Path) -> Result<(), String
 #[test]
 #[ignore = "scripts/test-ui-visuals.sh provides a private headless Wayland session"]
 fn shared_controls() {
-    let isolated = env::var("KANSO_ISOLATED_SESSION").expect("run scripts/test-ui-visuals.sh");
-    assert_eq!(isolated, env::var("XDG_RUNTIME_DIR").unwrap());
+    foundation::assert_isolated_session();
     gtk::init().unwrap();
     let config = gtk::Settings::default().unwrap();
     config.set_gtk_enable_animations(false);
@@ -175,7 +223,7 @@ fn shared_controls() {
     for mode in ["dark", "light"] {
         for points in [10, 15] {
             let id = format!("{mode}-{}pt", points);
-            let image = render(&theme, mode, points);
+            let (image, no_cue) = render(&theme, mode, points);
             let name = format!("{id}.png");
             image.savev(output.join(&name), "png", &[]).unwrap();
             let diff = output.join(format!("{id}.diff.png"));
@@ -184,9 +232,13 @@ fn shared_controls() {
             }
             let result = Pixbuf::from_file(crate_dir.join("tests/golden").join(&name))
                 .map_err(|e| e.to_string())
-                .and_then(|expected| compare(&image, &expected, &diff));
+                .and_then(|expected| compare(&image, &expected, Some(&diff)));
             if let Err(message) = result {
                 errors.push(format!("{name}: {message}"));
+            }
+            // Prove that losing just the keyboard mark fails at every size.
+            if compare(&no_cue, &image, None).is_ok() {
+                errors.push(format!("{name}: missing focus cue went undetected"));
             }
         }
     }

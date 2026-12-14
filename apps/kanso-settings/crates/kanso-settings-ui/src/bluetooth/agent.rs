@@ -137,6 +137,27 @@ async fn register(bus: gio::DBusConnection, owner: String) {
     }
 }
 
+fn pairing_dialog(method: &str, display: bool) -> Dialog {
+    use kanso_ui::{button, Action};
+
+    let dialog = Dialog::new();
+    dialog.set_title("Bluetooth pairing");
+    kanso_ui::foundation::bind_window(&dialog);
+    let cancel = button(if display { "Close" } else { "Reject" }, Action::Secondary);
+    cancel.set_can_default(true);
+    dialog.add_action_widget(&cancel, ResponseType::Cancel);
+    if !display {
+        let label = if method == "AuthorizeService" {
+            "Allow"
+        } else {
+            "Pair"
+        };
+        dialog.add_action_widget(&button(label, Action::Primary), ResponseType::Accept);
+    }
+    dialog.set_default_response(ResponseType::Cancel);
+    dialog
+}
+
 fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
     let device = params.child_get::<ObjectPath>(0).to_string();
     let name = NAMES
@@ -191,16 +212,7 @@ fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
         return;
     }
     cancel();
-    let dialog = Dialog::with_buttons(
-        Some("Bluetooth pairing"),
-        gtk::Window::NONE,
-        gtk::DialogFlags::empty(),
-        &[(
-            if display { "Close" } else { "Reject" },
-            ResponseType::Cancel,
-        )],
-    );
-    kanso_ui::foundation::bind_window(&dialog);
+    let dialog = pairing_dialog(method, display);
     dialog.set_icon_name(Some("bluetooth-active"));
     dialog.set_default_width(390);
     dialog.set_resizable(false);
@@ -217,17 +229,6 @@ fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
         label.set_max_width_chars(40);
         area.add(label);
     }
-    if !display {
-        dialog.add_button(
-            if method == "AuthorizeService" {
-                "Allow"
-            } else {
-                "Pair"
-            },
-            ResponseType::Accept,
-        );
-    }
-    dialog.set_default_response(ResponseType::Cancel);
     let numeric = method == "RequestPasskey";
     let pin = method == "RequestPinCode";
     let entry = kanso_ui::entry();
@@ -309,6 +310,33 @@ fn prompt(method: &str, params: &Variant, reply: gio::DBusMethodInvocation) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn pairing_uses_shared_actions_and_defaults_to_refusal() {
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        for (method, label) in [
+            ("DisplayPasskey", None),
+            ("AuthorizeService", Some("Allow")),
+            ("RequestPinCode", Some("Pair")),
+        ] {
+            let dialog = pairing_dialog(method, label.is_none());
+            let cancel = dialog.widget_for_response(ResponseType::Cancel).unwrap();
+            assert_eq!(dialog.default_widget().as_ref(), Some(&cancel));
+            assert!(cancel.style_context().has_class("ku-secondary"));
+            let accept = dialog.widget_for_response(ResponseType::Accept);
+            assert_eq!(accept.is_some(), label.is_some());
+            if let Some(accept) = accept {
+                assert!(accept.style_context().has_class("ku-primary"));
+                assert_eq!(
+                    accept.downcast::<gtk::Button>().unwrap().label().as_deref(),
+                    label
+                );
+            }
+            dialog.close();
+        }
+    }
+
     #[test]
     fn only_a_live_bluez_owner_can_prompt() {
         let xml = gio::DBusNodeInfo::for_xml(XML).unwrap();

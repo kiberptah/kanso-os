@@ -13,7 +13,7 @@ fi
 # carries just the library sources, never the gallery or visual baselines.
 sources=("apps/$name"/{Cargo.toml,Cargo.lock,SPEC.md,crates} apps/kanso-ui/{Cargo.toml,src}
          configs/skel/.config/kanso/{tokens-dark,tokens-light,typography,extruded,geometry}.css)
-if grep -q '^kanso-ipc ' "$root/apps/$name"/crates/*/Cargo.toml; then
+if grep -Eq '^[[:space:]]*kanso-ipc(\.[a-z_]+)?[[:space:]]*=' "$root/apps/$name"/crates/*/Cargo.toml; then
     sources+=(apps/kanso-ipc/{Cargo.toml,src})
 fi
 case "$name" in

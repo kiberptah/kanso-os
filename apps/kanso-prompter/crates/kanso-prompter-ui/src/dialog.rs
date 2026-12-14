@@ -704,34 +704,40 @@ pub fn run_demo(mode: &str, paths: KansoPrompterPaths) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires an isolated GTK display"]
-fn shared_fields_preserve_password_validation_and_masking() {
-    gtk::init().unwrap();
-    let dialog = PromptDialog::new(KansoPrompterPaths::from_env());
-    let (tx, mut rx) = oneshot::channel();
-    dialog.show_or_update(
-        PromptType::Password,
-        PromptProperties {
-            password_new: true,
-            ..Default::default()
-        },
-        tx,
-    );
-    assert!(dialog.confirm_btn.is_sensitive());
-    assert!(dialog.confirm_btn.style_context().has_class("ku-primary"));
-    assert!(dialog.password_entry.style_context().has_class("ku-entry"));
-    assert!(!EntryExt::is_visible(&dialog.password_entry));
-    dialog.password_entry.set_text("sample");
-    dialog.confirm_entry.set_text("different");
-    assert!(!dialog.confirm_btn.is_sensitive());
-    assert!(dialog.confirm_entry.style_context().has_class("error"));
-    assert!(dialog.feedback_label.style_context().has_class("ku-error"));
-    dialog.confirm_entry.set_text("sample");
-    assert!(dialog.confirm_btn.is_sensitive());
-    assert!(!dialog.confirm_entry.style_context().has_class("error"));
-    dialog.cancel_btn.emit_clicked();
-    assert!(matches!(rx.try_recv(), Ok(UiResponse::Cancelled)));
-    assert!(dialog.password_entry.text().is_empty());
-    assert!(dialog.confirm_entry.text().is_empty());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn shared_fields_preserve_password_validation_and_masking() {
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let dialog = PromptDialog::new(KansoPrompterPaths::from_env());
+        let (tx, mut rx) = oneshot::channel();
+        dialog.show_or_update(
+            PromptType::Password,
+            PromptProperties {
+                password_new: true,
+                ..Default::default()
+            },
+            tx,
+        );
+        assert!(dialog.confirm_btn.is_sensitive());
+        assert!(dialog.confirm_btn.style_context().has_class("ku-primary"));
+        assert!(dialog.password_entry.style_context().has_class("ku-entry"));
+        assert!(!EntryExt::is_visible(&dialog.password_entry));
+        dialog.password_entry.set_text("sample");
+        dialog.confirm_entry.set_text("different");
+        assert!(!dialog.confirm_btn.is_sensitive());
+        assert!(dialog.confirm_entry.style_context().has_class("error"));
+        assert!(dialog.feedback_label.style_context().has_class("ku-error"));
+        dialog.confirm_entry.set_text("sample");
+        assert!(dialog.confirm_btn.is_sensitive());
+        assert!(!dialog.confirm_entry.style_context().has_class("error"));
+        dialog.cancel_btn.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(UiResponse::Cancelled)));
+        assert!(dialog.password_entry.text().is_empty());
+        assert!(dialog.confirm_entry.text().is_empty());
+    }
 }

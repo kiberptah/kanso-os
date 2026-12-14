@@ -195,11 +195,6 @@ button.kanso-cal-icon-btn.active:hover {
     color: @kanso_accent_text;
 }
 
-button.ku-icon.kanso-cal-composer-add {
-    min-width: 30px;
-    min-height: 30px;
-}
-
 /* Calendar interactive footer */
 .kanso-cal-footer {
     color: @kanso_fg_muted;

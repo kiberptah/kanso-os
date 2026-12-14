@@ -1873,31 +1873,37 @@ fn draw_arrangement_diagram(
     }
 }
 
-#[test]
-#[ignore = "requires an isolated GTK display"]
-fn shared_search_filters_sources_and_guards_share() {
-    gtk::init().unwrap();
-    let _provider = install_css(&KansoSharePickerPaths::discover());
-    let line = "Window: Example (abc-123)";
-    let picker = PickerUi::new(
-        ParsedSources::parse_xdpw_stdin(line),
-        1280,
-        720,
-        60_000,
-        DesktopAppIndex::default(),
-        Rc::new(FrameRegistry {
-            areas: RefCell::new(HashMap::new()),
-        }),
-        Rc::new(RefCell::new(None)),
-    );
-    let entry = picker.borrow().search_entry.clone();
-    let share = picker.borrow().share_btn.clone();
-    assert!(entry.style_context().has_class("ku-entry"));
-    assert!(share.style_context().has_class("ku-primary"));
-    entry.set_text("unmatched");
-    assert!(!share.is_sensitive());
-    assert_eq!(picker.borrow().state.confirm_raw_line(), None);
-    entry.set_text("");
-    assert!(share.is_sensitive());
-    assert_eq!(picker.borrow().state.confirm_raw_line(), Some(line));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn shared_search_filters_sources_and_guards_share() {
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let _provider = install_css(&KansoSharePickerPaths::discover());
+        let line = "Window: Example (abc-123)";
+        let picker = PickerUi::new(
+            ParsedSources::parse_xdpw_stdin(line),
+            1280,
+            720,
+            60_000,
+            DesktopAppIndex::default(),
+            Rc::new(FrameRegistry {
+                areas: RefCell::new(HashMap::new()),
+            }),
+            Rc::new(RefCell::new(None)),
+        );
+        let entry = picker.borrow().search_entry.clone();
+        let share = picker.borrow().share_btn.clone();
+        assert!(entry.style_context().has_class("ku-entry"));
+        assert!(share.style_context().has_class("ku-primary"));
+        entry.set_text("unmatched");
+        assert!(!share.is_sensitive());
+        assert_eq!(picker.borrow().state.confirm_raw_line(), None);
+        entry.set_text("");
+        assert!(share.is_sensitive());
+        assert_eq!(picker.borrow().state.confirm_raw_line(), Some(line));
+    }
 }

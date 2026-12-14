@@ -917,6 +917,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn menu_uses_flat_choices_with_one_window_keyboard_handler() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let _style = create_provider(&KansoWindowMenuPaths::resolve());
         let rows = build_menu_rows(&ui::column(0));

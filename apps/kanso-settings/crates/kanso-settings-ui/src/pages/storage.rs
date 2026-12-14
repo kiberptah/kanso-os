@@ -486,7 +486,6 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     entry.set_text(&suggested);
     entry.set_width_chars(18);
     entry.set_hexpand(true);
-    entry.style_context().add_class("kanso-test-entry");
     input_row.pack_start(&entry, true, true, 0);
 
     let preview = Label::new(Some(&format!("/mnt/{suggested}")));

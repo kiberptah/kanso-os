@@ -38,6 +38,10 @@ each interactive window. The [exception registry](design-system/exceptions.toml)
 records custom controls, providers, compact layouts and toolkit limits. Explain why the
 shared behavior does not fit before adding a narrow exception. Run
 `python3 scripts/lint.py --only ui` to check ownership and stale entries.
+Register the exact selector for each local override, including descendant
+selectors and individual states in a comma list. Remove empty records when
+the last exception goes away. Use shared buttons with `add_action_widget`
+for GTK dialog responses so their roles and keyboard behavior stay consistent.
 
 The live loader watches user theme and GTK files, including atomic replacements.
 Changing the system palette, typography or geometry updates running clients.
@@ -340,12 +344,20 @@ Run `make test-ui-visuals` on Kanso OS with Cage, GTK3, the adw-gtk3 themes,
 Google Sans and the Kanso icon themes installed. The [runner](../scripts/test-ui-visuals.sh)
 uses private headless sessions. It checks live reloads and renders a shared
 Sound layout at 10 and 15 pt in Dark and Light. The [fixture](../apps/kanso-ui/tests/visuals.rs)
-compares pixels against [reviewed PNGs](../apps/kanso-ui/tests/golden/).
+includes an expanded disclosure, dropdown, progress bar, feedback banners
+and action roles. It compares pixels against [reviewed PNGs](../apps/kanso-ui/tests/golden/)
+and verifies that hiding only the keyboard focus mark fails each comparison.
 A mismatch writes the actual image and a difference mask under
 `build/ui-visuals/`. Inspect both. For an approved visual change, copy just
 the affected reviewed images into the golden directory and rerun. Keep
 compositor blur, wallpapers and app-specific interactions in separate
 Wayfire and application checks.
+
+Run `make test-ui-apps` for [native app interactions](../scripts/test-ui-apps.py).
+It builds the UI test binaries and runs them under private Cage sessions
+with the same four theme and text combinations. Studio runs its own preview
+matrix once. Each test checks the isolated runtime before accessing the
+profile or starting GTK. The runner reports an app with no graphical tests.
 
 ## Production checks
 

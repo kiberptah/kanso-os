@@ -264,11 +264,16 @@ fn card_icon(symbol: &str, description: &str, toast: bool) -> Button {
     button
 }
 
-fn card_action(text: &str, toast: bool) -> Button {
-    let button = ui::action_button(Button::new(), Action::Secondary);
-    button.set_focus_on_click(false);
-    button.set_can_focus(!toast);
+fn compact_action(action: Action) -> Button {
+    let button = ui::action_button(Button::new(), action);
     button.style_context().add_class("ku-compact");
+    button.set_focus_on_click(false);
+    button
+}
+
+fn card_action(text: &str, toast: bool) -> Button {
+    let button = compact_action(Action::Secondary);
+    button.set_can_focus(!toast);
     let label = ui::label(text, "kanso-caption-strong");
     label.set_ellipsize(EllipsizeMode::End);
     label.set_max_width_chars(1);
@@ -4382,8 +4387,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
 
-    let center_dnd_btn = ui::action_button(Button::new(), Action::Quiet);
-    center_dnd_btn.set_focus_on_click(false);
+    let center_dnd_btn = compact_action(Action::Quiet);
     center_dnd_btn
         .style_context()
         .add_class("kanso-notif-dnd-btn");
@@ -4402,14 +4406,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     dnd_inner.pack_start(&center_dnd_lbl, false, false, 0);
     center_dnd_btn.add(&dnd_inner);
 
-    let center_clear_btn = ui::button("Clear All", Action::Quiet);
-    center_clear_btn.style_context().add_class("ku-compact");
-    center_clear_btn.set_focus_on_click(false);
-    let center_delete_all_btn = ui::button("Delete All", Action::Destructive);
-    center_delete_all_btn
-        .style_context()
-        .add_class("ku-compact");
-    center_delete_all_btn.set_focus_on_click(false);
+    let center_clear_btn = compact_action(Action::Quiet);
+    center_clear_btn.set_label("Clear All");
+    let center_delete_all_btn = compact_action(Action::Destructive);
+    center_delete_all_btn.set_label("Delete All");
 
     header_bar.pack_start(&center_back_btn, false, false, 0);
     header_bar.pack_start(&center_title_lbl, false, false, 0);
@@ -4548,8 +4548,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-footer");
 
-    let center_archive_btn = ui::action_button(Button::new(), Action::Quiet);
-    center_archive_btn.set_focus_on_click(false);
+    let center_archive_btn = compact_action(Action::Quiet);
     center_archive_btn.set_halign(Align::End);
     let archive_inner = GtkBox::new(Orientation::Horizontal, 6);
     archive_inner.set_halign(Align::Center);
@@ -4582,8 +4581,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     footer_note
         .style_context()
         .add_class("kanso-notif-footer-note");
-    let center_footer_back_btn = ui::action_button(Button::new(), Action::Quiet);
-    center_footer_back_btn.set_focus_on_click(false);
+    let center_footer_back_btn = compact_action(Action::Quiet);
     let back_footer_inner = GtkBox::new(Orientation::Horizontal, 5);
     let back_footer_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
     back_footer_icon.set_pixel_size(13);
@@ -5248,12 +5246,20 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn toast_controls_keep_focus_outside_actions_until_reply() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let paths = KansoNotificationPaths::new(None);
         let _style = create_provider(
             &paths,
             &resolve_anchor_geometry(&load_taskbar_hints(&paths)),
         );
+        for role in [Action::Quiet, Action::Destructive, Action::Secondary] {
+            let action = compact_action(role);
+            action.set_label("Test");
+            action.show_all();
+            assert!(action.style_context().has_class("ku-compact"));
+            assert_eq!(action.preferred_height().0, 30);
+        }
         for toast in [true, false] {
             let close = card_icon("window-close-symbolic", "Dismiss", toast);
             let action = card_action("Open", toast);

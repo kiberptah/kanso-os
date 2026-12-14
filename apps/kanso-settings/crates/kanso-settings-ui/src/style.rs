@@ -537,18 +537,6 @@ spinbutton.kanso-time-spin button:hover {
     padding: 2px 7px;
 }
 
-entry.kanso-test-entry {
-    background-color: @kanso_hover;
-    color: @kanso_fg;
-    border: 1px solid @kanso_border;
-    border-radius: 8px;
-    padding: 6px 10px;
-}
-
-entry.kanso-test-entry:focus {
-    border-color: @kanso_accent;
-}
-
 button.kanso-record-btn.kanso-recording {
     background-image: none;
     background-color: @kanso_accent;

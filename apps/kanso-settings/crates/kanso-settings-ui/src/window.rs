@@ -1400,17 +1400,14 @@ mod tests {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
             return;
         }
-        if gtk::init().is_err() {
-            return;
-        }
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
 
         let app = Application::new(
             Some("org.kansoos.Settings.LayoutTest"),
             ApplicationFlags::NON_UNIQUE,
         );
-        if app.register(gtk::gio::Cancellable::NONE).is_err() {
-            return;
-        }
+        app.register(gtk::gio::Cancellable::NONE).unwrap();
         let paths = KansoPaths::from_env();
         let visible_shared = Arc::new(AtomicBool::new(false));
         let active_page_shared = Arc::new(Mutex::new("appearance".to_string()));

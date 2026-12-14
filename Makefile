@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 
-.PHONY: help lint lint-strict test-lint test-ui-visuals check-snapshot check-deps check-configs check-typography check-icons check-scripts check-changes test-chroot repo publish-repo iso clean
+.PHONY: help lint lint-strict test-lint test-ui-visuals test-ui-apps check-snapshot check-deps check-configs check-typography check-icons check-scripts check-changes test-chroot repo publish-repo iso clean
 
 help: ## Show available Kanso OS monorepo targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -16,6 +16,9 @@ lint-strict: ## Run all Tier 1 checks strictly (fails if shellcheck or PyYAML is
 
 test-ui-visuals: ## Check live GTK reloads and four shared widget visual baselines in isolation
 	bash scripts/test-ui-visuals.sh
+
+test-ui-apps: ## Check native GTK app interactions in private Dark and Light sessions at 10 and 15 pt
+	$(PYTHON) scripts/test-ui-apps.py
 
 test-lint: ## Run unit tests for scripts/lint.py
 	$(PYTHON) -m unittest discover -s scripts/tests -v

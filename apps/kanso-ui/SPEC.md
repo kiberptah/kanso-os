@@ -25,13 +25,16 @@ Keep the returned handle until the last window closes. In a GTK application
 activation callback, retain it in application state. Dropping it removes the
 screen provider and cancels its watches. For multiple windows or explicit
 configuration roots, keep one `LiveStyle::install(kanso_dir, app_css)` per
-screen and call `foundation::bind_window` once for each interactive window.
+screen and call `foundation::bind_window` for each interactive window.
+Repeated binds preserve the current focus cue and reuse the existing handlers.
 Use `with_frame` and `update_frame` for anchor-specific styling. Keep these
 callbacks cheap and avoid capturing the owning window or daemon.
 
 The loader reads installed and user colors, type, attached surfaces, shared
 components, local rules, generated geometry and frame adjustments in that
-order. It watches user theme and GTK directories, handles atomic saves and
+order. It watches the user theme directory and its `gtk-3.0` sibling. When
+a profile is missing it watches the nearest available parent until the user
+directories appear. It handles atomic saves and directory replacements and
 retains the previous provider on CSS parse failure. The runtime defaults
 come from the system skeleton. Both mode palettes and structural CSS are
 also compiled from those same files for a missing installation. New palette
@@ -51,12 +54,17 @@ repository root.
 cargo test --locked --manifest-path apps/kanso-ui/Cargo.toml
 python3 scripts/lint.py --strict
 make test-ui-visuals
+make test-ui-apps
 ```
 
 The first command works without a display. The isolated graphical tests
 verify live palette, icon and font changes, invalid input recovery, frame
 precedence and provider cleanup. Repeated renders must match the four
 reviewed references. See [visual review](../../docs/design-system.md#visual-regression-tests)
-for the update procedure. Test all consuming apps when the library changes.
+for the update procedure. Put app interaction tests in the UI crate, mark
+them `#[ignore = "requires an isolated GTK display"]` and call
+`kanso_ui::foundation::assert_isolated_session()` before GTK initialization
+or reading configuration. The app runner discovers these tests and gives
+each one a separate process. Test all consuming apps when the library changes.
 Stage each with `scripts/stage-ui-app.sh APP OUTPUT.tar.gz` and refresh the
 package release and source checksum. No gallery installation is required.

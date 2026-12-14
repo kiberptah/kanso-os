@@ -264,6 +264,7 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn overflow_actions_keep_keyboard_ownership_and_hide_when_empty() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let _style = crate::style::create_provider(
             &kanso_switcher_core::paths::KansoSwitcherPaths::new(None),

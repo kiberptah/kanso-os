@@ -1829,6 +1829,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GTK display"]
     fn gallery_interactions() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../configs/skel/.config/kanso");
@@ -1918,6 +1919,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GTK display"]
     fn sidebar_and_resizing_scrollbars() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../configs/skel/.config/kanso");

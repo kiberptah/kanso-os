@@ -100,6 +100,33 @@ fn panel_icon(symbol: &str, description: &str, size: i32, class: &str) -> Button
     button
 }
 
+fn plans_composer() -> (GtkBox, Button, Entry, Button) {
+    let composer_row = GtkBox::new(Orientation::Horizontal, 5);
+    let time_pill_btn = ui::styled(Button::with_label("To-do"), "kanso-cal-time-pill");
+    time_pill_btn.set_relief(gtk::ReliefStyle::None);
+    time_pill_btn.set_can_focus(false);
+    time_pill_btn.set_valign(Align::Center);
+    time_pill_btn
+        .style_context()
+        .add_class("kanso-micro-strong");
+    time_pill_btn.set_tooltip_text(Some("Toggle To-do / Scheduled time & duration"));
+
+    let plans_entry = ui::entry();
+    plans_entry.set_width_chars(8);
+    plans_entry.set_hexpand(true);
+    plans_entry.set_placeholder_text(Some("17:00 event or task..."));
+    plans_entry.style_context().add_class("kanso-cal-entry");
+
+    let plans_add_btn = ui::icon_button("list-add-symbolic", "Add plan");
+    plans_add_btn.set_can_focus(false);
+    plans_add_btn.set_valign(Align::Center);
+
+    composer_row.pack_start(&time_pill_btn, false, false, 0);
+    composer_row.pack_start(&plans_entry, true, true, 0);
+    composer_row.pack_end(&plans_add_btn, false, false, 0);
+    (composer_row, time_pill_btn, plans_entry, plans_add_btn)
+}
+
 fn todo_checkbox(text: &str, done: bool) -> gtk::CheckButton {
     let check = ui::checkbox(text);
     check.set_active(done);
@@ -2379,31 +2406,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         .add_class("kanso-cal-composer");
     composer_wrap.pack_start(&time_popover_revealer, false, false, 0);
 
-    let composer_row = GtkBox::new(Orientation::Horizontal, 5);
-    let time_pill_btn = ui::styled(Button::with_label("To-do"), "kanso-cal-time-pill");
-    time_pill_btn.set_relief(gtk::ReliefStyle::None);
-    time_pill_btn.set_can_focus(false);
-    time_pill_btn
-        .style_context()
-        .add_class("kanso-micro-strong");
-    time_pill_btn.set_tooltip_text(Some("Toggle To-do / Scheduled time & duration"));
-
-    let plans_entry = ui::entry();
-    plans_entry.set_width_chars(8);
-    plans_entry.set_hexpand(true);
-    plans_entry.set_placeholder_text(Some("17:00 event or task..."));
-    plans_entry.style_context().add_class("kanso-cal-entry");
-
-    let plans_add_btn = panel_icon(
-        "list-add-symbolic",
-        "Add plan",
-        14,
-        "kanso-cal-composer-add",
-    );
-
-    composer_row.pack_start(&time_pill_btn, false, false, 0);
-    composer_row.pack_start(&plans_entry, true, true, 0);
-    composer_row.pack_end(&plans_add_btn, false, false, 0);
+    let (composer_row, time_pill_btn, plans_entry, plans_add_btn) = plans_composer();
     composer_wrap.pack_start(&composer_row, false, false, 0);
     plans_view.pack_end(&composer_wrap, false, false, 0);
 
@@ -3521,8 +3524,20 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn plans_widgets_share_controls_and_preserve_user_text() {
+        kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let _style = create_provider(&KansoCalendarPaths::detect());
+        let (row, time, entry, add) = plans_composer();
+        let host = gtk::OffscreenWindow::new();
+        host.set_default_size(MENU_PANE_WIDTH_PX, 64);
+        host.add(&row);
+        host.show_all();
+        assert_eq!(add.allocated_width(), add.allocated_height());
+        assert_eq!(add.allocated_width(), 36);
+        assert!(time.allocated_height() < entry.allocated_height());
+        assert_eq!(time.valign(), Align::Center);
+        host.hide();
+
         let text = "<b>tea & coffee</b>";
         for done in [false, true] {
             let check = todo_checkbox(text, done);

@@ -2,7 +2,7 @@
 
 pkgname=kanso-flatpak
 pkgver=0.1.0
-pkgrel=13
+pkgrel=14
 pkgdesc='Kanso OS Native Flatpak & Flathub MIME/URI Handler, Acrylic Installer & Bundle Thumbnailer (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -26,7 +26,7 @@ makedepends=(
 )
 install='kanso-flatpak.install'
 source=('kanso-flatpak-src.tar.gz')
-sha256sums=('ef7e9e1db0aa3f800032fce1bc1b658f56a4bff6b03b7398e0dec16f42145390')
+sha256sums=('d5de48226d2f522ea0402623b404d72d558a7ee1904884e22613d1a5ae53ac41')
 
 prepare() {
   cd "${srcdir}/apps/kanso-flatpak"

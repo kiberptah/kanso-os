@@ -1,0 +1,1 @@
+Catch local control overrides and missing focus marks, run native GTK checks in isolated profiles, and restore compact notification actions and a square Calendar Add button. Keep live styling active across profile creation, reuse Flatpak's provider on errors and apply shared controls to Bluetooth pairing.

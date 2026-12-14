@@ -1,6 +1,7 @@
 # Reviewed native styling exceptions, keyed by application.
 # Each allow entry identifies a source path relative to the UI crate, check
-# and control or selector. Remove the entry when its implementation changes.
+# and control or selector. Each selector in a comma list is tracked separately.
+# Remove obsolete entries when their implementation changes.
 # Platform entries describe limits, never permission to bypass native checks.
 # Technical details live in custom_arch_wayland_system_plan.md under
 # Acrylic Context Menus, Popups & Tracked Tradeoffs.
@@ -12,12 +13,59 @@ browser = "Gecko and Chromium supply their own menu content. Opaque browser menu
 sandbox = "Sandboxed apps may lack access to host CSS. XWayland helper surfaces and custom renderers have separate drawing and blur rules."
 
 [kanso-calendar]
-reason = "The date grid and timer are drawn with Cairo. Compact overlays keep row actions visible. Rail icons, date navigation, timer chips and recessed digit groups must fit the fixed clock panel."
+reason = "The date grid and timer are drawn with Cairo. Compact overlays keep row actions visible. Rail icons, date navigation, timer chips, add actions and digit fields must fit the fixed clock panel."
 allow = [
-    "style.rs override button.ku-icon.kanso-cal-composer-add",
+    "style.rs override .kanso-cal-event-row.hovered button.kanso-cal-row-del",
+    "style.rs override .kanso-cal-preset-row.hovered button.kanso-cal-row-del:not(:disabled)",
+    "style.rs override .kanso-cal-rail.rail-left button.kanso-cal-rail-btn.active",
+    "style.rs override .kanso-cal-todo-row.hovered button.kanso-cal-row-del",
+    "style.rs override .kanso-cal-zone-row.hovered button.kanso-cal-row-del",
+    "style.rs override button.kanso-cal-add-dashed",
+    "style.rs override button.kanso-cal-add-dashed:hover",
+    "style.rs override button.kanso-cal-chip",
+    "style.rs override button.kanso-cal-chip.active",
+    "style.rs override button.kanso-cal-chip.active:hover",
+    "style.rs override button.kanso-cal-chip:hover",
+    "style.rs override button.kanso-cal-date-sub-btn",
+    "style.rs override button.kanso-cal-date-sub-btn:hover",
+    "style.rs override button.kanso-cal-footer-action",
+    "style.rs override button.kanso-cal-footer-action.has-plans",
+    "style.rs override button.kanso-cal-footer-action.has-plans:hover",
+    "style.rs override button.kanso-cal-footer-action:hover",
+    "style.rs override button.kanso-cal-icon-btn.active",
+    "style.rs override button.kanso-cal-icon-btn.active:hover",
+    "style.rs override button.kanso-cal-icon-btn:hover",
+    "style.rs override button.kanso-cal-nav-pill",
+    "style.rs override button.kanso-cal-nav-pill.active",
+    "style.rs override button.kanso-cal-nav-pill.active:hover",
+    "style.rs override button.kanso-cal-nav-pill.month-pill",
+    "style.rs override button.kanso-cal-nav-pill.year-pill",
+    "style.rs override button.kanso-cal-nav-pill:hover",
+    "style.rs override button.kanso-cal-rail-btn.active",
+    "style.rs override button.kanso-cal-rail-btn.active:hover",
+    "style.rs override button.kanso-cal-rail-btn:hover",
+    "style.rs override button.kanso-cal-row-del.always-visible",
+    "style.rs override button.kanso-cal-row-del.preset-del",
+    "style.rs override button.kanso-cal-row-del.preset-del:disabled",
+    "style.rs override button.kanso-cal-row-del:hover:not(:disabled)",
+    "style.rs override button.kanso-cal-seg-btn",
+    "style.rs override button.kanso-cal-seg-btn.active",
+    "style.rs override button.kanso-cal-seg-btn.active:hover",
+    "style.rs override button.kanso-cal-seg-btn:hover",
+    "style.rs override button.kanso-cal-time-pill",
+    "style.rs override button.kanso-cal-time-pill.has-time",
+    "style.rs override button.kanso-cal-time-pill.has-time:hover",
+    "style.rs override button.kanso-cal-time-pill:hover",
+    "style.rs override button.kanso-cal-today-pill",
+    "style.rs override button.kanso-cal-today-pill:hover",
+    "style.rs override button.kanso-cal-zone-result",
     "style.rs override button.ku-icon.kanso-cal-icon-btn",
     "style.rs override button.ku-icon.kanso-cal-rail-btn",
     "style.rs override button.ku-icon.kanso-cal-row-del",
+    "style.rs override entry.kanso-cal-entry",
+    "style.rs override entry.kanso-cal-hms-entry",
+    "style.rs override scrolledwindow.kanso-cal-scroll",
+    "style.rs override scrolledwindow.kanso-cal-scroll viewport",
     "window.rs compact scrollbars",
     "window.rs control kanso-cal-chip",
     "window.rs control kanso-cal-date-sub-btn",
@@ -34,11 +82,35 @@ reason = "The installer matches pixdecor titlebar buttons. External scrolling ke
 allow = [
     "dialog.rs control kanso-win-btn kanso-win-close",
     "dialog.rs control kanso-win-btn kanso-win-min",
+    "style.rs override button.kanso-win-btn",
+    "style.rs override button.kanso-win-btn.kanso-win-close",
+    "style.rs override button.kanso-win-btn.kanso-win-close:active",
+    "style.rs override button.kanso-win-btn.kanso-win-close:hover",
+    "style.rs override button.kanso-win-btn.kanso-win-min",
+    "style.rs override button.kanso-win-btn.kanso-win-min:active",
+    "style.rs override button.kanso-win-btn.kanso-win-min:hover",
+    "style.rs override button.kanso-win-btn:backdrop",
+    "style.rs override scrolledwindow.kanso-flatpak-scroller",
+    "style.rs override scrolledwindow.kanso-flatpak-scroller > viewport",
 ]
 
 [kanso-launcher]
-reason = "Compact rail, grouping and grid toggles have separate pointer and keyboard navigation. Tiles keep their drag targets and their icon cache refreshes separately from theme reload."
+reason = "Compact rail, grouping and grid toggles have separate pointer and keyboard navigation. The search icon is muted. Pinned scrollbars clear the beveled corners."
 allow = [
+    "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical",
+    "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover",
+    "style.rs override button.kanso-grid-toggle-btn",
+    "style.rs override button.kanso-grid-toggle-btn.active",
+    "style.rs override button.kanso-grid-toggle-btn.active image",
+    "style.rs override button.kanso-grid-toggle-btn:hover",
+    "style.rs override button.kanso-header-icon-btn",
+    "style.rs override button.kanso-header-icon-btn.active",
+    "style.rs override button.kanso-header-icon-btn:hover",
+    "style.rs override button.kanso-rail-btn",
+    "style.rs override button.kanso-rail-btn.active",
+    "style.rs override button.kanso-rail-btn:active",
+    "style.rs override button.kanso-rail-btn:hover",
+    "style.rs override entry.kanso-search-entry image",
     "window.rs control kanso-grid-toggle-btn",
     "window.rs control kanso-header-icon-btn",
     "window.rs control kanso-rail-btn",
@@ -47,19 +119,33 @@ allow = [
 [kanso-notifications]
 reason = "Compact overlays and miniature actions leave room for reply and dismissal. Toast stacks need a separate overflow chip. Cards retain their hover, grouping and DND states."
 allow = [
+    "style.rs override button.kanso-notif-dnd-btn",
+    "style.rs override button.kanso-notif-dnd-btn.active",
+    "style.rs override button.kanso-notif-dnd-btn:hover",
+    "style.rs override button.kanso-notif-expand-btn",
+    "style.rs override button.kanso-notif-expand-btn:hover",
+    "style.rs override button.kanso-notif-overflow-btn",
+    "style.rs override button.kanso-notif-overflow-btn:hover",
     "style.rs override button.ku-icon.kanso-notif-mini-btn",
+    "style.rs override scrolledwindow.kanso-notif-scroll",
+    "style.rs override scrolledwindow.kanso-notif-scroll viewport",
     "window.rs compact scrollbars",
     "window.rs control kanso-notif-overflow-btn kanso-micro-strong",
 ]
 
 [kanso-prompter]
 reason = "The password strength meter conveys a local credential estimate. Password entry and actions use shared controls."
+allow = [
+    "style.rs override levelbar.kanso-prompter-strength block.filled",
+    "style.rs override levelbar.kanso-prompter-strength block.filled.low",
+    "style.rs override levelbar.kanso-prompter-strength trough",
+]
 
 [kanso-settings]
-reason = "The live GTK wrapper supplies colors at theme priority. Appearance previews need a separate local provider. A hidden radio represents custom shortcuts. Digit editors sit inside a shared frame. Wallpaper swatches and selectors, undo, device states and value badges retain page-specific geometry and focus cues."
+reason = "The live GTK wrapper supplies colors at theme priority. A hidden radio represents custom shortcuts. Digit editors share a frame. Swatches, recording and validation states, font and wallpaper previews, undo, device states and value badges retain page-specific geometry and focus cues."
 allow = [
     "pages/appearance.rs control kanso-accent-circle-btn",
-    "pages/appearance.rs local CSS provider",
+    "pages/color_picker.rs control kanso-accent-circle-btn",
     "pages/language.rs control RadioButton.other_shortcut",
     "pages/mod.rs control Entry.entry",
     "pages/wallpaper.rs control kanso-wallpaper-add-tile",
@@ -69,17 +155,66 @@ allow = [
     "pages/wallpaper.rs control kanso-wallpaper-tile kanso-wallpaper-tile-btn kanso-wallpaper-gradient-tile",
     "style.rs local CSS provider",
     "style.rs override .kanso-undo-footer button.ku-button:disabled",
-    "style.rs override .ku-settings button.ku-button.kanso-display-pill-active, .ku-settings button.ku-button.kanso-btn-active",
+    "style.rs override .kanso-wallpaper-tile-wrap:hover button.kanso-wallpaper-remove-btn",
+    "style.rs override .ku-settings .kanso-value-field",
+    "style.rs override .ku-settings .kanso-value-field.kanso-value-field-focused",
+    "style.rs override .ku-settings button.ku-button.kanso-btn-active",
+    "style.rs override .ku-settings button.ku-button.kanso-display-pill-active",
     "style.rs override .ku-settings label.kanso-value-badge",
-    "style.rs override .ku-sidebar viewport, .ku-sidebar scrolledwindow, .kanso-content-pane > viewport",
-    "style.rs override button.kanso-accent-circle-btn.ku-key-target:focus, window.keyboard-focus button.kanso-accent-circle-btn:focus",
-    "style.rs override button.kanso-wallpaper-add-tile.ku-key-target:focus, window.keyboard-focus button.kanso-wallpaper-add-tile:focus",
-    "style.rs override button.kanso-wallpaper-tile-btn.ku-key-target:focus, window.keyboard-focus button.kanso-wallpaper-tile-btn:focus",
+    "style.rs override .ku-sidebar scrolledwindow",
+    "style.rs override .ku-sidebar viewport",
+    "style.rs override button.kanso-accent-circle-btn",
+    "style.rs override button.kanso-accent-circle-btn.ku-key-target:focus",
+    "style.rs override button.kanso-accent-circle-btn:active",
+    "style.rs override button.kanso-accent-circle-btn:checked",
+    "style.rs override button.kanso-accent-circle-btn:focus",
+    "style.rs override button.kanso-accent-circle-btn:hover",
+    "style.rs override button.kanso-font-btn:disabled",
+    "style.rs override button.kanso-font-btn:disabled image",
+    "style.rs override button.kanso-font-btn:disabled label",
+    "style.rs override button.kanso-font-btn:disabled:checked",
+    "style.rs override button.kanso-font-btn:disabled:hover",
+    "style.rs override button.kanso-record-btn.kanso-recording",
+    "style.rs override button.kanso-wallpaper-add-tile",
+    "style.rs override button.kanso-wallpaper-add-tile.ku-key-target:focus",
+    "style.rs override button.kanso-wallpaper-add-tile:active",
+    "style.rs override button.kanso-wallpaper-add-tile:hover",
+    "style.rs override button.kanso-wallpaper-add-tile:hover image",
+    "style.rs override button.kanso-wallpaper-add-tile:hover label",
+    "style.rs override button.kanso-wallpaper-nav-btn",
+    "style.rs override button.kanso-wallpaper-nav-btn:hover",
+    "style.rs override button.kanso-wallpaper-remove-btn",
+    "style.rs override button.kanso-wallpaper-remove-btn:focus",
+    "style.rs override button.kanso-wallpaper-remove-btn:hover",
+    "style.rs override button.kanso-wallpaper-tile-btn",
+    "style.rs override button.kanso-wallpaper-tile-btn.ku-key-target:focus",
+    "style.rs override button.kanso-wallpaper-tile-btn:active",
+    "style.rs override button.kanso-wallpaper-tile-btn:checked",
+    "style.rs override button.kanso-wallpaper-tile-btn:focus",
+    "style.rs override button.kanso-wallpaper-tile-btn:hover",
     "style.rs override button.ku-button.kanso-sound-mute-active",
     "style.rs override button.ku-button.kanso-sound-template-btn",
+    "style.rs override entry.kanso-hex-invalid",
+    "style.rs override entry.kanso-hex-invalid:focus",
+    "style.rs override entry.kanso-value-field-entry",
+    "style.rs override entry.kanso-value-field-entry:disabled",
+    "style.rs override entry.kanso-value-field-entry:focus",
+    "style.rs override entry.kanso-value-field-entry:hover",
     "style.rs override progressbar progress",
-    "style.rs override spinbutton.ku-entry, .ku-settings .kanso-value-field",
-    "style.rs override spinbutton.ku-entry:focus, .ku-settings .kanso-value-field.kanso-value-field-focused",
+    "style.rs override scrolledwindow.kanso-font-scroll",
+    "style.rs override scrolledwindow.kanso-font-scroll > viewport",
+    "style.rs override scrolledwindow.kanso-wallpaper-scroller",
+    "style.rs override scrolledwindow.kanso-wallpaper-scroller > viewport",
+    "style.rs override spinbutton.kanso-time-spin",
+    "style.rs override spinbutton.kanso-time-spin button",
+    "style.rs override spinbutton.kanso-time-spin button:hover",
+    "style.rs override spinbutton.kanso-time-spin entry",
+    "style.rs override spinbutton.kanso-time-spin:focus-within",
+    "style.rs override spinbutton.ku-entry",
+    "style.rs override spinbutton.ku-entry:focus",
+    "style.rs override window.keyboard-focus button.kanso-accent-circle-btn:focus",
+    "style.rs override window.keyboard-focus button.kanso-wallpaper-add-tile:focus",
+    "style.rs override window.keyboard-focus button.kanso-wallpaper-tile-btn:focus",
 ]
 
 [kanso-share-picker]
@@ -87,6 +222,14 @@ reason = "The portal picker has a close-only header, view tabs and an independen
 allow = [
     "picker.rs control kanso-share-close-btn",
     "picker.rs control kanso-share-tab-btn",
+    "style.rs override button.kanso-share-close-btn",
+    "style.rs override button.kanso-share-close-btn:active",
+    "style.rs override button.kanso-share-close-btn:hover",
+    "style.rs override button.kanso-share-tab-btn",
+    "style.rs override button.kanso-share-tab-btn.active",
+    "style.rs override button.kanso-share-tab-btn:hover",
+    "style.rs override scrolledwindow.kanso-share-scroll",
+    "style.rs override scrolledwindow.kanso-share-scroll > viewport",
 ]
 
 [kanso-studio]
@@ -98,8 +241,8 @@ allow = [
     "main.rs control RadioButton.dark",
     "main.rs control RadioButton.light",
     "main.rs local CSS provider",
-    "pages.rs override list.ku-choices row:selected",
     "pages.rs override list.ku-choices row",
+    "pages.rs override list.ku-choices row:selected",
     "studio-dark.css override gallery comparisons",
     "studio.css literal .coast-scene",
     "studio.css literal .feedback-alert.tone-info",
@@ -117,19 +260,60 @@ allow = [
 ]
 
 [kanso-switcher]
-reason = "Preview tiles carry live Wayland buffers. Preserve 18 px vertical and 8 px horizontal scrollbar space for centered thumbs at fixed panel sizes. Both use shared drag behavior."
+reason = "Preview tiles carry live Wayland buffers. The navigation buttons track overflow. Preserve 18 px vertical and 8 px horizontal scrollbar space for centered thumbs at fixed panel sizes. Both use shared drag behavior."
+allow = [
+    "style.rs override .kanso-switcher-scroll scrollbar.horizontal",
+    "style.rs override .kanso-switcher-scroll scrollbar.horizontal slider",
+    "style.rs override .kanso-switcher-scroll scrollbar.horizontal trough",
+    "style.rs override .kanso-vswitcher-frame.scrolling button.kanso-vswitcher-nav-btn",
+    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical",
+    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical slider",
+    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical trough",
+    "style.rs override button.kanso-switcher-nav-btn",
+    "style.rs override button.kanso-switcher-nav-btn.empty",
+    "style.rs override button.kanso-vswitcher-nav-btn",
+    "style.rs override button.kanso-vswitcher-nav-btn.empty",
+]
 
 [kanso-volume]
 reason = "The output drawer previews a keyboard choice separately from the active device. Muted audio keeps its level. Margins clear the bevel and seam."
 allow = [
+    "style.rs override button.kanso-volume-mic-btn.muted",
+    "style.rs override button.kanso-volume-mic-btn.muted:hover",
+    "style.rs override button.kanso-volume-mute-btn.muted",
+    "style.rs override button.kanso-volume-mute-btn.muted:hover",
     "style.rs override button.ku-button.kanso-volume-output-btn",
     "style.rs override button.ku-button.kanso-volume-output-btn.expanded",
     "style.rs override button.ku-button.kanso-volume-output-btn:disabled",
     "style.rs override button.ku-choice.kanso-volume-output-row",
     "style.rs override button.ku-choice.output-cursor",
     "style.rs override button.ku-choice.output-cursor:dir(rtl)",
+    "style.rs override scale.kanso-volume-slider marks indicator",
     "style.rs override scale.ku-scale.kanso-volume-slider.muted contents trough highlight",
+    "style.rs override scrolledwindow.kanso-volume-output-scroll",
+    "style.rs override scrolledwindow.kanso-volume-output-scroll scrollbar",
+    "style.rs override scrolledwindow.kanso-volume-output-scroll scrollbar:hover",
+    "style.rs override scrolledwindow.kanso-volume-output-scroll viewport",
+    "style.rs override scrolledwindow.kanso-volume-scroll",
+    "style.rs override scrolledwindow.kanso-volume-scroll scrollbar",
+    "style.rs override scrolledwindow.kanso-volume-scroll scrollbar:hover",
+    "style.rs override scrolledwindow.kanso-volume-scroll viewport",
 ]
 
 [kanso-window-menu]
 reason = "Flat choice rows follow compositor actions. Keep the compact width, active keyboard row and destructive Close hover."
+allow = [
+    "style.rs override button.kanso-wmenu-item",
+    "style.rs override button.kanso-wmenu-item-danger.kb-selected",
+    "style.rs override button.kanso-wmenu-item-danger.kb-selected .kanso-wmenu-item-icon",
+    "style.rs override button.kanso-wmenu-item-danger:active",
+    "style.rs override button.kanso-wmenu-item-danger:hover",
+    "style.rs override button.kanso-wmenu-item-danger:hover .kanso-wmenu-item-icon",
+    "style.rs override button.kanso-wmenu-item.kb-selected",
+    "style.rs override button.kanso-wmenu-item.kb-selected .kanso-wmenu-item-icon",
+    "style.rs override button.kanso-wmenu-item:disabled",
+    "style.rs override button.kanso-wmenu-item:disabled.kb-selected",
+    "style.rs override button.kanso-wmenu-item:disabled:hover",
+    "style.rs override button.kanso-wmenu-item:hover",
+    "style.rs override button.kanso-wmenu-item:hover .kanso-wmenu-item-icon",
+]
