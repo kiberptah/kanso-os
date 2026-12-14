@@ -231,7 +231,7 @@ button.kanso-wallpaper-tile-btn:focus {
     outline: none;
     padding: 0;
     margin: 0;
-    border-radius: 10px;
+    border-radius: 8px;
 }
 
 button.kanso-wallpaper-tile-btn.ku-key-target:focus,
@@ -240,8 +240,8 @@ window.keyboard-focus button.kanso-wallpaper-tile-btn:focus {
 }
 
 button.kanso-wallpaper-remove-btn {
-    min-width: 22px;
-    min-height: 22px;
+    min-width: 20px;
+    min-height: 20px;
     padding: 0;
     margin: 0;
     border-radius: 999px;
@@ -269,9 +269,9 @@ button.kanso-wallpaper-add-tile {
     background-color: @kanso_control_bg;
     background-image: none;
     border: 1px dashed @kanso_border_hi;
-    border-radius: 10px;
+    border-radius: 8px;
     box-shadow: none;
-    padding: 8px;
+    padding: 6px;
     transition: background-color 140ms ease-out, border-color 140ms ease-out;
 }
 

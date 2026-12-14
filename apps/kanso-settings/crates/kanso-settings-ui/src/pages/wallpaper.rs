@@ -25,12 +25,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-const TILE_WIDTH: i32 = 186;
-const TILE_HEIGHT: i32 = 108;
-const TILE_SPACING: i32 = 10;
+const TILE_WIDTH: i32 = 124;
+const TILE_HEIGHT: i32 = 72;
+const TILE_SPACING: i32 = 8;
 const WHEEL_SCROLL_STEP_PX: f64 = 72.0;
-const DECODE_MAX_WIDTH: i32 = 384;
-const DECODE_MAX_HEIGHT: i32 = 240;
+const DECODE_MAX_WIDTH: i32 = 256;
+const DECODE_MAX_HEIGHT: i32 = 160;
 
 #[derive(Clone)]
 struct CachedWallpaper {
@@ -814,8 +814,8 @@ where
         rm.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
         rm.set_halign(Align::End);
         rm.set_valign(Align::Start);
-        rm.set_margin_top(6);
-        rm.set_margin_end(6);
+        rm.set_margin_top(4);
+        rm.set_margin_end(4);
         rm.set_tooltip_text(Some("Remove from saved wallpapers"));
         rm.set_no_show_all(true);
         rm.set_visible(!entry.builtin && !is_initially_active);
@@ -823,7 +823,7 @@ where
             a.set_name(&format!("Remove {}", entry.label));
         }
         let icon = Image::from_icon_name(Some("window-close-symbolic"), gtk::IconSize::Menu);
-        icon.set_pixel_size(12);
+        icon.set_pixel_size(11);
         icon.show();
         rm.set_image(Some(&icon));
         rm.set_always_show_image(true);
@@ -857,16 +857,16 @@ where
         a.set_name("Add image");
     }
 
-    let inner = GtkBox::new(Orientation::Vertical, 6);
+    let inner = GtkBox::new(Orientation::Vertical, 4);
     inner.set_halign(Align::Center);
     inner.set_valign(Align::Center);
 
-    let icon = Image::from_icon_name(Some("list-add-symbolic"), gtk::IconSize::LargeToolbar);
-    icon.set_pixel_size(20);
+    let icon = Image::from_icon_name(Some("list-add-symbolic"), gtk::IconSize::Button);
+    icon.set_pixel_size(16);
     icon.style_context().add_class("kanso-muted");
 
     let lbl = Label::new(Some("Add image"));
-    lbl.style_context().add_class("kanso-body-medium");
+    lbl.style_context().add_class("kanso-caption");
     lbl.style_context().add_class("kanso-muted");
 
     inner.pack_start(&icon, false, false, 0);
@@ -1059,7 +1059,7 @@ fn draw_gallery_tile(
         return;
     }
     let inset = if is_active { 1.5 } else { 0.5 };
-    let radius = 10.0;
+    let radius = 8.0;
     let bg = lookup_rgba(area, "kanso_bg_recessed", (0.14, 0.14, 0.14, 1.0));
     let border = lookup_rgba(area, "kanso_border", (1.0, 1.0, 1.0, 0.12));
     let border_hi = lookup_rgba(area, "kanso_border_hi", (1.0, 1.0, 1.0, 0.24));
@@ -1094,7 +1094,7 @@ fn draw_gallery_tile(
     let _ = cr.fill();
 
     // Caption text inside bottom scrim
-    let pad_x = 10.0;
+    let pad_x = 8.0;
     cr.select_font_face(
         "Sans",
         cairo::FontSlant::Normal,
@@ -1104,9 +1104,9 @@ fn draw_gallery_tile(
             cairo::FontWeight::Normal
         },
     );
-    cr.set_font_size(12.0);
+    cr.set_font_size(11.0);
     let shown = truncate_for_width(cr, label, (w - pad_x * 2.0).max(20.0));
-    let baseline_y = (h - 10.0).max(16.0);
+    let baseline_y = (h - 7.0).max(14.0);
 
     cr.move_to(pad_x, baseline_y + 1.0);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
@@ -1118,9 +1118,9 @@ fn draw_gallery_tile(
 
     // Active accent checkmark badge in top-right corner
     if is_active {
-        let badge_r = 10.0;
-        let cx = w - 16.0;
-        let cy = 16.0;
+        let badge_r = 8.0;
+        let cx = w - 13.0;
+        let cy = 13.0;
         cr.arc(cx, cy + 1.0, badge_r + 1.0, 0.0, 2.0 * PI);
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.32);
         let _ = cr.fill();
@@ -1130,12 +1130,12 @@ fn draw_gallery_tile(
         let _ = cr.fill();
 
         cr.set_source_rgba(accent_fg.0, accent_fg.1, accent_fg.2, 1.0);
-        cr.set_line_width(2.0);
+        cr.set_line_width(1.8);
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
-        cr.move_to(cx - 4.0, cy + 0.3);
-        cr.line_to(cx - 1.2, cy + 3.1);
-        cr.line_to(cx + 4.3, cy - 2.9);
+        cr.move_to(cx - 3.2, cy + 0.2);
+        cr.line_to(cx - 1.0, cy + 2.5);
+        cr.line_to(cx + 3.4, cy - 2.3);
         let _ = cr.stroke();
     }
 
