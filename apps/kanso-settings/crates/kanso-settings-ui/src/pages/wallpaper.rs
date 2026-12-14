@@ -190,10 +190,7 @@ where
         Rc::new(RefCell::new(HashMap::new()));
     let inflight: Rc<RefCell<HashSet<PathBuf>>> = Rc::new(RefCell::new(HashSet::new()));
 
-    let section = make_section(
-        "Wallpaper",
-        Some("Desktop and lock screen share the same image. Drop an image here to apply it."),
-    );
+    let section = make_section("Wallpaper", None);
 
     // ── Single-Line Scrollable Wallpaper Strip ──────────────────────
     let presets_row = kanso_ui::styled(
@@ -323,8 +320,7 @@ where
     let tile_handles: Rc<RefCell<Vec<TileHandle>>> = Rc::new(RefCell::new(Vec::new()));
 
     // ── Image Fit Row ───────────────────────────────────────────────
-    let (custom_row, fit_ctrl) =
-        make_setting_row("Image Fit", "How the wallpaper scales to your display.");
+    let (custom_row, fit_ctrl) = make_setting_row("Image Fit", "");
     fit_ctrl.set_spacing(4);
     let mut fit_buttons: Vec<(WallpaperFit, Button)> = Vec::new();
     for fit in WallpaperFit::ALL {
