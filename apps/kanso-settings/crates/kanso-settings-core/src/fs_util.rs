@@ -6,11 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Atomically writes UTF-8 content to `path` via a sibling temporary file + rename.
-///
-/// Wayfire watches `~/.config` with `IN_MOVED_TO` and `IN_CLOSE_WRITE`, so an atomic
-/// rename triggers a clean live reload without risking partial-file reads.
-pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+/// Atomically writes raw bytes to `path` via a sibling temporary file + rename.
+pub fn write_atomic_bytes(path: &Path, content: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
@@ -29,6 +26,14 @@ pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
         return Err(err);
     }
     Ok(())
+}
+
+/// Atomically writes UTF-8 content to `path` via a sibling temporary file + rename.
+///
+/// Wayfire watches `~/.config` with `IN_MOVED_TO` and `IN_CLOSE_WRITE`, so an atomic
+/// rename triggers a clean live reload without risking partial-file reads.
+pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
+    write_atomic_bytes(path, content.as_bytes())
 }
 
 /// Plans or applies a file write, returning a concise human-readable action entry.

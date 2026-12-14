@@ -2898,15 +2898,58 @@ fn apply_appearance_pipeline(
         }
     }
 
-    // 4c. Keep Hyprlock palette, blur tuning, accent check_color, and default wallpaper synced
-    let mut swapped_default_wallpaper = mode_switch;
+    // 4c. Keep Hyprlock palette, blur tuning, accent check_color, and default/gradient wallpaper synced
+    let mut swapped_wallpaper: Option<PathBuf> = if mode_switch {
+        Some(paths.default_wallpaper(cfg.mode == ThemeMode::Dark))
+    } else {
+        None
+    };
     let hyprlock_path = paths.hyprlock_conf();
     if hyprlock_path.is_file() {
         let existing_hypr = fs::read_to_string(&hyprlock_path)?;
-        let (next_hypr, swapped) = sync_hyprlock_conf(&existing_hypr, &cfg, paths, mode_switch);
-        swapped_default_wallpaper = swapped;
+        let (next_hypr, swapped_path) =
+            sync_hyprlock_conf_with_target(&existing_hypr, &cfg, paths, mode_switch);
+        swapped_wallpaper = swapped_path;
         if next_hypr != existing_hypr || mode_switch {
             actions.push(write_or_plan(&hyprlock_path, &next_hypr, dry_run)?);
+        }
+    }
+
+    // 4d. If the active wallpaper is Kanso's generated Gradient wallpaper, keep its PNG
+    //     in sync with the active mode and accent color (preserving each mode's seed).
+    let active_wall_after = swapped_wallpaper
+        .clone()
+        .unwrap_or_else(|| read_current_wallpaper(paths));
+    if crate::wallpaper::is_gradient_wallpaper(paths, &active_wall_after) {
+        let lib = crate::wallpaper::WallpaperLibrary::load(paths);
+        let seed = lib.gradient.for_mode(cfg.mode).seed;
+        let (grad_path, rendered) = crate::wallpaper::ensure_gradient_wallpaper(
+            paths,
+            cfg.mode,
+            cfg.active_accent(),
+            seed,
+            false,
+            dry_run,
+        )?;
+        if rendered {
+            if dry_run {
+                actions.push(format!(
+                    "[DRY-RUN] generate {} gradient wallpaper {} (seed={seed:#x}, accent={})",
+                    cfg.mode.as_str(),
+                    grad_path.display(),
+                    cfg.active_accent().to_hex()
+                ));
+            } else {
+                actions.push(format!(
+                    "[GENERATED] {} (mode={}, seed={seed:#x}, accent={})",
+                    grad_path.display(),
+                    cfg.mode.as_str(),
+                    cfg.active_accent().to_hex()
+                ));
+            }
+            swapped_wallpaper = Some(grad_path);
+        } else if swapped_wallpaper.is_some() {
+            swapped_wallpaper = Some(grad_path);
         }
     }
 
@@ -2966,7 +3009,6 @@ fn apply_appearance_pipeline(
     }
 
     // 6. All file writes are complete — now notify live GTK/portal, shell daemons, wallpaper & Wayfire IPC
-    let default_wall = paths.default_wallpaper(cfg.mode == ThemeMode::Dark);
     let notify_settings_daemon =
         mode_switch && env::var("KANSO_SETTINGS_INTERNAL").as_deref() != Ok("1");
 
@@ -2996,12 +3038,12 @@ fn apply_appearance_pipeline(
         if notify_settings_daemon {
             actions.push("[DRY-RUN] exec kanso-settings reload".to_string());
         }
-        if swapped_default_wallpaper {
+        if let Some(ref target_wall) = swapped_wallpaper {
             let fit = crate::wallpaper::read_wallpaper_fit(paths);
             let fill_color = crate::wallpaper::fill_color_hex_for_mode(cfg.mode);
             actions.push(format!(
                 "[DRY-RUN] exec awww img {} --resize {} --fill-color {fill_color} --transition-type fade --transition-duration 0.35 --transition-fps 60",
-                default_wall.display(),
+                target_wall.display(),
                 fit.awww_arg()
             ));
         }
@@ -3050,8 +3092,8 @@ fn apply_appearance_pipeline(
         }
         dispatch_shell_reloads_parallel(&reload_bins);
 
-        if swapped_default_wallpaper {
-            let wp_str = default_wall.display().to_string();
+        if let Some(ref target_wall) = swapped_wallpaper {
+            let wp_str = target_wall.display().to_string();
             let fit = crate::wallpaper::read_wallpaper_fit(paths);
             let fill_color = crate::wallpaper::fill_color_hex_for_mode(cfg.mode);
             crate::wallpaper::spawn_awww_img(&wp_str, fit, fill_color);
@@ -4335,20 +4377,31 @@ pub fn sync_kvantum_opacity_kvconfig(text: &str, reduce_pct: u32) -> String {
 }
 
 /// Synchronizes `hyprlock.conf` palette, Acrylic blur parameters, accent `check_color`,
-/// and (on mode switches when using a built-in default wallpaper) background `path`.
-/// Returns `(updated_text, swapped_default_wallpaper)`.
+/// and (on mode switches when using a built-in default or generated gradient wallpaper)
+/// background `path`. Returns `(updated_text, swapped_default_wallpaper)`.
 pub fn sync_hyprlock_conf(
     text: &str,
     cfg: &AcrylicConfig,
     paths: &KansoPaths,
     swap_default_wallpaper: bool,
 ) -> (String, bool) {
+    let (updated, swapped) =
+        sync_hyprlock_conf_with_target(text, cfg, paths, swap_default_wallpaper);
+    (updated, swapped.is_some())
+}
+
+fn sync_hyprlock_conf_with_target(
+    text: &str,
+    cfg: &AcrylicConfig,
+    paths: &KansoPaths,
+    swap_default_wallpaper: bool,
+) -> (String, Option<PathBuf>) {
     let default_dark = paths.default_wallpaper(true).display().to_string();
     let default_light = paths.default_wallpaper(false).display().to_string();
-    let target_wall = paths
-        .default_wallpaper(cfg.mode == ThemeMode::Dark)
-        .display()
-        .to_string();
+    let grad_dark = paths.gradient_wallpaper(true);
+    let grad_light = paths.gradient_wallpaper(false);
+    let grad_dark_str = grad_dark.display().to_string();
+    let grad_light_str = grad_light.display().to_string();
 
     let mut current_wall = String::new();
     for line in text.lines() {
@@ -4360,12 +4413,22 @@ pub fn sync_hyprlock_conf(
             }
         }
     }
+    let is_grad_wall = current_wall == grad_dark_str
+        || current_wall == grad_light_str
+        || crate::wallpaper::is_gradient_wallpaper(paths, Path::new(&current_wall));
     let is_default_wall = current_wall.is_empty()
         || current_wall == default_dark
         || current_wall == default_light
         || current_wall == "/usr/share/backgrounds/kanso/kanso-dark.png"
         || current_wall == "/usr/share/backgrounds/kanso/kanso-light.png";
-    let should_swap_wall = swap_default_wallpaper && is_default_wall;
+
+    let target_wall_path = if is_grad_wall {
+        paths.gradient_wallpaper(cfg.mode == ThemeMode::Dark)
+    } else {
+        paths.default_wallpaper(cfg.mode == ThemeMode::Dark)
+    };
+    let target_wall = target_wall_path.display().to_string();
+    let should_swap_wall = swap_default_wallpaper && (is_grad_wall || is_default_wall);
 
     let active_mat = *cfg.active_material();
     let bg_alpha = quantize_2dp(active_mat.surface_opacity);
@@ -4428,7 +4491,14 @@ pub fn sync_hyprlock_conf(
     if !rendered.ends_with('\n') {
         rendered.push('\n');
     }
-    (rendered, should_swap_wall)
+    (
+        rendered,
+        if should_swap_wall {
+            Some(target_wall_path)
+        } else {
+            None
+        },
+    )
 }
 
 /// Renders the default Acrylic design tokens CSS for `mode` directly from
@@ -6876,5 +6946,74 @@ mod tests {
         assert!(idx_wf < idx_tokens_ptr);
         assert!(idx_light_tok < idx_tokens_ptr);
         assert!(idx_tokens_ptr < idx_state);
+    }
+
+    #[test]
+    fn theme_switch_and_accent_change_sync_separate_gradient_wallpapers() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path().join("home"), tmp.path().join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.hyprlock_conf().parent().unwrap()).unwrap();
+        fs::write(paths.theme_state(), "dark\n").unwrap();
+        fs::write(paths.wayfire_ini(), "[blur]\n[pixdecor]\n[scale]\n").unwrap();
+        fs::write(
+            paths.hyprlock_conf(),
+            "background {\n    path = /usr/share/backgrounds/kanso/kanso-dark.png\n}\n",
+        )
+        .unwrap();
+
+        let dark_accent = RgbaColor::from_hex_str("#ed1f4d").unwrap();
+        let (grad_dark, _) = crate::wallpaper::apply_gradient_wallpaper(
+            &paths,
+            ThemeMode::Dark,
+            dark_accent,
+            777,
+            crate::wallpaper::WallpaperFit::Crop,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(read_current_wallpaper(&paths), grad_dark);
+
+        // Switching to Light swaps hyprlock to wallpaper-gradient-light.png and preserves Dark's seed.
+        switch_theme_mode(&paths, ThemeMode::Light, false).unwrap();
+        let grad_light = paths.gradient_wallpaper(false);
+        assert_eq!(read_current_wallpaper(&paths), grad_light);
+        assert!(grad_light.is_file());
+        let lib = crate::wallpaper::WallpaperLibrary::load(&paths);
+        assert_eq!(lib.gradient.dark.seed, 777);
+        assert_eq!(
+            lib.gradient.light.seed,
+            crate::wallpaper::DEFAULT_GRADIENT_SEED_LIGHT
+        );
+
+        // Changing Light accent regenerates Light's gradient PNG with the same seed and leaves Dark untouched.
+        let mut light_cfg = load_acrylic_config(&paths);
+        light_cfg.apply_accent_preset(AccentPreset::Cobalt);
+        let actions = apply_acrylic_config(&paths, &light_cfg, false).unwrap();
+        assert!(actions.iter().any(|a| a.contains("[GENERATED]")));
+        let lib_after = crate::wallpaper::WallpaperLibrary::load(&paths);
+        assert_eq!(lib_after.gradient.dark.seed, 777);
+        assert_eq!(
+            lib_after.gradient.dark.rendered_accent.as_deref(),
+            Some("#ed1f4d")
+        );
+        assert_eq!(
+            lib_after.gradient.light.seed,
+            crate::wallpaper::DEFAULT_GRADIENT_SEED_LIGHT
+        );
+        assert_eq!(
+            lib_after.gradient.light.rendered_accent.as_deref(),
+            Some(
+                AccentPreset::Cobalt
+                    .light_hex()
+                    .to_ascii_lowercase()
+                    .as_str()
+            )
+        );
+
+        // Switching back to Dark restores wallpaper-gradient-dark.png with Dark's exact seed.
+        switch_theme_mode(&paths, ThemeMode::Dark, false).unwrap();
+        assert_eq!(read_current_wallpaper(&paths), grad_dark);
     }
 }

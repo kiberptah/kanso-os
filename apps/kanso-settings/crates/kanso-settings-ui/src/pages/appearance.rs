@@ -19,7 +19,10 @@ use kanso_settings_core::acrylic::{
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
-use kanso_settings_core::wallpaper::{apply_wallpaper_with_fit, read_wallpaper_fit, WallpaperFit};
+use kanso_settings_core::wallpaper::{
+    apply_wallpaper_with_fit, ensure_gradient_wallpaper, is_gradient_wallpaper, read_wallpaper_fit,
+    GradientWallpaperState, WallpaperFit, WallpaperLibrary,
+};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,6 +33,7 @@ struct AppearanceSnapshot {
     acrylic: AcrylicConfig,
     wallpaper: PathBuf,
     wallpaper_fit: WallpaperFit,
+    gradient: GradientWallpaperState,
 }
 
 struct AppearanceHandles {
@@ -95,14 +99,17 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let state = Rc::new(RefCell::new(load_acrylic_config(&paths)));
     let wallpaper_state = Rc::new(RefCell::new(read_current_wallpaper(&paths)));
     let wallpaper_fit_state = Rc::new(RefCell::new(read_wallpaper_fit(&paths)));
+    let gradient_state = Rc::new(RefCell::new(WallpaperLibrary::load(&paths).gradient));
     let snapshot_now = {
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
+        let gradient_state = gradient_state.clone();
         Rc::new(move || AppearanceSnapshot {
             acrylic: state.borrow().clone(),
             wallpaper: wallpaper_state.borrow().clone(),
             wallpaper_fit: *wallpaper_fit_state.borrow(),
+            gradient: gradient_state.borrow().clone(),
         })
     };
     let history = Rc::new(RefCell::new(UndoStack::new(snapshot_now())));
@@ -295,12 +302,20 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let wallpaper_section = {
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
+        let gradient_state = gradient_state.clone();
         let record_history_now = record_history_now.clone();
-        wallpaper::build_wallpaper_section(paths.clone(), footer.clone(), move |wp, fit| {
-            *wallpaper_state.borrow_mut() = wp.to_path_buf();
-            *wallpaper_fit_state.borrow_mut() = fit;
-            record_history_now();
-        })
+        wallpaper::build_wallpaper_section(
+            paths.clone(),
+            initial.mode,
+            initial.active_accent(),
+            footer.clone(),
+            move |wp, fit, grad| {
+                *wallpaper_state.borrow_mut() = wp.to_path_buf();
+                *wallpaper_fit_state.borrow_mut() = fit;
+                *gradient_state.borrow_mut() = grad;
+                record_history_now();
+            },
+        )
     };
     body.pack_start(&wallpaper_section.section, false, false, 0);
 
@@ -762,6 +777,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
+        let gradient_state = gradient_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
@@ -771,9 +787,20 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             let prev_acrylic = state.borrow().clone();
             let prev_wallpaper = wallpaper_state.borrow().clone();
             let prev_fit = *wallpaper_fit_state.borrow();
+            let prev_gradient = gradient_state.borrow().clone();
             let acrylic_changed = prev_acrylic != target.acrylic;
             let switched = target.acrylic.mode != prev_acrylic.mode;
+            let gradient_changed = prev_gradient != target.gradient;
             let mut wallpaper_err: Option<String> = None;
+
+            // Restore persisted gradient seeds first so mode switches or gradient re-renders
+            // use the snapshot's exact seed for both Dark and Light modes.
+            if gradient_changed {
+                let mut lib = WallpaperLibrary::load(&paths);
+                lib.gradient = target.gradient.clone();
+                let _ = lib.save(&paths, false);
+                *gradient_state.borrow_mut() = target.gradient.clone();
+            }
 
             if acrylic_changed {
                 *state.borrow_mut() = target.acrylic.clone();
@@ -783,34 +810,53 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 sync_widgets_from_state(&handles, &target.acrylic, &suppress);
             }
 
-            if switched {
-                if read_current_wallpaper(&paths) != target.wallpaper
-                    || read_wallpaper_fit(&paths) != target.wallpaper_fit
-                {
-                    if let Err(err) = apply_wallpaper_with_fit(
-                        &paths,
-                        &target.wallpaper,
-                        target.wallpaper_fit,
-                        false,
-                    ) {
-                        wallpaper_err = Some(err.to_string());
-                    }
+            let target_is_gradient = is_gradient_wallpaper(&paths, &target.wallpaper);
+            let need_gradient_rerender = target_is_gradient
+                && (gradient_changed
+                    || !target.wallpaper.is_file()
+                    || prev_acrylic.active_accent() != target.acrylic.active_accent());
+            if need_gradient_rerender {
+                let target_mode = target.acrylic.mode;
+                let seed = target.gradient.for_mode(target_mode).seed;
+                if let Err(err) = ensure_gradient_wallpaper(
+                    &paths,
+                    target_mode,
+                    target.acrylic.active_accent(),
+                    seed,
+                    true,
+                    false,
+                ) {
+                    wallpaper_err = Some(err.to_string());
                 }
-                if wallpaper_err.is_none() {
-                    *wallpaper_state.borrow_mut() = target.wallpaper.clone();
-                    *wallpaper_fit_state.borrow_mut() = target.wallpaper_fit;
-                    wallpaper_section.sync(&target.wallpaper, target.wallpaper_fit);
-                }
-            } else if prev_wallpaper != target.wallpaper || prev_fit != target.wallpaper_fit {
+            }
+
+            let need_wallpaper_apply = need_gradient_rerender
+                || prev_wallpaper != target.wallpaper
+                || prev_fit != target.wallpaper_fit
+                || (switched
+                    && (read_current_wallpaper(&paths) != target.wallpaper
+                        || read_wallpaper_fit(&paths) != target.wallpaper_fit));
+
+            if wallpaper_err.is_none() && need_wallpaper_apply {
                 if let Err(err) =
                     apply_wallpaper_with_fit(&paths, &target.wallpaper, target.wallpaper_fit, false)
                 {
                     wallpaper_err = Some(err.to_string());
-                } else {
-                    *wallpaper_state.borrow_mut() = target.wallpaper.clone();
-                    *wallpaper_fit_state.borrow_mut() = target.wallpaper_fit;
-                    wallpaper_section.sync(&target.wallpaper, target.wallpaper_fit);
                 }
+            }
+
+            if wallpaper_err.is_none() {
+                *wallpaper_state.borrow_mut() = target.wallpaper.clone();
+                *wallpaper_fit_state.borrow_mut() = target.wallpaper_fit;
+                let fresh_grad = WallpaperLibrary::load(&paths).gradient;
+                *gradient_state.borrow_mut() = fresh_grad.clone();
+                wallpaper_section.sync(
+                    &target.wallpaper,
+                    target.wallpaper_fit,
+                    target.acrylic.mode,
+                    target.acrylic.active_accent(),
+                    Some(&fresh_grad),
+                );
             }
 
             schedule_refocus_own_window();
@@ -1326,6 +1372,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     for (btn, preset) in swatch_buttons {
         let state = state.clone();
         let handles = handles.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
@@ -1345,6 +1392,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             for da in &handles.swatch_areas {
                 da.queue_draw();
             }
+            wallpaper_section.sync_theme(next.mode, next.active_accent());
             suppress.set(false);
             schedule(true);
             record();
@@ -1354,6 +1402,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let accent_picker = handles.accent_color.clone();
         let handles = handles.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let schedule_hist = schedule_history_commit.clone();
@@ -1362,15 +1411,20 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if suppress.get() {
                 return;
             }
-            let custom_active = {
+            let (mode, accent, custom_active) = {
                 let mut cfg = state.borrow_mut();
                 cfg.set_active_accent(col);
-                cfg.active_accent_preset().is_none()
+                (
+                    cfg.mode,
+                    cfg.active_accent(),
+                    cfg.active_accent_preset().is_none(),
+                )
             };
             handles.accent_color.set_custom_active_quiet(custom_active);
             for da in &handles.swatch_areas {
                 da.queue_draw();
             }
+            wallpaper_section.sync_theme(mode, accent);
             schedule(true);
             if commit {
                 record();
@@ -1383,6 +1437,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let accent_picker = handles.accent_color.clone();
         let handles = handles.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
@@ -1390,15 +1445,20 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             if suppress.get() {
                 return;
             }
-            let custom_active = {
+            let (mode, accent, custom_active) = {
                 let mut cfg = state.borrow_mut();
                 cfg.set_accent_same_for_both(same);
-                cfg.active_accent_preset().is_none()
+                (
+                    cfg.mode,
+                    cfg.active_accent(),
+                    cfg.active_accent_preset().is_none(),
+                )
             };
             handles.accent_color.set_custom_active_quiet(custom_active);
             for da in &handles.swatch_areas {
                 da.queue_draw();
             }
+            wallpaper_section.sync_theme(mode, accent);
             schedule(true);
             record();
         });
@@ -1481,6 +1541,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
+        let gradient_state = gradient_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let pending_apply = pending_apply.clone();
         let suppress = suppress.clone();
@@ -1499,9 +1560,11 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 Ok(_) => {
                     let reloaded = load_acrylic_config(&paths);
                     *state.borrow_mut() = reloaded.clone();
-                    let (reloaded_wp, reloaded_fit) = wallpaper_section.reload();
+                    let (reloaded_wp, reloaded_fit, reloaded_grad) =
+                        wallpaper_section.reload(reloaded.mode, reloaded.active_accent());
                     *wallpaper_state.borrow_mut() = reloaded_wp;
                     *wallpaper_fit_state.borrow_mut() = reloaded_fit;
+                    *gradient_state.borrow_mut() = reloaded_grad;
                     sync_widgets_from_state(&handles, &reloaded, &suppress);
                     style::reload_provider(&css_provider, &paths);
                     schedule_refocus_own_window();
@@ -1551,6 +1614,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let suppress = suppress.clone();
         let handles = handles.clone();
+        let wallpaper_section = wallpaper_section.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
         let footer = footer.clone();
@@ -1561,6 +1625,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 cfg.clone()
             };
             sync_widgets_from_state(&handles, &next, &suppress);
+            wallpaper_section.sync_theme(next.mode, next.active_accent());
             schedule(true);
             record();
             footer.set_status_ok(&format!(
@@ -1575,6 +1640,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
+        let gradient_state = gradient_state.clone();
         let wallpaper_section = wallpaper_section.clone();
         let history = history.clone();
         let handles = handles.clone();
@@ -1591,14 +1657,17 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             }
             let reloaded = load_acrylic_config(&paths);
             *state.borrow_mut() = reloaded.clone();
-            let (reloaded_wp, reloaded_fit) = wallpaper_section.reload();
+            let (reloaded_wp, reloaded_fit, reloaded_grad) =
+                wallpaper_section.reload(reloaded.mode, reloaded.active_accent());
             *wallpaper_state.borrow_mut() = reloaded_wp.clone();
             *wallpaper_fit_state.borrow_mut() = reloaded_fit;
+            *gradient_state.borrow_mut() = reloaded_grad.clone();
             sync_widgets_from_state(&handles, &reloaded, &suppress);
             history.borrow_mut().reset(AppearanceSnapshot {
                 acrylic: reloaded,
                 wallpaper: reloaded_wp,
                 wallpaper_fit: reloaded_fit,
+                gradient: reloaded_grad,
             });
             refresh_undo_buttons();
         })
@@ -1854,14 +1923,18 @@ pub(crate) fn assert_wallpaper_undo_and_theme_sync() {
 
     let dark_wp = paths.default_wallpaper(true);
     let light_wp = paths.default_wallpaper(false);
+    let grad_dark = paths.gradient_wallpaper(true);
+    let grad_light = paths.gradient_wallpaper(false);
+    let custom_wp = base.join("custom-photo.png");
     fs::create_dir_all(dark_wp.parent().unwrap()).unwrap();
     fs::write(&dark_wp, b"dark").unwrap();
     fs::write(&light_wp, b"light").unwrap();
+    fs::write(&custom_wp, b"custom").unwrap();
 
     fs::create_dir_all(paths.hyprlock_conf().parent().unwrap()).unwrap();
     fs::write(
         paths.hyprlock_conf(),
-        format!("background {{\n    path = {}\n}}\n", dark_wp.display()),
+        format!("background {{\n    path = {}\n}}\n", custom_wp.display()),
     )
     .unwrap();
 
@@ -1877,32 +1950,49 @@ pub(crate) fn assert_wallpaper_undo_and_theme_sync() {
 
     let mut tiles = Vec::new();
     collect_buttons_by_class(&page.root, "kanso-wallpaper-tile", &mut tiles);
+    // First entry is the single Gradient tile (replacing both Kanso Dark and Kanso Light),
+    // followed by the active custom photo.
     assert_eq!(tiles.len(), 2);
-    let dark_tile = &tiles[0];
-    let light_tile = &tiles[1];
-    assert!(dark_tile.style_context().has_class("ku-current"));
-    assert!(!light_tile.style_context().has_class("ku-current"));
+    let grad_tile = &tiles[0];
+    let custom_tile = &tiles[1];
+    assert!(grad_tile
+        .style_context()
+        .has_class("kanso-wallpaper-gradient-tile"));
+    assert!(!grad_tile.style_context().has_class("ku-current"));
+    assert!(custom_tile.style_context().has_class("ku-current"));
 
-    // Selecting a wallpaper tile updates hyprlock.conf, tile selection, and Undo/Redo.
-    light_tile.clicked();
-    assert_eq!(read_current_wallpaper(&paths), light_wp);
-    assert!(!dark_tile.style_context().has_class("ku-current"));
-    assert!(light_tile.style_context().has_class("ku-current"));
+    // First click on Gradient generates and applies Dark's gradient wallpaper.
+    grad_tile.clicked();
+    assert_eq!(read_current_wallpaper(&paths), grad_dark);
+    assert!(grad_dark.is_file());
+    assert!(grad_tile.style_context().has_class("ku-current"));
+    assert!(!custom_tile.style_context().has_class("ku-current"));
+    let seed_dark_1 = WallpaperLibrary::load(&paths).gradient.dark.seed;
+    let seed_light_initial = WallpaperLibrary::load(&paths).gradient.light.seed;
 
+    // Second click while active regenerates Dark's gradient without touching Light's seed.
+    grad_tile.clicked();
+    let seed_dark_2 = WallpaperLibrary::load(&paths).gradient.dark.seed;
+    assert_ne!(seed_dark_2, seed_dark_1);
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.light.seed,
+        seed_light_initial
+    );
+
+    // Undo / Redo restores Dark's exact previous/next gradient seeds.
     let undo = page.undo.as_ref().expect("appearance undo handle");
     assert!(undo.undo());
-    assert_eq!(read_current_wallpaper(&paths), dark_wp);
-    assert!(dark_tile.style_context().has_class("ku-current"));
-    assert!(!light_tile.style_context().has_class("ku-current"));
-
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.dark.seed,
+        seed_dark_1
+    );
     assert!(undo.redo());
-    assert_eq!(read_current_wallpaper(&paths), light_wp);
-    assert!(light_tile.style_context().has_class("ku-current"));
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.dark.seed,
+        seed_dark_2
+    );
 
-    // Return to Dark wallpaper and switch Color Mode to Light: wallpaper syncs live.
-    assert!(undo.undo());
-    assert_eq!(read_current_wallpaper(&paths), dark_wp);
-
+    // Switching Color Mode to Light switches to Light's independent gradient wallpaper.
     let light_mode_btn = find_widget(&page.root, &|w| {
         w.downcast_ref::<Button>()
             .is_some_and(|b| b.label().as_deref() == Some("Light"))
@@ -1910,13 +2000,49 @@ pub(crate) fn assert_wallpaper_undo_and_theme_sync() {
     .and_then(|w| w.downcast::<Button>().ok())
     .expect("Light mode button");
     light_mode_btn.clicked();
-    assert_eq!(read_current_wallpaper(&paths), light_wp);
-    assert!(light_tile.style_context().has_class("ku-current"));
+    assert_eq!(read_current_wallpaper(&paths), grad_light);
+    assert!(grad_light.is_file());
+    assert!(grad_tile.style_context().has_class("ku-current"));
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.dark.seed,
+        seed_dark_2
+    );
 
-    // Undoing the theme switch restores Dark mode and Kanso Dark wallpaper together.
+    // Clicking Gradient in Light mode regenerates only Light's gradient; Dark stays untouched.
+    let seed_light_1 = WallpaperLibrary::load(&paths).gradient.light.seed;
+    grad_tile.clicked();
+    let seed_light_2 = WallpaperLibrary::load(&paths).gradient.light.seed;
+    assert_ne!(seed_light_2, seed_light_1);
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.dark.seed,
+        seed_dark_2
+    );
+
+    // Switching back to Dark restores Dark's saved gradient wallpaper and seed.
+    let dark_mode_btn = find_widget(&page.root, &|w| {
+        w.downcast_ref::<Button>()
+            .is_some_and(|b| b.label().as_deref() == Some("Dark"))
+    })
+    .and_then(|w| w.downcast::<Button>().ok())
+    .expect("Dark mode button");
+    dark_mode_btn.clicked();
+    assert_eq!(read_current_wallpaper(&paths), grad_dark);
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.dark.seed,
+        seed_dark_2
+    );
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.light.seed,
+        seed_light_2
+    );
+
+    // Undoing returns to Light mode with Light's regenerated gradient.
     assert!(undo.undo());
-    assert_eq!(read_current_wallpaper(&paths), dark_wp);
-    assert!(dark_tile.style_context().has_class("ku-current"));
+    assert_eq!(read_current_wallpaper(&paths), grad_light);
+    assert_eq!(
+        WallpaperLibrary::load(&paths).gradient.light.seed,
+        seed_light_2
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

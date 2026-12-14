@@ -1,0 +1,1 @@
+Replace the Kanso Dark and Kanso Light wallpaper preset cards with a single dynamic Gradient card that generates and regenerates organic Dark/Light + accent-colored mesh gradients with crisp 1:1 film grain noise, maintaining independent Dark and Light states (`wallpaper-gradient-{dark,light}.png` and persisted seeds) with live theme/accent sync and Undo/Redo support.

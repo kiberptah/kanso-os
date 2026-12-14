@@ -374,6 +374,15 @@ impl KansoPaths {
         self.system_wallpapers_dir().join(name)
     }
 
+    pub fn gradient_wallpaper(&self, dark: bool) -> PathBuf {
+        let name = if dark {
+            "wallpaper-gradient-dark.png"
+        } else {
+            "wallpaper-gradient-light.png"
+        };
+        self.kanso_dir().join(name)
+    }
+
     pub fn wallpapers_json(&self) -> PathBuf {
         self.kanso_dir().join("wallpapers.json")
     }

@@ -9,11 +9,12 @@ use gtk::{
     FileFilter, Image, Label, Orientation, Overlay, PolicyType, ReliefStyle, ResponseType,
     ScrolledWindow, ShadowType, StateFlags, TargetEntry, TargetFlags, Window,
 };
-use kanso_settings_core::acrylic::read_current_wallpaper;
+use kanso_settings_core::acrylic::{read_current_wallpaper, RgbaColor, ThemeMode};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::wallpaper::{
-    apply_wallpaper_with_fit, is_builtin_wallpaper, is_supported_wallpaper_file, parse_uri_list,
-    read_wallpaper_fit, wallpaper_display_name, wallpaper_source_hint, WallpaperEntry,
+    apply_gradient_wallpaper, apply_wallpaper_with_fit, is_managed_wallpaper,
+    is_supported_wallpaper_file, parse_uri_list, read_wallpaper_fit, render_gradient_rgb,
+    wallpaper_display_name, wallpaper_source_hint, GradientWallpaperState, WallpaperEntry,
     WallpaperFit, WallpaperLibrary,
 };
 use std::cell::{Cell, RefCell};
@@ -133,7 +134,10 @@ fn format_tile_tooltip(
     format!("{name}\n{source}")
 }
 
-type SyncWallpaperFn = Rc<dyn Fn(&Path, WallpaperFit)>;
+type OnWallpaperAppliedFn = Rc<dyn Fn(&Path, WallpaperFit, GradientWallpaperState)>;
+type SyncWallpaperFn =
+    Rc<dyn Fn(&Path, WallpaperFit, ThemeMode, RgbaColor, Option<&GradientWallpaperState>)>;
+type SyncThemeFn = Rc<dyn Fn(ThemeMode, RgbaColor)>;
 type ApplySelectionFn = Rc<dyn Fn(&Path, WallpaperFit, bool)>;
 type RebuildSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
@@ -145,6 +149,13 @@ struct TileHandle {
     remove_btn: Option<Button>,
 }
 
+struct GradientTileHandle {
+    button: Button,
+    canvas: DrawingArea,
+}
+
+type GradientPreviewCache = Rc<RefCell<Option<((ThemeMode, String, u64), Pixbuf)>>>;
+
 #[derive(Clone)]
 pub struct WallpaperSection {
     pub section: GtkBox,
@@ -152,28 +163,47 @@ pub struct WallpaperSection {
     pub custom_row: GtkBox,
     paths: KansoPaths,
     sync_fn: SyncWallpaperFn,
+    sync_theme_fn: SyncThemeFn,
 }
 
 impl WallpaperSection {
-    pub fn sync(&self, path: &Path, fit: WallpaperFit) {
-        (self.sync_fn)(path, fit);
+    pub fn sync(
+        &self,
+        path: &Path,
+        fit: WallpaperFit,
+        mode: ThemeMode,
+        accent: RgbaColor,
+        gradient: Option<&GradientWallpaperState>,
+    ) {
+        (self.sync_fn)(path, fit, mode, accent, gradient);
     }
 
-    pub fn reload(&self) -> (PathBuf, WallpaperFit) {
+    pub fn sync_theme(&self, mode: ThemeMode, accent: RgbaColor) {
+        (self.sync_theme_fn)(mode, accent);
+    }
+
+    pub fn reload(
+        &self,
+        mode: ThemeMode,
+        accent: RgbaColor,
+    ) -> (PathBuf, WallpaperFit, GradientWallpaperState) {
         let latest = read_current_wallpaper(&self.paths);
         let fit = read_wallpaper_fit(&self.paths);
-        self.sync(&latest, fit);
-        (latest, fit)
+        let gradient = WallpaperLibrary::load(&self.paths).gradient;
+        self.sync(&latest, fit, mode, accent, Some(&gradient));
+        (latest, fit, gradient)
     }
 }
 
 pub fn build_wallpaper_section<F>(
     paths: KansoPaths,
+    initial_mode: ThemeMode,
+    initial_accent: RgbaColor,
     footer: UndoFooter,
     on_applied: F,
 ) -> WallpaperSection
 where
-    F: Fn(&Path, WallpaperFit) + 'static,
+    F: Fn(&Path, WallpaperFit, GradientWallpaperState) + 'static,
 {
     let initial_wp = read_current_wallpaper(&paths);
     let initial_fit = read_wallpaper_fit(&paths);
@@ -184,10 +214,13 @@ where
 
     let current_wp = Rc::new(RefCell::new(initial_wp.clone()));
     let current_fit = Rc::new(RefCell::new(initial_fit));
+    let current_mode = Rc::new(Cell::new(initial_mode));
+    let current_accent = Rc::new(Cell::new(initial_accent));
     let library = Rc::new(RefCell::new(initial_library));
     let drop_hover = Rc::new(Cell::new(false));
     let cache: Rc<RefCell<HashMap<PathBuf, CachedWallpaper>>> =
         Rc::new(RefCell::new(HashMap::new()));
+    let gradient_preview_cache: GradientPreviewCache = Rc::new(RefCell::new(None));
     let inflight: Rc<RefCell<HashSet<PathBuf>>> = Rc::new(RefCell::new(HashSet::new()));
 
     let section = make_section("Wallpaper", None);
@@ -318,6 +351,7 @@ where
     }
 
     let tile_handles: Rc<RefCell<Vec<TileHandle>>> = Rc::new(RefCell::new(Vec::new()));
+    let gradient_handle: Rc<RefCell<Option<GradientTileHandle>>> = Rc::new(RefCell::new(None));
 
     // ── Image Fit Row ───────────────────────────────────────────────
     let (custom_row, fit_ctrl) = make_setting_row("Image Fit", "");
@@ -424,7 +458,7 @@ where
 
     // Forward-declared closures so strip tiles, chooser, DnD, and remove actions share one source of truth.
     let rebuild_strip_slot: RebuildSlot = Rc::new(RefCell::new(None));
-    let on_applied: SyncWallpaperFn = Rc::new(on_applied);
+    let on_applied: OnWallpaperAppliedFn = Rc::new(on_applied);
 
     let apply_selection: ApplySelectionFn = {
         let paths = paths.clone();
@@ -444,12 +478,13 @@ where
                     if added_to_lib {
                         let _ = library.borrow().save(&paths, false);
                     }
+                    let grad_snapshot = library.borrow().gradient.clone();
                     refresh_fit_buttons();
                     if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
                         rebuild();
                     }
                     if record {
-                        on_applied(wp, fit);
+                        on_applied(wp, fit, grad_snapshot);
                     }
                     footer.set_status_ok(&format!(
                         "Applied wallpaper: {} ({}).",
@@ -459,6 +494,70 @@ where
                 }
                 Err(err) => {
                     footer.set_status_warn(&format!("Wallpaper error: {err}"));
+                }
+            }
+        })
+    };
+
+    let apply_gradient_click: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let current_wp = current_wp.clone();
+        let current_fit = current_fit.clone();
+        let current_mode = current_mode.clone();
+        let current_accent = current_accent.clone();
+        let library = library.clone();
+        let footer = footer.clone();
+        let on_applied = on_applied.clone();
+        let refresh_fit_buttons = refresh_fit_buttons.clone();
+        let rebuild_strip_slot = rebuild_strip_slot.clone();
+        Rc::new(move || {
+            let mode = current_mode.get();
+            let accent = current_accent.get();
+            let fit = *current_fit.borrow();
+            let target_path = paths.gradient_wallpaper(mode == ThemeMode::Dark);
+            let already_active = *current_wp.borrow() == target_path;
+
+            let (seed, force_render) = {
+                let mut lib = library.borrow_mut();
+                let slot = lib.gradient.for_mode_mut(mode);
+                if already_active {
+                    let next = GradientWallpaperState::next_seed(slot.seed);
+                    slot.seed = next;
+                    (next, true)
+                } else {
+                    (slot.seed, false)
+                }
+            };
+
+            match apply_gradient_wallpaper(&paths, mode, accent, seed, fit, force_render, false) {
+                Ok((applied_path, _)) => {
+                    *current_wp.borrow_mut() = applied_path.clone();
+                    let grad_snapshot = {
+                        let mut lib = library.borrow_mut();
+                        let slot = lib.gradient.for_mode_mut(mode);
+                        slot.seed = seed;
+                        slot.rendered_accent = Some(accent.to_hex());
+                        lib.gradient.clone()
+                    };
+                    refresh_fit_buttons();
+                    if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
+                        rebuild();
+                    }
+                    on_applied(&applied_path, fit, grad_snapshot);
+                    if already_active {
+                        footer.set_status_ok(&format!(
+                            "Regenerated {} gradient wallpaper.",
+                            mode.label()
+                        ));
+                    } else {
+                        footer.set_status_ok(&format!(
+                            "Applied {} gradient wallpaper.",
+                            mode.label()
+                        ));
+                    }
+                }
+                Err(err) => {
+                    footer.set_status_warn(&format!("Gradient wallpaper error: {err}"));
                 }
             }
         })
@@ -501,30 +600,40 @@ where
         })
     };
 
-    // Build or update in-place the single-line horizontal strip + "+ Add image" tile at the end.
+    // Build or update in-place the single-line horizontal strip:
+    // [Gradient (select/regenerate)] + [extra/custom tiles...] + [+ Add image].
     // Updating selection in-place preserves keyboard focus and avoids widget churn on clicks/Undo.
     let rebuild_strip: Rc<dyn Fn()> = {
         let paths = paths.clone();
         let strip_box = strip_box.clone();
         let tile_handles = tile_handles.clone();
+        let gradient_handle = gradient_handle.clone();
         let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
+        let current_mode = current_mode.clone();
+        let current_accent = current_accent.clone();
         let library = library.clone();
         let cache = cache.clone();
+        let gradient_preview_cache = gradient_preview_cache.clone();
         let request_decode = request_decode.clone();
         let apply_selection = apply_selection.clone();
+        let apply_gradient_click = apply_gradient_click.clone();
         let open_chooser = open_chooser.clone();
         let footer = footer.clone();
         let rebuild_strip_slot = rebuild_strip_slot.clone();
         let update_nav_visibility = update_nav_visibility.clone();
         Rc::new(move || {
             let active_wp = current_wp.borrow().clone();
+            let mode = current_mode.get();
+            let grad_target = paths.gradient_wallpaper(mode == ThemeMode::Dark);
+            let grad_active = active_wp == grad_target;
             let entries = library.borrow().all_entries(&paths, &active_wp);
             let decode_queue: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
 
             let same_entries = {
                 let handles = tile_handles.borrow();
-                handles.len() == entries.len()
+                gradient_handle.borrow().is_some()
+                    && handles.len() == entries.len()
                     && handles
                         .iter()
                         .zip(entries.iter())
@@ -532,6 +641,12 @@ where
             };
 
             if same_entries {
+                if let Some(gh) = gradient_handle.borrow().as_ref() {
+                    super::set_current(&gh.button, grad_active);
+                    gh.button
+                        .set_tooltip_text(Some(&format_gradient_tooltip(mode, grad_active)));
+                    gh.canvas.queue_draw();
+                }
                 for h in tile_handles.borrow().iter() {
                     let is_active = h.path == active_wp;
                     super::set_current(&h.button, is_active);
@@ -548,6 +663,22 @@ where
                 strip_box.remove(&child);
             }
             tile_handles.borrow_mut().clear();
+
+            // First entry: single Gradient button (selects or regenerates per-theme noisy gradient).
+            let (grad_widget, gh) = build_gradient_tile(
+                &paths,
+                &current_wp,
+                &current_mode,
+                &current_accent,
+                &library,
+                &gradient_preview_cache,
+                {
+                    let apply_gradient_click = apply_gradient_click.clone();
+                    move || apply_gradient_click()
+                },
+            );
+            *gradient_handle.borrow_mut() = Some(gh);
+            strip_box.pack_start(&grad_widget, false, false, 0);
 
             for entry in &entries {
                 let (tile_widget, handle) = build_gallery_tile(
@@ -698,23 +829,51 @@ where
         let paths = paths.clone();
         let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
+        let current_mode = current_mode.clone();
+        let current_accent = current_accent.clone();
         let library = library.clone();
         let refresh_fit_buttons = refresh_fit_buttons.clone();
         let rebuild_strip = rebuild_strip.clone();
-        Rc::new(move |wp: &Path, fit: WallpaperFit| {
-            let wp_changed = *current_wp.borrow() != wp;
-            let fit_changed = *current_fit.borrow() != fit;
-            *current_wp.borrow_mut() = wp.to_path_buf();
-            *current_fit.borrow_mut() = fit;
-            *library.borrow_mut() = WallpaperLibrary::load(&paths);
-            if library.borrow_mut().remember(&paths, wp) {
-                let _ = library.borrow().save(&paths, false);
-            }
-            if wp_changed || fit_changed {
+        Rc::new(
+            move |wp: &Path,
+                  fit: WallpaperFit,
+                  mode: ThemeMode,
+                  accent: RgbaColor,
+                  gradient_override: Option<&GradientWallpaperState>| {
+                *current_wp.borrow_mut() = wp.to_path_buf();
+                *current_fit.borrow_mut() = fit;
+                current_mode.set(mode);
+                current_accent.set(accent);
+                let mut loaded = WallpaperLibrary::load(&paths);
+                if let Some(grad) = gradient_override {
+                    loaded.gradient = grad.clone();
+                }
+                if loaded.remember(&paths, wp) {
+                    let _ = loaded.save(&paths, false);
+                }
+                *library.borrow_mut() = loaded;
                 refresh_fit_buttons();
                 rebuild_strip();
-            } else {
-                refresh_fit_buttons();
+            },
+        )
+    };
+
+    let sync_theme_fn: SyncThemeFn = {
+        let current_mode = current_mode.clone();
+        let current_accent = current_accent.clone();
+        let gradient_handle = gradient_handle.clone();
+        let paths = paths.clone();
+        let current_wp = current_wp.clone();
+        Rc::new(move |mode: ThemeMode, accent: RgbaColor| {
+            current_mode.set(mode);
+            current_accent.set(accent);
+            if let Some(gh) = gradient_handle.borrow().as_ref() {
+                let grad_active =
+                    *current_wp.borrow() == paths.gradient_wallpaper(mode == ThemeMode::Dark);
+                super::set_current(&gh.button, grad_active);
+                gh.button
+                    .set_tooltip_text(Some(&format_gradient_tooltip(mode, grad_active)));
+                gh.canvas.queue_draw();
             }
         })
     };
@@ -729,6 +888,7 @@ where
         custom_row,
         paths,
         sync_fn,
+        sync_theme_fn,
     }
 }
 
@@ -745,6 +905,144 @@ fn build_strip_nav_button(icon_name: &str, description: &str) -> Button {
     btn.set_image(Some(&icon));
     btn.set_always_show_image(true);
     btn
+}
+
+fn format_gradient_tooltip(mode: ThemeMode, active: bool) -> String {
+    if active {
+        format!(
+            "Gradient ({})\nClick to regenerate with new pattern",
+            mode.label()
+        )
+    } else {
+        format!("Gradient ({})\nClick to generate and apply", mode.label())
+    }
+}
+
+fn gradient_preview_pixbuf(
+    cache: &GradientPreviewCache,
+    mode: ThemeMode,
+    accent: RgbaColor,
+    seed: u64,
+) -> Pixbuf {
+    let key = (mode, accent.to_hex(), seed);
+    if let Some((cached_key, pb)) = cache.borrow().as_ref() {
+        if *cached_key == key {
+            return pb.clone();
+        }
+    }
+    let pw = (TILE_WIDTH * 2) as u32;
+    let ph = (TILE_HEIGHT * 2) as u32;
+    let rgb = render_gradient_rgb(mode, accent, seed, pw, ph);
+    let data = glib::Bytes::from_owned(rgb);
+    let pb = Pixbuf::from_bytes(
+        &data,
+        Colorspace::Rgb,
+        false,
+        8,
+        pw as i32,
+        ph as i32,
+        (pw * 3) as i32,
+    );
+    *cache.borrow_mut() = Some((key, pb.clone()));
+    pb
+}
+
+fn build_gradient_tile<F>(
+    paths: &KansoPaths,
+    current_wp: &Rc<RefCell<PathBuf>>,
+    current_mode: &Rc<Cell<ThemeMode>>,
+    current_accent: &Rc<Cell<RgbaColor>>,
+    library: &Rc<RefCell<WallpaperLibrary>>,
+    preview_cache: &GradientPreviewCache,
+    on_click: F,
+) -> (Overlay, GradientTileHandle)
+where
+    F: Fn() + 'static,
+{
+    let initial_mode = current_mode.get();
+    let is_initially_active =
+        *current_wp.borrow() == paths.gradient_wallpaper(initial_mode == ThemeMode::Dark);
+
+    let wrap = Overlay::new();
+    wrap.style_context().add_class("kanso-wallpaper-tile-wrap");
+
+    let btn = kanso_ui::styled(
+        Button::new(),
+        "kanso-wallpaper-tile kanso-wallpaper-tile-btn kanso-wallpaper-gradient-tile",
+    );
+    btn.set_relief(ReliefStyle::None);
+    btn.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
+    btn.set_tooltip_text(Some(&format_gradient_tooltip(
+        initial_mode,
+        is_initially_active,
+    )));
+    super::set_current(&btn, is_initially_active);
+    if let Some(a) = btn.accessible() {
+        a.set_name("Gradient wallpaper");
+    }
+
+    let canvas = DrawingArea::new();
+    canvas.set_size_request(TILE_WIDTH, TILE_HEIGHT);
+
+    {
+        let paths = paths.clone();
+        let current_wp = current_wp.clone();
+        let current_mode = current_mode.clone();
+        let current_accent = current_accent.clone();
+        let library = library.clone();
+        let preview_cache = preview_cache.clone();
+        let btn_weak = btn.downgrade();
+        canvas.connect_draw(move |area, cr| {
+            let alloc = area.allocation();
+            let w = alloc.width() as f64;
+            let h = alloc.height() as f64;
+            let mode = current_mode.get();
+            let accent = current_accent.get();
+            let seed = library.borrow().gradient.for_mode(mode).seed;
+            let is_active =
+                *current_wp.borrow() == paths.gradient_wallpaper(mode == ThemeMode::Dark);
+            let hovered = btn_weak
+                .upgrade()
+                .is_some_and(|b| b.state_flags().contains(StateFlags::PRELIGHT));
+            let pb = gradient_preview_pixbuf(&preview_cache, mode, accent, seed);
+            let caption = if is_active && hovered {
+                "Regenerate"
+            } else {
+                "Gradient"
+            };
+            draw_gallery_tile_with_badge(
+                area,
+                cr,
+                w,
+                h,
+                Some(&pb),
+                caption,
+                is_active,
+                hovered,
+                is_active && hovered,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+
+    {
+        let canvas_weak = canvas.downgrade();
+        btn.connect_state_flags_changed(move |_, _| {
+            if let Some(c) = canvas_weak.upgrade() {
+                c.queue_draw();
+            }
+        });
+    }
+
+    btn.add(&canvas);
+    btn.connect_clicked(move |_| on_click());
+    wrap.add(&btn);
+
+    let handle = GradientTileHandle {
+        button: btn,
+        canvas,
+    };
+    (wrap, handle)
 }
 
 fn build_gallery_tile<F>(
@@ -873,7 +1171,7 @@ where
 }
 
 fn initial_chooser_dir(paths: &KansoPaths, current: &Path) -> Option<PathBuf> {
-    if !is_builtin_wallpaper(paths, current) {
+    if !is_managed_wallpaper(paths, current) {
         if let Some(parent) = current.parent() {
             if parent.is_dir() {
                 return Some(parent.to_path_buf());
@@ -1050,6 +1348,22 @@ fn draw_gallery_tile(
     is_active: bool,
     hovered: bool,
 ) {
+    let pb = cached.and_then(|info| info.pixbuf.as_ref());
+    draw_gallery_tile_with_badge(area, cr, w, h, pb, label, is_active, hovered, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_gallery_tile_with_badge(
+    area: &DrawingArea,
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    pixbuf: Option<&Pixbuf>,
+    label: &str,
+    is_active: bool,
+    hovered: bool,
+    show_regenerate_icon: bool,
+) {
     if w <= 2.0 || h <= 2.0 {
         return;
     }
@@ -1068,10 +1382,8 @@ fn draw_gallery_tile(
     cr.set_source_rgba(bg.0, bg.1, bg.2, 1.0);
     let _ = cr.paint();
 
-    if let Some(info) = cached {
-        if let Some(pb) = info.pixbuf.as_ref() {
-            draw_pixbuf_cover(cr, pb, w, h);
-        }
+    if let Some(pb) = pixbuf {
+        draw_pixbuf_cover(cr, pb, w, h);
     }
 
     if hovered && !is_active {
@@ -1111,7 +1423,7 @@ fn draw_gallery_tile(
     cr.set_source_rgba(0.97, 0.97, 0.97, 0.96);
     let _ = cr.show_text(&shown);
 
-    // Active accent checkmark badge in top-right corner
+    // Active accent badge in top-right corner (checkmark at rest; circular refresh arrow on hover for Gradient)
     if is_active {
         let badge_r = 8.0;
         let cx = w - 13.0;
@@ -1125,13 +1437,28 @@ fn draw_gallery_tile(
         let _ = cr.fill();
 
         cr.set_source_rgba(accent_fg.0, accent_fg.1, accent_fg.2, 1.0);
-        cr.set_line_width(1.8);
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
-        cr.move_to(cx - 3.2, cy + 0.2);
-        cr.line_to(cx - 1.0, cy + 2.5);
-        cr.line_to(cx + 3.4, cy - 2.3);
-        let _ = cr.stroke();
+        if show_regenerate_icon {
+            cr.set_line_width(1.6);
+            let r = 3.5;
+            cr.new_sub_path();
+            cr.arc(cx, cy, r, -PI * 0.25, PI * 1.25);
+            let _ = cr.stroke();
+            // Arrowhead at the top-right end of the arc
+            let ax = cx + r * (-PI * 0.25).cos();
+            let ay = cy + r * (-PI * 0.25).sin();
+            cr.move_to(ax - 2.3, ay - 0.5);
+            cr.line_to(ax + 0.3, ay + 0.3);
+            cr.line_to(ax - 0.1, ay - 2.3);
+            let _ = cr.stroke();
+        } else {
+            cr.set_line_width(1.8);
+            cr.move_to(cx - 3.2, cy + 0.2);
+            cr.line_to(cx - 1.0, cy + 2.5);
+            cr.line_to(cx + 3.4, cy - 2.3);
+            let _ = cr.stroke();
+        }
     }
 
     let _ = cr.restore();
