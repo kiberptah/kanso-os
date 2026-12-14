@@ -1,0 +1,1 @@
+- Protected the Flatpak document mount from competing D-Bus sessions and added bounded recovery when an external unmount leaves the portal running.

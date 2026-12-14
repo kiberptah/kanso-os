@@ -1,0 +1,233 @@
+Keep the document portal tied to the mount it owns.
+
+The D-Bus name is local to one bus while XDG_RUNTIME_DIR can be shared.
+Lock it across startup and shutdown, and protect live mounts even from
+older portals. Detect external detaches on mount changes, including when
+a Flatpak still holds the old filesystem. Only that exit status should
+trigger a bounded automatic recovery.
+
+--- a/document-portal/document-portal-fuse.c
++++ b/document-portal/document-portal-fuse.c
+@@ -29,6 +29,7 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <linux/magic.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -3617,7 +3618,6 @@
+   struct rlimit rl;
+   struct stat st;
+   const char *path;
+-  int statfs_res;
+
+   my_uid = getuid ();
+   my_gid = getgid ();
+@@ -3643,9 +3643,16 @@
+
+   path = xdp_fuse_get_mountpoint ();
+
++  if (g_file_test (path, G_FILE_TEST_IS_SYMLINK))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_BUSY,
++                   "Refusing to follow symlink at %s", path);
++      return FALSE;
++    }
++
++  /* Only clean up confirmed disconnections. */
+   if ((stat (path, &st) == -1 && errno == ENOTCONN) ||
+-      ((statfs_res = statfs (path, &stfs)) == -1 && errno == ENOTCONN) ||
+-      (statfs_res == 0 && stfs.f_type == 0x65735546 /* fuse */))
++      (statfs (path, &stfs) == -1 && errno == ENOTCONN))
+     {
+       int count = 0;
+       char *umount_argv[] = { "fusermount3", "-u", "-z", (char *) path, NULL };
+@@ -3662,6 +3669,15 @@
+     {
+       g_set_error (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
+                    "Unable to create dir %s", path);
++      return FALSE;
++    }
++
++  /* A live portal from an older installation may not hold our lock.
++   * Check again after stale mount cleanup to prevent stacking mounts. */
++  if (statfs (path, &stfs) < 0 || stfs.f_type == FUSE_SUPER_MAGIC)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_BUSY,
++                   "Refusing to cover an existing or inaccessible mount at %s", path);
+       return FALSE;
+     }
+
+--- a/document-portal/document-portal.c
++++ b/document-portal/document-portal.c
+@@ -32,6 +32,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/file.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -59,6 +60,7 @@
+ static int final_exit_status = 0;
+ static GError *exit_error = NULL;
+ static dev_t fuse_dev = 0;
++static gboolean opt_replace;
+ static GQueue get_mount_point_invocations = G_QUEUE_INIT;
+ static XdpDbusDocuments *dbus_api;
+
+@@ -1690,6 +1692,31 @@
+   g_debug ("Providing portal %s", g_dbus_interface_skeleton_get_info (G_DBUS_INTERFACE_SKELETON (file_transfer))->name);
+ }
+
++/* A private bus can grant the same well-known name to a second process.
++ * Serialize the mount from before startup cleanup through final teardown.
++ * A same-bus --replace has already displaced the previous D-Bus owner, so
++ * give it a bounded opportunity to finish unmounting and release the lock. */
++static gboolean
++lock_mount (int      fd,
++            GError **error)
++{
++  gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
++
++  while (flock (fd, LOCK_EX | LOCK_NB) < 0)
++    {
++      if (errno != EWOULDBLOCK || !opt_replace || g_get_monotonic_time () >= deadline)
++        {
++          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
++                       "Cannot lock %s: %s. Use a private XDG_RUNTIME_DIR for nested buses.",
++                       xdp_fuse_get_mountpoint (), g_strerror (errno));
++          return FALSE;
++        }
++      g_usleep (10000);
++    }
++
++  return TRUE;
++}
++
+ static void
+ on_name_acquired (GDBusConnection *connection,
+                   const gchar     *name,
+@@ -1700,7 +1727,8 @@
+
+   g_debug ("%s acquired", name);
+
+-  if (!xdp_fuse_init (&exit_error))
++  if (!lock_mount (*(int *) user_data, &exit_error) ||
++      !xdp_fuse_init (&exit_error))
+     {
+       final_exit_status = 6;
+       g_printerr ("fuse init failed: %s", exit_error->message);
+@@ -1708,7 +1736,8 @@
+       return;
+     }
+
+-  if (stat (xdp_fuse_get_mountpoint (), &stbuf) != 0)
++  g_autofree char *by_app = g_build_filename (xdp_fuse_get_mountpoint (), "by-app", NULL);
++  if (stat (by_app, &stbuf) != 0)
+     {
+       g_set_error (&exit_error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "fuse stat failed: %s", g_strerror (errno));
+       final_exit_status = 7;
+@@ -1764,6 +1793,31 @@
+ }
+
+ static gboolean
++owns_mount (void)
++{
++  struct stat st;
++
++  return stat (xdp_fuse_get_mountpoint (), &st) == 0 && st.st_dev == fuse_dev;
++}
++
++/* Linux signals mount table changes via POLLPRI | POLLERR. A sandbox may
++ * keep a detached superblock alive indefinitely, so FUSE_DESTROY alone
++ * cannot tell us whether the host can still reach the filesystem. */
++static gboolean
++mount_table_changed (int          fd,
++                     GIOCondition condition,
++                     gpointer     data)
++{
++  if (fuse_dev != 0 && !owns_mount ())
++    {
++      g_warning ("Document mount disappeared or was replaced at %s", xdp_fuse_get_mountpoint ());
++      return on_fuse_unmount (NULL);
++    }
++
++  return G_SOURCE_CONTINUE;
++}
++
++static gboolean
+ exit_handler (gpointer user_data)
+ {
+   g_main_loop_quit (loop);
+@@ -1783,7 +1837,6 @@
+ }
+
+ static gboolean opt_verbose;
+-static gboolean opt_replace;
+ static gboolean opt_version;
+
+ static GOptionEntry entries[] = {
+@@ -1914,13 +1967,29 @@
+       signal (SIGPIPE, SIG_IGN) == SIG_ERR)
+     exit (5);
+
++  g_autofree char *lock_path = g_build_filename (g_get_user_runtime_dir (), "xdg-document-portal.lock", NULL);
++  g_autofd int mount_lock = open (lock_path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
++  if (mount_lock == -1)
++    {
++      g_printerr ("Cannot open %s: %s", lock_path, g_strerror (errno));
++      return 6;
++    }
++
++  g_autofd int mountinfo = open ("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
++  if (mountinfo == -1)
++    {
++      g_printerr ("Cannot monitor mount table: %s", g_strerror (errno));
++      return 6;
++    }
++  g_unix_fd_add (mountinfo, G_IO_PRI | G_IO_ERR, mount_table_changed, NULL);
++
+   owner_id = g_bus_own_name (G_BUS_TYPE_SESSION,
+                              "org.freedesktop.portal.Documents",
+                              G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT | (opt_replace ? G_BUS_NAME_OWNER_FLAGS_REPLACE : 0),
+                              on_bus_acquired,
+                              on_name_acquired,
+                              on_name_lost,
+-                             NULL,
++                             &mount_lock,
+                              NULL);
+
+   g_main_loop_run (loop);
+@@ -1935,6 +2004,12 @@
+       g_object_unref (invocation);
+     }
+
++  /* fuse_session_unmount() detaches by pathname. Never detach someone
++   * else's mount or join a FUSE thread pinned by an older sandbox. Let
++   * process exit close our FUSE descriptor in this case. */
++  if (final_exit_status == 7 || (fuse_dev != 0 && !owns_mount ()))
++    _exit (final_exit_status);
++
+   xdp_fuse_exit ();
+
+   g_bus_unown_name (owner_id);
+--- a/document-portal/xdg-document-portal.service.in
++++ b/document-portal/xdg-document-portal.service.in
+@@ -3,9 +3,15 @@
+ PartOf=graphical-session.target
+ Requires=dbus.service
+ After=dbus.service
++StartLimitIntervalSec=30s
++StartLimitBurst=2
+
+ [Service]
+ BusName=org.freedesktop.portal.Documents
+ ExecStart=@libexecdir@/xdg-document-portal
+ Type=dbus
+ Slice=session.slice
++# Only recover an unexpected external unmount, never a competing session,
++# intentional stop, bus shutdown or explicit D-Bus owner replacement.
++RestartForceExitStatus=21
++RestartSec=1s

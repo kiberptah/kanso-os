@@ -5,10 +5,12 @@
 #   - open-uri-activation-token.patch: forward OpenURI activation_token on both
 #     DBusActivatable (org.freedesktop.Application.Open) and Exec spawn paths even when
 #     the target .desktop file omits StartupNotify=true or sets StartupNotify=false.
+#   - document-portal-mount.patch: protect the shared FUSE mount across
+#     D-Bus sessions and recover from an external unmount.
 
 pkgname=xdg-desktop-portal
 pkgver=1.22.1
-pkgrel=2.1
+pkgrel=2.2
 pkgdesc='Desktop integration portals for sandboxed apps (with Kanso OS OpenURI activation-token forwarding patch)'
 url='https://flatpak.github.io/xdg-desktop-portal/'
 arch=('x86_64')
@@ -45,11 +47,13 @@ source=(
   "https://github.com/flatpak/xdg-desktop-portal/releases/download/${pkgver}/${pkgname}-${pkgver}.tar.xz"
   'allow-no-graphical-session-target.patch'
   'open-uri-activation-token.patch'
+  'document-portal-mount.patch'
 )
 b2sums=(
   'ec058b0cb87ff1791b4da089eb25f784bb3f7abdaa95503865711786308aded801d8ec1f5d44720cc8b8ac85c6a36077f37332c2002c53a58a6637b18517040d'
   '85efcfd292bdee12974c0faea524204461ceea0b998188b836f8b163c917e4548bfd26fb623a5c1aeee827277d3082f06f0c4dcabd0cdf9b484d27d631a58f7d'
   'e08834279aa842b4bbbff324af4abcb59bdbd77cf969f974a95ef8fd49d488ad414ba7d72e2dbaed68ef9cdcecff570c7c117d9de4f8e0c6d549b08c71d18a63'
+  'f73f6cd8b597b5370228149193c71e2aff898c04be0efc7fc307dd0c129d09b4e1d5d923eb3895a96b0e360eebceb0c9de1d6e00933522a6d528b1e9363dca4b'
 )
 
 prepare() {
@@ -60,6 +64,8 @@ prepare() {
 
   # Forward Wayland activation_token on OpenURI regardless of legacy StartupNotify= key
   patch -Np1 -i "${srcdir}/open-uri-activation-token.patch"
+
+  patch -Np1 -i "${srcdir}/document-portal-mount.patch"
 }
 
 build() {
