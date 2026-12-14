@@ -1,0 +1,1033 @@
+diff --git a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+index ef778c7..848c2b6 100644
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -9,6 +9,7 @@
+ #include "gui/css.h"
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
++#include "gui/taskbar-drag-ws.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (FlowGrid, flow_grid, BASE_WIDGET_TYPE,
+     G_ADD_PRIVATE(FlowGrid))
+@@ -41,6 +42,7 @@ enum {
+ enum {
+   FLOW_GRID_SIGNAL_REORDER_BEGIN = 0,
+   FLOW_GRID_SIGNAL_REORDER_END,
++  FLOW_GRID_SIGNAL_REORDER_FINISH,
+   FLOW_GRID_N_SIGNALS,
+ };
+ 
+@@ -308,6 +310,9 @@ static void flow_grid_class_init ( FlowGridClass *kclass )
+   flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END] = g_signal_new(
+       "reorder-end", G_TYPE_FROM_CLASS(kclass), G_SIGNAL_RUN_FIRST,
+       0, NULL, NULL, NULL, G_TYPE_NONE, 0);
++  flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_FINISH] = g_signal_new(
++      "reorder-finish", G_TYPE_FROM_CLASS(kclass), G_SIGNAL_RUN_FIRST,
++      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+ }
+ 
+ static void flow_grid_grid_alloc_cb ( GtkWidget *grid, GdkRectangle *alloc,
+@@ -405,15 +410,24 @@ GtkTargetEntry *flow_grid_get_dnd_target ( GtkWidget *self )
+   return priv->dnd_target;
+ }
+ 
+-static void flow_grid_remove_widget_maybe (GtkWidget *widget, GtkWidget *self)
++typedef struct {
++  GtkWidget *self;
++  gboolean changed;
++} FlowGridPruneCtx;
++
++static void flow_grid_remove_widget_maybe ( GtkWidget *widget,
++    FlowGridPruneCtx *ctx )
+ {
+   FlowGridPrivate *priv;
+ 
+-  g_return_if_fail(IS_FLOW_GRID(self));
+-  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  g_return_if_fail(ctx && IS_FLOW_GRID(ctx->self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(ctx->self));
+ 
+   if(!g_list_find(priv->children, widget))
+-    gtk_container_remove (GTK_CONTAINER(priv->grid), widget);
++  {
++    gtk_container_remove(GTK_CONTAINER(priv->grid), widget);
++    ctx->changed = TRUE;
++  }
+ }
+ 
+ void flow_grid_invalidate ( GtkWidget *self )
+@@ -459,8 +473,15 @@ void flow_grid_remove_child_widget ( GtkWidget *self, GtkWidget *child )
+     priv->press_child = NULL;
+     priv->press_src = NULL;
+   }
+-  if(priv->drag_active)
++  if(taskbar_drag_should_cancel_on_remove(priv->drag_active, priv->drag_src,
++        child))
+     flow_grid_drag_cancel(self);
++  else if(priv->drag_active)
++  {
++    g_clear_pointer(&priv->drag_slots, g_array_unref);
++    priv->drag_layout_pending = TRUE;
++    gtk_widget_queue_allocate(priv->grid);
++  }
+   else if(priv->drag_src == child)
+     priv->drag_src = NULL;
+   if(priv->top_child == child)
+@@ -481,25 +502,40 @@ void flow_grid_delete_child ( GtkWidget *self, void *source )
+     flow_grid_remove_child_widget(self, child);
+ }
+ 
+-static void flow_grid_child_position ( GtkGrid *grid, GtkWidget *child,
++static gboolean flow_grid_child_position ( GtkGrid *grid, GtkWidget *child,
+     gint x, gint y )
+ {
+   if(!gtk_widget_get_parent(child))
++  {
+     gtk_grid_attach(GTK_GRID(grid), child, x, y, 1, 1);
++    return TRUE;
++  }
+   else
++  {
++    gint cur_x = -1, cur_y = -1;
++    gtk_container_child_get(GTK_CONTAINER(grid), child,
++        "left-attach", &cur_x,
++        "top-attach", &cur_y,
++        NULL);
++    if(cur_x == x && cur_y == y)
++      return FALSE;
+     gtk_container_child_set(GTK_CONTAINER(grid), child,
+         "left-attach", x,
+         "top-attach", y,
+         "width", 1,
+         "height", 1,
+         NULL);
++    return TRUE;
++  }
+ }
+ 
+ gboolean flow_grid_update ( GtkWidget *self )
+ {
+   FlowGridPrivate *priv;
++  FlowGridPruneCtx prune_ctx;
+   GList *iter;
+   gint count, i, dim, axis_cols;
++  gboolean grid_changed = FALSE;
+ 
+   g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+@@ -508,8 +544,12 @@ gboolean flow_grid_update ( GtkWidget *self )
+     return TRUE;
+   priv->invalid = FALSE;
+ 
++  prune_ctx.self = self;
++  prune_ctx.changed = FALSE;
+   gtk_container_foreach(GTK_CONTAINER(priv->grid),
+-      (GtkCallback)flow_grid_remove_widget_maybe, self);
++      (GtkCallback)flow_grid_remove_widget_maybe, &prune_ctx);
++  if(prune_ctx.changed)
++    grid_changed = TRUE;
+ 
+   if(priv->sort)
+     priv->children = g_list_sort_with_data(priv->children,
+@@ -535,25 +575,42 @@ gboolean flow_grid_update ( GtkWidget *self )
+   for(iter=priv->children; iter; iter=g_list_next(iter))
+     if(flow_item_get_active(iter->data))
+     {
+-      flow_grid_child_position(GTK_GRID(priv->grid), iter->data,
+-          axis_cols? i/dim : i%dim, axis_cols? i%dim : i/dim);
++      if(flow_grid_child_position(GTK_GRID(priv->grid), iter->data,
++          axis_cols? i/dim : i%dim, axis_cols? i%dim : i/dim))
++        grid_changed = TRUE;
+       i++;
+     }
+     else if(gtk_widget_get_parent(iter->data) == priv->grid)
+     {
+-      if(priv->drag_active)
++      if(taskbar_drag_should_cancel_on_remove(priv->drag_active,
++            priv->drag_src, iter->data))
+         flow_grid_drag_cancel(self);
++      else if(!priv->drag_active && priv->press_child == iter->data)
++      {
++        priv->press_child = NULL;
++        priv->press_src = NULL;
++      }
+       if(priv->top_child == iter->data)
+         priv->top_child = NULL;
+       if(priv->anim_items)
+         g_hash_table_remove(priv->anim_items, iter->data);
+       gtk_container_remove(GTK_CONTAINER(priv->grid), iter->data);
++      grid_changed = TRUE;
+     }
+ 
+   for(;i<dim; i++)
++  {
+     gtk_grid_attach(GTK_GRID(priv->grid), gtk_label_new(""),
+         axis_cols? 0 : i, axis_cols? i : 0, 1, 1);
++    grid_changed = TRUE;
++  }
+   css_widget_cascade(self, NULL);
++  if(priv->drag_active && grid_changed)
++  {
++    g_clear_pointer(&priv->drag_slots, g_array_unref);
++    priv->drag_layout_pending = TRUE;
++    gtk_widget_queue_allocate(priv->grid);
++  }
+   if(priv->drag_active ||
+       (priv->anim_items && g_hash_table_size(priv->anim_items) > 0))
+     gtk_widget_queue_draw(self);
+@@ -1094,7 +1151,9 @@ static gint flow_grid_peek_drag_mode ( GtkWidget *self )
+   }
+ 
+   if(count < 2)
+-    return FLOW_GRID_DRAG_HORIZ;
++    return taskbar_drag_single_axis_is_horiz(priv->primary_axis,
++        FLOW_GRID_AXIS_COLS, FLOW_GRID_AXIS_DEFAULT, priv->rows) ?
++        FLOW_GRID_DRAG_HORIZ : FLOW_GRID_DRAG_VERT;
+   if(y_max - y_min <= 2 && x_max - x_min > 2)
+     return FLOW_GRID_DRAG_HORIZ;
+   if(x_max - x_min <= 2 && y_max - y_min > 2)
+@@ -1141,7 +1200,7 @@ static gboolean flow_grid_drag_snapshot ( GtkWidget *self )
+   }
+ 
+   n = (gint)priv->drag_slots->len;
+-  if(orig_idx < 0 || n < 2)
++  if(orig_idx < 0 || n < taskbar_drag_min_slot_count(priv->allow_single_drag))
+   {
+     g_clear_pointer(&priv->drag_slots, g_array_unref);
+     return FALSE;
+@@ -1163,7 +1222,11 @@ static gboolean flow_grid_drag_snapshot ( GtkWidget *self )
+   first = &g_array_index(priv->drag_slots, FlowGridDragSlot, 0);
+   last = &g_array_index(priv->drag_slots, FlowGridDragSlot, n - 1);
+ 
+-  if(y_max - y_min <= 2 && x_max - x_min > 2)
++  if(n < 2)
++    priv->drag_mode = taskbar_drag_single_axis_is_horiz(priv->primary_axis,
++        FLOW_GRID_AXIS_COLS, FLOW_GRID_AXIS_DEFAULT, priv->rows) ?
++        FLOW_GRID_DRAG_HORIZ : FLOW_GRID_DRAG_VERT;
++  else if(y_max - y_min <= 2 && x_max - x_min > 2)
+     priv->drag_mode = FLOW_GRID_DRAG_HORIZ;
+   else if(x_max - x_min <= 2 && y_max - y_min > 2)
+     priv->drag_mode = FLOW_GRID_DRAG_VERT;
+@@ -1179,14 +1242,14 @@ static gboolean flow_grid_drag_snapshot ( GtkWidget *self )
+ 
+   priv->drag_reversed = FALSE;
+   priv->drag_gap = 0.0;
+-  if(priv->drag_mode == FLOW_GRID_DRAG_HORIZ)
++  if(n > 1 && priv->drag_mode == FLOW_GRID_DRAG_HORIZ)
+   {
+     priv->drag_reversed = (first->alloc.x > last->alloc.x);
+     for(i = 0; i < n; i++)
+       total_len += g_array_index(priv->drag_slots, FlowGridDragSlot, i).alloc.width;
+     priv->drag_gap = ((gdouble)(max_right - x_min) - total_len) / (gdouble)(n - 1);
+   }
+-  else if(priv->drag_mode == FLOW_GRID_DRAG_VERT)
++  else if(n > 1 && priv->drag_mode == FLOW_GRID_DRAG_VERT)
+   {
+     priv->drag_reversed = (first->alloc.y > last->alloc.y);
+     for(i = 0; i < n; i++)
+@@ -1534,7 +1597,7 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+   press_src = priv->press_src;
+   orig_idx = priv->drag_orig_idx;
+ 
+-  if(priv->drag_slots && priv->drag_slots->len >= 2 &&
++  if(priv->drag_slots && priv->drag_slots->len >= 1 &&
+       orig_idx >= 0 && orig_idx < (gint)priv->drag_slots->len)
+   {
+     FlowGridDragSlot *s_drag = &g_array_index(priv->drag_slots,
+@@ -1623,6 +1686,8 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+     g_signal_emit(self, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END], 0);
+   }
+ 
++  g_signal_emit(self, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_FINISH], 0);
++
+   if(priv->anim_items && g_hash_table_size(priv->anim_items) > 0)
+     flow_grid_anim_ensure_tick(self);
+   gtk_widget_queue_draw(self);
+@@ -1663,7 +1728,8 @@ static gboolean flow_grid_drag_press_cb ( GtkWidget *src, GdkEventButton *ev,
+ 
+   child = g_object_get_data(G_OBJECT(src), "flow-item-child");
+   if(!child || !flow_grid_child_is_visible(child) ||
+-      flow_grid_n_children(self) < 2)
++      flow_grid_n_children(self) <
++        (guint)taskbar_drag_min_slot_count(priv->allow_single_drag))
+     return FALSE;
+ 
+   if(!flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
+@@ -1673,6 +1739,8 @@ static gboolean flow_grid_drag_press_cb ( GtkWidget *src, GdkEventButton *ev,
+   priv->press_src = src;
+   priv->press_x = gx;
+   priv->press_y = gy;
++  priv->drag_cursor_x = gx;
++  priv->drag_cursor_y = gy;
+ 
+   return FALSE;
+ }
+@@ -1704,6 +1772,9 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+   if(!flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
+     return FALSE;
+ 
++  priv->drag_cursor_x = gx;
++  priv->drag_cursor_y = gy;
++
+   if(!priv->drag_active)
+   {
+     gdouble dx = gx - priv->press_x;
+@@ -1818,6 +1889,49 @@ gboolean flow_grid_is_dragging ( GtkWidget *self )
+   return priv->drag_active || priv->drag_src != NULL;
+ }
+ 
++void flow_grid_set_allow_single_drag ( GtkWidget *self, gboolean allow )
++{
++  FlowGridPrivate *priv;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  priv->allow_single_drag = !!allow;
++}
++
++GtkWidget *flow_grid_get_drag_child ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  if(!self || !IS_FLOW_GRID(self))
++    return NULL;
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  return priv->drag_active ? priv->drag_src : NULL;
++}
++
++GtkWidget *flow_grid_get_press_child ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  if(!self || !IS_FLOW_GRID(self))
++    return NULL;
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  return priv->press_child;
++}
++
++gboolean flow_grid_promote_press_to_drag ( GtkWidget *self )
++{
++  FlowGridPrivate *priv;
++
++  if(!self || !IS_FLOW_GRID(self))
++    return FALSE;
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  if(priv->drag_active)
++    return TRUE;
++  if(!priv->press_child || !priv->press_src)
++    return FALSE;
++  return flow_grid_drag_start(self, priv->drag_cursor_x, priv->drag_cursor_y);
++}
++
+ static gboolean flow_grid_dnd_motion_cb ( GtkWidget *dest, GdkDragContext *ctx,
+     gint x, gint y, guint time, gpointer parent )
+ {
+diff --git a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+index e00920e..d9ddca7 100644
+--- a/src/gui/flowgrid.h
++++ b/src/gui/flowgrid.h
+@@ -56,6 +56,7 @@ struct _FlowGridPrivate
+   gboolean drag_layout_pending;
+   gint64 drag_swap_time;
+   gboolean shared_dnd_target;
++  gboolean allow_single_drag;
+   GtkWidget *press_child;
+   GtkWidget *press_src;
+   gdouble press_x, press_y;
+@@ -92,6 +93,10 @@ void flow_grid_child_dnd_enable ( GtkWidget *, GtkWidget *, GtkWidget *);
+ void flow_grid_child_dnd_enable_widget ( GtkWidget *self, GtkWidget *child,
+     GtkWidget *src, GtkWidget *release_target, GtkWidget *vis_widget );
+ gboolean flow_grid_is_dragging ( GtkWidget *self );
++void flow_grid_set_allow_single_drag ( GtkWidget *self, gboolean allow );
++GtkWidget *flow_grid_get_drag_child ( GtkWidget *self );
++GtkWidget *flow_grid_get_press_child ( GtkWidget *self );
++gboolean flow_grid_promote_press_to_drag ( GtkWidget *self );
+ GtkWidget *flow_grid_get_parent ( GtkWidget *self );
+ void flow_grid_set_parent ( GtkWidget *self, GtkWidget *parent );
+ void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target );
+diff --git a/src/gui/taskbar-drag-ws.h b/src/gui/taskbar-drag-ws.h
+new file mode 100644
+index 0000000..a0d9c6f
+--- /dev/null
++++ b/src/gui/taskbar-drag-ws.h
+@@ -0,0 +1,74 @@
++#ifndef __TASKBAR_DRAG_WS_H__
++#define __TASKBAR_DRAG_WS_H__
++
++#include <glib.h>
++
++typedef struct _taskbar_drag_candidate {
++  gpointer uid;
++  gpointer workspace_id;
++  gboolean sticky;
++  gboolean passes_non_ws_filters;
++} taskbar_drag_candidate_t;
++
++static inline GList *taskbar_drag_select_window_uids (
++    const taskbar_drag_candidate_t *cands, gsize n_cands,
++    gpointer source_ws, gboolean filter_workspace )
++{
++  GList *on_source = NULL, *fallback = NULL;
++  gsize i;
++
++  if(!cands || n_cands == 0)
++    return NULL;
++
++  for(i = 0; i < n_cands; i++)
++  {
++    const taskbar_drag_candidate_t *c = &cands[i];
++    if(!c->uid || c->sticky || !c->passes_non_ws_filters)
++      continue;
++
++    if(source_ws && c->workspace_id == source_ws)
++    {
++      if(!g_list_find(on_source, c->uid))
++        on_source = g_list_append(on_source, c->uid);
++    }
++    else if(!filter_workspace)
++    {
++      if(!g_list_find(fallback, c->uid))
++        fallback = g_list_append(fallback, c->uid);
++    }
++  }
++
++  if(on_source)
++  {
++    g_list_free(fallback);
++    return on_source;
++  }
++  return fallback;
++}
++
++static inline gboolean taskbar_drag_should_promote_press (
++    gboolean has_active_drag, gboolean has_press_child,
++    gboolean has_movable_windows )
++{
++  return !has_active_drag && has_press_child && has_movable_windows;
++}
++
++static inline gboolean taskbar_drag_should_cancel_on_remove (
++    gboolean drag_active, gconstpointer drag_src, gconstpointer removed_child )
++{
++  return drag_active && drag_src != NULL && drag_src == removed_child;
++}
++
++static inline gint taskbar_drag_min_slot_count ( gboolean allow_single_drag )
++{
++  return allow_single_drag ? 1 : 2;
++}
++
++static inline gboolean taskbar_drag_single_axis_is_horiz ( gint primary_axis,
++    gint axis_cols_val, gint axis_default_val, gint rows )
++{
++  return (primary_axis == axis_cols_val ||
++      (primary_axis == axis_default_val && rows > 0));
++}
++
++#endif
+diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+index 8ffdac5..e277103 100644
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -242,6 +242,27 @@ GList *taskbar_popup_peek_windows ( GtkWidget *self )
+   return wins;
+ }
+ 
++GList *taskbar_popup_get_all_windows ( GtkWidget *self )
++{
++  TaskbarPopupPrivate *priv;
++  GList *children, *iter, *wins = NULL;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), NULL);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  children = flow_grid_get_children(priv->tgroup);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    if(IS_TASKBAR_ITEM(iter->data))
++    {
++      window_t *win = taskbar_item_get_window(iter->data);
++      if(win)
++        wins = g_list_prepend(wins, win);
++    }
++  }
++  g_list_free(children);
++  return wins;
++}
++
+ GtkWidget *taskbar_popup_get_rect_widget ( GtkWidget *self )
+ {
+   TaskbarPopupPrivate *priv;
+diff --git a/src/gui/taskbarpopup.h b/src/gui/taskbarpopup.h
+index 2db2605..ef8dafb 100644
+--- a/src/gui/taskbarpopup.h
++++ b/src/gui/taskbarpopup.h
+@@ -63,6 +63,7 @@ void taskbar_popup_pop_child ( GtkWidget *self, GtkWidget *child );
+ GtkWidget *taskbar_popup_get_taskbar ( GtkWidget *, window_t *, gboolean );
+ GList *taskbar_popup_get_windows ( GtkWidget *self );
+ GList *taskbar_popup_peek_windows ( GtkWidget *self );
++GList *taskbar_popup_get_all_windows ( GtkWidget *self );
+ GtkWidget *taskbar_popup_get_rect_widget ( GtkWidget *self );
+ gboolean taskbar_popup_has_windows ( GtkWidget *self );
+ 
+diff --git a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+index df9fd46..08e9e71 100644
+--- a/src/gui/taskbarshell.c
++++ b/src/gui/taskbarshell.c
+@@ -10,8 +10,10 @@
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarpager.h"
+ #include "gui/taskbarshell.h"
++#include "gui/taskbar-drag-ws.h"
+ #include "gui/filter.h"
+ #include "gui/winpreview.h"
++#include "ipc/wayfire-workspaces.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (TaskbarShell, taskbar_shell, TASKBAR_TYPE,
+     G_ADD_PRIVATE (TaskbarShell))
+@@ -229,7 +231,16 @@ static void taskbar_shell_grid_alloc_cb ( GtkWidget *grid,
+ 
+ static void taskbar_shell_map_cb ( GtkWidget *self, gpointer data )
+ {
++  TaskbarShellPrivate *priv;
++  gpointer active_ws;
++
+   (void)data;
++  if(IS_TASKBAR_SHELL(self))
++  {
++    priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++    if(!priv->last_active_ws && (active_ws = workspace_get_active(self)))
++      priv->last_active_ws = active_ws;
++  }
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+@@ -238,12 +249,15 @@ static void taskbar_shell_hierarchy_changed_cb ( GtkWidget *self,
+ {
+   TaskbarShellPrivate *priv;
+   GtkWidget *bar;
++  gpointer active_ws;
+ 
+   (void)prev_toplevel;
+   (void)data;
+   if(!IS_TASKBAR_SHELL(self))
+     return;
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(!priv->last_active_ws && (active_ws = workspace_get_active(self)))
++    priv->last_active_ws = active_ws;
+   bar = gtk_widget_get_ancestor(self, BAR_TYPE);
+   if(bar == priv->rect_bar)
+     return;
+@@ -283,6 +297,8 @@ static void taskbar_shell_destroy ( GtkWidget *self )
+   }
+   g_clear_pointer(&priv->css, g_free);
+   g_clear_pointer(&priv->style, g_bytes_unref);
++  g_clear_pointer(&priv->drag_window_uids, g_list_free);
++  priv->drag_child = NULL;
+   GTK_WIDGET_CLASS(taskbar_shell_parent_class)->destroy(self);
+ }
+ 
+@@ -563,6 +579,8 @@ static void taskbar_shell_item_destroy ( window_t *win, GtkWidget *self )
+   GtkWidget *taskbar, *parent;
+ 
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(win && win->uid && priv->drag_window_uids)
++    priv->drag_window_uids = g_list_remove(priv->drag_window_uids, win->uid);
+   if( (taskbar = priv->get_taskbar(self, win, FALSE)) )
+   {
+     flow_grid_delete_child(taskbar, win);
+@@ -607,9 +625,121 @@ static window_listener_t taskbar_shell_window_listener = {
+       taskbar_shell_item_workspace,
+ };
+ 
++static gboolean taskbar_shell_window_passes_non_ws_filters ( GtkWidget *self,
++    TaskbarShellPrivate *priv, window_t *win )
++{
++  if(!win || !win->uid || wintree_is_filtered(win))
++    return FALSE;
++  if((priv->filter & FILTER_FLOATING) && !win->floating)
++    return FALSE;
++  if((priv->filter & FILTER_MINIMIZED) && !(win->state & WS_MINIMIZED))
++    return FALSE;
++  if((priv->filter & FILTER_OUTPUT) && win->outputs &&
++      !g_list_find_custom(win->outputs, bar_get_output(self),
++        (GCompareFunc)g_strcmp0))
++    return FALSE;
++  return TRUE;
++}
++
++static GList *taskbar_shell_collect_drag_windows ( GtkWidget *self,
++    GtkWidget *child, gpointer source_ws )
++{
++  TaskbarShellPrivate *priv;
++  GList *raw = NULL, *iter, *result;
++  GArray *cands;
++
++  if(!self || !IS_TASKBAR_SHELL(self) || !child)
++    return NULL;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++
++  if(IS_TASKBAR_POPUP(child))
++    raw = taskbar_popup_get_all_windows(child);
++  else if(IS_TASKBAR_ITEM(child))
++  {
++    window_t *win = taskbar_item_get_window(child);
++    if(win)
++      raw = g_list_prepend(NULL, win);
++  }
++
++  if(!raw)
++    return NULL;
++
++  cands = g_array_new(FALSE, FALSE, sizeof(taskbar_drag_candidate_t));
++  for(iter = raw; iter; iter = g_list_next(iter))
++  {
++    window_t *win = iter->data;
++    taskbar_drag_candidate_t c;
++    c.uid = win ? win->uid : NULL;
++    c.workspace_id = (win && win->workspace) ? win->workspace->id : NULL;
++    c.sticky = win ? !!(win->state & WS_STICKY) : FALSE;
++    c.passes_non_ws_filters = taskbar_shell_window_passes_non_ws_filters(
++        self, priv, win);
++    g_array_append_val(cands, c);
++  }
++  g_list_free(raw);
++
++  result = taskbar_drag_select_window_uids(
++      (const taskbar_drag_candidate_t *)cands->data, cands->len,
++      source_ws, !!(priv->filter & FILTER_WORKSPACE));
++  g_array_free(cands, TRUE);
++  return result;
++}
++
+ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+ {
++  TaskbarShellPrivate *priv;
++  gpointer active_ws;
++
+   (void)ws;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  active_ws = workspace_get_active(self);
++
++  if(active_ws && priv->last_active_ws && active_ws != priv->last_active_ws &&
++      priv->api_id != API_PAGER)
++  {
++    gpointer prev_ws = priv->last_active_ws;
++    GtkWidget *drag_child = flow_grid_get_drag_child(self);
++
++    if(!drag_child)
++    {
++      GtkWidget *press_child = flow_grid_get_press_child(self);
++      GList *cand = press_child ?
++          taskbar_shell_collect_drag_windows(self, press_child, prev_ws) : NULL;
++      if(taskbar_drag_should_promote_press(FALSE, press_child != NULL,
++            cand != NULL))
++      {
++        g_clear_pointer(&priv->drag_window_uids, g_list_free);
++        priv->drag_child = press_child;
++        priv->drag_window_uids = cand;
++        if(flow_grid_promote_press_to_drag(self))
++          drag_child = flow_grid_get_drag_child(self);
++        else
++        {
++          g_clear_pointer(&priv->drag_window_uids, g_list_free);
++          priv->drag_child = NULL;
++        }
++      }
++      else
++        g_list_free(cand);
++    }
++
++    if(drag_child)
++    {
++      if(priv->drag_child != drag_child)
++      {
++        g_clear_pointer(&priv->drag_window_uids, g_list_free);
++        priv->drag_child = drag_child;
++        priv->drag_window_uids = taskbar_shell_collect_drag_windows(
++            self, drag_child, prev_ws);
++      }
++      if(priv->drag_window_uids)
++        wayfire_workspaces_move_windows_to(priv->drag_window_uids, active_ws);
++    }
++  }
++
++  if(active_ws)
++    priv->last_active_ws = active_ws;
++
+   winpreview_hide_now();
+   taskbar_shell_invalidate(self);
+   flow_grid_update(self);
+@@ -647,6 +777,7 @@ static void taskbar_shell_set_api ( GtkWidget *self, gint id)
+ 
+   priv->get_taskbar = get_taskbar;
+   priv->api_id = id;
++  flow_grid_set_allow_single_drag(self, id != API_PAGER);
+ 
+   taskbar_shell_populate_pins(self);
+   for(iter=wintree_get_list(); iter; iter=g_list_next(iter))
+@@ -797,6 +928,32 @@ static void taskbar_shell_class_init ( TaskbarShellClass *kclass )
+         0, G_PARAM_READWRITE | G_PARAM_CONSTRUCT));
+ }
+ 
++static void taskbar_shell_reorder_begin_cb ( GtkWidget *self, GtkWidget *child,
++    gpointer data )
++{
++  TaskbarShellPrivate *priv;
++  gpointer source_ws;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER)
++    return;
++
++  if(priv->drag_child == child && priv->drag_window_uids)
++    return;
++
++  g_clear_pointer(&priv->drag_window_uids, g_list_free);
++  priv->drag_child = child;
++  source_ws = priv->last_active_ws ?
++      priv->last_active_ws : workspace_get_active(self);
++  if(source_ws && !priv->last_active_ws)
++    priv->last_active_ws = source_ws;
++  priv->drag_window_uids = taskbar_shell_collect_drag_windows(
++      self, child, source_ws);
++}
++
+ static void taskbar_shell_reorder_end_cb ( GtkWidget *self, gpointer data )
+ {
+   (void)data;
+@@ -804,6 +961,19 @@ static void taskbar_shell_reorder_end_cb ( GtkWidget *self, gpointer data )
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
++static void taskbar_shell_drag_end_cb ( GtkWidget *self, gpointer data )
++{
++  TaskbarShellPrivate *priv;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  g_clear_pointer(&priv->drag_window_uids, g_list_free);
++  priv->drag_child = NULL;
++  taskbar_shell_schedule_rect_sync(self);
++}
++
+ static void taskbar_shell_init ( TaskbarShell *self )
+ {
+   TaskbarShellPrivate *priv;
+@@ -812,14 +982,19 @@ static void taskbar_shell_init ( TaskbarShell *self )
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   priv->get_taskbar = taskbar_get_taskbar;
+   priv->api_id = API_NONE;
++  flow_grid_set_allow_single_drag(GTK_WIDGET(self), TRUE);
+   priv->timer_h = g_timeout_add(100, (GSourceFunc)flow_grid_update, self);
+   priv->title_width = -1;
+   taskbar_shell_populate_pins(GTK_WIDGET(self));
+   wintree_listener_register(&taskbar_shell_window_listener, self);
+   workspace_listener_register(&taskbar_shell_workspace_listener, self);
+   taskbar_pin_listener_register(&taskbar_shell_pin_listener, self);
++  g_signal_connect(G_OBJECT(self), "reorder-begin",
++      G_CALLBACK(taskbar_shell_reorder_begin_cb), NULL);
+   g_signal_connect(G_OBJECT(self), "reorder-end",
+       G_CALLBACK(taskbar_shell_reorder_end_cb), NULL);
++  g_signal_connect(G_OBJECT(self), "reorder-finish",
++      G_CALLBACK(taskbar_shell_drag_end_cb), NULL);
+   g_signal_connect(G_OBJECT(self), "hierarchy-changed",
+       G_CALLBACK(taskbar_shell_hierarchy_changed_cb), NULL);
+   g_signal_connect_after(G_OBJECT(self), "map",
+diff --git a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
+index 5e2b5a5..aa6c133 100644
+--- a/src/gui/taskbarshell.h
++++ b/src/gui/taskbarshell.h
+@@ -39,6 +39,9 @@ struct _TaskbarShellPrivate
+   gulong rect_bar_map_hid;
+   GBytes *style;
+   gchar *css;
++  gpointer last_active_ws;
++  GtkWidget *drag_child;
++  GList *drag_window_uids;
+ };
+ 
+ GType taskbar_shell_get_type ( void );
+diff --git a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+index 3af0264..5a7306a 100644
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -2293,6 +2293,136 @@ gboolean wayfire_workspaces_toggle_expo ( void )
+   return ok;
+ }
+ 
++static gint wf_ws_view_focus_cmp ( gconstpointer a, gconstpointer b )
++{
++  const wf_ws_view_t *va = a;
++  const wf_ws_view_t *vb = b;
++
++  if(va->focus < vb->focus)
++    return -1;
++  if(va->focus > vb->focus)
++    return 1;
++  if(va->id < vb->id)
++    return -1;
++  if(va->id > vb->id)
++    return 1;
++  return 0;
++}
++
++gint wayfire_workspaces_move_windows_to ( GList *win_uids,
++    gpointer target_ws_id )
++{
++  wf_ws_wset_t *wset;
++  wf_ws_output_t *out = NULL;
++  GList *iter, *viter, *targets = NULL;
++  gint target_wset, tx, ty, moved = 0;
++
++  if(!wf_sock_path || !win_uids || !target_ws_id)
++    return 0;
++
++  target_wset = WF_WS_WSET_INDEX(target_ws_id);
++  tx = WF_WS_X(target_ws_id);
++  ty = WF_WS_Y(target_ws_id);
++
++  wset = wf_wset_find_by_index(target_wset);
++  if(!wset || tx < 0 || tx >= wset->w || ty < 0 || ty >= wset->h)
++    return 0;
++
++  if(wset->output_id >= 0)
++    out = wf_output_find_by_id(wset->output_id);
++
++  for(iter = win_uids; iter; iter = g_list_next(iter))
++  {
++    gpointer uid = iter->data;
++    if(!uid)
++      continue;
++    for(viter = wf_views; viter; viter = g_list_next(viter))
++    {
++      wf_ws_view_t *v = viter->data;
++      if(!v || v->bound_uid != uid || v->sticky)
++        continue;
++      if(v->wset_index >= 0 && v->wset_index != target_wset)
++        continue;
++      if(v->wset_index < 0 && wset->output_id >= 0 &&
++          v->output_id >= 0 && v->output_id != wset->output_id)
++        continue;
++      if(!g_list_find(targets, v))
++        targets = g_list_prepend(targets, v);
++      break;
++    }
++  }
++
++  if(!targets)
++    return 0;
++
++  targets = g_list_sort(targets, wf_ws_view_focus_cmp);
++
++  for(iter = targets; iter; iter = g_list_next(iter))
++  {
++    wf_ws_view_t *v = iter->data;
++    struct json_object *req, *resp;
++    gboolean ok = FALSE;
++
++    if(v->has_ws && v->abs_x == tx && v->abs_y == ty)
++    {
++      if(v->bound_uid)
++      {
++        in_set_workspace = TRUE;
++        wintree_set_workspace(v->bound_uid, target_ws_id);
++        in_set_workspace = FALSE;
++      }
++      continue;
++    }
++
++    if(!v->minimized)
++    {
++      req = json_object_new_object();
++      json_object_object_add(req, "view_id", json_object_new_int(v->id));
++      json_object_object_add(req, "state", json_object_new_boolean(TRUE));
++      resp = wf_ws_oneshot_call("wm-actions/bring-to-front", req);
++      if(resp)
++        json_object_put(resp);
++    }
++
++    req = json_object_new_object();
++    json_object_object_add(req, "view-id", json_object_new_int(v->id));
++    json_object_object_add(req, "x", json_object_new_int(tx));
++    json_object_object_add(req, "y", json_object_new_int(ty));
++    resp = wf_ws_oneshot_call("vswitch/send-view", req);
++    if(resp)
++    {
++      struct json_object *err_obj = NULL;
++      ok = !json_object_object_get_ex(resp, "error", &err_obj);
++      json_object_put(resp);
++    }
++
++    if(ok)
++    {
++      if(v->has_ws && out && out->geo_w > 1.0 && out->geo_h > 1.0)
++      {
++        v->x += (gdouble)(tx - v->abs_x) * out->geo_w;
++        v->y += (gdouble)(ty - v->abs_y) * out->geo_h;
++      }
++      v->abs_x = tx;
++      v->abs_y = ty;
++      v->has_ws = TRUE;
++      v->geom_dirty = FALSE;
++      if(v->bound_uid)
++      {
++        in_set_workspace = TRUE;
++        wintree_set_workspace(v->bound_uid, target_ws_id);
++        in_set_workspace = FALSE;
++      }
++      moved++;
++    }
++  }
++
++  g_list_free(targets);
++  if(moved > 0)
++    wf_ws_notify_change();
++  return moved;
++}
++
+ static gboolean wf_ws_config_reload_cb ( gpointer data )
+ {
+   (void)data;
+diff --git a/src/ipc/wayfire-workspaces.h b/src/ipc/wayfire-workspaces.h
+index a8c48b4..7d798f9 100644
+--- a/src/ipc/wayfire-workspaces.h
++++ b/src/ipc/wayfire-workspaces.h
+@@ -45,5 +45,7 @@ gboolean wayfire_workspaces_switch_to ( const gchar *output_name,
+     gint x, gint y );
+ gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta );
+ gboolean wayfire_workspaces_toggle_expo ( void );
++gint wayfire_workspaces_move_windows_to ( GList *win_uids,
++    gpointer target_ws_id );
+ 
+ #endif
+diff --git a/taskbar-drag-ws-test.c b/taskbar-drag-ws-test.c
+new file mode 100644
+index 0000000..952ac2f
+--- /dev/null
++++ b/taskbar-drag-ws-test.c
+@@ -0,0 +1,119 @@
++#include "src/gui/taskbar-drag-ws.h"
++
++static void test_workspace_filtered_selection ( void )
++{
++  gpointer ws1 = GINT_TO_POINTER(0x10000);
++  gpointer ws2 = GINT_TO_POINTER(0x10001);
++  gpointer w1 = GINT_TO_POINTER(1);
++  gpointer w2 = GINT_TO_POINTER(2);
++  gpointer w3 = GINT_TO_POINTER(3);
++  gpointer w_sticky = GINT_TO_POINTER(4);
++  gpointer w_filtered = GINT_TO_POINTER(5);
++
++  const taskbar_drag_candidate_t cands[] = {
++    { w1, ws1, FALSE, TRUE },
++    { w2, ws2, FALSE, TRUE },
++    { w3, ws1, FALSE, TRUE },
++    { w1, ws1, FALSE, TRUE }, /* duplicate */
++    { w_sticky, ws1, TRUE, TRUE },
++    { w_filtered, ws1, FALSE, FALSE },
++  };
++
++  GList *selected = taskbar_drag_select_window_uids(
++      cands, G_N_ELEMENTS(cands), ws1, TRUE);
++  g_assert_cmpuint(g_list_length(selected), ==, 2);
++  g_assert_true(g_list_find(selected, w1) != NULL);
++  g_assert_true(g_list_find(selected, w3) != NULL);
++  g_assert_true(g_list_find(selected, w2) == NULL);
++  g_assert_true(g_list_find(selected, w_sticky) == NULL);
++  g_assert_true(g_list_find(selected, w_filtered) == NULL);
++  g_list_free(selected);
++}
++
++static void test_pinned_empty_on_source_ws_filtered ( void )
++{
++  gpointer ws1 = GINT_TO_POINTER(0x10000);
++  gpointer ws2 = GINT_TO_POINTER(0x10001);
++  gpointer w2 = GINT_TO_POINTER(2);
++
++  const taskbar_drag_candidate_t cands[] = {
++    { w2, ws2, FALSE, TRUE },
++  };
++
++  GList *selected = taskbar_drag_select_window_uids(
++      cands, G_N_ELEMENTS(cands), ws1, TRUE);
++  g_assert_null(selected);
++}
++
++static void test_all_workspaces_prefers_source_ws_with_fallback ( void )
++{
++  gpointer ws1 = GINT_TO_POINTER(0x10000);
++  gpointer ws2 = GINT_TO_POINTER(0x10001);
++  gpointer ws3 = GINT_TO_POINTER(0x10002);
++  gpointer w1 = GINT_TO_POINTER(1);
++  gpointer w3 = GINT_TO_POINTER(3);
++
++  /* When app has windows on both source ws1 and ws3, prefer only ws1 */
++  const taskbar_drag_candidate_t both[] = {
++    { w1, ws1, FALSE, TRUE },
++    { w3, ws3, FALSE, TRUE },
++  };
++  GList *sel1 = taskbar_drag_select_window_uids(
++      both, G_N_ELEMENTS(both), ws1, FALSE);
++  g_assert_cmpuint(g_list_length(sel1), ==, 1);
++  g_assert_true(sel1->data == w1);
++  g_list_free(sel1);
++
++  /* When app has no windows on source ws2, fall back to its windows on ws3 */
++  const taskbar_drag_candidate_t remote_only[] = {
++    { w3, ws3, FALSE, TRUE },
++  };
++  GList *sel2 = taskbar_drag_select_window_uids(
++      remote_only, G_N_ELEMENTS(remote_only), ws2, FALSE);
++  g_assert_cmpuint(g_list_length(sel2), ==, 1);
++  g_assert_true(sel2->data == w3);
++  g_list_free(sel2);
++}
++
++static void test_press_promotion_and_cancel_rules ( void )
++{
++  gpointer dragged = GINT_TO_POINTER(0x100);
++  gpointer sibling = GINT_TO_POINTER(0x200);
++
++  /* Promote held press only when not already dragging and movable windows exist */
++  g_assert_true(taskbar_drag_should_promote_press(FALSE, TRUE, TRUE));
++  g_assert_false(taskbar_drag_should_promote_press(TRUE, TRUE, TRUE));
++  g_assert_false(taskbar_drag_should_promote_press(FALSE, FALSE, TRUE));
++  g_assert_false(taskbar_drag_should_promote_press(FALSE, TRUE, FALSE));
++
++  /* Removing sibling icons on workspace switch must NOT cancel dragged icon */
++  g_assert_false(taskbar_drag_should_cancel_on_remove(TRUE, dragged, sibling));
++  g_assert_true(taskbar_drag_should_cancel_on_remove(TRUE, dragged, dragged));
++  g_assert_false(taskbar_drag_should_cancel_on_remove(FALSE, dragged, dragged));
++  g_assert_false(taskbar_drag_should_cancel_on_remove(TRUE, NULL, dragged));
++}
++
++static void test_single_drag_helpers ( void )
++{
++  g_assert_cmpint(taskbar_drag_min_slot_count(TRUE), ==, 1);
++  g_assert_cmpint(taskbar_drag_min_slot_count(FALSE), ==, 2);
++
++  /* Horizontal bar: rows=1, primary_axis=DEFAULT(0) -> horizontal */
++  g_assert_true(taskbar_drag_single_axis_is_horiz(0, 2, 0, 1));
++  /* Vertical bar: cols=1 (rows=0), primary_axis=DEFAULT(0) -> vertical */
++  g_assert_false(taskbar_drag_single_axis_is_horiz(0, 2, 0, 0));
++  /* Explicit primary_axis=COLS(2) -> horizontal even if rows=0 */
++  g_assert_true(taskbar_drag_single_axis_is_horiz(2, 2, 0, 0));
++  /* Explicit primary_axis=ROWS(1) -> vertical even if rows=1 */
++  g_assert_false(taskbar_drag_single_axis_is_horiz(1, 2, 0, 1));
++}
++
++int main ( void )
++{
++  test_workspace_filtered_selection();
++  test_pinned_empty_on_source_ws_filtered();
++  test_all_workspaces_prefers_source_ws_with_fallback();
++  test_press_promotion_and_cancel_rules();
++  test_single_drag_helpers();
++  return 0;
++}

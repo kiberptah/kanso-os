@@ -177,12 +177,17 @@
 #     preserve pending re-hover across close completion, and smoothly retract
 #     the volume OSD on bar leave/grab-broken so scroll-adjusted volume %
 #     never stays stuck on screen when the pointer moves away
+#   - taskbar-drag-workspace-move.patch: move a dragged (or held) taskbar app
+#     icon's windows to the destination workspace via Wayfire IPC
+#     (vswitch/send-view + wm-actions/bring-to-front) whenever the active
+#     workspace changes mid-drag, while keeping the icon actively dragged across
+#     single- and multi-icon workspaces without cancellation
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.113
+pkgrel=1.114
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -260,6 +265,7 @@ source=(
   'shell-outline-token.patch'
   'preview-tree.patch'
   'volume-osd-hover-leave.patch'
+  'taskbar-drag-workspace-move.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -309,6 +315,7 @@ sha256sums=(
   'c450d0e6a1c1914f1eda77cf564a06be98849a130c1449497b477a44e8febb23'
   'cd7a4ed465deced81f0f70b8a064b99019404f3c7ca2695a1aa89cab58d6985a'
   'a9ab7737301a371f48109d4c7c1735df32ed6727fe9b65ba074bca025431278b'
+  '402362f96c6fc659207205a64716b3df27b1f05ab8b474dfc29ced910373b6e2'
 )
 
 prepare() {
@@ -360,6 +367,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/shell-outline-token.patch"
   patch -Np1 -i "${srcdir}/preview-tree.patch"
   patch -Np1 -i "${srcdir}/volume-osd-hover-leave.patch"
+  patch -Np1 -i "${srcdir}/taskbar-drag-workspace-move.patch"
 }
 
 build() {
@@ -373,6 +381,8 @@ check() {
   cd "${pkgname}-${pkgver}"
   cc preview-tree-test.c -o preview-tree-test $(pkg-config --cflags --libs glib-2.0)
   ./preview-tree-test
+  cc taskbar-drag-ws-test.c -o taskbar-drag-ws-test $(pkg-config --cflags --libs glib-2.0)
+  ./taskbar-drag-ws-test
 }
 
 package() {
