@@ -83,6 +83,8 @@ Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 
 ## 5. Automated Acceptance Contract
 
+* A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
+
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-switcher`.
 * Headless CLI checks (`kanso-switcher check`, `kanso-switcher check --json`, `kanso-switcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.

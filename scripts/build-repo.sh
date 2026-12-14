@@ -277,7 +277,7 @@ build_one_pkgdir() {
     elif [[ "${pkgname}" == "kanso-launcher" ]]; then
         bash "${REPO_ROOT}/scripts/stage-launcher.sh" "${stage_dir}/kanso-launcher-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-switcher" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-switcher-src.tar.gz" kanso-switcher
+        bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-switcher "${stage_dir}/kanso-switcher-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-prompter" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-prompter-src.tar.gz" kanso-prompter
     elif [[ "${pkgname}" == "kanso-appimage" ]]; then
@@ -291,13 +291,13 @@ build_one_pkgdir() {
     elif [[ "${pkgname}" == "kanso-studio" ]]; then
         bash "${REPO_ROOT}/scripts/stage-studio.sh" "${stage_dir}/kanso-studio-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-calendar" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-calendar-src.tar.gz" kanso-calendar
+        bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-calendar "${stage_dir}/kanso-calendar-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-window-menu" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-window-menu-src.tar.gz" kanso-window-menu
+        bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-window-menu "${stage_dir}/kanso-window-menu-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-audio-router" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-audio-router-src.tar.gz" kanso-audio-router
+        bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-audio-router "${stage_dir}/kanso-audio-router-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-notifications" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-notifications-src.tar.gz" kanso-notifications
+        bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-notifications "${stage_dir}/kanso-notifications-src.tar.gz"
     fi
 
     (

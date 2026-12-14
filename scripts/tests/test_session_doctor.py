@@ -1,0 +1,139 @@
+"""Session doctor policy tests. All endpoints and repair commands are private or mocked."""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+loader = importlib.machinery.SourceFileLoader("doctor", str(ROOT / "configs/bin/kanso-doctor"))
+doctor = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = doctor
+loader.exec_module(doctor)
+
+
+class DoctorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.runtime = Path(temp.name)
+        self.doc = self.runtime / "doc"
+        self.reply = json.dumps({"type": "ay", "data": [list(os.fsencode(self.doc) + b"\0")]})
+        self.unit = {"Id": "kanso-launcher.service", "MainPID": str(os.getpid()), "ActiveState": "active"}
+
+    def test_passive_probe_rejects_stale_dbus_even_with_by_app_directory(self):
+        (self.doc / "by-app").mkdir(parents=True)
+        with patch.object(doctor, "command", return_value=self.reply) as call:
+            check = doctor.portal_check(self.runtime)
+            self.assertIn("--auto-start=no", call.call_args.args)
+            self.assertEqual((check.status, check.repair), ("error", doctor.PORTAL))
+
+    def test_activate_only_on_explicit_probe_and_verify_device(self):
+        for kind, dev, expected in [("fuse.portal", "0:44", "ok"), ("fuse.portal", "0:45", "error"),
+                                    ("fuse.other", "0:44", "error")]:
+            with patch.object(doctor, "live_session", return_value=True), \
+                 patch.object(doctor, "command", return_value=self.reply) as call, \
+                 patch.object(doctor, "mount_table", return_value={str(self.doc): (kind, dev)}), \
+                 patch.object(doctor, "directory_device", return_value="0:44"):
+                check = doctor.portal_check(self.runtime, activate=True)
+                self.assertIn("--auto-start=yes", call.call_args.args)
+                self.assertEqual(check.status, expected)
+                self.assertIsNone(check.repair)
+
+    def test_refuse_activation_on_foreign_bus_with_live_runtime(self):
+        runtime = Path(f"/run/user/{os.getuid()}")
+        with patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/bogus"}), \
+             patch.object(doctor, "command") as call:
+            self.assertEqual(doctor.portal_check(runtime, activate=True).status, "error")
+            call.assert_not_called()
+
+    def test_refuse_activation_after_only_the_client_changes_runtime(self):
+        with patch.object(doctor, "command") as call:
+            self.assertEqual(doctor.portal_check(self.runtime, activate=True).status, "error")
+            call.assert_not_called()
+
+    def test_check_status_and_peer_identity(self):
+        path = self.runtime / "kanso-launcher.sock"
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            server.listen()
+            server.settimeout(2)
+            requests = []
+
+            def serve():
+                for _ in range(2):
+                    with server.accept()[0] as client:
+                        requests.append(json.loads(client.recv(1024)))
+                        client.sendall(b'{"ok":true}\n')
+
+            worker = threading.Thread(target=serve)
+            worker.start()
+            self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "ok")
+            self.unit["MainPID"] = "0"
+            unmanaged = doctor.daemon_check(self.runtime, self.unit)
+            self.assertEqual(unmanaged.status, "warning")
+            self.assertIsNone(unmanaged.repair)
+            worker.join(timeout=3)
+            self.assertEqual(requests, [{"cmd": "status"}] * 2)
+
+    def test_failed_or_unresponsive_probes_do_not_authorize_unsafe_repairs(self):
+        self.assertEqual(doctor.daemon_check(self.runtime, self.unit).repair, self.unit["Id"])
+        with patch.object(doctor, "ipc_status", side_effect=TimeoutError()):
+            self.assertIsNone(doctor.daemon_check(self.runtime, self.unit).repair)
+        for key in ["audio-router", "settings", "calendar", "notifications", "sfwbar"]:
+            self.unit.update(Id=f"kanso-{key}.service", ActiveState="failed")
+            self.assertIsNone(doctor.daemon_check(self.runtime, self.unit).repair)
+
+    def test_no_repair_in_private_session(self):
+        with patch.object(doctor, "command") as call, self.assertRaises(ValueError):
+            doctor.repair(self.runtime, [doctor.daemon_check(self.runtime, self.unit)])
+        call.assert_not_called()
+
+    def test_repair_rechecks_and_limits_to_one_restart_per_cooldown(self):
+        unit = self.unit["Id"]
+        bad = doctor.daemon_check(self.runtime, self.unit)
+        env = doctor.Check("environment", "ok", "")
+        fake = doctor.Check("wayfire", "error", "", "wayfire.service")
+        with patch.object(doctor, "live_session", return_value=True), \
+             patch.object(doctor, "inspect", side_effect=[[env], [env, bad, fake]]), \
+             patch.object(doctor, "command") as call, patch.object(doctor.time, "sleep"), \
+             patch.object(doctor, "units", return_value={unit: self.unit}), \
+             patch.object(doctor, "daemon_check", return_value=doctor.Check(unit, "ok", "")):
+            self.assertEqual(doctor.repair(self.runtime, [bad]), [])
+            self.assertEqual(doctor.repair(self.runtime, [bad, fake]), [unit])
+            with self.assertRaisesRegex(ValueError, "cooldown"):
+                doctor.repair(self.runtime, [bad])
+            call.assert_called_once_with("systemctl", "--user", "restart", "--no-block", unit)
+
+    def test_running_sandboxes_block_portal_restart(self):
+        checks = [doctor.Check("environment", "ok", ""),
+                  doctor.Check(doctor.PORTAL, "error", "", doctor.PORTAL)]
+        with patch.object(doctor, "live_session", return_value=True), \
+             patch.object(doctor, "inspect", return_value=checks.copy()), \
+             patch.object(doctor, "flatpak_instances", return_value=[("test.App", "123")]), \
+             patch.object(doctor, "command") as call, patch.object(doctor.time, "sleep"):
+            self.assertEqual(doctor.repair(self.runtime, checks), [])
+            call.assert_not_called()
+
+    def test_old_sandbox_mount_reported_once_and_never_automatically_restarted(self):
+        with patch.object(doctor, "flatpak_instances", return_value=[("test.App", "12"), ("test.App", "13")]), \
+             patch.object(doctor, "mount_table", return_value={"/run/flatpak/doc": ("fuse.portal", "0:96")}):
+            checks = doctor.other_mounts(self.runtime, {str(self.doc): ("fuse.portal", "0:67")})
+            self.assertEqual(len(checks), 1)
+            self.assertEqual((checks[0].name, checks[0].status, checks[0].repair), ("test.App", "warning", None))
+
+    def test_mountinfo_decodes_escaped_paths(self):
+        fixture = self.runtime / "mountinfo"
+        fixture.write_text("32 1 0:96 / /tmp/a\\040b rw - fuse.portal portal rw\n")
+        self.assertEqual(doctor.mount_table(fixture), {"/tmp/a b": ("fuse.portal", "0:96")})
+
+
+if __name__ == "__main__":
+    unittest.main()

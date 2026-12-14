@@ -39,7 +39,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -4181,24 +4181,6 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
     }
 }
 
-fn bind_ipc_socket(paths: &KansoNotificationPaths) -> Result<UnixListener, String> {
-    let sock_path = paths.socket_path();
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
-    }
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-    let listener = UnixListener::bind(&sock_path)
-        .map_err(|e| format!("bind IPC socket {}: {e}", sock_path.display()))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("set socket nonblocking: {e}"))?;
-    Ok(listener)
-}
-
 fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> {
     let dirs = {
         let s = state.borrow();
@@ -4277,6 +4259,8 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
 }
 
 pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
     let config = NotificationsConfig::load(&paths);
@@ -5254,8 +5238,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     };
     state.borrow_mut()._wayfire_src = wf_src;
 
-    // Bind Unix IPC socket
-    let listener = bind_ipc_socket(&paths)?;
+    // Watch Unix IPC socket
     let listener_fd = listener.as_raw_fd();
     let ipc_rc = state.clone();
     let _ipc_src = glib::unix_fd_add_local(listener_fd, glib::IOCondition::IN, move |_, _| {
@@ -5271,8 +5254,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     // Publish initial hydrated state immediately for sfwbar (so unread restored items show bell dot!)
     state.borrow_mut().publish_state();
-
-    let sock_cleanup = paths.socket_path();
 
     if show_on_start {
         let rc = state.clone();
@@ -5310,7 +5291,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     // Final synchronous flush of Active history on exit (Session Archive is dropped cleanly!)
     state.borrow_mut().hide_center_immediately();
     state.borrow_mut().flush_persist_history();
-    let _ = fs::remove_file(sock_cleanup);
     Ok(())
 }
 

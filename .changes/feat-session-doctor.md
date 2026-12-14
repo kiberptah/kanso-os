@@ -1,0 +1,1 @@
+- Add `kanso-doctor` for read-only session checks, JSON diagnostics and opt-in repairs. Flag older Flatpak document mounts and keep live IPC sockets safe when a second daemon starts.

@@ -33,7 +33,6 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -1184,24 +1183,6 @@ fn find_monitor_by_name(name: &str) -> Option<Monitor> {
     None
 }
 
-fn bind_ipc_socket(paths: &KansoVolumePaths) -> Result<UnixListener, String> {
-    let sock_path = paths.socket_path();
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
-    }
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-    let listener = UnixListener::bind(&sock_path)
-        .map_err(|e| format!("bind IPC socket {}: {e}", sock_path.display()))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("set socket nonblocking: {e}"))?;
-    Ok(listener)
-}
-
 fn spawn_sound_settings_detached() {
     let _ = Command::new("kanso-settings")
         .args(["--page", "sound"])
@@ -1274,9 +1255,10 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
 }
 
 pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
     gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
 
-    let listener = bind_ipc_socket(&paths)?;
     let hints = load_taskbar_hints(&paths);
     let anchor = resolve_anchor_geometry(&hints);
     let provider = create_provider(&paths, &anchor);
@@ -1955,7 +1937,6 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 
     // Clean shutdown
     state.borrow_mut().publish_popup_state(false, None);
-    let _ = fs::remove_file(paths.socket_path());
     drop(listener_holder);
     state.borrow_mut().pulse = None;
     Ok(())

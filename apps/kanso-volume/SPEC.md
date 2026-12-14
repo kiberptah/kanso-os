@@ -63,6 +63,8 @@
 
 ## 4. Automated Acceptance Contract
 
+* A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
+
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-volume`.
 * Run the graphical row test with GTK available. Check both growing and shrinking app lists and verify a drag keeps its value during an incoming volume update.
 * Headless CLI checks (`kanso-volume check`, `kanso-volume --dry-run`, `kanso-volume list --json`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.

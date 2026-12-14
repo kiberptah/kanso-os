@@ -2,7 +2,7 @@
 
 pkgname=kanso-window-menu
 pkgver=0.1.0
-pkgrel=9
+pkgrel=10
 pkgdesc='Kanso OS Acrylic Window Header Context Menu (GTK3 / gtk-layer-shell / Wayfire IPC / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -23,11 +23,12 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-window-menu-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('821b869f4b0f7966f966e61bb22543f85d6dae435fb106527ab0e2a0e8abf860')
 
 prepare() {
   cd "${srcdir}/kanso-window-menu"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

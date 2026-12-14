@@ -80,6 +80,8 @@ Unix socket: `$XDG_RUNTIME_DIR/kanso-audio-router.sock` (line-delimited JSON req
 
 ## 5. Automated Acceptance Criteria
 
+* A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
+
 * `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass with zero warnings.
 * `kanso-audio-router check`, `kanso-audio-router --dry-run`, and `kanso-audio-router diagnose --json` succeed headlessly with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.

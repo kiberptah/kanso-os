@@ -2,7 +2,7 @@
 
 pkgname=kanso-notifications
 pkgver=0.1.0
-pkgrel=38
+pkgrel=39
 pkgdesc='Kanso OS Native Acrylic Notification Daemon & Center (GTK3 / gtk-layer-shell / GDBus / Rust, zero GNOME/KDE/libadwaita dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -26,11 +26,12 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-notifications-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('8a0901bb9a07bfc1248a16f4f1da15c3c9cba2306f55169b264e2ecd51c06b19')
 
 prepare() {
   cd "${srcdir}/kanso-notifications"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

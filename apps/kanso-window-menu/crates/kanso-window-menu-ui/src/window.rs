@@ -20,11 +20,9 @@ use kanso_window_menu_core::wayfire::{
     WayfireEvent,
 };
 use std::cell::RefCell;
-use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -380,24 +378,6 @@ fn resolve_target_monitor(output_name: Option<&str>, output_geometry: Rect) -> O
     display.primary_monitor().or_else(|| display.monitor(0))
 }
 
-fn bind_control_socket(paths: &KansoWindowMenuPaths) -> Result<UnixListener, String> {
-    let sock_path = paths.socket_path();
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
-    }
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-    let listener = UnixListener::bind(&sock_path)
-        .map_err(|e| format!("bind control socket {}: {e}", sock_path.display()))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("set control socket nonblocking: {e}"))?;
-    Ok(listener)
-}
-
 fn schedule_wayfire_reconnect(state: &Rc<RefCell<DaemonState>>, delay_secs: u64) {
     let mut s = state.borrow_mut();
     if s.wayfire_reconnect_source.is_some() {
@@ -741,9 +721,10 @@ fn build_menu_rows(frame: &GtkBox) -> Vec<MenuRow> {
 }
 
 pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
     gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
 
-    let listener = bind_control_socket(&paths)?;
     let provider = create_provider(&paths);
     let layer_supported = layer_shell::is_supported();
 
@@ -1014,6 +995,5 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
 
     gtk::main();
 
-    let _ = fs::remove_file(paths.socket_path());
     Ok(())
 }

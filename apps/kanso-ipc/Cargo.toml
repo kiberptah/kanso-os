@@ -1,0 +1,10 @@
+[package]
+name = "kanso-ipc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Exclusive Unix socket ownership for Kanso session daemons"
+
+[dependencies]
+libc = "0.2"
+socket2 = "0.6"

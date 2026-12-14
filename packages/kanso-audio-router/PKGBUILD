@@ -2,7 +2,7 @@
 
 pkgname=kanso-audio-router
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc='Kanso OS Systematic PipeWire Audio Routing Daemon, Policy Manager, and Diagnostics CLI (libpipewire / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -19,11 +19,12 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-audio-router-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('bfa7a41822c290436afefa959e1b25e666f343977247f5439d75a9a8150f30f7')
 
 prepare() {
   cd "${srcdir}/kanso-audio-router"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

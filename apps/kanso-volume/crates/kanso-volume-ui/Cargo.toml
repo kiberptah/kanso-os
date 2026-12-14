@@ -11,6 +11,7 @@ name = "kanso-volume-daemon"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ipc = { path = "../../../kanso-ipc" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-ui = { path = "../../../kanso-studio/crates/kanso-ui" }

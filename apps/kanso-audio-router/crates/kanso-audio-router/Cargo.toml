@@ -11,6 +11,7 @@ name = "kanso-audio-router"
 path = "src/main.rs"
 
 [dependencies]
+kanso-ipc = { path = "../../../kanso-ipc" }
 clap = { version = "4", features = ["derive"] }
 kanso-audio-router-core = { path = "../kanso-audio-router-core" }
 libc = "0.2"

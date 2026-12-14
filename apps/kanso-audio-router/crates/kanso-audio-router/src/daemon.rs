@@ -12,7 +12,6 @@ use kanso_audio_router_core::policy::{apply_policy_files, PolicyApplyResult};
 use libc::{c_char, c_int, c_void};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -311,33 +310,14 @@ pub fn run_daemon() -> Result<(), String> {
     let cfg_path = config_path();
     let cfg = load_config()?;
 
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&socket_path())
+        .map_err(|e| format!("bind audio router IPC socket: {e}"))?;
+
     // Ensure managed policy files & latency preset are synced at startup
     if let Err(err) = apply_policy_runtime(&cfg) {
         eprintln!("kanso-audio-router: warning: initial policy apply failed: {err}");
     }
 
-    let sock = socket_path();
-    if let Some(parent) = sock.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create runtime dir {}: {e}", parent.display()))?;
-    }
-
-    // Check if another daemon is already active on this socket
-    if sock.exists() {
-        if send_ipc_request(&IpcRequest::Ping).is_ok() {
-            return Err(format!(
-                "kanso-audio-router daemon is already running on {}",
-                sock.display()
-            ));
-        }
-        let _ = fs::remove_file(&sock);
-    }
-
-    let listener = UnixListener::bind(&sock)
-        .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock.display()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("failed to set IPC socket non-blocking: {e}"))?;
     let listen_fd = listener.as_raw_fd();
 
     let mut state = DaemonState::new(cfg_path, cfg, listener);
@@ -356,7 +336,6 @@ pub fn run_daemon() -> Result<(), String> {
 
     // Clean up listener & socket file on exit
     state.listener = None;
-    let _ = fs::remove_file(&sock);
 
     if rc != 0 {
         let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }

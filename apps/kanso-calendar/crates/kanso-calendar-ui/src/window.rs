@@ -2210,6 +2210,13 @@ fn draw_rail_dot(btn: &Button, cr: &Context, show: bool, alpha: f64, rail_on_lef
 }
 
 pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
+    let (_socket_guard, listener) = match kanso_ipc::bind_nonblocking(&paths.socket_path()) {
+        Ok(bound) => bound,
+        Err(err) => {
+            eprintln!("[FAIL] kanso-calendar-daemon: IPC bind failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(err) = gtk::init() {
         eprintln!("[FAIL] kanso-calendar-daemon: GTK init failed: {err}");
         return ExitCode::FAILURE;
@@ -3462,10 +3469,7 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     attach_file_monitors(&state);
 
     // Event-driven Unix IPC socket listener
-    if let Err(err) = attach_ipc_listener(&state, &paths) {
-        eprintln!("[FAIL] kanso-calendar-daemon: IPC bind failed: {err}");
-        return ExitCode::FAILURE;
-    }
+    attach_ipc_listener(&state, listener);
 
     if show_on_start {
         state.borrow_mut().show(None, None);
@@ -3473,8 +3477,6 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
 
     gtk::main();
 
-    // Clean up socket and extruded state on clean exit
-    let _ = fs::remove_file(paths.socket_path());
     let _ = fs::remove_file(paths.extruded_state_path());
     ExitCode::SUCCESS
 }
@@ -3635,21 +3637,7 @@ fn attach_file_monitors(state: &Rc<RefCell<DaemonState>>) {
     state.borrow_mut()._monitors = monitors;
 }
 
-fn attach_ipc_listener(
-    state: &Rc<RefCell<DaemonState>>,
-    paths: &KansoCalendarPaths,
-) -> std::io::Result<()> {
-    let sock_path = paths.socket_path();
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-    let listener = UnixListener::bind(&sock_path)?;
-    listener.set_nonblocking(true)?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-
+fn attach_ipc_listener(state: &Rc<RefCell<DaemonState>>, listener: UnixListener) {
     let raw_fd = listener.as_raw_fd();
     let listener_rc = Rc::new(listener);
     let st = Rc::clone(state);
@@ -3736,6 +3724,4 @@ fn attach_ipc_listener(
         }
         glib::ControlFlow::Continue
     });
-
-    Ok(())
 }

@@ -32,11 +32,9 @@ use kanso_switcher_core::wayfire::WayfireIpcClient;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_int, c_void};
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc;
@@ -936,29 +934,20 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
     let sock_path = paths.socket_path();
 
     // If another daemon is already healthy on this socket, exit cleanly (or show it).
-    if sock_path.exists() {
-        if kanso_switcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
-            if show_on_start {
-                let _ = kanso_switcher_core::ipc::send_request(
-                    &sock_path,
-                    &IpcRequest::Show {
-                        all_workspaces: None,
-                    },
-                );
-            }
-            return Ok(());
+    if kanso_switcher_core::ipc::send_request(&sock_path, &IpcRequest::Status).is_ok() {
+        if show_on_start {
+            let _ = kanso_switcher_core::ipc::send_request(
+                &sock_path,
+                &IpcRequest::Show {
+                    all_workspaces: None,
+                },
+            );
         }
-        let _ = fs::remove_file(&sock_path);
+        return Ok(());
     }
 
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
-    }
-
-    let listener = UnixListener::bind(&sock_path)
+    let (_socket_guard, listener) = kanso_ipc::bind(&sock_path)
         .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock_path.display()))?;
-    let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
@@ -985,7 +974,6 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
         .map_err(|e| format!("failed to configure IPC wake sender: {e}"))?;
 
     let (ipc_tx, ipc_rx) = mpsc::channel::<IncomingIpc>();
-    let sock_for_cleanup = sock_path.clone();
 
     // Event-driven IPC dispatch on the GTK main loop (zero polling latency).
     let d_ipc = Rc::clone(&host);
@@ -1137,7 +1125,6 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
     unsafe {
         drop(Box::from_raw(cb_ctx));
     }
-    let _ = fs::remove_file(&sock_for_cleanup);
     Ok(())
 }
 

@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Check the current Kanso session. Changes require an explicit --fix."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+PORTAL = "xdg-document-portal.service"
+SESSION = "kanso-session.target"
+IPC = {
+    "launcher": {"cmd": "status"},
+    "switcher": {"op": "status"},
+    "window-menu": {"cmd": "status"},
+    "calendar": {"cmd": "status"},
+    "volume": {"cmd": "status"},
+    "notifications": {"cmd": "status"},
+    "audio-router": {"cmd": "ping"},
+    "settings": {"action": "status"},
+}
+# Only stateless popup services can be restarted by the doctor. Do not interrupt
+# editing, audio routing, timers, notifications, or session infrastructure.
+REPAIRABLE = {"launcher", "volume", "window-menu", "switcher"}
+ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+def live_session(runtime: Path) -> bool:
+    address = f"unix:path={runtime}/bus"
+    return (
+        runtime == Path(f"/run/user/{os.getuid()}")
+        and os.getenv("DBUS_SESSION_BUS_ADDRESS", address).split(",")[0] == address
+        and not os.getenv("KANSO_ISOLATED_SESSION")
+    )
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str
+    repair: str | None = None
+
+
+def command(*args: str, timeout: float = 1.5) -> str:
+    return subprocess.run(
+        args, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, timeout=timeout, env={**os.environ, "LC_ALL": "C"},
+    ).stdout
+
+
+def mount_table(path: Path = Path("/proc/self/mountinfo")) -> dict[str, tuple[str, str]]:
+    result = {}
+    for line in path.read_text(errors="surrogateescape").splitlines():
+        fields, fs = line.split(" - ", 1)
+        parts = fields.split()
+        name = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), parts[4])
+        result[name] = (fs.split()[0], parts[2])
+    return result
+
+
+def directory_device(path: Path) -> str:
+    # Keep potentially blocking FUSE calls out of this process.
+    device, mode = command("/usr/bin/stat", "-L", "-c", "%d %f", "--", str(path),
+                           timeout=0.6).split()
+    if int(mode, 16) & 0o170000 != 0o040000:
+        raise ValueError("not a directory")
+    return f"{os.major(int(device))}:{os.minor(int(device))}"
+
+
+def portal_check(runtime: Path, *, activate: bool = False) -> Check:
+    path = runtime / "doc"
+    try:
+        # A caller can change its own runtime after starting the bus. That does
+        # not change the activation environment inherited by the bus daemon.
+        isolated = (os.environ.get("KANSO_ISOLATED_SESSION") == str(runtime)
+                    and runtime.match("/tmp/kanso-test-*/run"))
+        if activate and not (live_session(runtime) or isolated):
+            return Check(PORTAL, "error", "Cannot verify the activation environment")
+        response = command(
+            "busctl", "--user", "--json=short", "--timeout=2s",
+            "--auto-start=" + ("yes" if activate else "no"), "call",
+            "org.freedesktop.portal.Documents", "/org/freedesktop/portal/documents",
+            "org.freedesktop.portal.Documents", "GetMountPoint", timeout=2.3,
+        )
+        reply = json.loads(response)
+        if reply != {"type": "ay", "data": [list(os.fsencode(path) + b"\0")]}:
+            return Check(PORTAL, "error", "Documents returned an unexpected mount point")
+        mount = mount_table().get(str(path))
+        if not mount:
+            return Check(PORTAL, "error", "Portal answers but its document mount is missing", PORTAL)
+        if mount[0] != "fuse.portal":
+            return Check(PORTAL, "error", "Another filesystem occupies the document mount")
+        if directory_device(path / "by-app") != mount[1]:
+            return Check(PORTAL, "error", "by-app belongs to a different filesystem")
+        return Check(PORTAL, "ok", "Documents and by-app are accessible")
+    except ERRORS:
+        return Check(PORTAL, "error", "Cannot confirm document portal readiness")
+
+
+def ipc_status(path: Path, request: dict) -> tuple[int, dict]:
+    with socket.socket(socket.AF_UNIX) as client:
+        deadline = time.monotonic() + 0.6
+        client.settimeout(0.6)
+        client.connect(str(path))
+        pid, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            raise ValueError("wrong socket owner")
+        client.sendall(json.dumps(request).encode() + b"\n")
+        data = bytearray()
+        while len(data) < 65536:
+            client.settimeout(max(0, deadline - time.monotonic()))
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if b"\n" in chunk:
+                reply = json.loads(data.split(b"\n", 1)[0])
+                if isinstance(reply, dict) and reply.get("ok") is True:
+                    return pid, reply
+                break
+        raise ValueError("invalid IPC status response")
+
+
+def daemon_check(runtime: Path, unit: dict) -> Check:
+    name, active = unit["Id"], unit["ActiveState"]
+    key = name.removeprefix("kanso-").removesuffix(".service")
+    if active == "inactive" and unit.get("ConditionResult") == "no":
+        return Check(name, "skip", "Unit conditions do not apply")
+    if key not in IPC:
+        return Check(name, "ok" if active == "active" else "error", active)
+    path = runtime / f"kanso-{key}.sock"
+    try:
+        pid, reply = ipc_status(path, IPC[key])
+    except ERRORS as exc:
+        # Never kill a process based on a timeout or protocol mismatch.
+        repair = None
+        if key in REPAIRABLE and active in {"inactive", "failed", "active"} and isinstance(
+            exc, (FileNotFoundError, ConnectionRefusedError)
+        ):
+            repair = name
+        return Check(name, "error", f"{active}, IPC {type(exc).__name__}", repair)
+    if active != "active" or str(pid) != unit.get("MainPID"):
+        return Check(name, "warning", "Responding outside its managed service")
+    if key == "window-menu" and (not isinstance(reply.get("status"), dict)
+                                 or not reply["status"].get("wayfire_connected")):
+        return Check(name, "warning", "Disconnected from Wayfire")
+    return Check(name, "ok", "Running and responding")
+
+
+def units() -> dict[str, dict]:
+    raw = command("systemctl", "--user", "show", SESSION, PORTAL, "kanso-*.service",
+                  "-p", "Id,Wants,ActiveState,ConditionResult,MainPID")
+    result = {}
+    for block in raw.strip().split("\n\n"):
+        props = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        if "Id" in props:
+            result[props["Id"]] = props
+    return result
+
+
+def environment_check(runtime: Path) -> Check:
+    env = dict(line.split("=", 1) for line in command(
+        "systemctl", "--user", "show-environment"
+    ).splitlines() if "=" in line)
+    missing = [k for k in ("WAYLAND_DISPLAY", "WAYFIRE_SOCKET")
+               if not env.get(k) or not (runtime / env[k]).is_socket()]
+    if env.get("XDG_RUNTIME_DIR") != str(runtime):
+        missing.append("XDG_RUNTIME_DIR")
+    if not env.get("XDG_CURRENT_DESKTOP"):
+        missing.append("XDG_CURRENT_DESKTOP")
+    if not any(d.endswith("/kanso/desktop-activation") for d in env.get("XDG_DATA_DIRS", "").split(":")):
+        missing.append("XDG_DATA_DIRS")
+    if missing:
+        return Check("environment", "error", "Missing or invalid " + ", ".join(missing))
+    return Check("environment", "ok", "Wayfire sockets and activation environment present")
+
+
+def flatpak_instances() -> list[tuple[str, str]]:
+    rows = command("flatpak", "ps", "--columns=application,child-pid").splitlines()
+    result = []
+    for row in rows:
+        app, pid = row.split()
+        if not pid.isdecimal():
+            raise ValueError("invalid Flatpak instance")
+        result.append((app, pid))
+    return result
+
+
+def other_mounts(runtime: Path, table: dict) -> list[Check]:
+    results = []
+    for name, (kind, device) in table.items():
+        path = Path(name)
+        if path == runtime / "gvfs" or (kind.startswith("fuse.") and path.name.startswith(".mount_")):
+            try:
+                if directory_device(path) != device:
+                    raise ValueError("filesystem changed")
+                results.append(Check(name, "ok", "Mounted and accessible"))
+            except ERRORS:
+                results.append(Check(name, "error", "FUSE mount inaccessible"))
+    # Old sandboxes retain references across a portal restart. Report app IDs
+    # only, never restart an app or inspect documents in the sandbox.
+    try:
+        current = table.get(str(runtime / "doc"))
+        older = set()
+        for app, pid in flatpak_instances():
+            try:
+                bound = mount_table(Path("/proc") / pid / "mountinfo").get("/run/flatpak/doc")
+            except OSError:
+                continue
+            if bound and bound[0] == "fuse.portal" and bound != current:
+                older.add(app)
+        for app in sorted(older):
+            results.append(Check(app, "warning", "Older document mount. Reopen when convenient."))
+    except ERRORS:
+        results.append(Check("flatpak", "warning", "Cannot inspect running sandboxes"))
+    return results
+
+
+def inspect(runtime: Path) -> list[Check]:
+    states = units()
+    target = states.get(SESSION, {})
+    if target.get("ActiveState") != "active":
+        return [Check(SESSION, "error", "No active Kanso session")]
+    table = mount_table()
+    results = [environment_check(runtime)]
+    wants = sorted(name for name in target.get("Wants", "").split()
+                   if name.startswith("kanso-") and name.endswith(".service"))
+    if not wants:
+        results.append(Check(SESSION, "error", "Missing session service list"))
+    portal_state = states.get(PORTAL, {}).get("ActiveState")
+    if portal_state == "inactive" and str(runtime / "doc") not in table:
+        results.append(Check(PORTAL, "skip", "On demand, no active portal"))
+    else:
+        results.append(portal_check(runtime))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results.extend(pool.map(lambda name: daemon_check(runtime, states.get(
+            name, {"Id": name, "ActiveState": "unknown"}
+        )), wants))
+    results.extend(other_mounts(runtime, table))
+    for file in sorted(runtime.glob("kanso-extruded-*.json")):
+        service = file.stem.replace("kanso-extruded-", "kanso-") + ".service"
+        try:
+            if file.is_symlink() or not file.is_file() or file.stat().st_size > 4096:
+                raise ValueError("unexpected state file")
+            state = json.loads(file.read_bytes())
+            if not isinstance(state, dict):
+                raise ValueError("unexpected state format")
+            if state.get("visible") and any(c.name == service and c.status == "error" for c in results):
+                results.append(Check(file.name, "warning", "Visible surface without a responsive owner"))
+        except ERRORS:
+            results.append(Check(file.name, "warning", "Invalid surface state"))
+    return results
+
+
+def repair(runtime: Path, checks: list[Check]) -> list[str]:
+    if not live_session(runtime):
+        raise ValueError("repair requires the live runtime directory")
+    if not any(c.repair for c in checks):
+        return []
+    lock = runtime / "kanso-doctor.lock"
+    with open(lock, "a+", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stamp = os.fstat(stream.fileno())
+        if stamp.st_size and time.time() - stamp.st_mtime < 30:
+            raise ValueError("repair cooldown is active")
+        time.sleep(0.25)
+        fresh = inspect(runtime)
+        if not any(c.name == "environment" and c.status == "ok" for c in fresh):
+            return []
+        allowed = {f"kanso-{key}.service" for key in REPAIRABLE} | {PORTAL}
+        eligible = allowed & {c.repair for c in fresh} & {c.repair for c in checks}
+        if PORTAL in eligible and flatpak_instances():
+            eligible.remove(PORTAL)
+        if not eligible:
+            return []
+        stream.truncate(0)
+        stream.write("1")
+        stream.flush()
+        command("systemctl", "--user", "restart", "--no-block", *sorted(eligible))
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            time.sleep(0.15)
+            states = units()
+            if all(states.get(name, {}).get("ActiveState") == "active" and
+                   (portal_check(runtime) if name == PORTAL else
+                    daemon_check(runtime, states[name])).status == "ok" for name in eligible):
+                break
+        return sorted(eligible)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="emit structured health checks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fix", action="store_true", help="retry confirmed safe repairs once")
+    mode.add_argument("--check-portal", action="store_true",
+                      help="activate and verify only the document portal without restarting it")
+    args = parser.parse_args()
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    actions = []
+    try:
+        checks = [portal_check(runtime, activate=True)] if args.check_portal else inspect(runtime)
+        if args.fix:
+            actions = repair(runtime, checks)
+            if actions:
+                checks = inspect(runtime)
+            if any(c.repair == PORTAL for c in checks) and flatpak_instances():
+                checks.append(Check(PORTAL, "warning", "Close running Flatpaks before portal repair"))
+    except ERRORS as exc:
+        checks = [Check("session", "error", str(exc))]
+    ok = not any(c.status == "error" for c in checks)
+    if args.json:
+        print(json.dumps({"ok": ok, "restarted": actions, "checks": [asdict(c) for c in checks]}))
+    else:
+        for unit in actions:
+            print(f"Requested restart of {unit}")
+        for check in checks:
+            print(f"[{check.status}] {check.name} — {check.detail}",
+                  file=sys.stderr if check.status == "error" else sys.stdout)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
