@@ -312,10 +312,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         .map(AcrylicPreset::label)
         .unwrap_or("Custom");
 
-    let (preset_row, preset_ctrl) = make_setting_row(
-        "Acrylic Preset",
-        "Updates this theme’s glass and the shared window opacity.",
-    );
+    let (preset_row, preset_ctrl) = make_setting_row("Acrylic Preset", "");
     let preset_dropdown = DropdownButton::new(
         &[
             AcrylicPreset::Subtle.label(),
