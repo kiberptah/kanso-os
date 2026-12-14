@@ -4,7 +4,7 @@
 
 * **Repository:** `https://github.com/kiberptah/kanso-os`
 * **Architecture Plan & Stage Tracker:** [docs/custom_arch_wayland_system_plan.md](docs/custom_arch_wayland_system_plan.md)
-* **Design System Reference:** [docs/design-system.md](docs/design-system.md)
+* [Global Kanso UI rules](docs/design-system.md) and [open design decisions](docs/design-system/studio-review.md#open-decisions)
 * **Build VM Setup Guide:** [docs/build-vm-guide.md](docs/build-vm-guide.md)
 * **Font Rendering & App Workarounds:** [docs/font-rendering-and-app-workarounds.md](docs/font-rendering-and-app-workarounds.md)
 * **Wayland Window Activation:** [docs/wayland-window-activation.md](docs/wayland-window-activation.md)

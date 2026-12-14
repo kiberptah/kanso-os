@@ -1,209 +1,299 @@
-# Kanso design system · first reference
+# Kanso UI global rules
 
-**Use depth for surfaces, space for grouping and color for state.** Kanso's
-glass, bevels and attached panels give a window its shape. Inside the window,
-people should be able to find the current choice, the next action and keyboard
+**Use depth for surfaces, space for grouping and color for state.** People
+should be able to find the current choice, the next action and keyboard
 focus without reading every label.
 
-[Kanso Studio](../apps/kanso-studio/SPEC.md) shows the approved controls
-with example data. All [Settings pages](../apps/kanso-settings/SPEC.md) and the
-[Volume flyout](../apps/kanso-volume/SPEC.md) use the library with live data. The [launcher](../apps/kanso-launcher/SPEC.md)
-shares its category typography with both apps.
-The [Studio review and decision list](design-system/studio-review.md)
-records the approved choices and open questions for other surfaces.
+This is the single source of truth for shared UI decisions across Kanso OS.
+Apply it to native apps, the shell, new controls and Kanso's toolkit themes.
+The [platform plan](custom_arch_wayland_system_plan.md) owns compositor and
+toolkit constraints. App specs own task-specific behavior and acceptance tests.
+Record a new shared decision here, update its implementation and show it in
+[Studio](../apps/kanso-studio/SPEC.md). Keep unresolved choices in the
+[decision list](design-system/studio-review.md#open-decisions).
 
-## Try it in three minutes
+[Studio's index](#studio-index) separates shared controls, examples and
+experiments. Studio is optional and uses simulated data. Its sample text,
+timers, item counts and comparison variants stay local to the gallery.
 
-1. Open **Examples → Sound**. Change devices, mute the slider and expand
-   Advanced. Use this hierarchy and Quiet spacing for settings.
-2. In **Controls → Selection**, toggle All alerts and choose a playback
-   option. Check how B · Extruded responds to a press. Move through the flat
-   device list with Ctrl+Down to separate focus from selection.
-3. In **Surfaces → Dialogs**, open Rename with Translucent acrylic on and
-   off. Both dialogs float. In **Surfaces → Floating surfaces**, inspect the
-   light shadow on Details and the actions menu.
-4. Switch to **Light**, increase text to 150% and navigate with Tab, Escape and
-   the arrow keys (Right/Enter enters a page from the sidebar; Escape returns).
-   Click the percentage to restore system size.
-5. In **Experiments → Compare**, compare Quiet on the left with Framed on the
-   right and expand Compare indicator styles for A, B and C. **Gradients**
-   keeps the Roomy reference local to that page. **CSS lab** lets you try
-   overrides for the current process.
+## Implementation owners
 
-## Phase 1 audit
+| What to change | Where to change it |
+| --- | --- |
+| Appearance, per-mode material and accent values | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [Dark](../configs/skel/.config/kanso/tokens-dark.css) and [Light](../configs/skel/.config/kanso/tokens-light.css) defaults |
+| Type scale and icon theme | [typography.css](../configs/skel/.config/kanso/typography.css) and [theme.toml](../configs/icons/theme.toml) |
+| Attached surfaces and shell corners | [extruded.css](../configs/skel/.config/kanso/extruded.css) and Settings-generated [geometry.css](../configs/skel/.config/kanso/geometry.css) |
+| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs), [settings layout](../apps/kanso-studio/crates/kanso-ui/src/settings.rs), [focus](../apps/kanso-studio/crates/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-studio/crates/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-studio/crates/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-studio/crates/kanso-ui/src/dialog.rs) |
+| Native control geometry, lighting and states | [components.css](../apps/kanso-studio/crates/kanso-ui/src/components.css) with [Dark adjustments](../apps/kanso-studio/crates/kanso-ui/src/components-dark.css) |
+| Toolkit equivalents | [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Kvantum](../configs/kvantum/) |
+| Examples and experiments | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) and [gallery styles](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) |
 
-The [original comparison](design-system/studio-compare.png) shows the
-earlier gallery, with Framed first. Studio now leads with Quiet.
+Use the owner's implementation for exact values. Extend shared controls in
+`kanso-ui` before adding app-specific styling. Keep business logic, data and
+page navigation in the app. Studio, [Settings](../apps/kanso-settings/SPEC.md),
+[Volume](../apps/kanso-volume/SPEC.md) and [Launcher](../apps/kanso-launcher/SPEC.md)
+load the component stylesheet after the theme and typography. Launcher uses
+the category and scrollbar helpers. Other shell apps still have custom controls.
+Preserve toolkit-native editing, accessibility, inactive and multi-selection
+behavior when mapping the rules to other toolkits.
 
-The baseline captures use Kanso Settings 0.1.0-172, Kanso desktop config
-0.1.0-188, Google Sans 10, stock profiles, 1280 × 720 at 1× and a dummy
-audio output. They were taken in an isolated headless Cage session on a black
-background. Use them for spacing, text and control comparisons. Check actual
-blur, noise, contrast over wallpaper and window edges in Wayfire.
+## Color and materials
 
-| Scene | Dark | Light | What to inspect |
-| --- | --- | --- | --- |
-| Settings · Appearance | [Baseline](design-system/appearance.png) | [Baseline](design-system/appearance-light.png) | Card outlines, repeated instructions and small value fields |
-| Settings · Sound | [Baseline](design-system/sound.png) | [Baseline](design-system/sound-light.png) | Selected border, Default badge, subtitles and button density |
-| Studio · Sound | [Proposal](design-system/studio-sound.png) | [Proposal](design-system/studio-sound-light.png) | The same hierarchy with three simulated devices and advanced options collapsed |
+Dark is the default. Support Light at the same time. The active palette
+import is `~/.config/kanso/tokens.css`. Load installed defaults for the chosen
+mode before user overrides. GTK's live theme wrappers load the mode files,
+the overlay with typography and extrusions, then generated geometry. Leave
+mode imports out of the startup-only GTK user stylesheet. Use
+`kanso-theme-toggle` for system changes. Never edit generated geometry by hand.
+Studio reads the requested mode directly, then layers the shared type,
+extrusions, geometry, controls, gallery styles, watched file and CSS lab.
+Its previews leave the desktop mode and other apps untouched.
 
-Studio's Sound scene explores the everyday task of picking an output and
-setting a level. The production page also handles routing, profiles, channels,
-diagnostics and testing. Use **Jump to** in Settings to reach those sections.
+Use semantic roles for colors. Centralize any new role in both modes and
+the Settings generator. Keep local artwork and experiments out of the palette.
 
-| Area | Finding at baseline | First experiment |
+| Intent | Roles and use |
+| --- | --- |
+| Text | `@kanso_fg` for content, `@kanso_fg_muted` for supporting text and `@kanso_fg_disabled` for unavailable controls |
+| Accent | Pair solid `@kanso_accent` with `@kanso_accent_fg`. Use `@kanso_accent_text` for colored text or icons on ordinary surfaces. |
+| Interaction | `@kanso_control_bg`, `@kanso_hover`, `@kanso_pressed` and `@kanso_active` for base, hover, press and persistent selection. Use `@kanso_accent_hover` for a hovered selection. |
+| Focus and edges | `@kanso_focus_ring` for keyboard cues, `@kanso_control_edge` for control edges, `@kanso_border` and `@kanso_border_hi` for boundaries |
+| Chrome | `@kanso_outline` for windows, `@kanso_shell_outline` for shell frames, `@kanso_top_bevel` and `@kanso_top_bevel_inactive` for the lit edge |
+| Consequences | `@kanso_urgent`, `@kanso_urgent_subtle` and `@kanso_urgent_hover` for errors and destructive actions. Explain the consequence in text. |
+
+Paint one acrylic background per outer surface. Wayfire supplies blur. Keep
+content opaque and avoid stacking translucent window fills. Respect the user's
+opacity and opaque mode. Let inactive windows recede without losing selection.
+
+| Surface | Treatment |
+| --- | --- |
+| Window | `@kanso_bg` with a top bevel. Settings owns shell and window radii. |
+| Elevated | `@kanso_bg_elevated` with a soft top highlight. A `.ku-panel` has 14 px corners. Let the sidebar tint rise from clear below the header to full by the first row. Keep the fade fixed while the list scrolls. |
+| Attached | Use `.kanso-extruded` with the parent fill, normally `@kanso_bg_bar`. Match the host with `.host-window` or `.host-elevated`. Square the joining edge with `.seam-*`, omit its border and bevel the opposite edge. Square screen corners with `.flush-*`. Use `.floating` when detached. |
+| Floating | Use `@kanso_bg_popover` for menus. Give native floating surfaces a light shadow and avoid a second frame. See [menus and dialogs](#menus-and-dialogs). |
+| Recessed | Give entries, wells, switch tracks and slider rails an inset face. Use `@kanso_bg_recessed` for fields and wells. |
+| Raised | Light buttons, dropdowns and grips from above. Put the shallow shadow below the face. Keep choice rows flat. |
+
+## Layout and typography
+
+Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 28 / 32**. Use
+`GAP` (12) between an icon and label or sibling settings, 16–20 inside groups,
+`SECTION` (24) between general sections and about 32 at a page edge.
+Wrap or stack before clipping controls. Keep the main reading direction
+free of horizontal scrolling at larger text sizes. Keep targets stable when
+text, focus or control state changes.
+
+Use **Quiet** for settings. Follow Sound's hierarchy. Group the current device,
+mute, level and value together, then show the unframed device list. Put
+secondary adjustments under a collapsed disclosure. Use
+`kanso_ui::settings::page`, `group`, `line`, `Summary` and `disclosure`.
+Allow 28 px between settings sections (`SECTION_GAP`), 8 below headings,
+6 above grouped sliders and 3 above descriptions. Single- and two-line
+rows start at 40 and 56 px and grow with content. Prefer alignment and
+headings to repeated dividers, cards and instructions.
+
+Use the system font and relative sizes. Defaults are Google Sans for UI
+and JetBrains Mono Nerd Font for monospace. One rem follows the user's UI
+font. Use these classes directly and keep size and weight in the shared scale.
+
+| Purpose | Role | Usage |
 | --- | --- | --- |
-| [Settings navigation, cards and actions](../apps/kanso-settings/crates/kanso-settings-ui/src/style.rs) | The sidebar uses a selection fill. Active buttons add a border and a heavier label. A small icon button has a 24 px content minimum plus padding and border. | Use the same quiet selection treatment for comparable choices. Measure the complete clickable allocation. |
-| [Sound](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound.rs) and [routing](../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound_routing.rs) | Device names, metadata, badges, tooltips and help text compete within a row. | Keep device and current value visible. Show distinguishing metadata for duplicate names. Move channel details into a disclosure. |
-| [Volume](../apps/kanso-volume/crates/kanso-volume-ui/src/style.rs) | The active output can combine fill, accent edge, highlighted icon and checkmark. Several controls suppress outlines. | Try one fill, a stable row height and a separate keyboard indicator. Preserve an explicit check when it conveys a distinct default. |
-| [Notifications](../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) | Clear, archive, back and destructive actions have their own compact styling and outline resets. | Check keyboard access and adopt common icon targets before changing the layout. |
-| [Shared type](../configs/skel/.config/kanso/typography.css) | Multiple caption and micro weights make close visual hierarchies easy to create. | Start with the roles below. Keep existing aliases for compatibility. |
-| [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Qt](../configs/kvantum/) | Overlays share surface styles. Thunar has special selection roles. Kvantum has independent colors, geometry and SVG artwork. | Check Thunar, a standard GTK dialog and a Qt menu separately before changing global selectors. Preserve inactive and multi-selection states. |
-
-## Reference rules
-
-### Materials and layout
-
-| Surface | Use | Treatment |
-| --- | --- | --- |
-| Window | Outermost glass | One Acrylic background and top bevel. Wayfire owns blur. |
-| Dialog | Preferences, Rename and Delete | Always float above a dimmed parent. Start with translucent acrylic and a light shadow. Keep text and controls opaque. |
-| Floating surface | Menus and popups | Use a light shadow even over imagery. Strong elevation is available for comparison. |
-| Elevated | Sidebar or a group that needs separation | Soft fill and a top highlight; sidebar tint fades seamlessly from the window background under the header into full strength by the first menu row. Try open spacing first. |
-| Extruded | Flyout attached to an edge | Shared extruded surface, matching parent fill, square seam and bevel opposite the seam. |
-| Recessed | Text entry, search field or well | Subdued inner fill with a discernible edge, visually lower than raised controls. |
-| Raised | Buttons and dropdown triggers/menus | Top-lit surface catching light along the upper edge with a shallow shadow; open dropdown lists expand directly from the visible button edge as one continuous fill with rounded outer corners and no dividing line. |
-| Interactive | Choice or list row | Reveal the target with a flat fill on hover. Keep the hit area stable between states. |
-
-Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 28 / 32**. Use 3 px above
-setting descriptions, 6 px above grouped sliders, 8 px below section headings,
-12 px between an icon and label or between sibling settings, 16–20 inside a group,
-28 px between settings sections (24 px baseline) and approximately 32 at the page
-edge. Prefer a single alignment line to repeated dividers. Studio uses 9 px control
-corners and a 14 px elevated panel. Shell and window radii continue to come
-from Settings. Do not edit generated geometry by hand.
-
-### Text
-
-| Purpose | Existing role | Guidance |
-| --- | --- | --- |
+| Window title | `.kanso-window-title` | Shared with client headers and pixdecor |
 | Page title | `.kanso-page-title` | One per page, 1.65 rem |
-| Category name | `.kanso-subtitle` | 1.2 rem bold (700) for primary destinations and named app categories |
-| Category group | `.kanso-body-medium.ku-muted` | 1 rem medium (500) in the muted foreground for labels that organize the list |
-| Section | `.kanso-subtitle` / `.kanso-heading` | One per meaningful group (settings pages use `.kanso-subtitle`) |
-| Setting / device name | `.kanso-body-lg` | Primary row titles and device labels in settings pages |
-| Body | `.kanso-body` | General values, controls and essential help, 1 rem (use `.kanso-body-medium` for percentages and primary/secondary button labels) |
-| Supporting | `.kanso-body.ku-muted` | Same size, less emphasis. Use only if it adds information. |
-| Caption | `.kanso-caption` | Occasional metadata, 0.9 rem |
+| Category name | `.kanso-subtitle` | Primary destination or named app category, 1.2 rem bold |
+| Category group | `.kanso-body-medium.ku-muted` | Organizing label, 1 rem medium and muted |
+| Settings section | `.kanso-subtitle` | Meaningful group of settings |
+| Subsection | `.kanso-heading` | Secondary group or general section |
+| Setting or device | `.kanso-body-lg` | Primary row label |
+| Body | `.kanso-body` | Controls, values and essential help, 1 rem |
+| Action or value | `.kanso-body-medium` | Percentages and action labels. The primary button raises the weight to 600. |
+| Supporting | `.kanso-body.ku-muted` | Additional information at body size |
+| Caption | `.kanso-caption.ku-muted` | Occasional secondary metadata, 0.9 rem |
+| Technical identifier | `.kanso-monospace` | Token names, code and identifiers |
 
-Keep action text at body size. Use the user's font and system scaling.
-Reserve micro text for exceptional compact indicators. Technical identifiers
-can use the shared monospace role. Keep errors and important consequences
-visible without depending on a tooltip.
+Reserve micro text for compact indicators. Use symbolic icons from the
+active icon theme. Give icon actions a tooltip and accessible name that
+reflect the current action. Connect labels and useful descriptions to
+controls. Keep important instructions and errors visible without a tooltip.
 
 ### Category navigation
 
-Make destinations easy to spot as people scan a list. In Settings, emphasize
-**Sound** under the quieter **Hardware & desktop** heading. In the launcher,
-emphasize categories such as **Accessories**. Use the quieter style for
-**All apps**, **Pinned** and the A–Z dividers. Keep individual apps, devices
-and files at their usual text sizes.
+Use [`kanso_ui::category`](../apps/kanso-studio/crates/kanso-ui/src/category.rs).
+Use `row` for selectable destinations such as Sound, `heading` for a named
+category above its contents such as Accessories, and `group` for organizers
+such as Hardware & desktop, All apps, Pinned or A–Z dividers. Keep headings
+out of selection and keyboard traversal. Wrap long names while keeping icons
+and counts visible. Selection and focus leave the type unchanged.
 
-Use [`kanso_ui::category`](../apps/kanso-studio/crates/kanso-ui/src/category.rs)
-in native apps. Use `row` for a selectable destination, `heading` for a
-category shown above its contents and `group` for an organizing label.
-Headings stay out of keyboard navigation. Wrap long names and let the row
-grow vertically, keeping icons and counts visible. Selection changes the
-flat fill. Focus adds the leading mark. Neither changes the type.
+## Controls and interaction
 
-Open **Studio → Foundations → Typography**. Compare **Category name** and
-**Category group** with the live sidebar and **Launcher → Categories**.
-Check both themes at 100% and 150% text size.
+### Actions and choices
 
-### Controls and interaction
+- Start actions at 36 px high and icons at 36 × 36. Compact toolbar actions
+  start at 30 px. Actions and choice rows use 9 px corners. Compact list rows
+  start at 36 px plus 3 px padding above and below.
+- Use `Action::Primary` for the main action, with a solid accent and stronger
+  hover and press contrast. Use top-lit neutral `Secondary` for alternatives,
+  transparent `Quiet` for low emphasis and `Destructive` for consequential
+  operations. Keep disabled actions flat and outside keyboard navigation.
+- With staged edits, Apply commits, Cancel restores the last committed value
+  and Reset changes the pending value. Keep immediate actions direct and
+  provide recovery for reversible changes. Keep browsing history separate
+  from edit undo and redo.
+- Use flat hover, pressed and selected fills. The current value, a default,
+  hover and keyboard focus can refer to different rows. Keep a checkmark
+  where it identifies the committed choice while the user browses.
+- In tabbed content, show the active tab with a flat tint and underline.
+  Keep the view choice when switching collections. Leave the appearance of
+  segmented controls open pending the [design decision](design-system/studio-review.md#open-decisions).
+- Use **B · Extruded** for checkboxes and radio buttons. Pressing collapses
+  the 1 px lip and moves the face 1 px without moving the label. Keep the
+  whole label clickable. Show a dash for mixed state and a solid accent dot
+  for a selected radio. Skip disabled choices.
 
-- Use **B · Extruded** for checkboxes and radio buttons. A 1 px lip and
-  matching press travel provide feedback without moving the label.
-- Start at 36 px for actions and 36 × 36 for icon targets. Use 30 px compact
-  actions for dense toolbars. Settings rows grow beyond 40 px (single-line) and
-  56 px (two-line) minimum heights; compact choice lists start at 36 px plus
-  3 px vertical padding. Let controls grow with text.
-- Give the primary action a solid accent, paired foreground, top lighting and
-  stronger hover/press contrast; reserve inset shading for presses. Use a
-  neutral top-lit secondary action with shallower shadow, a transparent quiet
-  action, or an icon with an accessible name. Reserve destructive styling for
-  consequential operations. Keep disabled controls flat and out of keyboard
-  navigation.
-- Keep text entries and search boxes recessed, and raise dropdown triggers
-  (`kanso_ui::menu`) above them so open menus carry the same lit surface and
-  mark the committed selection (`.ku-current`) separately from hover while
-  browsing.
-- Use flat hover, pressed and selected fills. Studio keeps feathered alternatives
-  on its **Gradients** reference page. Keep labels stable between
-  states. A default, a selection and keyboard focus may describe different rows.
-- Keep keyboard focus distinct from selection. Use a short leading mark
-  beside rows, selectable labels and disclosures, or inside the gutter of
-  fields, number inputs, editors and scrollable pages. Center the mark
-  under button content, including the selected calendar day. Avoid frames.
-  Light the part that moves or expresses state on other controls. Give
-  checkboxes and radios an indicator halo, dropdowns an arrow glow, sliders
-  a thumb glow and switches a track glow. The minimal scrollbar lights its
-  thumb when the sample has keyboard focus.
-- Clear keyboard cues on pointer press without disturbing activation.
-  Preserve the input method across window switches and modal dialogs.
-  Tab follows groups in reading order. Arrows navigate neighboring controls
-  or edit a control's value. Escape dismisses the innermost interaction first.
-- Use a short 120 ms fill transition. Avoid movement or resizing on hover.
-- Use minimal static-thickness floating scrollbars globally across `kanso-ui`
-  (`components.css`, `kanso_ui::style_scroll`, `kanso_ui::attach_scrollbars`)
-  and system GTK3/GTK4 overlays (`gtk-3.0.css`, `gtk-4.0.css`): a `4px`-wide
-  vertical thumb (`4px`-tall horizontal thumb) inside a transparent `14px` hit
-  target with `transition: none`, never widening or painting an opaque track box
-  on hover or drag. In `kanso-ui` apps, scrollbars use non-overlay layout, show
-  open (`grab`) / closed (`grabbing`) hand cursors on thumb hover and drag, and
-  preserve the initial grab offset on thumb presses while centering only on
-  empty-track presses. Light the thumb with `@ku_control_focus` only when its
-  scrollable container holds keyboard focus.
+### Fields and values
 
-## Phase 2 implementation and ownership
+- Use a recessed `.ku-entry` for text and search. Preserve the inset face
+  while editing. Show invalid input with an error edge and an inline reason.
+  Keep the last valid preview. Disable dependent controls without discarding
+  their values. Explain empty results and offer a way back.
+- Keep number steppers separate from editing the digits. Stepping must
+  preserve pointer feedback without flashing a caret or selection. Mark the
+  chosen swatch explicitly. Let Escape or Tab cancel shortcut capture. Global
+  shortcuts still belong in `wayfire.ini`.
+- Use `settings::toggle` for switches. Slide a neutral raised thumb over a
+  recessed track. Accent the track when on. Support click, drag and Space.
+- Use `slider`, `range` or `style_range` for horizontal scales. Center a
+  raised 24 px grip with three vertical grooves on an 8 px recessed rail.
+  Keep it raised during drag, fill to the current value in accent and keep
+  the displayed value in sync. In scrollable lists, let the wheel scroll
+  the list without accidentally editing a value.
 
-| Decision | Owner |
+### Menus and dialogs
+
+- Use `menu` for fixed choices and `Dropdown` for live lists. Entries and
+  dropdowns have 10 px corners. A raised trigger and its open list form one
+  surface with square joining edges, rounded outer corners and no divider.
+  Keep the trigger visible. Open above when space below runs out and the
+  list fits above. Point the arrow up while open.
+- Keep `.ku-current` on the saved option until activation. Escape preserves
+  it. A backend refresh must never issue a command. Show an out-of-list
+  current value without making it selectable.
+- Use native menus for commands and popovers for interactive content.
+  Anchor a context menu at the invocation point and offer a keyboard path.
+  Keep the default shadow light on Kanso's own floating controls. Shared
+  `.ku-actions` menus have 12 px corners. GTK and Kvantum toolkit popups
+  keep their [platform treatment](custom_arch_wayland_system_plan.md#acrylic-context-menus-popups--tracked-tradeoffs).
+- Present a modal with `dialog::present` above a dimmed, insensitive parent.
+  Use an 18 px floating card with an acrylic fill by default. Opaque mode
+  changes only the fill. Keep focus inside. For destructive actions focus
+  Cancel and make it the default. Escape or Cancel restores the opener.
+  Release the dim layer even when the parent hides.
+
+### Keyboard and pointer
+
+Use `focus::configure_focus` on each window and retain its gesture for the
+window's lifetime. Reveal cues on Tab, Shift+Tab, arrows, Home, End and Page
+Up/Down. Leave editing and shortcut capture in control of their keys. Typing,
+modifiers, activation and key releases preserve the cue state. Clear the
+cue on pointer press without stealing activation or a drag. Preserve the
+input method across window switches and modal dialogs.
+
+| Focus target | Keyboard cue |
 | --- | --- |
-| Material palette and user settings | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [shared CSS files](../configs/skel/.config/kanso/) |
-| Native components, common sizes and states | [kanso-ui](../apps/kanso-studio/crates/kanso-ui/src/lib.rs), [components.css](../apps/kanso-studio/crates/kanso-ui/src/components.css) and [components-dark.css](../apps/kanso-studio/crates/kanso-ui/src/components-dark.css) |
-| Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) (`settings.rs`, `layouts.rs`, `gradients.rs`, `navigation.rs`, `focus.rs`) |
-| Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
+| Row, selectable label or disclosure | Short leading mark beside the row or heading, including when expanded |
+| Entry, number field, editor or scrollable page | Leading gutter mark clear of the caret and selected text |
+| Button or focused date | Short centered mark under the content |
+| Checkbox or radio | Halo around the indicator |
+| Dropdown, slider or switch | Glow on the arrow, thumb or track respectively |
+| Scrollbar or split pane | Light the thumb or divider when the corresponding control holds keyboard focus |
 
-The GTK3 library lives in the Studio workspace. Settings, Volume and the launcher
-daemon depend on it by path. Studio, Settings and Volume load the component styles
-after the theme and typography. The launcher uses the category labels and
-maps `.ku-muted` to the same `@kanso_fg_muted` color in its own stylesheet.
-The application owns navigation between pages, state and data.
-Studio alone supplies the comparison variants and simulated data.
+Keep keyboard cues independent of selection. Avoid extra frames. Tab follows
+reading order, with one stop per list. Skip disabled, filtered or collapsed
+items. Arrows move between neighbors or adjust the focused control. Preserve
+native editing keys and mirror horizontal navigation and leading marks in
+right-to-left layouts. In a sidebar, Enter or the inward arrow enters the
+page. Restore the last usable control on return. In lists that support
+separate focus, Ctrl+Up/Down moves the cursor without selecting. Escape dismisses the
+innermost interaction first, clearing a search before leaving the field
+and returning to the sidebar only after inner interactions finish.
 
-- Use [settings rows, summaries and disclosures](../apps/kanso-studio/crates/kanso-ui/src/settings.rs)
-  for Quiet layouts. Name the control and connect its label to the active
-  state. Keep keyboard focus distinct from selection.
-- Use [shared focus handling](../apps/kanso-studio/crates/kanso-ui/src/focus.rs)
-  on each window. Retain the pointer gesture for the life of the window.
-  The [sidebar](../apps/kanso-studio/crates/kanso-ui/src/sidebar.rs) draws
-  its fade and groups rows without adding selectable headers.
-- Use the [live dropdown](../apps/kanso-studio/crates/kanso-ui/src/dropdown.rs)
-  when choices or the selection can change outside the application. Updating
-  the list from a server must never send another command.
-- [Floating confirmations](../apps/kanso-studio/crates/kanso-ui/src/dialog.rs)
-  use a transient window over an overlay. Use acrylic by default and put
-  initial focus on Cancel for destructive actions.
+Use a pointing hand for enabled actions, steppers, switches and indicators.
+Clear it on exit or loss of sensitivity. Keep a text cursor in editable text.
+An outside press ends an ordinary field edit and clears text selection.
+Keep the active field when the user clicks a modal's dimmed parent.
+Use an open hand over a draggable grip, the default arrow over the track
+and a closed hand only while dragging. Presses in unused padding leave the
+cursor unchanged. Pointer movement alone never turns on keyboard glow.
 
-The desktop's active palette lives behind `~/.config/kanso/tokens.css`.
-Studio reads the corresponding mode files directly so it can preview either
-mode without changing that import. It layers the selected user palette over
-the installed defaults, loads typography, extrusions and geometry, then
-applies shared components, gallery styles, an optional file and the CSS lab.
-A CSS parse error keeps the previous provider active. Dark and Light preview
-changes do not change the compositor, wallpaper or other applications.
+### Scrolling
+
+Use a **4 px thumb inside a transparent 14 px target** on either axis.
+Keep the track clear and thickness static on hover, drag and focus.
+Use `transition: none`. The GTK3 and GTK4 overlays share this geometry.
+In native `kanso-ui` views use `style_scroll` for non-overlay layout,
+`grab` and `grabbing` cursors and drag handling. Use `attach_scrollbars`
+when the host already supplies layout and styling. A thumb press preserves
+the grab offset. Only empty-track presses center the thumb. Keep edge
+clearance outside the target. Light the thumb with `@ku_control_focus`
+only for keyboard focus on its scrollable container.
+
+### Feedback and motion
+
+- Use a short 120 ms ease-out for ordinary fill changes. Do not shift or
+  resize on hover. Keep immediate press travel, the switch's 140 ms fill
+  and static scrollbars specific to their controls. Respect GTK's animation
+  preference. Show the resulting state immediately when motion is disabled.
+- Use `.ku-progress` with an 8 px recessed trough and accent fill for known
+  progress. For unknown duration, retain a readable busy label without
+  relying on movement. Reserve space for changing action labels. Keep work
+  scoped to its action and discard stale results when the context changes.
+- Explain errors inline. Pair status colors with icons and words. Keep
+  short confirmations unobtrusive. If Undo expires, a card disappears or
+  a control becomes disabled, move focus to a usable related action.
+  Keep persistent recovery available where the operation allows it.
+- Preserve selection across sorting or reflow. Expose sort state and item
+  descriptions to assistive technology. Make removal explicit. Offer a
+  keyboard action for drag and drop, indicate valid and rejected targets
+  and leave the data unchanged on cancellation or a drop outside.
+
+## Studio index
+
+Run `kanso-studio --page ID --mode dark` and repeat in Light. **Shared**
+identifies a reusable primitive or rule. **Example** shows how to combine
+rules for a task. **Experiment** keeps alternatives available for evaluation.
+
+| Page ID | Scope | What to inspect |
+| --- | --- | --- |
+| `sound` | Example | [Quiet hierarchy](#layout-and-typography), current device, mute and disclosure |
+| `examples` | Example | [Retained dependent values](#fields-and-values) |
+| `foundations` | Shared | [Semantic colors](#color-and-materials) and [spacing](#layout-and-typography) |
+| `materials` | Shared | [Acrylic, elevated, recessed and attached surfaces](#color-and-materials) |
+| `type` | Shared | [Type roles](#layout-and-typography) and [category hierarchy](#category-navigation) |
+| `buttons` | Shared | [Action roles and states](#actions-and-choices) |
+| `layouts` | Example | [Staged and immediate actions](#actions-and-choices) |
+| `inputs` | Shared | [Validation](#fields-and-values), search and [dropdowns](#menus-and-dialogs) |
+| `specialized` | Example | [Editors, steppers, swatches and capture](#fields-and-values), inline calendar |
+| `selection` | Shared | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
+| `progress` | Shared | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
+| `navigation` | Example | Flat active tabs, persistent view choice and [segment study](design-system/studio-review.md#open-decisions) |
+| `scrolling` | Shared | [Minimal thumb, hit area and drag](#scrolling) |
+| `content` | Example | [Sort, loading, empty results and tag removal](#feedback-and-motion) |
+| `windows` | Example | [History](#actions-and-choices), split panes, drop targets and inactive chrome |
+| `floating` | Shared | [Light elevation and menu placement](#menus-and-dialogs). Strong elevation is a comparison. |
+| `dialogs` | Shared | [Floating modal, safe default and focus restoration](#menus-and-dialogs) |
+| `feedback` | Example | [Alerts, busy actions, notifications and Undo](#feedback-and-motion) |
+| `overlays` | Example | [Nested dismissal and focus recovery](#keyboard-and-pointer) |
+| `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
+| `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
+| `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review
+
+Run `python3 -m unittest scripts.tests.test_design_system` from the repository
+root to compare the index with the gallery, check theme roles and verify
+scrollbar geometry in the GTK overlays. Run graphical tests in an
+[isolated session](session-reliability.md#exercise-changes-in-isolation).
 
 Use `kanso-studio --page sound --mode dark` and repeat in Light. Other page
 IDs are listed by `--help`. To edit the shared component stylesheet directly
@@ -243,3 +333,7 @@ Open **Volume** with two outputs. The checkmark identifies the live device.
 Move the keyboard cursor to another device and cancel with Escape, then reopen
 and confirm with Enter. Compare the output, mute and levels with **Sound**.
 Check the empty state and scroll a long app list with the master row pinned.
+
+Open **Launcher → Categories**. Check muted group labels, long category
+names and counts. Check that the default grid still fits six small columns
+and that both scrollbars remain clear of the seam and bevel.

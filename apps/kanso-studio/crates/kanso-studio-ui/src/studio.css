@@ -180,36 +180,8 @@ button.ku-button.progress-toggle { min-width: 4em; }
 .file-views button.ku-button:hover, .file-tabs button.ku-button:hover { color: @kanso_fg; }
 .file-tile { padding: 16px; background: @kanso_control_bg; border-radius: 10px; }
 
-/* A generous hit area around the fixed-width floating thumb. */
-.scroll-sample scrollbar.vertical {
-    min-width: 24px;
-    background: transparent;
-    border: none;
-    padding: 0;
-}
-.scroll-sample scrollbar.vertical trough {
-    margin: 0;
-    min-width: 24px;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-}
-.scroll-sample scrollbar.vertical slider {
-    min-height: 44px;
-    min-width: 4px;
-    margin: 0 10px;
-    border: none;
-    border-radius: 10px;
-    background: alpha(@kanso_fg,0.45);
-    box-shadow: none;
-    transition: none;
-}
-.scroll-sample scrolledwindow.ku-key-target:focus,
-window.keyboard-focus .scroll-sample scrolledwindow:focus { background-image: none; }
-.scroll-sample scrolledwindow.ku-key-target:focus scrollbar.vertical slider,
-window.keyboard-focus .scroll-sample scrolledwindow:focus scrollbar.vertical slider {
-    box-shadow: 0 0 7px 1px @ku_control_focus;
-}
+/* In the playlist demo the shared thumb glow is the only keyboard cue. */
+.scroll-sample scrolledwindow.ku-scroll.minimal:focus { background-image: none; }
 
 /* Floating surfaces use the compositor's popup material and CSD shadow margins. */
 .coast-scene {

@@ -398,9 +398,7 @@ fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
     let anchor = resolve_anchor_geometry(&cfg, &hints);
     let app_dirs = paths.application_dirs();
     let index = LauncherIndex::build(&app_dirs, &cfg);
-    let pinned_viewport_w =
-        (cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px - 12).max(240);
-    let pinned_metrics = PinnedBoardMetrics::for_viewport_width(pinned_viewport_w);
+    let pinned_metrics = PinnedBoardMetrics::for_launcher(&cfg);
     seed_default_pins_if_needed(&mut cfg, &index, pinned_metrics);
     let installed_pins = resolve_installed_pins(&cfg.pinned_items, &index);
 

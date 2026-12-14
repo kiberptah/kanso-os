@@ -363,51 +363,8 @@ scrolledwindow.kanso-volume-scroll viewport {
 }
 
 scrolledwindow.kanso-volume-scroll scrollbar,
-scrolledwindow.kanso-volume-scroll scrollbar:hover,
-scrolledwindow.kanso-volume-scroll scrollbar trough,
-scrolledwindow.kanso-volume-scroll scrollbar trough:hover {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 8px;
-    opacity: 1;
-    transition: none;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar,
 scrolledwindow.kanso-volume-scroll scrollbar:hover {
     margin: 4px 4px 4px 0px;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar slider,
-scrolledwindow.kanso-volume-scroll scrollbar slider:hover,
-scrolledwindow.kanso-volume-scroll scrollbar slider:active,
-scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
-    background-color: @kanso_border_hi;
-    background-clip: border-box;
-    border: none;
-    border-radius: 999px;
-    min-width: 4px;
-    min-height: 24px;
-    margin: 2px;
-    opacity: 1;
-    transition: none;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar slider:hover {
-    background-color: @kanso_fg_muted;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar slider:active,
-scrolledwindow.kanso-volume-scroll scrollbar slider:hover:active {
-    background-color: @kanso_fg;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar slider:disabled {
-    background-color: transparent;
 }
 
 .kanso-volume-apps-list {
@@ -496,51 +453,8 @@ scrolledwindow.kanso-volume-output-scroll viewport {
 }
 
 scrolledwindow.kanso-volume-output-scroll scrollbar,
-scrolledwindow.kanso-volume-output-scroll scrollbar:hover,
-scrolledwindow.kanso-volume-output-scroll scrollbar trough,
-scrolledwindow.kanso-volume-output-scroll scrollbar trough:hover {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 8px;
-    opacity: 1;
-    transition: none;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar,
 scrolledwindow.kanso-volume-output-scroll scrollbar:hover {
     margin: 2px 0px 2px 3px;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar slider,
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover,
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
-    background-color: @kanso_border_hi;
-    background-clip: border-box;
-    border: none;
-    border-radius: 999px;
-    min-width: 4px;
-    min-height: 20px;
-    margin: 2px;
-    opacity: 1;
-    transition: none;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover {
-    background-color: @kanso_fg_muted;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:active,
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:hover:active {
-    background-color: @kanso_fg;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar slider:disabled {
-    background-color: transparent;
 }
 
 .kanso-volume-output-list {
@@ -616,8 +530,8 @@ pub fn load_extruded_css(paths: &KansoVolumePaths) -> String {
         .unwrap_or_else(|| FALLBACK_EXTRUDED.to_string())
 }
 
-pub fn load_tokens_css(paths: &KansoVolumePaths) -> String {
-    let (skel_path, active_file) = match read_theme_mode(paths) {
+fn load_tokens_css(paths: &KansoVolumePaths, mode: ThemeMode) -> String {
+    let (skel_path, active_file) = match mode {
         ThemeMode::Dark => (
             "/etc/skel/.config/kanso/tokens-dark.css",
             paths.tokens_dark_css(),
@@ -661,11 +575,11 @@ pub fn load_typography_css(paths: &KansoVolumePaths) -> String {
         .unwrap_or_else(|| FALLBACK_TYPOGRAPHY.to_string())
 }
 
-pub fn sync_gtk_theme_settings(paths: &KansoVolumePaths) {
+fn sync_gtk_theme_settings(paths: &KansoVolumePaths, mode: ThemeMode) {
     let Some(settings) = Settings::default() else {
         return;
     };
-    let dark = read_theme_mode(paths) == ThemeMode::Dark;
+    let dark = mode == ThemeMode::Dark;
     let mut theme_name = if dark {
         "adw-gtk3-dark".to_string()
     } else {
@@ -734,13 +648,14 @@ fn load_geometry_css(paths: &KansoVolumePaths) -> String {
 }
 
 pub fn reload_provider(provider: &CssProvider, paths: &KansoVolumePaths, anchor: &AnchorGeometry) {
-    sync_gtk_theme_settings(paths);
-    let tokens = load_tokens_css(paths);
+    let mode = read_theme_mode(paths);
+    sync_gtk_theme_settings(paths, mode);
+    let tokens = load_tokens_css(paths, mode);
     let typography = load_typography_css(paths);
     let extruded = load_extruded_css(paths);
     let geometry = load_geometry_css(paths);
     let frame = build_frame_css(anchor);
-    let components = kanso_ui::stylesheet(read_theme_mode(paths) == ThemeMode::Dark);
+    let components = kanso_ui::stylesheet(mode == ThemeMode::Dark);
     let combined =
         format!("{tokens}\n{typography}\n{extruded}\n{components}\n{STATIC_VOLUME_CSS}\n{geometry}\n{frame}");
     if let Err(err) = provider.load_from_data(combined.as_bytes()) {
@@ -752,6 +667,20 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoVolumePaths, anchor:
 mod tests {
     use super::*;
     use kanso_volume_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+
+    #[test]
+    fn only_shell_clearance_is_specific_to_volume_scrollbars() {
+        let rules: Vec<_> = STATIC_VOLUME_CSS
+            .split('}')
+            .filter_map(|block| block.split_once('{'))
+            .filter(|(selector, _)| selector.contains("scrollbar"))
+            .map(|(_, declarations)| declarations.trim())
+            .collect();
+        assert_eq!(
+            rules,
+            ["margin: 4px 4px 4px 0px;", "margin: 2px 0px 2px 3px;"]
+        );
+    }
 
     #[test]
     fn extruded_css_and_master_section_radii_cover_all_edges() {

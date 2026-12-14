@@ -4,6 +4,11 @@ This repository is engineered for mostly autonomous AI patching, maintenance, an
 
 Canonical architecture & stage tracker: `docs/custom_arch_wayland_system_plan.md`.
 
+For desktop, theme or app UI changes, read the [global Kanso UI rules](docs/design-system.md).
+Reuse the listed tokens and components. Record shared decisions there and keep
+component specs focused on local behavior and acceptance tests. Studio's
+experiments stay local until a shared treatment is approved.
+
 ---
 
 ## 1. Locked Platform Invariants (Never Violate Without Human Escalation)

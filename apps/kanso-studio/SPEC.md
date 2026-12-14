@@ -1,5 +1,9 @@
 # Kanso Studio
 
+The [global Kanso UI rules](../../docs/design-system.md) define the defaults
+across the desktop. This spec describes how to reproduce and test them in the
+gallery. Sample data, timing studies and comparison controls stay local.
+
 An optional GTK3 reference app for the design system. Show real, reusable
 kanso-ui controls, compositions with synthetic data, and the difference between
 dense and quiet controls. The app starts on Sound. All controls are local
@@ -41,7 +45,7 @@ and radios, the floating modal and keyboard focus behavior. Scope these
 styles to shared classes. Keep gradients and the other indicator variants
 available for comparison in Studio.
 
-After a library change, test and stage Studio, Settings and the launcher.
+After a library change, test and stage Studio, Settings, Volume and the launcher.
 A live dropdown must allow silent option and value updates. A floating
 modal must restore its opener and release the dim layer when the parent
 hides. Compare Sound in the gallery with `kanso-settings --page sound`
@@ -49,8 +53,12 @@ in both themes. Only Settings connects to the audio server.
 
 ## Test commands
 
-Run `cargo test --workspace` headlessly and `cargo test --workspace -- --include-ignored`
-in a GTK session to include the offscreen interaction test. For a live experiment
+Run `cargo test --workspace` headlessly. Run the two GTK tests
+(`gallery_interactions` and `sidebar_and_resizing_scrollbars`) separately
+with `--ignored` so GTK initializes on one thread per process. Start the entire
+display test under `scripts/run-isolated-session.py` as described in the
+[session guide](../../docs/session-reliability.md#exercise-changes-in-isolation).
+For a live experiment
 use `kanso-studio --page lab --css /path/to/experiment.css`. The app watches
 the shared CSS inputs and that file, including atomic replacements. Click the
 text percentage to return to the original font size.
@@ -334,8 +342,9 @@ be visible independently of selection. All file names are examples.
 ## Scrolling
 
 At 1280 × 720, compare the Minimal scrollbar in playlists of 24, 16 and
-12 tracks. Its floating thumb stays 4px wide on hover, drag and keyboard
-focus. Check that dragging either tip keeps the original grab point.
+12 tracks. Each playlist must use the shared `style_scroll` geometry without
+a sample-specific width override. Its floating thumb stays 4px wide on hover,
+drag and keyboard focus. Check that dragging either tip keeps the original grab point.
 Pressing the empty track centers the thumb under the pointer, limited by
 the scroll boundaries. Check the open and closed hand cursors. Tab between
 playlists and use Up and Down to scroll only the focused one. The thumb

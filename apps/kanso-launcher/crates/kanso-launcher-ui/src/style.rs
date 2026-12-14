@@ -448,10 +448,6 @@ button.kanso-rail-btn.active {
     padding: 5px 12px 5px 14px;
 }
 
-.ku-muted {
-    color: @kanso_fg_muted;
-}
-
 .kanso-icon-switch-group {
     background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
@@ -748,49 +744,6 @@ list.kanso-app-list row.kanso-category-section-row.kanso-section-header-first {
 .kanso-pinned-tile-label {
     color: @kanso_fg;
 }
-
-.kanso-scroll scrollbar,
-.kanso-scroll scrollbar:hover,
-.kanso-scroll scrollbar trough,
-.kanso-scroll scrollbar trough:hover {
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    box-shadow: none;
-    margin: 0px;
-    padding: 0px;
-    min-width: 10px;
-    opacity: 1;
-    transition: none;
-}
-
-.kanso-scroll scrollbar slider,
-.kanso-scroll scrollbar slider:hover,
-.kanso-scroll scrollbar slider:active,
-.kanso-scroll scrollbar slider:hover:active {
-    min-width: 6px;
-    min-height: 36px;
-    margin: 4px 2px;
-    border: none;
-    border-radius: 99px;
-    background-clip: border-box;
-    background-color: @kanso_border_hi;
-    opacity: 1;
-    transition: none;
-}
-
-.kanso-scroll scrollbar slider:hover {
-    background-color: @kanso_fg_muted;
-}
-
-.kanso-scroll scrollbar slider:active,
-.kanso-scroll scrollbar slider:hover:active {
-    background-color: @kanso_fg;
-}
-
-.kanso-scroll scrollbar slider:disabled {
-    background-color: transparent;
-}
 "#;
 
 /// Tracks the last applied GTK settings and CSS stylesheet so reloads skip
@@ -902,8 +855,8 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
     )
 }
 
-fn load_tokens_css(paths: &KansoLauncherPaths) -> String {
-    let (skel_path, active_tokens_file) = match read_theme_mode(paths) {
+fn load_tokens_css(paths: &KansoLauncherPaths, mode: ThemeMode) -> String {
+    let (skel_path, active_tokens_file) = match mode {
         ThemeMode::Dark => (
             "/etc/skel/.config/kanso/tokens-dark.css",
             paths.tokens_dark_css(),
@@ -943,7 +896,8 @@ pub fn reload_provider(
 ) -> StyleReloadOutcome {
     let icon_theme_changed = sync_gtk_settings(paths, state);
 
-    let token_defs = load_tokens_css(paths);
+    let mode = read_theme_mode(paths);
+    let token_defs = load_tokens_css(paths, mode);
     let typography_defs = fs::read_to_string(paths.typography_css())
         .or_else(|_| fs::read_to_string("/etc/skel/.config/kanso/typography.css"))
         .unwrap_or_else(|_| FALLBACK_TYPOGRAPHY.to_string());
@@ -969,9 +923,10 @@ pub fn reload_provider(
 
     let has_bevel = tokens_have_visible_bevel(&token_defs);
     let frame_css = build_frame_css(geo, has_bevel);
+    let components = kanso_ui::stylesheet(mode == ThemeMode::Dark);
 
     let css = format!(
-        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{STATIC_LAUNCHER_CSS}\n{geometry_defs}\n{frame_css}"
+        "{token_defs}\n{typography_defs}\n{extruded_defs}\n{components}\n{STATIC_LAUNCHER_CSS}\n{geometry_defs}\n{frame_css}"
     );
     if css != state.last_css {
         let _ = provider.load_from_data(css.as_bytes());
@@ -1046,6 +1001,12 @@ mod tests {
     };
     use kanso_launcher_core::config::LauncherConfig;
     use kanso_launcher_core::taskbar::{resolve_anchor_geometry, TaskbarEdge, TaskbarHints};
+
+    #[test]
+    fn launcher_keeps_shared_group_labels_and_scrollbars() {
+        assert!(!STATIC_LAUNCHER_CSS.contains(".ku-muted"));
+        assert!(!STATIC_LAUNCHER_CSS.contains("scrollbar"));
+    }
 
     #[test]
     fn extruded_css_and_inner_pane_radii_cover_all_taskbar_edges() {

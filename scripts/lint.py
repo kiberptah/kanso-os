@@ -1293,7 +1293,7 @@ def check_typography(res: LintResult, _strict: bool) -> None:
                 )
                 had_error = True
 
-    # 4. Reject fixed pt/px font-size declarations in typography.css, GTK overlays, and app style.rs
+    # 4. Include standalone stylesheets such as kanso-ui's shared component styles.
     fixed_size_re = re.compile(r"font-size\s*:\s*[0-9]+(?:\.[0-9]+)?\s*(?:pt|px)\b", re.IGNORECASE)
     css_scan_paths = [
         typo_path,
@@ -1302,6 +1302,7 @@ def check_typography(res: LintResult, _strict: bool) -> None:
         REPO_ROOT / "configs/skel/.config/gtk-3.0/gtk.css",
         REPO_ROOT / "configs/skel/.config/gtk-4.0/gtk.css",
         *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/style.rs")),
+        *sorted((REPO_ROOT / "apps").glob("*/crates/*-ui/src/**/*.css")),
     ]
     for path in css_scan_paths:
         if not path.is_file():

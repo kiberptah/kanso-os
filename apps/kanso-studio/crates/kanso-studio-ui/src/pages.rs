@@ -198,7 +198,7 @@ fn foundations() -> Box {
     page.add(&colors);
     let spaces = section("Spacing");
     let line = row();
-    for px in [4, 8, GAP, 16, SECTION, 28, 32] {
+    for px in [4, 8, GAP, 16, SECTION, settings::SECTION_GAP, 32] {
         let bar = styled(column(0), "studio-accent");
         bar.set_size_request(px, 20);
         line.add(&bar);
@@ -604,17 +604,14 @@ fn scrolling() -> Box {
         let name = format!("{count} tracks");
         let panel = styled(column(14), "ku-panel scroll-sample");
         panel.add(&label(&name, "kanso-subtitle"));
-        let view = styled(
-            gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE),
-            "minimal",
-        );
-        view.set_overlay_scrolling(false);
+        let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        style_scroll(&view);
+        view.style_context().add_class("minimal");
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
         view.set_min_content_height(396);
         if let Some(a) = view.accessible() {
             a.set_name(&name);
         }
-        attach_scrollbars(&view);
         let list = column(0);
         list.set_margin_end(8);
         for (i, (title, duration)) in tracks.iter().take(count).enumerate() {

@@ -43,6 +43,16 @@ const OUTPUTS_MAX_HEIGHT_PX: i32 = 504;
 const RESIZE_ANIM_DURATION_MS: u32 = 180;
 const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
 
+fn volume_scroll(class: &str, max_height: i32) -> ScrolledWindow {
+    let scroll = ScrolledWindow::new(Adjustment::NONE, Adjustment::NONE);
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(max_height);
+    scroll.style_context().add_class(class);
+    ui::style_scroll(&scroll);
+    scroll
+}
+
 fn set_apps_height(scroll: &ScrolledWindow, height: i32) {
     // GTK validates each bound independently, including during animation.
     if height > scroll.max_content_height() {
@@ -1348,14 +1358,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .add_class("kanso-volume-section-header");
     content_box.pack_start(&apps_header, false, false, 0);
 
-    let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_propagate_natural_height(true);
-    scroll.set_max_content_height(APPS_MAX_HEIGHT_PX);
-    scroll.set_overlay_scrolling(false);
-    scroll.style_context().add_class("kanso-volume-scroll");
-    scroll.style_context().add_class("ku-scroll");
-    kanso_ui::attach_scrollbars(&scroll);
+    let scroll = volume_scroll("kanso-volume-scroll", APPS_MAX_HEIGHT_PX);
 
     let scroll_inner = GtkBox::new(Orientation::Vertical, 0);
 
@@ -1550,15 +1553,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .style_context()
         .add_class("kanso-volume-output-drawer");
 
-    let output_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    output_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    output_scroll.set_propagate_natural_height(true);
-    output_scroll.set_max_content_height(OUTPUTS_MAX_HEIGHT_PX);
-    output_scroll.set_overlay_scrolling(false);
-    output_scroll
-        .style_context()
-        .add_class("kanso-volume-output-scroll");
-    kanso_ui::attach_scrollbars(&output_scroll);
+    let output_scroll = volume_scroll("kanso-volume-output-scroll", OUTPUTS_MAX_HEIGHT_PX);
 
     let output_list_box = GtkBox::new(Orientation::Vertical, 3);
     output_list_box
@@ -1952,7 +1947,25 @@ mod tests {
             return;
         }
         gtk::init().unwrap();
-        let scroll = ScrolledWindow::new(Adjustment::NONE, Adjustment::NONE);
+        let paths = KansoVolumePaths::new(None);
+        let anchor = resolve_anchor_geometry(&TaskbarHints::default());
+        let _provider = create_provider(&paths, &anchor);
+        let scroll = volume_scroll("kanso-volume-scroll", APPS_MAX_HEIGHT_PX);
+        let outputs = volume_scroll("kanso-volume-output-scroll", OUTPUTS_MAX_HEIGHT_PX);
+        for (view, margin) in [(&scroll, 4), (&outputs, 3)] {
+            assert!(!view.is_overlay_scrolling());
+            assert!(view.style_context().has_class("ku-scroll"));
+            let bar = view.vscrollbar().unwrap();
+            assert!(bar.style_context().has_class("ku-scrollbar-drag"));
+            for state in [
+                gtk::StateFlags::NORMAL,
+                gtk::StateFlags::PRELIGHT,
+                gtk::StateFlags::ACTIVE,
+            ] {
+                bar.set_state_flags(state, true);
+                assert_eq!(bar.preferred_width().0, 14 + margin);
+            }
+        }
         for height in [60, 120, APPS_MAX_HEIGHT_PX, 100, 60] {
             set_apps_height(&scroll, height);
             assert_eq!(scroll.min_content_height(), height);

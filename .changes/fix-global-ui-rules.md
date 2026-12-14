@@ -1,0 +1,1 @@
+Make the Kanso UI rules the system-wide design reference, link all Studio examples and flag open design decisions. Use shared scrollbars in Studio, Launcher and Volume while preserving pinned grid columns.

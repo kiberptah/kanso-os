@@ -13,6 +13,10 @@ pub const DEFAULT_STARTER_PINS: &[&str] = &[
 pub const DEFAULT_SMALL_TILE_PX: i32 = 50;
 pub const DEFAULT_GRID_GAP_PX: i32 = 8;
 pub const DEFAULT_BOARD_PADDING_PX: i32 = 14;
+/// Fixed Kanso UI target, verified against the themed rail by the GTK test.
+/// The headless client and daemon must seed the same grid before any window is mapped.
+pub const SCROLLBAR_TARGET_PX: i32 = 14;
+const MIN_SIDE_PADDING_PX: i32 = 12;
 pub const FREE_EDGE_MARGIN_PX: i32 = 4;
 
 /// Inner edge hot-zone (in pixels from top/bottom of the pinned viewport) where dragging
@@ -39,17 +43,26 @@ pub struct PinnedBoardMetrics {
 
 impl Default for PinnedBoardMetrics {
     fn default() -> Self {
-        Self::for_viewport_width(372)
+        Self::for_launcher(&LauncherConfig::default())
     }
 }
 
 impl PinnedBoardMetrics {
+    pub fn for_launcher(cfg: &LauncherConfig) -> Self {
+        // Reserve both frame edges and room for the right bevel on any taskbar edge.
+        let frame_and_bevel = 2 + 2;
+        let width = cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px;
+        Self::for_viewport_width(width - SCROLLBAR_TARGET_PX - frame_and_bevel)
+    }
+
     /// Computes responsive grid column count for the available pinned canvas viewport width.
     /// Defaults to 6 small-unit columns (3 big tiles across) at the standard 704px launcher width.
     pub fn for_viewport_width(viewport_width_px: i32) -> Self {
         let small = DEFAULT_SMALL_TILE_PX;
         let gap = DEFAULT_GRID_GAP_PX;
-        let pad = DEFAULT_BOARD_PADDING_PX;
+        // Share the wider rail's extra 4px equally between the two side gutters.
+        // This keeps saved grid columns valid even at a column breakpoint.
+        let pad = MIN_SIDE_PADDING_PX;
         let pitch = small + gap;
         let usable = (viewport_width_px - 2 * pad + gap).max(pitch * 4);
         let columns = (usable / pitch).max(4);
@@ -57,7 +70,7 @@ impl PinnedBoardMetrics {
         Self {
             small_tile_px: small,
             gap_px: gap,
-            padding_px: pad,
+            padding_px: DEFAULT_BOARD_PADDING_PX,
             columns,
             canvas_width_px: viewport_width_px.max(min_canvas),
         }
@@ -77,7 +90,7 @@ impl PinnedBoardMetrics {
     /// Horizontal origin offset so the grid stays optically centered in the pinned pane.
     pub fn grid_origin_x(self) -> i32 {
         let grid_w = self.columns * self.small_tile_px + (self.columns - 1).max(0) * self.gap_px;
-        ((self.canvas_width_px - grid_w) / 2).max(self.padding_px)
+        ((self.canvas_width_px - grid_w) / 2).max(MIN_SIDE_PADDING_PX)
     }
 
     pub fn grid_to_px(self, col: i32, row: i32) -> (i32, i32) {
@@ -1099,6 +1112,26 @@ mod tests {
             flatpak_id: None,
             added_epoch_secs: 1000,
             modified_epoch_secs: 1000,
+        }
+    }
+
+    #[test]
+    fn shared_scrollbar_preserves_saved_columns_and_centers_the_grid() {
+        for width_px in 600..=1400 {
+            let cfg = LauncherConfig {
+                width_px,
+                ..LauncherConfig::default()
+            };
+            let metrics = PinnedBoardMetrics::for_launcher(&cfg);
+            let pane = width_px - cfg.action_rail_width_px - cfg.sidebar_width_px;
+            // Previous layout used a 10px rail, 4px frame and two 14px gutters.
+            let expected = ((pane - 10 - 4 - 28 + 8) / 58).max(4);
+            assert_eq!(metrics.columns, expected, "width {width_px}");
+            let left = metrics.grid_origin_x();
+            let right = metrics.canvas_width_px
+                - metrics.grid_to_px(metrics.columns - 1, 0).0
+                - metrics.small_tile_px;
+            assert!(left >= MIN_SIDE_PADDING_PX && (left - right).abs() <= 1);
         }
     }
 

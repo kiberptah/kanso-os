@@ -873,6 +873,8 @@ mod tests {
         dialogs::verify();
         for (id, _, _) in pages() {
             let window = styled(gtk::OffscreenWindow::new(), "studio");
+            // Measure the requested content area, excluding Wayland CSD shadow margins.
+            window.set_decorated(false);
             window.set_size_request(1280, 720);
             let (_, stack) = gallery(window.upcast_ref(), preview, id);
             window.show_all();
@@ -952,6 +954,7 @@ mod tests {
 
     fn verify_resizing(preview: &Rc<Preview>) {
         let window = styled(gtk::OffscreenWindow::new(), "studio");
+        window.set_decorated(false);
         let (nav, stack) = gallery(window.upcast_ref(), preview, "sound");
         window.set_size_request(850, 720);
         window.show_all();
@@ -1278,7 +1281,10 @@ mod tests {
         for view in [&first, &second, &third] {
             use gtk::cairo::{Context, Format, ImageSurface};
             assert!(view.style_context().has_class("minimal"));
+            assert!(view.style_context().has_class("ku-scroll"));
+            assert!(!view.is_overlay_scrolling());
             let bar = view.vscrollbar().unwrap();
+            assert_eq!(bar.allocated_width(), 14, "playlist scrollbar hit target");
             let render = || {
                 window.check_resize();
                 let mut surface = ImageSurface::create(

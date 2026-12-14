@@ -27,6 +27,10 @@
 
 ## 1. Fundamental Design Philosophy
 
+The [global Kanso UI rules](design-system.md) define shared visual and
+interaction defaults for native apps, shell surfaces and toolkit themes.
+This plan describes the platform and compositor constraints they work within.
+
 * **Classic Stacking Only:** Strict adherence to floating, overlapping Windows-style window management. No tiling compositors, even via forced-floating workarounds.
 * **Ecosystem Independence:** Zero GNOME or KDE desktop infrastructure, background daemons, or core app suites on the installed OS. Standalone GTK3, C, and Rust tools are preferred to prevent dependency bloat. *(Live-ISO-only installer dependencies such as Calamares/KPMCore are strictly isolated to the live session and purged from the target system during installation.)*
 * **Zero AUR Reliance & Deterministic Upstream Sourcing:** Kanso OS never depends on `aur.archlinux.org` or third-party AUR maintainers anywhere in its build pipeline, ISO creation, or OS upgrade path. Every non-official Arch package lives in-tree under `packages/` with pinned upstream release URLs and verified checksums so builds remain reproducible and immune to AUR drift or outages.
@@ -299,20 +303,30 @@ Stock Wayfire provides multi-pass Kawase blur (`method = kawase`), window opacit
 * Configure `window-rules` + `alpha` to enforce a baseline opacity (e.g., `0.85`–`0.90`) across standard windows while explicitly exempting fullscreen applications, video players (`mpv`), and games so media and performance are unaffected.
 
 ### Acrylic Context Menus, Popups & Tracked Tradeoffs
-Context menus and floating popups share the same two-layer Acrylic pipeline as windows: **Wayfire `[blur]`** provides live Kawase blur, vibrancy, contrast, tint, and window-space noise grain behind Wayland `xdg_popup` (`type is "unmanaged"`) and shell popup surfaces (clipped to `wlr_xdg_surface.geometry` in `packages/wayfire/acrylic-kawase.patch` to exclude CSD shadow margins), while **toolkit CSS / themes** provide the translucent glass fill (`@kanso_bg_popover`, synced 1:1 with `surface_opacity` via `kanso-settings`), crisp `1px` outline (`@kanso_outline`, matching `pixdecor/outline_color` in Dark and Light modes), rounded corners, and `2px` inset top specular light bevel (`box-shadow: inset 0 2px 0 @kanso_top_bevel`). `kanso-launcher` renders its context and power menus as native Wayland `xdg_popup` `GtkMenu` surfaces so Wayfire blurs the launcher grid directly behind them without double-compositing alpha.
+The following describes the desktop toolkit themes. For Kanso's own GTK3
+controls, see [native menus and dialogs](design-system.md#menus-and-dialogs).
+
+Wayfire supplies Kawase blur, vibrancy, contrast, tint and noise behind
+Wayland `xdg_popup` and shell surfaces. The [acrylic patch](../packages/wayfire/acrylic-kawase.patch)
+clips blur to `wlr_xdg_surface.geometry` to exclude client shadow margins.
+GTK paints the [popover material](design-system.md#color-and-materials)
+using `@kanso_bg_popover`, a 1 px `@kanso_shell_outline` and a 2 px inset
+`@kanso_top_bevel`. Settings resolves the fill per mode. Launcher uses native
+`GtkMenu` surfaces for context and power menus so Wayfire can blur the grid
+behind them without stacking translucent fills.
 
 **Tracked Tradeoffs & Known Platform Limitations:**
 * **Electron & Chromium apps *(Antigravity, VS Code, Discord, Obsidian, Chromium)*:** Native `Menu.popup()` menus render via Chromium Views/Skia as opaque (`alpha = 1.0`) `xdg_popup` surfaces and ignore `gtk.css` / `tokens.css` / Kvantum; in-window HTML/CSS menus use the app's own CSS. Because `1.0 - wp.a = 0`, Wayfire cannot show blur or noise behind them without dimming the entire window's text.
 * **Firefox / Thunderbird (Gecko):** Gecko paints opaque XUL `menupopup` surfaces by default; translucent menus would require fragile per-profile `userChrome.css` overrides outside system token sync, so Firefox menus remain app-styled.
 * **Third-party GTK3 `GtkPopover` widgets:** GTK3 draws `GtkPopover` inside the parent window's single surface (unlike GTK3 `GtkMenu` and GTK4 `GtkPopover`, which create standalone `xdg_popup` surfaces). Wayfire cannot blur parent widgets behind an in-window GTK3 `GtkPopover`, and double-compositing raises effective opacity; Kanso's own `kanso-launcher` avoids this by using `GtkMenu`.
 * **Sandboxed, custom-toolkit & XWayland (`type is "x-or"`) apps *(Flatpak without host CSS access, `libadwaita`, Steam, Wine/Proton, Blender, SDL/games, legacy X11)*:** Draw opaque/custom menus or mix helper overlays under `x-or`; intentionally excluded from compositor popup blur to prevent frosted artifacts on non-menu overlays.
-* **`pixdecor` chrome decoupling on popups:** `pixdecor` decorates only `toplevel` windows. Popups omit outer CSS drop shadows (preventing noise grain from bleeding into soft shadow margins) and use menu-scaled `10px` rounded corners and fixed `1px` outline / `2px` top bevel rather than live-tracking `pixdecor`'s `rounded_corner_radius`, `shadow_radius`, or `outline_width` sliders.
+* **Popup chrome** applies separately from `pixdecor`, which decorates only toplevel windows. The standard GTK overlays omit outer drop shadows to keep noise out of shadow margins. Settings supplies the shell radius through `geometry.css`. The two Kvantum themes use their own menu artwork.
 * **Broad `type is "unmanaged"` matching:** Wayland context menus, dropdowns, and tooltips share `type is "unmanaged"`; all translucent Wayland popups receive Acrylic blur, so third-party popups with unusual CSD padding should be monitored for clipping edge cases.
 * **Qt / Kvantum maintenance & reload semantics:** Qt menus require custom Kvantum SVG assets (`KansoAcrylicDark.svg` / `KansoAcrylicLight.svg`) for the rounded border and `2px` top light bevel, and `.kvconfig` opacity sync (`reduce_menu_opacity`) only takes effect in newly launched Qt apps rather than hot-reloading already-running Qt processes.
 
 ### Dual-Mode Theming (Dark Default + Light Mode)
 Both **Dark** (default) and **Light** modes are first-class, maintained together inside `kanso-desktop-config`:
-* **GTK3 & GTK4 Acrylic Overlays:** Keep upstream `adw-gtk-theme` (`adw-gtk3-dark` / `adw-gtk3`) untouched and apply Kanso's translucency strictly via `/etc/skel/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (targeting `window.background`, `.sidebar`, `headerbar`, and `popover` with ~`75%–85%` translucent tints plus a subtle `1px` frosted glass inner border—charcoal glass in Dark mode, frosted alabaster glass in Light mode).
+* **GTK3 and GTK4 overlays** keep the upstream `adw-gtk-theme` intact. The [live theme wrappers](../configs/skel/.local/share/themes/) load the [shared palette and overlays](design-system.md#color-and-materials) so mode, accent and geometry changes can reach running apps.
 * **Qt5/Qt6 Kvantum Parity:** Ship two Kvantum themes (`KansoAcrylicDark` and `KansoAcrylicLight`) with custom SVG assets (`KansoAcrylicDark.svg` / `KansoAcrylicLight.svg`) providing `10px` rounded corners, `@kanso_outline` borders, and `2px` inset top specular light bevels on `QMenu`s (`menu_shadow_depth=0`, Kvantum `blurring=false`, `popup_blurring=false` so Wayfire renders unified Kawase + noise Acrylic blur), with user-local `.kvconfig` opacity (`reduce_window_opacity` / `reduce_menu_opacity`) synced from `kanso-settings`.
 * **Atomic Mode Switcher (`kanso-theme-toggle`):** Packaged in `kanso-desktop-config` (accessible from the panel/launcher) to switch Dark ↔ Light cleanly in one action across:
   * GTK3/GTK4 theme (`adw-gtk3-dark` ↔ `adw-gtk3`) and `gtk.css` overlay variant.

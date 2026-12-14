@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Check the global UI reference against Studio, the shared controls and both GTK themes."""
+
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+import re
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import lint  # noqa: E402
+
+THEME = ROOT / "configs/skel/.config/kanso"
+CRATES = ROOT / "apps/kanso-studio/crates"
+STUDIO = CRATES / "kanso-studio-ui/src"
+UI = CRATES / "kanso-ui/src"
+RULES = (ROOT / "docs/design-system.md").read_text(encoding="utf-8")
+
+
+class TestDesignSystem(unittest.TestCase):
+    def test_every_studio_page_has_one_scope(self):
+        # The sidebar catalog also supplies the CLI's accepted --page values.
+        source = (STUDIO / "main.rs").read_text(encoding="utf-8")
+        catalog = source.split("const SECTIONS:", 1)[1].split("fn pages()", 1)[0]
+        page = r'\(\s*"([^"]+)",\s*"[^"]+",\s*"[^"]+",?\s*\)'
+        ids = re.findall(page, catalog)
+        self.assertIn("sound", ids)
+        entries = re.findall(r"^\| `([\w-]+)` \| (Shared|Example|Experiment) \|", RULES, re.M)
+        self.assertCountEqual([key for key, _ in entries], ids)
+        experiments = catalog.split('"Experiments"', 1)[1].split("]", 1)[0]
+        self.assertCountEqual(
+            [key for key, scope in entries if scope == "Experiment"],
+            re.findall(page, experiments),
+        )
+
+    def test_foundations_show_the_documented_colors(self):
+        pages = (STUDIO / "pages.rs").read_text(encoding="utf-8")
+        swatches = re.findall(r'"(kanso_\w+)",\s*"(studio-[\w-]+)"', pages)
+        self.assertTrue(swatches)
+        gallery = lint.parse_css_rules((STUDIO / "studio.css").read_text(encoding="utf-8"))
+        documented = set(re.findall(r"@(kanso_\w+)", RULES))
+        for token, sample in swatches:
+            self.assertIn(token, documented)
+            self.assertEqual(gallery["." + sample]["background"], "@" + token)
+
+    def test_shared_and_gallery_colors_exist_in_both_modes(self):
+        documented = set(re.findall(r"@(kanso_\w+)", RULES))
+        for mode in ("dark", "light"):
+            palette = (THEME / f"tokens-{mode}.css").read_text(encoding="utf-8")
+            defined = set(re.findall(r"@define-color\s+(\w+)", palette))
+            self.assertFalse(documented - defined, (mode, documented - defined))
+            styles = [UI / "components.css", STUDIO / "studio.css"]
+            if mode == "dark":
+                styles.extend([UI / "components-dark.css", STUDIO / "studio-dark.css"])
+            for path in styles:
+                used = set(re.findall(r"@(kanso_\w+)", path.read_text(encoding="utf-8")))
+                self.assertFalse(used - defined, (path, mode, used - defined))
+
+    def test_gallery_type_roles_are_shared_and_documented(self):
+        pages = (STUDIO / "pages.rs").read_text(encoding="utf-8")
+        samples = pages.split("fn typography()", 1)[1].split("fn buttons()", 1)[0]
+        samples += (UI / "category.rs").read_text(encoding="utf-8")
+        roles = set(re.findall(r'"(kanso-[\w-]+)', samples))
+        self.assertIn("kanso-body", roles)
+        scale = lint.parse_css_rules((THEME / "typography.css").read_text(encoding="utf-8"))
+        for role in roles:
+            self.assertIn("." + role, scale)
+            self.assertRegex(RULES, rf"\.{re.escape(role)}(?![\w-])")
+
+    def test_typography_guard_rejects_fixed_sizes_in_standalone_styles(self):
+        read = Path.read_text
+        styles = (UI / "components.css", STUDIO / "studio-dark.css")
+
+        def fixed_size(path, *args, **kwargs):
+            css = read(path, *args, **kwargs)
+            return css + "\n.bad { font-size: 15px; }" if path in styles else css
+
+        result = lint.LintResult()
+        with patch.object(Path, "read_text", fixed_size), redirect_stderr(StringIO()):
+            lint.check_typography(result, _strict=True)
+        for path in styles:
+            prefix = f"{path.relative_to(ROOT).as_posix()}: fixed font-size"
+            self.assertTrue(any(error.startswith(prefix) for error in result.errors), result.errors)
+
+    def test_gtk_overlays_follow_shared_scrollbar_geometry(self):
+        shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
+        for toolkit in ("gtk-3.0", "gtk-4.0"):
+            overlay = lint.parse_css_rules((THEME / f"{toolkit}.css").read_text(encoding="utf-8"))
+            for axis, dimension in (("vertical", "min-width"), ("horizontal", "min-height")):
+                bar = "scrollbar." + axis
+                with self.subTest(toolkit=toolkit, axis=axis):
+                    self.assertEqual(shared[bar][dimension], "14px")
+                    self.assertEqual(shared[bar + " slider"][dimension], "4px")
+                    for part in ("", " trough", " slider"):
+                        self.assertEqual(overlay[bar + part], shared[bar + part])
+                    for part in ("", " trough", " slider", " slider:hover", " slider:active"):
+                        self.assertEqual(overlay["scrollbar" + part]["transition"], "none")
+                        self.assertEqual(shared["scrollbar" + part]["transition"], "none")

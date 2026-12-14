@@ -8,11 +8,10 @@ Standalone GTK3/Rust utilities built for Kanso OS with **zero GNOME or KDE runti
 3. Thin GTK3 UI layer plus CLI flags (`--check`, `--dry-run`, `--page <id>`) so AI agents and CI can validate behavior headlessly.
 4. Matching Arch `PKGBUILD` under `packages/<name>/PKGBUILD`.
 
-## Design reference
+## Global UI rules
 
-[Kanso Studio](kanso-studio/SPEC.md) is the optional interactive gallery for
-the [Kanso design system](../docs/design-system.md). Its [kanso-ui library](kanso-studio/crates/kanso-ui/)
-owns reusable GTK3 controls. Use [`kanso_ui::category`](kanso-studio/crates/kanso-ui/src/category.rs)
-for primary navigation, category names and group headings. Compare them in
-**Foundations → Typography** with `cargo run --manifest-path apps/kanso-studio/Cargo.toml --bin kanso-studio -- --page type`
-from the repository root on Kanso OS.
+Follow the [global Kanso UI rules](../docs/design-system.md) for all native
+apps and shell surfaces. Use [kanso-ui](kanso-studio/crates/kanso-ui/) for
+shared GTK3 controls. Keep app-specific behavior and acceptance tests in the
+app's spec. The [Studio index](../docs/design-system.md#studio-index) maps each
+rule to an example in the optional [gallery](kanso-studio/SPEC.md).

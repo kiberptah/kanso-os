@@ -170,7 +170,7 @@ impl LauncherDaemon {
         let index = LauncherIndex::build(&app_dirs, &config);
         let icon_cache = IconCache::new(config.icon_size_px);
 
-        let pinned_metrics = compute_pinned_metrics(&config);
+        let pinned_metrics = PinnedBoardMetrics::for_launcher(&config);
         seed_default_pins_if_needed(&mut config, &index, pinned_metrics);
 
         let (provider, style_state) = create_provider(&paths, &anchor);
@@ -311,15 +311,7 @@ impl LauncherDaemon {
         apps_header.pack_end(&switch_group, false, false, 0);
         apps_pane.pack_start(&apps_header, false, false, 0);
 
-        let app_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        app_scroll.set_policy(PolicyType::Never, PolicyType::Always);
-        app_scroll.set_overlay_scrolling(false);
-        app_scroll.set_propagate_natural_width(false);
-        app_scroll.set_propagate_natural_height(false);
-        app_scroll.set_hexpand(false);
-        app_scroll.set_vexpand(true);
-        app_scroll.style_context().add_class("kanso-scroll");
-        kanso_ui::attach_scrollbars(&app_scroll);
+        let app_scroll = launcher_scroll(false);
 
         let app_list = ListBox::new();
         app_list.set_selection_mode(SelectionMode::Single);
@@ -357,15 +349,7 @@ impl LauncherDaemon {
         pinned_header.pack_end(&btn_grid_toggle, false, false, 0);
         pinned_pane.pack_start(&pinned_header, false, false, 0);
 
-        let pinned_scroll = ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        pinned_scroll.set_policy(PolicyType::Never, PolicyType::Always);
-        pinned_scroll.set_overlay_scrolling(false);
-        pinned_scroll.set_propagate_natural_width(false);
-        pinned_scroll.set_propagate_natural_height(false);
-        pinned_scroll.set_hexpand(true);
-        pinned_scroll.set_vexpand(true);
-        pinned_scroll.style_context().add_class("kanso-scroll");
-        kanso_ui::attach_scrollbars(&pinned_scroll);
+        let pinned_scroll = launcher_scroll(true);
 
         let pinned_event_box = EventBox::new();
         pinned_event_box.set_visible_window(false);
@@ -2231,7 +2215,7 @@ impl LauncherDaemon {
 
     fn toggle_pinned_grid(&mut self) {
         self.cancel_all_drags();
-        self.pinned_metrics = compute_pinned_metrics(&self.config);
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
         let mut visible = self.visible_pinned_entries();
         if self.config.pinned_grid_enabled {
             sync_free_from_grid(&mut visible, self.pinned_metrics);
@@ -2248,7 +2232,7 @@ impl LauncherDaemon {
     }
 
     fn pin_app_and_save(&mut self, desktop_id: &str) {
-        self.pinned_metrics = compute_pinned_metrics(&self.config);
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
         if pin_app(&mut self.config, desktop_id, self.pinned_metrics) {
             self.save_config_and_sync_fingerprint();
             self.rebuild_pinned_board();
@@ -2265,7 +2249,7 @@ impl LauncherDaemon {
 
     fn resize_pinned_and_save(&mut self, desktop_id: &str, new_size: PinnedTileSize) {
         self.cancel_all_drags();
-        self.pinned_metrics = compute_pinned_metrics(&self.config);
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
         if resize_pinned_app(&mut self.config, desktop_id, new_size, self.pinned_metrics) {
             self.save_config_and_sync_fingerprint();
             self.rebuild_pinned_board();
@@ -2295,7 +2279,7 @@ impl LauncherDaemon {
         self.dismiss_pinned_tooltip();
         self.pinned_dirty = false;
         self.pinned_tiles.clear();
-        self.pinned_metrics = compute_pinned_metrics(&self.config);
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
 
         for child in self.pinned_fixed.children() {
             self.pinned_fixed.remove(&child);
@@ -2363,7 +2347,7 @@ impl LauncherDaemon {
     }
 
     fn reposition_pinned_tiles(&mut self) {
-        self.pinned_metrics = compute_pinned_metrics(&self.config);
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
         let visible = self.visible_pinned_entries();
         let min_h = self.min_pinned_canvas_height();
         let canvas_h = self.pinned_metrics.required_canvas_height(
@@ -3223,7 +3207,7 @@ impl LauncherDaemon {
         let drop_action =
             resolve_app_list_drop_action(classify_drop_zone(win_x, win_y, apps_rect, pinned_rect));
         if drag.over_pinned && drop_action == AppListDropAction::PinOrMove {
-            self.pinned_metrics = compute_pinned_metrics(&self.config);
+            self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
             let mut visible = self.visible_pinned_entries();
             let updated = if self.config.pinned_grid_enabled {
                 let (target_col, target_row) =
@@ -3399,7 +3383,7 @@ impl LauncherDaemon {
                 let mut new_config = load_launcher_config(&self.paths);
                 let hints = load_taskbar_hints(&self.paths);
                 let new_anchor = resolve_anchor_geometry(&new_config, &hints);
-                let new_metrics = compute_pinned_metrics(&new_config);
+                let new_metrics = PinnedBoardMetrics::for_launcher(&new_config);
                 seed_default_pins_if_needed(&mut new_config, &self.index, new_metrics);
 
                 let geom_changed = new_config.width_px != self.config.width_px
@@ -4285,11 +4269,16 @@ fn event_coords_in_window(ev: &EventButton, target: &Window) -> Option<(i32, i32
     Some((x.round() as i32, y.round() as i32))
 }
 
-fn compute_pinned_metrics(cfg: &LauncherConfig) -> PinnedBoardMetrics {
-    // Subtract utility rail, apps column, 2px hairline borders, and 10px fixed scrollbar + up to 2px bevel clearance.
-    let pinned_viewport_w =
-        (cfg.width_px - cfg.action_rail_width_px - cfg.sidebar_width_px - 14).max(240);
-    PinnedBoardMetrics::for_viewport_width(pinned_viewport_w)
+fn launcher_scroll(expand: bool) -> ScrolledWindow {
+    let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(PolicyType::Never, PolicyType::Always);
+    scroll.set_propagate_natural_width(false);
+    scroll.set_propagate_natural_height(false);
+    scroll.set_hexpand(expand);
+    scroll.set_vexpand(true);
+    scroll.style_context().add_class("kanso-scroll");
+    kanso_ui::style_scroll(&scroll);
+    scroll
 }
 
 fn set_css_class<W: WidgetExt>(widget: &W, class: &str, enabled: bool) {
@@ -4530,6 +4519,38 @@ fn build_app_row(
 #[ignore = "requires a GTK display"]
 fn launcher_headings_wrap_and_stay_out_of_app_selection() {
     gtk::init().unwrap();
+    use kanso_launcher_core::pinned::SCROLLBAR_TARGET_PX;
+    let cfg = LauncherConfig::default();
+    let paths = KansoLauncherPaths::new(None);
+    let anchor = resolve_anchor_geometry(&cfg, &load_taskbar_hints(&paths));
+    let _style = create_provider(&paths, &anchor);
+    let apps = launcher_scroll(false);
+    let pinned = launcher_scroll(true);
+    for scroll in [&apps, &pinned] {
+        assert!(!scroll.is_overlay_scrolling());
+        assert!(scroll.style_context().has_class("ku-scroll"));
+        let bar = scroll.vscrollbar().unwrap();
+        assert!(bar.style_context().has_class("ku-scrollbar-drag"));
+        for state in [
+            gtk::StateFlags::NORMAL,
+            gtk::StateFlags::PRELIGHT,
+            gtk::StateFlags::ACTIVE,
+        ] {
+            bar.set_state_flags(state, true);
+            assert_eq!(bar.preferred_width().0, SCROLLBAR_TARGET_PX);
+        }
+    }
+    let metrics = PinnedBoardMetrics::for_launcher(&cfg);
+    assert_eq!(metrics.columns, 6);
+    assert_eq!(
+        metrics.canvas_width_px
+            + cfg.sidebar_width_px
+            + cfg.action_rail_width_px
+            + SCROLLBAR_TARGET_PX
+            + 4,
+        cfg.width_px
+    );
+
     let list = ListBox::new();
     let category = build_category_section_header_row(
         "Music and audio production tools",

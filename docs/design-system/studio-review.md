@@ -1,52 +1,77 @@
-# Kanso Studio design review
+# Kanso Studio review and open decisions
 
-Reviewed all 22 pages of 0.1.0-83 and the fixes in 0.1.0-84. Use the
-[gallery spec](../../apps/kanso-studio/SPEC.md) to reproduce an interaction
-and the [design system](../design-system.md) for shared conventions.
+Use the [global Kanso UI rules](../design-system.md) for current defaults.
+The [gallery spec](../../apps/kanso-studio/SPEC.md) gives the steps for each
+example. The original findings and screenshots below describe older builds.
 
-**Sound is the strongest starting point for a native settings page.** The
-current device, mute control and level sit together. The device list has
-one persistent selection and a separate keyboard cue. The Advanced section
-keeps secondary adjustments out of the main path. Keep that hierarchy.
+## Open decisions
 
-## Approved Studio defaults
+These choices affect more than one surface. The recommendations describe
+what to try next. Move each approved outcome to the global rules and remove
+its row here.
 
-Start with the regular examples when implementing a control.
-Experiments keeps the alternative treatments available for comparison.
-
-| Decision | Where to check | What to look for |
+| Decision | Current behavior | Recommendation and trade-off |
 | --- | --- | --- |
-| Quiet settings | Examples → Sound and Experiments → Compare | Use space and headings to group settings. The unframed device list matches Quiet on the left. Framed on the right shows the extra text and border. |
-| B · Extruded | Controls → Selection | Press a checkbox or radio. The 1 px lip collapses without moving the label. Compare all three styles under Experiments → Compare → Compare indicator styles. |
-| Flat selection | Controls → Selection and Experiments → Gradients | Flat fills distinguish selection from the keyboard mark. The Roomy switch affects the reference page alone. |
-| Floating acrylic dialogs | Surfaces → Dialogs | Preferences, Rename and Delete stay modal and float above the parent. Translucent acrylic starts on. Switching it off changes only the fill. Cancel is the safe default for Delete. |
-| Light shadows | Surfaces → Floating surfaces | Check Details and the actions menu over the photo. Strong elevation starts off and remains available to compare. |
-| Grouped sidebar | Start on Sound and move down the sidebar | Examples comes first, followed by Foundations, Controls, Navigation, Surfaces and Experiments. All 22 page IDs still work. |
-| Category typography | Foundations → Typography, Settings → Sound and Launcher → Categories | Use 1.2 rem bold for names and 1 rem muted medium for group headings. Keep type stable on selection and wrap long names. |
+| Which date gets the solid accent? | The [inline picker](../../apps/kanso-studio/SPEC.md#specialized-inputs) fills the selection and outlines today. The [taskbar calendar](../../apps/kanso-calendar/SPEC.md) fills today and outlines the day being browsed. | Keep the distinction by purpose. A picker emphasizes the chosen value and the calendar emphasizes today. For a form with side effects, commit on day activation or Apply. A single treatment would make the two surfaces more alike but weaken one of those cues. |
+| Should information, success and warning have their own theme colors? | [Studio alerts](../../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) use local colors. Only urgency has shared status tokens. | Keep ordinary messages neutral with explicit icons and text. Add paired foreground and subtle fill roles in both themes when another app needs these distinctions. This avoids adding untested colors to translucent surfaces. |
+| Should all segmented controls use a sliding raised face? | [Tabs and segments](../../apps/kanso-studio/crates/kanso-studio-ui/src/tabs.rs) moves a face in a recessed track. The theme selector uses a simpler fill. | Keep the simple treatment as the fallback. Try the raised version for view switches with rapid input, right-to-left layouts and animations off before sharing it. |
+| Should interactive popups get independent blur? | A GTK3 menu can blur independently. Studio's Details panel inside a menu is read-only. An in-window popover can host editable controls but shares its parent surface. | Keep native menus for commands and popovers for interactive content. A separate focusable surface would need Wayfire checks for outside clicks, Escape, keyboard return and assistive technology. |
+| How transparent may dark glass become? | The user's opacity and wallpaper can leave muted text hard to read. A gallery backdrop cannot establish live contrast. | Preserve user control while measuring over bright and busy backgrounds in Wayfire. Prefer strengthening text or its local backing before imposing a global opacity floor. |
+| Should compact shell lists adopt the standard scrollbar allocation? | [Calendar](../../apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs) and [Notifications](../../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) use narrow overlay styles. [Switcher](../../apps/kanso-switcher/crates/kanso-switcher-ui/src/vertical.rs) reserves room to center its thumb at a fixed panel width. | Use the shared target for new work. Test the existing panels individually before changing their layout. Preserve the switcher's larger grab area and check for overlap with row actions and loss of usable width. |
 
-## Production use
+## Try it in three minutes
 
-Every Settings page uses the approved sidebar and Quiet layout. The shared
-library supplies keyboard cues, switches, grooved scales, extruded indicators,
-rows, dropdowns and floating confirmations. The gallery still owns the
-experiments. Compare **Settings → Sound** with **Studio → Sound** and check
-the mixer, routing and hardware through **Jump to** in Settings.
+1. Open **Examples → Sound**. Change devices, mute the slider and expand
+   Advanced. Use this hierarchy and Quiet spacing for settings.
+2. In **Controls → Selection**, toggle All alerts and choose a playback
+   option. Check how B · Extruded responds to a press. Move through the flat
+   device list with Ctrl+Down to separate focus from selection.
+3. In **Surfaces → Dialogs**, open Rename with Translucent acrylic on and
+   off. Both dialogs float. In **Surfaces → Floating surfaces**, inspect the
+   light shadow on Details and the actions menu.
+4. Switch to **Light**, increase text to 150% and navigate with Tab, Escape and
+   the arrow keys. Right or Enter goes into a page and Escape returns.
+   Click the percentage to restore system size.
+5. In **Experiments → Compare**, compare Quiet on the left with Framed on the
+   right and expand Compare indicator styles for A, B and C. **Gradients**
+   keeps the Roomy reference local to that page. **CSS lab** lets you try
+   overrides for the current process.
 
-Volume uses the same slider, icon controls and typography. The flyout keeps
-the output selector and master level pinned below the list of apps. Keyboard
-focus moves independently of the current output until the user confirms.
+## Original baseline
 
-## Open questions
+The [original comparison](studio-compare.png) shows the
+earlier gallery, with Framed first. Studio now leads with Quiet.
 
-| Priority | Choice | Recommendation and trade-off |
+The baseline captures use Kanso Settings 0.1.0-172, Kanso desktop config
+0.1.0-188, Google Sans 10, stock profiles, 1280 × 720 at 1× and a dummy
+audio output. They were taken in an isolated headless Cage session on a black
+background. Use them for spacing, text and control comparisons. Check actual
+blur, noise, contrast over wallpaper and window edges in Wayfire.
+
+| Scene | Dark | Light | What to inspect |
+| --- | --- | --- | --- |
+| Settings · Appearance | [Baseline](appearance.png) | [Baseline](appearance-light.png) | Card outlines, repeated instructions and small value fields |
+| Settings · Sound | [Baseline](sound.png) | [Baseline](sound-light.png) | Selected border, Default badge, subtitles and button density |
+| Studio · Sound | [Proposal](studio-sound.png) | [Proposal](studio-sound-light.png) | The same hierarchy with three simulated devices and advanced options collapsed |
+
+Studio's Sound scene explores the everyday task of picking an output and
+setting a level. The production page also handles routing, profiles, channels,
+diagnostics and testing. Use **Jump to** in Settings to reach those sections.
+
+| Area | Finding at baseline | First experiment |
 | --- | --- | --- |
-| 1 | Interactive floating content | Keep native menus for commands and the interactive volume popover for controls. Details currently uses a read-only panel in a menu to get a separate blur surface. Prototype a focusable popup on Wayfire if interactive content also needs independent blur. Verify outside clicks, Escape, focus return and assistive technology before adopting it. |
-| 2 | Status color | Promote information, success and warning colors to theme roles when a second app adopts them. Keep icon and text cues as well as color. |
-| 2 | Calendar commitment | Keep immediate selection in this inline, reversible example. For a form where browsing could submit a change, separate the browsed month from the value committed by choosing a day or applying the form. |
+| [Settings navigation, cards and actions](../../apps/kanso-settings/crates/kanso-settings-ui/src/style.rs) | The sidebar uses a selection fill. Active buttons add a border and a heavier label. A small icon button has a 24 px content minimum plus padding and border. | Use the same quiet selection treatment for comparable choices. Measure the complete clickable allocation. |
+| [Sound](../../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound.rs) and [routing](../../apps/kanso-settings/crates/kanso-settings-ui/src/pages/sound_routing.rs) | Device names, metadata, badges, tooltips and help text compete within a row. | Keep device and current value visible. Show distinguishing metadata for duplicate names. Move channel details into a disclosure. |
+| [Volume](../../apps/kanso-volume/crates/kanso-volume-ui/src/style.rs) | The active output can combine fill, accent edge, highlighted icon and checkmark. Several controls suppress outlines. | Try one fill, a stable row height and a separate keyboard indicator. Preserve an explicit check when it conveys a distinct default. |
+| [Notifications](../../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) | Clear, archive, back and destructive actions have their own compact styling and outline resets. | Check keyboard access and adopt common icon targets before changing the layout. |
+| [Shared type](../../configs/skel/.config/kanso/typography.css) | Multiple caption and micro weights make close visual hierarchies easy to create. | Start with the [shared roles](../design-system.md#layout-and-typography). Keep existing aliases for compatibility. |
+| [GTK3](../../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../../configs/skel/.config/kanso/gtk-4.0.css) and [Qt](../../configs/kvantum/) | Overlays share surface styles. Thunar has special selection roles. Kvantum has independent colors, geometry and SVG artwork. | Check Thunar, a standard GTK dialog and a Qt menu separately before changing global selectors. Preserve inactive and multi-selection states. |
 
 ## Page review
 
-These findings describe the original Studio review, before the Settings migration.
+These findings describe the review of 0.1.0-83 and the fixes in 0.1.0-84,
+before the Settings migration. The Scrolling entry also records the later
+move to the shared Minimal scrollbar.
 
 | Page | Finding and disposition |
 | --- | --- |
@@ -66,8 +91,8 @@ These findings describe the original Studio review, before the Settings migratio
 | Feedback and notifications | Replacing Undo, starting a busy task and removing cards could strand focus. Focus now follows an available action. Wrapped copy keeps three cards and Undo separate. The static blurred sample is reused until resize. |
 | Content and organization | The detail header now holds Restore tags. A narrower tree and columns leave space for the table. Folder arrows update the selection and cancel a pending Reload. Sort state and file descriptions are exposed to accessibility tools. |
 | Window-level elements | The split pane retains its keyboard cue after pointer use. Photo rows have names and descriptions. The segmented control keeps its raised face during a press. Preserve the separation between browsing and editing history. |
-| Scrolling | The three samples demonstrate different scrollbar behavior. Keep the visible thumb cue for keyboard users. Check discoverability before applying a minimal scrollbar to the long sidebar. |
-| Tabs and segments | The pressed button no longer paints over the sliding segment. The gallery's Dark and Light selector still uses a simpler treatment. Choose a shared segmented control after testing rapid switching and reduced motion. |
+| Scrolling | The original three-way comparison has been retired. The playlists now vary list length and use the same Minimal control as the sidebar. |
+| Tabs and segments | The pressed button no longer paints over the sliding segment. The gallery's Dark and Light selector still uses a simpler treatment. See the open decision about adopting a common segment style. |
 | Progress | At 150% text, Restart moved 7 px between Pause and Resume. Both states now reserve equal space and the spinner description wraps. |
 | Selection | Extruded is the default. The three independent studies live on Compare. The radio copy fits at larger text and every gallery switch now follows the same track and thumb rules. |
 | Overlays | Attaching the volume popover on first use avoids an unrealized GDK window. Show again stays action-sized. The working volume control and Escape path are useful even alongside the richer notification scene. |
