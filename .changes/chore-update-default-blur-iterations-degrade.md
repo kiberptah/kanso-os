@@ -1,0 +1,1 @@
+Update default Acrylic blur iterations to 2 and blur degrade factor to 4x for both Dark and Light themes across kanso-settings defaults, /etc/skel wayfire.ini and hyprlock.conf, and greetd wayfire greeter config.

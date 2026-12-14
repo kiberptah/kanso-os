@@ -500,8 +500,8 @@ pub const DEFAULT_MATERIAL_DARK: AcrylicMaterial = AcrylicMaterial {
     surface_opacity: 0.50,
     inner_surface_opacity: 0.35,
     kawase_offset: 3.00,
-    kawase_iterations: 3,
-    kawase_degrade: 2,
+    kawase_iterations: 2,
+    kawase_degrade: 4,
     noise_strength: 0.020,
     vibrancy: 0.25,
     contrast: 1.00,
@@ -511,8 +511,8 @@ pub const DEFAULT_MATERIAL_LIGHT: AcrylicMaterial = AcrylicMaterial {
     surface_opacity: 0.82,
     inner_surface_opacity: 0.55,
     kawase_offset: 2.00,
-    kawase_iterations: 3,
-    kawase_degrade: 3,
+    kawase_iterations: 2,
+    kawase_degrade: 4,
     noise_strength: 0.015,
     vibrancy: 0.12,
     contrast: 0.96,
@@ -4889,8 +4889,8 @@ mod tests {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 12);
         assert!((cfg.active_material().kawase_offset - 3.00).abs() < 1e-6);
-        assert_eq!(cfg.active_material().kawase_iterations, 3);
-        assert_eq!(cfg.active_material().kawase_degrade, 2);
+        assert_eq!(cfg.active_material().kawase_iterations, 2);
+        assert_eq!(cfg.active_material().kawase_degrade, 4);
         assert!((cfg.active_material().noise_strength - 0.020).abs() < 1e-6);
         assert!((cfg.active_material().surface_opacity - 0.50).abs() < 1e-6);
         assert!((cfg.active_material().inner_surface_opacity - 0.35).abs() < 1e-6);
@@ -5645,8 +5645,8 @@ mod tests {
     fn default_acrylic_settings_match_standard_preset() {
         let dark = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert!((dark.active_material().kawase_offset - 3.00).abs() < 1e-6);
-        assert_eq!(dark.active_material().kawase_iterations, 3);
-        assert_eq!(dark.active_material().kawase_degrade, 2);
+        assert_eq!(dark.active_material().kawase_iterations, 2);
+        assert_eq!(dark.active_material().kawase_degrade, 4);
         assert_eq!(
             dark.active_tint().with_alpha(1.0).to_wayfire_str(),
             "0.000 0.000 0.000 1.000"
@@ -5658,8 +5658,8 @@ mod tests {
 
         let light = AcrylicConfig::kanso_default(ThemeMode::Light);
         assert!((light.active_material().kawase_offset - 2.00).abs() < 1e-6);
-        assert_eq!(light.active_material().kawase_iterations, 3);
-        assert_eq!(light.active_material().kawase_degrade, 3);
+        assert_eq!(light.active_material().kawase_iterations, 2);
+        assert_eq!(light.active_material().kawase_degrade, 4);
         assert_eq!(
             light.active_tint().with_alpha(1.0).to_wayfire_str(),
             "1.000 1.000 1.000 1.000"
@@ -6709,14 +6709,14 @@ mod tests {
         assert!((migrated.shell_outline_light.a - 0.20).abs() < 1e-4);
         assert!((migrated.outline_light.a - 0.20).abs() < 1e-4);
 
-        // Fresh skel Dark home (no appearance.ini, wayfire.ini with Dark default 3.00/2) keeps Light at 2.00/3
+        // Fresh skel Dark home (no appearance.ini, wayfire.ini with Dark default 3.00/2/4) keeps Light at 2.00/2/4
         let tmp_skel = TempDir::new().unwrap();
         let spaths = KansoPaths::new(tmp_skel.path(), tmp_skel.path().join("sys"));
         fs::create_dir_all(spaths.kanso_dir()).unwrap();
         fs::write(spaths.theme_state(), "dark\n").unwrap();
         fs::write(
             spaths.wayfire_ini(),
-            "[blur]\nmethod = kawase\nkawase_offset = 3.00\nkawase_iterations = 3\nkawase_degrade = 2\nnoise_strength = 0.020\nvibrancy = 0.25\ncontrast = 1.00\ntint_color = 0.000 0.000 0.000 1.000\ntint_alpha = 0.00\n\n[pixdecor]\noutline_width = 1.0\ntop_bevel_width = 2.0\n",
+            "[blur]\nmethod = kawase\nkawase_offset = 3.00\nkawase_iterations = 2\nkawase_degrade = 4\nnoise_strength = 0.020\nvibrancy = 0.25\ncontrast = 1.00\ntint_color = 0.000 0.000 0.000 1.000\ntint_alpha = 0.00\n\n[pixdecor]\noutline_width = 1.0\ntop_bevel_width = 2.0\n",
         )
         .unwrap();
         let skel_loaded = load_acrylic_config(&spaths);
