@@ -23,7 +23,11 @@ struct Photo {
 pub fn page() -> gtk::Box {
     let page = column(SECTION);
     let sheet = toggle(false);
-    page.add(&preference("Attach dialogs to the top of Studio", &sheet));
+    let acrylic = toggle(false);
+    let options = column(GAP);
+    options.add(&preference("Attach dialogs to the top of Studio", &sheet));
+    options.add(&preference("Translucent acrylic", &acrylic));
+    page.add(&options);
     let scene = styled(column(0), "coast-scene");
     let bar = styled(row(), "coast-toolbar");
     let photo = Photo {
@@ -44,9 +48,10 @@ pub fn page() -> gtk::Box {
     ] {
         let open = button(name, Action::Secondary);
         let sheet = sheet.clone();
+        let acrylic = acrylic.clone();
         let photo = photo.clone();
         open.connect_clicked(move |b| {
-            show(b, sheet.is_active(), example, &photo);
+            show(b, sheet.is_active(), acrylic.is_active(), example, &photo);
         });
         bar.add(&open);
     }
@@ -59,7 +64,68 @@ pub fn page() -> gtk::Box {
     page
 }
 
-fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -> gtk::Button {
+// Wayfire blurs separate windows, but a sheet shares Studio's surface.
+// Sample the dimmed gallery before GTK paints the sheet and its controls.
+fn frost_sheet(card: &gtk::Box) {
+    use gtk::cairo::{Context, Extend, Filter, Format, ImageSurface, Operator};
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    const STEP: i32 = 18;
+    const R: f64 = 18.; // .dialog-card.attached bottom corners
+    let cache = std::cell::RefCell::new(None);
+    card.connect_draw(move |card, cr| {
+        let (w, h) = (card.allocated_width(), card.allocated_height());
+        let (x, y) = cr.user_to_device(0., 0.);
+        let key = (x, y, w, h);
+        let mut last = cache.borrow_mut();
+        let buffer = match last.as_ref() {
+            Some((old, buffer)) if *old == key => buffer,
+            _ => {
+                let Ok(buffer) = ImageSurface::create(Format::ARgb32, w / STEP + 1, h / STEP + 1)
+                else {
+                    return glib::Propagation::Proceed;
+                };
+                let Ok(small) = Context::new(&buffer) else {
+                    return glib::Propagation::Proceed;
+                };
+                small.scale(1. / STEP as f64, 1. / STEP as f64);
+                let _ = small.set_source_surface(cr.target(), -x, -y);
+                small.source().set_filter(Filter::Good);
+                let _ = small.paint();
+                &last.insert((key, buffer)).1
+            }
+        };
+        // The CSS margins reserve space for the shadow outside the glass.
+        let style = card.style_context();
+        let margin = style.margin(style.state());
+        let left = f64::from(margin.left);
+        let top = f64::from(margin.top);
+        let right = f64::from(w) - f64::from(margin.right);
+        let bottom = f64::from(h) - f64::from(margin.bottom);
+        let _ = cr.save();
+        cr.move_to(left, top);
+        cr.line_to(right, top);
+        cr.arc(right - R, bottom - R, R, 0., FRAC_PI_2);
+        cr.arc(left + R, bottom - R, R, FRAC_PI_2, PI);
+        cr.clip();
+        cr.scale(STEP as f64, STEP as f64);
+        let _ = cr.set_source_surface(buffer, 0., 0.);
+        cr.source().set_extend(Extend::Pad);
+        cr.source().set_filter(Filter::Bilinear);
+        cr.set_operator(Operator::Source);
+        let _ = cr.paint();
+        let _ = cr.restore();
+        glib::Propagation::Proceed
+    });
+}
+
+fn show(
+    opener: &gtk::Button,
+    attached: bool,
+    acrylic: bool,
+    example: Example,
+    photo: &Photo,
+) -> gtk::Button {
     let parent = opener
         .toplevel()
         .unwrap()
@@ -71,6 +137,9 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
     host.add_overlay(&shade);
     gallery.set_sensitive(false);
     let card = styled(column(SECTION), "dialog-card");
+    if acrylic {
+        card.style_context().add_class("acrylic");
+    }
     let (heading, action) = match example {
         Example::Rename => ("Rename photo", "Rename"),
         Example::Delete => ("Delete photo?", "Delete"),
@@ -159,6 +228,9 @@ fn show(opener: &gtk::Button, attached: bool, example: Example, photo: &Photo) -
     card.add(&buttons);
     let window = if attached {
         card.style_context().add_class("attached");
+        if acrylic {
+            frost_sheet(&card);
+        }
         card.set_halign(gtk::Align::Center);
         card.set_valign(gtk::Align::Start);
         shade.add(&card);
@@ -275,10 +347,10 @@ pub fn verify() {
         location: Rc::new(Cell::new(false)),
         date: Rc::new(Cell::new(true)),
     };
-    for attached in [false, true] {
+    for (attached, acrylic) in [(false, false), (false, true), (true, true), (true, false)] {
         for example in [Example::Delete, Example::Preferences, Example::Rename] {
             parent.set_focus_visible(true);
-            let cancel = show(&opener, attached, example, &photo);
+            let cancel = show(&opener, attached, acrylic, example, &photo);
             assert!(!opener.is_sensitive());
             let owner = cancel
                 .toplevel()
@@ -286,6 +358,18 @@ pub fn verify() {
                 .downcast::<gtk::Window>()
                 .unwrap();
             assert_eq!(owner == parent, attached);
+            let card = crate::find::<gtk::Box>(owner.upcast_ref())
+                .into_iter()
+                .find(|b| b.style_context().has_class("dialog-card"))
+                .unwrap();
+            let style = card.style_context();
+            let fill = style
+                .style_property_for_state("background-color", style.state())
+                .get::<gdk::RGBA>()
+                .unwrap();
+            assert!(fill.alpha() > 0.);
+            assert_eq!(fill.alpha() < 1., acrylic);
+            assert_eq!(card.opacity(), 1.);
             assert!(
                 owner.gets_focus_visible() && owner.style_context().has_class("keyboard-focus")
             );

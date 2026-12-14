@@ -323,7 +323,10 @@ image and verify that the same menu still opens at the pointer.
 
 Run `--page dialogs` at 1280 × 720 in Dark and Light. Open Preferences,
 Rename and Delete as transient windows, then turn on the attachment switch
-and repeat as top-aligned sheets. Verify the gallery dims, keyboard focus
+and repeat as top-aligned sheets. In both layouts, enable Translucent acrylic
+and reopen each example. Only the background should become translucent.
+Check that the sheet blurs the controls behind it up to its rounded edges.
+Turn it off to restore the default opaque fill. Verify the gallery dims, keyboard focus
 stays inside the dialog and Escape or Cancel restores the opening button.
 Open by keyboard and verify the focus cue follows into the dialog and back.
 Click the shaded backdrop of a Rename sheet. The file name keeps focus.
