@@ -465,7 +465,7 @@ fn query_corner_radius(widget: &Widget, override_radius: Option<f64>) -> f64 {
             return px as f64;
         }
     }
-    if sc.has_class("kanso-card") {
+    if sc.has_class("ku-section") {
         DEFAULT_CORNER_RADIUS
     } else {
         8.0

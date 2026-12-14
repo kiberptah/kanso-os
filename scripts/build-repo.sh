@@ -287,7 +287,7 @@ build_one_pkgdir() {
     elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
         tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-share-picker-src.tar.gz" kanso-share-picker
     elif [[ "${pkgname}" == "kanso-volume" ]]; then
-        tar -C "${REPO_ROOT}/apps" --exclude='target' -czf "${stage_dir}/kanso-volume-src.tar.gz" kanso-volume
+        bash "${REPO_ROOT}/scripts/stage-volume.sh" "${stage_dir}/kanso-volume-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-studio" ]]; then
         bash "${REPO_ROOT}/scripts/stage-studio.sh" "${stage_dir}/kanso-studio-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-calendar" ]]; then

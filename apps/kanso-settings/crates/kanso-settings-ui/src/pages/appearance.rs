@@ -1,21 +1,19 @@
 use crate::pages::color_picker::{draw_accent_circle, ColorPickerButton, ACCENT_CIRCLE_SIZE};
 use crate::pages::{
-    add_card_separator, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
-    make_setting_row, make_setting_row_with_label, schedule_refocus_own_window, BuiltPage,
-    DropdownButton, EditableSlider, PageUndoHandle,
+    disable_scroll_wheel, make_page_scaffold_with_undo, make_section, make_setting_row,
+    make_setting_row_with_label, schedule_refocus_own_window, BuiltPage, DropdownButton,
+    EditableSlider, PageUndoHandle,
 };
 use crate::style;
-use gtk::gdk::RGBA;
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, ColorButton, CssProvider, DrawingArea, Entry, Label, Orientation,
-    ReliefStyle, Separator, StateFlags, Switch,
+    Align, Box as GtkBox, Button, CssProvider, DrawingArea, Entry, Label, Orientation, ReliefStyle,
+    Separator, StateFlags, Switch,
 };
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, apply_acrylic_config_with_mode_switch, load_acrylic_config,
-    parse_app_list_csv, switch_theme_mode, AccentPreset, AcrylicConfig, AcrylicPreset, RgbaColor,
-    ThemeMode,
+    parse_app_list_csv, switch_theme_mode, AccentPreset, AcrylicConfig, AcrylicPreset, ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -34,7 +32,7 @@ struct AppearanceHandles {
     vibrancy: EditableSlider,
     contrast: EditableSlider,
     tint_title: Label,
-    tint_color: ColorButton,
+    tint_color: ColorPickerButton,
     tint_alpha: EditableSlider,
     window_opacity: EditableSlider,
     surface_opacity: EditableSlider,
@@ -70,8 +68,16 @@ fn mode_titled(base: &str, mode: ThemeMode) -> String {
 pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Appearance & Acrylic",
-        "Live Wayfire Kawase glass controls, opacity, dual Dark/Light mode, and window chrome.",
-        "Changes apply live to Wayfire and Acrylic tokens.",
+        &[
+            ("Theme and accent", "appearance#theme"),
+            ("Acrylic glass", "appearance#acrylic"),
+            ("Window borders", "appearance#borders"),
+            ("Window outline", "appearance#outline"),
+            ("Shell outline", "appearance#shell-outline"),
+            ("Bevel", "appearance#bevel"),
+            ("App overrides", "appearance#rules"),
+        ],
+        "Changes apply immediately.",
     );
 
     let state = Rc::new(RefCell::new(load_acrylic_config(&paths)));
@@ -165,12 +171,12 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         })
     };
 
-    // ── Card 1: Theme & Accent ──────────────────────────────────────────────
-    let theme_card = make_card("Theme & Accent", None);
+    // ── Theme & Accent ──────────────────────────────────────────────
+    let theme_card = make_section("Theme and accent", None);
 
     let (mode_row, mode_ctrl) = make_setting_row("Color Mode", "");
-    let dark_btn = Button::with_label("Dark");
-    let light_btn = Button::with_label("Light");
+    let dark_btn = super::choice_button("Dark");
+    let light_btn = super::choice_button("Light");
     style_mode_buttons(&dark_btn, &light_btn, state.borrow().mode);
     mode_ctrl.pack_start(&dark_btn, false, false, 0);
     mode_ctrl.pack_start(&light_btn, false, false, 0);
@@ -183,12 +189,14 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let mut swatch_buttons: Vec<(Button, AccentPreset)> = Vec::new();
     let mut swatch_areas: Vec<DrawingArea> = Vec::new();
     for preset in AccentPreset::ALL {
-        let btn = Button::new();
+        let btn = kanso_ui::styled(Button::new(), "kanso-accent-circle-btn");
         btn.set_relief(ReliefStyle::None);
         btn.set_valign(Align::Center);
         btn.set_halign(Align::Center);
         btn.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
-        btn.style_context().add_class("kanso-accent-circle-btn");
+        if let Some(a) = btn.accessible() {
+            a.set_name(preset.name());
+        }
         let tip = format!(
             "{}{}\nLight {} · Dark {}\n{}",
             preset.name(),
@@ -259,11 +267,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     theme_card.pack_start(&accent_row, false, false, 0);
     body.pack_start(&theme_card, false, false, 0);
 
-    // ── Card 2: Acrylic Glass (Live) ────────────────────────────────────────
-    let acrylic_card = make_card(
-        "Acrylic Glass",
-        Some("Live unfocused window opacity, glass surface layers, and Wayfire GLES2 Acrylic Kawase shader controls."),
-    );
+    // ── Acrylic Glass (Live) ────────────────────────────────────────
+    let acrylic_card = make_section("Acrylic glass", None);
 
     let initial_preset_label = initial
         .detect_preset()
@@ -272,7 +277,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     let (preset_row, preset_ctrl) = make_setting_row(
         "Acrylic Preset",
-        "Applies to the active theme's glass material and shared unfocused/translucent opacity.",
+        "Updates this theme’s glass and the shared window opacity.",
     );
     let preset_dropdown = DropdownButton::new(
         &[
@@ -319,7 +324,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let inner_surface_opacity = EditableSlider::add_row(
         &acrylic_card,
         &mode_titled("Inner Section Opacity", initial.mode),
-        "Opacity of semi-transparent inner window cards and sidebars.",
+        "Adjust the opacity of panels and sidebars.",
         0.00,
         1.00,
         0.01,
@@ -330,12 +335,10 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     )
     .with_default(def_mat.inner_surface_opacity);
 
-    add_card_separator(&acrylic_card);
-
     let offset = EditableSlider::add_row(
         &acrylic_card,
         &mode_titled("Blur Radius Offset", initial.mode),
-        "Sample spread per Kawase pass (higher = wider blur; slightly more GPU work).",
+        "Higher values spread the blur farther.",
         0.0,
         6.0,
         0.1,
@@ -372,8 +375,6 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     )
     .with_default(def_mat.kawase_degrade as f64);
 
-    add_card_separator(&acrylic_card);
-
     let vibrancy = EditableSlider::add_row(
         &acrylic_card,
         &mode_titled("Color Vibrancy", initial.mode),
@@ -405,10 +406,9 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &mode_titled("Acrylic Tint Color", initial.mode),
         "Color overlay mixed onto the blurred backdrop.",
     );
-    let tint_color_btn =
-        ColorButton::with_rgba(&RGBA::new(init_tint.r, init_tint.g, init_tint.b, 1.0));
-    tint_color_btn.set_use_alpha(false);
-    tint_ctrl.pack_start(&tint_color_btn, false, false, 0);
+    let tint_color_btn = ColorPickerButton::new_tint(init_tint, initial.mode);
+    tint_ctrl.add(&tint_color_btn.button);
+    tint_ctrl.add(&tint_color_btn.shade_label);
     acrylic_card.pack_start(&tint_row, false, false, 0);
 
     let tint_alpha = EditableSlider::add_row(
@@ -439,8 +439,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_default(def_mat.noise_strength);
     body.pack_start(&acrylic_card, false, false, 0);
 
-    // ── Card 3: Window Borders ──────────────────────────────────────────────
-    let chrome_card = make_card("Window Borders", None);
+    // ── Window Borders ──────────────────────────────────────────────
+    let chrome_card = make_section("Window borders", None);
     let corner_radius = EditableSlider::add_row(
         &chrome_card,
         "Rounded Corner Radius",
@@ -468,14 +468,11 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     )
     .with_default(defaults.shadow_radius as f64);
 
-    add_card_separator(&chrome_card);
-
     let (outline_toggle_row, outline_toggle_ctrl) = make_setting_row(
         "Window Outline",
         "Optional 1px rounded outline around floating and maximized windows.",
     );
-    let outline_switch = Switch::new();
-    outline_switch.set_active(initial.outline_enabled);
+    let outline_switch = kanso_ui::settings::toggle(initial.outline_enabled);
     outline_switch.set_valign(Align::Center);
     disable_scroll_wheel(&outline_switch);
     outline_toggle_ctrl.pack_start(&outline_switch, false, false, 0);
@@ -512,15 +509,13 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_default(defaults.active_outline().a);
     set_slider_sensitive(&outline_opacity, initial.outline_enabled);
 
-    add_card_separator(&chrome_card);
-
     let shell_indep_active = !initial.shell_outline_follow_window && initial.shell_outline_enabled;
     let (shell_outline_toggle_row, shell_outline_toggle_ctrl) = make_setting_row(
         "Shell Outline",
         "1px outline around taskbar, launcher, extruded widgets, and menus.",
     );
-    let shell_outline_switch = Switch::new();
-    shell_outline_switch.set_active(initial.effective_shell_outline_enabled());
+    let shell_outline_switch =
+        kanso_ui::settings::toggle(initial.effective_shell_outline_enabled());
     shell_outline_switch.set_valign(Align::Center);
     disable_scroll_wheel(&shell_outline_switch);
     shell_outline_toggle_ctrl.pack_start(&shell_outline_switch, false, false, 0);
@@ -531,8 +526,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         "Follow Window Outline",
         "Mirror Window Outline's toggle, color, and opacity on shell surfaces.",
     );
-    let shell_outline_follow_switch = Switch::new();
-    shell_outline_follow_switch.set_active(initial.shell_outline_follow_window);
+    let shell_outline_follow_switch =
+        kanso_ui::settings::toggle(initial.shell_outline_follow_window);
     shell_outline_follow_switch.set_valign(Align::Center);
     disable_scroll_wheel(&shell_outline_follow_switch);
     shell_outline_follow_ctrl.pack_start(&shell_outline_follow_switch, false, false, 0);
@@ -573,14 +568,11 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_default(defaults.active_shell_outline().a);
     set_slider_sensitive(&shell_outline_opacity, shell_indep_active);
 
-    add_card_separator(&chrome_card);
-
     let (bevel_toggle_row, bevel_toggle_ctrl) = make_setting_row(
         "Top Bevel",
         "2px inset specular light highlight along window headers and Kanso shell surfaces.",
     );
-    let bevel_switch = Switch::new();
-    bevel_switch.set_active(initial.bevel_enabled);
+    let bevel_switch = kanso_ui::settings::toggle(initial.bevel_enabled);
     bevel_switch.set_valign(Align::Center);
     disable_scroll_wheel(&bevel_switch);
     bevel_toggle_ctrl.pack_start(&bevel_switch, false, false, 0);
@@ -619,28 +611,30 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
 
     body.pack_start(&chrome_card, false, false, 0);
 
-    // ── Card 4: App-specific Overrides ──────────────────────────────────────
-    let rules_card = make_card(
-        "App-specific Overrides",
-        Some("Render listed apps completely solid (no Acrylic glass or blur), or apply extra translucency to specific apps."),
+    // ── App-specific Overrides ──────────────────────────────────────
+    let rules_card = make_section(
+        "App overrides",
+        Some("Choose which apps stay opaque or use extra transparency."),
     );
 
     let (opaque_row, opaque_ctrl) = make_setting_row(
         "Always Opaque Apps",
-        "Comma-separated app_id matches kept 100% solid opaque (disables Acrylic blur and surface translucency).",
+        "Enter app IDs separated by commas to turn off blur and transparency.",
     );
-    let opaque_entry = Entry::new();
-    opaque_entry.set_width_chars(28);
+    let opaque_entry = kanso_ui::entry();
+    opaque_entry.set_width_chars(12);
+    opaque_entry.set_width_request(280);
     opaque_entry.set_text(&initial.opaque_apps.join(", "));
     opaque_ctrl.pack_start(&opaque_entry, false, false, 0);
     rules_card.pack_start(&opaque_row, false, false, 0);
 
     let (trans_row, trans_ctrl) = make_setting_row(
         "Translucent App Rules",
-        "Comma-separated app_id substrings receiving compositor Acrylic alpha when unfocused.",
+        "Enter app IDs separated by commas. These apps fade when unfocused.",
     );
-    let translucent_entry = Entry::new();
-    translucent_entry.set_width_chars(28);
+    let translucent_entry = kanso_ui::entry();
+    translucent_entry.set_width_chars(12);
+    translucent_entry.set_width_request(280);
     translucent_entry.set_text(&initial.translucent_apps.join(", "));
     trans_ctrl.pack_start(&translucent_entry, false, false, 0);
     rules_card.pack_start(&trans_row, false, false, 0);
@@ -660,18 +654,17 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     .with_default(defaults.translucent_app_alpha);
 
     let rules_footer = GtkBox::new(Orientation::Horizontal, 8);
-    let apply_rules_btn = Button::with_label("Apply Window Rules");
-    apply_rules_btn
-        .style_context()
-        .add_class("kanso-btn-primary");
+    let apply_rules_btn = kanso_ui::button("Apply Window Rules", kanso_ui::Action::Primary);
     rules_footer.pack_end(&apply_rules_btn, false, false, 0);
     rules_card.pack_start(&rules_footer, false, false, 0);
     body.pack_start(&rules_card, false, false, 0);
 
     // ── Bottom Reset Action ─────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_reset = Button::with_label(&format!("Reset {} Defaults", initial.mode.label()));
-    btn_reset.style_context().add_class("kanso-btn-secondary");
+    let btn_reset = kanso_ui::button(
+        &format!("Reset {} Defaults", initial.mode.label()),
+        kanso_ui::Action::Secondary,
+    );
     bottom_actions.pack_end(&btn_reset, false, false, 0);
     body.pack_start(&bottom_actions, false, false, 4);
 
@@ -1336,19 +1329,18 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let suppress = suppress.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
-        handles.tint_color.connect_color_set(move |btn| {
+        let schedule_hist = schedule_history_commit.clone();
+        handles.tint_color.connect_changed(move |color, commit| {
             if suppress.get() {
                 return;
             }
-            let c = btn.rgba();
-            state.borrow_mut().set_active_tint_color(RgbaColor::new(
-                c.red(),
-                c.green(),
-                c.blue(),
-                1.0,
-            ));
+            state.borrow_mut().set_active_tint_color(color);
             schedule(false);
-            record();
+            if commit {
+                record();
+            } else {
+                schedule_hist();
+            }
         });
     }
 
@@ -1633,7 +1625,7 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     h.contrast.set_default_value(Some(def_mat.contrast));
     h.contrast.set_value_quiet(mat.contrast);
     h.tint_color
-        .set_rgba(&RGBA::new(active_tint.r, active_tint.g, active_tint.b, 1.0));
+        .set_state_quiet(active_tint, cfg.mode, false, true);
     h.tint_alpha.set_default_value(Some(def_tint.a));
     h.tint_alpha.set_value_quiet(active_tint.a);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
@@ -1713,18 +1705,6 @@ fn set_slider_sensitive(slider: &EditableSlider, sensitive: bool) {
 }
 
 fn style_mode_buttons(dark_btn: &Button, light_btn: &Button, mode: ThemeMode) {
-    for b in [dark_btn, light_btn] {
-        b.style_context().remove_class("kanso-btn-active");
-        b.style_context().remove_class("kanso-btn-secondary");
-    }
-    match mode {
-        ThemeMode::Dark => {
-            dark_btn.style_context().add_class("kanso-btn-active");
-            light_btn.style_context().add_class("kanso-btn-secondary");
-        }
-        ThemeMode::Light => {
-            light_btn.style_context().add_class("kanso-btn-active");
-            dark_btn.style_context().add_class("kanso-btn-secondary");
-        }
-    }
+    super::set_current(dark_btn, mode == ThemeMode::Dark);
+    super::set_current(light_btn, mode == ThemeMode::Light);
 }

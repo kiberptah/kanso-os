@@ -20,6 +20,8 @@
    * Preserves multi-channel sink/stream layouts and Left/Right channel balance by reading peak volume (`pa_cvolume_max`) and scaling writes via `pa_cvolume_scale` (falling back to `pa_cvolume_set` only when starting from `0%`), and suppresses incoming echo jitter during active slider drags.
    * Honors `[sound] over_amplification` from `~/.config/kanso/sound.ini` (`100%` standard ceiling, `150%` boosted ceiling with a subtle `100%` scale mark) and `policy.hide_split_parent_nodes` (default `true`) from `~/.config/kanso/audio-routing.json`, reloaded live on show, reload, and file watch events.
 4. **Layout & Interaction Rules:**
+   * Share the `kanso-ui` sliders, icon actions, focus cues and flat selection with Settings. Use a section heading for Applications and the larger body role for app and output names. Keep the shared library in the source archive via `scripts/stage-volume.sh`. Studio remains optional at runtime.
+   * In the output list, Up and Down browse devices, Enter or Space selects, and Escape cancels. The checkmark stays on the current device while browsing. Keep the main flyout focused while the drawer is open.
    * **Per-App Volumes (Top, Scrollable):** Scrollable list of active audio playback applications with app icon, name/media subtitle, mute toggle, horizontal slider (`0%–100%`), and percentage readout. Scrolling over any slider scrolls the per-app list and never moves a slider.
    * **Quick Output Switcher, Mic Mute & Master Volume (Bottom, Fixed):** Pinned below a hairline divider at the bottom of the popup:
      * Compact **Output Switcher** header row showing the active output device symbolic icon, friendly name (ellipsized), and a `pan-up-symbolic` / `pan-down-symbolic` chevron when multiple visible outputs exist. Clicking smoothly extrudes an opaque `.kanso-extruded.seam-bottom` surface directly upwards from the selector button (matching its exact X/width and seamless opaque fill/border with zero layout or height change, automatically hiding raw split parent sinks when `policy.hide_split_parent_nodes` is active and the parent is not the default sink, highlighting the active output with `object-select-symbolic`, and dismissing on device selection, Escape, or clicking outside).
@@ -62,6 +64,7 @@
 ## 4. Automated Acceptance Contract
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-volume`.
+* Run the graphical row test with GTK available. Check both growing and shrinking app lists and verify a drag keeps its value during an incoming volume update.
 * Headless CLI checks (`kanso-volume check`, `kanso-volume --dry-run`, `kanso-volume list --json`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 * Live Wayfire verification: daemon attaches flush to `sfwbar`, per-app sliders scroll smoothly without changing values, Master volume stays pinned at bottom, and changes sync live with taskbar scroll (±5%) and middle-click mute.

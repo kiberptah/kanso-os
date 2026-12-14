@@ -6,8 +6,8 @@ people should be able to find the current choice, the next action and keyboard
 focus without reading every label.
 
 [Kanso Studio](../apps/kanso-studio/SPEC.md) shows the approved controls
-with example data. The [Settings window and Sound page](../apps/kanso-settings/SPEC.md)
-use the same library with real devices. The [launcher](../apps/kanso-launcher/SPEC.md)
+with example data. All [Settings pages](../apps/kanso-settings/SPEC.md) and the
+[Volume flyout](../apps/kanso-volume/SPEC.md) use the library with live data. The [launcher](../apps/kanso-launcher/SPEC.md)
 shares its category typography with both apps.
 The [Studio review and decision list](design-system/studio-review.md)
 records the approved choices and open questions for other surfaces.
@@ -164,8 +164,8 @@ Check both themes at 100% and 150% text size.
 | Sample data, scenes and demonstrations | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) (`settings.rs`, `layouts.rs`, `gradients.rs`, `navigation.rs`, `focus.rs`) |
 | Toolkit equivalents | GTK overlays and Kvantum themes, reviewed against the same examples |
 
-The GTK3 library lives in the Studio workspace. Settings and the launcher
-daemon depend on it by path. Studio and Settings load the component styles
+The GTK3 library lives in the Studio workspace. Settings, Volume and the launcher
+daemon depend on it by path. Studio, Settings and Volume load the component styles
 after the theme and typography. The launcher uses the category labels and
 maps `.ku-muted` to the same `@kanso_fg_muted` color in its own stylesheet.
 The application owns navigation between pages, state and data.
@@ -217,11 +217,19 @@ meter, then open Output options and Input options. Use Jump to for the mixer,
 routing, hardware and Advanced. Open Reset saved audio state and cancel it.
 Compare the same controls in Light. Changes in Settings act on real devices.
 
-For shared library changes, test and rebuild all three packages. Use
-`scripts/stage-studio.sh`, `scripts/stage-settings.sh` and
-`scripts/stage-launcher.sh` with the respective source archive paths.
+For shared library changes, test and rebuild all four packages. Use
+`scripts/stage-studio.sh`, `scripts/stage-settings.sh`, `scripts/stage-volume.sh`
+and `scripts/stage-launcher.sh` with the respective source archive paths.
 Update the checksums and package releases. The gallery stays optional and
 off the default ISO.
 
-Review the Volume flyout next. Check the compact size, focus order, live level
-and selection against Settings before adopting the shared controls there.
+Check **Appearance & Acrylic → Jump to → App overrides** and **Workspaces →
+Jump to → Taskbar and shortcuts** at 10 pt and 15 pt. Verify the input fields
+and long key combinations fit at the minimum window width. In **Input**, use
+the arrow keys in the acceleration group. In **Language & Region**, a custom
+shortcut must leave the featured presets clear.
+
+Open **Volume** with two outputs. The checkmark identifies the live device.
+Move the keyboard cursor to another device and cancel with Escape, then reopen
+and confirm with Enter. Compare the output, mute and levels with **Sound**.
+Check the empty state and scroll a long app list with the master row pinned.

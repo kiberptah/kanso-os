@@ -1,4 +1,4 @@
-use crate::pages::{make_card, make_page_scaffold, make_setting_row, BuiltPage};
+use crate::pages::{make_page_scaffold, make_section, make_setting_row, BuiltPage};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Align, Box as GtkBox, Button, Label, Orientation, ProgressBar};
@@ -30,20 +30,22 @@ struct UpdateUiRefs {
 pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     let (scrolled, body) = make_page_scaffold(
         "System Updates",
-        "Staged Arch snapshot & [kanso] updates with automatic Btrfs pre/post snapshots via snap-pac.",
+        &[
+            ("Update status", "updates#status"),
+            ("Free space", "updates#space"),
+            ("Release notes", "updates#notes"),
+            ("Pending packages", "updates#packages"),
+        ],
     );
 
-    // ── Card 1: Snapshot & Action Controls ──────────────────────────────────
-    let status_card = make_card(
-        "Staged Snapshot Status",
-        Some("Updates always run a full atomic `pacman -Syu` against the pinned snapshot — never partial upgrades."),
-    );
+    // ── Snapshot & Action Controls ──────────────────────────────────
+    let status_card = make_section("Update status", Some("Kanso updates the whole system together and takes snapshots before and after the upgrade."));
 
     let (snap_row, snap_ctrl) = make_setting_row(
         "Active Snapshot Date",
-        "Pinned Arch Linux Archive / staged mirror date managed by kanso-mirrorlist.",
+        "Date of the package repository used for updates.",
     );
-    let snapshot_val = Label::new(Some("Checking..."));
+    let snapshot_val = Label::new(Some("Checking…"));
     snapshot_val
         .style_context()
         .add_class("kanso-caption-strong");
@@ -54,9 +56,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
 
     let (repo_row, repo_ctrl) = make_setting_row(
         "Repository Priority",
-        "[kanso] must sit above [extra] to preserve patched Wayfire and custom packages.",
+        "Kanso packages take priority over Arch packages.",
     );
-    let repo_val = Label::new(Some("Checking..."));
+    let repo_val = Label::new(Some("Checking…"));
     repo_val.style_context().add_class("kanso-caption-strong");
     repo_val.style_context().add_class("kanso-monospace");
     repo_val.style_context().add_class("kanso-value-badge");
@@ -71,11 +73,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     status_lbl.style_context().add_class("kanso-muted");
 
     let action_bar = GtkBox::new(Orientation::Horizontal, 8);
-    let check_btn = Button::with_label("Check for Updates");
-    check_btn.style_context().add_class("kanso-btn-secondary");
+    let check_btn = kanso_ui::button("Check for Updates", kanso_ui::Action::Secondary);
 
-    let install_btn = Button::with_label("Install Updates (pacman -Syu)");
-    install_btn.style_context().add_class("kanso-btn-primary");
+    let install_btn = kanso_ui::button("Install Updates", kanso_ui::Action::Primary);
     install_btn.set_sensitive(false);
 
     action_bar.pack_end(&install_btn, false, false, 0);
@@ -84,10 +84,10 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     status_card.pack_start(&action_bar, false, false, 4);
     body.pack_start(&status_card, false, false, 0);
 
-    // ── Card 2: Root & 2 GB ESP Space Guard ─────────────────────────────────
-    let space_card = make_card(
-        "Pre-Upgrade Space Guard",
-        Some("Verifies headroom on both root (/) and the 2 GB UEFI ESP (/boot) for dual kernels before upgrading."),
+    // ── Root & 2 GB ESP Space Guard ─────────────────────────────────
+    let space_card = make_section(
+        "Free space",
+        Some("Both the system and boot partitions need space for the update."),
     );
 
     let initial_space = probe_disk_space();
@@ -100,9 +100,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     root_desc.set_halign(Align::Start);
     root_desc.set_xalign(0.0);
     root_desc.set_line_wrap(true);
-    root_desc.style_context().add_class("kanso-body-strong");
+    root_desc.style_context().add_class("kanso-body-lg");
     root_desc.style_context().add_class("kanso-setting-title");
-    let root_bar = ProgressBar::new();
+    let root_bar = kanso_ui::styled(ProgressBar::new(), "ku-progress");
     root_bar.set_fraction(initial_space.root.used_fraction());
     space_card.pack_start(&root_desc, false, false, 0);
     space_card.pack_start(&root_bar, false, false, 0);
@@ -124,9 +124,9 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     esp_desc.set_halign(Align::Start);
     esp_desc.set_xalign(0.0);
     esp_desc.set_line_wrap(true);
-    esp_desc.style_context().add_class("kanso-body-strong");
+    esp_desc.style_context().add_class("kanso-body-lg");
     esp_desc.style_context().add_class("kanso-setting-title");
-    let esp_bar = ProgressBar::new();
+    let esp_bar = kanso_ui::styled(ProgressBar::new(), "ku-progress");
     esp_bar.set_fraction(
         initial_space
             .esp
@@ -138,11 +138,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     space_card.pack_start(&esp_bar, false, false, 0);
     body.pack_start(&space_card, false, false, 0);
 
-    // ── Card 3: Release Notes, Reboot & Warnings ────────────────────────────
-    let notes_card = make_card(
-        "Release Notes & Advisories",
-        Some("Highlights, security advisories, and reboot requirements for the active candidate batch."),
-    );
+    // ── Release Notes, Reboot & Warnings ────────────────────────────
+    let notes_card = make_section("Release notes and advisories", None);
     let notices_box = GtkBox::new(Orientation::Vertical, 6);
     let placeholder_notice = Label::new(Some(
         "Click 'Check for Updates' to inspect pending updates.",
@@ -158,11 +155,8 @@ pub fn build_updates_page(paths: KansoPaths) -> BuiltPage {
     notes_card.pack_start(&notices_box, false, false, 0);
     body.pack_start(&notes_card, false, false, 0);
 
-    // ── Card 4: Pending Packages ────────────────────────────────────────────
-    let pkg_card = make_card(
-        "Pending Packages",
-        Some("Packages ready to upgrade from the active snapshot and [kanso] repository."),
-    );
+    // ── Pending Packages ────────────────────────────────────────────
+    let pkg_card = make_section("Pending packages", None);
     let pkg_list_box = GtkBox::new(Orientation::Vertical, 4);
     let placeholder_pkg = Label::new(Some("No check performed yet."));
     placeholder_pkg.set_halign(Align::Start);
@@ -336,7 +330,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
         )));
         header.set_halign(Align::Start);
         header.set_line_wrap(true);
-        header.style_context().add_class("kanso-body-strong");
+        header.style_context().add_class("kanso-body-lg");
         header.style_context().add_class("kanso-setting-title");
         refs.notices_box.pack_start(&header, false, false, 0);
 
@@ -420,7 +414,7 @@ fn populate_report(refs: &UpdateUiRefs, report: &UpdateCheckReport) {
 
             let name_lbl = Label::new(Some(&pkg.name));
             name_lbl.set_halign(Align::Start);
-            name_lbl.style_context().add_class("kanso-body-strong");
+            name_lbl.style_context().add_class("kanso-body-lg");
             name_lbl.style_context().add_class("kanso-setting-title");
 
             let ver_lbl = Label::new(Some(&format!("{} → {}", pkg.old_version, pkg.new_version)));

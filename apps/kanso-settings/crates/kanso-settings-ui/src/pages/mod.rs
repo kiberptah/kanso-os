@@ -23,10 +23,9 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{
     Align, Box as GtkBox, Button, CheckButton, ComboBox, Container, DrawingArea, Entry, EventBox,
-    IconSize, Image, Label, ListBox, ListBoxRow, Menu, MenuButton, MenuItem, Orientation,
-    PolicyType, Popover, Range, Scale, ScrollType, ScrolledWindow, SearchEntry, SelectionMode,
-    Separator, StateFlags, Switch, TextView, ToggleButton, Viewport, Widget, Window as GtkWindow,
-    WindowType,
+    IconSize, Image, Label, ListBox, ListBoxRow, MenuButton, Orientation, PolicyType, Popover,
+    Range, Scale, ScrollType, ScrolledWindow, SearchEntry, SelectionMode, StateFlags, Switch,
+    TextView, ToggleButton, Viewport, Widget, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::acrylic::refocus_process_view_if_active;
 use std::cell::{Cell, RefCell};
@@ -194,7 +193,8 @@ pub fn scroll_to_widget(scroller: &ScrolledWindow, target: &Widget) -> bool {
         // Target is taller than viewport: align its top with a small breathing margin.
         (target_y - 16.0).clamp(0.0, max_val)
     };
-    adj.set_value(desired);
+    // Avoid leaving a sliver of the page heading behind the viewport edge.
+    adj.set_value(if desired < 52. { 0. } else { desired });
     true
 }
 
@@ -270,230 +270,7 @@ pub(crate) fn set_dropdown_arrow_open(arrow: &Image, open: bool) {
     arrow.set_pixel_size(14);
 }
 
-type DropdownCallback = Rc<dyn Fn(usize, &str)>;
-
-/// Acrylic `GtkMenu`-backed dropdown button (`xdg_popup` surface) matching Kanso OS
-/// windows and context menus, right-aligned to the trigger button with a dynamic up/down
-/// arrow indicator and scroll-position preservation.
-#[derive(Clone)]
-pub struct DropdownButton {
-    pub button: ToggleButton,
-    label: Label,
-    menu: Menu,
-    options: Rc<RefCell<Vec<String>>>,
-    selected_label: Rc<RefCell<String>>,
-    callbacks: Rc<RefCell<Vec<DropdownCallback>>>,
-    min_menu_width: Rc<Cell<i32>>,
-}
-
-impl DropdownButton {
-    pub fn new(options: &[&str], initial_label: &str) -> Self {
-        let opts: Vec<String> = options.iter().map(|s| (*s).to_string()).collect();
-        let options_rc = Rc::new(RefCell::new(opts));
-        let selected_label = Rc::new(RefCell::new(initial_label.to_string()));
-        let callbacks: Rc<RefCell<Vec<DropdownCallback>>> = Rc::new(RefCell::new(Vec::new()));
-        let min_menu_width = Rc::new(Cell::new(165));
-
-        let button = ToggleButton::new();
-        button.set_width_request(155);
-        button.set_hexpand(false);
-        button.set_halign(Align::End);
-        button.style_context().add_class("kanso-font-btn");
-        disable_scroll_wheel(&button);
-
-        let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        let label = Label::new(Some(initial_label));
-        label.set_halign(Align::Start);
-        label.set_xalign(0.0);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
-        arrow.set_pixel_size(14);
-        btn_box.pack_start(&label, true, true, 0);
-        btn_box.pack_end(&arrow, false, false, 0);
-        button.add(&btn_box);
-
-        let menu = Menu::new();
-        menu.set_reserve_toggle_size(false);
-        menu.set_size_request(min_menu_width.get(), -1);
-        menu.set_property("rect-anchor-dy", 4i32);
-        menu.style_context().add_class("kanso-dropdown-menu");
-
-        rebuild_dropdown_menu_items(
-            &menu,
-            &options_rc.borrow(),
-            initial_label,
-            &label,
-            &selected_label,
-            &callbacks,
-        );
-
-        let saved_scroll: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
-        let toggling_guard = Rc::new(Cell::new(false));
-        {
-            let saved_scroll = saved_scroll.clone();
-            let toggling_guard = toggling_guard.clone();
-            let arrow = arrow.clone();
-            let menu = menu.clone();
-            let min_menu_width = min_menu_width.clone();
-            button.connect_toggled(move |btn| {
-                if toggling_guard.get() {
-                    return;
-                }
-                let open = btn.is_active();
-                set_dropdown_arrow_open(&arrow, open);
-                if open {
-                    let pos = find_ancestor_scrolled_window(btn).map(|sw| sw.vadjustment().value());
-                    saved_scroll.set(pos);
-                    let target_w = btn.allocated_width().max(min_menu_width.get());
-                    menu.set_size_request(target_w, -1);
-                    menu.popup_at_widget(
-                        btn,
-                        gdk::Gravity::SouthEast,
-                        gdk::Gravity::NorthEast,
-                        None,
-                    );
-                } else {
-                    menu.popdown();
-                }
-            });
-        }
-        {
-            let saved_scroll = saved_scroll.clone();
-            let toggling_guard = toggling_guard.clone();
-            let button = button.clone();
-            let arrow = arrow.clone();
-            menu.connect_deactivate(move |_| {
-                set_dropdown_arrow_open(&arrow, false);
-                if button.is_active() {
-                    toggling_guard.set(true);
-                    button.set_active(false);
-                    toggling_guard.set(false);
-                }
-                let Some(pos) = saved_scroll.take() else {
-                    schedule_refocus_own_window();
-                    return;
-                };
-                if let Some(sw) = find_ancestor_scrolled_window(&button) {
-                    sw.vadjustment().set_value(pos);
-                    let sw_idle = sw.clone();
-                    let btn_idle = button.clone();
-                    glib::idle_add_local_once(move || {
-                        btn_idle.grab_focus();
-                        sw_idle.vadjustment().set_value(pos);
-                        schedule_refocus_own_window();
-                    });
-                } else {
-                    schedule_refocus_own_window();
-                }
-            });
-        }
-
-        Self {
-            button,
-            label,
-            menu,
-            options: options_rc,
-            selected_label,
-            callbacks,
-            min_menu_width,
-        }
-    }
-
-    pub fn set_width(&self, width: i32) {
-        self.button.set_width_request(width);
-        let menu_w = width.max(165);
-        self.min_menu_width.set(menu_w);
-        self.menu.set_size_request(menu_w, -1);
-    }
-
-    pub fn set_options(&self, new_options: &[String], selected_label: &str) {
-        *self.options.borrow_mut() = new_options.to_vec();
-        *self.selected_label.borrow_mut() = selected_label.to_string();
-        self.label.set_text(selected_label);
-        rebuild_dropdown_menu_items(
-            &self.menu,
-            new_options,
-            selected_label,
-            &self.label,
-            &self.selected_label,
-            &self.callbacks,
-        );
-    }
-
-    pub fn set_label_quiet(&self, text: &str) {
-        *self.selected_label.borrow_mut() = text.to_string();
-        self.label.set_text(text);
-        sync_dropdown_menu_selection(&self.menu, &self.options.borrow(), text);
-    }
-
-    pub fn connect_selected<F>(&self, on_select: F)
-    where
-        F: Fn(usize, &str) + 'static,
-    {
-        self.callbacks.borrow_mut().push(Rc::new(on_select));
-    }
-}
-
-fn sync_dropdown_menu_selection(menu: &Menu, options: &[String], selected_label: &str) {
-    for (idx, child) in menu.children().into_iter().enumerate() {
-        let ctx = child.style_context();
-        let is_selected = options
-            .get(idx)
-            .map(|opt| opt.eq_ignore_ascii_case(selected_label))
-            .unwrap_or(false);
-        if is_selected {
-            ctx.add_class("kanso-dropdown-item-selected");
-        } else {
-            ctx.remove_class("kanso-dropdown-item-selected");
-        }
-    }
-}
-
-fn rebuild_dropdown_menu_items(
-    menu: &Menu,
-    options: &[String],
-    selected_label: &str,
-    button_label: &Label,
-    selected_state: &Rc<RefCell<String>>,
-    callbacks: &Rc<RefCell<Vec<DropdownCallback>>>,
-) {
-    for child in menu.children() {
-        menu.remove(&child);
-    }
-    let options_snapshot: Vec<String> = options.to_vec();
-    for (idx, opt) in options.iter().enumerate() {
-        let item = MenuItem::new();
-        item.style_context().add_class("kanso-dropdown-item");
-        if opt.eq_ignore_ascii_case(selected_label) {
-            item.style_context()
-                .add_class("kanso-dropdown-item-selected");
-        }
-        let item_lbl = Label::new(Some(opt));
-        item_lbl.set_halign(Align::Start);
-        item_lbl.set_xalign(0.0);
-        item_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        item.add(&item_lbl);
-
-        let menu_ref = menu.clone();
-        let options_for_sync = options_snapshot.clone();
-        let opt_text = opt.clone();
-        let button_label = button_label.clone();
-        let selected_state = selected_state.clone();
-        let callbacks = callbacks.clone();
-        item.connect_activate(move |_| {
-            *selected_state.borrow_mut() = opt_text.clone();
-            button_label.set_text(&opt_text);
-            sync_dropdown_menu_selection(&menu_ref, &options_for_sync, &opt_text);
-            let cbs: Vec<DropdownCallback> = callbacks.borrow().iter().cloned().collect();
-            for cb in cbs {
-                cb(idx, &opt_text);
-            }
-        });
-
-        item.show_all();
-        menu.append(&item);
-    }
-}
+pub use kanso_ui::Dropdown as DropdownButton;
 
 /// Searchable Acrylic `xdg_popup`-backed font selector that replaces `GtkComboBoxText`.
 ///
@@ -521,6 +298,7 @@ impl FontPickerButton {
         button.set_width_request(200);
         button.set_hexpand(false);
         button.set_halign(Align::End);
+        kanso_ui::set_action(&button, kanso_ui::Action::Secondary);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
@@ -529,6 +307,8 @@ impl FontPickerButton {
         label.set_halign(Align::Start);
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_tooltip_text(Some(&initial_selected));
+        label.connect_label_notify(|label| label.set_tooltip_text(Some(&label.text())));
         let arrow = Image::from_icon_name(Some("pan-down-symbolic"), IconSize::Menu);
         arrow.set_pixel_size(14);
         btn_content.pack_start(&label, true, true, 0);
@@ -554,9 +334,8 @@ impl FontPickerButton {
         pop_box.style_context().add_class("kanso-dropdown-surface");
         pop_box.set_width_request(255);
 
-        let search = SearchEntry::new();
+        let search = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
         search.set_placeholder_text(Some("Search fonts..."));
-        search.style_context().add_class("kanso-font-search");
         pop_box.pack_start(&search, false, false, 0);
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -568,7 +347,7 @@ impl FontPickerButton {
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
         list_box.set_activate_on_single_click(true);
-        list_box.style_context().add_class("kanso-font-list");
+        list_box.style_context().add_class("ku-choices");
 
         scroll.add(&list_box);
         pop_box.pack_start(&scroll, true, true, 0);
@@ -887,6 +666,7 @@ fn rebuild_font_list_rows(list_box: &ListBox, items: &[String], selected_name: &
     let mut initial_row: Option<ListBoxRow> = None;
     for fam in items {
         let row = ListBoxRow::new();
+        kanso_ui::focus::side_mark(&row);
         let row_lbl = Label::new(Some(fam));
         row_lbl.set_halign(Align::Start);
         row_lbl.set_xalign(0.0);
@@ -955,8 +735,7 @@ impl NumericValueField {
         entry.set_alignment(1.0);
         entry.set_hexpand(true);
         entry.set_valign(Align::Center);
-        entry.style_context().add_class("kanso-caption-strong");
-        entry.style_context().add_class("kanso-monospace");
+        entry.style_context().add_class("kanso-body-medium");
         entry.style_context().add_class("kanso-value-field-entry");
         disable_scroll_wheel(&entry);
 
@@ -968,8 +747,7 @@ impl NumericValueField {
             lbl.set_can_focus(false);
             lbl.set_halign(Align::End);
             lbl.set_valign(Align::Center);
-            lbl.style_context().add_class("kanso-caption");
-            lbl.style_context().add_class("kanso-monospace");
+            lbl.style_context().add_class("kanso-body");
             lbl.style_context().add_class("kanso-value-unit");
             frame.pack_end(&lbl, false, false, 0);
             lbl
@@ -1148,18 +926,8 @@ impl EditableSlider {
         decimals: usize,
         unit: Option<&str>,
     ) -> Self {
-        let quiet = card.style_context().has_class("ku-settings");
-        let (row, ctrl, title_label) = if quiet {
-            quiet_setting_row_with_label(title, description)
-        } else {
-            make_setting_row_with_label(title, description)
-        };
-
-        let scale = if quiet {
-            kanso_ui::range(min, max, step, title)
-        } else {
-            Scale::with_range(Orientation::Horizontal, min, max, step)
-        };
+        let (row, ctrl, title_label) = make_setting_row_with_label(title, description);
+        let scale = kanso_ui::range(min, max, step, title);
         scale.set_draw_value(false);
         scale.set_width_request(SLIDER_TRACK_WIDTH);
         scale.set_hexpand(false);
@@ -1309,6 +1077,9 @@ impl EditableSlider {
 
         let value_field = NumericValueField::new(unit, SLIDER_VALUE_FIELD_WIDTH);
         let entry = value_field.entry.clone();
+        if let Some(a) = entry.accessible() {
+            a.set_name(title);
+        }
 
         let slider = Self {
             title_label,
@@ -1340,6 +1111,12 @@ impl EditableSlider {
 
     pub fn set_title(&self, title: &str) {
         self.title_label.set_text(title);
+        for a in [self.scale.accessible(), self.entry.accessible()]
+            .into_iter()
+            .flatten()
+        {
+            a.set_name(title);
+        }
     }
 
     pub fn set_default_value(&self, default: Option<f64>) {
@@ -1714,9 +1491,33 @@ impl KansoClamp {
     }
 }
 
-/// Creates a scrollable right-hand settings page container with a title, subtitle, and uniformly
-/// clamped content column (`MAX_PAGE_CONTENT_WIDTH`).
-pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBox) {
+/// Use the same deep links for the page menu, IPC and cross-page actions.
+fn section_menu(title: &str, links: &[(&str, &'static str)]) -> MenuButton {
+    let jump = kanso_ui::styled(MenuButton::new(), "ku-button ku-quiet ku-compact");
+    let caption = kanso_ui::row();
+    caption.add(&kanso_ui::body("Jump to"));
+    caption.add(&kanso_ui::icon("pan-down-symbolic"));
+    jump.add(&caption);
+    if let Some(a) = jump.accessible() {
+        a.set_name(&format!("Jump to a section in {title}"));
+    }
+    let menu = kanso_ui::styled(gtk::Menu::new(), "ku-actions");
+    menu.set_reserve_toggle_size(false);
+    menu.set_halign(Align::End);
+    for &(name, target) in links {
+        let item = gtk::MenuItem::with_label(name);
+        item.connect_activate(move |_| {
+            glib::idle_add_local_once(move || crate::window::navigate_to_page(target));
+        });
+        menu.append(&item);
+    }
+    menu.show_all();
+    jump.set_popup(Some(&menu));
+    jump
+}
+
+/// A single clamped reading column for all Settings destinations.
+pub fn make_page_scaffold(title: &str, links: &[(&str, &'static str)]) -> (ScrolledWindow, GtkBox) {
     let scrolled = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scrolled.set_policy(PolicyType::Automatic, PolicyType::Automatic);
     scrolled.set_propagate_natural_width(false);
@@ -1729,31 +1530,22 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
     clamp.set_margin_end(PAGE_HORIZONTAL_MARGIN);
     clamp.set_vexpand(true);
 
-    let outer = GtkBox::new(Orientation::Vertical, 16);
-    outer.set_margin_top(24);
-    outer.set_margin_bottom(28);
+    scrolled.style_context().add_class("ku-scroll");
+    let outer = kanso_ui::styled(kanso_ui::settings::page(), "ku-settings");
+    outer.set_margin_top(22);
+    outer.set_margin_bottom(kanso_ui::settings::SECTION_GAP);
     outer.set_hexpand(true);
-
-    let header = GtkBox::new(Orientation::Vertical, 4);
-    let title_lbl = Label::new(Some(title));
-    title_lbl.set_halign(Align::Start);
-    title_lbl.set_xalign(0.0);
-    title_lbl.set_line_wrap(true);
-    title_lbl.style_context().add_class("kanso-page-title");
-    header.pack_start(&title_lbl, false, false, 0);
-
-    if !subtitle.trim().is_empty() {
-        let sub_lbl = Label::new(Some(subtitle));
-        sub_lbl.set_halign(Align::Start);
-        sub_lbl.set_line_wrap(true);
-        sub_lbl.set_xalign(0.0);
-        sub_lbl.style_context().add_class("kanso-caption");
-        sub_lbl.style_context().add_class("kanso-page-subtitle");
-        header.pack_start(&sub_lbl, false, false, 0);
+    let header = kanso_ui::row();
+    let heading = kanso_ui::label(title, "kanso-page-title");
+    heading.set_line_wrap(true);
+    if let Some(a) = heading.accessible() {
+        a.set_role(gtk::atk::Role::Heading);
     }
-    if !title.is_empty() || !subtitle.is_empty() {
-        outer.pack_start(&header, false, false, 4);
+    header.pack_start(&heading, true, true, 0);
+    if !links.is_empty() {
+        header.add(&section_menu(title, links));
     }
+    outer.add(&header);
 
     clamp.add(&outer);
     scrolled.add(&clamp);
@@ -1772,14 +1564,14 @@ pub fn make_page_scaffold(title: &str, subtitle: &str) -> (ScrolledWindow, GtkBo
 /// housing compact Undo/Redo icon buttons and live status text.
 pub fn make_page_scaffold_with_undo(
     title: &str,
-    subtitle: &str,
+    links: &[(&str, &'static str)],
     initial_status: &str,
 ) -> (GtkBox, ScrolledWindow, GtkBox, UndoFooter) {
     let container = GtkBox::new(Orientation::Vertical, 0);
     container.set_hexpand(true);
     container.set_vexpand(true);
 
-    let (scrolled, body) = make_page_scaffold(title, subtitle);
+    let (scrolled, body) = make_page_scaffold(title, links);
 
     let footer_bar = GtkBox::new(Orientation::Horizontal, 0);
     footer_bar.set_hexpand(true);
@@ -1824,39 +1616,45 @@ pub fn make_page_scaffold_with_undo(
     (container, scrolled, body, footer)
 }
 
-/// Creates a rounded Acrylic card with a bold section title.
-pub fn make_card(title: &str, subtitle: Option<&str>) -> GtkBox {
-    let card = GtkBox::new(Orientation::Vertical, 12);
-    card.style_context().add_class("kanso-card");
-
-    let heading = Label::new(Some(title));
-    heading.set_halign(Align::Start);
-    heading.set_xalign(0.0);
+/// Quiet sections keep a single reading surface and use spacing for hierarchy.
+pub fn make_section(title: &str, subtitle: Option<&str>) -> GtkBox {
+    let section = kanso_ui::styled(kanso_ui::column(kanso_ui::GAP), "ku-section");
+    let header = kanso_ui::column(3);
+    let heading = kanso_ui::label(title, "kanso-subtitle");
     heading.set_line_wrap(true);
-    heading.style_context().add_class("kanso-subheading");
-    heading.style_context().add_class("kanso-card-title");
-    card.pack_start(&heading, false, false, 0);
-
-    if let Some(sub) = subtitle {
-        if !sub.trim().is_empty() {
-            let sub_lbl = Label::new(Some(sub));
-            sub_lbl.set_halign(Align::Start);
-            sub_lbl.set_line_wrap(true);
-            sub_lbl.set_xalign(0.0);
-            sub_lbl.style_context().add_class("kanso-caption");
-            sub_lbl.style_context().add_class("kanso-muted");
-            card.pack_start(&sub_lbl, false, false, 0);
-        }
+    if let Some(a) = heading.accessible() {
+        a.set_role(gtk::atk::Role::Heading);
     }
-
-    card
+    header.add(&heading);
+    if let Some(detail) = subtitle.filter(|s| !s.is_empty()) {
+        header.add(&kanso_ui::supporting(detail));
+    }
+    section.add(&header);
+    section
 }
 
-/// Inserts a subtle horizontal separator between related groups inside a card.
-pub fn add_card_separator(card: &GtkBox) {
-    let sep = Separator::new(Orientation::Horizontal);
-    sep.style_context().add_class("kanso-card-sep");
-    card.pack_start(&sep, false, false, 2);
+/// Keep the current selection independent of hover and keyboard focus.
+fn set_current(button: &Button, current: bool) {
+    if button.style_context().has_class("ku-current") == current {
+        return;
+    }
+    if current {
+        button.style_context().add_class("ku-current");
+    } else {
+        button.style_context().remove_class("ku-current");
+    }
+    if let Some(accessible) = button.accessible() {
+        accessible.notify_state_change(
+            gtk::atk::ffi::ATK_STATE_SELECTED as gtk::atk::State,
+            current,
+        );
+    }
+}
+
+fn choice_button(text: &str) -> Button {
+    let button = kanso_ui::styled(Button::with_label(text), "ku-choice kanso-body-medium");
+    kanso_ui::focus::side_mark(&button);
+    button
 }
 
 /// CSS class toggled on a setting's label while any of its associated interactive controls
@@ -2279,7 +2077,7 @@ pub fn bind_setting_label_highlights(label: &Label, interactive_roots: &[&Widget
     }
 }
 
-/// Creates a clean horizontal key/description + control row inside a card.
+/// Creates a clean horizontal key/description + control row inside a section.
 /// Omits the description label completely when `description` is empty.
 ///
 /// Automatically binds accent-color label highlighting (`bind_setting_label_highlight`) to the
@@ -2291,12 +2089,7 @@ pub fn make_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
     (row, right)
 }
 
-pub fn quiet_setting_row(title: &str, description: &str) -> (GtkBox, GtkBox) {
-    let (row, ctrl, _) = quiet_setting_row_with_label(title, description);
-    (row, ctrl)
-}
-
-fn quiet_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {
+fn make_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {
     let (row, name) =
         kanso_ui::settings::setting_row(title, (!description.is_empty()).then_some(description));
     name.style_context().add_class("kanso-setting-title");
@@ -2320,71 +2113,6 @@ fn quiet_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkB
     });
     row.add(&controls);
     (row, controls, name)
-}
-
-pub fn make_setting_row_with_label(title: &str, description: &str) -> (GtkBox, GtkBox, Label) {
-    let row = GtkBox::new(Orientation::Horizontal, 16);
-    row.set_hexpand(true);
-
-    let left = GtkBox::new(Orientation::Vertical, 2);
-    left.set_hexpand(true);
-    left.set_valign(Align::Center);
-
-    let title_lbl = Label::new(Some(title));
-    title_lbl.set_halign(Align::Start);
-    title_lbl.set_xalign(0.0);
-    title_lbl.set_line_wrap(true);
-    title_lbl.style_context().add_class("kanso-body-strong");
-    title_lbl.style_context().add_class("kanso-setting-title");
-    left.pack_start(&title_lbl, false, false, 0);
-
-    if !description.trim().is_empty() {
-        let desc_lbl = Label::new(Some(description));
-        desc_lbl.set_halign(Align::Start);
-        desc_lbl.set_line_wrap(true);
-        desc_lbl.set_xalign(0.0);
-        desc_lbl.style_context().add_class("kanso-caption");
-        desc_lbl.style_context().add_class("kanso-muted");
-        left.pack_start(&desc_lbl, false, false, 0);
-    }
-
-    let right = GtkBox::new(Orientation::Horizontal, 8);
-    right.set_valign(Align::Center);
-    right.set_halign(Align::End);
-    right.set_hexpand(false);
-    // Keep Switches at their natural height even when paired with taller sibling controls
-    // (such as a Preview button) inside the same horizontal control container.
-    // `GtkBox::pack_start` / `pack_end` do not emit `GtkContainer::add`, so also normalize
-    // children on `show`, `realize`, and `map`.
-    let center_switch_child = |child: &Widget| {
-        if child.is::<Switch>() && child.valign() == Align::Fill {
-            child.set_valign(Align::Center);
-        }
-    };
-    right.connect_add(move |_, child| {
-        center_switch_child(child);
-    });
-    right.connect_show(move |b| {
-        for child in b.children() {
-            center_switch_child(&child);
-        }
-    });
-    right.connect_realize(move |b| {
-        for child in b.children() {
-            center_switch_child(&child);
-        }
-    });
-    right.connect_map(move |b| {
-        for child in b.children() {
-            center_switch_child(&child);
-        }
-    });
-
-    bind_setting_label_highlight(&title_lbl, &right);
-
-    row.pack_start(&left, true, true, 0);
-    row.pack_end(&right, false, false, 0);
-    (row, right, title_lbl)
 }
 
 #[cfg(test)]
@@ -2589,7 +2317,7 @@ pub(crate) mod tests {
     /// every `EditableSlider` aligns its track and inline-unit value field identically
     /// across unitless and unit-bearing rows regardless of title/description length.
     pub(crate) fn assert_editable_sliders_align_with_inline_units() {
-        let card = make_card("Alignment Probe", None);
+        let card = make_section("Alignment Probe", None);
         let pct = EditableSlider::add_row(
             &card,
             "Unfocused Window Opacity",

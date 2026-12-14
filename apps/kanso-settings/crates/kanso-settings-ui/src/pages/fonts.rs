@@ -1,11 +1,10 @@
 use crate::pages::{
-    add_card_separator, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
-    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, FontPickerButton,
-    PageUndoHandle,
+    disable_scroll_wheel, make_page_scaffold_with_undo, make_section, make_setting_row,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, FontPickerButton, PageUndoHandle,
 };
 use gtk::glib;
 use gtk::prelude::*;
-use gtk::{Adjustment, Align, Box as GtkBox, Button, Label, Orientation, SpinButton};
+use gtk::{Adjustment, Align, Box as GtkBox, Label, Orientation, SpinButton};
 use kanso_settings_core::fonts::{
     apply_font_config, discover_fonts, load_font_config, FontConfig, FontRenderingPreset,
     StemWeight, SubpixelMode, CURATED_MONO_FONTS, CURATED_UI_FONTS,
@@ -33,8 +32,8 @@ struct FontHandles {
 pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Fonts",
-        "Synced atomically across GTK3/4, Qt5/6, Fontconfig, FreeType, Foot, Taskbar, Launcher, Switcher, Notifications, Volume, Hyprlock, and Pixdecor titlebars.",
-        "Selected fonts and rendering presets sync across all apps and languages.",
+        &[],
+        "Apply your font choices to update the desktop and apps.",
     );
 
     let state = Rc::new(RefCell::new(load_font_config(&paths)));
@@ -59,14 +58,17 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         .map(|s| (*s).to_string())
         .collect();
 
-    let font_card = make_card("Typography", None);
+    let font_card = make_section("Typography", None);
 
     let (ui_font_row, ui_font_ctrl) = make_setting_row("Interface Font", "");
     let ui_font_picker = FontPickerButton::new(&initial_ui_fonts, &initial.ui_family);
-    let ui_size_spin = SpinButton::new(
-        Some(&Adjustment::new(initial.ui_size, 8.0, 18.0, 1.0, 2.0, 0.0)),
-        1.0,
-        0,
+    let ui_size_spin = kanso_ui::styled(
+        SpinButton::new(
+            Some(&Adjustment::new(initial.ui_size, 8.0, 18.0, 1.0, 2.0, 0.0)),
+            1.0,
+            0,
+        ),
+        "ku-entry kanso-body",
     );
     ui_size_spin.set_width_chars(3);
     ui_size_spin.set_max_width_chars(4);
@@ -77,17 +79,20 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
 
     let (mono_font_row, mono_font_ctrl) = make_setting_row("Monospace Font", "");
     let mono_font_picker = FontPickerButton::new(&initial_mono_fonts, &initial.mono_family);
-    let mono_size_spin = SpinButton::new(
-        Some(&Adjustment::new(
-            initial.mono_size,
-            8.0,
-            18.0,
+    let mono_size_spin = kanso_ui::styled(
+        SpinButton::new(
+            Some(&Adjustment::new(
+                initial.mono_size,
+                8.0,
+                18.0,
+                0.5,
+                1.0,
+                0.0,
+            )),
             0.5,
-            1.0,
-            0.0,
-        )),
-        0.5,
-        1,
+            1,
+        ),
+        "ku-entry kanso-body",
     );
     mono_size_spin.set_width_chars(4);
     mono_size_spin.set_max_width_chars(5);
@@ -97,10 +102,8 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     font_card.pack_start(&mono_font_row, false, false, 0);
 
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let reset_btn = Button::with_label("Reset Defaults");
-    reset_btn.style_context().add_class("kanso-btn-secondary");
-    let apply_btn = Button::with_label("Apply System Fonts");
-    apply_btn.style_context().add_class("kanso-btn-primary");
+    let reset_btn = kanso_ui::button("Reset Defaults", kanso_ui::Action::Secondary);
+    let apply_btn = kanso_ui::button("Apply System Fonts", kanso_ui::Action::Primary);
     btn_row.pack_end(&apply_btn, false, false, 0);
     btn_row.pack_end(&reset_btn, false, false, 0);
     font_card.pack_start(&btn_row, false, false, 4);
@@ -108,15 +111,15 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     body.pack_start(&font_card, false, false, 0);
 
     // Card 2: Font Rendering & Aliasing Presets
-    let rendering_card = make_card(
-        "Font Rendering",
-        Some("Hinting engine, subpixel antialiasing, and FreeType stem density. GTK & Fontconfig update immediately; FreeType stem density applies to newly launched apps and after re-login."),
+    let rendering_card = make_section(
+        "Font rendering",
+        Some("Reopen apps to see changes to stem weight."),
     );
 
     let preset_labels: Vec<&str> = FontRenderingPreset::ALL.iter().map(|p| p.label()).collect();
     let (preset_row, preset_ctrl) = make_setting_row("Rendering Style", "");
     let rendering_preset_dd = DropdownButton::new(&preset_labels, initial.rendering_preset.label());
-    rendering_preset_dd.set_width(235);
+    rendering_preset_dd.set_width(292);
     preset_ctrl.pack_start(&rendering_preset_dd.button, false, false, 0);
     rendering_card.pack_start(&preset_row, false, false, 0);
 
@@ -124,13 +127,9 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     rendering_desc_lbl.set_halign(Align::Start);
     rendering_desc_lbl.set_xalign(0.0);
     rendering_desc_lbl.set_line_wrap(true);
-    rendering_desc_lbl
-        .style_context()
-        .add_class("kanso-caption");
+    rendering_desc_lbl.style_context().add_class("kanso-body");
     rendering_desc_lbl.style_context().add_class("kanso-muted");
     rendering_card.pack_start(&rendering_desc_lbl, false, false, 0);
-
-    add_card_separator(&rendering_card);
 
     let subpixel_labels: Vec<&str> = SubpixelMode::ALL.iter().map(|m| m.label()).collect();
     let (subpixel_row, subpixel_ctrl) = make_setting_row(
@@ -138,11 +137,9 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         "Use Grayscale on OLED, HiDPI, fractional scaling, or rotated displays.",
     );
     let subpixel_dd = DropdownButton::new(&subpixel_labels, initial.subpixel_mode.label());
-    subpixel_dd.set_width(235);
+    subpixel_dd.set_width(292);
     subpixel_ctrl.pack_start(&subpixel_dd.button, false, false, 0);
     rendering_card.pack_start(&subpixel_row, false, false, 0);
-
-    add_card_separator(&rendering_card);
 
     let stem_labels: Vec<&str> = StemWeight::ALL.iter().map(|w| w.label()).collect();
     let (stem_row, stem_ctrl) = make_setting_row(
@@ -150,7 +147,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
         "Counteracts stroke thinning at small sizes via FreeType stem darkening.",
     );
     let stem_weight_dd = DropdownButton::new(&stem_labels, initial.stem_weight.label());
-    stem_weight_dd.set_width(235);
+    stem_weight_dd.set_width(292);
     stem_weight_dd
         .button
         .set_sensitive(!initial.rendering_preset.uses_bytecode_interpreter());
@@ -161,9 +158,7 @@ pub fn build_fonts_page(paths: KansoPaths) -> BuiltPage {
     stem_weight_hint_lbl.set_halign(Align::Start);
     stem_weight_hint_lbl.set_xalign(0.0);
     stem_weight_hint_lbl.set_line_wrap(true);
-    stem_weight_hint_lbl
-        .style_context()
-        .add_class("kanso-caption");
+    stem_weight_hint_lbl.style_context().add_class("kanso-body");
     stem_weight_hint_lbl
         .style_context()
         .add_class("kanso-muted");

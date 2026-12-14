@@ -2,7 +2,7 @@
 
 pkgname=kanso-volume
 pkgver=0.1.0
-pkgrel=22
+pkgrel=23
 pkgdesc='Kanso OS Taskbar-Attached Acrylic Volume Controller (GTK3 / gtk-layer-shell / libpulse / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,11 +24,12 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-volume-src.tar.gz')
-sha256sums=('SKIP')
+sha256sums=('638cefbff65d035866b1a42eeb2cc0870e3bf4f8d8579c674bffe2a5a8a24673')
 
 prepare() {
   cd "${srcdir}/kanso-volume"
   export RUSTUP_TOOLCHAIN=stable
+  find crates ../kanso-studio/crates/kanso-ui -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

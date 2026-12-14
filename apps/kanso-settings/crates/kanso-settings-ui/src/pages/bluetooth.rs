@@ -1,10 +1,9 @@
 use super::{
-    make_card, make_page_scaffold, make_setting_row, make_setting_row_with_label, BuiltPage,
+    make_page_scaffold, make_section, make_setting_row, make_setting_row_with_label, BuiltPage,
 };
 use crate::bluetooth::{self, Discovery, Watch};
 use gtk::{
     gio, glib, prelude::*, Box as GtkBox, Button, Label, Menu, MenuButton, MenuItem, Orientation,
-    ResponseType, Switch,
 };
 use kanso_settings_core::bluetooth::{Action, Adapter, Device, Snapshot};
 use std::cell::{Cell, RefCell};
@@ -29,18 +28,15 @@ struct Page {
 }
 
 pub fn build_bluetooth_page() -> BuiltPage {
-    let (scroller, body) = make_page_scaffold(
-        "Bluetooth",
-        "Connect controllers, headphones, keyboards and other nearby devices.",
-    );
-    let controls = make_card("This computer", None);
-    let saved = make_card("My devices", None);
-    let nearby = make_card(
+    let (scroller, body) = make_page_scaffold("Bluetooth", &[]);
+    let controls = make_section("This computer", None);
+    let saved = make_section("My devices", None);
+    let nearby = make_section(
         "Nearby devices",
         Some("Put your device in pairing mode. Pair & connect saves it as a trusted device."),
     );
     let section = |card: &GtkBox| {
-        let list = GtkBox::new(Orientation::Vertical, 14);
+        let list = kanso_ui::column(kanso_ui::GAP);
         card.pack_start(&list, false, false, 0);
         body.pack_start(card, false, false, 0);
         list
@@ -118,13 +114,14 @@ fn caption(text: &str) -> Label {
 }
 
 fn button(label: &str, primary: bool) -> Button {
-    let b = Button::with_label(label);
-    b.style_context().add_class(if primary {
-        "kanso-btn-primary"
-    } else {
-        "kanso-btn-secondary"
-    });
-    b
+    kanso_ui::button(
+        label,
+        if primary {
+            kanso_ui::Action::Primary
+        } else {
+            kanso_ui::Action::Secondary
+        },
+    )
 }
 
 fn clear(list: &GtkBox) {
@@ -270,7 +267,8 @@ impl Page {
         if state.adapters.len() > 1 {
             let (row, ctrl) =
                 make_setting_row("Adapter", "Choose which Bluetooth radio to manage.");
-            let selector = gtk::ComboBoxText::new();
+            let selector = kanso_ui::menu(&[]);
+            super::disable_scroll_wheel(&selector);
             for adapter in &state.adapters {
                 selector.append(Some(&adapter.path), &adapter.address);
             }
@@ -289,8 +287,7 @@ impl Page {
         }
         let (row, ctrl, title) = make_setting_row_with_label(&a.name, &a.address);
         title.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-        let toggle = Switch::new();
-        toggle.set_active(a.powered);
+        let toggle = kanso_ui::settings::toggle(a.powered);
         let weak = Rc::downgrade(self);
         let path = a.path.clone();
         toggle.connect_state_set(move |_, on| {
@@ -436,9 +433,9 @@ impl Page {
         }
         let path = d.path.clone();
         let weak = Rc::downgrade(self);
-        main.connect_clicked(move |_| {
+        main.connect_clicked(move |btn| {
             if let Some(p) = weak.upgrade() {
-                p.device_action(&path, primary);
+                p.device_action(btn, &path, primary);
             }
         });
         ctrl.add(&main);
@@ -450,8 +447,9 @@ impl Page {
             )));
             more.set_always_show_image(true);
             more.set_tooltip_text(Some("Device options"));
-            more.style_context().add_class("kanso-btn-secondary");
-            let menu = Menu::new();
+            kanso_ui::set_action(&more, kanso_ui::Action::Quiet);
+            more.style_context().add_class("ku-icon");
+            let menu = kanso_ui::styled(Menu::new(), "ku-actions");
             let mut actions = Vec::new();
             if d.connected && primary != Action::Disconnect {
                 actions.push(Action::Disconnect);
@@ -467,9 +465,10 @@ impl Page {
                 let item = MenuItem::with_label(action.label());
                 let weak = Rc::downgrade(self);
                 let path = d.path.clone();
+                let opener = more.downgrade();
                 item.connect_activate(move |_| {
-                    if let Some(p) = weak.upgrade() {
-                        p.device_action(&path, action);
+                    if let (Some(p), Some(button)) = (weak.upgrade(), opener.upgrade()) {
+                        p.device_action(button.upcast_ref(), &path, action);
                     }
                 });
                 menu.append(&item);
@@ -481,35 +480,39 @@ impl Page {
         list.pack_start(&row, false, false, 0);
     }
 
-    fn device_action(self: &Rc<Self>, path: &str, action: Action) {
+    fn device_action(self: &Rc<Self>, opener: &Button, path: &str, action: Action) {
         let Some(d) = self.state.borrow().device(path).cloned() else {
             return;
         };
         if action == Action::Forget {
-            let parent = self
-                .controls
-                .toplevel()
-                .and_then(|w| w.downcast::<gtk::Window>().ok());
-            let dialog = gtk::MessageDialog::new(
-                parent.as_ref(),
-                gtk::DialogFlags::MODAL,
-                gtk::MessageType::Question,
-                gtk::ButtonsType::Cancel,
-                &format!("Forget {}?", d.name),
-            );
-            dialog.set_secondary_text(Some("This removes the saved pairing. To use the device again, you will need to pair it."));
-            dialog.add_button("Forget", ResponseType::Accept);
-            dialog.set_default_response(ResponseType::Cancel);
+            let heading = format!("Forget {}?", d.name);
+            let card = kanso_ui::dialog::card(true);
+            let title = kanso_ui::label(&heading, "kanso-subtitle");
+            title.set_line_wrap(true);
+            title.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+            title.set_max_width_chars(36);
+            card.add(&title);
+            card.add(&kanso_ui::supporting(
+                "This removes the saved pairing. To use the device again, you’ll need to pair it.",
+            ));
+            let cancel = kanso_ui::button("Cancel", kanso_ui::Action::Secondary);
+            let forget = kanso_ui::button("Forget", kanso_ui::Action::Destructive);
+            let actions = kanso_ui::row();
+            actions.set_halign(gtk::Align::End);
+            actions.add(&cancel);
+            actions.add(&forget);
+            card.add(&actions);
             let page = self.clone();
-            dialog.connect_response(move |dialog, response| {
-                if response != ResponseType::DeleteEvent {
-                    dialog.close();
-                }
-                if response == ResponseType::Accept {
-                    page.apply(d.clone(), action);
-                }
-            });
-            dialog.show_all();
+            forget.connect_clicked(move |_| page.apply(d.clone(), action));
+            kanso_ui::dialog::present(
+                opener,
+                &heading,
+                &card,
+                &cancel,
+                &forget,
+                true,
+                cancel.upcast_ref(),
+            );
         } else {
             self.apply(d, action);
         }

@@ -24,19 +24,22 @@ Experiments keeps the alternative treatments available for comparison.
 | Grouped sidebar | Start on Sound and move down the sidebar | Examples comes first, followed by Foundations, Controls, Navigation, Surfaces and Experiments. All 22 page IDs still work. |
 | Category typography | Foundations → Typography, Settings → Sound and Launcher → Categories | Use 1.2 rem bold for names and 1 rem muted medium for group headings. Keep type stable on selection and wrap long names. |
 
-## First production use
+## Production use
 
-Settings uses the approved sidebar and the Quiet Sound layout. The shared
+Every Settings page uses the approved sidebar and Quiet layout. The shared
 library supplies keyboard cues, switches, grooved scales, extruded indicators,
 rows, dropdowns and floating confirmations. The gallery still owns the
 experiments. Compare **Settings → Sound** with **Studio → Sound** and check
 the mixer, routing and hardware through **Jump to** in Settings.
 
+Volume uses the same slider, icon controls and typography. The flyout keeps
+the output selector and master level pinned below the list of apps. Keyboard
+focus moves independently of the current output until the user confirms.
+
 ## Open questions
 
 | Priority | Choice | Recommendation and trade-off |
 | --- | --- | --- |
-| 1 | Volume | Check the flyout's compact layout, pointer targets and keyboard behavior against the shared Sound controls. Preserve quick access to the default device. |
 | 1 | Interactive floating content | Keep native menus for commands and the interactive volume popover for controls. Details currently uses a read-only panel in a menu to get a separate blur surface. Prototype a focusable popup on Wayfire if interactive content also needs independent blur. Verify outside clicks, Escape, focus return and assistive technology before adopting it. |
 | 2 | Status color | Promote information, success and warning colors to theme roles when a second app adopts them. Keep icon and text cues as well as color. |
 | 2 | Calendar commitment | Keep immediate selection in this inline, reversible example. For a form where browsing could submit a change, separate the browsed month from the value committed by choosing a day or applying the form. |

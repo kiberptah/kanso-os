@@ -4,7 +4,7 @@ An optional GTK3 reference app for the design system. Show real, reusable
 kanso-ui controls, compositions with synthetic data, and the difference between
 dense and quiet controls. The app starts on Sound. All controls are local
 examples. Never change audio, desktop settings, user files, or other processes.
-The GTK3 library in `crates/kanso-ui` also serves Settings and the launcher. The
+The GTK3 library in `crates/kanso-ui` also serves Settings, Volume and the launcher. The
 gallery keeps all synthetic state, comparison variants and experiments in
 `kanso-studio-ui`. Installing the gallery remains optional.
 

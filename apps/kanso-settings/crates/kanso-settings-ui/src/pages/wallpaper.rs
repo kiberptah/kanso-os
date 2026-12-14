@@ -1,4 +1,4 @@
-use crate::pages::{make_card, make_page_scaffold, make_setting_row, BuiltPage};
+use crate::pages::{make_page_scaffold, make_section, make_setting_row, BuiltPage};
 use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use gtk::glib;
 use gtk::prelude::*;
@@ -86,16 +86,16 @@ fn load_scaled_image_async(img: &Image, path: &Path, width: i32, height: i32) {
 }
 
 pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
-    let (scrolled, body) = make_page_scaffold(
-        "Wallpaper",
-        "Applies smooth backdrop transitions via awww and keeps the lock screen synchronized.",
-    );
+    let (scrolled, body) = make_page_scaffold("Wallpaper", &[]);
 
     let current_wp = read_current_wallpaper(&paths);
     let shown_wp = Rc::new(RefCell::new(current_wp.clone()));
 
-    // ── Card 1: Active Wallpaper Preview ────────────────────────────────────
-    let preview_card = make_card("Current Wallpaper", None);
+    // ── Active Wallpaper Preview ────────────────────────────────────
+    let preview_card = make_section(
+        "Current wallpaper",
+        Some("Your desktop and lock screen use the same image."),
+    );
     let preview_row = GtkBox::new(Orientation::Horizontal, 18);
     preview_row.set_valign(Align::Center);
 
@@ -114,7 +114,7 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
     active_name.set_xalign(0.0);
     active_name.set_line_wrap(true);
     active_name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
-    active_name.style_context().add_class("kanso-body-strong");
+    active_name.style_context().add_class("kanso-body-lg");
     active_name.style_context().add_class("kanso-setting-title");
 
     let active_path = Label::new(Some(&current_wp.display().to_string()));
@@ -123,14 +123,9 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
     active_path.style_context().add_class("kanso-caption");
     active_path.style_context().add_class("kanso-muted");
 
-    let status_lbl = Label::new(Some(
-        "Ready — select a Kanso backdrop or custom image below.",
-    ));
-    status_lbl.set_halign(Align::Start);
-    status_lbl.set_xalign(0.0);
-    status_lbl.set_line_wrap(true);
-    status_lbl.style_context().add_class("kanso-caption-strong");
-    status_lbl.style_context().add_class("kanso-status-ok");
+    let status_lbl = kanso_ui::supporting("");
+    status_lbl.set_no_show_all(true);
+    active_path.set_tooltip_text(Some(&current_wp.to_string_lossy()));
 
     meta_col.pack_start(&active_name, false, false, 0);
     meta_col.pack_start(&active_path, false, false, 0);
@@ -141,7 +136,27 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
     preview_card.pack_start(&preview_row, false, false, 0);
     body.pack_start(&preview_card, false, false, 0);
 
+    let dark_wp = paths.default_wallpaper(true);
+    let light_wp = paths.default_wallpaper(false);
+    let (dark_tile, dark_img) = build_wallpaper_tile("Kanso Dark");
+    let (light_tile, light_img) = build_wallpaper_tile("Kanso Light");
+    let mark_current = {
+        let tiles = [
+            (dark_tile.downgrade(), dark_wp.clone()),
+            (light_tile.downgrade(), light_wp.clone()),
+        ];
+        move |path: &Path| {
+            for (tile, target) in &tiles {
+                if let Some(tile) = tile.upgrade() {
+                    super::set_current(&tile, target == path);
+                }
+            }
+        }
+    };
+    mark_current(&current_wp);
+
     let update_selection: Rc<dyn Fn(&Path)> = {
+        let mark_current = mark_current.clone();
         let paths = paths.clone();
         let preview_img = preview_img.clone();
         let active_name = active_name.clone();
@@ -155,31 +170,29 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
                 let name = wallpaper_display_name(wp);
                 active_name.set_text(&name);
                 active_path.set_text(&wp.display().to_string());
-                status_lbl.style_context().remove_class("kanso-status-warn");
-                status_lbl.style_context().add_class("kanso-status-ok");
-                status_lbl.set_text(&format!(
-                    "Applied '{name}' via awww and synced lock screen."
-                ));
+                active_path.set_tooltip_text(Some(&wp.to_string_lossy()));
+                mark_current(wp);
+                status_lbl.hide();
             }
             Err(err) => {
-                status_lbl.style_context().remove_class("kanso-status-ok");
+                status_lbl.show();
                 status_lbl.style_context().add_class("kanso-status-warn");
                 status_lbl.set_text(&format!("Wallpaper error: {err}"));
             }
         })
     };
 
-    // ── Card 2: Built-In Kanso Backdrops ────────────────────────────────────
-    let builtin_card = make_card("Built-In Backdrops", None);
+    // ── Built-In Kanso Backdrops ────────────────────────────────────
+    let builtin_card = make_section("Built-in wallpapers", None);
     let tiles_row = GtkBox::new(Orientation::Horizontal, 12);
 
-    let dark_wp = paths.default_wallpaper(true);
-    let light_wp = paths.default_wallpaper(false);
-
-    let (dark_tile, dark_img) =
-        build_wallpaper_tile("Kanso Dark", &dark_wp, update_selection.clone());
-    let (light_tile, light_img) =
-        build_wallpaper_tile("Kanso Light", &light_wp, update_selection.clone());
+    for (tile, file) in [
+        (&dark_tile, dark_wp.clone()),
+        (&light_tile, light_wp.clone()),
+    ] {
+        let apply = update_selection.clone();
+        tile.connect_clicked(move |_| apply(&file));
+    }
 
     tiles_row.pack_start(&dark_tile, false, false, 0);
     tiles_row.pack_start(&light_tile, false, false, 0);
@@ -220,11 +233,14 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         });
 
         let preview_ui = preview_img.clone();
+        let shown = shown_wp.clone();
         let dark_ui = dark_img.clone();
         let light_ui = light_img.clone();
         glib::timeout_add_local(Duration::from_millis(16), move || match rx.try_recv() {
             Ok((cur_dec, dark_dec, light_dec)) => {
-                apply_image_or_fallback(&preview_ui, cur_dec);
+                if *shown.borrow() == current_wp {
+                    apply_image_or_fallback(&preview_ui, cur_dec);
+                }
                 apply_image_or_fallback(&dark_ui, dark_dec);
                 apply_image_or_fallback(&light_ui, light_dec);
                 glib::ControlFlow::Break
@@ -234,15 +250,14 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
         });
     }
 
-    // ── Card 3: Custom Image ────────────────────────────────────────────────
+    // ── Custom Image ────────────────────────────────────────────────
     // Uses a lightweight Button + on-click FileChooserDialog instead of GtkFileChooserButton
     // to avoid ~100 ms of eager GVfs/portal initialization on page creation.
-    let custom_card = make_card("Custom Image", None);
+    let custom_card = make_section("Custom image", None);
     let (choose_row, choose_ctrl) =
         make_setting_row("Image File", "Supports PNG, JPEG, and WebP wallpapers.");
 
-    let choose_btn = Button::with_label("Choose Image…");
-    choose_btn.style_context().add_class("kanso-btn-secondary");
+    let choose_btn = kanso_ui::button("Choose Image…", kanso_ui::Action::Secondary);
     choose_ctrl.pack_start(&choose_btn, false, false, 0);
     custom_card.pack_start(&choose_row, false, false, 0);
     body.pack_start(&custom_card, false, false, 0);
@@ -289,6 +304,9 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
                 *shown_wp.borrow_mut() = latest.clone();
                 active_name.set_text(&wallpaper_display_name(&latest));
                 active_path.set_text(&latest.display().to_string());
+                active_path.set_tooltip_text(Some(&latest.to_string_lossy()));
+                mark_current(&latest);
+                status_lbl.hide();
                 load_scaled_image_async(&preview_img, &latest, 256, 144);
             }
         })
@@ -306,30 +324,25 @@ pub fn build_wallpaper_page(paths: KansoPaths) -> BuiltPage {
     .with_anchor("custom", &custom_card)
 }
 
-fn build_wallpaper_tile(
-    label: &str,
-    wp_path: &Path,
-    on_apply: Rc<dyn Fn(&Path)>,
-) -> (Button, Image) {
-    let btn = Button::new();
-    btn.style_context().add_class("kanso-wallpaper-tile");
+fn build_wallpaper_tile(label: &str) -> (Button, Image) {
+    let btn = kanso_ui::styled(Button::new(), "ku-choice kanso-wallpaper-tile");
+    kanso_ui::focus::side_mark(&btn);
+    if let Some(a) = btn.accessible() {
+        a.set_name(label);
+    }
 
     let vbox = GtkBox::new(Orientation::Vertical, 8);
     let img = Image::new();
     img.set_size_request(196, 110);
     let lbl = Label::new(Some(label));
     lbl.set_halign(Align::Center);
-    lbl.style_context().add_class("kanso-body-strong");
+    lbl.style_context().add_class("kanso-body-medium");
     lbl.style_context().add_class("kanso-setting-title");
 
     vbox.pack_start(&img, false, false, 0);
     vbox.pack_start(&lbl, false, false, 0);
     btn.add(&vbox);
 
-    let target = wp_path.to_path_buf();
-    btn.connect_clicked(move |_| {
-        on_apply(&target);
-    });
     (btn, img)
 }
 

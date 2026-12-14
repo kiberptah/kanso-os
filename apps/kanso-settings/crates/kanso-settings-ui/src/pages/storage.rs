@@ -1,11 +1,11 @@
 use crate::pages::{
-    make_card, make_page_scaffold_with_undo, make_setting_row, schedule_refocus_own_window,
+    make_page_scaffold_with_undo, make_section, make_setting_row, schedule_refocus_own_window,
     BuiltPage, PageUndoHandle, UndoFooter,
 };
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
-use gtk::{Align, Box as GtkBox, Button, Entry, IconSize, Image, Label, Orientation, Switch};
+use gtk::{Align, Box as GtkBox, Button, IconSize, Image, Label, Orientation};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::storage::{
@@ -225,7 +225,7 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     title.set_halign(Align::Start);
     title.set_xalign(0.0);
     title.set_ellipsize(pango::EllipsizeMode::End);
-    title.style_context().add_class("kanso-body-strong");
+    title.style_context().add_class("kanso-body-lg");
     title_line.pack_start(&title, false, false, 0);
 
     title_line.pack_start(
@@ -299,13 +299,8 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
 
     if drive.is_connected && drive.is_mounted() {
         if let Some(mp) = drive.mountpoint.clone() {
-            let open_btn = Button::new();
-            open_btn.set_image(Some(&Image::from_icon_name(
-                Some("folder-open-symbolic"),
-                IconSize::Button,
-            )));
-            open_btn.set_tooltip_text(Some("Open in Thunar"));
-            open_btn.style_context().add_class("kanso-icon-btn-sm");
+            let open_btn = kanso_ui::icon_button("folder-open-symbolic", "Open in Thunar");
+            open_btn.style_context().add_class("ku-compact");
             let footer = refs.footer.clone();
             open_btn.connect_clicked(move |_| {
                 if let Err(err) = open_mountpoint_in_file_manager(&mp) {
@@ -315,17 +310,15 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
             actions.pack_start(&open_btn, false, false, 0);
         }
 
-        let eject_btn = Button::new();
-        eject_btn.set_image(Some(&Image::from_icon_name(
-            Some("media-eject-symbolic"),
-            IconSize::Button,
-        )));
-        eject_btn.set_tooltip_text(Some(if drive.is_external {
-            "Safely eject and power off"
-        } else {
-            "Safely unmount"
-        }));
-        eject_btn.style_context().add_class("kanso-icon-btn-sm");
+        let eject_btn = kanso_ui::icon_button(
+            "media-eject-symbolic",
+            if drive.is_external {
+                "Safely eject and power off"
+            } else {
+                "Safely unmount"
+            },
+        );
+        eject_btn.style_context().add_class("ku-compact");
         let refs_c = refs.clone();
         let drive_c = drive.clone();
         eject_btn.connect_clicked(move |btn| {
@@ -355,8 +348,7 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
         });
         actions.pack_start(&eject_btn, false, false, 0);
     } else if drive.is_connected && !drive.is_encrypted {
-        let mount_btn = Button::with_label("Mount");
-        mount_btn.style_context().add_class("kanso-btn-secondary");
+        let mount_btn = kanso_ui::button("Mount", kanso_ui::Action::Secondary);
         let refs_c = refs.clone();
         let drive_c = drive.clone();
         mount_btn.connect_clicked(move |btn| {
@@ -389,7 +381,7 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     if drive.is_pinned() {
         let unpin_btn = Button::with_label("Unpin");
         unpin_btn.set_tooltip_text(Some("Remove permanent /mnt mount entry"));
-        unpin_btn.style_context().add_class("kanso-btn-secondary");
+        kanso_ui::set_action(&unpin_btn, kanso_ui::Action::Secondary);
         let refs_c = refs.clone();
         let uuid = drive.uuid.clone();
         let name = drive.display_name();
@@ -428,7 +420,7 @@ fn build_drive_row(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
         pin_btn.set_tooltip_text(Some(
             "Lock this drive to a permanent /mnt/<Name> path at boot",
         ));
-        pin_btn.style_context().add_class("kanso-btn-secondary");
+        kanso_ui::set_action(&pin_btn, kanso_ui::Action::Secondary);
 
         let drawer = build_pin_drawer(refs, drive);
         drawer.set_no_show_all(true);
@@ -469,7 +461,7 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     heading.set_halign(Align::Start);
     heading.set_xalign(0.0);
     heading.set_line_wrap(true);
-    heading.style_context().add_class("kanso-body-strong");
+    heading.style_context().add_class("kanso-body-lg");
     drawer.pack_start(&heading, false, false, 0);
 
     let note = Label::new(Some(
@@ -490,7 +482,7 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     prefix.style_context().add_class("kanso-muted");
     input_row.pack_start(&prefix, false, false, 0);
 
-    let entry = Entry::new();
+    let entry = kanso_ui::entry();
     entry.set_text(&suggested);
     entry.set_width_chars(18);
     entry.set_hexpand(true);
@@ -516,10 +508,11 @@ fn build_pin_drawer(refs: &Rc<StorageUiRefs>, drive: &StorageDrive) -> GtkBox {
     drawer.pack_start(&err_lbl, false, false, 0);
 
     let btn_row = GtkBox::new(Orientation::Horizontal, 8);
-    let cancel_btn = Button::with_label("Cancel");
-    cancel_btn.style_context().add_class("kanso-btn-secondary");
-    let confirm_btn = Button::with_label(&format!("Pin to /mnt/{suggested}"));
-    confirm_btn.style_context().add_class("kanso-btn-primary");
+    let cancel_btn = kanso_ui::button("Cancel", kanso_ui::Action::Secondary);
+    let confirm_btn = kanso_ui::button(
+        &format!("Pin to /mnt/{suggested}"),
+        kanso_ui::Action::Primary,
+    );
     btn_row.pack_end(&confirm_btn, false, false, 0);
     btn_row.pack_end(&cancel_btn, false, false, 0);
     drawer.pack_start(&btn_row, false, false, 2);
@@ -643,8 +636,11 @@ fn summarize_remount_report(report: &RemountReport, quick_removal: bool) -> (boo
 pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Storage & Drives",
-        "Configure automatic mounting for external HDDs/SSDs, Windows-like Quick Removal safety, and permanent pinned mount paths.",
-        "External drive settings sync live to kanso-automount.service.",
+        &[
+            ("External drives", "storage#behavior"),
+            ("Connected and pinned drives", "storage#drives"),
+        ],
+        "New settings apply the next time a drive is mounted.",
     );
 
     let initial_cfg = load_storage_config(&paths);
@@ -666,27 +662,25 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         })
     };
 
-    // ── Card 1: External Drive Behavior ─────────────────────────────────────
-    let behavior_card = make_card(
-        "External Drive Behavior",
-        Some("Controls plug-and-play USB HDDs, external SSDs, flash drives, and SD cards. Internal disks and encrypted volumes are never auto-mounted."),
+    // ── External Drive Behavior ─────────────────────────────────────
+    let behavior_card = make_section(
+        "External drives",
+        Some("Internal and encrypted drives are excluded from automatic mounting."),
     );
 
     let (am_row, am_ctrl) = make_setting_row(
         "Auto-mount external drives",
-        "Automatically mount external drives at login and when plugged in while unlocked. Drives plugged in while the screen is locked are skipped.",
+        "Mount at login or when connected while the screen is unlocked.",
     );
-    let auto_mount_sw = Switch::new();
-    auto_mount_sw.set_active(initial_cfg.auto_mount);
+    let auto_mount_sw = kanso_ui::settings::toggle(initial_cfg.auto_mount);
     am_ctrl.pack_start(&auto_mount_sw, false, false, 0);
     behavior_card.pack_start(&am_row, false, false, 0);
 
     let (qr_row, qr_ctrl) = make_setting_row(
-        "Quick Removal (External Drives)",
-        "Applies to external drives only: uses flush on FAT32 and 1s commits (dirsync, commit=1) on ext4/Btrfs. exFAT and NTFS drives should still be safely ejected after writes (especially NTFS, where kernel ntfs3 refuses dirty volumes after surprise unplug). Turn off for Better Performance (full async write caching — always eject first).",
+        "Quick removal",
+        "Write changes more frequently on FAT32, ext4 and Btrfs. Always eject exFAT and NTFS drives first. With quick removal off, eject every drive before unplugging.",
     );
-    let quick_removal_sw = Switch::new();
-    quick_removal_sw.set_active(initial_cfg.quick_removal);
+    let quick_removal_sw = kanso_ui::settings::toggle(initial_cfg.quick_removal);
     qr_ctrl.pack_start(&quick_removal_sw, false, false, 0);
     behavior_card.pack_start(&qr_row, false, false, 0);
 
@@ -716,12 +710,8 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     remount_banner.pack_start(&remount_top, false, false, 0);
 
     let remount_btns = GtkBox::new(Orientation::Horizontal, 8);
-    let remount_later_btn = Button::with_label("Later");
-    remount_later_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
-    let remount_btn = Button::with_label("Remount Connected Drives");
-    remount_btn.style_context().add_class("kanso-btn-primary");
+    let remount_later_btn = kanso_ui::button("Later", kanso_ui::Action::Secondary);
+    let remount_btn = kanso_ui::button("Remount Connected Drives", kanso_ui::Action::Primary);
     remount_btns.pack_end(&remount_btn, false, false, 0);
     remount_btns.pack_end(&remount_later_btn, false, false, 0);
     remount_banner.pack_start(&remount_btns, false, false, 0);
@@ -731,69 +721,27 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     let meta_bar = GtkBox::new(Orientation::Horizontal, 8);
     let service_badge = make_pill("Checking Automounter…", "kanso-badge-neutral");
     meta_bar.pack_start(&service_badge, false, false, 0);
-    let reset_btn = Button::with_label("Reset Defaults");
-    reset_btn.style_context().add_class("kanso-btn-secondary");
+    let reset_btn = kanso_ui::button("Reset Defaults", kanso_ui::Action::Secondary);
     meta_bar.pack_end(&reset_btn, false, false, 0);
     behavior_card.pack_start(&meta_bar, false, false, 2);
 
     body.pack_start(&behavior_card, false, false, 0);
 
-    // ── Card 2: Connected & Pinned Drives ───────────────────────────────────
-    let drives_card = make_card("Connected & Pinned Drives", None);
+    // ── Connected & Pinned Drives ───────────────────────────────────
+    let drives_card = make_section("Connected and pinned drives", None);
 
-    let header_bar = GtkBox::new(Orientation::Horizontal, 8);
-    let drives_sub = Label::new(Some(
-        "Browse, mount, safely eject, or pin dedicated drives to a permanent /mnt/<Name> path.",
-    ));
-    drives_sub.set_halign(Align::Start);
-    drives_sub.set_xalign(0.0);
-    drives_sub.set_line_wrap(true);
-    drives_sub.style_context().add_class("kanso-caption");
-    drives_sub.style_context().add_class("kanso-muted");
-    header_bar.pack_start(&drives_sub, true, true, 0);
-
-    let refresh_btn = Button::new();
-    let refresh_inner = GtkBox::new(Orientation::Horizontal, 5);
-    refresh_inner.pack_start(
-        &Image::from_icon_name(Some("view-refresh-symbolic"), IconSize::Menu),
-        false,
-        false,
+    let header_bar = kanso_ui::row();
+    header_bar.pack_start(
+        &kanso_ui::supporting(
+            "Pin a drive to keep the same folder under /mnt each time you connect it.",
+        ),
+        true,
+        true,
         0,
     );
-    refresh_inner.pack_start(&Label::new(Some("Refresh")), false, false, 0);
-    refresh_btn.add(&refresh_inner);
-    refresh_btn.style_context().add_class("kanso-btn-secondary");
-    header_bar.pack_end(&refresh_btn, false, false, 0);
-    drives_card.pack_start(&header_bar, false, false, 0);
-
-    // Plain-language explanation of Pinning
-    let pin_explain = GtkBox::new(Orientation::Vertical, 4);
-    pin_explain.style_context().add_class("kanso-info-banner");
-    let pin_exp_head = GtkBox::new(Orientation::Horizontal, 6);
-    pin_exp_head.pack_start(
-        &Image::from_icon_name(Some("view-pin-symbolic"), IconSize::Menu),
-        false,
-        false,
-        0,
-    );
-    let pin_exp_title = Label::new(Some("What does Pinning a drive do?"));
-    pin_exp_title.set_halign(Align::Start);
-    pin_exp_title.set_xalign(0.0);
-    pin_exp_title.style_context().add_class("kanso-body-strong");
-    pin_exp_head.pack_start(&pin_exp_title, false, false, 0);
-    pin_explain.pack_start(&pin_exp_head, false, false, 0);
-
-    let pin_exp_body = Label::new(Some(
-        "By default, external drives auto-mount at /run/media/<user>/<Label> and disappear cleanly when ejected — ideal for everyday USB sticks.\n\
-         Pinning locks a dedicated drive (such as a Steam library, backup HDD, or project SSD) to a guaranteed permanent path (/mnt/<Name>) at boot so apps never break from label collisions or login timing. If unplugged, boot won't stall and the empty folder is write-protected so apps can't fill your OS drive.",
-    ));
-    pin_exp_body.set_halign(Align::Start);
-    pin_exp_body.set_xalign(0.0);
-    pin_exp_body.set_line_wrap(true);
-    pin_exp_body.style_context().add_class("kanso-caption");
-    pin_exp_body.style_context().add_class("kanso-muted");
-    pin_explain.pack_start(&pin_exp_body, false, false, 0);
-    drives_card.pack_start(&pin_explain, false, false, 0);
+    let refresh_btn = kanso_ui::icon_button("view-refresh-symbolic", "Refresh drives");
+    header_bar.add(&refresh_btn);
+    drives_card.add(&header_bar);
 
     let drives_box = GtkBox::new(Orientation::Vertical, 8);
     let loading_lbl = Label::new(Some("Scanning connected drives..."));
@@ -810,7 +758,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     let int_title = Label::new(Some("Other Internal Data Drives"));
     int_title.set_halign(Align::Start);
     int_title.set_xalign(0.0);
-    int_title.style_context().add_class("kanso-body-strong");
+    int_title.style_context().add_class("kanso-body-lg");
     internal_section.pack_start(&int_title, false, false, 0);
 
     let int_sub = Label::new(Some(

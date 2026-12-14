@@ -1,16 +1,16 @@
 use crate::layer_shell;
 use crate::pages::{
-    add_card_separator, bind_setting_label_highlight, make_card, make_page_scaffold_with_undo,
-    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
-    PageUndoHandle, UndoFooter,
+    bind_setting_label_highlight, make_page_scaffold_with_undo, make_section, make_setting_row,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
+    UndoFooter,
 };
 use gtk::cairo::{Context, FontSlant, FontWeight};
 use gtk::gdk::{Cursor, Display as GdkDisplay, EventMask, Monitor, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, Dialog, DialogFlags, DrawingArea, FlowBox, Label, Orientation,
-    ResponseType, SelectionMode, Switch, Window, WindowType,
+    Align, Box as GtkBox, Button, DrawingArea, FlowBox, Label, Orientation, SelectionMode, Switch,
+    Window, WindowType,
 };
 use kanso_settings_core::displays::{
     apply_display_layout, apply_topology_preset, attach_and_normalize_after_drop,
@@ -111,8 +111,12 @@ type RefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Displays",
-        "Arrange monitors, configure resolution, refresh rate, HiDPI scaling, orientation, and Variable Refresh Rate.",
-        "Edit your display layout and click Apply to test safely with a 15-second revert timer.",
+        &[
+            ("Arrangement", "displays#arrangement"),
+            ("Selected display", "displays#display"),
+            ("Scaling and profiles", "displays#profiles"),
+        ],
+        "Apply changes to preview your layout for 15 seconds.",
     );
 
     let initial_prefs = load_display_preferences(&paths);
@@ -146,22 +150,18 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     pending_bar
         .style_context()
         .add_class("kanso-display-pending-bar");
-    let pending_label = Label::new(Some(
-        "Pending display changes — click Apply to preview with automatic 15s revert protection.",
-    ));
+    let pending_label = Label::new(Some("Preview changes for 15 seconds before saving."));
     pending_label.set_halign(Align::Start);
     pending_label.set_xalign(0.0);
     pending_label.set_hexpand(true);
     pending_label.set_line_wrap(true);
-    pending_label.style_context().add_class("kanso-body-strong");
+    pending_label.style_context().add_class("kanso-body-lg");
     pending_label
         .style_context()
         .add_class("kanso-setting-title");
 
-    let discard_btn = Button::with_label("Discard");
-    discard_btn.style_context().add_class("kanso-btn-secondary");
-    let apply_btn = Button::with_label("Apply Changes");
-    apply_btn.style_context().add_class("kanso-btn-primary");
+    let discard_btn = kanso_ui::button("Discard", kanso_ui::Action::Secondary);
+    let apply_btn = kanso_ui::button("Apply Changes", kanso_ui::Action::Primary);
 
     pending_bar.pack_start(&pending_label, true, true, 0);
     pending_bar.pack_end(&apply_btn, false, false, 0);
@@ -169,7 +169,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     body.pack_start(&pending_bar, false, false, 0);
 
     // ── Error / Empty Notice Box ────────────────────────────────────────────
-    let empty_notice_box = make_card("Display Connection", None);
+    let empty_notice_box = make_section("Display connection", None);
     let empty_notice_lbl = Label::new(None);
     empty_notice_lbl.set_halign(Align::Start);
     empty_notice_lbl.set_xalign(0.0);
@@ -179,47 +179,37 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     empty_notice_box.pack_start(&empty_notice_lbl, false, false, 0);
     body.pack_start(&empty_notice_box, false, false, 0);
 
-    // ── Card 1: Arrangement Canvas ──────────────────────────────────────────
+    // ── Arrangement Canvas ──────────────────────────────────────────
     let arrange_card = GtkBox::new(Orientation::Vertical, 10);
-    arrange_card.style_context().add_class("kanso-card");
+    arrange_card.style_context().add_class("ku-section");
 
     let arrange_hdr = GtkBox::new(Orientation::Horizontal, 8);
     let arrange_title_col = GtkBox::new(Orientation::Vertical, 2);
-    let arrange_title = Label::new(Some("Display Arrangement"));
+    let arrange_title = Label::new(Some("Display arrangement"));
     arrange_title.set_halign(Align::Start);
     arrange_title.set_xalign(0.0);
     arrange_title.set_line_wrap(true);
-    arrange_title.style_context().add_class("kanso-subheading");
-    arrange_title.style_context().add_class("kanso-card-title");
-    let arrange_sub = Label::new(Some(
-        "Click a display to configure it, or drag monitors to arrange their relative positions.",
-    ));
+    arrange_title.style_context().add_class("kanso-subtitle");
+    let arrange_sub = Label::new(Some("Select a display to edit it. Drag to rearrange."));
     arrange_sub.set_halign(Align::Start);
     arrange_sub.set_xalign(0.0);
     arrange_sub.set_line_wrap(true);
-    arrange_sub.style_context().add_class("kanso-caption");
+    arrange_sub.style_context().add_class("kanso-body");
     arrange_sub.style_context().add_class("kanso-muted");
     arrange_title_col.pack_start(&arrange_title, false, false, 0);
     arrange_title_col.pack_start(&arrange_sub, false, false, 0);
 
-    let identify_btn = Button::with_label("Identify");
-    identify_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let identify_btn = kanso_ui::button("Identify", kanso_ui::Action::Secondary);
     identify_btn.set_valign(Align::Center);
     identify_btn.set_tooltip_text(Some("Show display numbers on each active monitor"));
 
-    let auto_scale_btn = Button::with_label("Auto-Scale");
-    auto_scale_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let auto_scale_btn = kanso_ui::button("Auto-Scale", kanso_ui::Action::Secondary);
     auto_scale_btn.set_valign(Align::Center);
     auto_scale_btn.set_tooltip_text(Some(
         "Apply recommended HiDPI scale computed from each display's EDID panel size and resolution",
     ));
 
-    let refresh_btn = Button::with_label("Refresh");
-    refresh_btn.style_context().add_class("kanso-btn-secondary");
+    let refresh_btn = kanso_ui::button("Refresh", kanso_ui::Action::Secondary);
     refresh_btn.set_valign(Align::Center);
 
     arrange_hdr.pack_start(&arrange_title_col, true, true, 0);
@@ -266,17 +256,16 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&arrange_card, false, false, 0);
 
-    // ── Card 2: Selected Display Settings ───────────────────────────────────
+    // ── Selected Display Settings ───────────────────────────────────
     let detail_card = GtkBox::new(Orientation::Vertical, 10);
-    detail_card.style_context().add_class("kanso-card");
+    detail_card.style_context().add_class("ku-section");
 
     let detail_hdr = GtkBox::new(Orientation::Vertical, 2);
     let detail_title = Label::new(Some("Selected Display"));
     detail_title.set_halign(Align::Start);
     detail_title.set_xalign(0.0);
     detail_title.set_line_wrap(true);
-    detail_title.style_context().add_class("kanso-subheading");
-    detail_title.style_context().add_class("kanso-card-title");
+    detail_title.style_context().add_class("kanso-subtitle");
     let detail_subtitle = Label::new(None);
     detail_subtitle.set_halign(Align::Start);
     detail_subtitle.set_xalign(0.0);
@@ -288,28 +277,20 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     detail_card.pack_start(&detail_hdr, false, false, 0);
 
     // Enable Display switch
-    let enabled_row = GtkBox::new(Orientation::Horizontal, 12);
-    let enabled_txt = GtkBox::new(Orientation::Vertical, 2);
-    enabled_txt.set_hexpand(true);
-    let enabled_lbl = Label::new(Some("Enable Display"));
-    enabled_lbl.set_halign(Align::Start);
-    enabled_lbl.set_xalign(0.0);
-    enabled_lbl.set_line_wrap(true);
-    enabled_lbl.style_context().add_class("kanso-body-strong");
-    enabled_lbl.style_context().add_class("kanso-setting-title");
-    let enabled_desc = Label::new(Some("Turn this display output on or off."));
-    enabled_desc.set_halign(Align::Start);
-    enabled_desc.set_xalign(0.0);
-    enabled_desc.set_line_wrap(true);
-    enabled_desc.style_context().add_class("kanso-caption");
-    enabled_desc.style_context().add_class("kanso-muted");
-    enabled_txt.pack_start(&enabled_lbl, false, false, 0);
-    enabled_txt.pack_start(&enabled_desc, false, false, 0);
-    let enabled_switch = Switch::new();
+    let enabled_row = kanso_ui::row();
+    let enabled_text = kanso_ui::column(3);
+    let enabled_lbl = kanso_ui::label("Enable display", "kanso-body-lg kanso-setting-title");
+    let enabled_desc = kanso_ui::supporting("");
+    enabled_text.add(&enabled_lbl);
+    enabled_text.add(&enabled_desc);
+    enabled_row.pack_start(&enabled_text, true, true, 0);
+    let enabled_switch = kanso_ui::settings::toggle(false);
     enabled_switch.set_valign(Align::Center);
+    if let Some(a) = enabled_switch.accessible() {
+        a.set_name(&enabled_lbl.text());
+    }
     bind_setting_label_highlight(&enabled_lbl, &enabled_switch);
-    enabled_row.pack_start(&enabled_txt, true, true, 0);
-    enabled_row.pack_end(&enabled_switch, false, false, 0);
+    enabled_row.add(&enabled_switch);
     detail_card.pack_start(&enabled_row, false, false, 0);
 
     // Primary Display row (visible when >= 2 active displays)
@@ -323,13 +304,10 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         .add_class("kanso-caption-strong");
     primary_badge.style_context().add_class("kanso-monospace");
     primary_badge.style_context().add_class("kanso-value-badge");
-    let primary_btn = Button::with_label("Make Primary");
-    primary_btn.style_context().add_class("kanso-btn-secondary");
+    let primary_btn = kanso_ui::button("Make Primary", kanso_ui::Action::Secondary);
     primary_ctrl.pack_start(&primary_badge, false, false, 0);
     primary_ctrl.pack_start(&primary_btn, false, false, 0);
     detail_card.pack_start(&primary_row, false, false, 0);
-
-    add_card_separator(&detail_card);
 
     // Resolution & Refresh Rate
     let (res_row, res_ctrl) = make_setting_row(
@@ -350,13 +328,11 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     hz_ctrl.pack_start(&refresh_dd.button, false, false, 0);
     detail_card.pack_start(&hz_row, false, false, 0);
 
-    add_card_separator(&detail_card);
-
     // Scale section (quick preset pills + editable slider + "Looks like" readout)
     let scale_header = GtkBox::new(Orientation::Vertical, 2);
     let scale_title = Label::new(Some("Scale"));
     scale_title.set_halign(Align::Start);
-    scale_title.style_context().add_class("kanso-body-strong");
+    scale_title.style_context().add_class("kanso-body-lg");
     scale_title.style_context().add_class("kanso-setting-title");
     let scale_desc = Label::new(Some("Recommended: 100% · Looks like 1920 × 1080"));
     scale_desc.set_halign(Align::Start);
@@ -396,8 +372,6 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     )
     .with_default(1.0);
 
-    add_card_separator(&detail_card);
-
     // Orientation
     let (ori_row, ori_ctrl) = make_setting_row(
         "Orientation",
@@ -416,7 +390,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_lbl.set_halign(Align::Start);
     vrr_lbl.set_xalign(0.0);
     vrr_lbl.set_line_wrap(true);
-    vrr_lbl.style_context().add_class("kanso-body-strong");
+    vrr_lbl.style_context().add_class("kanso-body-lg");
     vrr_lbl.style_context().add_class("kanso-setting-title");
     let vrr_desc = Label::new(Some(
         "Enable FreeSync / G-Sync dynamic refresh on supported displays.",
@@ -428,7 +402,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     vrr_desc.style_context().add_class("kanso-muted");
     vrr_txt.pack_start(&vrr_lbl, false, false, 0);
     vrr_txt.pack_start(&vrr_desc, false, false, 0);
-    let vrr_switch = Switch::new();
+    let vrr_switch = kanso_ui::settings::toggle(false);
     vrr_switch.set_valign(Align::Center);
     bind_setting_label_highlight(&vrr_lbl, &vrr_switch);
     vrr_row.pack_start(&vrr_txt, true, true, 0);
@@ -437,7 +411,6 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
 
     // Optional hardware Brightness slider (laptops / sysfs backlight only)
     if let Some(bl) = probe_backlight(&paths) {
-        add_card_separator(&detail_card);
         let bl_slider = EditableSlider::add_row(
             &detail_card,
             "Screen Brightness",
@@ -462,23 +435,20 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&detail_card, false, false, 0);
 
-    // ── Card 3: Automatic Scaling & Hardware Profiles ───────────────────────
-    let sys_card = make_card(
-        "Automatic Scaling & Profiles",
-        Some("Profiles are saved to ~/.config/kanshi/config and applied automatically on login and monitor hotplug."),
+    // ── Automatic Scaling & Hardware Profiles ───────────────────────
+    let sys_card = make_section(
+        "Scaling and profiles",
+        Some("Saved layouts apply at login and when you connect a display."),
     );
 
     let (auto_row, auto_ctrl) = make_setting_row(
         "Automatically Scale New Displays",
         "Apply EDID-recommended HiDPI scaling on login for newly connected monitors without a saved profile.",
     );
-    let auto_scale_switch = Switch::new();
-    auto_scale_switch.set_active(initial_prefs.auto_scale_new_displays);
+    let auto_scale_switch = kanso_ui::settings::toggle(initial_prefs.auto_scale_new_displays);
     auto_scale_switch.set_valign(Align::Center);
     auto_ctrl.pack_start(&auto_scale_switch, false, false, 0);
     sys_card.pack_start(&auto_row, false, false, 0);
-
-    add_card_separator(&sys_card);
 
     let (gpu_row, gpu_ctrl) = make_setting_row("Detected GPU", "");
     let gpu_val_lbl = Label::new(Some("Detecting…"));
@@ -659,9 +629,9 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
             // Pending bar visibility
             let has_pending = layouts_differ(&m.live_heads, &m.draft_heads);
             if has_pending {
-                handles.pending_label.set_text(
-                    "Pending display changes — click Apply to preview with 15s revert protection.",
-                );
+                handles
+                    .pending_label
+                    .set_text("Preview changes for 15 seconds before saving.");
                 handles.pending_bar.show();
             } else {
                 handles.pending_bar.hide();
@@ -678,12 +648,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                     } else {
                         format!("{} · {} (Off)", i + 1, head.short_label())
                     };
-                    let btn = Button::with_label(&pill_lbl);
-                    btn.style_context().add_class("kanso-caption");
-                    btn.style_context().add_class("kanso-display-pill");
-                    if i == sel {
-                        btn.style_context().add_class("kanso-display-pill-active");
-                    }
+                    let btn = super::choice_button(&pill_lbl);
+                    super::set_current(&btn, i == sel);
                     let model_cb = model.clone();
                     let slot_cb = refresh_ui_slot.clone();
                     btn.connect_clicked(move |_| {
@@ -846,12 +812,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
                 } else {
                     format_scale_percent(preset)
                 };
-                let btn = Button::with_label(&lbl);
-                btn.style_context().add_class("kanso-caption");
-                btn.style_context().add_class("kanso-display-pill");
-                if is_cur {
-                    btn.style_context().add_class("kanso-display-pill-active");
-                }
+                let btn = super::choice_button(&lbl);
+                super::set_current(&btn, is_cur);
                 if is_rec {
                     btn.set_tooltip_text(Some("Recommended scale based on EDID panel density"));
                 }
@@ -1429,9 +1391,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
             }
 
             // 3. Present 15-second confirmation dialog with automatic revert protection.
-            let parent_win = btn.toplevel().and_then(|w| w.downcast::<Window>().ok());
             show_keep_or_revert_dialog(
-                parent_win.as_ref(),
+                btn,
                 paths.clone(),
                 model.clone(),
                 history.clone(),
@@ -1509,7 +1470,10 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         });
     }
 
-    // Initial render
+    // Initialize children once. The general page show_all must preserve the
+    // pending, no-display and multiple-display states chosen by refresh_ui.
+    container.show_all();
+    container.set_no_show_all(true);
     refresh_ui();
 
     BuiltPage {
@@ -1530,7 +1494,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
 
 #[allow(clippy::too_many_arguments)]
 fn show_keep_or_revert_dialog(
-    parent: Option<&Window>,
+    opener: &Button,
     paths: KansoPaths,
     model: Rc<RefCell<DisplaysModel>>,
     history: Rc<RefCell<UndoStack<Vec<DisplayHead>>>>,
@@ -1540,92 +1504,50 @@ fn show_keep_or_revert_dialog(
     refresh_ui: Rc<dyn Fn()>,
     footer: UndoFooter,
 ) {
-    let dialog = Dialog::with_buttons(
-        Some("Keep Display Settings?"),
-        parent,
-        DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
-        &[
-            ("Revert Now", ResponseType::Cancel),
-            ("Keep Changes", ResponseType::Accept),
-        ],
-    );
-    dialog.set_resizable(false);
-    dialog.set_default_response(ResponseType::Cancel);
+    let heading = "Keep these display settings?";
+    let card = kanso_ui::dialog::card(true);
+    card.add(&kanso_ui::label(heading, "kanso-subtitle"));
+    let countdown =
+        kanso_ui::supporting(&format!("Reverting in {CONFIRM_REVERT_SECONDS} seconds."));
+    card.add(&countdown);
+    let revert = kanso_ui::button("Revert now", kanso_ui::Action::Secondary);
+    let keep = kanso_ui::button("Keep changes", kanso_ui::Action::Primary);
+    let actions = kanso_ui::row();
+    actions.set_halign(Align::End);
+    actions.add(&revert);
+    actions.add(&keep);
+    card.add(&actions);
 
-    if let Some(keep_w) = dialog.widget_for_response(ResponseType::Accept) {
-        keep_w.style_context().add_class("kanso-btn-primary");
-    }
-    if let Some(revert_w) = dialog.widget_for_response(ResponseType::Cancel) {
-        revert_w.style_context().add_class("kanso-btn-secondary");
-        revert_w.grab_focus();
-    }
-
-    let content = dialog.content_area();
-    content.set_margin_top(16);
-    content.set_margin_bottom(14);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
-    content.set_spacing(8);
-
-    let title = Label::new(Some("Keep these display settings?"));
-    title.set_halign(Align::Start);
-    title.style_context().add_class("kanso-subheading");
-    title.style_context().add_class("kanso-card-title");
-
-    let countdown_lbl = Label::new(Some(&format!(
-        "Changes will automatically revert in {CONFIRM_REVERT_SECONDS} seconds if you don't confirm."
-    )));
-    countdown_lbl.set_halign(Align::Start);
-    countdown_lbl.set_xalign(0.0);
-    countdown_lbl.set_line_wrap(true);
-    countdown_lbl.set_max_width_chars(46);
-    countdown_lbl.style_context().add_class("kanso-caption");
-    countdown_lbl.style_context().add_class("kanso-muted");
-
-    content.pack_start(&title, false, false, 0);
-    content.pack_start(&countdown_lbl, false, false, 0);
-    content.show_all();
-
-    let remaining = Rc::new(Cell::new(CONFIRM_REVERT_SECONDS));
-    let resolved = Rc::new(Cell::new(false));
-    let timer_id: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
-
-    {
-        let remaining = remaining.clone();
-        let resolved = resolved.clone();
-        let countdown_lbl = countdown_lbl.clone();
-        let dialog_weak = dialog.downgrade();
-        let id = glib::timeout_add_seconds_local(1, move || {
-            if resolved.get() {
-                return glib::ControlFlow::Break;
+    // Every exit except an explicit Keep (including Escape, closing the
+    // window, hiding Settings over IPC or timeout) restores the old layout.
+    let confirmed = Rc::new(Cell::new(false));
+    let choice = confirmed.clone();
+    keep.connect_clicked(move |_| choice.set(true));
+    let cancel = revert.downgrade();
+    let accept = keep.clone();
+    let mut remaining = CONFIRM_REVERT_SECONDS;
+    let timer = Rc::new(Cell::new(None::<SourceId>));
+    let pending = timer.clone();
+    timer.set(Some(glib::timeout_add_seconds_local(1, move || {
+        remaining -= 1;
+        if remaining == 0 {
+            pending.take();
+            if let Some(revert) = cancel.upgrade() {
+                accept.set_sensitive(false);
+                revert.emit_clicked();
             }
-            let left = remaining.get().saturating_sub(1);
-            remaining.set(left);
-            if left == 0 {
-                if let Some(dlg) = dialog_weak.upgrade() {
-                    dlg.response(ResponseType::Cancel);
-                }
-                return glib::ControlFlow::Break;
-            }
-            let unit = if left == 1 { "second" } else { "seconds" };
-            countdown_lbl.set_text(&format!(
-                "Changes will automatically revert in {left} {unit} if you don't confirm."
-            ));
-            glib::ControlFlow::Continue
-        });
-        *timer_id.borrow_mut() = Some(id);
-    }
-
-    dialog.connect_response(move |dlg, resp| {
-        if resolved.replace(true) {
-            return;
+            return glib::ControlFlow::Break;
         }
-        if let Some(id) = timer_id.borrow_mut().take() {
+        let unit = if remaining == 1 { "second" } else { "seconds" };
+        countdown.set_text(&format!("Reverting in {remaining} {unit}."));
+        glib::ControlFlow::Continue
+    })));
+
+    card.connect_destroy(move |_| {
+        if let Some(id) = timer.take() {
             id.remove();
         }
-        dlg.close();
-
-        if resp == ResponseType::Accept {
+        if confirmed.get() {
             let live_now = query_live_displays().unwrap_or_else(|_| applied.clone());
             {
                 let mut m = model.borrow_mut();
@@ -1678,8 +1600,15 @@ fn show_keep_or_revert_dialog(
         }
     });
 
-    dialog.show();
-    dialog.present();
+    kanso_ui::dialog::present(
+        opener,
+        heading,
+        &card,
+        &revert,
+        &keep,
+        true,
+        revert.upcast_ref(),
+    );
 }
 
 // ── Identify Displays Layer-Shell Overlays ──────────────────────────────────
@@ -1779,7 +1708,7 @@ fn show_identify_overlays(
         info_col.set_valign(Align::Center);
         let name_lbl = Label::new(Some(&head.short_label()));
         name_lbl.set_halign(Align::Start);
-        name_lbl.style_context().add_class("kanso-subheading");
+        name_lbl.style_context().add_class("kanso-subtitle");
         name_lbl.style_context().add_class("kanso-identify-name");
 
         let (pw, ph) = head.active_pixel_size();
@@ -1793,7 +1722,7 @@ fn show_identify_overlays(
         );
         let meta_lbl = Label::new(Some(&meta));
         meta_lbl.set_halign(Align::Start);
-        meta_lbl.style_context().add_class("kanso-micro");
+        meta_lbl.style_context().add_class("kanso-caption");
         meta_lbl.style_context().add_class("kanso-identify-meta");
 
         info_col.pack_start(&name_lbl, false, false, 0);

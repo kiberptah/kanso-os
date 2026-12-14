@@ -1,5 +1,5 @@
 use crate::pages::{
-    bind_setting_label_highlight, disable_scroll_wheel, make_card, make_page_scaffold_with_undo,
+    bind_setting_label_highlight, disable_scroll_wheel, make_page_scaffold_with_undo, make_section,
     make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
     PageUndoHandle,
 };
@@ -7,7 +7,7 @@ use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, LinearGradie
 use gtk::gdk::{EventMask, RGBA};
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Switch};
+use gtk::{Align, Box as GtkBox, DrawingArea, Label, Orientation, Switch};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::input::{
     apply_input_config, eval_mouse_curve, linear_ramp_speed_multiplier, load_input_config,
@@ -28,8 +28,7 @@ const PLOT_SAMPLES: usize = 96;
 
 struct CurveOptionWidget {
     curve: MouseAccelCurve,
-    button: Button,
-    radio_dot: DrawingArea,
+    button: gtk::RadioButton,
 }
 
 struct InputHandles {
@@ -62,7 +61,11 @@ struct InputHandles {
 pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Input",
-        "Configure Mouse sensitivity, acceleration curves, scrolling, Touchpad gestures, and Keyboard repeat — applied live to Wayfire.",
+        &[
+            ("Mouse", "input#mouse"),
+            ("Touchpad", "input#touchpad"),
+            ("Keyboard", "input#keyboard"),
+        ],
         "Changes to mouse, touchpad, and keyboard apply live.",
     );
 
@@ -167,16 +170,13 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let initial = state.borrow().clone();
     let defaults = InputConfig::default();
 
-    // ── Card 1: Mouse ───────────────────────────────────────────────────────
-    let mouse_card = make_card(
-        "Mouse",
-        Some("Adjust pointer sensitivity, acceleration curve, wheel scroll speed, and button behavior via libinput."),
-    );
+    // ── Mouse ───────────────────────────────────────────────────────
+    let mouse_card = make_section("Mouse", None);
 
     let mouse_speed = EditableSlider::add_row(
         &mouse_card,
         "Pointer Sensitivity (Speed)",
-        "Pointer speed adjustment from -1.00 (slowest) to +1.00 (fastest); +0.10 is Kanso default.",
+        "Move right for a faster pointer.",
         -1.0,
         1.0,
         0.05,
@@ -192,17 +192,15 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     let curve_header = GtkBox::new(Orientation::Vertical, 2);
     let curve_heading = Label::new(Some("Acceleration Curve"));
     curve_heading.set_halign(Align::Start);
-    curve_heading.style_context().add_class("kanso-body-strong");
+    curve_heading.style_context().add_class("kanso-body-lg");
     curve_heading
         .style_context()
         .add_class("kanso-setting-title");
-    let curve_desc = Label::new(Some(
-        "Select a libinput pointer acceleration curve and move your mouse to see the live modifier along the curve.",
-    ));
+    let curve_desc = Label::new(Some("Move the mouse to preview the curve."));
     curve_desc.set_halign(Align::Start);
     curve_desc.set_xalign(0.0);
     curve_desc.set_line_wrap(true);
-    curve_desc.style_context().add_class("kanso-caption");
+    curve_desc.style_context().add_class("kanso-body");
     curve_desc.style_context().add_class("kanso-muted");
     curve_header.pack_start(&curve_heading, false, false, 0);
     curve_header.pack_start(&curve_desc, false, false, 0);
@@ -347,53 +345,16 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
 
     let mut mouse_curve_options = Vec::with_capacity(MouseAccelCurve::ALL.len());
     for curve in MouseAccelCurve::ALL {
-        let btn = Button::new();
-        btn.set_hexpand(true);
-        btn.style_context().add_class("kanso-curve-option");
-        if curve == initial.mouse_accel_profile {
-            btn.style_context().add_class("kanso-curve-option-active");
-        }
+        let text = kanso_ui::column(2);
+        text.add(&kanso_ui::label(curve.name(), "kanso-body-lg"));
+        text.add(&kanso_ui::supporting(curve.subtitle()));
+        let peer = mouse_curve_options
+            .first()
+            .map(|opt: &CurveOptionWidget| &opt.button);
+        let btn = kanso_ui::radio_row(curve.name(), &text, peer);
+        btn.set_active(curve == initial.mouse_accel_profile);
         btn.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
         disable_scroll_wheel(&btn);
-
-        let inner = GtkBox::new(Orientation::Horizontal, 10);
-        inner.set_hexpand(true);
-
-        let radio_dot = DrawingArea::new();
-        radio_dot.set_size_request(16, 16);
-        radio_dot.set_valign(Align::Center);
-        {
-            let state = state.clone();
-            radio_dot.connect_draw(move |da, cr| {
-                let selected = state.borrow().mouse_accel_profile == curve;
-                draw_radio_dot(da, cr, selected);
-                glib::Propagation::Proceed
-            });
-        }
-
-        let text_col = GtkBox::new(Orientation::Vertical, 1);
-        text_col.set_hexpand(true);
-        text_col.set_valign(Align::Center);
-
-        let name_lbl = Label::new(Some(curve.name()));
-        name_lbl.set_halign(Align::Start);
-        name_lbl.set_xalign(0.0);
-        name_lbl.style_context().add_class("kanso-body-strong");
-        name_lbl.style_context().add_class("kanso-curve-title");
-
-        let sub_lbl = Label::new(Some(curve.subtitle()));
-        sub_lbl.set_halign(Align::Start);
-        sub_lbl.set_xalign(0.0);
-        sub_lbl.set_line_wrap(true);
-        sub_lbl.style_context().add_class("kanso-micro");
-        sub_lbl.style_context().add_class("kanso-curve-subtitle");
-
-        text_col.pack_start(&name_lbl, false, false, 0);
-        text_col.pack_start(&sub_lbl, false, false, 0);
-
-        inner.pack_start(&radio_dot, false, false, 0);
-        inner.pack_start(&text_col, true, true, 0);
-        btn.add(&inner);
 
         // Hover comparison preview on the 2D plot
         {
@@ -418,11 +379,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         }
 
         selector_col.pack_start(&btn, false, false, 0);
-        mouse_curve_options.push(CurveOptionWidget {
-            curve,
-            button: btn,
-            radio_dot,
-        });
+        mouse_curve_options.push(CurveOptionWidget { curve, button: btn });
     }
 
     curve_split.pack_start(&selector_col, true, true, 0);
@@ -490,17 +447,13 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     .with_default(defaults.cursor_size as f64);
 
     let mouse_footer = GtkBox::new(Orientation::Horizontal, 10);
-    let reset_btn = Button::with_label("Reset Input Defaults");
-    reset_btn.style_context().add_class("kanso-btn-secondary");
+    let reset_btn = kanso_ui::button("Reset Input Defaults", kanso_ui::Action::Secondary);
     mouse_footer.pack_end(&reset_btn, false, false, 0);
     mouse_card.pack_start(&mouse_footer, false, false, 4);
     body.pack_start(&mouse_card, false, false, 0);
 
-    // ── Card 2: Touchpad ────────────────────────────────────────────────────
-    let tp_card = make_card(
-        "Touchpad",
-        Some("Laptop touchpad speed, scrolling, tap gestures, and palm rejection."),
-    );
+    // ── Touchpad ────────────────────────────────────────────────────
+    let tp_card = make_section("Touchpad", None);
 
     let tp_speed = EditableSlider::add_row(
         &tp_card,
@@ -564,11 +517,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     );
     body.pack_start(&tp_card, false, false, 0);
 
-    // ── Card 3: Keyboard ────────────────────────────────────────────────────
-    let kb_card = make_card(
-        "Keyboard",
-        Some("Key repeat timing, startup NumLock state, and quick access to keyboard layouts."),
-    );
+    // ── Keyboard ────────────────────────────────────────────────────
+    let kb_card = make_section("Keyboard", None);
 
     let kb_delay = EditableSlider::add_row(
         &kb_card,
@@ -617,10 +567,7 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
     kb_lang_summary
         .style_context()
         .add_class("kanso-value-badge");
-    let open_lang_btn = Button::with_label("Configure…");
-    open_lang_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let open_lang_btn = kanso_ui::button("Configure…", kanso_ui::Action::Secondary);
     open_lang_btn.connect_clicked(|_| {
         crate::window::navigate_to_page("language#keyboard");
     });
@@ -853,8 +800,8 @@ pub fn build_input_page(paths: KansoPaths) -> BuiltPage {
         let handles_ref = handles.clone();
         let schedule = schedule_live_apply.clone();
         let record = record_history_now.clone();
-        opt.button.connect_clicked(move |_| {
-            if suppress.get() {
+        opt.button.connect_toggled(move |radio| {
+            if !radio.is_active() || suppress.get() {
                 return;
             }
             if state.borrow().mouse_accel_profile == curve {
@@ -1031,32 +978,6 @@ fn lookup_theme_rgba(da: &DrawingArea, token: &str, fallback: (f64, f64, f64, f6
     da.style_context()
         .lookup_color(token)
         .unwrap_or_else(|| RGBA::new(fallback.0, fallback.1, fallback.2, fallback.3))
-}
-
-fn draw_radio_dot(da: &DrawingArea, cr: &Context, selected: bool) {
-    let a = da.allocation();
-    let cx = a.width() as f64 / 2.0;
-    let cy = a.height() as f64 / 2.0;
-    let radius = (a.width().min(a.height()) as f64 / 2.0 - 1.5).max(3.0);
-
-    let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
-    let accent_fg = lookup_theme_rgba(da, "kanso_accent_fg", (1.0, 1.0, 1.0, 1.0));
-    let edge = lookup_theme_rgba(da, "kanso_control_edge", (0.62, 0.62, 0.62, 1.0));
-
-    if selected {
-        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.0);
-        let _ = cr.fill();
-
-        cr.arc(cx, cy, radius * 0.42, 0.0, 2.0 * PI);
-        cr.set_source_rgba(accent_fg.red(), accent_fg.green(), accent_fg.blue(), 1.0);
-        let _ = cr.fill();
-    } else {
-        cr.arc(cx, cy, radius - 0.5, 0.0, 2.0 * PI);
-        cr.set_source_rgba(edge.red(), edge.green(), edge.blue(), edge.alpha());
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
-    }
 }
 
 fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -1385,21 +1306,16 @@ fn draw_accel_curve_plot(
 
 fn sync_curve_selector(h: &InputHandles, active: MouseAccelCurve) {
     for opt in &h.mouse_curve_options {
-        let ctx = opt.button.style_context();
         if opt.curve == active {
-            ctx.add_class("kanso-curve-option-active");
-        } else {
-            ctx.remove_class("kanso-curve-option-active");
+            opt.button.set_active(true);
         }
-        opt.radio_dot.queue_draw();
     }
     h.curve_plot.queue_draw();
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
     let (row, ctrl) = make_setting_row(title, description);
-    let sw = Switch::new();
-    sw.set_active(initial);
+    let sw = kanso_ui::settings::toggle(initial);
     ctrl.pack_start(&sw, false, false, 0);
     card.pack_start(&row, false, false, 0);
     sw

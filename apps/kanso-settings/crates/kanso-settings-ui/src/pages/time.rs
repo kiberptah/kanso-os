@@ -1,10 +1,10 @@
 use crate::pages::{
-    make_card, make_page_scaffold_with_undo, make_setting_row, schedule_refocus_own_window,
+    make_page_scaffold_with_undo, make_section, make_setting_row, schedule_refocus_own_window,
     time_section, BuiltPage, DropdownButton, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
-use gtk::{Box as GtkBox, Button, Orientation, Switch};
+use gtk::{Box as GtkBox, Orientation, Switch};
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
@@ -84,8 +84,11 @@ fn persist_clock_settings(paths: &KansoPaths, clock: &TaskbarClockSettings) -> R
 pub fn build_time_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Time & Date",
-        "Manage system clock, time zone, network time sync, and taskbar clock display.",
-        "System clock changes apply immediately; taskbar clock formatting reloads sfwbar live.",
+        &[
+            ("System clock", "time#system"),
+            ("Taskbar clock and calendar", "time#clock"),
+        ],
+        "Changes to the clock and taskbar apply immediately.",
     );
 
     let initial_tb = load_taskbar_config(&paths);
@@ -164,17 +167,14 @@ pub fn build_time_page(paths: KansoPaths) -> BuiltPage {
 
     let initial = state.borrow().clone();
 
-    // ── Card 1: Date & Time (System Clock, Time Zone & NTP Sync) ────────────
-    let system_card = make_card("Date & Time", None);
+    // ── Date & Time (System Clock, Time Zone & NTP Sync) ────────────
+    let system_card = make_section("System clock", None);
     let time_section =
         time_section::build_system_time_section(&system_card, initial.clock_24h, footer.clone());
     body.pack_start(&system_card, false, false, 0);
 
-    // ── Card 2: Taskbar Clock & Calendar ────────────────────────────────────
-    let clock_card = make_card(
-        "Taskbar Clock & Calendar",
-        Some("Customize how time, date, and calendar appear on the desktop taskbar."),
-    );
+    // ── Taskbar Clock & Calendar ────────────────────────────────────
+    let clock_card = make_section("Taskbar clock and calendar", None);
 
     let clock_24h = add_switch_row(&clock_card, "24-Hour Clock", "", initial.clock_24h);
     let clock_seconds = add_switch_row(&clock_card, "Show Seconds", "", initial.clock_show_seconds);
@@ -253,8 +253,7 @@ pub fn build_time_page(paths: KansoPaths) -> BuiltPage {
 
     // ── Bottom Actions ──────────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_reset = Button::with_label("Reset Clock Defaults");
-    btn_reset.style_context().add_class("kanso-btn-secondary");
+    let btn_reset = kanso_ui::button("Reset Clock Defaults", kanso_ui::Action::Secondary);
     bottom_actions.pack_end(&btn_reset, false, false, 0);
     body.pack_start(&bottom_actions, false, false, 4);
 
@@ -614,8 +613,7 @@ pub fn build_time_page(paths: KansoPaths) -> BuiltPage {
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
     let (row, ctrl) = make_setting_row(title, description);
-    let sw = Switch::new();
-    sw.set_active(initial);
+    let sw = kanso_ui::settings::toggle(initial);
     ctrl.pack_start(&sw, false, false, 0);
     card.pack_start(&row, false, false, 0);
     sw

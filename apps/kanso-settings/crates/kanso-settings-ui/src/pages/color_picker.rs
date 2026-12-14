@@ -159,7 +159,7 @@ impl ColorPickerButton {
         Self::build(
             initial,
             mode,
-            same_for_both,
+            Some(same_for_both),
             custom_active,
             false,
             "Custom accent color (RGB, HSV, Hex)",
@@ -174,17 +174,23 @@ impl ColorPickerButton {
         same_for_both: bool,
         tooltip: &str,
     ) -> Self {
-        Self::build(initial, mode, same_for_both, true, true, tooltip)
+        Self::build(initial, mode, Some(same_for_both), true, true, tooltip)
+    }
+
+    /// Tint belongs to the current material. Its alpha has its own slider.
+    pub fn new_tint(initial: RgbaColor, mode: ThemeMode) -> Self {
+        Self::build(initial, mode, None, true, true, "Acrylic tint color")
     }
 
     fn build(
         initial: RgbaColor,
         mode: ThemeMode,
-        same_for_both: bool,
+        shared_scope: Option<bool>,
         custom_active: bool,
         solid_swatch: bool,
         tooltip: &str,
     ) -> Self {
+        let same_for_both = shared_scope.unwrap_or(false);
         let state = Rc::new(RefCell::new(PickerState::from_rgba(initial)));
         let theme_mode = Rc::new(Cell::new(mode));
         let same_for_both_cell = Rc::new(Cell::new(same_for_both));
@@ -194,12 +200,14 @@ impl ColorPickerButton {
         let same_for_both_cb: Rc<RefCell<Option<BoolCallback>>> = Rc::new(RefCell::new(None));
 
         // ── Circular Custom Color Trigger (no rectangular button chrome) ────
-        let button = MenuButton::new();
+        let button = kanso_ui::styled(MenuButton::new(), "kanso-accent-circle-btn");
         button.set_relief(ReliefStyle::None);
         button.set_valign(Align::Center);
         button.set_halign(Align::Center);
         button.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
-        button.style_context().add_class("kanso-accent-circle-btn");
+        if let Some(a) = button.accessible() {
+            a.set_name(tooltip);
+        }
         button.set_tooltip_text(Some(tooltip));
         disable_scroll_wheel(&button);
 
@@ -329,14 +337,14 @@ impl ColorPickerButton {
         hex_lbl.style_context().add_class("kanso-muted");
         hex_lbl.set_valign(Align::Center);
 
-        let hex_entry = Entry::new();
+        let hex_entry = kanso_ui::entry();
         hex_entry.set_text(&state.borrow().hex());
         hex_entry.set_max_length(9);
         hex_entry.set_placeholder_text(Some("#rrggbb"));
-        hex_entry.style_context().add_class("kanso-caption-strong");
+        if let Some(a) = hex_entry.accessible() {
+            a.set_name("Hex color");
+        }
         hex_entry.style_context().add_class("kanso-monospace");
-        hex_entry.style_context().add_class("kanso-value-entry");
-        hex_entry.style_context().add_class("kanso-color-hex-entry");
         hex_entry.set_hexpand(true);
 
         hex_row.pack_start(&preview_swatch, false, false, 0);
@@ -347,8 +355,8 @@ impl ColorPickerButton {
 
         // 4. RGB / HSV Mode Switcher
         let mode_row = GtkBox::new(Orientation::Horizontal, 6);
-        let rgb_mode_btn = Button::with_label("RGB");
-        let hsv_mode_btn = Button::with_label("HSV");
+        let rgb_mode_btn = super::choice_button("RGB");
+        let hsv_mode_btn = super::choice_button("HSV");
         rgb_mode_btn.set_hexpand(true);
         hsv_mode_btn.set_hexpand(true);
         style_mode_toggle(&rgb_mode_btn, &hsv_mode_btn, true);
@@ -385,7 +393,6 @@ impl ColorPickerButton {
         // 6. Theme Scope Toggle ("Use for both Light & Dark")
         let scope_sep = Separator::new(Orientation::Horizontal);
         scope_sep.style_context().add_class("kanso-card-sep");
-        root.pack_start(&scope_sep, false, false, 0);
 
         let scope_row = GtkBox::new(Orientation::Horizontal, 10);
         let scope_text = GtkBox::new(Orientation::Vertical, 1);
@@ -405,7 +412,7 @@ impl ColorPickerButton {
         let scope_sub_lbl = Label::new(Some(scope_subtitle(mode, same_for_both)));
         scope_sub_lbl.set_halign(Align::Start);
         scope_sub_lbl.set_xalign(0.0);
-        scope_sub_lbl.style_context().add_class("kanso-micro");
+        scope_sub_lbl.style_context().add_class("kanso-body");
         scope_sub_lbl
             .style_context()
             .add_class("kanso-color-scope-sub");
@@ -413,15 +420,17 @@ impl ColorPickerButton {
         scope_text.pack_start(&scope_title, false, false, 0);
         scope_text.pack_start(&scope_sub_lbl, false, false, 0);
 
-        let same_for_both_switch = Switch::new();
-        same_for_both_switch.set_active(same_for_both);
+        let same_for_both_switch = kanso_ui::settings::toggle(same_for_both);
         same_for_both_switch.set_valign(Align::Center);
         disable_scroll_wheel(&same_for_both_switch);
         bind_setting_label_highlight(&scope_title, &same_for_both_switch);
 
         scope_row.pack_start(&scope_text, true, true, 0);
         scope_row.pack_end(&same_for_both_switch, false, false, 0);
-        root.pack_start(&scope_row, false, false, 0);
+        if shared_scope.is_some() {
+            root.pack_start(&scope_sep, false, false, 0);
+            root.pack_start(&scope_row, false, false, 0);
+        }
 
         {
             let stack = stack.clone();
@@ -690,39 +699,18 @@ impl ColorPickerButton {
             });
         }
         {
-            let commit_hex: Rc<dyn Fn(&Entry)> = {
-                let picker = self.clone();
-                Rc::new(move |entry: &Entry| {
-                    if picker.syncing.get() {
-                        return;
-                    }
-                    let raw = entry.text();
-                    if let Some(col) = RgbaColor::from_hex_str(&raw) {
-                        let (r, g, b) = col.to_rgb_u8();
-                        picker.state.borrow_mut().set_rgb(r, g, b);
-                        picker.sync_ui(SkipEntry::None);
-                        picker.emit_change(true);
-                    } else {
-                        // Revert invalid input cleanly back to current color
-                        picker.sync_ui(SkipEntry::None);
-                    }
-                })
-            };
-            {
-                let commit_hex = commit_hex.clone();
-                self.widgets.hex_entry.connect_activate(move |entry| {
-                    commit_hex(entry);
-                });
-            }
-            {
-                let commit_hex = commit_hex.clone();
-                self.widgets
-                    .hex_entry
-                    .connect_focus_out_event(move |entry, _| {
-                        commit_hex(entry);
-                        glib::Propagation::Proceed
-                    });
-            }
+            let picker = self.clone();
+            self.commit_edited_entry(&self.widgets.hex_entry, move |entry| {
+                let raw = entry.text();
+                if let Some(col) = RgbaColor::from_hex_str(&raw) {
+                    let (r, g, b) = col.to_rgb_u8();
+                    picker.state.borrow_mut().set_rgb(r, g, b);
+                    picker.sync_ui(SkipEntry::None);
+                    picker.emit_change(true);
+                } else {
+                    picker.sync_ui(SkipEntry::None);
+                }
+            });
         }
 
         // 4. Numeric RGB & HSV entries
@@ -889,32 +877,59 @@ impl ColorPickerButton {
                 }
             });
         }
-        {
-            let picker = self.clone();
-            let apply_val = apply_val.clone();
-            let commit_entry = Rc::new(move |e: &Entry| {
-                if picker.syncing.get() {
-                    return;
-                }
-                if let Some(v) = parse_channel_int(&e.text()) {
-                    apply_val(v, SkipEntry::None, true);
-                } else {
-                    picker.sync_ui(SkipEntry::None);
-                }
-            });
-            {
-                let commit_entry = commit_entry.clone();
-                entry.connect_activate(move |e| commit_entry(e));
+        let picker = self.clone();
+        self.commit_edited_entry(entry, move |e| {
+            if let Some(v) = parse_channel_int(&e.text()) {
+                apply_val(v, SkipEntry::None, true);
+            } else {
+                picker.sync_ui(SkipEntry::None);
             }
-            {
-                let commit_entry = commit_entry.clone();
-                entry.connect_focus_out_event(move |e, _| {
-                    commit_entry(e);
-                    glib::Propagation::Proceed
-                });
-            }
-        }
+        });
     }
+
+    // GTK focuses the hex entry when the popover opens. Dismissal, moving
+    // focus or a programmatic refresh must not write an unchanged color.
+    fn commit_edited_entry(&self, entry: &Entry, commit: impl Fn(&Entry) + 'static) {
+        let dirty = Rc::new(Cell::new(false));
+        let edited = dirty.clone();
+        let syncing = self.syncing.clone();
+        entry.connect_changed(move |_| edited.set(!syncing.get()));
+        let finish = Rc::new(move |entry: &Entry| {
+            if dirty.replace(false) {
+                commit(entry);
+            }
+        });
+        let activate = finish.clone();
+        entry.connect_activate(move |entry| activate(entry));
+        entry.connect_focus_out_event(move |entry, _| {
+            finish(entry);
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_picker_edits() {
+    let color = RgbaColor::new(0.25, 0.5, 0.75, 1.);
+    let picker = ColorPickerButton::new_tint(color, ThemeMode::Dark);
+    let commits = Rc::new(Cell::new(0));
+    let count = commits.clone();
+    picker.connect_changed(move |_, commit| {
+        if commit {
+            count.set(count.get() + 1);
+        }
+    });
+    let entry = &picker.widgets.hex_entry;
+    entry.emit_activate();
+    picker.widgets.r_entry.emit_activate();
+    assert_eq!(commits.get(), 0);
+    entry.set_text("#abc");
+    entry.emit_activate();
+    entry.emit_activate();
+    assert_eq!(commits.get(), 1);
+    picker.set_state_quiet(color, ThemeMode::Light, false, true);
+    entry.emit_activate();
+    assert_eq!(commits.get(), 1);
 }
 
 fn parse_channel_int(raw: &str) -> Option<i32> {
@@ -930,19 +945,8 @@ fn parse_channel_int(raw: &str) -> Option<i32> {
 }
 
 fn style_mode_toggle(rgb_btn: &Button, hsv_btn: &Button, is_rgb: bool) {
-    for b in [rgb_btn, hsv_btn] {
-        b.style_context().remove_class("kanso-btn-active");
-        b.style_context().remove_class("kanso-btn-secondary");
-        b.style_context().add_class("kanso-caption");
-        b.style_context().add_class("kanso-color-mode-btn");
-    }
-    if is_rgb {
-        rgb_btn.style_context().add_class("kanso-btn-active");
-        hsv_btn.style_context().add_class("kanso-btn-secondary");
-    } else {
-        hsv_btn.style_context().add_class("kanso-btn-active");
-        rgb_btn.style_context().add_class("kanso-btn-secondary");
-    }
+    super::set_current(rgb_btn, is_rgb);
+    super::set_current(hsv_btn, !is_rgb);
 }
 
 fn make_channel_bar(

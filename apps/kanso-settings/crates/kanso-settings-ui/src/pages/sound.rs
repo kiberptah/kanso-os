@@ -5,9 +5,9 @@ use crate::pages::sound_routing::{
     VirtualAddCallbacks, VirtualAddView,
 };
 use crate::pages::{
-    add_card_separator, bind_setting_label_highlight, disable_scroll_wheel,
-    make_page_scaffold_with_undo, quiet_setting_row as make_setting_row, scroll_to_widget,
-    BuiltPage, EditableSlider, NumericValueField, PageUndoHandle, UndoFooter,
+    bind_setting_label_highlight, disable_scroll_wheel, make_page_scaffold_with_undo,
+    make_setting_row, scroll_to_widget, BuiltPage, EditableSlider, NumericValueField,
+    PageUndoHandle, UndoFooter,
 };
 use crate::window::navigate_to_page;
 use gtk::cairo;
@@ -4196,10 +4196,7 @@ fn sync_hardware_section(state: &Rc<RefCell<SoundPageState>>, st: &mut SoundPage
         st.hardware_card_widgets.clear();
         st.cards_empty_lbl.set_visible(st.snapshot.cards.is_empty());
 
-        for (i, card) in st.snapshot.cards.iter().enumerate() {
-            if i > 0 {
-                add_card_separator(&st.cards_box);
-            }
+        for card in &st.snapshot.cards {
             let card_container = GtkBox::new(Orientation::Vertical, 8);
             card_container
                 .style_context()
@@ -4753,46 +4750,19 @@ fn connect_volume_entry(entry: &gtk::Entry, scale: &Scale, commit: impl Fn(&gtk:
     });
 }
 
-fn section_menu() -> gtk::MenuButton {
-    let jump = ui::styled(gtk::MenuButton::new(), "ku-button ku-quiet ku-compact");
-    let caption = ui::row();
-    caption.add(&ui::body("Jump to"));
-    caption.add(&ui::icon("pan-down-symbolic"));
-    jump.add(&caption);
-    if let Some(a) = jump.accessible() {
-        a.set_name("Jump to a sound section");
-    }
-    let menu = ui::styled(gtk::Menu::new(), "ku-actions");
-    menu.set_reserve_toggle_size(false);
-    for (name, target) in [
-        ("Output", "sound#output"),
-        ("Input", "sound#input"),
-        ("Volume mixer", "sound#apps"),
-        ("Virtual devices and routing", "sound#routing"),
-        ("Hardware and profiles", "sound#hardware"),
-        ("Advanced", "sound#advanced"),
-    ] {
-        let item = gtk::MenuItem::with_label(name);
-        item.connect_activate(move |_| {
-            glib::idle_add_local_once(move || navigate_to_page(target));
-        });
-        menu.append(&item);
-    }
-    menu.show_all();
-    jump.set_popup(Some(&menu));
-    jump
-}
-
 pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
-    let (container, scrolled, body, footer) =
-        make_page_scaffold_with_undo("", "", "Connecting to the audio server…");
-    body.style_context().add_class("ku-settings");
-    body.set_spacing(ui::settings::SECTION_GAP);
-    body.set_margin_top(22);
-    let heading = ui::row();
-    heading.pack_start(&ui::label("Sound", "kanso-page-title"), true, true, 0);
-    heading.add(&section_menu());
-    body.add(&heading);
+    let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
+        "Sound",
+        &[
+            ("Output", "sound#output"),
+            ("Input", "sound#input"),
+            ("Volume mixer", "sound#apps"),
+            ("Virtual devices and routing", "sound#routing"),
+            ("Hardware and profiles", "sound#hardware"),
+            ("Advanced", "sound#advanced"),
+        ],
+        "Connecting to the audio server…",
+    );
 
     let initial_prefs = load_sound_preferences(&paths);
     let initial_routing = load_audio_routing_config(&paths);
@@ -5198,7 +5168,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     voice.pack_start(&in_rnnoise_row, false, false, 0);
 
     let in_vad_row = GtkBox::new(Orientation::Vertical, 4);
-    in_vad_row.style_context().add_class("ku-settings");
     in_vad_row.set_no_show_all(true);
     let in_vad_slider = EditableSlider::add_row(
         &in_vad_row,
@@ -5279,7 +5248,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
 
     let recording_section_box = GtkBox::new(Orientation::Vertical, 8);
     recording_section_box.set_no_show_all(true);
-    add_card_separator(&recording_section_box);
     let rec_hdr = Label::new(Some("Recording applications"));
     rec_hdr.set_halign(Align::Start);
     rec_hdr.set_xalign(0.0);
@@ -5396,7 +5364,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     hardware_card.pack_start(&latency_toggle_row, false, false, 0);
 
     let latency_box = GtkBox::new(Orientation::Vertical, 10);
-    latency_box.style_context().add_class("ku-settings");
     latency_box.style_context().add_class("kanso-preview-box");
     latency_box.set_no_show_all(true);
     latency_box.set_visible(false);
@@ -5481,8 +5448,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     monitors_ctrl.pack_start(&monitors_switch, false, false, 0);
     advanced_card.pack_start(&monitors_row, false, false, 0);
 
-    add_card_separator(&advanced_card);
-
     let (event_row, event_ctrl) = make_setting_row(
         "System sounds",
         "Play alerts for notifications and dialogs.",
@@ -5551,8 +5516,6 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     diag_box.set_visible(false);
     advanced_card.pack_start(&diag_box, false, false, 0);
 
-    add_card_separator(&advanced_card);
-
     // Engine info + quick links
     let info_box = GtkBox::new(Orientation::Vertical, 6);
     info_box.style_context().add_class("kanso-preview-box");
@@ -5592,12 +5555,12 @@ pub fn build_sound_page(paths: KansoPaths) -> BuiltPage {
     advanced_card.pack_start(&info_box, false, false, 0);
 
     let actions_row = GtkBox::new(Orientation::Horizontal, 8);
-    let bt_btn = Button::with_label("Bluetooth devices");
+    let bt_btn = Button::with_label("Bluetooth");
     bt_btn.set_focus_on_click(false);
     ui::set_action(&bt_btn, Action::Secondary);
     bt_btn.connect_clicked(|_| navigate_to_page("bluetooth"));
 
-    let taskbar_btn = Button::with_label("Taskbar audio widget");
+    let taskbar_btn = Button::with_label("Taskbar audio");
     taskbar_btn.set_focus_on_click(false);
     ui::set_action(&taskbar_btn, Action::Secondary);
     taskbar_btn.connect_clicked(|_| navigate_to_page("taskbar#modules"));

@@ -169,14 +169,20 @@ pub fn icon(name: &str) -> Image {
 }
 
 pub fn icon_button(name: &str, description: &str) -> Button {
+    icon_button_with_image(name, description).0
+}
+
+/// Retain the image for controls that update in place with their device state.
+pub fn icon_button_with_image(name: &str, description: &str) -> (Button, Image) {
+    let image = icon(name);
     let b = styled(Button::new(), "ku-button ku-quiet ku-icon");
     b.set_always_show_image(true);
-    b.set_image(Some(&icon(name)));
+    b.set_image(Some(&image));
     b.set_tooltip_text(Some(description));
     if let Some(accessible) = b.accessible() {
         accessible.set_name(description);
     }
-    b
+    (b, image)
 }
 
 /// Single selection with GTK's keyboard navigation and selection semantics.
@@ -426,6 +432,24 @@ pub fn radio(text: &str, group: Option<&gtk::RadioButton>) -> gtk::RadioButton {
         Some(peer) => gtk::RadioButton::with_label_from_widget(peer, text),
         None => gtk::RadioButton::with_label(text),
     };
+    style_radio(button)
+}
+
+/// Group an indicator with rich content, e.g. a name and a description.
+pub fn radio_row(
+    name: &str,
+    content: &impl IsA<gtk::Widget>,
+    group: Option<&gtk::RadioButton>,
+) -> gtk::RadioButton {
+    let button = group.map(gtk::RadioButton::from_widget).unwrap_or_default();
+    if let Some(a) = button.accessible() {
+        a.set_name(name);
+    }
+    button.add(content);
+    style_radio(button)
+}
+
+fn style_radio(button: gtk::RadioButton) -> gtk::RadioButton {
     // Draw the solid accent dot after GTK's indicator background.
     button.connect_local("draw", true, |args| {
         let button = args[0].get::<gtk::RadioButton>().unwrap();

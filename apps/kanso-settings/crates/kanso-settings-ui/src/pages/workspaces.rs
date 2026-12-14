@@ -1,7 +1,6 @@
 use crate::pages::{
-    add_card_separator, bind_setting_label_highlight, make_card, make_page_scaffold_with_undo,
-    make_setting_row, schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider,
-    PageUndoHandle,
+    bind_setting_label_highlight, make_page_scaffold_with_undo, make_section, make_setting_row,
+    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::cairo;
 use gtk::gdk::{Cursor, EventMask, RGBA};
@@ -166,8 +165,16 @@ type RebuildNamesFn = Rc<dyn Fn(&WorkspacesConfig)>;
 pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Workspaces",
-        "Configure virtual desktop grid layout, workspace switching, Expo overview, touchpad gestures, and switch indicator.",
-        "Changes write ~/.config/wayfire.ini and apply live in Wayfire.",
+        &[
+            ("Layout", "workspaces#layout"),
+            ("Navigation", "workspaces#navigation"),
+            ("Window overview", "workspaces#window-overview"),
+            ("Workspace overview", "workspaces#overview"),
+            ("Gestures", "workspaces#gestures"),
+            ("Names and indicator", "workspaces#names"),
+            ("Taskbar and shortcuts", "workspaces#shortcuts"),
+        ],
+        "Workspace changes apply immediately.",
     );
 
     let initial = load_workspaces_config(&paths);
@@ -250,10 +257,10 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         })
     };
 
-    // ── Card 1: Workspace Layout & Live Preview ─────────────────────────────
-    let layout_card = make_card(
-        "Workspace Layout",
-        Some("Choose how many workspaces to arrange in a strip or 2D grid. Click any tile to switch live."),
+    // ── Workspace Layout & Live Preview ─────────────────────────────
+    let layout_card = make_section(
+        "Workspace layout",
+        Some("Select a tile to switch to that workspace."),
     );
 
     let canvas_frame = GtkBox::new(Orientation::Vertical, 0);
@@ -301,7 +308,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         .add_class("kanso-badge-accent");
 
     let expo_btn = Button::new();
-    expo_btn.style_context().add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&expo_btn, kanso_ui::Action::Secondary);
     expo_btn.set_tooltip_text(Some("Preview Workspace Overview (Super + Esc)"));
     let expo_btn_box = GtkBox::new(Orientation::Horizontal, 6);
     let expo_icon = Image::from_icon_name(Some("view-grid-symbolic"), IconSize::Menu);
@@ -316,8 +323,6 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     summary_bar.pack_end(&expo_btn, false, false, 0);
     layout_card.pack_start(&summary_bar, false, false, 0);
 
-    add_card_separator(&layout_card);
-
     // Layout mode pills
     let (mode_row, mode_ctrl) = make_setting_row(
         "Layout Mode",
@@ -327,11 +332,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     let mode_pills_box = GtkBox::new(Orientation::Horizontal, 6);
     let mut mode_btn_vec: Vec<(WorkspaceLayoutMode, Button)> = Vec::with_capacity(3);
     for mode in WorkspaceLayoutMode::ALL {
-        let btn = Button::with_label(mode.short_label());
-        btn.style_context().add_class("kanso-display-pill");
-        if mode == initial_mode {
-            btn.style_context().add_class("kanso-display-pill-active");
-        }
+        let btn = super::choice_button(mode.short_label());
+        super::set_current(&btn, mode == initial_mode);
         mode_pills_box.pack_start(&btn, false, false, 0);
         mode_btn_vec.push((mode, btn));
     }
@@ -396,8 +398,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&layout_card, false, false, 0);
 
-    // ── Card 2: Switching & Navigation ──────────────────────────────────────
-    let nav_card = make_card("Switching & Navigation", None);
+    // ── Switching & Navigation ──────────────────────────────────────
+    let nav_card = make_section("Switching and navigation", None);
 
     let (wrap_row, wrap_ctrl) = make_setting_row(
         "Wrap-Around Switching",
@@ -443,8 +445,6 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     )
     .with_default(defaults.switch_gap_px as f64);
 
-    add_card_separator(&nav_card);
-
     let edge_drag = add_switch_row(
         &nav_card,
         "Drag Window to Edge to Switch",
@@ -468,10 +468,10 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&nav_card, false, false, 0);
 
-    // ── Card 3: Window Overview (Super + Tab) ───────────────────────────────
-    let scale_card = make_card(
-        "Window Overview (Super + Tab)",
-        Some("Configure the interactive workspace selector dock shown in Window Overview."),
+    // ── Window Overview (Super + Tab) ───────────────────────────────
+    let scale_card = make_section(
+        "Window overview",
+        Some("Press Super + Tab to see open windows."),
     );
 
     let scale_selector_enabled = add_switch_row(
@@ -502,10 +502,10 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&scale_card, false, false, 0);
 
-    // ── Card 4: Workspace Overview (Expo) ───────────────────────────────────
-    let overview_card = make_card(
-        "Workspace Overview (Expo)",
-        Some("Tune the zoom-out overview showing all workspaces at once (Super + Esc)."),
+    // ── Workspace Overview (Expo) ───────────────────────────────────
+    let overview_card = make_section(
+        "Workspace overview",
+        Some("Press Super + Esc to see all workspaces."),
     );
 
     let expo_duration = EditableSlider::add_row(
@@ -559,11 +559,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&overview_card, false, false, 0);
 
-    // ── Card 4: Touchpad Swipe Gestures (vswipe) ────────────────────────────
-    let gestures_card = make_card(
-        "Touchpad Swipe Gestures",
-        Some("Switch workspaces smoothly using multi-finger touchpad swipes (Wayfire vswipe plugin)."),
-    );
+    // ── Touchpad Swipe Gestures (vswipe) ────────────────────────────
+    let gestures_card = make_section("Touchpad gestures", None);
 
     let vswipe_enabled = add_switch_row(
         &gestures_card,
@@ -603,14 +600,12 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     );
     vswipe_free.set_sensitive(initial.vswipe_enabled);
 
-    add_card_separator(&gestures_card);
-
     let (tp_link_row, tp_link_ctrl) = make_setting_row(
         "Touchpad Settings",
         "Configure touchpad speed, tap-to-click, natural scrolling, and palm rejection.",
     );
     let open_tp_btn = Button::new();
-    open_tp_btn.style_context().add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&open_tp_btn, kanso_ui::Action::Secondary);
     let tp_btn_box = GtkBox::new(Orientation::Horizontal, 6);
     let tp_btn_icon = Image::from_icon_name(Some("input-mouse-symbolic"), IconSize::Menu);
     tp_btn_icon.set_pixel_size(14);
@@ -629,11 +624,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&gestures_card, false, false, 0);
 
-    // ── Card 5: Workspace Names & Switch Indicator ──────────────────────────
-    let names_card = make_card(
-        "Workspace Names & Switch Indicator",
-        Some("Optionally show a brief on-screen label when switching workspaces and assign custom names."),
-    );
+    // ── Workspace Names & Switch Indicator ──────────────────────────
+    let names_card = make_section("Workspace names and indicator", None);
 
     let osd_enabled = add_switch_row(
         &names_card,
@@ -671,13 +663,11 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     .with_default(defaults.osd_display_duration_ms as f64);
     set_slider_sensitive(&osd_duration, initial.osd_enabled);
 
-    add_card_separator(&names_card);
-
     let names_hdr_box = GtkBox::new(Orientation::Vertical, 2);
     let names_title = Label::new(Some("Custom Workspace Names"));
     names_title.set_halign(Align::Start);
     names_title.set_xalign(0.0);
-    names_title.style_context().add_class("kanso-body-strong");
+    names_title.style_context().add_class("kanso-body-lg");
     names_title.style_context().add_class("kanso-setting-title");
     let names_sub = Label::new(Some(
         "Leave blank to keep default numbering (Workspace 1, 2, …). Press Enter or click outside to apply.",
@@ -705,7 +695,9 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     names_overflow_lbl.set_halign(Align::Start);
     names_overflow_lbl.set_xalign(0.0);
     names_overflow_lbl.set_line_wrap(true);
-    names_overflow_lbl.style_context().add_class("kanso-micro");
+    names_overflow_lbl
+        .style_context()
+        .add_class("kanso-caption");
     names_overflow_lbl.style_context().add_class("kanso-muted");
     names_overflow_lbl.set_no_show_all(true);
     names_overflow_lbl.set_visible(initial.total_workspaces() > MAX_NAMED_WORKSPACES);
@@ -713,8 +705,8 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&names_card, false, false, 0);
 
-    // ── Card 6: Taskbar & Shortcuts ─────────────────────────────────────────
-    let shortcuts_card = make_card("Taskbar & Shortcuts", None);
+    // ── Taskbar & Shortcuts ─────────────────────────────────────────
+    let shortcuts_card = make_section("Taskbar and shortcuts", None);
 
     let initial_tb_filter = load_taskbar_config(&paths).filter_workspace;
     let (tb_row, tb_ctrl) = make_setting_row(
@@ -728,16 +720,13 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     taskbar_filter_badge
         .style_context()
         .add_class("kanso-value-badge");
-    let open_tb_btn = Button::with_label("Configure…");
-    open_tb_btn.style_context().add_class("kanso-btn-secondary");
+    let open_tb_btn = kanso_ui::button("Configure…", kanso_ui::Action::Secondary);
     open_tb_btn.connect_clicked(|_| {
         crate::window::navigate_to_page("taskbar#window-list");
     });
     tb_ctrl.pack_start(&taskbar_filter_badge, false, false, 0);
     tb_ctrl.pack_start(&open_tb_btn, false, false, 0);
     shortcuts_card.pack_start(&tb_row, false, false, 0);
-
-    add_card_separator(&shortcuts_card);
 
     let sc_hdr = Label::new(Some("Active Workspace Shortcuts (from wayfire.ini)"));
     sc_hdr.set_halign(Align::Start);
@@ -753,14 +742,14 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     let wcm_row = GtkBox::new(Orientation::Horizontal, 8);
     wcm_row.set_margin_top(4);
     let wcm_btn = Button::new();
-    wcm_btn.style_context().add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&wcm_btn, kanso_ui::Action::Secondary);
     let wcm_btn_box = GtkBox::new(Orientation::Horizontal, 6);
     let wcm_icon = Image::from_icon_name(
         Some("preferences-desktop-keyboard-shortcuts-symbolic"),
         IconSize::Menu,
     );
     wcm_icon.set_pixel_size(14);
-    let wcm_lbl = Label::new(Some("Customize Shortcuts in Wayfire Config Manager"));
+    let wcm_lbl = Label::new(Some("Customize shortcuts in Wayfire"));
     let wcm_arrow = Image::from_icon_name(Some("go-next-symbolic"), IconSize::Menu);
     wcm_arrow.set_pixel_size(14);
     wcm_btn_box.pack_start(&wcm_icon, false, false, 0);
@@ -787,8 +776,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
     // ── Bottom Actions ──────────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_reset = Button::with_label("Reset to Default");
-    btn_reset.style_context().add_class("kanso-btn-secondary");
+    let btn_reset = kanso_ui::button("Reset to Default", kanso_ui::Action::Secondary);
     bottom_actions.pack_end(&btn_reset, false, false, 0);
     body.pack_start(&bottom_actions, false, false, 4);
 
@@ -859,11 +847,10 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
                 idx_lbl.style_context().add_class("kanso-monospace");
                 idx_lbl.style_context().add_class("kanso-ws-index-badge");
 
-                let entry = Entry::new();
+                let entry = kanso_ui::entry();
                 entry.set_hexpand(true);
                 entry.set_width_chars(8);
                 entry.set_placeholder_text(Some(&format!("Workspace {ws_num}")));
-                entry.style_context().add_class("kanso-value-entry");
                 if let Some(existing) = cfg.workspace_names.get(&ws_num) {
                     entry.set_text(existing);
                 }
@@ -935,29 +922,11 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
             }
             let shortcuts = load_workspace_shortcuts(&paths, cfg);
             for item in shortcuts {
-                let row = GtkBox::new(Orientation::Horizontal, 12);
-                row.set_hexpand(true);
-                row.style_context().add_class("kanso-ws-shortcut-row");
-
-                let left = GtkBox::new(Orientation::Vertical, 1);
-                left.set_hexpand(true);
-                let title = Label::new(Some(&item.action));
-                title.set_halign(Align::Start);
-                title.set_xalign(0.0);
-                title.style_context().add_class("kanso-body");
-                let desc = Label::new(Some(&item.description));
-                desc.set_halign(Align::Start);
-                desc.set_xalign(0.0);
-                desc.set_line_wrap(true);
-                desc.style_context().add_class("kanso-micro");
-                desc.style_context().add_class("kanso-muted");
-                left.pack_start(&title, false, false, 0);
-                left.pack_start(&desc, false, false, 0);
-
+                let (row, _) =
+                    kanso_ui::settings::setting_row(&item.action, Some(&item.description));
                 let caps = make_keycap_row(&item.keycaps);
                 caps.set_valign(Align::Center);
 
-                row.pack_start(&left, true, true, 0);
                 row.pack_end(&caps, false, false, 0);
                 row.show_all();
                 handles.shortcuts_box.pack_start(&row, false, false, 0);
@@ -1677,8 +1646,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
     let (row, ctrl) = make_setting_row(title, description);
-    let sw = Switch::new();
-    sw.set_active(initial);
+    let sw = kanso_ui::settings::toggle(initial);
     ctrl.pack_start(&sw, false, false, 0);
     card.pack_start(&row, false, false, 0);
     sw
@@ -1743,12 +1711,7 @@ fn sync_widgets(h: &WorkspacesHandles, cfg: &WorkspacesConfig, suppress: &Rc<Cel
 
     let mode = cfg.layout_mode();
     for (btn_mode, btn) in &h.mode_buttons {
-        let ctx = btn.style_context();
-        if *btn_mode == mode {
-            ctx.add_class("kanso-display-pill-active");
-        } else {
-            ctx.remove_class("kanso-display-pill-active");
-        }
+        super::set_current(btn, *btn_mode == mode);
     }
     let is_grid = mode == WorkspaceLayoutMode::Grid;
     h.strip_box.set_visible(!is_grid);

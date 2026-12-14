@@ -6,10 +6,25 @@
 
 ## Window and shared controls
 
-The Settings shell and Sound use the GTK3 library at
+The Settings shell and every page use the GTK3 library at
 `apps/kanso-studio/crates/kanso-ui`. Load the selected shared styles after
 the theme and typography. Studio is optional at runtime. The Settings package
 includes the library source through `scripts/stage-settings.sh`.
+
+Use the shared Quiet scaffold on all 13 native pages and four utility pages.
+Group controls under open section headings. Longer pages expose **Jump to**
+using the same section IDs as `--page`. Keep the main and supporting text
+readable at larger font sizes. Use shared buttons, scales, switches, entries,
+dropdowns and extruded radio controls. A custom preset or disconnected
+device can appear as the current value without becoming a selectable option.
+Programmatic refreshes and dismissing an untouched color picker must leave
+the underlying settings alone.
+
+Display confirmation, Bluetooth removal and audio reset float over a dimmed
+window with an acrylic surface. Default to the safe action. Revert a pending
+display preview after 15 seconds and whenever the dialog closes without
+explicit confirmation. Open Displays with no pending notice until a change
+has been made. Preserve native file selection for custom wallpapers.
 
 Use `kanso_ui::category::row` for every sidebar destination. Keep the muted
 group headings outside the selection model. Names and headings wrap as text
@@ -46,7 +61,7 @@ The brand tooltip includes the configured snapshot date when available.
 10. **Language & Region Page (`--page language`, under `SYSTEM`):**
    * Modern OS-standard **Display Language** (ordered preferred languages list setting `LANG` and `LANGUAGE` fallback chain, searchable Acrylic picker across all glibc UTF-8 locales with native endonyms and compiled-status indicators, plus one-click polkit `locale-gen` for uncompiled locales), **Keyboard Layouts** (ordered input sources up to 4 simultaneous XKB layouts with searchable layout & variant picker parsed from `evdev.xml`, live Wayfire IPC active-layout indicator and click-to-switch `Use` action, plus live layout test box), **Language Switching Shortcut** selector (featured quick-select keycap cards for *Super + Space*, *Alt + Shift*, *Ctrl + Shift*, *Ctrl + Space*, *Caps Lock*, full secondary XKB `grp:*` & *Disabled* dropdown, a layout-independent hardware-keycode **Custom Shortcut** recorder saved to `wayfire.ini` `[command]` with live conflict detection, and a default-on **Switch on Key Release (Ignore App Shortcuts)** toggle routing modifier-only shortcuts — *Ctrl + Shift*, *Alt + Shift*, *Ctrl + Alt* — through Wayfire's release-only modifier activator so app combos like `Ctrl+Shift+T` never trigger a layout switch), and **Regional Formats** (4 curated presets supported out of the box across host glibc, Qt/CLDR, GTK/browsers, and Flatpak sandboxes — *United States (`en_US.UTF-8`)*, *International / UK (`en_GB.UTF-8`)*, *ISO 8601 (`en_SE.UTF-8`)*, and *European (`de_DE.UTF-8`)* — with Measurement Units & Paper Size overrides, live Date/Time/Number/Currency/Unit/Paper/Week-start preview parsed from `/usr/share/i18n/locales/`, immediate taskbar/launcher locale refresh, and one-click *Apply System-Wide* syncing `/etc/locale.conf`, TTY/X11 keymap, and `greetd` greeter), plus headless `kanso-settings language --list/--dry-run/--formats/--switch-on-release/--next-layout/--prev-layout` CLI and fixed bottom **Undo/Redo**.
 11. **Time & Date Page (`--page time`, `--page taskbar-clock` / `--page date-time`, under `SYSTEM`):**
-   * Dedicated **Date & Time** card (`time#system`) featuring the live ticking current-time hero banner with NTP sync status badge and **Sync Now** action (`systemd-timesyncd`), searchable Acrylic IANA **Time Zone** picker (parsed from `/usr/share/zoneinfo/zone1970.tab` + `iso3166.tab` with live per-city UTC offsets and current local times via pure TZif parsing), **Automatic Time Sync (NTP)** switch, slide-down **Manual Date & Time** editor (`timedatectl set-time`), and **Hardware Clock in Local Time (RTC)** toggle, paired with a **Taskbar Clock & Calendar** card (`time#clock`) for 24-hour/seconds/date format/separator/two-line/auto-sizing/week-start options with live `sfwbar` reload, headless `kanso-settings time --status --list-timezones --dry-run`, and fixed bottom **Undo/Redo**.
+   * Dedicated **System clock** section (`time#system`) featuring the live ticking current-time hero banner with NTP sync status badge and **Sync Now** action (`systemd-timesyncd`), searchable Acrylic IANA **Time Zone** picker (parsed from `/usr/share/zoneinfo/zone1970.tab` + `iso3166.tab` with live per-city UTC offsets and current local times via pure TZif parsing), **Automatic Time Sync (NTP)** switch, slide-down **Manual Date & Time** editor (`timedatectl set-time`), and **Hardware Clock in Local Time (RTC)** toggle, paired with a **Taskbar Clock & Calendar** card (`time#clock`) for 24-hour/seconds/date format/separator/two-line/auto-sizing/week-start options with live `sfwbar` reload, headless `kanso-settings time --status --list-timezones --dry-run`, and fixed bottom **Undo/Redo**.
 12. **System Updates Page (`--page updates`, under the bottom `SYSTEM` category):**
    * Checks staged snapshot + `[kanso]` repo updates without triggering partial upgrades.
    * Verifies free root filesystem and **2 GB ESP** space before updating.
@@ -78,6 +93,6 @@ Stop and restart the test server. Expect a recoverable offline state and
 fresh history when the device list returns.
 
 ## Automated Acceptance Contract
-* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` in the Settings workspace. Run the layout test with a graphical session to check all pages and the shared Sound widgets.
+* `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` in the Settings workspace. Run the layout test in a graphical session at 10 pt and 15 pt. Check the sidebar, all page anchors, control types, silent updates and the 820 × 560 minimum window.
 * Headless CLI verification: `kanso-settings --check`, `kanso-settings updates --check`, `kanso-settings appearance --dry-run`, `kanso-settings workspaces --dry-run`, `kanso-settings displays --dry-run`, `kanso-settings sound --dry-run`, `kanso-settings sound --diagnose --json`, `kanso-settings storage --list`, `kanso-settings storage --dry-run`, `kanso-settings language --dry-run`, and `kanso-settings time --status --dry-run` succeed with no `WAYLAND_DISPLAY` / `DISPLAY`.
 * Built package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE bleed.

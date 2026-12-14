@@ -1,0 +1,1 @@
+All Settings pages and the taskbar Volume flyout now share Kanso’s Quiet controls. Use Jump to on longer pages and browse audio outputs with the arrow keys. Display previews retain timed rollback, and closing an untouched color picker leaves settings unchanged.

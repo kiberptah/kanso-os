@@ -1094,7 +1094,12 @@ fn build_main_window(
         });
     }
 
-    root.pack_start(&nav_pane, false, false, 0);
+    // A wide brand or category at larger type sizes should wrap within the
+    // sidebar instead of borrowing space from every page in the stack.
+    let nav_clamp = KansoClamp::new(NAV_PANE_WIDTH);
+    nav_clamp.set_hexpand(false);
+    nav_clamp.add(&nav_pane);
+    root.pack_start(&nav_clamp, false, false, 0);
     root.pack_start(&stack, true, true, 0);
 
     let root_clamp = KansoClamp::new(DEFAULT_WINDOW_WIDTH);
@@ -1298,6 +1303,53 @@ mod tests {
         );
     }
 
+    fn count_class(widget: &gtk::Widget, class: &str) -> usize {
+        let count = usize::from(widget.style_context().has_class(class));
+        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+            return count
+                + container
+                    .children()
+                    .iter()
+                    .map(|w| count_class(w, class))
+                    .sum::<usize>();
+        }
+        count
+    }
+    fn assert_quiet_page(page_id: &str, page: &BuiltPage) {
+        let root = &page.root;
+        assert_eq!(count_class(root, "ku-settings"), 1, "{page_id}");
+        assert_eq!(count_class(root, "kanso-page-title"), 1, "{page_id}");
+        assert_eq!(count_class(root, "kanso-card"), 0, "{page_id}");
+        assert!(page.scroller.style_context().has_class("ku-scroll"));
+        assert!(!page.anchors.is_empty(), "{page_id}");
+        for (id, anchor) in &page.anchors {
+            assert!(anchor.is_ancestor(&page.scroller), "missing {page_id}#{id}");
+        }
+        if page_id != "sound" {
+            assert!(count_class(root, "ku-section") > 0, "{page_id}");
+        }
+        let required: &[&str] = match page_id {
+            "appearance" => &[
+                "ku-choice",
+                "ku-switch",
+                "ku-scale",
+                "ku-entry",
+                "ku-dropdown",
+            ],
+            "wallpaper" => &["ku-choice"],
+            "input" | "language" => &["ku-extruded", "ku-dropdown", "ku-switch"],
+            "taskbar" | "workspaces" => &["ku-scale", "ku-dropdown", "ku-switch"],
+            "fonts" => &["ku-entry", "ku-dropdown"],
+            "time" => &["ku-hero", "ku-switch", "ku-dropdown"],
+            "updates" => &["ku-progress"],
+            "storage" => &["ku-switch"],
+            _ => &["ku-button"],
+        };
+        for class in required {
+            assert!(count_class(root, class) > 0, "{page_id} needs {class}");
+        }
+    }
+
     fn assert_live_sound_controls(page: &BuiltPage) {
         for anchor in ["output", "input", "apps", "routing", "hardware", "advanced"] {
             assert!(
@@ -1315,18 +1367,6 @@ mod tests {
         let child = details.child().unwrap();
         assert!(child.get_visible() && child.is_child_visible());
 
-        fn count_class(widget: &gtk::Widget, class: &str) -> usize {
-            let count = usize::from(widget.style_context().has_class(class));
-            if let Some(container) = widget.downcast_ref::<gtk::Container>() {
-                return count
-                    + container
-                        .children()
-                        .iter()
-                        .map(|w| count_class(w, class))
-                        .sum::<usize>();
-            }
-            count
-        }
         assert_eq!(count_class(&page.root, "ku-hero"), 2);
         assert!(count_class(&page.root, "ku-scale") >= 4);
         assert!(count_class(&page.root, "ku-switch") >= 4);
@@ -1342,7 +1382,17 @@ mod tests {
         });
         menu.set_options(&["USB".into(), "Headset".into()], "Headset");
         assert_eq!(menu.button.active(), Some(1));
+        // The current custom preset or a disconnected device may have no
+        // option. Repeated refreshes must preserve both labels and indexes.
+        menu.set_label_quiet("Custom");
+        assert_eq!(menu.button.active_text().as_deref(), Some("Custom"));
+        menu.set_label_quiet("Custom");
+        menu.set_label_quiet("Disconnected");
+        assert_eq!(menu.button.active_text().as_deref(), Some("Disconnected"));
+        assert_eq!(menu.button.model().unwrap().iter_n_children(None), 3);
         menu.set_label_quiet("USB");
+        assert_eq!(menu.button.active(), Some(0));
+        assert_eq!(menu.button.model().unwrap().iter_n_children(None), 2);
         menu.set_options(&["HDMI".into(), "USB".into()], "USB");
         assert!(changes.borrow().is_empty());
         menu.button.set_active(Some(0));
@@ -1439,6 +1489,7 @@ mod tests {
                 handle.nav_list.selected_row().as_ref(),
                 handle.page_rows.get(page_id)
             );
+            assert_quiet_page(page_id, &handle.pages.borrow()[page_id]);
             if page_id == "sound" {
                 assert_live_sound_controls(&handle.pages.borrow()[page_id]);
             }
@@ -1566,5 +1617,6 @@ mod tests {
 
         crate::pages::tests::assert_make_setting_row_highlights_label_for_pack_start_controls();
         crate::pages::tests::assert_editable_sliders_align_with_inline_units();
+        crate::pages::color_picker::assert_picker_edits();
     }
 }

@@ -349,9 +349,8 @@ window.kanso-volume-backdrop {
 }
 
 .kanso-volume-section-header {
-    padding: 10px 14px 4px 14px;
-    color: @kanso_fg_muted;
-    letter-spacing: 0.05em;
+    padding: 14px 18px 4px;
+    color: @kanso_fg;
 }
 
 scrolledwindow.kanso-volume-scroll {
@@ -424,15 +423,7 @@ scrolledwindow.kanso-volume-scroll scrollbar slider:disabled {
 }
 
 .kanso-volume-app-row {
-    background-color: @kanso_control_bg;
-    border: 1px solid @kanso_subtle_border;
-    border-radius: 10px;
-    padding: 8px 10px 6px 10px;
-}
-
-.kanso-volume-app-row:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
+    padding: 4px 6px;
 }
 
 .kanso-volume-app-title {
@@ -463,37 +454,22 @@ separator.kanso-volume-divider {
     color: @kanso_fg;
 }
 
-button.kanso-volume-output-btn {
-    background-color: transparent;
-    background-image: none;
+button.ku-button.kanso-volume-output-btn {
     border: 1px solid transparent;
-    border-radius: 8px;
-    box-shadow: none;
-    outline-style: none;
+    padding: 0 6px;
+}
+
+/* A single output is a read-only device label. */
+button.ku-button.kanso-volume-output-btn:disabled {
     color: @kanso_fg;
-    padding: 3px 6px;
-    margin: 0px;
-    min-height: 26px;
+    opacity: 1;
+    background: transparent;
 }
 
-button.kanso-volume-output-btn.expandable:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-}
-
-button.kanso-volume-output-btn.expandable:active {
-    background-color: @kanso_pressed;
-    border-color: @kanso_border;
-}
-
-button.kanso-volume-output-btn.expanded,
-button.kanso-volume-output-btn.expanded:hover,
-button.kanso-volume-output-btn.expanded:active {
-    background-color: @window_bg_color;
-    border-color: @kanso_border;
-    border-width: 0px 1px 1px 1px;
-    border-radius: 0px 0px 8px 8px;
-    padding: 4px 6px 3px 6px;
+button.ku-button.kanso-volume-output-btn.expanded {
+    background: @window_bg_color;
+    border-color: transparent @kanso_border @kanso_border;
+    border-radius: 0 0 9px 9px;
 }
 
 .kanso-volume-output-icon,
@@ -575,72 +551,12 @@ scrolledwindow.kanso-volume-output-scroll scrollbar slider:disabled {
     margin: 0px;
 }
 
-button.kanso-volume-output-row {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg;
-    padding: 5px 8px;
-    margin: 0px;
-    min-height: 26px;
+button.ku-choice.kanso-volume-output-row {
+    padding: 2px 8px;
 }
 
-button.kanso-volume-output-row:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-}
-
-button.kanso-volume-output-row.active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent_edge;
-}
-
-button.kanso-volume-output-row.active:hover {
-    background-color: @kanso_accent_hover;
-    border-color: @kanso_accent;
-}
-
-.kanso-volume-output-row-icon {
-    color: @kanso_fg_muted;
-}
-
-button.kanso-volume-output-row.active .kanso-volume-output-row-icon,
-.kanso-volume-check {
-    color: @kanso_accent;
-}
-
-button.kanso-volume-mute-btn,
-button.kanso-volume-mic-btn,
-button.kanso-volume-mixer-btn {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg;
-    min-width: 28px;
-    min-height: 28px;
-    padding: 2px;
-    margin: 0px;
-}
-
-button.kanso-volume-mute-btn:hover,
-button.kanso-volume-mic-btn:hover,
-button.kanso-volume-mixer-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-}
-
-button.kanso-volume-mute-btn:active,
-button.kanso-volume-mic-btn:active,
-button.kanso-volume-mixer-btn:active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
-}
+button.ku-choice.output-cursor { box-shadow: inset 3px 0 @kanso_focus_ring; }
+button.ku-choice.output-cursor:dir(rtl) { box-shadow: inset -3px 0 @kanso_focus_ring; }
 
 button.kanso-volume-mute-btn.muted,
 button.kanso-volume-mic-btn.muted {
@@ -655,79 +571,14 @@ button.kanso-volume-mic-btn.muted:hover {
     border-color: @kanso_urgent;
 }
 
-button.kanso-volume-mic-btn,
-button.kanso-volume-mixer-btn {
-    color: @kanso_fg_muted;
-    min-width: 26px;
-    min-height: 26px;
-}
-
-button.kanso-volume-mic-btn:hover,
-button.kanso-volume-mixer-btn:hover {
-    color: @kanso_fg;
-}
-
-button.kanso-volume-mic-btn.muted {
-    color: @kanso_urgent;
-}
-
-scale.kanso-volume-slider {
-    padding: 6px 0px;
-    margin: 0px;
-}
-
-scale.kanso-volume-slider.over-amp {
-    padding: 4px 0px 2px 0px;
-}
-
 scale.kanso-volume-slider marks indicator {
     color: @kanso_control_edge;
     min-height: 5px;
     min-width: 1px;
 }
 
-scale.kanso-volume-slider contents trough {
-    background-color: @kanso_pressed;
-    background-image: none;
-    border: none;
-    border-radius: 999px;
-    min-height: 6px;
-    box-shadow: none;
-}
-
-scale.kanso-volume-slider contents trough highlight {
-    background-color: @kanso_accent;
-    background-image: none;
-    border: none;
-    border-radius: 999px;
-    min-height: 6px;
-    box-shadow: none;
-}
-
-scale.kanso-volume-slider.muted contents trough highlight {
-    background-color: @kanso_border_hi;
-}
-
-scale.kanso-volume-slider contents trough slider {
-    background-color: @kanso_fg;
-    background-image: none;
-    border: 2px solid @kanso_accent;
-    border-radius: 999px;
-    min-width: 14px;
-    min-height: 14px;
-    margin: -5px 0px;
-    box-shadow: 0 1px 3px @kanso_shadow;
-}
-
-scale.kanso-volume-slider.muted contents trough slider {
-    background-color: @kanso_fg_muted;
-    border-color: @kanso_control_edge;
-}
-
-scale.kanso-volume-slider:hover contents trough slider {
-    min-width: 16px;
-    min-height: 16px;
-    margin: -6px 0px;
+scale.ku-scale.kanso-volume-slider.muted contents trough highlight {
+    background: @kanso_border_hi;
 }
 
 tooltip {
@@ -889,8 +740,9 @@ pub fn reload_provider(provider: &CssProvider, paths: &KansoVolumePaths, anchor:
     let extruded = load_extruded_css(paths);
     let geometry = load_geometry_css(paths);
     let frame = build_frame_css(anchor);
+    let components = kanso_ui::stylesheet(read_theme_mode(paths) == ThemeMode::Dark);
     let combined =
-        format!("{tokens}\n{typography}\n{extruded}\n{STATIC_VOLUME_CSS}\n{geometry}\n{frame}");
+        format!("{tokens}\n{typography}\n{extruded}\n{components}\n{STATIC_VOLUME_CSS}\n{geometry}\n{frame}");
     if let Err(err) = provider.load_from_data(combined.as_bytes()) {
         eprintln!("[WARN] kanso-volume CSS load error: {err}");
     }

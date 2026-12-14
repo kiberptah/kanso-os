@@ -1,6 +1,6 @@
 use crate::pages::{
-    add_card_separator, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
+    make_page_scaffold_with_undo, make_section, make_setting_row, schedule_refocus_own_window,
+    BuiltPage, DropdownButton, EditableSlider, PageUndoHandle,
 };
 use gtk::glib::{self, SourceId};
 use gtk::prelude::*;
@@ -150,8 +150,13 @@ struct TaskbarHandles {
 pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Taskbar",
-        "Configure the sfwbar desktop taskbar position, window list, and modules.",
-        "Changes write ~/.config/sfwbar/sfwbar.config and reload sfwbar live.",
+        &[
+            ("Position and layout", "taskbar#layout"),
+            ("Window list", "taskbar#window-list"),
+            ("Modules", "taskbar#modules"),
+            ("Clock", "taskbar#clock"),
+        ],
+        "The taskbar updates automatically.",
     );
 
     let initial_tb = load_taskbar_config(&paths);
@@ -230,8 +235,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
 
     let initial = state.borrow().clone();
 
-    // ── Card 1: Position & Layout ───────────────────────────────────────────
-    let layout_card = make_card("Position & Layout", None);
+    // ── Position & Layout ───────────────────────────────────────────
+    let layout_card = make_section("Position and layout", None);
 
     let locked = add_switch_row(
         &layout_card,
@@ -344,8 +349,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     .with_default(defaults.font_size_px as f64);
     body.pack_start(&layout_card, false, false, 0);
 
-    // ── Card 2: Window List ─────────────────────────────────────────────────
-    let list_card = make_card("Window List", None);
+    // ── Window List ─────────────────────────────────────────────────
+    let list_card = make_section("Window list", None);
     let group_windows = add_switch_row(
         &list_card,
         "Window Grouping",
@@ -372,7 +377,6 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         Some("px"),
     )
     .with_default(defaults.app_spacing_px as f64);
-    add_card_separator(&list_card);
     let show_tooltips = add_switch_row(
         &list_card,
         "Show Hover Previews",
@@ -394,8 +398,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     .with_default(defaults.preview_width_px as f64);
     body.pack_start(&list_card, false, false, 0);
 
-    // ── Card 3: Bar Modules ─────────────────────────────────────────────────
-    let mod_card = make_card("Bar Modules", None);
+    // ── Bar Modules ─────────────────────────────────────────────────
+    let mod_card = make_section("Modules", None);
     let show_start = add_switch_row(
         &mod_card,
         "App Launcher Button",
@@ -438,9 +442,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     let open_time_btn = Button::new();
     open_time_btn.set_halign(Align::Start);
     open_time_btn.set_valign(Align::Center);
-    open_time_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&open_time_btn, kanso_ui::Action::Secondary);
     let open_time_box = GtkBox::new(Orientation::Horizontal, 6);
     let open_time_icon =
         Image::from_icon_name(Some("preferences-system-time-symbolic"), IconSize::Menu);
@@ -475,10 +477,8 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
 
     // ── Bottom Actions ──────────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
-    let btn_restart = Button::with_label("Restart Taskbar");
-    btn_restart.style_context().add_class("kanso-btn-secondary");
-    let btn_reset = Button::with_label("Reset to Default");
-    btn_reset.style_context().add_class("kanso-btn-secondary");
+    let btn_restart = kanso_ui::button("Restart Taskbar", kanso_ui::Action::Secondary);
+    let btn_reset = kanso_ui::button("Reset to Default", kanso_ui::Action::Secondary);
     bottom_actions.pack_end(&btn_reset, false, false, 0);
     bottom_actions.pack_end(&btn_restart, false, false, 0);
     body.pack_start(&bottom_actions, false, false, 4);
@@ -925,8 +925,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
     let (row, ctrl) = make_setting_row(title, description);
-    let sw = Switch::new();
-    sw.set_active(initial);
+    let sw = kanso_ui::settings::toggle(initial);
     ctrl.pack_start(&sw, false, false, 0);
     card.pack_start(&row, false, false, 0);
     sw

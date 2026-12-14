@@ -1,4 +1,4 @@
-use crate::pages::{bind_setting_label_highlight, quiet_setting_row as make_setting_row};
+use crate::pages::{bind_setting_label_highlight, make_setting_row};
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{

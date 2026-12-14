@@ -1,17 +1,16 @@
 use crate::pages::{
-    add_card_separator, bind_setting_label_highlight, disable_scroll_wheel,
-    find_ancestor_scrolled_window, make_card, make_page_scaffold_with_undo, make_setting_row,
-    schedule_refocus_own_window, set_dropdown_arrow_open, widget_rect_in_toplevel_window,
-    BuiltPage, DropdownButton, PageUndoHandle,
+    bind_setting_label_highlight, disable_scroll_wheel, find_ancestor_scrolled_window,
+    make_page_scaffold_with_undo, make_section, make_setting_row, schedule_refocus_own_window,
+    set_dropdown_arrow_open, widget_rect_in_toplevel_window, BuiltPage, DropdownButton,
+    PageUndoHandle,
 };
-use gtk::cairo::Context;
-use gtk::gdk::{self, ModifierType, RGBA};
+use gtk::gdk::{self, ModifierType};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DrawingArea, Entry, Grid, IconSize, Image, Label, ListBox,
-    ListBoxRow, Orientation, PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Separator,
-    Switch, ToggleButton, Window as GtkWindow, WindowType,
+    Align, Box as GtkBox, Button, Grid, IconSize, Image, Label, ListBox, ListBoxRow, Orientation,
+    PolicyType, ScrolledWindow, SearchEntry, SelectionMode, Separator, ToggleButton,
+    Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::language::{
@@ -28,7 +27,6 @@ use kanso_settings_core::language::{
 use kanso_settings_core::paths::KansoPaths;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::f64::consts::PI;
 use std::fs;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -37,8 +35,7 @@ use std::time::Duration;
 
 struct FeaturedShortcutWidget {
     option: &'static str,
-    button: Button,
-    radio_dot: DrawingArea,
+    button: gtk::RadioButton,
 }
 
 struct FormatPreviewWidgets {
@@ -96,6 +93,7 @@ impl LocalePickerButton {
         if width > 0 {
             button.set_width_request(width);
         }
+        kanso_ui::set_action(&button, kanso_ui::Action::Secondary);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
@@ -137,9 +135,8 @@ impl LocalePickerButton {
         pop_box.style_context().add_class("kanso-dropdown-surface");
         pop_box.set_width_request(340);
 
-        let search = SearchEntry::new();
+        let search = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
         search.set_placeholder_text(Some(search_placeholder));
-        search.style_context().add_class("kanso-font-search");
         pop_box.pack_start(&search, false, false, 0);
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -151,7 +148,7 @@ impl LocalePickerButton {
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
         list_box.set_activate_on_single_click(true);
-        list_box.style_context().add_class("kanso-font-list");
+        list_box.style_context().add_class("ku-choices");
         scroll.add(&list_box);
         pop_box.pack_start(&scroll, true, true, 0);
         pop_box.show_all();
@@ -354,6 +351,7 @@ fn rebuild_locale_picker_rows(list_box: &ListBox, items: &[LocaleInfo]) {
     }
     for (idx, info) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        kanso_ui::focus::side_mark(&row);
         row.set_widget_name(&format!("item-{idx}"));
         let hbox = GtkBox::new(Orientation::Horizontal, 8);
         hbox.set_hexpand(true);
@@ -370,7 +368,7 @@ fn rebuild_locale_picker_rows(list_box: &ListBox, items: &[LocaleInfo]) {
         let code_lbl = Label::new(Some(&info.code));
         code_lbl.set_halign(Align::Start);
         code_lbl.set_xalign(0.0);
-        code_lbl.style_context().add_class("kanso-micro");
+        code_lbl.style_context().add_class("kanso-caption");
         code_lbl.style_context().add_class("kanso-monospace");
         code_lbl.style_context().add_class("kanso-muted");
         left.pack_start(&code_lbl, false, false, 0);
@@ -420,6 +418,7 @@ impl LayoutAddPickerButton {
         let button = ToggleButton::new();
         button.set_hexpand(false);
         button.set_halign(Align::Start);
+        kanso_ui::set_action(&button, kanso_ui::Action::Secondary);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
@@ -453,11 +452,10 @@ impl LayoutAddPickerButton {
         pop_box.style_context().add_class("kanso-dropdown-surface");
         pop_box.set_size_request(540, 355);
 
-        let search = SearchEntry::new();
+        let search = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
         search.set_placeholder_text(Some(
             "Search language, layout, or variant (e.g. Russian, Ukrainian, Colemak)...",
         ));
-        search.style_context().add_class("kanso-font-search");
         pop_box.pack_start(&search, false, false, 0);
 
         let panes = GtkBox::new(Orientation::Horizontal, 8);
@@ -487,7 +485,7 @@ impl LayoutAddPickerButton {
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
         list_box.set_activate_on_single_click(false);
-        list_box.style_context().add_class("kanso-font-list");
+        list_box.style_context().add_class("ku-choices");
         scroll.add(&list_box);
         left_col.pack_start(&scroll, true, true, 0);
 
@@ -517,7 +515,7 @@ impl LayoutAddPickerButton {
         let variant_list = ListBox::new();
         variant_list.set_selection_mode(SelectionMode::Single);
         variant_list.set_activate_on_single_click(false);
-        variant_list.style_context().add_class("kanso-font-list");
+        variant_list.style_context().add_class("ku-choices");
         var_scroll.add(&variant_list);
         right_col.pack_start(&var_scroll, true, true, 0);
 
@@ -534,10 +532,7 @@ impl LayoutAddPickerButton {
         selected_summary.style_context().add_class("kanso-caption");
         selected_summary.style_context().add_class("kanso-muted");
 
-        let add_confirm_btn = Button::with_label("Add Layout");
-        add_confirm_btn
-            .style_context()
-            .add_class("kanso-btn-primary");
+        let add_confirm_btn = kanso_ui::button("Add Layout", kanso_ui::Action::Primary);
         add_confirm_btn.set_sensitive(false);
         action_row.pack_start(&selected_summary, true, true, 0);
         action_row.pack_end(&add_confirm_btn, false, false, 0);
@@ -611,6 +606,7 @@ impl LayoutAddPickerButton {
                     variant_list.remove(&child);
                 }
                 let row = ListBoxRow::new();
+                kanso_ui::focus::side_mark(&row);
                 row.set_selectable(false);
                 row.set_activatable(false);
                 let lbl = Label::new(Some("Select a layout to view variants"));
@@ -737,6 +733,7 @@ impl LayoutAddPickerButton {
                 let mut target_row: Option<ListBoxRow> = None;
                 for (vidx, (vcode, vlabel)) in choices.iter().enumerate() {
                     let vrow = ListBoxRow::new();
+                    kanso_ui::focus::side_mark(&vrow);
                     vrow.set_widget_name(&format!("item-{vidx}"));
                     let vbox = GtkBox::new(Orientation::Vertical, 1);
                     let lbl = Label::new(Some(vlabel));
@@ -749,7 +746,7 @@ impl LayoutAddPickerButton {
                         let code_lbl = Label::new(Some(vcode));
                         code_lbl.set_halign(Align::Start);
                         code_lbl.set_xalign(0.0);
-                        code_lbl.style_context().add_class("kanso-micro");
+                        code_lbl.style_context().add_class("kanso-caption");
                         code_lbl.style_context().add_class("kanso-monospace");
                         code_lbl.style_context().add_class("kanso-muted");
                         vbox.pack_start(&code_lbl, false, false, 0);
@@ -960,6 +957,7 @@ fn rebuild_layout_picker_rows(list_box: &ListBox, items: &[LayoutSearchItem]) {
     }
     for (idx, item) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        kanso_ui::focus::side_mark(&row);
         row.set_widget_name(&format!("item-{idx}"));
         let hbox = GtkBox::new(Orientation::Horizontal, 10);
         hbox.set_hexpand(true);
@@ -983,7 +981,7 @@ fn rebuild_layout_picker_rows(list_box: &ListBox, items: &[LayoutSearchItem]) {
         let sub_lbl = Label::new(Some(&item.subtitle));
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_xalign(0.0);
-        sub_lbl.style_context().add_class("kanso-micro");
+        sub_lbl.style_context().add_class("kanso-caption");
         sub_lbl.style_context().add_class("kanso-monospace");
         sub_lbl.style_context().add_class("kanso-muted");
         col.pack_start(&sub_lbl, false, false, 0);
@@ -1097,8 +1095,13 @@ fn open_acrylic_popup(
 pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Language & Region",
-        "Display language, regional date and number formats, keyboard layouts, and live language switching shortcut.",
-        "Keyboard layouts and switching shortcuts apply immediately via Wayfire.",
+        &[
+            ("Display language", "language#display"),
+            ("Keyboard layouts", "language#keyboard"),
+            ("Switching shortcut", "language#shortcut"),
+            ("Regional formats", "language#formats"),
+        ],
+        "Keyboard changes apply immediately.",
     );
 
     let initial = load_language_config(&paths);
@@ -1127,10 +1130,10 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         })
     };
 
-    // ── Card 1: Display Language ────────────────────────────────────────────
-    let display_card = make_card(
-        "Display Language",
-        Some("Preferred languages for desktop applications and menus. The first language sets your primary locale; additional languages act as fallbacks."),
+    // ── Display Language ────────────────────────────────────────────
+    let display_card = make_section(
+        "Display language",
+        Some("Apps try languages in order, starting with the first one."),
     );
 
     let preferred_list_box = GtkBox::new(Orientation::Vertical, 6);
@@ -1161,10 +1164,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     gen_banner_lbl.set_xalign(0.0);
     gen_banner_lbl.set_line_wrap(true);
     gen_banner_lbl.style_context().add_class("kanso-caption");
-    let gen_locale_btn = Button::with_label("Generate Locales…");
-    gen_locale_btn
-        .style_context()
-        .add_class("kanso-btn-primary");
+    let gen_locale_btn = kanso_ui::button("Generate Locales…", kanso_ui::Action::Primary);
     gen_banner.pack_start(&gen_icon, false, false, 0);
     gen_banner.pack_start(&gen_banner_lbl, true, true, 0);
     gen_banner.pack_end(&gen_locale_btn, false, false, 0);
@@ -1197,10 +1197,10 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&display_card, false, false, 0);
 
-    // ── Card 2: Keyboard Layouts (Input Sources) ────────────────────────────
-    let kb_card = make_card(
-        "Keyboard Layouts",
-        Some("Configure up to 4 simultaneous XKB keyboard input sources. Order sets your default login layout; click Use to switch immediately."),
+    // ── Keyboard Layouts (Input Sources) ────────────────────────────
+    let kb_card = make_section(
+        "Keyboard layouts",
+        Some("Add up to four layouts. The first is used at login."),
     );
 
     let layouts_list_box = GtkBox::new(Orientation::Vertical, 6);
@@ -1218,8 +1218,6 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     add_layout_row.pack_start(&layout_cap_lbl, true, true, 0);
     kb_card.pack_start(&add_layout_row, false, false, 2);
 
-    add_card_separator(&kb_card);
-
     // Live Keyboard Layout Test Strip
     let test_row = GtkBox::new(Orientation::Horizontal, 10);
     let test_icon = Image::from_icon_name(Some("input-keyboard-symbolic"), IconSize::Menu);
@@ -1233,7 +1231,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         .style_context()
         .add_class("kanso-value-badge");
 
-    let test_entry = Entry::new();
+    let test_entry = kanso_ui::entry();
     test_entry.set_hexpand(true);
     test_entry.set_placeholder_text(Some(
         "Type here to test your active layout or switching shortcut...",
@@ -1247,37 +1245,18 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&kb_card, false, false, 0);
 
-    // ── Card 3: Language Switching Shortcut ─────────────────────────────────
-    let shortcut_card = make_card(
-        "Language Switching Shortcut",
-        Some("Select the shortcut to cycle between keyboard layouts. Saved directly in ~/.config/wayfire.ini so 100% of bindings stay inspectable in wcm."),
+    // ── Language Switching Shortcut ─────────────────────────────────
+    let shortcut_card = make_section(
+        "Switching shortcut",
+        Some("Choose how to cycle through your keyboard layouts."),
     );
 
     let featured_box = GtkBox::new(Orientation::Vertical, 6);
+    // Custom, disabled and other shortcuts leave all featured options clear.
+    let other_shortcut = gtk::RadioButton::new();
     let mut featured_widgets = Vec::new();
     for preset in XKB_SWITCH_PRESETS.iter().filter(|p| p.featured) {
-        let btn = Button::new();
-        btn.set_hexpand(true);
-        btn.style_context().add_class("kanso-curve-option");
-
-        let row = GtkBox::new(Orientation::Horizontal, 12);
-        let radio_dot = DrawingArea::new();
-        radio_dot.set_size_request(16, 16);
-        radio_dot.set_valign(Align::Center);
-
-        {
-            let opt_code = preset.option;
-            let state_draw = state.clone();
-            radio_dot.connect_draw(move |da, cr| {
-                let selected = matches!(
-                    &state_draw.borrow().switch_shortcut,
-                    LayoutSwitchShortcut::Xkb(s) if s == opt_code
-                );
-                draw_radio_dot(da, cr, selected);
-                glib::Propagation::Proceed
-            });
-        }
-
+        let row = kanso_ui::row();
         let keys_box = make_keycap_row(preset.keys);
         keys_box.set_valign(Align::Center);
 
@@ -1288,21 +1267,17 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         desc_lbl.style_context().add_class("kanso-caption");
         desc_lbl.style_context().add_class("kanso-muted");
 
-        row.pack_start(&radio_dot, false, false, 0);
         row.pack_start(&keys_box, false, false, 0);
         row.pack_end(&desc_lbl, true, true, 0);
-        btn.add(&row);
+        let btn = kanso_ui::radio_row(preset.label, &row, Some(&other_shortcut));
 
         featured_box.pack_start(&btn, false, false, 0);
         featured_widgets.push(FeaturedShortcutWidget {
             option: preset.option,
             button: btn,
-            radio_dot,
         });
     }
     shortcut_card.pack_start(&featured_box, false, false, 0);
-
-    add_card_separator(&shortcut_card);
 
     // Secondary XKB shortcuts + Disabled dropdown
     let secondary_presets: Vec<&'static kanso_settings_core::language::XkbSwitchPreset> =
@@ -1318,8 +1293,6 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     more_ctrl.pack_start(&more_shortcut_dd.button, false, false, 0);
     shortcut_card.pack_start(&more_row, false, false, 0);
 
-    add_card_separator(&shortcut_card);
-
     // Custom Wayfire shortcut recorder row
     let (custom_row, custom_ctrl) = make_setting_row(
         "Custom Shortcut",
@@ -1328,12 +1301,9 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     let custom_caps_box = GtkBox::new(Orientation::Horizontal, 4);
     custom_caps_box.set_valign(Align::Center);
     let record_btn = ToggleButton::with_label("Record Shortcut…");
-    record_btn.style_context().add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&record_btn, kanso_ui::Action::Secondary);
     record_btn.style_context().add_class("kanso-record-btn");
-    let clear_custom_btn = Button::with_label("Clear");
-    clear_custom_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let clear_custom_btn = kanso_ui::button("Clear", kanso_ui::Action::Secondary);
     clear_custom_btn.set_no_show_all(true);
 
     custom_ctrl.pack_start(&custom_caps_box, false, false, 0);
@@ -1350,15 +1320,12 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     conflict_lbl.set_no_show_all(true);
     shortcut_card.pack_start(&conflict_lbl, false, false, 0);
 
-    add_card_separator(&shortcut_card);
-
     // Switch on Key Release toggle (ON by default) — ignores app combos like Ctrl+Shift+T
     let (release_row, release_ctrl) = make_setting_row(
         "Switch on Key Release (Ignore App Shortcuts)",
         "Wait until modifier keys are released before switching so app combos like Ctrl+Shift+T or Alt+Shift+Tab don't switch layouts. Applies to Ctrl+Shift, Alt+Shift, and Ctrl+Alt.",
     );
-    let switch_on_release_sw = Switch::new();
-    switch_on_release_sw.set_active(initial.switch_on_release);
+    let switch_on_release_sw = kanso_ui::settings::toggle(initial.switch_on_release);
     release_ctrl.pack_start(&switch_on_release_sw, false, false, 0);
     shortcut_card.pack_start(&release_row, false, false, 0);
 
@@ -1376,18 +1343,17 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
     body.pack_start(&shortcut_card, false, false, 0);
 
-    // ── Card 4: Regional Formats ────────────────────────────────────────────
-    let formats_card = make_card(
-        "Regional Formats",
-        Some("Control date, time, number, currency, measurement unit, and paper size conventions independently of your display language."),
+    // ── Regional Formats ────────────────────────────────────────────
+    let formats_card = make_section(
+        "Regional formats",
+        Some("Choose how to display dates, times, numbers and currencies."),
     );
 
     let (same_row, same_ctrl) = make_setting_row(
         "Match Display Language",
         "Use regional formats matching your primary display language.",
     );
-    let formats_same_sw = Switch::new();
-    formats_same_sw.set_active(initial.formats_locale.is_none());
+    let formats_same_sw = kanso_ui::settings::toggle(initial.formats_locale.is_none());
     same_ctrl.pack_start(&formats_same_sw, false, false, 0);
     formats_card.pack_start(&same_row, false, false, 0);
 
@@ -1452,19 +1418,13 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
     preview_box.pack_start(&preview_grid, false, false, 0);
     formats_card.pack_start(&preview_box, false, false, 2);
 
-    add_card_separator(&formats_card);
-
     // System-wide & Reset row
     let (sys_row, sys_ctrl) = make_setting_row(
         "Login Screen & System Defaults",
         "Apply display language, regional formats, and keyboard layout to /etc/locale.conf, TTY console, and greetd login screen.",
     );
-    let reset_btn = Button::with_label("Reset Defaults");
-    reset_btn.style_context().add_class("kanso-btn-secondary");
-    let apply_sys_btn = Button::with_label("Apply System-Wide…");
-    apply_sys_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let reset_btn = kanso_ui::button("Reset Defaults", kanso_ui::Action::Secondary);
+    let apply_sys_btn = kanso_ui::button("Apply System-Wide…", kanso_ui::Action::Secondary);
     sys_ctrl.pack_start(&reset_btn, false, false, 0);
     sys_ctrl.pack_start(&apply_sys_btn, false, false, 0);
     formats_card.pack_start(&sys_row, false, false, 0);
@@ -1544,7 +1504,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                 let name_lbl = Label::new(Some(&display_name));
                 name_lbl.set_halign(Align::Start);
                 name_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                name_lbl.style_context().add_class("kanso-body-strong");
+                name_lbl.style_context().add_class("kanso-body-lg");
                 title_line.pack_start(&name_lbl, false, false, 0);
 
                 if idx == 0 {
@@ -1564,7 +1524,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
                 let sub_lbl = Label::new(Some(code));
                 sub_lbl.set_halign(Align::Start);
-                sub_lbl.style_context().add_class("kanso-micro");
+                sub_lbl.style_context().add_class("kanso-caption");
                 sub_lbl.style_context().add_class("kanso-monospace");
                 sub_lbl.style_context().add_class("kanso-muted");
 
@@ -1683,7 +1643,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                 let title_lbl = Label::new(Some(&title_txt));
                 title_lbl.set_halign(Align::Start);
                 title_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                title_lbl.style_context().add_class("kanso-body-strong");
+                title_lbl.style_context().add_class("kanso-body-lg");
                 title_line.pack_start(&title_lbl, false, false, 0);
 
                 if is_active {
@@ -1696,7 +1656,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
 
                 let sub_lbl = Label::new(Some(&spec_txt));
                 sub_lbl.set_halign(Align::Start);
-                sub_lbl.style_context().add_class("kanso-micro");
+                sub_lbl.style_context().add_class("kanso-caption");
                 sub_lbl.style_context().add_class("kanso-monospace");
                 sub_lbl.style_context().add_class("kanso-muted");
 
@@ -1709,8 +1669,7 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
                 bind_setting_label_highlight(&title_lbl, &controls);
 
                 if kb_count > 1 && !is_active {
-                    let use_btn = Button::with_label("Use");
-                    use_btn.style_context().add_class("kanso-btn-secondary");
+                    let use_btn = kanso_ui::button("Use", kanso_ui::Action::Secondary);
                     use_btn.set_tooltip_text(Some("Switch active keyboard layout now"));
                     let active_idx_ref = active_layout_idx.clone();
                     let footer_ref = footer.clone();
@@ -1804,19 +1763,15 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
             }
 
             // 3. Sync Language Switching Shortcut controls
-            for fw in featured_widgets.iter() {
-                let is_sel = matches!(
-                    &cfg.switch_shortcut,
-                    LayoutSwitchShortcut::Xkb(opt) if opt == fw.option
-                );
-                let ctx = fw.button.style_context();
-                if is_sel {
-                    ctx.add_class("kanso-curve-option-active");
-                } else {
-                    ctx.remove_class("kanso-curve-option-active");
-                }
-                fw.radio_dot.queue_draw();
-            }
+            let selected = featured_widgets.iter().find(|fw| {
+                matches!(
+                    &cfg.switch_shortcut, LayoutSwitchShortcut::Xkb(opt) if opt == fw.option
+                )
+            });
+            selected
+                .map(|fw| &fw.button)
+                .unwrap_or(&other_shortcut)
+                .set_active(true);
 
             let dd_label = match &cfg.switch_shortcut {
                 LayoutSwitchShortcut::None => "Disabled (None)".to_string(),
@@ -1902,8 +1857,8 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
             // 4. Sync Regional Formats controls & live preview
             let same_as_display = cfg.formats_locale.is_none();
             formats_same_sw.set_active(same_as_display);
-            if same_as_display && region_dd.button.is_active() {
-                region_dd.button.set_active(false);
+            if same_as_display && region_dd.button.is_popup_shown() {
+                region_dd.button.popdown();
             }
             region_dd.button.set_sensitive(!same_as_display);
             region_dd.button.set_tooltip_text(if same_as_display {
@@ -2113,7 +2068,11 @@ pub fn build_language_page(paths: KansoPaths) -> BuiltPage {
         let state = state.clone();
         let commit_change = commit_change.clone();
         let record_btn = record_btn.clone();
-        fw.button.connect_clicked(move |_| {
+        let suppress = suppress.clone();
+        fw.button.connect_toggled(move |button| {
+            if !button.is_active() || suppress.get() {
+                return;
+            }
             if record_btn.is_active() {
                 record_btn.set_active(false);
             }
@@ -2619,7 +2578,9 @@ fn make_small_icon_btn(icon_name: &str, tooltip: &str) -> Button {
     img.set_pixel_size(14);
     btn.set_image(Some(&img));
     btn.set_tooltip_text(Some(tooltip));
-    btn.style_context().add_class("kanso-icon-btn-sm");
+    kanso_ui::set_action(&btn, kanso_ui::Action::Quiet);
+    btn.style_context().add_class("ku-icon");
+    btn.style_context().add_class("ku-compact");
     btn
 }
 
@@ -2688,36 +2649,4 @@ fn is_modifier_keyval(kv: gdk::keys::Key) -> bool {
             | gdk::keys::constants::ISO_Next_Group
             | gdk::keys::constants::ISO_Prev_Group
     )
-}
-
-fn lookup_theme_rgba(da: &DrawingArea, token: &str, fallback: (f64, f64, f64, f64)) -> RGBA {
-    da.style_context()
-        .lookup_color(token)
-        .unwrap_or_else(|| RGBA::new(fallback.0, fallback.1, fallback.2, fallback.3))
-}
-
-fn draw_radio_dot(da: &DrawingArea, cr: &Context, selected: bool) {
-    let a = da.allocation();
-    let cx = a.width() as f64 / 2.0;
-    let cy = a.height() as f64 / 2.0;
-    let radius = (a.width().min(a.height()) as f64 / 2.0 - 1.5).max(3.0);
-
-    let accent = lookup_theme_rgba(da, "kanso_accent", (0.23, 0.51, 0.96, 1.0));
-    let accent_fg = lookup_theme_rgba(da, "kanso_accent_fg", (1.0, 1.0, 1.0, 1.0));
-    let edge = lookup_theme_rgba(da, "kanso_control_edge", (0.62, 0.62, 0.62, 1.0));
-
-    if selected {
-        cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.0);
-        let _ = cr.fill();
-
-        cr.arc(cx, cy, radius * 0.42, 0.0, 2.0 * PI);
-        cr.set_source_rgba(accent_fg.red(), accent_fg.green(), accent_fg.blue(), 1.0);
-        let _ = cr.fill();
-    } else {
-        cr.arc(cx, cy, radius - 0.5, 0.0, 2.0 * PI);
-        cr.set_source_rgba(edge.red(), edge.green(), edge.blue(), edge.alpha());
-        cr.set_line_width(1.5);
-        let _ = cr.stroke();
-    }
 }

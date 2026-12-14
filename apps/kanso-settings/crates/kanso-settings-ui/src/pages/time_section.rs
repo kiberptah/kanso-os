@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use gtk::{
     Adjustment, Align, Box as GtkBox, Button, Grid, IconSize, Image, Label, ListBox, ListBoxRow,
     Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SearchEntry,
-    SelectionMode, SpinButton, Switch, ToggleButton, Window as GtkWindow, WindowType,
+    SelectionMode, SpinButton, ToggleButton, Window as GtkWindow, WindowType,
 };
 use kanso_settings_core::time::{
     curated_fallback_timezones, days_in_month, discover_timezones, format_time_for_offset,
@@ -69,6 +69,7 @@ impl TimezonePickerButton {
         button.set_hexpand(false);
         button.set_halign(Align::End);
         button.set_width_request(255);
+        kanso_ui::set_action(&button, kanso_ui::Action::Secondary);
         button.style_context().add_class("kanso-font-btn");
         disable_scroll_wheel(&button);
 
@@ -109,9 +110,8 @@ impl TimezonePickerButton {
         pop_box.style_context().add_class("kanso-dropdown-surface");
         pop_box.set_width_request(435);
 
-        let search = SearchEntry::new();
+        let search = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
         search.set_placeholder_text(Some("Search city, country, region, or UTC offset…"));
-        search.style_context().add_class("kanso-font-search");
         pop_box.pack_start(&search, false, false, 0);
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -123,7 +123,7 @@ impl TimezonePickerButton {
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Single);
         list_box.set_activate_on_single_click(true);
-        list_box.style_context().add_class("kanso-font-list");
+        list_box.style_context().add_class("ku-choices");
         scroll.add(&list_box);
         pop_box.pack_start(&scroll, true, true, 0);
         pop_box.show_all();
@@ -349,6 +349,7 @@ fn rebuild_timezone_picker_rows(
     let now = now_unix_secs();
     for (idx, tz) in items.iter().enumerate() {
         let row = ListBoxRow::new();
+        kanso_ui::focus::side_mark(&row);
         row.set_widget_name(&format!("tz-{idx}"));
 
         let hbox = GtkBox::new(Orientation::Horizontal, 8);
@@ -367,7 +368,7 @@ fn rebuild_timezone_picker_rows(
         sub_lbl.set_halign(Align::Start);
         sub_lbl.set_xalign(0.0);
         sub_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        sub_lbl.style_context().add_class("kanso-micro");
+        sub_lbl.style_context().add_class("kanso-caption");
         sub_lbl.style_context().add_class("kanso-monospace");
         sub_lbl.style_context().add_class("kanso-muted");
         left.pack_start(&sub_lbl, false, false, 0);
@@ -377,7 +378,7 @@ fn rebuild_timezone_picker_rows(
         right.set_valign(Align::Center);
         let time_str = format_time_for_offset(now, tz.utc_offset_secs, use_24h);
         let time_pill = Label::new(Some(&time_str));
-        time_pill.style_context().add_class("kanso-micro");
+        time_pill.style_context().add_class("kanso-caption");
         time_pill.style_context().add_class("kanso-monospace");
         time_pill.style_context().add_class("kanso-tz-time-pill");
         right.pack_start(&time_pill, false, false, 0);
@@ -489,7 +490,7 @@ fn open_tz_popup(btn: &ToggleButton, popup: &GtkWindow, search: &SearchEntry) {
 
 fn make_padded_spin(min: f64, max: f64, value: f64, width_chars: i32, pad_two: bool) -> SpinButton {
     let adj = Adjustment::new(value, min, max, 1.0, 5.0, 0.0);
-    let spin = SpinButton::new(Some(&adj), 1.0, 0);
+    let spin = kanso_ui::styled(SpinButton::new(Some(&adj), 1.0, 0), "ku-entry kanso-body");
     spin.set_numeric(true);
     spin.set_wrap(true);
     spin.set_width_chars(width_chars);
@@ -522,7 +523,8 @@ pub fn build_system_time_section(
     // ── Live Current Time & Sync Hero Banner ────────────────────────────────
     let hero_box = GtkBox::new(Orientation::Horizontal, 14);
     hero_box.set_hexpand(true);
-    hero_box.style_context().add_class("kanso-preview-box");
+    hero_box.style_context().add_class("ku-panel");
+    hero_box.style_context().add_class("ku-hero");
     hero_box.style_context().add_class("kanso-time-hero");
 
     let hero_left = GtkBox::new(Orientation::Vertical, 2);
@@ -546,7 +548,7 @@ pub fn build_system_time_section(
     hero_meta_lbl.set_halign(Align::Start);
     hero_meta_lbl.set_xalign(0.0);
     hero_meta_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    hero_meta_lbl.style_context().add_class("kanso-micro");
+    hero_meta_lbl.style_context().add_class("kanso-caption");
     hero_meta_lbl.style_context().add_class("kanso-muted");
 
     hero_left.pack_start(&hero_clock_lbl, false, false, 0);
@@ -560,12 +562,12 @@ pub fn build_system_time_section(
 
     let sync_badge = Label::new(Some("NTP Synced"));
     sync_badge.set_halign(Align::End);
-    sync_badge.style_context().add_class("kanso-micro");
+    sync_badge.style_context().add_class("kanso-caption");
     sync_badge.style_context().add_class("kanso-badge-accent");
 
     let sync_btn = Button::new();
     sync_btn.set_halign(Align::End);
-    sync_btn.style_context().add_class("kanso-btn-secondary");
+    kanso_ui::set_action(&sync_btn, kanso_ui::Action::Secondary);
     let sync_btn_box = GtkBox::new(Orientation::Horizontal, 6);
     let sync_icon = Image::from_icon_name(Some("view-refresh-symbolic"), IconSize::Menu);
     sync_icon.set_pixel_size(14);
@@ -599,8 +601,7 @@ pub fn build_system_time_section(
         "Automatic Time Sync (NTP)",
         "Keep date and time synced automatically over the network. Turn off to set time manually.",
     );
-    let ntp_switch = Switch::new();
-    ntp_switch.set_active(initial_status.ntp_enabled);
+    let ntp_switch = kanso_ui::settings::toggle(initial_status.ntp_enabled);
     ntp_switch.set_sensitive(initial_status.can_ntp);
     ntp_ctrl.pack_start(&ntp_switch, false, false, 0);
     clock_card.pack_start(&ntp_row, false, false, 0);
@@ -625,10 +626,7 @@ pub fn build_system_time_section(
     manual_title
         .style_context()
         .add_class("kanso-setting-title");
-    let fill_now_btn = Button::with_label("Fill Current");
-    fill_now_btn
-        .style_context()
-        .add_class("kanso-btn-secondary");
+    let fill_now_btn = kanso_ui::button("Fill Current", kanso_ui::Action::Secondary);
     fill_now_btn.set_tooltip_text(Some("Reset fields to the current system clock"));
     manual_hdr.pack_start(&manual_title, true, true, 0);
     manual_hdr.pack_end(&fill_now_btn, false, false, 0);
@@ -646,7 +644,7 @@ pub fn build_system_time_section(
     let date_tag = Label::new(Some("Date"));
     date_tag.set_halign(Align::Start);
     date_tag.set_valign(Align::Center);
-    date_tag.style_context().add_class("kanso-micro");
+    date_tag.style_context().add_class("kanso-caption");
     date_tag.style_context().add_class("kanso-muted");
 
     let date_group = GtkBox::new(Orientation::Horizontal, 4);
@@ -672,7 +670,7 @@ pub fn build_system_time_section(
     let time_tag = Label::new(Some("Time"));
     time_tag.set_halign(Align::Start);
     time_tag.set_valign(Align::Center);
-    time_tag.style_context().add_class("kanso-micro");
+    time_tag.style_context().add_class("kanso-caption");
     time_tag.style_context().add_class("kanso-muted");
 
     let time_group = GtkBox::new(Orientation::Horizontal, 4);
@@ -700,10 +698,7 @@ pub fn build_system_time_section(
     bind_setting_label_highlight(&time_tag, &time_group);
 
     let manual_action_row = GtkBox::new(Orientation::Horizontal, 8);
-    let apply_manual_btn = Button::with_label("Apply Time");
-    apply_manual_btn
-        .style_context()
-        .add_class("kanso-btn-primary");
+    let apply_manual_btn = kanso_ui::button("Apply Time", kanso_ui::Action::Primary);
     apply_manual_btn.set_valign(Align::Center);
     manual_action_row.pack_end(&apply_manual_btn, false, false, 0);
     bind_setting_label_highlights(
@@ -722,8 +717,7 @@ pub fn build_system_time_section(
         "Hardware Clock in Local Time",
         "Store local time in the motherboard RTC for Windows dual-boot compatibility (UTC recommended).",
     );
-    let rtc_switch = Switch::new();
-    rtc_switch.set_active(initial_status.local_rtc);
+    let rtc_switch = kanso_ui::settings::toggle(initial_status.local_rtc);
     rtc_ctrl.pack_start(&rtc_switch, false, false, 0);
     clock_card.pack_start(&rtc_row, false, false, 0);
 

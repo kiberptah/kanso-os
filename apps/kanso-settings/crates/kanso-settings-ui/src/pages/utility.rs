@@ -1,4 +1,4 @@
-use crate::pages::{make_card, make_page_scaffold, make_setting_row, BuiltPage};
+use crate::pages::{make_page_scaffold, make_section, make_setting_row, BuiltPage};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Align, Box as GtkBox, Button, Label, Orientation};
@@ -11,19 +11,22 @@ use std::thread;
 use std::time::Duration;
 
 pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
-    let (scrolled, body) = make_page_scaffold(cat.title, cat.subtitle);
+    let (scrolled, body) = make_page_scaffold(cat.title, &[]);
 
-    // ── Live Status Card ────────────────────────────────────────────────────
-    let status_card = make_card("Current System Status", None);
-    let status_rows = GtkBox::new(Orientation::Vertical, 8);
-    status_card.pack_start(&status_rows, false, false, 0);
-
-    let refresh_bar = GtkBox::new(Orientation::Horizontal, 8);
-    let refresh_btn = Button::with_label("Refresh Status");
-    refresh_btn.style_context().add_class("kanso-btn-secondary");
-    refresh_bar.pack_end(&refresh_btn, false, false, 0);
-    status_card.pack_start(&refresh_bar, false, false, 2);
-    body.pack_start(&status_card, false, false, 0);
+    let status_card = kanso_ui::styled(kanso_ui::column(kanso_ui::GAP), "ku-section");
+    let header = kanso_ui::row();
+    header.pack_start(
+        &kanso_ui::label("Current status", "kanso-subtitle"),
+        true,
+        true,
+        0,
+    );
+    let refresh_btn = kanso_ui::icon_button("view-refresh-symbolic", "Refresh status");
+    header.add(&refresh_btn);
+    status_card.add(&header);
+    let status_rows = kanso_ui::column(kanso_ui::GAP);
+    status_card.add(&status_rows);
+    body.add(&status_card);
 
     let refresh_status: Rc<dyn Fn()> = {
         let status_rows = status_rows.clone();
@@ -43,26 +46,24 @@ pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
         });
     }
 
-    // ── Configuration Tools Card ────────────────────────────────────────────
-    let tools_card = make_card(
-        "Configuration Tools",
-        Some("Kanso OS pairs lightweight, DE-independent standalone utilities with zero GNOME or KDE bloat."),
-    );
-    let feedback_lbl = Label::new(Some(""));
-    feedback_lbl.set_halign(Align::Start);
-    feedback_lbl.style_context().add_class("kanso-caption");
-    feedback_lbl.style_context().add_class("kanso-muted");
+    let tools_card = make_section("Tools", None);
+    let feedback_lbl = kanso_ui::supporting("");
 
     for tool in cat.tools {
-        let (row, ctrl) = make_setting_row(tool.label, tool.description);
+        let label = tool.label.strip_prefix("Open ").unwrap_or(tool.label);
+        let (row, ctrl) = make_setting_row(label, tool.description);
         let installed = find_in_path(tool.binary).is_some();
 
-        let btn = Button::with_label(if installed { "Launch" } else { "Not Installed" });
+        let btn = kanso_ui::button(
+            if installed { "Open" } else { "Unavailable" },
+            kanso_ui::Action::Secondary,
+        );
+        if let Some(a) = btn.accessible() {
+            a.set_name(&format!("Open {label}"));
+        }
         if installed {
-            btn.style_context().add_class("kanso-btn-primary");
             let binary = tool.binary;
             let args = tool.args;
-            let label = tool.label;
             let feedback = feedback_lbl.clone();
             btn.connect_clicked(move |_| match launch_detached(binary, args) {
                 Ok(()) => {
@@ -78,7 +79,6 @@ pub fn build_utility_page(cat: &'static UtilityCategory) -> BuiltPage {
             });
         } else {
             btn.set_sensitive(false);
-            btn.style_context().add_class("kanso-btn-secondary");
         }
 
         ctrl.pack_start(&btn, false, false, 0);
@@ -103,7 +103,7 @@ fn populate_status_async(container: &GtkBox, refresh_btn: &Button, category_id: 
     if container.children().is_empty() {
         let lbl = Label::new(Some("Checking system status…"));
         lbl.set_halign(Align::Start);
-        lbl.style_context().add_class("kanso-caption");
+        lbl.style_context().add_class("kanso-body");
         lbl.style_context().add_class("kanso-muted");
         container.pack_start(&lbl, false, false, 0);
         container.show_all();
@@ -138,7 +138,7 @@ fn render_status_rows(container: &GtkBox, summary: Vec<(String, String)>) {
     if summary.is_empty() {
         let lbl = Label::new(Some("Ready."));
         lbl.set_halign(Align::Start);
-        lbl.style_context().add_class("kanso-caption");
+        lbl.style_context().add_class("kanso-body");
         lbl.style_context().add_class("kanso-muted");
         container.pack_start(&lbl, false, false, 0);
     } else {
@@ -147,15 +147,16 @@ fn render_status_rows(container: &GtkBox, summary: Vec<(String, String)>) {
             let k_lbl = Label::new(Some(&k));
             k_lbl.set_halign(Align::Start);
             k_lbl.set_valign(Align::Start);
-            k_lbl.style_context().add_class("kanso-body-strong");
+            k_lbl.style_context().add_class("kanso-body-lg");
             k_lbl.style_context().add_class("kanso-setting-title");
 
             let v_lbl = Label::new(Some(&v));
             v_lbl.set_halign(Align::End);
             v_lbl.set_xalign(1.0);
             v_lbl.set_line_wrap(true);
+            v_lbl.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
             v_lbl.set_selectable(true);
-            v_lbl.style_context().add_class("kanso-caption");
+            v_lbl.style_context().add_class("kanso-body");
             v_lbl.style_context().add_class("kanso-muted");
 
             row.pack_start(&k_lbl, false, false, 0);
