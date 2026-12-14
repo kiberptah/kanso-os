@@ -624,17 +624,20 @@ where
         });
     }
 
-    // Wire Drag-and-Drop onto the entire Wallpaper section.
+    // Wire Drag-and-Drop strictly onto the wallpaper list strip (without GTK's
+    // default DestDefaults::HIGHLIGHT solid rectangle around the container).
     let drop_targets = [TargetEntry::new("text/uri-list", TargetFlags::OTHER_APP, 0)];
-    section.drag_dest_set(DestDefaults::ALL, &drop_targets, gdk::DragAction::COPY);
+    presets_row.drag_dest_set(
+        DestDefaults::MOTION | DestDefaults::DROP,
+        &drop_targets,
+        gdk::DragAction::COPY,
+    );
     {
         let drop_hover = drop_hover.clone();
-        let presets_row = presets_row.clone();
-        section.connect_drag_motion(move |_, _, _, _, _| {
+        presets_row.connect_drag_motion(move |host, _, _, _, _| {
             if !drop_hover.get() {
                 drop_hover.set(true);
-                presets_row
-                    .style_context()
+                host.style_context()
                     .add_class("kanso-wallpaper-drop-active");
             }
             true
@@ -642,12 +645,10 @@ where
     }
     {
         let drop_hover = drop_hover.clone();
-        let presets_row = presets_row.clone();
-        section.connect_drag_leave(move |_, _, _| {
+        presets_row.connect_drag_leave(move |host, _, _| {
             if drop_hover.get() {
                 drop_hover.set(false);
-                presets_row
-                    .style_context()
+                host.style_context()
                     .remove_class("kanso-wallpaper-drop-active");
             }
         });
@@ -655,15 +656,13 @@ where
     {
         let paths = paths.clone();
         let drop_hover = drop_hover.clone();
-        let presets_row = presets_row.clone();
         let current_fit = current_fit.clone();
         let library = library.clone();
         let apply_selection = apply_selection.clone();
         let footer = footer.clone();
-        section.connect_drag_data_received(move |_, _, _, _, data, _, _| {
+        presets_row.connect_drag_data_received(move |host, _, _, _, data, _, _| {
             drop_hover.set(false);
-            presets_row
-                .style_context()
+            host.style_context()
                 .remove_class("kanso-wallpaper-drop-active");
 
             let raw_text = data

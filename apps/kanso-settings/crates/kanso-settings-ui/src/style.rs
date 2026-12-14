@@ -184,12 +184,21 @@ label.kanso-setting-title-active {
 .kanso-wallpaper-strip-host {
     border: 1px solid transparent;
     border-radius: 12px;
+    box-shadow: none;
+    outline: none;
     transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+
+.kanso-wallpaper-strip-host:drop(active),
+.kanso-wallpaper-strip-host:drop(active):focus {
+    box-shadow: none;
+    outline: none;
 }
 
 .kanso-wallpaper-strip-host.kanso-wallpaper-drop-active {
     border: 1px dashed @kanso_accent;
     background-color: @kanso_accent_subtle;
+    box-shadow: none;
     padding: 4px;
 }
 
