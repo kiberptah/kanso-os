@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for configs/lib/kanso-migrate-user-config.py (Alt+F4 close / Super+Shift+Q kill migration)."""
+"""Regression tests for the one-time Kanso user config migrations."""
 
 from __future__ import annotations
 
@@ -165,6 +165,52 @@ class TestUserConfigMigration(unittest.TestCase):
         call = session.index("/usr/lib/kanso/kanso-migrate-user-config.py --quiet")
         self.assertLess(greeter_gate, call)
         self.assertLess(call, session.index("/usr/bin/wayfire"))
+
+    def test_file_chooser_updates_only_the_old_route_once(self) -> None:
+        path = self.config / "xdg-desktop-portal" / "portals.conf"
+        path.parent.mkdir()
+        target = self.home / "dotfile"
+        path.symlink_to(target)
+        original = (
+            b"# custom desktop\r\n[preferred]\r\ndefault=other\r\n"
+            b"org.freedesktop.impl.portal.FileChooser = gtk  \r\n"
+            b"org.freedesktop.impl.portal.ScreenCast=custom\r\n"
+            b"[other]\r\norg.freedesktop.impl.portal.FileChooser=gtk"
+        )
+        target.write_bytes(original)
+        target.chmod(0o600)
+        self.assertIn("kanso;gtk", self._run("--dry-run").stdout)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(self._run("--quiet").stdout, "")
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(target.read_bytes(), original.replace(b" = gtk", b" = kanso;gtk"))
+        target.write_bytes(original)
+        self._run()
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_file_chooser_keeps_custom_routes_and_deliberate_omissions(self) -> None:
+        mod = _load_migrate_module()
+        path = self.config / "xdg-desktop-portal" / "portals.conf"
+        path.parent.mkdir()
+        for index, value in enumerate((b"none", b"gtk;custom", b"custom", b"kanso;gtk", None)):
+            with self.subTest(value=value):
+                original = b"[preferred]\ndefault=custom\n"
+                if value:
+                    original += b"org.freedesktop.impl.portal.FileChooser=" + value
+                path.write_bytes(original)
+                mod.run_file_chooser_migration(self.config, self.state / str(index), False, False)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_missing_portals_file_uses_system_defaults_and_allows_later_opt_out(self) -> None:
+        path = self.config / "xdg-desktop-portal" / "portals.conf"
+        self._run()
+        self.assertFalse(path.exists())
+        path.parent.mkdir()
+        override = b"[preferred]\norg.freedesktop.impl.portal.FileChooser=gtk\n"
+        path.write_bytes(override)
+        self._run()
+        self.assertEqual(path.read_bytes(), override)
 
     def test_migrates_legacy_gtk_css_and_settings_to_live_kanso_themes(self) -> None:
         cfg = self.home / ".config"

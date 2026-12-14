@@ -1,4 +1,4 @@
-// Kanso OS — Default Windows-like mouse behavior for Firefox
-// Non-locked defaults: overridable in Firefox Settings or kanso-settings.
+// Kanso OS — Firefox defaults that users can override in their profiles.
 pref("general.autoScroll", true);
 pref("middlemouse.paste", false);
+pref("widget.use-xdg-desktop-portal.file-picker", 1);

@@ -55,6 +55,46 @@ class TestXdgIntegration(unittest.TestCase):
         parser.read(MIMEAPPS, encoding="utf-8")
         self.assertEqual(parser["Default Applications"].get("inode/directory"), "thunar.desktop")
 
+    def test_thunar_chooser_is_the_default_for_firefox_and_the_file_portal(self) -> None:
+        cfg = configparser.ConfigParser(interpolation=None)
+        cfg.optionxform = str
+        cfg.read(REPO_ROOT / "configs/skel/.config/xdg-desktop-portal/portals.conf", encoding="utf-8")
+        for interface, backend in {
+            "FileChooser": "kanso;gtk", "Settings": "gtk", "ScreenCast": "wlr",
+            "Screenshot": "wlr", "Secret": "oo7-portal",
+        }.items():
+            self.assertEqual(cfg["preferred"][f"org.freedesktop.impl.portal.{interface}"], backend)
+
+        prefs = (REPO_ROOT / "configs/firefox/kanso.js").read_text(encoding="utf-8")
+        self.assertIn('pref("widget.use-xdg-desktop-portal.file-picker", 1);', prefs.splitlines())
+        self.assertNotIn("GTK_USE_PORTAL=", ENV_CONF.read_text(encoding="utf-8"))
+        pkgbuild = DESKTOP_PKGBUILD.read_text(encoding="utf-8")
+        self.assertIn("etc/xdg/xdg-desktop-portal/wayfire-portals.conf", pkgbuild)
+        self.assertIn("'thunar>=4.20.10-1.29'", pkgbuild)
+        script = (REPO_ROOT / "scripts/build-repo.sh").read_text(encoding="utf-8")
+        order = script.split("local ordered_local=(", 1)[1].split(")", 1)[0].split()
+        self.assertLess(order.index("thunar"), order.index("kanso-desktop-config"))
+
+    def test_thunar_portal_activation_matches_the_file_chooser_route(self) -> None:
+        package = REPO_ROOT / "packages/thunar"
+        name = "org.freedesktop.impl.portal.desktop.kanso"
+        unit = "xdg-desktop-portal-kanso.service"
+        files = ["kanso.portal", f"{name}.service", unit]
+        cfg = configparser.ConfigParser()
+        cfg.optionxform = str
+        cfg.read([package / filename for filename in files], encoding="utf-8")
+        self.assertEqual(cfg["portal"]["DBusName"], name)
+        self.assertEqual(cfg["portal"]["Interfaces"], "org.freedesktop.impl.portal.FileChooser;")
+        self.assertEqual(cfg["D-BUS Service"]["Name"], name)
+        self.assertEqual(cfg["D-BUS Service"]["SystemdService"], unit)
+        self.assertEqual(cfg["Service"]["Type"], "dbus")
+        self.assertEqual(cfg["Service"]["BusName"], name)
+        self.assertEqual(cfg["Service"]["ExecStart"], "/usr/bin/thunar --kanso-portal")
+        self.assertEqual(cfg["D-BUS Service"]["Exec"], cfg["Service"]["ExecStart"])
+        recipe = (package / "PKGBUILD").read_text(encoding="utf-8")
+        for filename in files:
+            self.assertIn(f'install -Dm644 "${{srcdir}}/{filename}"', recipe)
+
     def test_default_terminal_configured_for_xdg_terminal_exec_and_env(self) -> None:
         self.assertTrue(XDG_TERMINALS.is_file(), f"missing {XDG_TERMINALS}")
         entries = [

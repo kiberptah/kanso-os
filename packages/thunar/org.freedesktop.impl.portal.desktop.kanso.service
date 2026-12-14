@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.kanso
+Exec=/usr/bin/thunar --kanso-portal
+SystemdService=xdg-desktop-portal-kanso.service

@@ -1,0 +1,1 @@
+- **Thunar** now provides Kanso's Open and Save dialogs for Firefox and other portal clients. They share Thunar's Places, folder colors, views and image previews. Existing Firefox download preferences are preserved.

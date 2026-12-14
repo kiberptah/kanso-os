@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=201
+pkgrel=202
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -33,6 +33,7 @@ depends=(
   'python-gobject'
   'qt5-wayland'
   'steam-devices'
+  'thunar>=4.20.10-1.29'
   'ttf-google-sans'
   'ttf-jetbrains-mono-nerd'
   'ttf-plus-jakarta-sans'
@@ -48,6 +49,7 @@ backup=(
   'etc/environment.d/50-kanso.conf'
   'etc/xdg/mimeapps.list'
   'etc/xdg/xdg-terminals.list'
+  'etc/xdg/xdg-desktop-portal/wayfire-portals.conf'
   'etc/xdg/xdg-desktop-portal-wlr/config'
   'etc/greetd/kanso-wayfire-greeter.ini'
   'etc/greetd/kanso-regreet.toml'
@@ -74,6 +76,9 @@ package() {
     "${pkgdir}/etc/xdg/mimeapps.list"
   install -Dm644 "${src}/etc/xdg/xdg-terminals.list" \
     "${pkgdir}/etc/xdg/xdg-terminals.list"
+  # Apply the same defaults when a user has no per-user portals.conf.
+  install -Dm644 "${src}/skel/.config/xdg-desktop-portal/portals.conf" \
+    "${pkgdir}/etc/xdg/xdg-desktop-portal/wayfire-portals.conf"
   install -Dm644 "${src}/etc/xdg/xdg-desktop-portal-wlr/config" \
     "${pkgdir}/etc/xdg/xdg-desktop-portal-wlr/config"
   install -Dm644 "${src}/etc/greetd/kanso-wayfire-greeter.ini" \
@@ -232,7 +237,7 @@ EOF
   install -Dm644 "${src}/glib-2.0/schemas/50-kanso.gschema.override" \
     "${pkgdir}/usr/share/glib-2.0/schemas/50-kanso.gschema.override"
 
-  # 8. System-wide Firefox non-locked mouse defaults (Windows-like autoscroll, middle-click paste disabled)
+  # 8. System-wide Firefox mouse and file chooser defaults
   install -Dm644 "${src}/firefox/kanso.js" \
     "${pkgdir}/usr/lib/firefox/browser/defaults/preferences/kanso.js"
 }

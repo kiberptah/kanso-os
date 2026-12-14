@@ -58,9 +58,11 @@
 #     pane tab bar to exactly one tab width so the previous/next tab takes the
 #     current leftmost tab's exact position.
 
+#   - kanso-chooser.patch and kanso-*.c: a separate FileChooser portal mode
+#     with the native shortcuts pane, history, file model and cell renderers.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.28
+pkgrel=1.29
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -102,6 +104,13 @@ source=(
   'tab-right-click-no-switch.patch'
   'tab-bar-new-tab-button.patch'
   'tab-scroll-step-per-tab.patch'
+  'kanso-chooser.patch'
+  'kanso-chooser.c'
+  'kanso-portal.c'
+  'kanso-portal.h'
+  'kanso.portal'
+  'org.freedesktop.impl.portal.desktop.kanso.service'
+  'xdg-desktop-portal-kanso.service'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -117,6 +126,13 @@ sha256sums=(
   '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
+  '61df84f3eac37400ee7edaffe0037f1da5e0d8ef42e5528ed93e1e32b3c9a708'
+  'f1b6e90eeb3c6443378981205d49367170abc355ccc3d37b271921a1f5a03900'
+  '372d6d17fd5a2c57cd02491708c81b44b9e35eb3df06b0468677381506011c03'
+  '88579485a7ab98a580a7932ea68537832edb298d7dc04e3afacd0483bd59be5c'
+  'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'
+  'b027ebbd378970c8390466e714a47682d9fab84d2e46470b69f376ff655378a4'
+  'd088c7fe1b7a77f67c8cbeca3493aa7ed84eb08ecf67044e23b9612af0fc60ee'
 )
 
 prepare() {
@@ -133,6 +149,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/tab-right-click-no-switch.patch"
   patch -Np1 -i "${srcdir}/tab-bar-new-tab-button.patch"
   patch -Np1 -i "${srcdir}/tab-scroll-step-per-tab.patch"
+  patch -Np1 -i "${srcdir}/kanso-chooser.patch"
+  cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
 }
 
 build() {
@@ -155,4 +173,7 @@ build() {
 package() {
   cd "${pkgname}-${pkgver}"
   make DESTDIR="${pkgdir}" install
+  install -Dm644 "${srcdir}/kanso.portal" -t "${pkgdir}/usr/share/xdg-desktop-portal/portals"
+  install -Dm644 "${srcdir}/org.freedesktop.impl.portal.desktop.kanso.service" -t "${pkgdir}/usr/share/dbus-1/services"
+  install -Dm644 "${srcdir}/xdg-desktop-portal-kanso.service" -t "${pkgdir}/usr/lib/systemd/user"
 }

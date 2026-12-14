@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KILL_APP_SCRIPT = REPO_ROOT / "configs" / "bin" / "kanso-kill-app"
@@ -113,6 +114,23 @@ class TestKillAppLogic(unittest.TestCase):
         ]
         for proc in killable_cases:
             self.assertFalse(MOD.is_protected_process(proc), f"Expected killable: {proc}")
+
+    def test_force_close_only_dismisses_the_focused_thunar_portal_dialog(self) -> None:
+        exe = "/usr/bin/thunar"
+        portal = MOD.ProcInfo(40, 1, 40, "thunar", exe, (exe, "--kanso-portal"), None)
+        view = {"id": 42, "pid": portal.pid, "role": "toplevel", "mapped": True}
+        with (
+            mock.patch.object(MOD, "scan_user_processes", return_value={portal.pid: portal}),
+            mock.patch.object(MOD, "collect_self_and_ancestors", return_value=set()),
+            mock.patch.object(MOD, "close_wayfire_view") as close,
+            mock.patch.object(MOD, "send_signal_to_pids") as signal,
+        ):
+            self.assertEqual(MOD.stop_focused_app(view_override=view, sock_path="test"), 0)
+            close.assert_called_once_with("test", 42)
+            signal.assert_not_called()
+        for args in ((), ("--daemon",), ("--kanso-chooser",), ("--", "--kanso-portal")):
+            normal = MOD.ProcInfo(41, 1, 41, "Thunar", exe, (exe, *args), None)
+            self.assertFalse(MOD.is_protected_process(normal), args)
 
     def test_collect_target_pids_descendants_and_dedicated_app_scope(self) -> None:
         ff_scope = "/user.slice/user-1001.slice/user@1001.service/app.slice/run-p200-i999.scope"

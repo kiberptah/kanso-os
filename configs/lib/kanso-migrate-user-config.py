@@ -28,6 +28,9 @@ Migrations:
     ~/.config/sfwbar/sfwbar.config #CSS (preserving all custom layouts and rules),
     updates unmodified Kvantum Light tooltip SVG & Light Kvantum/Foot/tokens-light
     v1 defaults (strictly value-guarded and symlink-preserving).
+  thunar-file-chooser (kanso-desktop-config 0.1.0-202):
+    Prefer the Kanso Thunar portal wherever the file chooser still uses the
+    old GTK default. Leave all other portal routes intact.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -49,6 +52,7 @@ MIGRATION_ALTF4 = "wayfire-altf4-close"
 MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
+MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
 
 OLD_GTK3_CSS_SHA256 = "5b18ed7dfe86bc46fe4eeaf9b3105400e468e44c5b4137872bf37d47950a69a4"
 OLD_GTK4_CSS_SHA256 = "009d046b43b558006ddbabcd90cd334d909e0177c393ead7b0c7e9e32a77550a"
@@ -706,6 +710,30 @@ def run_dual_mode_material_v2_migration(
     return 0
 
 
+def run_file_chooser_migration(config_home: Path, state_dir: Path, dry_run: bool, quiet: bool) -> None:
+    marker = state_dir / f"{MIGRATION_FILE_CHOOSER}.done"
+    if marker.exists():
+        return
+
+    path = config_home / "xdg-desktop-portal" / "portals.conf"
+    if path.is_file():
+        ini = _IniLines(path.read_bytes())
+        key = "org.freedesktop.impl.portal.FileChooser"
+        found = ini.find("preferred", key)
+        if found and found[1].group("value") == b"gtk":
+            ini.set_value(*found, "kanso;gtk")
+            if not dry_run:
+                atomic_write_bytes(path, ini.data())
+            if dry_run or not quiet:
+                prefix = "[DRY-RUN]" if dry_run else "kanso-migrate-user-config:"
+                print(f"{prefix} {path}: {key}: gtk -> kanso;gtk")
+
+    # A user without a file inherits the system default and may opt out later.
+    if not dry_run:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n", encoding="utf-8")
+
+
 def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     marker = state_dir / f"{MIGRATION_ALTF4}.done"
     if not marker.exists() and wayfire_ini.is_file():
@@ -750,6 +778,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
 
     run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
+    run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
     return 0
 
 

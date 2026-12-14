@@ -371,6 +371,7 @@ main() {
         wayfire-plugins-extra
         pixdecor
         sfwbar
+        thunar
         kanso-prompter
         kanso-screenshot-freeze
         kanso-appimage
@@ -405,7 +406,7 @@ main() {
         fi
     done
 
-    # 2. Remaining Kanso packages under packages/ (e.g. kanso-desktop-config, kanso-settings, thunar, live-only calamares)
+    # 2. Remaining Kanso packages under packages/ (e.g. kanso-settings, live-only calamares)
     for pkgbuild in "${REPO_ROOT}"/packages/*/PKGBUILD; do
         [[ -f "${pkgbuild}" ]] || continue
         pkg="$(basename "$(dirname "${pkgbuild}")")"

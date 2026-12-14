@@ -328,6 +328,11 @@ def is_protected_process(proc: ProcInfo) -> bool:
     if any(name in PROTECTED_PROCESS_NAMES for name in candidates):
         return True
 
+    # One portal process can host dialogs for several unrelated applications.
+    # Match Thunar's exact service invocation, leaving ordinary windows alone.
+    if "thunar" in candidates and proc.cmdline[1:] == ("--kanso-portal",):
+        return True
+
     # Protect the opacity watcher and pairing agent while still letting Super+Shift+Q stop
     # the interactive kanso-settings window/daemon (which auto-respawns on demand).
     if "kanso-settings" in candidates and (
