@@ -187,6 +187,12 @@ pub fn build_pinned_tile_widget(
     tile.set_hexpand(false);
     tile.set_vexpand(false);
     tile.style_context().add_class("kanso-pinned-tile");
+    if let Some(a) = tile.accessible() {
+        a.set_name(&item.title);
+        if let Some(sub) = item.subtitle.as_deref().filter(|s| !s.trim().is_empty()) {
+            a.set_description(sub);
+        }
+    }
 
     match size {
         PinnedTileSize::Small => {
@@ -218,7 +224,7 @@ pub fn build_pinned_tile_widget(
             label.set_ellipsize(EllipsizeMode::End);
             label.set_width_chars(1);
             label.set_max_width_chars(1);
-            label.style_context().add_class("kanso-micro-medium");
+            label.style_context().add_class("kanso-caption");
             label.style_context().add_class("kanso-pinned-tile-label");
 
             tile.pack_start(&icon, true, true, 0);
@@ -231,14 +237,31 @@ pub fn build_pinned_tile_widget(
 
 /// Builds a crisp Acrylic context-menu action item for Wayland `xdg_popup` `GtkMenu`s.
 pub fn build_context_menu_item(icon_name: &str, label_text: &str, active: bool) -> MenuItem {
+    build_context_menu_item_inner(icon_name, label_text, active, false)
+}
+
+/// Builds a destructive Acrylic context-menu action item (e.g., Uninstall).
+pub fn build_danger_context_menu_item(icon_name: &str, label_text: &str) -> MenuItem {
+    build_context_menu_item_inner(icon_name, label_text, false, true)
+}
+
+fn build_context_menu_item_inner(
+    icon_name: &str,
+    label_text: &str,
+    active: bool,
+    destructive: bool,
+) -> MenuItem {
     let item = MenuItem::new();
     item.set_halign(Align::Fill);
     item.style_context().add_class("kanso-context-item");
     if active {
         item.style_context().add_class("active");
     }
+    if destructive {
+        item.style_context().add_class("kanso-context-item-danger");
+    }
 
-    let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    let hbox = GtkBox::new(Orientation::Horizontal, 8);
     hbox.set_halign(Align::Fill);
     let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
     icon.set_pixel_size(15);

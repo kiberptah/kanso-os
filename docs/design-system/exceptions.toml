@@ -89,25 +89,10 @@ allow = [
 ]
 
 [kanso-launcher]
-reason = "Compact rail, grouping and grid toggles have separate pointer and keyboard navigation. The search icon is muted. Pinned scrollbars clear the beveled corners."
+reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners."
 allow = [
     "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical",
     "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover",
-    "style.rs override button.kanso-grid-toggle-btn",
-    "style.rs override button.kanso-grid-toggle-btn.active",
-    "style.rs override button.kanso-grid-toggle-btn.active image",
-    "style.rs override button.kanso-grid-toggle-btn:hover",
-    "style.rs override button.kanso-header-icon-btn",
-    "style.rs override button.kanso-header-icon-btn.active",
-    "style.rs override button.kanso-header-icon-btn:hover",
-    "style.rs override button.kanso-rail-btn",
-    "style.rs override button.kanso-rail-btn.active",
-    "style.rs override button.kanso-rail-btn:active",
-    "style.rs override button.kanso-rail-btn:hover",
-    "style.rs override entry.kanso-search-entry image",
-    "window.rs control kanso-grid-toggle-btn",
-    "window.rs control kanso-header-icon-btn",
-    "window.rs control kanso-rail-btn",
 ]
 
 [kanso-notifications]

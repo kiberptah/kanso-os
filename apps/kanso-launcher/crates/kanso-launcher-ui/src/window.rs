@@ -2,25 +2,26 @@ use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRU
 use crate::launch::{launch_item, restart_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
-    build_context_menu_item, build_context_separator, build_pinned_tile_widget,
-    draw_pinned_grid_overlay, AppListDragState, IconCache, PinnedDragState, PinnedTileWidget,
+    build_context_menu_item, build_context_separator, build_danger_context_menu_item,
+    build_pinned_tile_widget, draw_pinned_grid_overlay, AppListDragState, IconCache,
+    PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{
-    Display, EventButton, EventMask, Gravity, ModifierType, Monitor, Rectangle, Screen,
+    Cursor, Display, EventButton, EventMask, Gravity, ModifierType, Monitor, Rectangle, Screen,
     ScrollDirection,
 };
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
-use gtk::glib;
-use gtk::pango::EllipsizeMode;
+use gtk::glib::{self, WeakRef};
+use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, EventBox, Fixed, IconTheme, Image, Label, ListBox, ListBoxRow,
     Menu, MenuItem, Orientation, Overlay, PolicyType, ReliefStyle, ScrolledWindow, SearchEntry,
-    SelectionMode, SeparatorMenuItem, Widget, Window, WindowType,
+    SelectionMode, SeparatorMenuItem, ToggleButton, Widget, Window, WindowType,
 };
 use kanso_launcher_core::config::{
     load_launcher_config, save_launcher_config, AppGroupingMode, LauncherConfig, PinnedAppEntry,
@@ -50,7 +51,7 @@ use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{
     load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
-use kanso_ui::category;
+use kanso_ui::{self as ui, category, focus, Action, Segmented};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -142,20 +143,28 @@ struct LauncherDaemon {
     search_entry: SearchEntry,
     action_rail: GtkBox,
     settings_btn: Button,
-    power_btn: Button,
+    power_btn: ToggleButton,
+    suppress_power_toggle: Cell<bool>,
     power_menu: Menu,
     context_menu: Menu,
     popup_menu_open: Rc<Cell<bool>>,
+    menu_opener: RefCell<Option<WeakRef<Widget>>>,
+    menu_opened_with_kb_focus: Cell<bool>,
     apps_pane: GtkBox,
-    btn_group_az: Button,
-    btn_group_cat: Button,
+    unpin_banner: GtkBox,
+    grouping_seg: Segmented,
     app_list: ListBox,
     app_scroll: ScrolledWindow,
+    empty_clear_btn: Option<Button>,
+    app_list_cursor: Cell<Option<&'static str>>,
     pinned_pane: GtkBox,
-    btn_grid_toggle: Button,
+    btn_grid_toggle: ToggleButton,
+    suppress_grid_toggle: Cell<bool>,
     pinned_scroll: ScrolledWindow,
     pinned_event_box: EventBox,
     pinned_fixed: Fixed,
+    focused_pinned_id: Option<String>,
+    pinned_cursor: Cell<Option<&'static str>>,
 }
 
 impl LauncherDaemon {
@@ -247,6 +256,9 @@ impl LauncherDaemon {
         search_entry.set_placeholder_text(Some("Search apps..."));
         search_entry.set_hexpand(true);
         search_entry.style_context().add_class("kanso-search-entry");
+        if let Some(a) = search_entry.accessible() {
+            a.set_name("Search apps");
+        }
         search_bar.pack_start(&search_entry, true, true, 0);
         frame.pack_start(&search_bar, false, false, 0);
 
@@ -261,8 +273,8 @@ impl LauncherDaemon {
         action_rail.set_vexpand(true);
         action_rail.set_size_request(config.action_rail_width_px, -1);
 
-        let settings_btn = build_rail_button("emblem-system-symbolic", "Kanso Settings");
-        let power_btn = build_rail_button("system-shutdown-symbolic", "Power");
+        let settings_btn = build_settings_rail_button();
+        let power_btn = build_power_rail_button();
 
         action_rail.pack_end(&power_btn, false, false, 0);
         action_rail.pack_end(&settings_btn, false, false, 0);
@@ -281,14 +293,14 @@ impl LauncherDaemon {
 
         let popup_menu_open = Rc::new(Cell::new(false));
 
-        // 2. Left column: All Apps list with compact A–Z / Categories icon switcher above
+        // 2. Left column: All Apps list with compact A–Z / Categories segmented switcher above
         let apps_pane = GtkBox::new(Orientation::Vertical, 0);
         apps_pane.style_context().add_class("kanso-apps-pane");
         apps_pane.set_hexpand(false);
         apps_pane.set_vexpand(true);
         apps_pane.set_size_request(config.sidebar_width_px, -1);
 
-        let apps_header = GtkBox::new(Orientation::Horizontal, 6);
+        let apps_header = GtkBox::new(Orientation::Horizontal, 8);
         apps_header.style_context().add_class("kanso-pane-header");
         apps_header.set_hexpand(true);
 
@@ -296,37 +308,57 @@ impl LauncherDaemon {
         apps_title.set_valign(Align::Center);
         apps_title.set_hexpand(true);
 
-        let switch_group = GtkBox::new(Orientation::Horizontal, 2);
-        switch_group
-            .style_context()
-            .add_class("kanso-icon-switch-group");
-        switch_group.set_halign(Align::End);
-        switch_group.set_valign(Align::Center);
-
-        let btn_group_az = build_header_icon_button("view-list-symbolic");
-        let btn_group_cat = build_header_icon_button("folder-symbolic");
-        switch_group.pack_start(&btn_group_az, false, false, 0);
-        switch_group.pack_start(&btn_group_cat, false, false, 0);
+        let grouping_seg = Segmented::icon_only(
+            &[
+                ("view-list-symbolic", "A–Z"),
+                ("folder-symbolic", "Categories"),
+            ],
+            usize::from(config.default_grouping == AppGroupingMode::Categories),
+        )
+        .compact();
+        grouping_seg.widget().set_halign(Align::End);
+        grouping_seg.widget().set_valign(Align::Center);
 
         apps_header.pack_start(&apps_title, true, true, 0);
-        apps_header.pack_end(&switch_group, false, false, 0);
+        apps_header.pack_end(grouping_seg.widget(), false, false, 0);
         apps_pane.pack_start(&apps_header, false, false, 0);
 
         let app_scroll = launcher_scroll(false);
 
         let app_list = ListBox::new();
-        app_list.set_selection_mode(SelectionMode::Single);
+        app_list.set_selection_mode(SelectionMode::Browse);
         app_list.set_activate_on_single_click(true);
+        app_list.style_context().add_class("ku-choices");
         app_list.style_context().add_class("kanso-app-list");
         app_list.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
                 | EventMask::POINTER_MOTION_MASK
+                | EventMask::LEAVE_NOTIFY_MASK
                 | EventMask::SCROLL_MASK
                 | EventMask::SMOOTH_SCROLL_MASK,
         );
         app_scroll.add(&app_list);
-        apps_pane.pack_start(&app_scroll, true, true, 0);
+
+        let apps_overlay = Overlay::new();
+        apps_overlay.set_hexpand(true);
+        apps_overlay.set_vexpand(true);
+        apps_overlay.add(&app_scroll);
+
+        let unpin_banner = GtkBox::new(Orientation::Horizontal, 8);
+        unpin_banner.style_context().add_class("kanso-unpin-banner");
+        unpin_banner.set_halign(Align::Center);
+        unpin_banner.set_valign(Align::End);
+        unpin_banner.set_no_show_all(true);
+        let unpin_icon = ui::icon("list-remove-symbolic");
+        unpin_icon.set_pixel_size(15);
+        let unpin_lbl = ui::label("Release to unpin", "kanso-body-medium");
+        unpin_banner.pack_start(&unpin_icon, false, false, 0);
+        unpin_banner.pack_start(&unpin_lbl, false, false, 0);
+        apps_overlay.add_overlay(&unpin_banner);
+        apps_overlay.set_overlay_pass_through(&unpin_banner, true);
+
+        apps_pane.pack_start(&apps_overlay, true, true, 0);
 
         // 3. Right column: Pinned Apps board with Grid toggle at the top
         let pinned_pane = GtkBox::new(Orientation::Vertical, 0);
@@ -334,7 +366,7 @@ impl LauncherDaemon {
         pinned_pane.set_hexpand(true);
         pinned_pane.set_vexpand(true);
 
-        let pinned_header = GtkBox::new(Orientation::Horizontal, 6);
+        let pinned_header = GtkBox::new(Orientation::Horizontal, 8);
         pinned_header.style_context().add_class("kanso-pane-header");
         pinned_header
             .style_context()
@@ -345,7 +377,7 @@ impl LauncherDaemon {
         pinned_title.set_valign(Align::Center);
         pinned_title.set_hexpand(true);
 
-        let btn_grid_toggle = build_grid_toggle_button();
+        let btn_grid_toggle = build_grid_toggle_button(config.pinned_grid_enabled);
         pinned_header.pack_start(&pinned_title, true, true, 0);
         pinned_header.pack_end(&btn_grid_toggle, false, false, 0);
         pinned_pane.pack_start(&pinned_header, false, false, 0);
@@ -356,11 +388,23 @@ impl LauncherDaemon {
         pinned_event_box.set_visible_window(false);
         pinned_event_box.set_above_child(false);
         pinned_event_box.set_has_tooltip(false);
+        pinned_event_box.set_can_focus(true);
+        pinned_event_box
+            .style_context()
+            .add_class("kanso-pinned-board-host");
+        if let Some(a) = pinned_event_box.accessible() {
+            a.set_name("Pinned apps");
+            a.set_description(
+                "Use arrow keys to browse pinned apps, Enter to open, Alt+Arrows to move, Delete to unpin",
+            );
+        }
         pinned_event_box.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
                 | EventMask::POINTER_MOTION_MASK
                 | EventMask::LEAVE_NOTIFY_MASK
+                | EventMask::FOCUS_CHANGE_MASK
+                | EventMask::KEY_PRESS_MASK
                 | EventMask::SCROLL_MASK
                 | EventMask::SMOOTH_SCROLL_MASK,
         );
@@ -470,19 +514,27 @@ impl LauncherDaemon {
             action_rail,
             settings_btn,
             power_btn,
+            suppress_power_toggle: Cell::new(false),
             power_menu,
             context_menu,
             popup_menu_open,
+            menu_opener: RefCell::new(None),
+            menu_opened_with_kb_focus: Cell::new(false),
             apps_pane,
-            btn_group_az,
-            btn_group_cat,
+            unpin_banner,
+            grouping_seg,
             app_list,
             app_scroll,
+            empty_clear_btn: None,
+            app_list_cursor: Cell::new(None),
             pinned_pane,
             btn_grid_toggle,
+            suppress_grid_toggle: Cell::new(false),
             pinned_scroll,
             pinned_event_box,
             pinned_fixed,
+            focused_pinned_id: None,
+            pinned_cursor: Cell::new(None),
         }));
 
         daemon.borrow_mut().self_weak = Rc::downgrade(&daemon);
@@ -537,6 +589,47 @@ impl LauncherDaemon {
         power_menu.show_all();
     }
 
+    fn set_power_btn_active(&self, active: bool) {
+        if self.power_btn.is_active() != active {
+            let prev = self.suppress_power_toggle.replace(true);
+            self.power_btn.set_active(active);
+            self.suppress_power_toggle.set(prev);
+        }
+    }
+
+    fn set_menu_opener(&self, opener: Option<&Widget>) {
+        self.menu_opened_with_kb_focus
+            .set(self.window.gets_focus_visible());
+        *self.menu_opener.borrow_mut() = opener.map(ObjectExt::downgrade);
+    }
+
+    fn restore_focus_after_menu(&self) {
+        let opener = self
+            .menu_opener
+            .borrow_mut()
+            .take()
+            .and_then(|w| w.upgrade());
+        let had_kb = self.menu_opened_with_kb_focus.replace(false);
+        let restored = opener.is_some_and(|w| {
+            if w.is_visible() && w.is_sensitive() && w.can_focus() {
+                if let Some(entry) = w.downcast_ref::<SearchEntry>() {
+                    entry.grab_focus_without_selecting();
+                } else {
+                    w.grab_focus();
+                }
+                true
+            } else {
+                false
+            }
+        });
+        if !restored {
+            self.focus_search_without_selecting();
+        }
+        if had_kb {
+            self.window.set_focus_visible(true);
+        }
+    }
+
     fn close_popup_menus(&self) {
         if self.context_menu.is_visible() {
             self.context_menu.popdown();
@@ -545,7 +638,7 @@ impl LauncherDaemon {
             self.power_menu.popdown();
         }
         self.popup_menu_open.set(false);
-        self.power_btn.style_context().remove_class("active");
+        self.set_power_btn_active(false);
     }
 
     fn connect_signals(daemon: &Rc<RefCell<Self>>) {
@@ -648,7 +741,7 @@ impl LauncherDaemon {
         // Live search filtering as the user types in the search bar.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.search_entry.connect_search_changed(move |entry| {
+            d.search_entry.connect_changed(move |entry| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if state.suppress_search_changed {
                         return;
@@ -736,66 +829,55 @@ impl LauncherDaemon {
             });
         }
 
-        // Grouping switcher: A–Z button (left click switches, right click opens default-grouping menu)
+        // Grouping switcher: compact icon-only Segmented (A–Z | Categories)
+        // Left click / arrows switch active grouping; right-click or Menu opens default-grouping menu.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.btn_group_az.connect_clicked(move |_| {
+            d.grouping_seg.connect_changed(move |index| {
+                let mode = if index == 1 {
+                    AppGroupingMode::Categories
+                } else {
+                    AppGroupingMode::Alphabetical
+                };
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     state.clear_search_entry_silently();
-                    state.set_active_grouping(AppGroupingMode::Alphabetical);
+                    state.set_active_grouping(mode);
                 }
             });
         }
-        {
-            let daemon_ref = Rc::clone(daemon);
-            d.btn_group_az.connect_button_press_event(move |btn, ev| {
-                if ev.button() == 3 {
-                    let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
-                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        if state.cancel_drag_for_right_click(button1_held) {
-                            return glib::Propagation::Stop;
+        for (idx, mode) in [
+            (0usize, AppGroupingMode::Alphabetical),
+            (1usize, AppGroupingMode::Categories),
+        ] {
+            let btn = &d.grouping_seg.buttons()[idx];
+            btn.add_events(EventMask::BUTTON_PRESS_MASK);
+            {
+                let daemon_ref = Rc::clone(daemon);
+                btn.connect_button_press_event(move |btn, ev| {
+                    if ev.button() == 3 {
+                        let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
+                        if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                            if state.cancel_drag_for_right_click(button1_held) {
+                                return glib::Propagation::Stop;
+                            }
                         }
+                        Self::show_grouping_context_menu(
+                            &daemon_ref,
+                            btn.upcast_ref::<Widget>(),
+                            mode,
+                        );
+                        return glib::Propagation::Stop;
                     }
-                    Self::show_grouping_context_menu(
-                        &daemon_ref,
-                        btn.upcast_ref::<Widget>(),
-                        AppGroupingMode::Alphabetical,
-                    );
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-        }
-
-        // Grouping switcher: Categories button (left click switches, right click opens default-grouping menu)
-        {
-            let daemon_ref = Rc::clone(daemon);
-            d.btn_group_cat.connect_clicked(move |_| {
-                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.clear_search_entry_silently();
-                    state.set_active_grouping(AppGroupingMode::Categories);
-                }
-            });
-        }
-        {
-            let daemon_ref = Rc::clone(daemon);
-            d.btn_group_cat.connect_button_press_event(move |btn, ev| {
-                if ev.button() == 3 {
-                    let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
-                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        if state.cancel_drag_for_right_click(button1_held) {
-                            return glib::Propagation::Stop;
-                        }
-                    }
-                    Self::show_grouping_context_menu(
-                        &daemon_ref,
-                        btn.upcast_ref::<Widget>(),
-                        AppGroupingMode::Categories,
-                    );
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let daemon_ref = Rc::clone(daemon);
+                btn.connect_popup_menu(move |btn| {
+                    Self::show_grouping_context_menu(&daemon_ref, btn.upcast_ref::<Widget>(), mode);
+                    true
+                });
+            }
         }
 
         // Clicking or pressing Enter/Space on an app row launches it detached and hides the menu.
@@ -891,6 +973,9 @@ impl LauncherDaemon {
                 };
                 if let Some(item) = item {
                     list.select_row(Some(&row));
+                    if let Ok(state) = daemon_ref.try_borrow() {
+                        state.set_menu_opener(Some(row.upcast_ref::<Widget>()));
+                    }
                     Self::show_app_row_context_menu(
                         &daemon_ref,
                         list.upcast_ref::<Widget>(),
@@ -903,17 +988,73 @@ impl LauncherDaemon {
             });
         }
 
-        // App list pointer motion: smoothly drag an app across into the Pinned board.
+        // Keyboard context menu invocation (Menu / Shift+F10) on the focused or selected app row.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_popup_menu(move |list| {
+                let target = {
+                    let Ok(state) = daemon_ref.try_borrow() else {
+                        return false;
+                    };
+                    let row = state
+                        .window
+                        .focused_widget()
+                        .and_then(|w| w.downcast::<ListBoxRow>().ok())
+                        .filter(|r| r.parent().as_ref() == Some(list.upcast_ref::<Widget>()))
+                        .or_else(|| list.selected_row());
+                    row.and_then(|r| {
+                        let idx = r.index();
+                        if idx < 0 {
+                            return None;
+                        }
+                        state
+                            .displayed_rows
+                            .get(idx as usize)
+                            .and_then(|entry| entry.clone())
+                            .map(|item| (r, item))
+                    })
+                };
+                if let Some((row, item)) = target {
+                    if let Ok(state) = daemon_ref.try_borrow() {
+                        state.set_menu_opener(Some(row.upcast_ref::<Widget>()));
+                    }
+                    let alloc = row.allocation();
+                    Self::show_app_row_context_menu(
+                        &daemon_ref,
+                        row.upcast_ref::<Widget>(),
+                        f64::from(alloc.width()) / 2.0,
+                        f64::from(alloc.height()),
+                        item,
+                    );
+                    return true;
+                }
+                false
+            });
+        }
+
+        // App list pointer motion: pointer cursor over selectable rows & drag-to-pin motion.
         {
             let daemon_ref = Rc::clone(daemon);
             d.app_list.connect_motion_notify_event(move |list, ev| {
                 let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                     return glib::Propagation::Proceed;
                 };
+                let (x, y) = ev.position();
                 if state.app_list_drag.is_none() {
+                    let over_item = list.row_at_y(y as i32).is_some_and(|row| {
+                        let idx = row.index();
+                        idx >= 0
+                            && state
+                                .displayed_rows
+                                .get(idx as usize)
+                                .is_some_and(Option::is_some)
+                    });
+                    state.set_app_list_cursor(
+                        ev.window().as_ref(),
+                        if over_item { Some("pointer") } else { None },
+                    );
                     return glib::Propagation::Proceed;
                 }
-                let (x, y) = ev.position();
                 let (win_x, win_y) =
                     event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
                         .or_else(|| {
@@ -926,7 +1067,21 @@ impl LauncherDaemon {
                         })
                         .unwrap_or((x, y));
                 if state.handle_app_list_pointer_motion(win_x, win_y) {
+                    state.set_app_list_cursor(ev.window().as_ref(), Some("grabbing"));
                     return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Reset app list pointer cursor when leaving the list while not dragging.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_leave_notify_event(move |_, ev| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    if !state.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
+                        state.set_app_list_cursor(ev.window().as_ref(), None);
+                    }
                 }
                 glib::Propagation::Proceed
             });
@@ -1014,8 +1169,11 @@ impl LauncherDaemon {
         // Pinned pane top toggle: enable / disable grid snapping.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.btn_grid_toggle.connect_clicked(move |_| {
+            d.btn_grid_toggle.connect_toggled(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.suppress_grid_toggle.get() {
+                        return;
+                    }
                     state.toggle_pinned_grid();
                 }
             });
@@ -1133,6 +1291,9 @@ impl LauncherDaemon {
                                 .map(|t| (t.desktop_id.clone(), t.item.clone(), t.size))
                         };
                         if let Some((desktop_id, item, size)) = hit_tile {
+                            if let Ok(state) = daemon_ref.try_borrow() {
+                                state.set_menu_opener(Some(evbox.upcast_ref::<Widget>()));
+                            }
                             Self::show_pinned_tile_context_menu(
                                 &daemon_ref,
                                 evbox.upcast_ref::<Widget>(),
@@ -1143,6 +1304,9 @@ impl LauncherDaemon {
                                 size,
                             );
                         } else {
+                            if let Ok(state) = daemon_ref.try_borrow() {
+                                state.set_menu_opener(Some(evbox.upcast_ref::<Widget>()));
+                            }
                             Self::show_pinned_board_context_menu(
                                 &daemon_ref,
                                 evbox.upcast_ref::<Widget>(),
@@ -1175,7 +1339,22 @@ impl LauncherDaemon {
                                         .map(|(wx, wy)| (f64::from(wx), f64::from(wy)))
                                 })
                                 .unwrap_or((x, y));
-                        if state.handle_pinned_pointer_motion(x, y, win_x, win_y) {
+                        let dragging = state.handle_pinned_pointer_motion(x, y, win_x, win_y);
+                        let desired_cursor =
+                            if dragging && state.pinned_drag.as_ref().is_some_and(|d| d.dragging) {
+                                Some("grabbing")
+                            } else if !dragging
+                                && state.visible
+                                && !state.popup_menu_open.get()
+                                && !state.app_list_drag.as_ref().is_some_and(|d| d.dragging)
+                                && state.hit_test_pinned_tile(x, y).is_some()
+                            {
+                                Some("pointer")
+                            } else {
+                                None
+                            };
+                        state.set_pinned_cursor(ev.window().as_ref(), desired_cursor);
+                        if dragging {
                             return glib::Propagation::Stop;
                         }
                     }
@@ -1223,31 +1402,187 @@ impl LauncherDaemon {
                 });
         }
 
-        // Clear tile hover highlight and disarm tooltips when cursor leaves the pinned canvas.
+        // Clear tile hover highlight, cursor, and tooltips when cursor leaves the pinned canvas.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.pinned_event_box.connect_leave_notify_event(move |_, _| {
+            d.pinned_event_box.connect_leave_notify_event(move |_, ev| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if state.pinned_drag.is_none() {
                         state.clear_pinned_hover();
                         state.dismiss_pinned_tooltip();
+                        state.set_pinned_cursor(ev.window().as_ref(), None);
                     }
                 }
                 glib::Propagation::Proceed
             });
         }
 
+        // Pinned board keyboard focus, arrow navigation, launch, keyboard reorder, and context menu.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box.connect_focus_in_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.ensure_focused_pinned_tile();
+                    state.sync_pinned_keyboard_focus_visuals();
+                    state.scroll_focused_pinned_tile_into_view();
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box.connect_focus_out_event(move |_, _| {
+                if let Ok(state) = daemon_ref.try_borrow() {
+                    state.clear_pinned_keyboard_focus_visuals();
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box
+                .connect_key_press_event(move |evbox, ev| {
+                    let key = ev.keyval();
+                    let mods = ev.state() & gtk::accelerator_get_default_mod_mask();
+                    let rtl = evbox.direction() == gtk::TextDirection::Rtl;
+
+                    if mods == ModifierType::MOD1_MASK {
+                        let (dx, dy) = match key {
+                            k if k == keys::Left || k == keys::KP_Left => {
+                                (if rtl { 1 } else { -1 }, 0)
+                            }
+                            k if k == keys::Right || k == keys::KP_Right => {
+                                (if rtl { -1 } else { 1 }, 0)
+                            }
+                            k if k == keys::Up || k == keys::KP_Up => (0, -1),
+                            k if k == keys::Down || k == keys::KP_Down => (0, 1),
+                            _ => return glib::Propagation::Proceed,
+                        };
+                        if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                            if state.move_focused_pinned_tile_by_keyboard(dx, dy) {
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+
+                    if !mods.is_empty() {
+                        return glib::Propagation::Proceed;
+                    }
+
+                    match key {
+                        k if k == keys::Left || k == keys::KP_Left => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.navigate_pinned_tiles(if rtl { 1 } else { -1 }, 0);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::Right || k == keys::KP_Right => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.navigate_pinned_tiles(if rtl { -1 } else { 1 }, 0);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::Up || k == keys::KP_Up => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.navigate_pinned_tiles(0, -1);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::Down || k == keys::KP_Down => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.navigate_pinned_tiles(0, 1);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::Home || k == keys::KP_Home => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.focus_boundary_pinned_tile(false);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::End || k == keys::KP_End => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                state.focus_boundary_pinned_tile(true);
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        k if k == keys::Return || k == keys::KP_Enter || k == keys::space => {
+                            let target = daemon_ref
+                                .try_borrow()
+                                .ok()
+                                .and_then(|s| s.focused_pinned_tile().map(|t| t.item.clone()));
+                            if let Some(item) = target {
+                                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                    state.hide(false);
+                                }
+                                if let Err(err) = launch_item(&item) {
+                                    eprintln!("[kanso-launcher] {err}");
+                                }
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        k if k == keys::Delete || k == keys::BackSpace => {
+                            if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                                if state.unpin_focused_pinned_tile() {
+                                    return glib::Propagation::Stop;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    glib::Propagation::Proceed
+                });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box.connect_popup_menu(move |evbox| {
+                let target = {
+                    let Ok(mut state) = daemon_ref.try_borrow_mut() else {
+                        return false;
+                    };
+                    state.ensure_focused_pinned_tile();
+                    state.set_menu_opener(Some(evbox.upcast_ref::<Widget>()));
+                    state.focused_pinned_tile().map(|t| {
+                        (
+                            t.desktop_id.clone(),
+                            t.item.clone(),
+                            t.size,
+                            f64::from(t.x + t.side_px / 2),
+                            f64::from(t.y + t.side_px),
+                        )
+                    })
+                };
+                if let Some((desktop_id, item, size, x, y)) = target {
+                    Self::show_pinned_tile_context_menu(
+                        &daemon_ref,
+                        evbox.upcast_ref::<Widget>(),
+                        x,
+                        y,
+                        desktop_id,
+                        item,
+                        size,
+                    );
+                } else {
+                    Self::show_pinned_board_context_menu(
+                        &daemon_ref,
+                        evbox.upcast_ref::<Widget>(),
+                        16.0,
+                        16.0,
+                    );
+                }
+                true
+            });
+        }
+
         // Guard static button tooltips so GTK3/Wayland never replays a stale button
         // tooltip from a previous open until fresh pointer motion lands on that button.
-        for btn in [
-            &d.settings_btn,
-            &d.power_btn,
-            &d.btn_group_az,
-            &d.btn_group_cat,
-            &d.btn_grid_toggle,
-        ] {
-            Self::wire_button_tooltip_guards(daemon, btn);
+        Self::wire_button_tooltip_guards(daemon, &d.settings_btn);
+        Self::wire_button_tooltip_guards(daemon, d.power_btn.upcast_ref::<Button>());
+        for seg_btn in d.grouping_seg.buttons() {
+            Self::wire_button_tooltip_guards(daemon, seg_btn.upcast_ref::<Button>());
         }
+        Self::wire_button_tooltip_guards(daemon, d.btn_grid_toggle.upcast_ref::<Button>());
 
         // Scroll wheel / touchpad scroll while dragging a pinned tile scrolls the board
         // and keeps the dragged tile anchored under the cursor.
@@ -1297,43 +1632,48 @@ impl LauncherDaemon {
         // Left utility rail: Power button toggles the Acrylic power context menu.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.power_btn.connect_clicked(move |_| {
+            d.power_btn.connect_toggled(move |btn| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.suppress_power_toggle.get() {
+                        return;
+                    }
                     state.dismiss_all_tooltips();
                 }
                 if let Ok(state) = daemon_ref.try_borrow() {
                     if state.context_menu.is_visible() {
                         state.context_menu.popdown();
                     }
-                    if state.power_menu.is_visible() {
+                    if btn.is_active() {
+                        if !state.power_menu.is_visible() {
+                            state.popup_power_menu();
+                        }
+                    } else if state.power_menu.is_visible() {
                         state.power_menu.popdown();
-                    } else {
-                        state.popup_power_menu();
                     }
                 }
             });
         }
 
-        // Sync active button styling and return keyboard focus when power menu closes.
+        // Sync active button styling and restore keyboard focus to opener when power menu closes.
         {
             let daemon_ref = Rc::clone(daemon);
             d.power_menu.connect_deactivate(move |_| {
                 let daemon_idle = Rc::clone(&daemon_ref);
                 glib::idle_add_local_once(move || {
                     if let Ok(state) = daemon_idle.try_borrow() {
-                        state.power_btn.style_context().remove_class("active");
+                        state.set_power_btn_active(false);
                         state
                             .popup_menu_open
                             .set(state.power_menu.is_visible() || state.context_menu.is_visible());
                         if state.visible && !state.popup_menu_open.get() {
-                            state.focus_search_without_selecting();
+                            state.restore_focus_after_menu();
                         }
                     }
                 });
             });
         }
 
-        // Return focus smoothly to search when a context menu closes while launcher stays visible.
+        // Restore focus to the menu opener when a context menu closes while launcher stays visible.
         {
             let daemon_ref = Rc::clone(daemon);
             d.context_menu.connect_deactivate(move |_| {
@@ -1344,7 +1684,7 @@ impl LauncherDaemon {
                             .popup_menu_open
                             .set(state.power_menu.is_visible() || state.context_menu.is_visible());
                         if state.visible && !state.popup_menu_open.get() {
-                            state.focus_search_without_selecting();
+                            state.restore_focus_after_menu();
                         }
                     }
                 });
@@ -1370,26 +1710,42 @@ impl LauncherDaemon {
         }
 
         // Keyboard navigation:
-        // - Esc closes open context/power popover first, cancels active drag, otherwise hides launcher.
+        // - Esc dismisses innermost interaction first: popup menu -> active drag -> search query -> launcher.
         // - Up/Down while in search bar navigate the app list without leaving search focus.
-        // - Tab cycles between Search and All Apps list.
+        // - Tab / Shift+Tab traverse all interactive launcher regions with one stop per collection.
         {
             let daemon_ref = Rc::clone(daemon);
             d.window.connect_key_press_event(move |_, ev| {
                 let key = ev.keyval();
                 if key == keys::Escape {
+                    let had_search = daemon_ref
+                        .try_borrow()
+                        .is_ok_and(|s| !s.search_entry.text().is_empty());
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                         if state.context_menu.is_visible() || state.power_menu.is_visible() {
                             state.close_popup_menus();
-                        } else if state.has_active_drag() {
+                            return glib::Propagation::Stop;
+                        }
+                        if state.has_active_drag() {
                             let had_app_list_drag = state.app_list_drag.is_some();
                             state.cancel_all_drags();
                             if had_app_list_drag {
                                 state.suppress_cancelled_app_list_release = true;
                             }
-                        } else {
-                            state.hide(false);
+                            return glib::Propagation::Stop;
                         }
+                        if !had_search {
+                            state.hide(false);
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    if had_search {
+                        let entry = daemon_ref.try_borrow().ok().map(|s| s.search_entry.clone());
+                        if let Some(entry) = entry {
+                            entry.set_text("");
+                            entry.grab_focus();
+                        }
+                        return glib::Propagation::Stop;
                     }
                     return glib::Propagation::Stop;
                 }
@@ -1404,22 +1760,23 @@ impl LauncherDaemon {
                 let focus_in_search = state.search_entry.has_focus();
 
                 if focus_in_search {
-                    if key == keys::Down {
+                    if key == keys::Down || key == keys::KP_Down {
                         state.move_app_selection(1);
                         return glib::Propagation::Stop;
                     }
-                    if key == keys::Up {
+                    if key == keys::Up || key == keys::KP_Up {
                         state.move_app_selection(-1);
                         return glib::Propagation::Stop;
                     }
                 }
 
-                if key == keys::Tab || key == keys::ISO_Left_Tab {
-                    if focus_in_search {
-                        state.focus_app_list();
-                    } else {
-                        state.focus_search();
-                    }
+                let mods = ev.state() & gtk::accelerator_get_default_mod_mask();
+                if matches!(key, keys::Tab | keys::ISO_Left_Tab | keys::KP_Tab)
+                    && (mods - ModifierType::SHIFT_MASK).is_empty()
+                {
+                    let backward =
+                        key == keys::ISO_Left_Tab || mods.contains(ModifierType::SHIFT_MASK);
+                    state.advance_keyboard_focus(backward);
                     return glib::Propagation::Stop;
                 }
 
@@ -1475,6 +1832,7 @@ impl LauncherDaemon {
     }
 
     fn popup_power_menu(&self) {
+        self.set_menu_opener(Some(self.power_btn.upcast_ref::<Widget>()));
         let alloc = self.power_btn.allocation();
         let (win_x, win_y) = self
             .power_btn
@@ -1486,7 +1844,9 @@ impl LauncherDaemon {
             win_y,
             PopupPlacementPreference::POWER_MENU,
         ) {
-            self.power_btn.style_context().add_class("active");
+            self.set_power_btn_active(true);
+        } else {
+            self.set_power_btn_active(false);
         }
     }
 
@@ -1559,6 +1919,7 @@ impl LauncherDaemon {
             let Ok(state) = daemon.try_borrow() else {
                 return;
             };
+            state.set_menu_opener(Some(state.search_entry.upcast_ref::<Widget>()));
             (
                 state.search_entry.selection_bounds().is_some(),
                 !state.search_entry.text().is_empty(),
@@ -1654,6 +2015,9 @@ impl LauncherDaemon {
         btn: &Widget,
         target_mode: AppGroupingMode,
     ) {
+        if let Ok(state) = daemon.try_borrow() {
+            state.set_menu_opener(Some(btn));
+        }
         let is_default = daemon
             .try_borrow()
             .is_ok_and(|s| s.config.default_grouping == target_mode);
@@ -1770,7 +2134,7 @@ impl LauncherDaemon {
         // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
-                build_context_menu_item("edit-delete-symbolic", "Uninstall AppImage", false);
+                build_danger_context_menu_item("edit-delete-symbolic", "Uninstall AppImage");
             let daemon_ref = Rc::clone(daemon);
             uninstall_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -1791,7 +2155,7 @@ impl LauncherDaemon {
             menu_items.push(uninstall_item);
         } else if let Some(flatpak_id) = flatpak_id {
             let uninstall_item =
-                build_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak", false);
+                build_danger_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak");
             let daemon_ref = Rc::clone(daemon);
             uninstall_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -1925,7 +2289,7 @@ impl LauncherDaemon {
 
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
-                build_context_menu_item("edit-delete-symbolic", "Uninstall AppImage", false);
+                build_danger_context_menu_item("edit-delete-symbolic", "Uninstall AppImage");
             let daemon_ref = Rc::clone(daemon);
             uninstall_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -1946,7 +2310,7 @@ impl LauncherDaemon {
             menu_items.push(uninstall_item);
         } else if let Some(flatpak_id) = flatpak_id {
             let uninstall_item =
-                build_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak", false);
+                build_danger_context_menu_item("edit-delete-symbolic", "Uninstall Flatpak");
             let daemon_ref = Rc::clone(daemon);
             uninstall_item.connect_activate(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -2143,13 +2507,20 @@ impl LauncherDaemon {
         if self.pinned_event_box.has_tooltip() {
             self.pinned_event_box.set_has_tooltip(false);
         }
-        for btn in [
-            &self.settings_btn,
-            &self.power_btn,
-            &self.btn_group_az,
-            &self.btn_group_cat,
-            &self.btn_grid_toggle,
-        ] {
+        let buttons = [
+            Some(&self.settings_btn),
+            Some(self.power_btn.upcast_ref::<Button>()),
+            self.grouping_seg
+                .buttons()
+                .first()
+                .map(|b| b.upcast_ref::<Button>()),
+            self.grouping_seg
+                .buttons()
+                .get(1)
+                .map(|b| b.upcast_ref::<Button>()),
+            Some(self.btn_grid_toggle.upcast_ref::<Button>()),
+        ];
+        for btn in buttons.into_iter().flatten() {
             if btn.has_tooltip() {
                 btn.set_has_tooltip(false);
             }
@@ -2158,35 +2529,44 @@ impl LauncherDaemon {
     }
 
     fn sync_grouping_buttons(&self) {
-        let is_az = self.active_grouping == AppGroupingMode::Alphabetical;
+        let is_cat = self.active_grouping == AppGroupingMode::Categories;
         let default_az = self.config.default_grouping == AppGroupingMode::Alphabetical;
 
-        set_css_class(&self.btn_group_az, "active", is_az);
-        set_css_class(&self.btn_group_cat, "active", !is_az);
+        self.grouping_seg.set_active_quiet(usize::from(is_cat));
 
-        update_button_tooltip_text(
-            &self.btn_group_az,
-            if default_az {
+        if let Some(btn_az) = self.grouping_seg.buttons().first() {
+            let tip = if default_az {
                 "A–Z (Default) — right-click for options"
             } else {
                 "A–Z — right-click to set as default"
-            },
-        );
-        update_button_tooltip_text(
-            &self.btn_group_cat,
-            if !default_az {
+            };
+            update_button_tooltip_text(btn_az.upcast_ref::<Button>(), tip);
+            if let Some(a) = btn_az.accessible() {
+                a.set_description(if default_az { "Default grouping" } else { "" });
+            }
+        }
+        if let Some(btn_cat) = self.grouping_seg.buttons().get(1) {
+            let tip = if !default_az {
                 "Categories (Default) — right-click for options"
             } else {
                 "Categories — right-click to set as default"
-            },
-        );
+            };
+            update_button_tooltip_text(btn_cat.upcast_ref::<Button>(), tip);
+            if let Some(a) = btn_cat.accessible() {
+                a.set_description(if !default_az { "Default grouping" } else { "" });
+            }
+        }
     }
 
     fn sync_grid_toggle_button(&self) {
         let enabled = self.config.pinned_grid_enabled;
-        set_css_class(&self.btn_grid_toggle, "active", enabled);
+        if self.btn_grid_toggle.is_active() != enabled {
+            let prev = self.suppress_grid_toggle.replace(true);
+            self.btn_grid_toggle.set_active(enabled);
+            self.suppress_grid_toggle.set(prev);
+        }
         update_button_tooltip_text(
-            &self.btn_grid_toggle,
+            self.btn_grid_toggle.upcast_ref::<Button>(),
             if enabled {
                 "Grid snap on — click to disable for free placement"
             } else {
@@ -2296,20 +2676,31 @@ impl LauncherDaemon {
         let canvas_w = self.pinned_metrics.canvas_width_px;
 
         if resolved.is_empty() {
+            let had_focus = self.pinned_event_box.has_focus();
+            self.focused_pinned_id = None;
+            self.pinned_event_box.set_can_focus(false);
             self.pinned_canvas_height = min_h;
             self.pinned_fixed.set_size_request(canvas_w, min_h);
-            let empty = Label::new(Some("Drag or right-click any app to pin it here"));
-            empty.style_context().add_class("kanso-caption");
-            empty.style_context().add_class("kanso-pinned-empty");
-            empty.set_size_request(canvas_w - 24, -1);
+            let empty = ui::label(
+                "Drag or right-click any app to pin it here.",
+                "kanso-body ku-muted kanso-pinned-empty",
+            );
+            empty.set_line_wrap(true);
+            empty.set_line_wrap_mode(WrapMode::WordChar);
+            empty.set_size_request((canvas_w - 24).max(120), -1);
             empty.set_justify(gtk::Justification::Center);
             empty.set_halign(Align::Center);
-            self.pinned_fixed.put(&empty, 12, (min_h / 2 - 20).max(24));
+            empty.set_xalign(0.5);
+            self.pinned_fixed.put(&empty, 12, (min_h / 2 - 24).max(24));
             self.pinned_fixed.show_all();
             self.pinned_fixed.queue_draw();
+            if had_focus {
+                self.focus_app_list_or_search();
+            }
             return;
         }
 
+        self.pinned_event_box.set_can_focus(true);
         let entries_only: Vec<_> = resolved.iter().map(|(e, _)| e.clone()).collect();
         let canvas_h = self.pinned_metrics.required_canvas_height(
             &entries_only,
@@ -2341,6 +2732,20 @@ impl LauncherDaemon {
                 y,
                 side_px: side,
             });
+        }
+
+        if let Some(ref focused_id) = self.focused_pinned_id {
+            if !self
+                .pinned_tiles
+                .iter()
+                .any(|t| t.desktop_id.eq_ignore_ascii_case(focused_id))
+            {
+                self.focused_pinned_id = None;
+            }
+        }
+        if self.pinned_event_box.has_focus() {
+            self.ensure_focused_pinned_tile();
+            self.sync_pinned_keyboard_focus_visuals();
         }
 
         self.pinned_fixed.show_all();
@@ -2578,8 +2983,47 @@ impl LauncherDaemon {
         }
     }
 
+    fn set_widget_cursor(
+        cache: &Cell<Option<&'static str>>,
+        gdk_window: Option<&gtk::gdk::Window>,
+        name: Option<&'static str>,
+    ) {
+        if cache.get() == name {
+            return;
+        }
+        cache.set(name);
+        if let Some(win) = gdk_window {
+            let cursor = name.and_then(|n| Cursor::from_name(&win.display(), n));
+            win.set_cursor(cursor.as_ref());
+        }
+    }
+
+    fn set_app_list_cursor(
+        &self,
+        gdk_window: Option<&gtk::gdk::Window>,
+        name: Option<&'static str>,
+    ) {
+        let fallback = self.app_list.window();
+        Self::set_widget_cursor(
+            &self.app_list_cursor,
+            gdk_window.or(fallback.as_ref()),
+            name,
+        );
+    }
+
+    fn set_pinned_cursor(&self, gdk_window: Option<&gtk::gdk::Window>, name: Option<&'static str>) {
+        let fallback = self.pinned_event_box.window();
+        Self::set_widget_cursor(&self.pinned_cursor, gdk_window.or(fallback.as_ref()), name);
+    }
+
+    fn clear_all_cursors(&self) {
+        self.set_app_list_cursor(None, None);
+        self.set_pinned_cursor(None, None);
+    }
+
     fn clear_drag_zone_classes(&self) {
         self.apps_pane.style_context().remove_class("unpin-target");
+        self.unpin_banner.hide();
         self.pinned_pane.style_context().remove_class("drop-target");
     }
 
@@ -2832,6 +3276,11 @@ impl LauncherDaemon {
             classify_drop_zone(win_x, win_y, apps_rect, pinned_rect) == CrossPaneDropZone::AppsList;
         drag.over_unpin_zone = over_unpin;
         set_css_class(&self.apps_pane, "unpin-target", over_unpin);
+        if over_unpin {
+            self.unpin_banner.show_all();
+        } else {
+            self.unpin_banner.hide();
+        }
         if let Some(ref ghost) = drag.ghost_widget {
             set_css_class(ghost, "unpin-ready", over_unpin);
         }
@@ -2939,6 +3388,7 @@ impl LauncherDaemon {
     fn finish_pinned_pointer_release(&mut self, win_x: f64, win_y: f64) -> Option<LauncherItem> {
         self.stop_pinned_drag_scroll_timer();
         let drag = self.pinned_drag.take()?;
+        self.clear_all_cursors();
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
@@ -3015,6 +3465,7 @@ impl LauncherDaemon {
         let Some(drag) = self.pinned_drag.take() else {
             return;
         };
+        self.clear_all_cursors();
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_drag_zone_classes();
         self.clear_pinned_swap_targets();
@@ -3195,6 +3646,7 @@ impl LauncherDaemon {
         }
 
         self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_all_cursors();
         self.clear_app_list_drag_origin(drag.row_index);
         self.clear_pinned_drag_origins();
         self.clear_drag_zone_classes();
@@ -3251,6 +3703,7 @@ impl LauncherDaemon {
             return;
         };
         self.remove_drag_ghost(drag.ghost_widget);
+        self.clear_all_cursors();
         self.clear_app_list_drag_origin(drag.row_index);
         self.clear_pinned_drag_origins();
         self.clear_drag_zone_classes();
@@ -3601,6 +4054,7 @@ impl LauncherDaemon {
 
     fn hide_immediately(&mut self) {
         self.cancel_all_drags();
+        self.clear_all_cursors();
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
         self.close_popup_menus();
@@ -3705,8 +4159,11 @@ impl LauncherDaemon {
         let open_power = mode.is_some_and(|m| m.eq_ignore_ascii_case("power"));
         if open_power {
             let daemon_weak = self.self_weak.clone();
-            let delay = Duration::from_millis(EXTRUDE_OPEN_MS + 15);
-            glib::timeout_add_local_once(delay, move || {
+            let anim_on = self
+                .window
+                .settings()
+                .is_none_or(|s| s.is_gtk_enable_animations());
+            let fire = move || {
                 if let Some(daemon_ref) = daemon_weak.upgrade() {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                         if state.visible && state.window.is_visible() {
@@ -3719,7 +4176,13 @@ impl LauncherDaemon {
                         }
                     }
                 }
-            });
+            };
+            if anim_on {
+                let delay = Duration::from_millis(EXTRUDE_OPEN_MS + 15);
+                glib::timeout_add_local_once(delay, fire);
+            } else {
+                glib::idle_add_local_once(fire);
+            }
         } else {
             self.focus_search();
 
@@ -3738,6 +4201,7 @@ impl LauncherDaemon {
             return;
         }
         self.cancel_all_drags();
+        self.clear_all_cursors();
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
         self.close_popup_menus();
@@ -3755,7 +4219,11 @@ impl LauncherDaemon {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::None);
         }
 
-        if self.window.is_visible() && self.window.is_mapped() {
+        let anim_on = self
+            .window
+            .settings()
+            .is_none_or(|s| s.is_gtk_enable_animations());
+        if anim_on && self.window.is_visible() && self.window.is_mapped() {
             let daemon_weak = self.self_weak.clone();
             self.extrude_anim
                 .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
@@ -3801,6 +4269,7 @@ impl LauncherDaemon {
         self.apps_dirty = false;
         self.displayed_rows.clear();
         self.category_header_rows.clear();
+        self.empty_clear_btn = None;
 
         for child in self.app_list.children() {
             self.app_list.remove(&child);
@@ -3880,6 +4349,7 @@ impl LauncherDaemon {
         self.showing_search_results = true;
         self.displayed_rows.clear();
         self.category_header_rows.clear();
+        self.empty_clear_btn = None;
         for child in self.app_list.children() {
             self.app_list.remove(&child);
         }
@@ -3888,7 +4358,7 @@ impl LauncherDaemon {
         let icon_theme = IconTheme::default();
         let show_descriptions = self.config.show_descriptions;
         if matches.is_empty() {
-            self.add_empty_row("No matching applications.");
+            self.add_empty_search_row(trimmed);
         } else {
             for item in matches {
                 let row = build_app_row(
@@ -3911,16 +4381,59 @@ impl LauncherDaemon {
     }
 
     fn add_empty_row(&mut self, msg: &str) {
-        let empty = Label::new(Some(msg));
-        empty.style_context().add_class("kanso-empty-state");
+        let empty = ui::label(msg, "kanso-body ku-muted kanso-empty-state");
+        empty.set_line_wrap(true);
+        empty.set_line_wrap_mode(WrapMode::WordChar);
+        empty.set_justify(gtk::Justification::Center);
         empty.set_halign(Align::Center);
+        empty.set_xalign(0.5);
         let row = ListBoxRow::new();
+        row.style_context().add_class("kanso-empty-row");
         row.set_selectable(false);
         row.set_activatable(false);
         row.set_can_focus(false);
         row.add(&empty);
         self.app_list.add(&row);
         self.displayed_rows.push(None);
+    }
+
+    fn add_empty_search_row(&mut self, query: &str) {
+        let container = GtkBox::new(Orientation::Vertical, ui::GAP);
+        container.style_context().add_class("kanso-empty-state");
+        container.set_halign(Align::Center);
+
+        let message = ui::label(
+            &format!("No apps match “{query}”. Try another name."),
+            "kanso-body ku-muted",
+        );
+        message.set_line_wrap(true);
+        message.set_line_wrap_mode(WrapMode::WordChar);
+        message.set_justify(gtk::Justification::Center);
+        message.set_halign(Align::Center);
+        message.set_xalign(0.5);
+        message.set_max_width_chars(24);
+
+        let clear_btn = ui::button("Clear search", Action::Quiet);
+        clear_btn.style_context().add_class("ku-compact");
+        clear_btn.set_halign(Align::Center);
+        let entry = self.search_entry.clone();
+        clear_btn.connect_clicked(move |_| {
+            entry.set_text("");
+            entry.grab_focus();
+        });
+
+        container.pack_start(&message, false, false, 0);
+        container.pack_start(&clear_btn, false, false, 0);
+
+        let row = ListBoxRow::new();
+        row.style_context().add_class("kanso-empty-row");
+        row.set_selectable(false);
+        row.set_activatable(false);
+        row.set_can_focus(false);
+        row.add(&container);
+        self.app_list.add(&row);
+        self.displayed_rows.push(None);
+        self.empty_clear_btn = Some(clear_btn);
     }
 
     fn first_selectable_app_row(&self) -> Option<ListBoxRow> {
@@ -4002,7 +4515,7 @@ impl LauncherDaemon {
         self.search_entry.grab_focus_without_selecting();
     }
 
-    fn focus_app_list(&self) {
+    fn focus_app_list(&self) -> bool {
         let target = self
             .app_list
             .selected_row()
@@ -4018,7 +4531,309 @@ impl LauncherDaemon {
         if let Some(row) = target {
             self.app_list.select_row(Some(&row));
             row.grab_focus();
+            true
+        } else {
+            false
         }
+    }
+
+    fn focus_app_list_or_search(&self) {
+        if !self.focus_app_list() {
+            if let Some(ref btn) = self.empty_clear_btn {
+                if btn.is_visible() && btn.is_sensitive() {
+                    btn.grab_focus();
+                    return;
+                }
+            }
+            self.focus_search();
+        }
+    }
+
+    fn keyboard_focus_stops(&self) -> Vec<Widget> {
+        let mut stops: Vec<Widget> = Vec::with_capacity(7);
+        stops.push(self.search_entry.clone().upcast());
+        if let Some(seg_btn) = self.grouping_seg.buttons().get(self.grouping_seg.active()) {
+            stops.push(seg_btn.clone().upcast());
+        }
+        if let Some(row) = self
+            .app_list
+            .selected_row()
+            .filter(|r| {
+                let idx = r.index();
+                idx >= 0
+                    && self
+                        .displayed_rows
+                        .get(idx as usize)
+                        .is_some_and(Option::is_some)
+            })
+            .or_else(|| self.first_selectable_app_row())
+        {
+            stops.push(row.upcast());
+        } else if let Some(ref clear_btn) = self.empty_clear_btn {
+            if clear_btn.is_visible() && clear_btn.is_sensitive() {
+                stops.push(clear_btn.clone().upcast());
+            }
+        }
+        stops.push(self.btn_grid_toggle.clone().upcast());
+        if !self.pinned_tiles.is_empty() && self.pinned_event_box.can_focus() {
+            stops.push(self.pinned_event_box.clone().upcast());
+        }
+        stops.push(self.settings_btn.clone().upcast());
+        stops.push(self.power_btn.clone().upcast());
+        stops
+    }
+
+    fn advance_keyboard_focus(&self, backward: bool) {
+        let stops = self.keyboard_focus_stops();
+        if stops.is_empty() {
+            return;
+        }
+        let current = self.window.focused_widget();
+        let current_idx = current.as_ref().and_then(|focused| {
+            stops.iter().position(|stop| {
+                if stop == focused {
+                    return true;
+                }
+                // Treat any row inside app_list or any button inside grouping_seg as its group stop.
+                if stop.is::<ListBoxRow>() && focused.is::<ListBoxRow>() {
+                    return focused.parent().as_ref() == Some(self.app_list.upcast_ref::<Widget>());
+                }
+                if self
+                    .grouping_seg
+                    .buttons()
+                    .iter()
+                    .any(|b| b.upcast_ref::<Widget>() == stop)
+                {
+                    return self
+                        .grouping_seg
+                        .buttons()
+                        .iter()
+                        .any(|b| b.upcast_ref::<Widget>() == focused);
+                }
+                false
+            })
+        });
+
+        let next_idx = match current_idx {
+            Some(i) if backward => (i + stops.len() - 1) % stops.len(),
+            Some(i) => (i + 1) % stops.len(),
+            None if backward => stops.len() - 1,
+            None => 0,
+        };
+        let target = &stops[next_idx];
+        if let Some(row) = target.downcast_ref::<ListBoxRow>() {
+            self.app_list.select_row(Some(row));
+        }
+        target.grab_focus();
+        self.window.set_focus_visible(true);
+    }
+
+    fn ordered_pinned_tile_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = (0..self.pinned_tiles.len()).collect();
+        indices.sort_by_key(|&i| (self.pinned_tiles[i].y, self.pinned_tiles[i].x));
+        indices
+    }
+
+    fn focused_pinned_tile(&self) -> Option<&PinnedTileWidget> {
+        let id = self.focused_pinned_id.as_deref()?;
+        self.pinned_tiles
+            .iter()
+            .find(|t| t.desktop_id.eq_ignore_ascii_case(id))
+    }
+
+    fn ensure_focused_pinned_tile(&mut self) {
+        if self.focused_pinned_tile().is_some() {
+            return;
+        }
+        let ordered = self.ordered_pinned_tile_indices();
+        self.focused_pinned_id = ordered
+            .first()
+            .map(|&i| self.pinned_tiles[i].desktop_id.clone());
+    }
+
+    fn sync_pinned_keyboard_focus_visuals(&self) {
+        let active_id = if self.pinned_event_box.has_focus() {
+            self.focused_pinned_id.as_deref()
+        } else {
+            None
+        };
+        for tile in &self.pinned_tiles {
+            let focused = active_id.is_some_and(|id| tile.desktop_id.eq_ignore_ascii_case(id));
+            set_css_class(&tile.widget, "kb-focused", focused);
+        }
+        if let Some(a) = self.pinned_event_box.accessible() {
+            if let Some(tile) = active_id.and_then(|id| {
+                self.pinned_tiles
+                    .iter()
+                    .find(|t| t.desktop_id.eq_ignore_ascii_case(id))
+            }) {
+                a.set_name(&format!("Pinned app: {}", tile.item.title));
+            } else {
+                a.set_name("Pinned apps");
+            }
+        }
+        self.pinned_fixed.queue_draw();
+    }
+
+    fn clear_pinned_keyboard_focus_visuals(&self) {
+        for tile in &self.pinned_tiles {
+            tile.widget.style_context().remove_class("kb-focused");
+        }
+        self.pinned_fixed.queue_draw();
+    }
+
+    fn scroll_focused_pinned_tile_into_view(&self) {
+        let Some(tile) = self.focused_pinned_tile() else {
+            return;
+        };
+        let adj = self.pinned_scroll.vadjustment();
+        let top = f64::from(tile.y);
+        let bottom = f64::from(tile.y + tile.side_px);
+        let view_top = adj.value();
+        let view_bottom = view_top + adj.page_size();
+        if top < view_top {
+            adj.set_value((top - f64::from(self.pinned_metrics.padding_px)).max(0.0));
+        } else if bottom > view_bottom && adj.page_size() > 1.0 {
+            adj.set_value(
+                (bottom + f64::from(self.pinned_metrics.padding_px) - adj.page_size()).max(0.0),
+            );
+        }
+    }
+
+    fn navigate_pinned_tiles(&mut self, dx: i32, dy: i32) {
+        self.ensure_focused_pinned_tile();
+        let Some(current) = self.focused_pinned_tile() else {
+            return;
+        };
+        let cur_id = current.desktop_id.clone();
+        let cx = f64::from(current.x) + f64::from(current.side_px) * 0.5;
+        let cy = f64::from(current.y) + f64::from(current.side_px) * 0.5;
+
+        let mut best: Option<(f64, String)> = None;
+        for tile in &self.pinned_tiles {
+            if tile.desktop_id.eq_ignore_ascii_case(&cur_id) {
+                continue;
+            }
+            let tx = f64::from(tile.x) + f64::from(tile.side_px) * 0.5;
+            let ty = f64::from(tile.y) + f64::from(tile.side_px) * 0.5;
+            let vx = tx - cx;
+            let vy = ty - cy;
+            let (primary, ortho) = if dx != 0 {
+                (vx * f64::from(dx), vy.abs())
+            } else {
+                (vy * f64::from(dy), vx.abs())
+            };
+            if primary <= 4.0 {
+                continue;
+            }
+            // Prefer aligned tiles along the requested axis while still finding diagonal neighbors.
+            let score = primary + ortho * 2.5;
+            if best.as_ref().is_none_or(|(b, _)| score < *b) {
+                best = Some((score, tile.desktop_id.clone()));
+            }
+        }
+
+        if let Some((_, next_id)) = best {
+            self.focused_pinned_id = Some(next_id);
+            self.sync_pinned_keyboard_focus_visuals();
+            self.scroll_focused_pinned_tile_into_view();
+        }
+    }
+
+    fn focus_boundary_pinned_tile(&mut self, to_end: bool) {
+        let ordered = self.ordered_pinned_tile_indices();
+        let target = if to_end {
+            ordered.last()
+        } else {
+            ordered.first()
+        };
+        if let Some(&idx) = target {
+            self.focused_pinned_id = Some(self.pinned_tiles[idx].desktop_id.clone());
+            self.sync_pinned_keyboard_focus_visuals();
+            self.scroll_focused_pinned_tile_into_view();
+        }
+    }
+
+    fn move_focused_pinned_tile_by_keyboard(&mut self, dx: i32, dy: i32) -> bool {
+        self.ensure_focused_pinned_tile();
+        let Some(desktop_id) = self.focused_pinned_id.clone() else {
+            return false;
+        };
+        self.pinned_metrics = PinnedBoardMetrics::for_launcher(&self.config);
+        let mut visible = self.visible_pinned_entries();
+        let Some(entry) = visible
+            .iter()
+            .find(|e| e.desktop_id.eq_ignore_ascii_case(&desktop_id))
+            .cloned()
+        else {
+            return false;
+        };
+
+        let moved = if self.config.pinned_grid_enabled {
+            let max_col = (self.pinned_metrics.columns - entry.size.cell_span()).max(0);
+            let target_col = (entry.grid_col + dx).clamp(0, max_col);
+            let target_row = (entry.grid_row + dy).max(0);
+            if target_col == entry.grid_col && target_row == entry.grid_row {
+                return false;
+            }
+            apply_grid_drop(
+                &mut visible,
+                &desktop_id,
+                target_col,
+                target_row,
+                self.pinned_metrics,
+            )
+        } else {
+            let step = 16;
+            let next_x = entry.free_x + dx * step;
+            let next_y = entry.free_y + dy * step;
+            apply_free_move(
+                &mut visible,
+                &desktop_id,
+                next_x,
+                next_y,
+                self.pinned_metrics,
+            )
+        };
+
+        if moved {
+            self.apply_visible_pins_back(visible);
+            self.config.pinned_initialized = true;
+            self.save_config_and_sync_fingerprint();
+            self.reposition_pinned_tiles();
+            self.sync_pinned_keyboard_focus_visuals();
+            self.scroll_focused_pinned_tile_into_view();
+        }
+        moved
+    }
+
+    fn unpin_focused_pinned_tile(&mut self) -> bool {
+        self.ensure_focused_pinned_tile();
+        let Some(desktop_id) = self.focused_pinned_id.clone() else {
+            return false;
+        };
+        let ordered = self.ordered_pinned_tile_indices();
+        let current_pos = ordered.iter().position(|&i| {
+            self.pinned_tiles[i]
+                .desktop_id
+                .eq_ignore_ascii_case(&desktop_id)
+        });
+        let next_focus = current_pos.and_then(|pos| {
+            ordered
+                .get(pos + 1)
+                .or_else(|| pos.checked_sub(1).and_then(|p| ordered.get(p)))
+                .map(|&i| self.pinned_tiles[i].desktop_id.clone())
+        });
+        self.focused_pinned_id = next_focus;
+        self.unpin_app_and_save(&desktop_id);
+        if self.pinned_tiles.is_empty() {
+            self.focus_app_list_or_search();
+        } else {
+            self.pinned_event_box.grab_focus();
+            self.sync_pinned_keyboard_focus_visuals();
+            self.scroll_focused_pinned_tile_into_view();
+        }
+        true
     }
 
     fn handle_ipc(&mut self, req: IpcRequest) -> (IpcResponse, bool) {
@@ -4269,6 +5084,7 @@ fn launcher_scroll(expand: bool) -> ScrolledWindow {
     scroll.set_policy(PolicyType::Never, PolicyType::Always);
     scroll.set_propagate_natural_width(false);
     scroll.set_propagate_natural_height(false);
+    scroll.set_can_focus(false);
     scroll.set_hexpand(expand);
     scroll.set_vexpand(true);
     scroll.style_context().add_class("kanso-scroll");
@@ -4336,39 +5152,45 @@ fn find_monitor_by_name(name: &str) -> Option<Monitor> {
     None
 }
 
-fn build_rail_button(icon_name: &str, tooltip: &str) -> Button {
-    let btn = kanso_ui::styled(Button::new(), "kanso-rail-btn");
+fn build_settings_rail_button() -> Button {
+    let (btn, icon) = ui::icon_button_with_image("emblem-system-symbolic", "Kanso Settings");
+    icon.set_pixel_size(18);
     btn.set_relief(ReliefStyle::None);
-    btn.set_tooltip_text(Some(tooltip));
     btn.set_halign(Align::Center);
     btn.set_valign(Align::Center);
+    btn
+}
 
-    let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::LargeToolbar);
+fn build_power_rail_button() -> ToggleButton {
+    let btn = ui::action_button(ToggleButton::new(), Action::Quiet);
+    btn.style_context().add_class("ku-icon");
+    btn.set_relief(ReliefStyle::None);
+    btn.set_always_show_image(true);
+    let icon = ui::icon("system-shutdown-symbolic");
     icon.set_pixel_size(18);
-    btn.add(&icon);
+    btn.set_image(Some(&icon));
+    btn.set_tooltip_text(Some("Power"));
+    if let Some(a) = btn.accessible() {
+        a.set_name("Power");
+    }
+    btn.set_halign(Align::Center);
+    btn.set_valign(Align::Center);
     btn
 }
 
-fn build_header_icon_button(icon_name: &str) -> Button {
-    let btn = kanso_ui::styled(Button::new(), "kanso-header-icon-btn");
+fn build_grid_toggle_button(initial_enabled: bool) -> ToggleButton {
+    let btn = ui::action_button(ToggleButton::new(), Action::Quiet);
+    btn.style_context().add_class("ku-compact");
     btn.set_relief(ReliefStyle::None);
-    btn.set_can_focus(false);
-    btn.add_events(EventMask::BUTTON_PRESS_MASK);
+    btn.set_active(initial_enabled);
+    if let Some(a) = btn.accessible() {
+        a.set_name("Snap to grid");
+    }
 
-    let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
-    icon.set_pixel_size(14);
-    btn.add(&icon);
-    btn
-}
-
-fn build_grid_toggle_button() -> Button {
-    let btn = kanso_ui::styled(Button::new(), "kanso-grid-toggle-btn");
-    btn.set_relief(ReliefStyle::None);
-    btn.set_can_focus(false);
-    btn.style_context().add_class("kanso-micro-strong");
-
-    let hbox = GtkBox::new(Orientation::Horizontal, 5);
-    let icon = Image::from_icon_name(Some("view-grid-symbolic"), gtk::IconSize::Menu);
+    let hbox = GtkBox::new(Orientation::Horizontal, 6);
+    hbox.set_halign(Align::Center);
+    hbox.set_valign(Align::Center);
+    let icon = ui::icon("view-grid-symbolic");
     icon.set_pixel_size(14);
     let label = Label::new(Some("Grid"));
     hbox.pack_start(&icon, false, false, 0);
@@ -4385,7 +5207,7 @@ fn build_power_menu_item(action: &PowerActionDescriptor) -> MenuItem {
         item.style_context().add_class("kanso-power-item-danger");
     }
 
-    let hbox = GtkBox::new(Orientation::Horizontal, 0);
+    let hbox = GtkBox::new(Orientation::Horizontal, 8);
     hbox.set_halign(Align::Fill);
     let icon = Image::from_icon_name(Some(action.icon_name), gtk::IconSize::Menu);
     icon.set_pixel_size(16);
@@ -4420,7 +5242,7 @@ fn build_category_section_header_row(
         row.style_context().add_class("kanso-section-header-first");
     }
 
-    let hbox = GtkBox::new(Orientation::Horizontal, 4);
+    let hbox = GtkBox::new(Orientation::Horizontal, ui::GAP);
     hbox.set_valign(Align::Center);
 
     let icon = Image::from_icon_name(Some(icon_name), gtk::IconSize::Menu);
@@ -4466,15 +5288,22 @@ fn build_app_row(
 ) -> ListBoxRow {
     let row = ListBoxRow::new();
     row.style_context().add_class("kanso-app-row");
+    focus::side_mark(&row);
+    if let Some(a) = row.accessible() {
+        a.set_name(&item.title);
+        if let Some(sub) = item.subtitle.as_deref().filter(|s| !s.trim().is_empty()) {
+            a.set_description(sub);
+        }
+    }
 
-    let hbox = GtkBox::new(Orientation::Horizontal, 4);
+    let hbox = GtkBox::new(Orientation::Horizontal, ui::GAP);
     hbox.set_valign(Align::Center);
 
     let image = icon_cache.image_for(item.icon.as_deref(), icon_theme);
     image.style_context().add_class("kanso-app-icon");
     hbox.pack_start(&image, false, false, 0);
 
-    let text_box = GtkBox::new(Orientation::Vertical, 1);
+    let text_box = GtkBox::new(Orientation::Vertical, 2);
     text_box.set_hexpand(true);
     text_box.set_valign(Align::Center);
 
@@ -4490,14 +5319,11 @@ fn build_app_row(
 
     if show_descriptions {
         if let Some(sub) = item.subtitle.as_deref() {
-            let subtitle = Label::new(Some(sub));
+            let subtitle = ui::label(sub, "kanso-caption ku-muted");
             subtitle.set_halign(Align::Fill);
-            subtitle.set_xalign(0.0);
             subtitle.set_hexpand(true);
             subtitle.set_max_width_chars(1);
             subtitle.set_ellipsize(EllipsizeMode::End);
-            subtitle.style_context().add_class("kanso-micro");
-            subtitle.style_context().add_class("kanso-app-subtitle");
             text_box.pack_start(&subtitle, false, false, 0);
         }
     }
@@ -4577,4 +5403,253 @@ fn launcher_headings_wrap_and_stay_out_of_app_selection() {
     let group = divider.child().and_downcast::<Label>().unwrap();
     assert!(group.style_context().has_class("kanso-body-medium"));
     assert!(group.style_context().has_class("ku-muted"));
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
+    use gtk::gdk::{self, EventType};
+    use gtk::glib::translate::ToGlibPtr;
+    kanso_ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(false);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let apps_dir = tmp.path().join(".local/share/applications");
+    fs::create_dir_all(&apps_dir).unwrap();
+    fs::write(
+        apps_dir.join("alpha.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Alpha Browser\nComment=Fast web browsing\nExec=true\nIcon=applications-internet\nCategories=Network;\n",
+    )
+    .unwrap();
+    fs::write(
+        apps_dir.join("beta.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Beta Files\nComment=Browse local folders\nExec=true\nIcon=system-file-manager\nCategories=System;\n",
+    )
+    .unwrap();
+
+    let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+    let mut cfg = LauncherConfig {
+        pinned_initialized: true,
+        ..LauncherConfig::default()
+    };
+    cfg.pinned_items = vec![
+        PinnedAppEntry {
+            desktop_id: "alpha.desktop".to_string(),
+            size: PinnedTileSize::Big,
+            grid_col: 0,
+            grid_row: 0,
+            free_x: 12,
+            free_y: 14,
+        },
+        PinnedAppEntry {
+            desktop_id: "beta.desktop".to_string(),
+            size: PinnedTileSize::Big,
+            grid_col: 2,
+            grid_row: 0,
+            free_x: 128,
+            free_y: 14,
+        },
+    ];
+    save_launcher_config(&paths, &cfg).unwrap();
+
+    let daemon = LauncherDaemon::new(paths);
+    let flush = || {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    };
+
+    daemon.borrow_mut().show(None, None, None);
+    flush();
+
+    {
+        let st = daemon.borrow();
+        assert!(st.visible);
+        assert!(st.settings_btn.style_context().has_class("ku-button"));
+        assert!(st.settings_btn.style_context().has_class("ku-quiet"));
+        assert!(st.settings_btn.style_context().has_class("ku-icon"));
+        assert!(st.power_btn.style_context().has_class("ku-button"));
+        assert!(st.power_btn.style_context().has_class("ku-quiet"));
+        assert!(st.power_btn.style_context().has_class("ku-icon"));
+        assert!(st
+            .grouping_seg
+            .widget()
+            .style_context()
+            .has_class("ku-segmented"));
+        assert!(st
+            .grouping_seg
+            .widget()
+            .style_context()
+            .has_class("ku-icon-only"));
+        assert!(st
+            .grouping_seg
+            .widget()
+            .style_context()
+            .has_class("ku-compact"));
+        assert!(st.btn_grid_toggle.style_context().has_class("ku-button"));
+        assert!(st.btn_grid_toggle.style_context().has_class("ku-compact"));
+        assert!(st.btn_grid_toggle.is_active());
+        assert!(st.app_list.style_context().has_class("ku-choices"));
+        assert_eq!(
+            st.search_entry
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .as_deref(),
+            Some("Search apps")
+        );
+        // Compact icon-only switcher stays compact beside "All apps" even at 15pt.
+        assert!(
+            st.apps_pane.preferred_width().0 <= st.config.sidebar_width_px,
+            "apps pane min width {} exceeded sidebar {}",
+            st.apps_pane.preferred_width().0,
+            st.config.sidebar_width_px
+        );
+        // Selectable app row carries side_mark, accessible name, and caption description.
+        let first_row = st.first_selectable_app_row().expect("selectable app row");
+        assert!(first_row.style_context().has_class("ku-side-mark"));
+        assert!(first_row
+            .accessible()
+            .and_then(|a| a.accessible_name())
+            .is_some());
+        let tile = &st.pinned_tiles[0];
+        let tile_labels: Vec<Label> = tile
+            .widget
+            .children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Label>().ok())
+            .collect();
+        assert_eq!(tile_labels.len(), 1);
+        assert!(tile_labels[0].style_context().has_class("kanso-caption"));
+    }
+
+    // Grouping segmented switches cleanly between A-Z and Categories.
+    {
+        let seg = daemon.borrow().grouping_seg.clone();
+        seg.select(1);
+        flush();
+        assert_eq!(daemon.borrow().active_grouping, AppGroupingMode::Categories);
+        seg.select(0);
+        flush();
+        assert_eq!(
+            daemon.borrow().active_grouping,
+            AppGroupingMode::Alphabetical
+        );
+    }
+
+    // Grid toggle flips pinned_grid_enabled cleanly.
+    {
+        let grid_btn = daemon.borrow().btn_grid_toggle.clone();
+        grid_btn.set_active(false);
+        flush();
+        assert!(!daemon.borrow().config.pinned_grid_enabled);
+        grid_btn.set_active(true);
+        flush();
+        assert!(daemon.borrow().config.pinned_grid_enabled);
+    }
+
+    // Full Tab cycle visits all 7 interactive regions and reveals keyboard focus.
+    {
+        let st = daemon.borrow();
+        st.focus_search();
+        flush();
+        let stops = st.keyboard_focus_stops();
+        assert_eq!(stops.len(), 7);
+        for expected in stops.iter().skip(1) {
+            st.advance_keyboard_focus(false);
+            flush();
+            assert_eq!(st.window.focused_widget().as_ref(), Some(expected));
+            assert!(st.window.style_context().has_class("keyboard-focus"));
+        }
+        st.advance_keyboard_focus(false);
+        flush();
+        assert_eq!(
+            st.window.focused_widget().as_ref(),
+            Some(st.search_entry.upcast_ref::<Widget>())
+        );
+    }
+
+    // Empty search renders wrapped explanation and Clear search recovery button.
+    {
+        let entry = daemon.borrow().search_entry.clone();
+        entry.set_text("zzzz-no-such-app");
+        flush();
+        let clear_btn = daemon
+            .borrow()
+            .empty_clear_btn
+            .clone()
+            .expect("empty search must provide a Clear search button");
+        clear_btn.emit_clicked();
+        flush();
+        assert_eq!(entry.text(), "");
+        assert!(daemon.borrow().empty_clear_btn.is_none());
+        assert!(daemon.borrow().first_selectable_app_row().is_some());
+    }
+
+    // Escape clears search first before hiding the launcher on the next Escape.
+    {
+        let (window, entry) = {
+            let st = daemon.borrow();
+            (st.window.clone(), st.search_entry.clone())
+        };
+        entry.set_text("alpha");
+        flush();
+        assert!(daemon.borrow().visible);
+        let send_escape = |win: &Window| {
+            let target = win.window().unwrap();
+            let keyboard = target.display().default_seat().unwrap().keyboard();
+            let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
+            let mut event = gdk::Event::new(EventType::KeyPress);
+            event.set_device(keyboard.as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = target.to_glib_full();
+            k.keyval = *keys::Escape;
+            k.hardware_keycode = keymap.entries_for_keyval(*keys::Escape)[0].keycode() as u16;
+            k.state = ModifierType::empty().bits();
+            gtk::main_do_event(&mut event);
+            flush();
+        };
+        send_escape(&window);
+        assert_eq!(entry.text(), "");
+        assert!(
+            daemon.borrow().visible,
+            "first Escape should clear search without hiding launcher"
+        );
+        send_escape(&window);
+        assert!(
+            !daemon.borrow().visible,
+            "second Escape should hide launcher immediately when animations are off"
+        );
+        assert!(!window.is_visible());
+    }
+
+    // Reopen and verify pinned board keyboard navigation, Alt+Arrow move, and Delete unpin recovery.
+    daemon.borrow_mut().show(None, None, None);
+    flush();
+    {
+        let mut st = daemon.borrow_mut();
+        st.pinned_event_box.grab_focus();
+        st.ensure_focused_pinned_tile();
+        st.sync_pinned_keyboard_focus_visuals();
+        assert_eq!(st.focused_pinned_id.as_deref(), Some("alpha.desktop"));
+        st.navigate_pinned_tiles(1, 0);
+        assert_eq!(st.focused_pinned_id.as_deref(), Some("beta.desktop"));
+        assert!(st.move_focused_pinned_tile_by_keyboard(1, 0));
+        let moved_col = st
+            .config
+            .pinned_items
+            .iter()
+            .find(|e| e.desktop_id == "beta.desktop")
+            .unwrap()
+            .grid_col;
+        assert_eq!(moved_col, 3);
+        assert!(st.unpin_focused_pinned_tile());
+        assert_eq!(st.pinned_tiles.len(), 1);
+        assert_eq!(st.focused_pinned_id.as_deref(), Some("alpha.desktop"));
+        assert!(st.unpin_focused_pinned_tile());
+        assert!(st.pinned_tiles.is_empty());
+        assert!(!st.pinned_event_box.can_focus());
+        st.hide_immediately();
+    }
 }

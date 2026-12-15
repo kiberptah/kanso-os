@@ -2,7 +2,7 @@
 
 pkgname=kanso-switcher
 pkgver=0.1.0
-pkgrel=39
+pkgrel=40
 pkgdesc='Kanso OS Live-Preview Window Switcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -25,7 +25,7 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-switcher-src.tar.gz')
-sha256sums=('fd23104a57d2e4a8675fb6f68b5ff1970ae0d7fcdf1a40c0a7c295e86e7faeea')
+sha256sums=('29dfb6d49c258ab8a0f8349a9d81af728d395c8a71aa95e90faab95d97b52584')
 
 prepare() {
   cd "${srcdir}/apps/kanso-switcher"

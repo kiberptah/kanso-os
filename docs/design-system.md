@@ -173,7 +173,8 @@ and counts visible. Selection and focus leave the type unchanged.
   where it identifies the committed choice while the user browses.
 - In tabbed content, show the active tab with a flat tint and underline.
   Keep the view choice when switching collections. Use `kanso_ui::Segmented`
-  (`segmented`) for mutually exclusive mode and view switches: a raised
+  (`segmented`, `with_icons`, or `icon_only` with tooltips and accessible names
+  for narrow headers) for mutually exclusive mode and view switches: a raised
   sliding face inside a recessed track (`.ku-segmented`), supporting Left/Right
   arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
   and immediate snapping when GTK animations are off.

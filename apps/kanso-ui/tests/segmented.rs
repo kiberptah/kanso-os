@@ -94,8 +94,38 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
         Some("Screens")
     );
 
+    let icon_only_seg = Segmented::icon_only(
+        &[
+            ("view-list-symbolic", "A–Z"),
+            ("folder-symbolic", "Categories"),
+        ],
+        0,
+    )
+    .compact();
+    assert!(icon_only_seg
+        .widget()
+        .style_context()
+        .has_class("ku-compact"));
+    assert!(icon_only_seg
+        .widget()
+        .style_context()
+        .has_class("ku-icon-only"));
+    assert_eq!(icon_only_seg.active(), 0);
+    assert_eq!(
+        icon_only_seg.buttons()[1]
+            .accessible()
+            .and_then(|a| a.accessible_name())
+            .as_deref(),
+        Some("Categories")
+    );
+    assert_eq!(
+        icon_only_seg.buttons()[1].tooltip_text().as_deref(),
+        Some("Categories")
+    );
+
     host.add(seg.widget());
     host.add(icon_seg.widget());
+    host.add(icon_only_seg.widget());
     window.add(&host);
     window.set_default_size(420, 220);
     window.show_all();
@@ -103,6 +133,21 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
     set_active(&window, true);
 
     let pixels_initial = render_strip(seg.strip());
+
+    // Compact icon-only segmented fits a narrow header and supports keyboard switching.
+    assert!(
+        icon_only_seg.widget().preferred_width().1 <= 80,
+        "compact icon-only segmented should stay compact: {}",
+        icon_only_seg.widget().preferred_width().1
+    );
+    icon_only_seg.buttons()[0].grab_focus();
+    flush();
+    send_key(&window, key::Right);
+    assert_eq!(icon_only_seg.active(), 1);
+    assert_eq!(icon_only_seg.face_position(), 1.0);
+    send_key(&window, key::Left);
+    assert_eq!(icon_only_seg.active(), 0);
+    assert_eq!(icon_only_seg.face_position(), 0.0);
 
     // Keyboard navigation in LTR: Left -> 0, End -> 2, Home -> 0, Right -> 1.
     seg.buttons()[1].grab_focus();

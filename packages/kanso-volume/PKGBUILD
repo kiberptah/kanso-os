@@ -2,7 +2,7 @@
 
 pkgname=kanso-volume
 pkgver=0.1.0
-pkgrel=30
+pkgrel=31
 pkgdesc='Kanso OS Taskbar-Attached Acrylic Volume Controller (GTK3 / gtk-layer-shell / libpulse / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,7 +24,7 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-volume-src.tar.gz')
-sha256sums=('a295fa762903fcf0c38a0a4711af81b8fa21dece76ef2322fe1bab399853ee82')
+sha256sums=('60ca09bcbc90d652afe432409d10b8d7c7f5759e83beadbba471c850e651eb95')
 
 prepare() {
   cd "${srcdir}/apps/kanso-volume"

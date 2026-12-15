@@ -46,6 +46,7 @@ fn last_sensitive(buttons: &[gtk::RadioButton]) -> Option<usize> {
 enum SegmentItem<'a> {
     Label(&'a str),
     IconLabel(&'a str, &'a str),
+    IconOnly(&'a str, &'a str),
 }
 
 /// Mutually exclusive choices rendered with a sliding raised face in a recessed well.
@@ -71,6 +72,18 @@ impl Segmented {
             .map(|(symbol, text)| SegmentItem::IconLabel(symbol, text))
             .collect();
         Self::from_items(&mapped, initial)
+    }
+
+    /// Mutually exclusive icon-only choices, each paired with a tooltip and accessible name.
+    pub fn icon_only(items: &[(&str, &str)], initial: usize) -> Self {
+        let mapped: Vec<_> = items
+            .iter()
+            .copied()
+            .map(|(symbol, description)| SegmentItem::IconOnly(symbol, description))
+            .collect();
+        let seg = Self::from_items(&mapped, initial);
+        seg.well.style_context().add_class("ku-icon-only");
+        seg
     }
 
     fn from_items(items: &[SegmentItem<'_>], initial: usize) -> Self {
@@ -111,6 +124,22 @@ impl Segmented {
                     b.add(&content);
                     if let Some(a) = b.accessible() {
                         a.set_name(text);
+                    }
+                    b
+                }
+                (SegmentItem::IconOnly(symbol, description), peer) => {
+                    let b = peer
+                        .as_ref()
+                        .map(gtk::RadioButton::from_widget)
+                        .unwrap_or_default();
+                    let glyph = crate::icon(symbol);
+                    glyph.set_pixel_size(14);
+                    glyph.set_halign(gtk::Align::Center);
+                    glyph.set_valign(gtk::Align::Center);
+                    b.add(&glyph);
+                    b.set_tooltip_text(Some(description));
+                    if let Some(a) = b.accessible() {
+                        a.set_name(description);
                     }
                     b
                 }
