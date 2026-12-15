@@ -181,6 +181,38 @@ pub fn format_duration_short(duration_minutes: u16) -> String {
     }
 }
 
+/// Adjusts event duration (in minutes, clamped to `0..=480`) in ergonomic scroll increments:
+/// 5-minute steps below 30m, 15-minute steps from 30m to 2h, and 30-minute steps above 2h.
+pub fn step_duration_minutes(current_min: u16, delta: i32) -> u16 {
+    const MAX_DURATION_MIN: u16 = 480;
+    let mut cur = current_min.min(MAX_DURATION_MIN);
+    let steps = delta.unsigned_abs();
+    if delta > 0 {
+        for _ in 0..steps {
+            cur = if cur < 30 {
+                ((cur / 5) + 1) * 5
+            } else if cur < 120 {
+                ((cur / 15) + 1) * 15
+            } else {
+                (((cur / 30) + 1) * 30).min(MAX_DURATION_MIN)
+            };
+        }
+    } else if delta < 0 {
+        for _ in 0..steps {
+            cur = if cur == 0 {
+                0
+            } else if cur <= 30 {
+                ((cur - 1) / 5) * 5
+            } else if cur <= 120 {
+                ((cur - 1) / 15) * 15
+            } else {
+                ((cur - 1) / 30) * 30
+            };
+        }
+    }
+    cur.min(MAX_DURATION_MIN)
+}
+
 pub fn format_time_range(hour: u8, minute: u8, duration_minutes: u16) -> String {
     format_time_range_mode(hour, minute, duration_minutes, true)
 }
@@ -265,5 +297,16 @@ mod tests {
         assert_eq!(format_duration_short(15), "15m");
         assert_eq!(format_duration_short(60), "1h");
         assert_eq!(format_duration_short(120), "2h");
+
+        assert_eq!(step_duration_minutes(0, 1), 5);
+        assert_eq!(step_duration_minutes(25, 1), 30);
+        assert_eq!(step_duration_minutes(30, 1), 45);
+        assert_eq!(step_duration_minutes(120, 1), 150);
+        assert_eq!(step_duration_minutes(150, -1), 120);
+        assert_eq!(step_duration_minutes(45, -1), 30);
+        assert_eq!(step_duration_minutes(5, -1), 0);
+        assert_eq!(step_duration_minutes(0, -1), 0);
+        assert_eq!(step_duration_minutes(7, 1), 10);
+        assert_eq!(step_duration_minutes(7, -1), 5);
     }
 }

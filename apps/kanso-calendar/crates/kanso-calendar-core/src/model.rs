@@ -130,6 +130,14 @@ pub fn format_countdown(total_secs: u32) -> String {
     }
 }
 
+/// Always formats a countdown with zero-padded hours, minutes, and seconds (`HH:MM:SS`).
+pub fn format_countdown_hms(total_secs: u32) -> String {
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
 pub fn default_timer_presets() -> Vec<TimerPreset> {
     vec![
         TimerPreset::new(0, 5, 0),
@@ -521,6 +529,9 @@ mod tests {
         assert_eq!(p2.format_chip(), "1h 30m 15s");
         assert_eq!(format_countdown(p2.total_seconds()), "01:30:15");
         assert_eq!(format_countdown(1500), "25:00");
+        assert_eq!(format_countdown_hms(7), "00:00:07");
+        assert_eq!(format_countdown_hms(300), "00:05:00");
+        assert_eq!(format_countdown_hms(p2.total_seconds()), "01:30:15");
     }
 
     #[test]

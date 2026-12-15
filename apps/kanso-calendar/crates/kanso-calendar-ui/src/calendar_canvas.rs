@@ -21,8 +21,8 @@ use gtk::{DrawingArea, StateFlags, TickCallbackId};
 use kanso_calendar_core::calendar::{step_month, CalendarLocaleNames, CivilDate};
 use kanso_calendar_core::calendar_view::{
     clamped_glide_start, date_for_week_col, ease_out_cubic, ease_out_quart, month_anchor_week,
-    row_iso_week_for_index, scroll_month_bracket, snap_month_for_scroll, week_col_of,
-    week_index_of, year_block_start, CalendarCanvasMetrics, CalendarZoom, CanvasRect,
+    row_iso_week_for_index, scroll_month_bracket, week_col_of, week_index_of, year_block_start,
+    CalendarCanvasMetrics, CalendarZoom, CanvasRect,
 };
 use kanso_calendar_core::model::PlansStore;
 use std::cell::RefCell;
@@ -36,14 +36,14 @@ pub const CALENDAR_CANVAS_HEIGHT_PX: i32 = 264;
 
 const GLIDE_DURATION_MS: u64 = 205;
 const GLIDE_CHAIN_DURATION_MS: u64 = 235;
-const SNAP_DURATION_MS: u64 = 175;
+const ROW_STEP_DURATION_MS: u64 = 135;
+const SNAP_DURATION_MS: u64 = 140;
 const ZOOM_DURATION_MS: u64 = 165;
 const PAGER_DURATION_MS: u64 = 175;
 const TOUCHPAD_SETTLE_MS: u64 = 105;
 
-/// Smooth touchpad scaling: ~2.35 week rows per GDK scroll unit so a light two-finger swipe
-/// effortlessly glides across a full month without tedious repeated gestures.
-const TOUCHPAD_ROWS_PER_UNIT: f64 = 2.35;
+/// Smooth touchpad scaling: ~1.0 week row per GDK scroll unit for controlled line-by-line gliding.
+const TOUCHPAD_ROWS_PER_UNIT: f64 = 1.05;
 /// Lower threshold for hi-res mouse wheels sending sub-unit smooth deltas (`|dy| < 0.65`).
 const MOUSE_HIRES_THRESHOLD: f64 = 0.60;
 
@@ -398,6 +398,11 @@ impl CalendarCanvas {
         (st.view_year, st.view_month)
     }
 
+    #[cfg(test)]
+    pub fn scroll_row(&self) -> f64 {
+        self.inner.borrow().scroll_row
+    }
+
     pub fn sync_config(
         &self,
         week_starts_on_sunday: bool,
@@ -684,26 +689,76 @@ impl CalendarCanvas {
         self.emit_header_if_changed(false);
     }
 
+    /// Smoothly scrolls the Days view by `delta_rows` week lines (chaining rapid wheel steps).
+    pub fn step_week_rows(&self, delta_rows: i64) {
+        if delta_rows == 0 {
+            return;
+        }
+        let should_tick = {
+            let mut st = self.inner.borrow_mut();
+            if st.zoom != CalendarZoom::Days {
+                return;
+            }
+            st.cancel_snap_timer();
+            st.smooth_last_dy_rows = 0.0;
+            let base = st
+                .scroll_anim
+                .map_or(st.scroll_row.round(), |a| a.target_row);
+            let target_row = base + delta_rows as f64;
+            let (dom_y, dom_m) =
+                scroll_month_bracket(target_row, st.week_starts_on_sunday).dominant_month();
+            st.view_year = dom_y;
+            st.view_month = dom_m;
+
+            if CanvasInner::animations_enabled() && st.area.is_mapped() {
+                st.scroll_anim = Some(ScrollAnim {
+                    start_row: st.scroll_row,
+                    target_row,
+                    started_at: Instant::now(),
+                    duration: Duration::from_millis(ROW_STEP_DURATION_MS),
+                });
+                true
+            } else {
+                st.scroll_row = target_row;
+                st.scroll_anim = None;
+                false
+            }
+        };
+
+        if should_tick {
+            self.ensure_tick();
+        }
+        self.inner.borrow().area.queue_draw();
+        self.emit_header_if_changed(false);
+    }
+
     /// Handles mouse-wheel and trackpad scroll events over the calendar pane.
     ///
-    /// - Mouse wheel: 1 smooth month glide per detent (minimal steps, chains rapid clicks).
-    /// - Touchpad: direct 1:1 native-framerate vertical gliding with directional magnetic snap
-    ///   to month on finger release.
+    /// - Mouse wheel: 1 week row (1 line) per detent in Days mode (1 year / 12 years in pickers).
+    /// - Touchpad: direct 1:1 native-framerate vertical gliding snapping cleanly to week rows.
     pub fn handle_scroll_event(&self, ev: &EventScroll) -> bool {
         let zoom = self.inner.borrow().zoom;
         let is_touchpad = ev
             .device()
             .is_some_and(|d| d.source() == InputSource::Touchpad);
 
+        let step_scroll = |delta: i32| {
+            if zoom == CalendarZoom::Days {
+                self.step_week_rows(i64::from(delta));
+            } else {
+                self.step_page(delta);
+            }
+        };
+
         match ev.direction() {
             ScrollDirection::Up => {
                 self.inner.borrow_mut().mouse_scroll_accum = 0.0;
-                self.step_page(-1);
+                step_scroll(-1);
                 true
             }
             ScrollDirection::Down => {
                 self.inner.borrow_mut().mouse_scroll_accum = 0.0;
-                self.step_page(1);
+                step_scroll(1);
                 true
             }
             ScrollDirection::Smooth => {
@@ -720,8 +775,7 @@ impl CalendarCanvas {
                 }
 
                 // In Days mode, genuine touchpads drive the week strip smoothly 1:1 at native
-                // framerate and magnetically snap on release. High-res mouse wheels fall through
-                // to the detent accumulator below so single wheel notches never rubber-band back.
+                // framerate and snap cleanly to the nearest week row on release.
                 if zoom == CalendarZoom::Days && is_touchpad {
                     self.apply_touchpad_delta(dy);
                     return true;
@@ -756,7 +810,7 @@ impl CalendarCanvas {
                     }
                 };
                 if step != 0 {
-                    self.step_page(step);
+                    step_scroll(step);
                 }
                 true
             }
@@ -779,7 +833,7 @@ impl CalendarCanvas {
             st.sync_cursor();
             st.area.queue_draw();
 
-            // Schedule a crisp magnetic month snap if no further scroll deltas arrive shortly.
+            // Schedule a crisp week-row snap if no further scroll deltas arrive shortly.
             st.cancel_snap_timer();
             let this = self.clone();
             st.snap_timer = Some(glib::timeout_add_local_once(
@@ -800,15 +854,12 @@ impl CalendarCanvas {
             if st.zoom != CalendarZoom::Days {
                 return;
             }
-            let (ty, tm) = snap_month_for_scroll(
-                st.scroll_row,
-                st.smooth_last_dy_rows,
-                st.week_starts_on_sunday,
-            );
+            let target_row = st.scroll_row.round();
             st.smooth_last_dy_rows = 0.0;
+            let (ty, tm) =
+                scroll_month_bracket(target_row, st.week_starts_on_sunday).dominant_month();
             st.view_year = ty;
             st.view_month = tm;
-            let target_row = month_anchor_week(ty, tm, st.week_starts_on_sunday) as f64;
             if (target_row - st.scroll_row).abs() < 0.01
                 || !CanvasInner::animations_enabled()
                 || !st.area.is_mapped()
@@ -1392,7 +1443,8 @@ fn draw_days_view(
             let cx = pill.x + pill.w * 0.5;
             let cy = pill.y + pill.h * 0.5;
             let circle_r = (pill.w.min(pill.h) * 0.5).max(1.0);
-            let prom = bracket.prominence_for(date.year, date.month);
+            let raw_prom = bracket.prominence_for(date.year, date.month);
+            let prom = ((raw_prom - 0.36) / 0.28).clamp(0.0, 1.0);
             let is_today = date == st.today;
             let is_selected = date == st.selected_date;
             let is_hovered = interactive && st.hover_day == Some(date);

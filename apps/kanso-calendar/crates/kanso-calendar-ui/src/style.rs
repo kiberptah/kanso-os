@@ -16,11 +16,13 @@ window.kanso-calendar-backdrop {
     background-color: transparent;
 }
 
-.kanso-cal-pane.has-bottom-rail {
+.kanso-cal-pane.has-bottom-rail,
+.kanso-cal-menu-pane.has-bottom-rail {
     padding-bottom: 6px;
 }
 
-.kanso-cal-pane.has-top-rail {
+.kanso-cal-pane.has-top-rail,
+.kanso-cal-menu-pane.has-top-rail {
     padding-top: 6px;
 }
 
