@@ -37,6 +37,17 @@ OBJECT = "/org/freedesktop/portal/desktop"
 REQUEST = "org.freedesktop.portal.Request"
 V = GLib.Variant
 children = []
+ipc = runpy.run_path(str(ROOT / "configs/bin/kanso-kill-app"))["wayfire_ipc_call"]
+
+
+def wayfire(method, **data):
+    result = ipc(os.environ["WAYFIRE_SOCKET"], method, data)
+    assert result is not None and "error" not in result, (method, result)
+    return result
+
+
+def views():
+    return {v["title"]: v for v in wayfire("window-rules/list-views") if v["mapped"]}
 
 
 def launch(*argv, log=None, **env):
@@ -67,8 +78,10 @@ def start_session():
         shutil.copytree(skel / folder, config / folder)
     wayfire = RUNTIME / "wayfire.ini"
     wayfire.write_text("""[core]
-plugins = autostart ipc ipc-rules
+plugins = autostart ipc ipc-rules stipc grid
 xwayland = false
+[grid]
+type = none
 [autostart]
 autostart_wf_shell = false
 ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
@@ -113,7 +126,7 @@ def find(root, name, role=None):
     if role == Atspi.Role.TEXT and root.get_role() == role:
         if root.get_state_set().contains(Atspi.StateType.SHOWING) and Atspi.Text.get_text(root, 0, -1) == name:
             return root
-    elif (role is None or root.get_role() == role) and root.get_name() == name:
+    elif (role is None or root.get_role() == role) and (name is None or root.get_name() == name):
         return root
     for i in range(root.get_child_count()):
         child = root.get_child_at_index(i)
@@ -122,22 +135,23 @@ def find(root, name, role=None):
     return None
 
 
-def click(window, name):
-    item = wait_for(name, lambda: find(window, name, Atspi.Role.BUTTON))
+def click(window, name, role=Atspi.Role.BUTTON):
+    item = wait_for(name, lambda: find(window, name, role))
     assert Atspi.Action.do_action(item, 0), name
+
+
+def bounds(item):
+    return Atspi.Component.get_extents(item, Atspi.CoordType.WINDOW)
 
 
 def check_action_layout(window, search_entry):
     # Search replaces the breadcrumbs in the same slot. Compare positions
     # within the window so compositor placement and scaling do not matter.
-    def button_bounds(name):
-        button = find(window, name, Atspi.Role.BUTTON)
-        return Atspi.Component.get_extents(button, Atspi.CoordType.WINDOW)
-
-    search = button_bounds("Search")
-    location = Atspi.Component.get_extents(search_entry, Atspi.CoordType.WINDOW)
+    search = bounds(find(window, "Search", Atspi.Role.TOGGLE_BUTTON))
+    location = bounds(search_entry)
     assert search.x + search.width <= location.x, "Search should precede the path"
-    create, cancel, confirm = map(button_bounds, ("New Folder", "Cancel", "Confirm"))
+    create, cancel, confirm = (bounds(find(window, name, Atspi.Role.BUTTON))
+                               for name in ("New Folder", "Cancel", "Confirm"))
     assert search.y < create.y == cancel.y == confirm.y, "New Folder belongs in the footer"
     assert create.x < cancel.x < confirm.x, "Unexpected footer button order"
 
@@ -148,11 +162,6 @@ def test_parent(desktop):
     os.environ["GTK_USE_PORTAL"] = "1"
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
-    ipc = runpy.run_path(str(ROOT / "configs/bin/kanso-kill-app"))["wayfire_ipc_call"]
-
-    def views():
-        raw = ipc(os.environ["WAYFIRE_SOCKET"], "window-rules/list-views")
-        return {v["title"]: v for v in raw if v["mapped"]}
 
     parent = Gtk.Window(title="Kanso caller")
     parent.show()
@@ -172,6 +181,68 @@ def test_parent(desktop):
     assert wait_for("GtkFileChooserNative response", lambda: replies)[0] == Gtk.ResponseType.CANCEL
     chooser.destroy()
     parent.destroy()
+
+
+def popup(window):
+    return find(window.get_parent(), "", Atspi.Role.WINDOW)
+
+
+def right_click(window, target, blank=False):
+    # AT-SPI positions are relative to the GTK surface, including its shadow.
+    title = window.get_name()
+    view = wait_for("mapped chooser", lambda: views().get(title))
+    origin = view["base-geometry"]
+    area = bounds(target)
+    # A Places row can expose a zero-width icon cell before its text.
+    if not area.width:
+        area = bounds(target.get_parent())
+    x = origin["x"] + area.x + area.width / 2
+    y = origin["y"] + area.y + (area.height - 16 if blank else area.height / 2)
+    wayfire("stipc/move_cursor", x=x, y=y)
+    wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="full")
+    return wait_for("context menu", lambda: popup(window))
+
+
+def test_context_and_preview(window, child):
+    # This request has no file filters or choices. There must be no view combo.
+    assert not find(window, None, Atspi.Role.COMBO_BOX)
+
+    def check_menu(target, *commands, blank=False, activate=None):
+        menu = right_click(window, target, blank)
+        for command in commands:
+            assert find(menu, command), f"Missing context action {command}"
+        if activate:
+            click(menu, activate, Atspi.Role.MENU_ITEM)
+        else:
+            for state in (True, False):
+                wayfire("stipc/feed_key", key="KEY_ESC", state=state)
+        wait_for("context menu dismissed", lambda: not popup(window))
+
+    file = wait_for("file row", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL))
+    table = file
+    while table.get_role() == Atspi.Role.TABLE_CELL:
+        table = table.get_parent()
+    check_menu(table, "Create Folder...", "Arrange Items", "View", blank=True)
+    check_menu(find(window, "Project samples", Atspi.Role.TABLE_CELL), "Rename Shortcut", "Remove Shortcut")
+    check_menu(find(window, child.parent.name, Atspi.Role.TOGGLE_BUTTON), "Copy", "Properties...")
+    check_menu(find(window, "report.txt", Atspi.Role.TABLE_CELL), activate="Copy")
+    check_menu(find(window, child.name, Atspi.Role.TABLE_CELL), "Rename...", activate="Paste Into Folder")
+    copied = child / "report.txt"
+    contents = (child.parent / "report.txt").read_bytes()
+    wait_for("paste from context menu", lambda: copied.is_file() and copied.read_bytes() == contents)
+    check_menu(file, "Cut", "Copy", "Rename...", "Properties...")
+
+    def preview():
+        return find(window, "Test", Atspi.Role.TEXT)
+
+    assert not preview(), "Unexpected standalone preview before maximize"
+    view_id = views()[window.get_name()]["id"]
+    wayfire("grid/slot_c", id=view_id)
+    text = wait_for("text file preview", preview)
+    listing = bounds(table)
+    assert bounds(text).x >= listing.x + listing.width, "Preview should be right of the file list"
+    wayfire("grid/restore", id=view_id)
+    wait_for("standalone preview hidden after restore", lambda: not preview())
 
 
 def test_highlight(folder):
@@ -221,6 +292,15 @@ def run():
         assert code == 0, (code, result)
         return result
 
+    handle, window = ask("OpenFile", "Browse")
+    test_context_and_preview(window, child)
+    assert handle not in responses, "A right-click must not approve or cancel a portal request"
+    # Keyboard focus follows the file menu even if Places had focus earlier.
+    for state in (True, False):
+        wayfire("stipc/feed_key", key="KEY_ENTER", state=state)
+    code, result = wait_for("Enter after a context menu", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(folder / "notes.txt").as_uri()], result
+
     filters = [("Images", [(0, "*.png")]), ("Text", [(0, "*.txt")])]
     handle, window = ask("SaveFile", "Report", current_name=V("s", "Example.txt"),
                          filters=V("a(sa(us))", filters), current_filter=V("(sa(us))", filters[1]),
@@ -247,10 +327,10 @@ def run():
     (child / "other-notes.txt").write_text("Nested")
     handle, window = ask("SaveFile", "Overwrite", current_file=V("ay", os.fsencode(folder / "notes.txt") + b"\0"))
     wait_for("unfiltered view", lambda: find(window, "report.txt"))
-    click(window, "Search")
-    search = wait_for("search entry", lambda: find(window, "", Atspi.Role.TEXT))
+    click(window, "Search", Atspi.Role.TOGGLE_BUTTON)
+    search = wait_for("search entry", lambda: find(window, "Search: ", Atspi.Role.TEXT))
     check_action_layout(window, search)
-    assert Atspi.EditableText.set_text_contents(search, "NOTES")
+    assert Atspi.EditableText.set_text_contents(search, "Search: NOTES")
     wait_for("save search", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL) and not find(window, "report.txt"))
     assert not find(window, "other-notes.txt")
     click(window, "Confirm")
@@ -301,8 +381,8 @@ def run():
     names = [Gio.File.new_for_uri(uri).get_path() for uri in result["uris"]]
     assert names == [str(folder / f"notes ({n}).txt") for n in (1, 2)], result
 
-    closed, _ = ask("OpenFile", "CallerClose")
     other, window = ask("SaveFile", "UserCancel")
+    closed, closing = ask("OpenFile", "CallerClose")
     try:
         bus.call_sync(BACKEND, closed, "org.freedesktop.impl.portal.Request", "Close", None, None,
                       Gio.DBusCallFlags.NONE, 3000)
@@ -310,12 +390,16 @@ def run():
         assert Gio.DBusError.get_remote_error(exc) == "org.freedesktop.DBus.Error.AccessDenied", exc
     else:
         raise AssertionError("Only the broker can directly close a backend request")
+    # The caller can close a request while Thunar is in a nested menu loop.
+    bookmark = wait_for("bookmark", lambda: find(closing, "Renamed samples", Atspi.Role.TABLE_CELL))
+    right_click(closing, bookmark)
     bus.call_sync(PORTAL, closed, REQUEST, "Close", None, None, Gio.DBusCallFlags.NONE, 3000)
     wait_for("closed chooser", lambda: not find(desktop, "CallerClose"))
+    wait_for("closed menu", lambda: not popup(window))
     click(window, "Cancel")
     assert wait_for("cancel", lambda: responses.get(other))[0] == 1
     assert closed not in responses, "Request.Close must not emit a Response"
-    print("PASS: Thunar portal, Wayland parent, live bookmarks and highlights, save, open, batch and cancel.")
+    print("PASS: Thunar portal, Wayland parent, menus, preview, live bookmarks and highlights, save, open, batch and cancel.")
 
 
 if __name__ == "__main__":

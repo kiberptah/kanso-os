@@ -6,6 +6,18 @@
 /* Set once before GTK starts in the dedicated chooser process. */
 extern gboolean kanso_chooser_mode;
 
+typedef struct _ThunarFile ThunarFile;
+
+/* The window owns the native browser. The portal owns the footer and
+ * constrains the files its views offer for selection. */
+void       kanso_window_setup         (GtkWidget *window, GtkWidget *footer);
+GtkWidget *kanso_window_view          (GtkWidget *window);
+void       kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view);
+void       kanso_chooser_switch_view  (GtkWidget *window, GtkWidget *view);
+gboolean   kanso_chooser_activate     (GtkWidget *window);
+gboolean   kanso_chooser_reveal       (GtkWidget *origin, ThunarFile *file, GError **error);
+gboolean   kanso_chooser_matches      (GObject *model, ThunarFile *file);
+
 int        kanso_portal_run  (void);
 
 /* The window borrows the invocation until destroy. Reply once with a floating

@@ -1,19 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * A selection-only Thunar window for org.freedesktop.impl.portal.FileChooser.
- * Share Thunar's live models and renderers, but never install file-manager
- * accelerators, launch handlers, or bindings that persist dialog geometry.
+ * Portal-specific controls and request validation for a real ThunarWindow.
+ * Navigation, context menus, file operations and previews belong to Thunar.
  */
 #include "config.h"
 #include "kanso-portal.h"
-#include "thunar/thunar-column-model.h"
-#include "thunar/thunar-icon-renderer.h"
-#include "thunar/thunar-location-buttons.h"
-#include "thunar/thunar-shortcuts-pane.h"
+#include "thunar/thunar-application.h"
 #include "thunar/thunar-standard-view.h"
-#include "thunar/thunar-text-renderer.h"
 #include "thunar/thunar-util.h"
+#include "thunar/thunar-window.h"
 
-#include <exo/exo.h>
 #include <libxfce4util/libxfce4util.h>
 #include <glib/gstdio.h>
 #include <errno.h>
@@ -22,26 +17,13 @@ typedef struct
 {
   GDBusMethodInvocation *invocation; /* borrowed until destroy */
   GVariant *options;
-  gboolean save, batch, directory, multiple, highlighting;
-  ThunarPreferences *prefs;
-  ThunarHistory *history;
-  ThunarStandardViewModel *model;
-  GtkTreeModel *filtered;
+  gboolean save, batch, directory, multiple;
   GtkFileFilter *filter;
-  char *save_query;
-  GtkCssProvider *css;
-  GtkWidget *window, *places, *crumbs, *address, *location, *search;
-  GtkWidget *back, *forward, *scroll, *view, *views, *preview, *preview_toggle;
-  GtkWidget *name, *filters, *accept, *message, *allow_edit;
+  GtkWidget *window, *name, *filters, *accept, *message, *allow_edit;
   GPtrArray *choices;
-  ThunarFile *preview_file;
   GDBusConnection *bus;
   guint metadata_subscription;
 } Chooser;
-
-static void change_folder (Chooser *c, ThunarFile *file);
-static void selection_changed (Chooser *c);
-static void accept_selection (Chooser *c);
 
 static void
 message (Chooser *c, const char *text)
@@ -53,7 +35,7 @@ message (Chooser *c, const char *text)
 static ThunarFile *
 current (Chooser *c)
 {
-  return thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (c->history));
+  return thunar_window_get_current_directory (THUNAR_WINDOW (c->window));
 }
 
 static gboolean
@@ -81,23 +63,48 @@ local_path (ThunarFile *file)
 static GList *
 selection (Chooser *c)
 {
-  GList *rows, *files = NULL;
-  GtkTreeIter iter;
+  GtkWidget *view = kanso_window_view (c->window);
+  return view ? thunar_view_get_selected_files (THUNAR_VIEW (view)) : NULL;
+}
 
-  if (GTK_IS_TREE_VIEW (c->view))
-    rows = gtk_tree_selection_get_selected_rows (gtk_tree_view_get_selection (GTK_TREE_VIEW (c->view)), NULL);
-  else
-    rows = exo_icon_view_get_selected_items (EXO_ICON_VIEW (c->view));
-  for (GList *row = rows; row != NULL; row = row->next)
-    if (gtk_tree_model_get_iter (c->filtered, &iter, row->data))
-      {
-        ThunarFile *file = NULL;
-        gtk_tree_model_get (c->filtered, &iter, THUNAR_COLUMN_FILE, &file, -1);
-        if (file != NULL)
-          files = g_list_prepend (files, file);
-      }
-  g_list_free_full (rows, (GDestroyNotify) gtk_tree_path_free);
-  return g_list_reverse (files);
+/* Each tab owns the filter used by its model. A search job may outlive
+ * the dialog, so model callbacks must never dereference a Chooser. */
+gboolean
+kanso_chooser_matches (GObject *model, ThunarFile *file)
+{
+  if (!kanso_chooser_mode)
+    return TRUE;
+  if (thunar_file_is_directory (file) || thunar_file_is_mountable (file)
+      || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file)))
+    return TRUE;
+  if (g_object_get_data (model, "kanso-directory"))
+    return FALSE;
+  GtkFileFilter *filter = g_object_get_data (model, "kanso-filter");
+  if (!filter)
+    return TRUE;
+  GtkFileFilterInfo info = { .contains = GTK_FILE_FILTER_DISPLAY_NAME,
+                             .display_name = thunar_file_get_display_name (file) };
+  if (gtk_file_filter_get_needed (filter) & GTK_FILE_FILTER_MIME_TYPE)
+    {
+      info.mime_type = thunar_file_get_content_type (file);
+      if (info.mime_type)
+        info.contains |= GTK_FILE_FILTER_MIME_TYPE;
+    }
+  return gtk_file_filter_filter (filter, &info);
+}
+
+static void
+apply_filter (Chooser *c, ThunarStandardView *view)
+{
+  GObject *model = G_OBJECT (view->model);
+  if (g_object_get_data (model, "kanso-filter") == c->filter)
+    return;
+  g_object_set_data_full (model, "kanso-filter", c->filter ? g_object_ref (c->filter) : NULL, g_object_unref);
+  if (thunar_standard_view_model_get_folder (view->model))
+    {
+      g_autofree char *query = g_strdup (thunar_standard_view_get_search_query (view));
+      thunar_standard_view_set_searching (view, query);
+    }
 }
 
 /* Filters and choices are the portal's serialized GTK controls. Preserve the
@@ -113,41 +120,9 @@ filter_changed (Chooser *c)
       g_autoptr (GVariant) value = g_variant_get_child_value (filters, index);
       c->filter = g_object_ref_sink (gtk_file_filter_new_from_gvariant (value));
     }
-  gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (c->filtered));
-}
-
-static gboolean
-visible (GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
-{
-  Chooser *c = data;
-  ThunarFile *file = thunar_standard_view_model_get_file (THUNAR_STANDARD_VIEW_MODEL (model), iter);
-  if (file == NULL)
-    return FALSE;
-  gboolean show = thunar_file_is_directory (file) || thunar_file_is_mountable (file)
-                  || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file));
-  if (!show && !c->directory)
-    {
-      show = TRUE;
-      if (c->filter != NULL)
-        {
-          GtkFileFilterInfo info = { .contains = GTK_FILE_FILTER_DISPLAY_NAME,
-                                     .display_name = thunar_file_get_display_name (file) };
-          if (gtk_file_filter_get_needed (c->filter) & GTK_FILE_FILTER_MIME_TYPE)
-            {
-              info.mime_type = thunar_file_get_content_type (file);
-              if (info.mime_type != NULL)
-                info.contains |= GTK_FILE_FILTER_MIME_TYPE;
-            }
-          show = gtk_file_filter_filter (c->filter, &info);
-        }
-    }
-  if (show && c->save_query)
-    {
-      g_autofree char *name = g_utf8_casefold (thunar_file_get_display_name (file), -1);
-      show = strstr (name, c->save_query) != NULL;
-    }
-  g_object_unref (file);
-  return show;
+  GtkWidget *view = kanso_window_view (c->window);
+  if (view)
+    apply_filter (c, THUNAR_STANDARD_VIEW (view));
 }
 
 static void
@@ -319,18 +294,25 @@ static void
 accept_selection (Chooser *c)
 {
   g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
-  g_autolist (GObject) files = selection (c);
+  g_autolist (GObject) files = thunar_g_list_copy_deep (selection (c));
   if (current (c) == NULL)
     return;
+  if (files && files->next && !c->multiple)
+    {
+      message (c, c->directory ? _("Select one folder.") : _("Select one file."));
+      return;
+    }
   if (files && !files->next && !c->directory && thunar_file_is_directory (files->data))
     {
-      change_folder (c, files->data);
+      thunar_window_set_current_directory (THUNAR_WINDOW (c->window), files->data);
       return;
     }
   if (c->save || c->batch)
     {
       ThunarFile *folder = c->batch && files ? files->data : current (c);
-      g_autofree char *directory = local_path (folder);
+      /* An expanded Details row may belong to a nested directory. */
+      g_autofree char *selected = c->save && files ? local_path (files->data) : NULL;
+      g_autofree char *directory = selected ? g_path_get_dirname (selected) : local_path (folder);
       if (directory == NULL || !g_file_test (directory, G_FILE_TEST_IS_DIR)
           || g_access (directory, W_OK | X_OK) != 0)
         {
@@ -394,7 +376,7 @@ accept_selection (Chooser *c)
     {
       if (files == NULL && c->directory)
         files = g_list_append (NULL, g_object_ref (current (c)));
-      if (files == NULL || (files->next && !c->multiple))
+      if (files == NULL)
         {
           message (c, _("Select a file."));
           return;
@@ -435,79 +417,93 @@ metadata_changed (GDBusConnection *bus, const char *sender, const char *path,
     {
       thunar_file_reload (file);
       g_object_unref (file);
-      gtk_widget_queue_draw (c->view);
+      gtk_widget_queue_draw (c->window);
     }
 }
 
-static void
-preview_updated (Chooser *c)
-{
-  const char *path = thunar_file_get_thumbnail_path (c->preview_file, THUNAR_THUMBNAIL_SIZE_LARGE);
-  if (path)
-    {
-      g_autoptr (GdkPixbuf) pixbuf = gdk_pixbuf_new_from_file_at_scale (path, 160, 150, TRUE, NULL);
-      gtk_image_set_from_pixbuf (GTK_IMAGE (c->preview), pixbuf);
-    }
-}
+static void name_edited (Chooser *c);
 
 static void
-clear_preview (Chooser *c)
+selection_changed (GtkWidget *view, GParamSpec *pspec, GtkWidget *window)
 {
-  if (c->preview_file)
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  if (!c || gtk_widget_in_destruction (window) || view != kanso_window_view (window))
+    return;
+  GList *files = selection (c);
+  if (c->save && files && !files->next && !thunar_file_is_directory (files->data))
     {
-      g_signal_handlers_disconnect_by_data (c->preview_file, c);
-      g_clear_object (&c->preview_file);
-    }
-}
-
-static void
-update_preview (Chooser *c, ThunarFile *file)
-{
-  clear_preview (c);
-  gtk_image_clear (GTK_IMAGE (c->preview));
-  gboolean enabled = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (c->preview_toggle));
-  gtk_widget_set_visible (c->preview, enabled);
-  const char *type = enabled && file && thunar_file_is_regular (file)
-      ? thunar_file_get_content_type (file) : NULL;
-  if (type && g_str_has_prefix (type, "image/"))
-    {
-      c->preview_file = g_object_ref (file);
-      g_signal_connect_swapped (file, "thumbnail-updated", G_CALLBACK (preview_updated), c);
-      thunar_file_request_thumbnail (file, THUNAR_THUMBNAIL_SIZE_LARGE);
-      preview_updated (c);
-    }
-}
-
-static void
-selection_changed (Chooser *c)
-{
-  g_autolist (GObject) files = selection (c);
-  ThunarFile *file = files && !files->next ? THUNAR_FILE (files->data) : NULL;
-  update_preview (c, file);
-  if (c->save && file && !thunar_file_is_directory (file))
-    {
-      const char *basename = thunar_file_get_basename (file);
+      const char *basename = thunar_file_get_basename (files->data);
       if (g_utf8_validate (basename, -1, NULL))
-        gtk_entry_set_text (GTK_ENTRY (c->name), basename);
+        {
+          g_signal_handlers_block_by_func (c->name, name_edited, c);
+          gtk_entry_set_text (GTK_ENTRY (c->name), basename);
+          g_signal_handlers_unblock_by_func (c->name, name_edited, c);
+        }
     }
   if (!c->save && !c->directory)
     gtk_widget_set_sensitive (c->accept, files != NULL);
 }
 
-static void
-preview_toggled (Chooser *c)
+void
+kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view)
 {
-  g_autolist (GObject) files = selection (c);
-  update_preview (c, files && !files->next ? THUNAR_FILE (files->data) : NULL);
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  GObject *model = G_OBJECT (THUNAR_STANDARD_VIEW (view)->model);
+  g_object_set_data (model, "kanso-directory", GINT_TO_POINTER (c->directory));
+  g_object_set_data (model, "kanso-save", GINT_TO_POINTER (c->save));
+  apply_filter (c, THUNAR_STANDARD_VIEW (view));
+  g_signal_connect_object (view, "notify::selected-files", G_CALLBACK (selection_changed), window, 0);
 }
 
-static void
-clear_selection (Chooser *c)
+void
+kanso_chooser_switch_view (GtkWidget *window, GtkWidget *view)
 {
-  if (GTK_IS_TREE_VIEW (c->view))
-    gtk_tree_selection_unselect_all (gtk_tree_view_get_selection (GTK_TREE_VIEW (c->view)));
-  else
-    exo_icon_view_unselect_all (EXO_ICON_VIEW (c->view));
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  apply_filter (c, THUNAR_STANDARD_VIEW (view));
+  selection_changed (view, NULL, window);
+}
+
+/* Only direct activation in the file list is a portal response. Explicit
+ * Open With and other context menu actions keep their normal semantics. */
+gboolean
+kanso_chooser_activate (GtkWidget *window)
+{
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  if (!c)
+    return FALSE;
+  GList *files = selection (c);
+  if (!files)
+    return TRUE;
+  if (!files->next)
+    {
+      ThunarFile *file = files->data;
+      if (thunar_file_is_directory (file) || thunar_file_is_mountable (file)
+          || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file)))
+        return FALSE;
+    }
+  accept_selection (c);
+  return TRUE;
+}
+
+/* A typed path or a bookmark can resolve to a file after mounting.
+ * Select it in its own folder without running it or granting access. */
+gboolean
+kanso_chooser_reveal (GtkWidget *origin, ThunarFile *file, GError **error)
+{
+  if (!kanso_chooser_mode || !origin)
+    return FALSE;
+  GtkWidget *window = gtk_widget_get_toplevel (origin);
+  if (!g_object_get_data (G_OBJECT (window), "kanso-chooser"))
+    return FALSE;
+  ThunarFile *parent = thunar_file_get_parent (file, error);
+  if (parent)
+    {
+      GList files = { thunar_file_get_file (file), NULL, NULL };
+      thunar_window_set_current_directory (THUNAR_WINDOW (window), parent);
+      thunar_window_show_and_select_files (THUNAR_WINDOW (window), &files);
+      g_object_unref (parent);
+    }
+  return TRUE;
 }
 
 static void
@@ -520,106 +516,9 @@ open_path (Chooser *c, const char *path)
     message (c, error ? error->message : _("Could not open this folder."));
   else
     {
-      change_folder (c, file);
+      thunar_window_set_current_directory (THUNAR_WINDOW (c->window), file);
       g_object_unref (file);
     }
-}
-
-static void
-show_address (Chooser *c)
-{
-  gtk_entry_set_text (GTK_ENTRY (c->search), "");
-  g_autofree char *path = g_file_get_parse_name (thunar_file_get_file (current (c)));
-  gtk_entry_set_text (GTK_ENTRY (c->address), path);
-  gtk_stack_set_visible_child (GTK_STACK (c->location), c->address);
-  gtk_widget_grab_focus (c->address);
-  gtk_editable_select_region (GTK_EDITABLE (c->address), 0, -1);
-}
-
-static void
-enter_address (Chooser *c)
-{
-  open_path (c, gtk_entry_get_text (GTK_ENTRY (c->address)));
-}
-
-static void
-search_changed (Chooser *c)
-{
-  if (!current (c))
-    return;
-  g_autofree char *query = g_strdup (gtk_entry_get_text (GTK_ENTRY (c->search)));
-  /* The name entry is always relative to the visible save destination.
-   * Never offer a nested match whose basename would save somewhere else. */
-  if (c->save)
-    {
-      g_free (c->save_query);
-      c->save_query = *query ? g_utf8_casefold (query, -1) : NULL;
-      gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (c->filtered));
-      return;
-    }
-  ThunarFolder *folder = thunar_folder_get_for_file (current (c));
-  thunar_standard_view_model_set_folder (c->model, folder, query);
-  g_object_unref (folder);
-}
-
-static void
-change_folder (Chooser *c, ThunarFile *file)
-{
-  if (!thunar_file_is_directory (file))
-    {
-      message (c, _("Choose a folder."));
-      return;
-    }
-  gtk_stack_set_visible_child (GTK_STACK (c->location), c->crumbs);
-  if (*gtk_entry_get_text (GTK_ENTRY (c->search)))
-    gtk_entry_set_text (GTK_ENTRY (c->search), "");
-  ThunarFolder *folder = thunar_folder_get_for_file (file);
-  if (folder == NULL)
-    return;
-  message (c, NULL);
-  thunar_navigator_set_current_directory (THUNAR_NAVIGATOR (c->history), file);
-  thunar_navigator_set_current_directory (THUNAR_NAVIGATOR (c->places), file);
-  thunar_navigator_set_current_directory (THUNAR_NAVIGATOR (c->crumbs), file);
-  gtk_widget_set_sensitive (c->back, thunar_history_has_back (c->history));
-  gtk_widget_set_sensitive (c->forward, thunar_history_has_forward (c->history));
-  if (folder != thunar_standard_view_model_get_folder (c->model))
-    {
-      clear_selection (c);
-      thunar_standard_view_model_set_folder (c->model, folder, NULL);
-      gtk_adjustment_set_value (gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (c->scroll)), 0);
-    }
-  g_object_unref (folder);
-}
-
-static void
-go_parent (Chooser *c)
-{
-  ThunarFile *parent = thunar_file_get_parent (current (c), NULL);
-  if (parent)
-    {
-      change_folder (c, parent);
-      g_object_unref (parent);
-    }
-}
-
-static void
-go_home (Chooser *c)
-{
-  open_path (c, g_get_home_dir ());
-}
-
-static void
-reload (Chooser *c)
-{
-  ThunarFolder *folder = thunar_standard_view_model_get_folder (c->model);
-  if (folder)
-    thunar_folder_reload (folder, TRUE);
-}
-
-static void
-model_error (Chooser *c, const GError *error)
-{
-  message (c, error->message);
 }
 
 static void
@@ -671,321 +570,34 @@ new_folder (Chooser *c)
   gtk_widget_show (dialog);
 }
 
-static void
-activate_path (Chooser *c, GtkTreePath *path)
-{
-  GtkTreeIter iter;
-  ThunarFile *file = NULL;
-  if (!gtk_tree_model_get_iter (c->filtered, &iter, path))
-    return;
-  gtk_tree_model_get (c->filtered, &iter, THUNAR_COLUMN_FILE, &file, -1);
-  if (file == NULL)
-    return;
-  if (thunar_file_is_directory (file))
-    change_folder (c, file);
-  else if (thunar_file_is_mountable (file)
-           || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file)))
-    {
-      g_autoptr (GFile) target = thunar_file_get_target_location (file);
-      if (target)
-        {
-          g_autofree char *location = g_file_get_parse_name (target);
-          open_path (c, location);
-        }
-      else
-        message (c, _("Mount the device in Places first."));
-    }
-  else
-    accept_selection (c);
-  g_object_unref (file);
-}
-
-/* Use the exact same highlight data, Cairo gradients, foreground colors
- * and active/backdrop styles as the full Thunar window. */
-static void
-highlight_cell (GtkCellLayout *layout, GtkCellRenderer *cell, GtkTreeModel *model,
-                GtkTreeIter *iter, gpointer data)
-{
-  Chooser *c = data;
-  if (c->highlighting)
-    {
-      GtkTreeIter child;
-      gtk_tree_model_filter_convert_iter_to_child_iter (GTK_TREE_MODEL_FILTER (model), &child, iter);
-      thunar_standard_view_cell_layout_data_func (layout, cell, GTK_TREE_MODEL (c->model), &child, c->view);
-    }
-  else if (THUNAR_IS_TEXT_RENDERER (cell))
-    g_object_set (cell, "foreground-set", FALSE, NULL);
-}
-
-static void
-highlight_changed (Chooser *c)
-{
-  g_object_get (c->prefs, "misc-highlighting-enabled", &c->highlighting, NULL);
-  thunar_standard_view_highlight_css (gtk_widget_get_style_context (c->view), &c->css, c->highlighting);
-  gtk_widget_queue_draw (c->view);
-}
-
-static void
-pack_cell (Chooser *c, GtkCellLayout *layout, GtkCellRenderer *cell, ThunarColumn column)
-{
-  gboolean icon = column == THUNAR_COLUMN_FILE;
-  gtk_cell_layout_pack_start (layout, cell, !icon);
-  gtk_cell_layout_add_attribute (layout, cell, icon ? "file" : "text", column);
-  gtk_cell_layout_set_cell_data_func (layout, cell, highlight_cell, c, NULL);
-  g_object_bind_property (c->prefs, "misc-highlighting-enabled", cell, "highlighting-enabled", G_BINDING_SYNC_CREATE);
-}
-
-static void
-add_name (Chooser *c, GtkCellLayout *layout, const char *zoom, gboolean compact)
-{
-  GtkCellRenderer *icon = thunar_icon_renderer_new ();
-  GtkCellRenderer *text = thunar_text_renderer_new ();
-  gboolean tree = GTK_IS_TREE_VIEW (c->view);
-  g_object_set_data (G_OBJECT (text), "kanso-is-name-renderer", GINT_TO_POINTER (TRUE));
-  g_object_bind_property (c->prefs, zoom, icon, "size", G_BINDING_SYNC_CREATE);
-  g_object_set (icon, "follow-state", !tree, "rounded-corners", !tree, NULL);
-  g_object_set (text, "rounded-corners", !tree, NULL);
-  if (tree || compact)
-    g_object_set (text, "xalign", 0.0, "ellipsize", PANGO_ELLIPSIZE_END,
-                  "width-chars", compact ? 24 : 12, NULL);
-  else
-    g_object_set (text, "xalign", 0.5, "yalign", 0.0, "alignment", PANGO_ALIGN_CENTER,
-                  "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", 104, NULL);
-  pack_cell (c, layout, icon, THUNAR_COLUMN_FILE);
-  pack_cell (c, layout, text, THUNAR_COLUMN_NAME);
-}
-
-static void
-sort_column (GtkTreeViewColumn *column, Chooser *c)
-{
-  int id = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (column), "column-id"));
-  int previous;
-  GtkSortType order;
-  GtkTreeSortable *sortable = GTK_TREE_SORTABLE (c->model);
-  gtk_tree_sortable_get_sort_column_id (sortable, &previous, &order);
-  order = previous == id && order == GTK_SORT_ASCENDING ? GTK_SORT_DESCENDING : GTK_SORT_ASCENDING;
-  gtk_tree_sortable_set_sort_column_id (sortable, id, order);
-  g_autoptr (GList) columns = gtk_tree_view_get_columns (GTK_TREE_VIEW (c->view));
-  for (GList *lp = columns; lp; lp = lp->next)
-    gtk_tree_view_column_set_sort_indicator (lp->data, lp->data == column);
-  gtk_tree_view_column_set_sort_order (column, order);
-}
-
-static void
-details_view (Chooser *c, GtkSelectionMode mode)
-{
-  ThunarColumnModel *columns = thunar_column_model_get_default ();
-  const ThunarColumn *order = thunar_column_model_get_column_order (columns);
-  int sort;
-  GtkSortType direction;
-  gtk_tree_sortable_get_sort_column_id (GTK_TREE_SORTABLE (c->model), &sort, &direction);
-  c->view = exo_tree_view_new ();
-  GtkTreeView *tree = GTK_TREE_VIEW (c->view);
-  gtk_tree_view_set_model (tree, c->filtered);
-  gtk_tree_view_set_search_column (tree, THUNAR_COLUMN_NAME);
-  gtk_tree_view_set_rubber_banding (tree, c->multiple);
-  for (int i = 0; i < THUNAR_N_VISIBLE_COLUMNS; i++)
-    {
-      ThunarColumn id = order[i];
-      if (!thunar_column_model_get_column_visible (columns, id))
-        continue;
-      GtkTreeViewColumn *column = gtk_tree_view_column_new ();
-      gtk_tree_view_column_set_title (column, thunar_column_model_get_column_name (columns, id));
-      gtk_tree_view_column_set_resizable (column, TRUE);
-      gtk_tree_view_column_set_expand (column, id == THUNAR_COLUMN_NAME);
-      gtk_tree_view_column_set_min_width (column, 50);
-      gtk_tree_view_column_set_clickable (column, TRUE);
-      gtk_tree_view_column_set_sort_indicator (column, (int) id == sort);
-      gtk_tree_view_column_set_sort_order (column, direction);
-      g_object_set_data (G_OBJECT (column), "column-id", GINT_TO_POINTER (id));
-      g_signal_connect (column, "clicked", G_CALLBACK (sort_column), c);
-      if (id == THUNAR_COLUMN_NAME)
-        add_name (c, GTK_CELL_LAYOUT (column), "last-details-view-zoom-level", FALSE);
-      else
-        {
-          GtkCellRenderer *text = thunar_text_renderer_new ();
-          g_object_set (text, "xpad", 6u, NULL);
-          if (id == THUNAR_COLUMN_SIZE || id == THUNAR_COLUMN_SIZE_IN_BYTES)
-            g_object_set (text, "xalign", 1.0, NULL);
-          pack_cell (c, GTK_CELL_LAYOUT (column), text, id);
-        }
-      gtk_tree_view_append_column (tree, column);
-    }
-  g_object_unref (columns);
-  GtkTreeSelection *selected = gtk_tree_view_get_selection (tree);
-  gtk_tree_selection_set_mode (selected, mode);
-  g_signal_connect_swapped (selected, "changed", G_CALLBACK (selection_changed), c);
-  g_signal_connect_swapped (tree, "row-activated", G_CALLBACK (activate_path), c);
-}
-
-static void
-view_changed (Chooser *c)
-{
-  GtkSelectionMode mode = c->multiple ? GTK_SELECTION_MULTIPLE : GTK_SELECTION_SINGLE;
-  int view = gtk_combo_box_get_active (GTK_COMBO_BOX (c->views));
-  if (c->view)
-    gtk_widget_destroy (c->view);
-  if (view == 0)
-    details_view (c, mode);
-  else
-    {
-      gboolean compact = view == 2;
-      c->view = exo_icon_view_new_with_model (c->filtered);
-      ExoIconView *icons = EXO_ICON_VIEW (c->view);
-      exo_icon_view_set_selection_mode (icons, mode);
-      exo_icon_view_set_search_column (icons, THUNAR_COLUMN_NAME);
-      if (compact)
-        {
-          exo_icon_view_set_orientation (icons, GTK_ORIENTATION_HORIZONTAL);
-          exo_icon_view_set_layout_mode (icons, EXO_ICON_VIEW_LAYOUT_COLS);
-          exo_icon_view_set_margin (icons, 3);
-        }
-      else
-        exo_icon_view_set_item_width (icons, 108);
-      add_name (c, GTK_CELL_LAYOUT (icons), compact ? "last-compact-view-zoom-level" : "last-icon-view-zoom-level", compact);
-      g_signal_connect_swapped (icons, "selection-changed", G_CALLBACK (selection_changed), c);
-      g_signal_connect_swapped (icons, "item-activated", G_CALLBACK (activate_path), c);
-    }
-  gtk_container_add (GTK_CONTAINER (c->scroll), c->view);
-  gtk_widget_show (c->view);
-  highlight_changed (c);
-  selection_changed (c);
-}
-
-static void
-toggle_search (Chooser *c)
-{
-  if (gtk_stack_get_visible_child (GTK_STACK (c->location)) == c->search)
-    {
-      gtk_entry_set_text (GTK_ENTRY (c->search), "");
-      gtk_stack_set_visible_child (GTK_STACK (c->location), c->crumbs);
-      gtk_widget_grab_focus (c->view);
-    }
-  else
-    {
-      gtk_stack_set_visible_child (GTK_STACK (c->location), c->search);
-      gtk_widget_grab_focus (c->search);
-    }
-}
-
 static gboolean
 key_pressed (GtkWidget *window, GdkEventKey *event, Chooser *c)
 {
   guint mods = event->state & gtk_accelerator_get_default_mod_mask ();
-  guint key = gdk_keyval_to_lower (event->keyval);
-  gboolean editing = GTK_IS_EDITABLE (gtk_window_get_focus (GTK_WINDOW (window)));
-  if (key == GDK_KEY_Escape)
+  if (event->keyval == GDK_KEY_Escape && !mods)
     {
-      if (gtk_stack_get_visible_child (GTK_STACK (c->location)) == c->crumbs)
-        gtk_widget_destroy (window);
-      else
-        {
-          gtk_entry_set_text (GTK_ENTRY (c->search), "");
-          gtk_stack_set_visible_child (GTK_STACK (c->location), c->crumbs);
-          gtk_widget_grab_focus (c->view);
-        }
+      GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (window));
+      if (thunar_window_action_cancel_search (THUNAR_WINDOW (window)))
+        return TRUE;
+      if (GTK_IS_EDITABLE (focus) && focus != c->name)
+        return FALSE;
+      gtk_widget_destroy (window);
+      return TRUE;
     }
-  else if (mods == GDK_CONTROL_MASK && key == GDK_KEY_l)
-    show_address (c);
-  else if (mods == GDK_CONTROL_MASK && key == GDK_KEY_f)
-    toggle_search (c);
-  else if (mods == GDK_CONTROL_MASK && key == GDK_KEY_h)
-    thunar_standard_view_model_set_show_hidden (c->model, !thunar_standard_view_model_get_show_hidden (c->model));
-  else if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && key == GDK_KEY_n)
-    new_folder (c);
-  else if (mods == GDK_MOD1_MASK && key == GDK_KEY_Left)
-    thunar_history_action_back (c->history);
-  else if (mods == GDK_MOD1_MASK && key == GDK_KEY_Right)
-    thunar_history_action_forward (c->history);
-  else if ((mods == GDK_MOD1_MASK && key == GDK_KEY_Up)
-           || (!mods && key == GDK_KEY_BackSpace && !editing))
-    go_parent (c);
-  else if (mods == GDK_MOD1_MASK && key == GDK_KEY_Home)
-    go_home (c);
-  else if (key == GDK_KEY_F5)
-    reload (c);
-  else
-    return FALSE;
-  return TRUE;
-}
-
-static GtkWidget *
-tool (GtkBox *bar, const char *icon, const char *label, GCallback callback, gpointer data)
-{
-  GtkWidget *button = callback ? gtk_button_new () : gtk_toggle_button_new ();
-  gtk_button_set_image (GTK_BUTTON (button), gtk_image_new_from_icon_name (icon, GTK_ICON_SIZE_BUTTON));
-  gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
-  gtk_widget_set_tooltip_text (button, label);
-  atk_object_set_name (gtk_widget_get_accessible (button), label);
-  gtk_box_pack_start (bar, button, FALSE, FALSE, 0);
-  if (callback)
-    g_signal_connect_swapped (button, "clicked", callback, data);
-  return button;
-}
-
-static GtkWidget *
-toolbar (Chooser *c)
-{
-  GtkBox *bar = GTK_BOX (gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4));
-  gtk_container_set_border_width (GTK_CONTAINER (bar), 6);
-  gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (bar)), "primary-toolbar");
-  tool (bar, "go-home-symbolic", _("Home"), G_CALLBACK (go_home), c);
-  c->back = tool (bar, "go-previous-symbolic", _("Back"), G_CALLBACK (thunar_history_action_back), c->history);
-  c->forward = tool (bar, "go-next-symbolic", _("Forward"), G_CALLBACK (thunar_history_action_forward), c->history);
-  tool (bar, "edit-find-symbolic", _("Search"), G_CALLBACK (toggle_search), c);
-  c->location = gtk_stack_new ();
-  gtk_stack_set_homogeneous (GTK_STACK (c->location), FALSE);
-  c->crumbs = g_object_new (THUNAR_TYPE_LOCATION_BUTTONS, NULL);
-  c->address = gtk_entry_new ();
-  c->search = gtk_search_entry_new ();
-  gtk_entry_set_placeholder_text (GTK_ENTRY (c->search), c->save ? _("Search this folder") : _("Search"));
-  gtk_container_add (GTK_CONTAINER (c->location), c->crumbs);
-  gtk_container_add (GTK_CONTAINER (c->location), c->address);
-  gtk_container_add (GTK_CONTAINER (c->location), c->search);
-  gtk_box_pack_start (bar, c->location, TRUE, TRUE, 0);
-  g_signal_connect_swapped (c->crumbs, "entry-requested", G_CALLBACK (show_address), c);
-  g_signal_connect_swapped (c->crumbs, "change-directory", G_CALLBACK (change_folder), c);
-  g_signal_connect_swapped (c->crumbs, "open-new-tab", G_CALLBACK (change_folder), c);
-  g_signal_connect_swapped (c->address, "activate", G_CALLBACK (enter_address), c);
-  g_signal_connect_swapped (c->search, "search-changed", G_CALLBACK (search_changed), c);
-  tool (bar, "view-refresh-symbolic", _("Reload"), G_CALLBACK (reload), c);
-  c->preview_toggle = tool (bar, "insert-image-symbolic", _("Image Preview"), NULL, NULL);
-  c->views = gtk_combo_box_text_new ();
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (c->views), _("Details"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (c->views), _("Icons"));
-  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (c->views), _("Compact"));
-  gtk_box_pack_start (bar, c->views, FALSE, FALSE, 0);
-  return GTK_WIDGET (bar);
-}
-
-static GtkWidget *
-browser (Chooser *c)
-{
-  int width;
-  g_object_get (c->prefs, "last-separator-position", &width, NULL);
-  GtkWidget *split = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
-  GtkWidget *sidebar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  gtk_style_context_add_class (gtk_widget_get_style_context (sidebar), "sidebar");
-  c->places = g_object_new (THUNAR_TYPE_SHORTCUTS_PANE, NULL);
-  gtk_box_pack_start (GTK_BOX (sidebar), c->places, TRUE, TRUE, 0);
-  g_signal_connect_swapped (c->places, "change-directory", G_CALLBACK (change_folder), c);
-  g_signal_connect_swapped (c->places, "open-new-tab", G_CALLBACK (change_folder), c);
-  c->preview = gtk_image_new ();
-  gtk_widget_set_size_request (c->preview, -1, 150);
-  gtk_box_pack_start (GTK_BOX (sidebar), c->preview, FALSE, FALSE, 0);
-  gtk_paned_pack1 (GTK_PANED (split), sidebar, FALSE, FALSE);
-  gtk_paned_set_position (GTK_PANED (split), CLAMP (width, 150, 360));
-  c->scroll = gtk_scrolled_window_new (NULL, NULL);
-  gtk_style_context_add_class (gtk_widget_get_style_context (c->scroll), "standard-view");
-  gtk_paned_pack2 (GTK_PANED (split), c->scroll, TRUE, FALSE);
-  return split;
+  if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && gdk_keyval_to_lower (event->keyval) == GDK_KEY_n)
+    {
+      new_folder (c);
+      return TRUE;
+    }
+  return FALSE;
 }
 
 static void
 name_edited (Chooser *c)
 {
-  if (gtk_widget_has_focus (c->name) && c->view)
-    clear_selection (c);
+  GtkWidget *view = kanso_window_view (c->window);
+  if (view && selection (c))
+    THUNAR_STANDARD_VIEW_GET_CLASS (view)->unselect_all (THUNAR_STANDARD_VIEW (view));
   message (c, NULL);
 }
 
@@ -1077,12 +689,13 @@ initial_location (Chooser *c)
   ThunarFile *initial = thunar_file_get (dir, NULL);
   if (initial)
     {
-      change_folder (c, initial);
+      thunar_window_set_current_directory (THUNAR_WINDOW (c->window), initial);
       g_object_unref (initial);
     }
   if (!current (c))
-    go_home (c);
-  gtk_widget_grab_focus (c->save ? c->name : c->view);
+    open_path (c, g_get_home_dir ());
+  if (c->save)
+    gtk_widget_grab_focus (c->name);
   if (c->save && name)
     {
       const char *ext = thunar_util_str_get_extension (name);
@@ -1095,11 +708,6 @@ chooser_destroyed (Chooser *c)
 {
   if (c->metadata_subscription)
     g_dbus_connection_signal_unsubscribe (c->bus, c->metadata_subscription);
-  clear_preview (c);
-  g_signal_handlers_disconnect_by_data (c->prefs, c);
-  g_signal_handlers_disconnect_by_data (c->model, c);
-  g_signal_handlers_disconnect_by_data (c->history, c);
-  thunar_standard_view_model_set_folder (c->model, NULL, NULL);
 }
 
 static void
@@ -1107,13 +715,7 @@ chooser_free (gpointer data)
 {
   Chooser *c = data;
   g_clear_object (&c->bus);
-  g_clear_object (&c->css);
   g_clear_object (&c->filter);
-  g_free (c->save_query);
-  g_object_unref (c->filtered);
-  g_object_unref (c->model);
-  g_object_unref (c->history);
-  g_object_unref (c->prefs);
   g_variant_unref (c->options);
   g_ptr_array_unref (c->choices);
   g_free (c);
@@ -1123,6 +725,21 @@ GtkWidget *
 kanso_chooser_new (const char *method, const char *title, GVariant *options,
                    GDBusMethodInvocation *invocation)
 {
+  /* GtkApplication can ask the broker for desktop settings at startup.
+   * Register only after the backend has its name and a request arrived. */
+  if (!g_application_get_default ())
+    {
+      g_autoptr (GError) error = NULL;
+      ThunarApplication *application = thunar_application_get ();
+      g_application_set_flags (G_APPLICATION (application), G_APPLICATION_NON_UNIQUE);
+      if (!g_application_register (G_APPLICATION (application), NULL, &error))
+        {
+          g_printerr ("Cannot start the file chooser: %s\n", error->message);
+          g_object_unref (application);
+          return NULL;
+        }
+    }
+
   Chooser *c = g_new0 (Chooser, 1);
   c->options = g_variant_ref (options);
   c->invocation = invocation;
@@ -1135,55 +752,22 @@ kanso_chooser_new (const char *method, const char *title, GVariant *options,
       g_variant_lookup (options, "directory", "b", &c->directory);
     }
 
-  c->prefs = thunar_preferences_get ();
-  c->history = g_object_new (THUNAR_TYPE_HISTORY, NULL);
-  g_signal_connect_swapped (c->history, "change-directory", G_CALLBACK (change_folder), c);
-  c->model = thunar_list_model_new ();
-  g_signal_connect_swapped (c->model, "error", G_CALLBACK (model_error), c);
-  const char *properties[] = { "case-sensitive", "date-style", "date-custom-style", "folders-first",
-                                "file-size-binary", "folder-item-count" };
-  for (guint i = 0; i < G_N_ELEMENTS (properties); ++i)
-    {
-      g_autofree char *pref = g_strconcat ("misc-", properties[i], NULL);
-      g_object_bind_property (c->prefs, pref, c->model, properties[i], G_BINDING_SYNC_CREATE);
-    }
-  g_autofree char *view = NULL;
-  GtkSortType direction;
-  ThunarColumn sort;
-  gboolean hidden, preview;
-  g_object_get (c->prefs, "last-view", &view, "last-sort-column", &sort, "last-sort-order", &direction,
-                "last-show-hidden", &hidden, "last-image-preview-visible", &preview, NULL);
-  gtk_tree_sortable_set_sort_column_id (GTK_TREE_SORTABLE (c->model), sort, direction);
-  thunar_standard_view_model_set_show_hidden (c->model, hidden);
-  c->filtered = gtk_tree_model_filter_new (GTK_TREE_MODEL (c->model), NULL);
-  gtk_tree_model_filter_set_visible_func (GTK_TREE_MODEL_FILTER (c->filtered), visible, c, NULL);
-
-  c->window = gtk_window_new (GTK_WINDOW_TOPLEVEL);
-  GdkScreen *screen = gtk_widget_get_screen (c->window);
-  GdkVisual *visual = gdk_screen_get_rgba_visual (screen);
-  if (visual && gdk_screen_is_composited (screen))
-    gtk_widget_set_visual (c->window, visual);
+  ThunarApplication *app = THUNAR_APPLICATION (g_application_get_default ());
+  c->window = g_object_new (THUNAR_TYPE_WINDOW, NULL);
+  g_object_set_data_full (G_OBJECT (c->window), "kanso-chooser", c, chooser_free);
+  if (thunar_application_accel_map_init (app))
+    thunar_window_reconnect_accelerators (THUNAR_WINDOW (c->window));
+  thunar_application_take_window (app, GTK_WINDOW (c->window));
+  GtkWidget *actions = footer (c);
+  kanso_window_setup (c->window, actions);
+  gtk_widget_show_all (actions);
+  gtk_widget_hide (c->message);
   gtk_window_set_title (GTK_WINDOW (c->window), *title ? title : c->save ? _("Save As") : c->directory ? _("Select Folder") : _("Open"));
   gtk_window_set_type_hint (GTK_WINDOW (c->window), GDK_WINDOW_TYPE_HINT_DIALOG);
   gtk_window_set_default_size (GTK_WINDOW (c->window), 920, 660);
-  gtk_style_context_add_class (gtk_widget_get_style_context (c->window), "thunar");
-  GtkBox *box = GTK_BOX (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
-  gtk_container_add (GTK_CONTAINER (c->window), GTK_WIDGET (box));
-  gtk_box_pack_start (box, toolbar (c), FALSE, FALSE, 0);
-  gtk_box_pack_start (box, browser (c), TRUE, TRUE, 0);
-  gtk_box_pack_start (box, footer (c), FALSE, FALSE, 0);
   gtk_window_set_default (GTK_WINDOW (c->window), c->accept);
-  gtk_widget_show_all (GTK_WIDGET (box));
-  gtk_widget_hide (c->message);
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (c->preview_toggle), preview);
-  g_signal_connect_swapped (c->preview_toggle, "toggled", G_CALLBACK (preview_toggled), c);
-  g_signal_connect_swapped (c->views, "changed", G_CALLBACK (view_changed), c);
-  gtk_combo_box_set_active (GTK_COMBO_BOX (c->views), g_strcmp0 (view, "ThunarIconView") == 0 ? 1 :
-                            g_strcmp0 (view, "ThunarCompactView") == 0 ? 2 : 0);
-  g_signal_connect_swapped (c->prefs, "notify::misc-highlighting-enabled", G_CALLBACK (highlight_changed), c);
   g_signal_connect (c->window, "key-press-event", G_CALLBACK (key_pressed), c);
   g_signal_connect_swapped (c->window, "destroy", G_CALLBACK (chooser_destroyed), c);
-  g_object_set_data_full (G_OBJECT (c->window), "kanso-chooser", c, chooser_free);
   initial_location (c);
   c->bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
   if (c->bus)

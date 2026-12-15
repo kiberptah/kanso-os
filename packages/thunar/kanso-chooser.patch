@@ -35,7 +35,7 @@
  int
  main (int argc, char **argv)
  {
-@@ -76,6 +81,35 @@
+@@ -76,6 +81,36 @@
    /* register additional transformation functions */
    thunar_g_initialize_transformations ();
  
@@ -52,7 +52,6 @@
 +        }
 +      gtk_init (NULL, NULL);
 +      gtk_window_set_default_icon_name ("org.xfce.thunar");
-+      thunar_application_load_css ();
 +      if (g_str_equal (argv[1], "--kanso-portal"))
 +        return kanso_portal_run ();
 +
@@ -62,6 +61,8 @@
 +      GVariant *values = g_variant_ref_sink (g_variant_builder_end (&options));
 +      GtkWidget *chooser = kanso_chooser_new ("SaveFile", _("Save As"), values, NULL);
 +      g_variant_unref (values);
++      if (chooser == NULL)
++        return EXIT_FAILURE;
 +      g_signal_connect (chooser, "destroy", G_CALLBACK (gtk_main_quit), NULL);
 +      gtk_widget_show (chooser);
 +      gtk_main ();
@@ -73,242 +74,644 @@
  
 --- a/thunar/thunar-application.c
 +++ b/thunar/thunar-application.c
-@@ -153,8 +153,6 @@
-                                   const gchar     *object_path,
-                                   GError         **error);
- static void
--thunar_application_load_css (void);
--static void
- thunar_application_accel_map_changed (ThunarApplication *application);
- static gboolean
- thunar_application_accel_map_save (gpointer user_data);
-@@ -699,7 +697,7 @@
- 
- 
- 
--static void
-+void
- thunar_application_load_css (void)
- {
-   GtkCssProvider *css_provider;
---- a/thunar/thunar-application.h
-+++ b/thunar/thunar-application.h
-@@ -45,6 +45,8 @@
- #define THUNAR_IS_APPLICATION_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE ((klass), THUNAR_TYPE_APPLICATION))
- #define THUNAR_APPLICATION_GET_CLASS(obj) (G_TYPE_INSTANCE_GET_CLASS ((obj), THUNAR_TYPE_APPLICATION, ThunarApplicationClass))
- 
-+void
-+thunar_application_load_css (void);
- GType
- thunar_application_get_type (void);
- 
---- a/thunar/thunar-action-manager.c
-+++ b/thunar/thunar-action-manager.c
-@@ -31,6 +31,7 @@
+@@ -46,6 +46,7 @@
+ #include <gudev/gudev.h>
  #endif
  
- #include "thunar/thunar-action-manager.h"
 +#include "thunar/kanso-portal.h"
  #include "thunar/thunar-application.h"
  #include "thunar/thunar-browser.h"
- #include "thunar/thunar-chooser-dialog.h"
-@@ -1255,9 +1256,10 @@
-               /* add directory to `recent:///` */
-               thunar_file_add_to_recent (lp->data);
-             }
--          else
-+          else if (!kanso_chooser_mode)
-             {
--              /* add to our file list */
-+              /* A bookmark in a chooser must never launch a file, even
-+               * if the final target is only known after mounting. */
-               files = g_list_prepend (files, lp->data);
+ #include "thunar/thunar-dbus-service.h"
+@@ -404,6 +405,15 @@
+   /* initialize the application */
+   application->preferences = thunar_preferences_get ();
  
-               /* check if we should try to execute the file */
---- a/thunar/thunar-location-button.c
-+++ b/thunar/thunar-location-button.c
-@@ -29,6 +29,7 @@
- #include <string.h>
++  if (kanso_chooser_mode)
++    {
++      /* Device management, the session client and public file manager
++       * interfaces belong to the regular Thunar process. */
++      G_APPLICATION_CLASS (thunar_application_parent_class)->startup (gapp);
++      thunar_application_load_css ();
++      return;
++    }
++
+ #ifdef HAVE_GUDEV
+   /* establish connection with udev */
+   application->udev_client = g_udev_client_new (subsystems);
+@@ -460,7 +470,7 @@
+   g_slist_free_full (application->volman_udis, g_free);
+ 
+   /* disconnect from the udev client */
+-  g_object_unref (application->udev_client);
++  g_clear_object (&application->udev_client);
  #endif
  
-+#include "thunar/kanso-portal.h"
- #include "thunar/thunar-application.h"
- #include "thunar/thunar-dnd.h"
- #include "thunar/thunar-gio-extensions.h"
-@@ -267,8 +268,9 @@
+   /* drop any running "show dialogs" timer */
+@@ -479,7 +489,7 @@
+   g_object_unref (G_OBJECT (application->preferences));
  
-   /* setup drag support for the button */
-   gtk_drag_source_set (GTK_WIDGET (button), GDK_BUTTON1_MASK, drag_targets, G_N_ELEMENTS (drag_targets), GDK_ACTION_LINK);
--  gtk_drag_dest_set (GTK_WIDGET (button), GTK_DEST_DEFAULT_HIGHLIGHT | GTK_DEST_DEFAULT_MOTION, drag_targets,
--                     G_N_ELEMENTS (drag_targets), GDK_ACTION_ASK | GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE);
-+  if (!kanso_chooser_mode)
-+    gtk_drag_dest_set (GTK_WIDGET (button), GTK_DEST_DEFAULT_HIGHLIGHT | GTK_DEST_DEFAULT_MOTION, drag_targets,
-+                       G_N_ELEMENTS (drag_targets), GDK_ACTION_ASK | GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE);
-   g_signal_connect (G_OBJECT (button), "button-press-event", G_CALLBACK (thunar_location_button_button_press_event), NULL);
-   g_signal_connect (G_OBJECT (button), "button-release-event", G_CALLBACK (thunar_location_button_button_release_event), NULL);
-   g_signal_connect (G_OBJECT (button), "drag-drop", G_CALLBACK (thunar_location_button_drag_drop), NULL);
-@@ -612,7 +614,7 @@
-           g_object_get (preferences, "misc-middle-click-in-tab", &open_in_tab, NULL);
-           g_object_unref (preferences);
+   /* disconnect from the session manager */
+-  g_object_unref (G_OBJECT (application->session_client));
++  g_clear_object (&application->session_client);
  
--          if (open_in_tab)
-+          if (open_in_tab || kanso_chooser_mode)
-             {
-               /* open in tab */
-               g_signal_emit_by_name (G_OBJECT (button), "location-button-clicked", TRUE);
---- a/thunar/thunar-location-buttons.c
-+++ b/thunar/thunar-location-buttons.c
-@@ -25,6 +25,7 @@
- #include "config.h"
- #endif
+   /* remove the dbus service */
+   g_clear_pointer (&application->dbus_service, g_object_unref);
+@@ -689,6 +699,9 @@
+ {
+   ThunarApplication *application = THUNAR_APPLICATION (gapp);
  
-+#include "thunar/kanso-portal.h"
- #include "thunar/thunar-application.h"
- #include "thunar/thunar-clipboard-manager.h"
- #include "thunar/thunar-dialogs.h"
-@@ -1288,6 +1289,10 @@
-   _thunar_return_val_if_fail (THUNAR_IS_LOCATION_BUTTONS (buttons), FALSE);
-   _thunar_return_val_if_fail (THUNAR_IS_LOCATION_BUTTON (button), FALSE);
- 
-+  /* A file chooser only uses these buttons for navigation. */
 +  if (kanso_chooser_mode)
 +    return TRUE;
 +
-   /* determine the file for the button */
-   file = thunar_location_button_get_file (button);
-   if (G_UNLIKELY (file == NULL))
---- a/thunar/thunar-shortcuts-view.c
-+++ b/thunar/thunar-shortcuts-view.c
-@@ -31,6 +31,7 @@
- #include <string.h>
+   if (application->dbus_service) /* WTF? */
+     return TRUE;
+ 
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -30,6 +30,7 @@
+ #include <locale.h>
  #endif
  
 +#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-action-manager.h"
  #include "thunar/thunar-application.h"
  #include "thunar/thunar-browser.h"
- #include "thunar/thunar-device-monitor.h"
-@@ -439,8 +440,9 @@
-   /* enable drop support for the shortcuts view (both internal reordering
-    * and adding new shortcuts from other widgets)
-    */
--  gtk_drag_dest_set (GTK_WIDGET (view), 0, drop_targets, G_N_ELEMENTS (drop_targets),
--                     GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE);
-+  if (!kanso_chooser_mode)
-+    gtk_drag_dest_set (GTK_WIDGET (view), 0, drop_targets, G_N_ELEMENTS (drop_targets),
-+                       GDK_ACTION_COPY | GDK_ACTION_LINK | GDK_ACTION_MOVE);
+@@ -579,6 +580,9 @@
+ {
+   GtkWindow __parent__;
  
-   selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
-   gtk_tree_selection_set_select_function (selection, thunar_shortcuts_view_selection_func, NULL, NULL);
-@@ -1254,6 +1256,10 @@
-   GList              *files;
-   ThunarMenu         *context_menu;
++  gboolean chooser;
++  GtkMenu *chooser_menu; /* weak */
++
+   /* support for custom preferences actions */
+   ThunarxProviderFactory *provider_factory;
+   GList                  *thunarx_preferences_providers;
+@@ -1078,6 +1082,13 @@
+   g_signal_connect_swapped (G_OBJECT (window->action_mgr), "new-files-created", G_CALLBACK (thunar_window_show_and_select_files), window);
+   thunar_action_manager_append_accelerators (window->action_mgr, window->accel_group);
  
-+  /* File-manager actions and their statusbar require a ThunarWindow. */
 +  if (kanso_chooser_mode)
-+    return;
++    {
++      /* Use server decorations for the portal's transient windows. */
++      misc_use_csd = FALSE;
++      last_window_maximized = FALSE;
++    }
 +
-   /* check if this is an item menu or a header menu */
-   gtk_tree_model_get (model, iter, THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header, -1);
-   if (is_header)
-@@ -1767,6 +1773,8 @@
-           g_object_set (G_OBJECT (view->action_mgr), "selected-location", location, NULL);
-         }
+   /* determine the default window size from the preferences */
+   gtk_window_set_default_size (GTK_WINDOW (window), last_window_width, last_window_height);
  
-+      if (kanso_chooser_mode)
-+        open_in = THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY;
-       thunar_action_manager_activate_selected_files (view->action_mgr, (ThunarActionManagerFolderOpenAction) open_in, NULL);
+@@ -1471,6 +1482,29 @@
+ }
  
-       /* return the focus to the current folder, unless the folder changed */
---- a/thunar/thunar-standard-view.c
-+++ b/thunar/thunar-standard-view.c
-@@ -361,12 +361,6 @@
- static void
- thunar_standard_view_highlight_option_changed (ThunarStandardView *standard_view);
- static void
--thunar_standard_view_cell_layout_data_func (GtkCellLayout   *layout,
--                                            GtkCellRenderer *cell,
--                                            GtkTreeModel    *model,
--                                            GtkTreeIter     *iter,
--                                            gpointer         data);
--static void
- thunar_standard_view_set_model (ThunarStandardView *standard_view);
- static void
- thunar_standard_view_update_selected_files (ThunarStandardView *standard_view,
-@@ -4786,11 +4780,28 @@
-   if (show_highlight)
-     function = (GtkCellLayoutDataFunc) THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->cell_layout_data_func;
  
--  if (standard_view->priv->css_provider == NULL)
-+  thunar_standard_view_highlight_css (context, &standard_view->priv->css_provider, show_highlight);
++void
++kanso_window_setup (GtkWidget *widget, GtkWidget *footer)
++{
++  ThunarWindow *window = THUNAR_WINDOW (widget);
 +
-+  gtk_cell_layout_set_cell_data_func (layout,
-+                                      standard_view->icon_renderer,
-+                                      function, standard_view, NULL);
-+  gtk_cell_layout_set_cell_data_func (layout,
-+                                      standard_view->name_renderer,
-+                                      function, standard_view, NULL);
++  window->chooser = TRUE;
++  window->menubar_visible = FALSE;
++  gtk_widget_hide (window->menubar);
++  gtk_grid_attach (GTK_GRID (window->grid), footer, 0, 5, 1, 1);
++  thunar_window_location_toolbar_load_items (window);
++  thunar_window_image_preview_mode_changed (window);
 +}
 +
 +
 +
-+void
-+thunar_standard_view_highlight_css (GtkStyleContext *context,
-+                                    GtkCssProvider **provider,
-+                                    gboolean         show_highlight)
++GtkWidget *
++kanso_window_view (GtkWidget *widget)
 +{
-+  if (*provider == NULL)
++  return THUNAR_WINDOW (widget)->view;
++}
++
++
++
+ static void
+ thunar_window_screen_changed (GtkWidget *widget,
+                               GdkScreen *old_screen,
+@@ -1955,6 +1989,12 @@
+ {
+   ThunarWindow *window = THUNAR_WINDOW (object);
+ 
++  if (window->chooser_menu)
++    {
++      gtk_menu_shell_deactivate (GTK_MENU_SHELL (window->chooser_menu));
++      g_clear_weak_pointer (&window->chooser_menu);
++    }
++
+   /* indicate that history items are out of use */
+   window->location_toolbar_item_back = NULL;
+   window->location_toolbar_item_forward = NULL;
+@@ -2078,6 +2118,9 @@
+     n_tabsr = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_right));
+   n_tabs = n_tabsl + n_tabsr;
+ 
++  if (window->chooser)
++    return FALSE;
++
+   /* save open tabs */
+   g_object_get (G_OBJECT (window->preferences), "last-restore-tabs", &restore_tabs, NULL);
+   if (restore_tabs)
+@@ -2543,7 +2586,7 @@
+   gtk_widget_get_allocation (widget, &widget_allocation);
+ 
+   /* check if we have a new dimension here */
+-  if (widget_allocation.width != event->width || widget_allocation.height != event->height)
++  if (!window->chooser && (widget_allocation.width != event->width || widget_allocation.height != event->height))
      {
--      standard_view->priv->css_provider = gtk_css_provider_new ();
-+      *provider = gtk_css_provider_new ();
-       gtk_css_provider_load_from_data (
--      standard_view->priv->css_provider,
-+      *provider,
-       ".standard-view .view:selected:not(:drop(active)), "
-       ".standard-view .view:selected:hover:not(:drop(active)), "
-       ".standard-view .view:selected:focus:not(:drop(active)), "
-@@ -4807,23 +4818,16 @@
-   if (show_highlight)
-     gtk_style_context_add_provider (
-     context,
--    GTK_STYLE_PROVIDER (standard_view->priv->css_provider),
-+    GTK_STYLE_PROVIDER (*provider),
-     GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
-   /* if highlighting is disabled; drop our custom css */
-   else
--    gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (standard_view->priv->css_provider));
+       /* drop any previous timer source */
+       if (window->save_geometry_timer_id != 0)
+@@ -2582,7 +2625,9 @@
+       g_object_get (G_OBJECT (window->preferences),
+                     "misc-image-preview-auto-switch", &auto_switch,
+                     NULL);
+-      if (auto_switch)
++      if (window->chooser)
++        thunar_window_image_preview_mode_changed (window);
++      else if (auto_switch)
+         {
+           ThunarImagePreviewMode target_mode = is_maximized ? THUNAR_IMAGE_PREVIEW_MODE_STANDALONE
+                                                             : THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED;
+@@ -2740,7 +2785,9 @@
+                             G_CALLBACK (thunar_window_selection_changed), window);
+ 
+   /* remember the last view type if directory specific settings are not enabled */
+-  if (!window->directory_specific_settings && !window->is_searching && window->view_type != G_TYPE_NONE)
++  if (window->chooser)
++    kanso_chooser_switch_view (GTK_WIDGET (window), new_view);
++  else if (!window->directory_specific_settings && !window->is_searching && window->view_type != G_TYPE_NONE)
+     g_object_set (G_OBJECT (window->preferences), "last-view", g_type_name (window->view_type), NULL);
+ 
+   /* connect to the new history */
+@@ -3157,9 +3204,18 @@
+     }
+ 
+   /* allocate and setup a new view */
+-  view = g_object_new (view_type, "current-directory", directory,
+-                       "sort-column-default", sort_column,
+-                       "sort-order-default", sort_order, NULL);
++  if (window->chooser)
++    {
++      /* Install request filters before the model sees the first folder. */
++      view = g_object_new (view_type, "sort-column-default", sort_column,
++                           "sort-order-default", sort_order, NULL);
++      kanso_chooser_prepare_view (GTK_WIDGET (window), view);
++      thunar_navigator_set_current_directory (THUNAR_NAVIGATOR (view), directory);
++    }
++  else
++    view = g_object_new (view_type, "current-directory", directory,
++                         "sort-column-default", sort_column,
++                         "sort-order-default", sort_order, NULL);
+   thunar_view_set_show_hidden (THUNAR_VIEW (view), window->show_hidden);
+ 
+   /* set the history of the view if a history is provided */
+@@ -4729,7 +4785,7 @@
+ 
+   n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook));
+   g_object_get (G_OBJECT (bar->window->preferences), "misc-always-show-tabs", &always_show_tabs, NULL);
+-  show_bar = (n_pages > 1 || always_show_tabs);
++  show_bar = (n_pages > 1 || (!bar->window->chooser && always_show_tabs));
+ 
+   /* Remove widgets for pages no longer in notebook */
+   children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
+@@ -5839,6 +5895,13 @@
+   ThunarApplication *application;
+   GList             *windows;
+ 
++  /* An accelerator in one chooser must not cancel other requests. */
++  if (kanso_chooser_mode)
++    {
++      gtk_widget_destroy (GTK_WIDGET (window));
++      return TRUE;
++    }
++
+   /* query the list of currently open windows */
+   application = thunar_application_get ();
+   windows = thunar_application_get_windows (application);
+@@ -6164,7 +6227,7 @@
+                 "misc-image-preview-auto-switch", &auto_switch,
+                 NULL);
+ 
+-  if (auto_switch)
++  if (auto_switch || window->chooser)
+     {
+       if (window->has_image_preview_mode_override)
+         return window->image_preview_mode_override;
+@@ -6509,7 +6572,7 @@
+   thunar_window_view_switcher_update (window);
+ 
+   /* if directory specific settings are enabled, save the view type for this directory */
+-  if (window->directory_specific_settings && !window->is_searching)
++  if (!window->chooser && window->directory_specific_settings && !window->is_searching)
+     thunar_file_set_metadata_setting (window->current_directory, "thunar-view-type", g_type_name (view_type), TRUE);
+ }
+ 
+@@ -7427,6 +7490,10 @@
+ 
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+ 
++  /* The caller owns the dialog title across folder changes. */
++  if (window->chooser)
++    return;
++
+   /* get name of directory or full path */
+   g_object_get (G_OBJECT (window->preferences), "misc-window-title-style", &window_title_style, NULL);
+   if (G_UNLIKELY (window_title_style == THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX || window_title_style == THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITHOUT_THUNAR_SUFFIX))
+@@ -7793,7 +7860,7 @@
+ 
+   /* if the window is new, get the default-view type and set it as the last-view type (if it is a valid type)
+    * so that it will be used as the initial view type for directories with no saved directory specific view type */
+-  if (num_pages == 0)
++  if (!window->chooser && num_pages == 0)
+     {
+       /* determine the default view type */
+       g_object_get (G_OBJECT (window->preferences), "default-view", &type_name, NULL);
+@@ -8036,6 +8103,10 @@
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+   _thunar_return_if_fail (GTK_IS_MENU (menu));
+ 
++  /* Close this window's context menu before Wayland unmaps its parent
++   * when the calling application withdraws the request. */
++  if (window->chooser)
++    g_set_weak_pointer (&window->chooser_menu, menu);
+   gtk_container_foreach (GTK_CONTAINER (menu), (GtkCallback) (void (*) (void)) thunar_window_redirect_menu_tooltips_to_statusbar_recursive, window);
+ }
+ 
+@@ -8256,6 +8327,9 @@
+       g_free (dir_spec_type_name);
+     }
+ 
++  if (window->chooser && window->view_type != G_TYPE_NONE)
++    return window->view_type;
++
+   /* if there is no saved view type for the directory or directory specific view types are not enabled,
+    * we use the last view type */
+   if (g_type_is_a (type, G_TYPE_NONE) || g_type_is_a (type, G_TYPE_INVALID))
+@@ -11026,6 +11100,11 @@
+   /* add remaining toolbar items */
+   thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_RELOAD, item_order++);
+   window->location_toolbar_item_search = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_SEARCH, window->is_searching, item_order++);
++  if (kanso_chooser_mode)
++    {
++      GtkWidget *search = gtk_bin_get_child (GTK_BIN (window->location_toolbar_item_search));
++      atk_object_set_name (gtk_widget_get_accessible (search), _("Search"));
++    }
+   window->location_toolbar_item_image_preview = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU, FALSE, item_order++);
+ 
+   /* add custom actions to the toolbar */
+@@ -11222,7 +11301,7 @@
+   /* read and migrate old settings */
+   // TODO: drop this code block and the called functions
+   //       after the 4.20 release, or later if desired
+-  if (!thunar_preferences_has_property (window->preferences, "/last-toolbar-items")
++  if (!window->chooser && !thunar_preferences_has_property (window->preferences, "/last-toolbar-items")
+       && thunar_preferences_has_property (window->preferences, "/last-toolbar-item-order"))
+     {
+       /* load the correct order of items in the toolbar */
+@@ -11243,8 +11322,11 @@
+   /* get all toolbar items */
+   toolbar_items = gtk_container_get_children (GTK_CONTAINER (window->location_toolbar));
+ 
+-  /* determine the order from the preferences */
+-  g_object_get (G_OBJECT (window->preferences), "last-toolbar-items", &tmp, NULL);
++  /* Keep the chooser toolbar independent of the file manager layout. */
++  if (window->chooser)
++    tmp = g_strdup ("open-home:1,back:1,forward:1,search:1,location-bar:1,reload:1,image-preview:1");
++  else
++    g_object_get (G_OBJECT (window->preferences), "last-toolbar-items", &tmp, NULL);
+   items = g_strsplit (tmp, ",", -1);
+   items_length = g_strv_length (items);
+   g_free (tmp);
+@@ -11281,7 +11363,9 @@
+ 
+               /* set its visibility */
+               hidden = (g_strcmp0 (item_data[1], "0") == 0);
+-              if (hidden)
++              if (window->chooser)
++                gtk_widget_show (item);
++              else if (hidden)
+                 thunar_window_toolbar_toggle_item_visibility (window, i);
+ 
+               /* remove it from the list */
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -30,6 +30,8 @@
+ #include <string.h>
+ #endif
+ 
++#include "thunar/kanso-portal.h"
++#include "thunar/thunar-shortcuts-view.h"
+ #include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-browser.h"
+@@ -1255,6 +1257,10 @@
+               /* add directory to `recent:///` */
+               thunar_file_add_to_recent (lp->data);
+             }
++          else if (kanso_chooser_mode && poke_data->application_to_use == NULL
++                   && THUNAR_IS_SHORTCUTS_VIEW (THUNAR_ACTION_MANAGER (browser)->widget)
++                   && kanso_chooser_reveal (THUNAR_ACTION_MANAGER (browser)->widget, lp->data, NULL))
++            continue;
+           else
+             {
+               /* add to our file list */
+--- a/thunar/thunar-location-entry.c
++++ b/thunar/thunar-location-entry.c
+@@ -23,6 +23,7 @@
+ #include "config.h"
+ #endif
+ 
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-browser.h"
+ #include "thunar/thunar-dialogs.h"
+ #include "thunar/thunar-folder.h"
+@@ -331,8 +332,8 @@
+         }
+       else
+         {
+-          /* try to launch the selected file */
+-          thunar_file_launch (file, location_entry->path_entry, NULL, &error);
++          if (!kanso_chooser_reveal (GTK_WIDGET (location_entry), file, &error))
++            thunar_file_launch (file, location_entry->path_entry, NULL, &error);
+ 
+           /* be sure to reset the current file of the path entry */
+           if (G_LIKELY (location_entry->current_directory != NULL))
+--- a/thunar/thunar-shortcuts-view.c
++++ b/thunar/thunar-shortcuts-view.c
+@@ -1365,10 +1365,12 @@
+   gtk_widget_show_all (GTK_WIDGET (context_menu));
+   window = gtk_widget_get_toplevel (GTK_WIDGET (view));
+   thunar_window_redirect_menu_tooltips_to_statusbar (THUNAR_WINDOW (window), GTK_MENU (context_menu));
++  /* A portal request can be cancelled inside the nested menu loop. */
++  g_object_ref (view);
+   thunar_gtk_menu_run (GTK_MENU (context_menu));
 -
--  gtk_cell_layout_set_cell_data_func (layout,
--                                      standard_view->icon_renderer,
--                                      function, standard_view, NULL);
--  gtk_cell_layout_set_cell_data_func (layout,
--                                      standard_view->name_renderer,
--                                      function, standard_view, NULL);
-+    gtk_style_context_remove_provider (context, GTK_STYLE_PROVIDER (*provider));
+-  /* return the focus to the current folder */
+-  thunar_shortcuts_view_select_by_file (view, view->current_directory);
++  if (view->current_directory != NULL && gtk_tree_view_get_model (GTK_TREE_VIEW (view)) != NULL)
++    thunar_shortcuts_view_select_by_file (view, view->current_directory);
++  g_object_unref (view);
+ 
+   /* clean up */
+   if (G_LIKELY (file != NULL))
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -30,6 +30,7 @@
+ #include <string.h>
+ #endif
+ 
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-details-view.h"
+@@ -4176,6 +4177,11 @@
+ 
+   window = gtk_widget_get_toplevel (GTK_WIDGET (standard_view));
+ 
++  /* Keep Enter on the file that was right-clicked, even when the last
++   * keyboard focus was in Places or the filename entry. */
++  if (kanso_chooser_mode && g_object_get_data (G_OBJECT (window), "kanso-chooser"))
++    gtk_widget_grab_focus (gtk_bin_get_child (GTK_BIN (standard_view)));
++
+   context_menu = g_object_new (THUNAR_TYPE_MENU, "menu-type", THUNAR_MENU_TYPE_CONTEXT_STANDARD_VIEW,
+                                "action_mgr", thunar_window_get_action_manager (THUNAR_WINDOW (window)), NULL);
+   if (selected_items != NULL)
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ #endif
+ 
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-column-editor.h"
+ #include "thunar/thunar-details-view.h"
+@@ -1246,7 +1247,8 @@
+ 
+   window = gtk_widget_get_toplevel (GTK_WIDGET (details_view));
+   action_mgr = thunar_window_get_action_manager (THUNAR_WINDOW (window));
+-  thunar_action_manager_activate_selected_files (action_mgr, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
++  if (!kanso_chooser_mode || !kanso_chooser_activate (window))
++    thunar_action_manager_activate_selected_files (action_mgr, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
  }
  
  
+@@ -1300,7 +1302,8 @@
  
--static void
-+void
- thunar_standard_view_cell_layout_data_func (GtkCellLayout   *layout,
-                                             GtkCellRenderer *cell,
-                                             GtkTreeModel    *model,
---- a/thunar/thunar-standard-view.h
-+++ b/thunar/thunar-standard-view.h
-@@ -177,6 +177,16 @@
-   ThunarStandardViewPrivate *priv;
- };
+   window = gtk_widget_get_toplevel (GTK_WIDGET (details_view));
+   action_mgr = thunar_window_get_action_manager (THUNAR_WINDOW (window));
+-  thunar_action_manager_activate_selected_files (action_mgr, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
++  if (!kanso_chooser_mode || !kanso_chooser_activate (window))
++    thunar_action_manager_activate_selected_files (action_mgr, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
  
-+void
-+thunar_standard_view_cell_layout_data_func (GtkCellLayout   *layout,
-+                                            GtkCellRenderer *cell,
-+                                            GtkTreeModel    *model,
-+                                            GtkTreeIter     *iter,
-+                                            gpointer         data);
-+void
-+thunar_standard_view_highlight_css (GtkStyleContext *context,
-+                                    GtkCssProvider **provider,
-+                                    gboolean         show_highlight);
- GType
- thunar_standard_view_get_type (void);
+   return TRUE;
+ }
+--- a/thunar/thunar-abstract-icon-view.c
++++ b/thunar/thunar-abstract-icon-view.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ #endif
  
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-abstract-icon-view.h"
+ #include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-gobject-extensions.h"
+@@ -663,7 +664,8 @@
+   _thunar_return_if_fail (THUNAR_IS_ABSTRACT_ICON_VIEW (abstract_icon_view));
+ 
+   window = gtk_widget_get_toplevel (GTK_WIDGET (abstract_icon_view));
+-  thunar_action_manager_activate_selected_files (thunar_window_get_action_manager (THUNAR_WINDOW (window)), THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
++  if (!kanso_chooser_mode || !kanso_chooser_activate (window))
++    thunar_action_manager_activate_selected_files (thunar_window_get_action_manager (THUNAR_WINDOW (window)), THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY, NULL);
+ }
+ 
+ 
+--- a/thunar/thunar-list-model.c
++++ b/thunar/thunar-list-model.c
+@@ -32,6 +32,7 @@
+ 
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-file.h"
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-gobject-extensions.h"
+ #include "thunar/thunar-io-jobs.h"
+ #include "thunar/thunar-list-model.h"
+@@ -1472,8 +1473,9 @@
+ 
+   row = g_sequence_get_begin_iter (store->rows);
+   end = g_sequence_get_end_iter (store->rows);
+-  for (; row != end; row = g_sequence_iter_next (row))
++  for (GSequenceIter *next; row != end; row = next)
+     {
++      next = g_sequence_iter_next (row);
+       /* check if that file was changed */
+       file = g_hash_table_lookup (files, g_sequence_get (row));
+       if (file == NULL)
+@@ -1484,7 +1486,8 @@
+       /* this file is hidden now & show_hidden is FALSE
+        * so we should remove this file from the view and store
+        * it in the hidden list */
+-      if (thunar_file_is_hidden (file) && !store->show_hidden)
++      if ((thunar_file_is_hidden (file) && !store->show_hidden)
++          || !kanso_chooser_matches (G_OBJECT (store), file))
+         {
+           GHashTable *hidden_files;
+ 
+@@ -1495,6 +1498,8 @@
+           g_hash_table_add (hidden_files, file);
+           thunar_list_model_files_removed (store->folder, hidden_files, store);
+           g_hash_table_destroy (hidden_files);
++          if (kanso_chooser_mode)
++            continue;
+           return;
+         }
+ 
+@@ -1504,6 +1509,7 @@
+       /* check if the sorting changed */
+       g_sequence_sort_changed (row, thunar_list_model_cmp_func, store);
+       pos_after = g_sequence_iter_get_position (row);
++      next = g_sequence_iter_next (row);
+ 
+       /* if 'g_sequence_sort_changed' changed the sorting, the positions will differ now */
+       if (pos_after != pos_before)
+@@ -1562,7 +1568,9 @@
+       GHashTable *hidden_files;
+ 
+       hidden_link = g_hash_table_lookup (files, lp->data);
+-      if (hidden_link == NULL || thunar_file_is_hidden (THUNAR_FILE (hidden_link)))
++      if (hidden_link == NULL
++          || (!store->show_hidden && thunar_file_is_hidden (THUNAR_FILE (hidden_link)))
++          || !kanso_chooser_matches (G_OBJECT (store), THUNAR_FILE (hidden_link)))
+         {
+           lp = next;
+           continue;
+@@ -1719,7 +1727,8 @@
+       /* The ->hidden list is an optimization used by the model when
+        * it is not being used to store search results. In the search
+        * case, we simply restart the search, */
+-      if (!store->show_hidden && thunar_file_is_hidden (file))
++      if ((!store->show_hidden && thunar_file_is_hidden (file))
++          || !kanso_chooser_matches (G_OBJECT (store), file))
+         {
+           if (search_mode == FALSE)
+             store->hidden = g_slist_prepend (store->hidden, file);
+@@ -2374,9 +2383,16 @@
+ 
+   if (store->show_hidden)
+     {
++      /* Show Hidden must not defeat the caller's file type filter. */
++      GSList *excluded = NULL;
+       for (lp = store->hidden; lp != NULL; lp = lp->next)
+         {
+           file = THUNAR_FILE (lp->data);
++          if (!kanso_chooser_matches (G_OBJECT (store), file))
++            {
++              excluded = g_slist_prepend (excluded, file);
++              continue;
++            }
+ 
+           /* insert file in the sorted position */
+           row = g_sequence_insert_sorted (store->rows, file,
+@@ -2390,11 +2406,15 @@
+           gtk_tree_path_free (path);
+         }
+       g_slist_free (store->hidden);
+-      store->hidden = NULL;
++      store->hidden = excluded;
+     }
+   else
+     {
+-      _thunar_assert (store->hidden == NULL);
++#ifndef NDEBUG
++      /* While hidden files are shown, only non-matching items can remain. */
++      for (lp = store->hidden; lp != NULL; lp = lp->next)
++        _thunar_assert (!kanso_chooser_matches (G_OBJECT (store), THUNAR_FILE (lp->data)));
++#endif
+ 
+       /* remove all hidden files */
+       row = g_sequence_get_begin_iter (store->rows);
+--- a/thunar/thunar-tree-view-model.c
++++ b/thunar/thunar-tree-view-model.c
+@@ -54,6 +54,7 @@
+ 
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-file.h"
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-gio-extensions.h"
+ #include "thunar/thunar-gobject-extensions.h"
+ #include "thunar/thunar-io-jobs.h"
+@@ -2298,6 +2299,9 @@
+       return g_sequence_get (iter);
+     }
+ 
++  if (!kanso_chooser_matches (G_OBJECT (node->model), file))
++    return NULL;
++
+   child = thunar_tree_view_model_new_node (file);
+   thunar_tree_view_model_node_add_child (node, child);
+ 
+@@ -2328,6 +2332,8 @@
+   GSequenceIter *iter;
+ 
+   iter = g_hash_table_lookup (node->set, file);
++  if (kanso_chooser_mode && iter == NULL)
++    return; /* Filtered items have no row to remove. */
+ 
+   THUNAR_WARN_VOID_RETURN (iter == NULL);
+ 
+@@ -2835,7 +2841,9 @@
+ 
+   /* SANITY CHECK: Protect against Use-After-Free race conditions where the parent
+    * directory was renamed/detached before the child file's monitor event finished. */
+-  if (node_parent == NULL || (node_parent->ptr == NULL && node_parent->parent == NULL))
++  if (node_parent == NULL || node_parent->model == NULL
++      || (node_parent->ptr == NULL && node_parent->parent == NULL
++          && (!kanso_chooser_mode || node_parent != node_parent->model->root)))
+     {
+       g_message ("ThunarTreeViewModel: Caught and ignored files_changed on a detached node.");
+       return; /* Abort the entire update for this ghost directory */
+@@ -2848,6 +2856,29 @@
+     {
+       file = THUNAR_FILE (key);
+ 
++      /* A rename or MIME change can move an item across the chooser filter. */
++      if (kanso_chooser_mode)
++        {
++          gboolean present = g_hash_table_contains (node_parent->set, file);
++          gboolean hidden = thunar_file_is_hidden (file);
++          if (hidden)
++            g_hash_table_add (node_parent->hidden_files, g_object_ref (file));
++          else
++            g_hash_table_remove (node_parent->hidden_files, file);
++
++          if ((hidden && !model->show_hidden) || !kanso_chooser_matches (G_OBJECT (model), file))
++            {
++              if (present)
++                thunar_tree_view_model_dir_remove_file (node_parent, file);
++              continue;
++            }
++          if (!present)
++            {
++              thunar_tree_view_model_dir_add_file (node_parent, file);
++              continue;
++            }
++        }
++
+       /* two cases - file is hidden or not
+        * 1. if it is in hidden list but not hidden anymore then add the new file
+        * 2. if it is not hidden but has turned hidden hide it */
+--- a/thunar/thunar-io-jobs.c
++++ b/thunar/thunar-io-jobs.c
+@@ -1675,7 +1675,10 @@
+   preferences = thunar_preferences_get ();
+ 
+   /* grab a reference of preferences determine the current recursive search mode */
+-  g_object_get (G_OBJECT (preferences), "misc-recursive-search", &mode, NULL);
++  if (g_object_get_data (G_OBJECT (model), "kanso-save") != NULL)
++    mode = THUNAR_RECURSIVE_SEARCH_NEVER;
++  else
++    g_object_get (G_OBJECT (preferences), "misc-recursive-search", &mode, NULL);
+   g_object_get (G_OBJECT (preferences), "last-show-hidden", &show_hidden, NULL);
+ 
+   g_object_unref (preferences);

@@ -3,20 +3,29 @@
 ## Scope
 
 Kanso ships the FileChooser portal backend in the patched Thunar package.
-The chooser shares Thunar's shortcuts pane, history, breadcrumb buttons,
-file model, cell renderers, GTK styling and thumbnail service. It reads the
+Each request opens a ThunarWindow with the native folder views, Places,
+history, breadcrumbs, menus, status bar and preview panes. It reads the
 same bookmarks, devices, XFConf preferences and GVfs highlight metadata.
 Bookmark edits and folder color changes in the displayed directory should
 appear while the dialog is open, preserving the typed filename.
 
 The dialog starts with Thunar's view, sort order, hidden-file setting,
-preview setting and sidebar width. Changing a view in the dialog is local to
-that request. Manage bookmarks and highlights in the file manager. The
-chooser omits tabs, context menus, file launching and file management
-actions except explicit folder creation.
+preview visibility and sidebar width. Search sits between Forward and the
+current path. Switch views from the background context menu or with
+Thunar's shortcuts. The toolbar omits the view selector. The bottom row
+groups New Folder, Cancel and the caller's primary action in that order.
 
-Search sits between Forward and the current path. The bottom row groups
-New Folder, Cancel and the caller's primary action in that order.
+With previews enabled, maximizing the chooser opens Thunar's right pane
+with file details, image previews and text snippets. Restoring the window
+returns to the embedded preview. The chooser keeps its geometry, view
+choice, open tabs and automatic preview placement out of the regular
+window's saved session.
+
+Right-click files, folders, empty space, Places and breadcrumbs for
+Thunar's native commands. File operations take effect immediately and
+survive Cancel. Double-clicking a folder navigates into it. Double-clicking
+a file or pressing Enter in the listing confirms the selection for the
+caller. To launch a file explicitly, use its context menu.
 
 ## Routing and lifecycle
 
@@ -32,7 +41,8 @@ New Folder, Cancel and the caller's primary action in that order.
 * D-Bus activates `thunar --kanso-portal` in a separate process. Only the
   desktop portal may open or close requests. Each gets its own window
   attached to the supplied parent when supported. Losing the broker
-  cancels outstanding requests. The process exits after 60 idle seconds.
+  cancels outstanding requests. Idle shutdown checks every 60 seconds
+  and keeps the process alive while native job or other windows remain.
 * `thunar --kanso-chooser` opens a standalone Save As dialog for development
   and prints the chosen file URI on acceptance. It writes no file.
   Ordinary Thunar startup and file manager registration are unchanged.
@@ -59,7 +69,9 @@ package or pass a built Thunar binary as its only argument. The script
 starts a private session with headless Wayfire, AT-SPI and the real desktop
 portal. It verifies parenting, live Places and highlight updates, filename
 preservation, filters and choices, search, replacement, directory creation,
-multi-selection, batch collisions and independent cancellation.
+multi-selection, batch collisions and independent cancellation. It also
+exercises the native menus, copies a file into a folder, verifies preview
+placement on maximize and restore, and closes a request during a menu.
 
 For visual checks, use an isolated session in both Kanso themes. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the

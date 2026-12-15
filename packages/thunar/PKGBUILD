@@ -57,12 +57,11 @@
 #   - tab-scroll-step-per-tab.patch: align each mouse wheel scroll step on the
 #     pane tab bar to exactly one tab width so the previous/next tab takes the
 #     current leftmost tab's exact position.
-
 #   - kanso-chooser.patch and kanso-*.c: a separate FileChooser portal mode
-#     with the native shortcuts pane, history, file model and cell renderers.
+#     using ThunarWindow, including native menus, views, jobs and previews.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.30
+pkgrel=1.31
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -126,10 +125,10 @@ sha256sums=(
   '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
-  '61df84f3eac37400ee7edaffe0037f1da5e0d8ef42e5528ed93e1e32b3c9a708'
-  '6bc9e701abd6ab0169d20162fb9588c7ab15b85f16143fa56a9431fcc931837a'
-  '372d6d17fd5a2c57cd02491708c81b44b9e35eb3df06b0468677381506011c03'
-  '88579485a7ab98a580a7932ea68537832edb298d7dc04e3afacd0483bd59be5c'
+  'a01d0bc6dfec312bf9245086e7df7e5c413fc55a3c0ff50558edfd4b4fe059d1'
+  '956919057c51a4babd0a8bc698f8392fcdd4518224a307383bd9e805455288af'
+  'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
+  '61897b73bd78fb0a145db914411d98bd7c52dc1a98256b35503510fc7ad051dc'
   'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'
   'b027ebbd378970c8390466e714a47682d9fab84d2e46470b69f376ff655378a4'
   'd088c7fe1b7a77f67c8cbeca3493aa7ed84eb08ecf67044e23b9612af0fc60ee'

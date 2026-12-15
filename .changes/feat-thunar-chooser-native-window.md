@@ -1,0 +1,1 @@
+- **Thunar** Open and Save dialogs now use the file manager's context menus, file operations and right-hand preview when maximized. View switching moves from the toolbar to the background menu and keyboard shortcuts.

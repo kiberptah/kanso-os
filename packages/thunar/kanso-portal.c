@@ -51,6 +51,11 @@ idle_exit (gpointer data)
 {
   KansoPortal *portal = data;
 
+  /* A copy, rename or properties dialog can outlive the requesting app. */
+  GApplication *app = g_application_get_default ();
+  if (app && gtk_application_get_windows (GTK_APPLICATION (app)))
+    return G_SOURCE_CONTINUE;
+
   portal->idle_timer = 0;
   g_main_loop_quit (portal->loop);
   return G_SOURCE_REMOVE;
