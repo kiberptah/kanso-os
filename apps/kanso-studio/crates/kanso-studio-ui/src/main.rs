@@ -708,8 +708,10 @@ mod tests {
             window.cursor()
         };
         let open = send(MotionNotify, 120., 20.).expect("handle cursor");
-        assert_eq!(send(MotionNotify, 131., 20.), Some(open.clone()));
-        assert!(send(MotionNotify, 130., 30.).is_none());
+        // Painted 10 × 18 keycap extends ±5 px horizontally and ±9 px vertically from center.
+        assert_eq!(send(MotionNotify, 124., 12.), Some(open.clone()));
+        assert!(send(MotionNotify, 127., 20.).is_none());
+        assert!(send(MotionNotify, 120., 31.).is_none());
         assert!(send(MotionNotify, 40., 20.).is_none());
         for y in [4., 36.] {
             assert!(send(ButtonPress, 40., y).is_none());
@@ -826,10 +828,23 @@ mod tests {
             pixels == held,
             "holding the slider changed its raised appearance"
         );
-        let green = |x: i32| pixels[((h / 2 * w + w / 2 + x) * 4 + 1) as usize];
-        for x in [-5, -1, 3] {
-            assert!(green(x + 1) > green(x) + 10, "missing slider groove at {x}");
+        let green = |buf: &[u8], x: i32| buf[((h / 2 * w + w / 2 + x) * 4 + 1) as usize];
+        // Centered 2 × 8 accent line inside the 10 × 18 keycap contrasts against both flanks.
+        assert_eq!(green(&pixels, -1), green(&pixels, 0));
+        for flank in [-3, 3] {
+            assert!(
+                green(&pixels, 0).abs_diff(green(&pixels, flank)) > 20,
+                "missing centered accent mark contrast against keycap flank at {flank}"
+            );
         }
+        scale.style_context().add_class("ku-muted");
+        let muted = render(gtk::StateFlags::NORMAL);
+        assert_ne!(
+            green(&muted, 0),
+            green(&pixels, 0),
+            "muted slider should dim the centered accent mark"
+        );
+        scale.style_context().remove_class("ku-muted");
         window.hide();
     }
 

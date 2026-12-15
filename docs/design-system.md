@@ -207,10 +207,13 @@ and counts visible. Selection and focus leave the type unchanged.
 - Use `settings::toggle` for switches. Slide a neutral raised thumb over a
   recessed track. Accent the track when on. Support click, drag and Space.
 - Use `slider`, `range` or `style_range` for horizontal scales. Center a
-  raised 24 px grip with three vertical grooves on an 8 px recessed rail.
-  Keep it raised during drag, fill to the current value in accent and keep
-  the displayed value in sync. In scrollable lists, let the wheel scroll
-  the list without accidentally editing a value.
+  raised 10 × 18 top-lit keycap (`@ku_key_face`, 5 px corners) carrying a
+  centered 2 × 8 accent line on an intruded 6 px recessed well
+  (`@kanso_bg_recessed`), matching the GTK3 and GTK4 toolkit overlays. Fill to
+  the current value in accent, dim both the fill and keycap line when muted
+  (`.ku-muted`), seat the keycap while dragging and keep the displayed value in
+  sync. In scrollable lists, let the wheel scroll the list without accidentally
+  editing a value.
 
 ### Menus and dialogs
 
@@ -342,7 +345,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `sliders` | Experiment | Shared `ku-scale` (A) compared with the 10 × 18 accented keycap handle on 6 px (B), 8 px (C, matching A's rail), and 10 px (D) wells. |
+| `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

@@ -264,12 +264,13 @@ pub fn range_pointer(scale: &gtk::Range) {
                     return (f64::from(start)..f64::from(end)).contains(&x)
                         && (f64::from(rail.y())..f64::from(rail.y() + rail.height())).contains(&y);
                 }
-                let dx = x - f64::from(start + end) / 2.;
-                let dy = y - f64::from(rail.y()) - f64::from(rail.height()) / 2.;
-                // GTK reports the slider's margin box. The painted grip extends
-                // eight pixels beyond each edge (see the horizontal slider CSS).
-                let radius = f64::from(end - start) / 2. + 8.;
-                dx * dx + dy * dy <= radius * radius
+                let dx = (x - f64::from(start + end) / 2.).abs();
+                let dy = (y - f64::from(rail.y()) - f64::from(rail.height()) / 2.).abs();
+                // GTK reports the slider's margin box (6 px wide for the 10 × 18 keycap
+                // with margin: -6px -2px). Extend to the painted keycap bounds.
+                let half_w = f64::from(end - start) / 2. + 2.;
+                let half_h = 9.;
+                dx <= half_w && dy <= half_h
             })
         {
             open.as_ref()

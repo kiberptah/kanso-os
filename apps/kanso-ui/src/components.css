@@ -395,12 +395,6 @@ menu.ku-popup menuitem.ku-current {
 menu.ku-popup menuitem:dir(rtl) { padding: 0 32px 0 10px; background-position: 96% center; }
 menu.ku-popup menuitem.ku-current:hover { background-color: @kanso_accent_hover; }
 menu.ku-popup menuitem:active { background-color: @kanso_pressed; }
-/* Match the painted grip used for hit testing in range_pointer. */
-scale.ku-scale.horizontal slider {
-    min-width: 22px;
-    min-height: 22px;
-    margin: -8px;
-}
 
 @define-color ku_key_glow alpha(@kanso_focus_ring, 0.4);
 @define-color ku_pressed_light alpha(white, 0.16);
@@ -591,7 +585,7 @@ window.keyboard-focus .ku-extruded.ku-indicator:focus:active radio {
     border-color: @kanso_border;
 }
 
-/* Use one raised thumb and recessed track for switches and scales. */
+/* Use a raised round thumb and recessed track for switches. */
 switch.ku-switch {
     min-width: 40px;
     min-height: 20px;
@@ -607,7 +601,7 @@ switch.ku-switch:checked {
     box-shadow: inset 0 0 4px 1px alpha(black, 0.30);
 }
 switch.ku-switch image { color: transparent; -gtk-icon-shadow: none; }
-scale.ku-scale slider, switch.ku-switch slider {
+switch.ku-switch slider {
     min-width: 18px;
     min-height: 18px;
     margin: 0;
@@ -639,25 +633,41 @@ switch.ku-switch slider:active {
 }
 switch.ku-switch:disabled { opacity: 0.48; }
 
-/* A recessed rail and a raised grip. Keep the thumb centered on the value. */
-scale.ku-scale.horizontal { padding: 14px 12px; }
+/* Progress bars keep an 8 px recessed trough and solid accent fill. */
 progressbar.ku-progress trough, .ku-pulse,
-scale.ku-scale.horizontal trough,
-progressbar.ku-progress progress,
-scale.ku-scale.horizontal highlight {
+progressbar.ku-progress progress {
     min-height: 8px;
     border: none;
     border-radius: 8px;
     background: alpha(black, 0.12);
     box-shadow: inset 0 0 3px 1px alpha(black, 0.48);
 }
-progressbar.ku-progress progress,
-scale.ku-scale.horizontal highlight {
+progressbar.ku-progress progress {
     background: @kanso_accent;
     box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
 }
+
+/* Intruded 6 px recessed well with a 10 × 18 top-lit accented keycap handle.
+   Keep the handle centered on the value and match the painted bounds in range_pointer. */
+scale.ku-scale.horizontal { padding: 14px 10px; }
+scale.ku-scale.horizontal trough,
+scale.ku-scale.horizontal highlight {
+    min-height: 6px;
+    border: none;
+    border-radius: 6px;
+    background-image: none;
+}
+scale.ku-scale.horizontal trough {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+}
+scale.ku-scale.horizontal highlight {
+    background-color: @kanso_accent;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.28);
+}
 scale.ku-scale.horizontal.ku-muted highlight {
     background-color: @kanso_border_hi;
+    box-shadow: none;
 }
 scale.ku-scale marks indicator {
     color: @kanso_control_edge;
@@ -665,18 +675,38 @@ scale.ku-scale marks indicator {
     min-width: 1px;
 }
 scale.ku-scale.horizontal slider {
+    min-width: 10px;
+    min-height: 18px;
+    margin: -6px -2px;
+    border: none;
+    border-radius: 5px;
+    background-color: @ku_key_face;
     background-image:
-        repeating-linear-gradient(to right, alpha(black, 0.32) 0px, alpha(black, 0.32) 1px,
-            alpha(white, 0.24) 1px, alpha(white, 0.24) 2px, transparent 2px, transparent 4px),
-        linear-gradient(to bottom, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
-    background-size: 10px 8px, 100% 100%;
-    background-position: center;
+        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 2px 8px, 100% 100%;
+    background-position: center, center;
     background-repeat: no-repeat;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.ku-muted slider {
+    background-image:
+        linear-gradient(to bottom, @kanso_fg_muted, @kanso_fg_muted),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+}
+scale.ku-scale.horizontal slider:hover {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
+}
+scale.ku-scale.horizontal slider:active {
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
 }
 scale.ku-scale.horizontal.ku-key-target:focus slider,
 window.keyboard-focus scale.ku-scale.horizontal:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.52), 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.35),
-                0 0 9px 2px @ku_control_focus;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
+                0 0 7px 1px @ku_control_focus;
 }
 scale.ku-scale.horizontal:disabled { opacity: 0.48; }
 .ku-dialog-dim { background: alpha(black, 0.26); }

@@ -116,3 +116,30 @@ class TestDesignSystem(unittest.TestCase):
                                 props,
                                 f"{path.relative_to(ROOT)} overrides {dim} on {selector}",
                             )
+
+    def test_gtk_overlays_follow_shared_slider_geometry(self):
+        shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
+        self.assertEqual(shared["scale.ku-scale.horizontal trough"]["min-height"], "6px")
+        self.assertEqual(shared["scale.ku-scale.horizontal highlight"]["min-height"], "6px")
+        self.assertEqual(shared["scale.ku-scale.horizontal slider"]["min-width"], "10px")
+        self.assertEqual(shared["scale.ku-scale.horizontal slider"]["min-height"], "18px")
+        self.assertEqual(shared["scale.ku-scale.horizontal slider"]["margin"], "-6px -2px")
+        self.assertEqual(shared["scale.ku-scale.horizontal slider"]["border-radius"], "5px")
+        self.assertEqual(shared["scale.ku-scale.horizontal slider"]["border"], "none")
+        for toolkit, trough_sel, slider_sel in (
+            (
+                "gtk-3.0",
+                "scale.horizontal:not(.color):not(.ku-scale) trough",
+                "scale.horizontal:not(.color):not(.ku-scale) slider",
+            ),
+            (
+                "gtk-4.0",
+                "scale.horizontal:not(.color) > trough",
+                "scale.horizontal:not(.color) > trough > slider",
+            ),
+        ):
+            overlay = lint.parse_css_rules((THEME / f"{toolkit}.css").read_text(encoding="utf-8"))
+            with self.subTest(toolkit=toolkit):
+                self.assertEqual(overlay[trough_sel]["min-height"], "6px")
+                for prop in ("min-width", "min-height", "margin", "border-radius", "border"):
+                    self.assertEqual(overlay[slider_sel][prop], shared["scale.ku-scale.horizontal slider"][prop])

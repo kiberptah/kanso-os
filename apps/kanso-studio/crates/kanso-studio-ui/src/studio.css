@@ -589,7 +589,7 @@ button.ku-button.toggle-solid:checked:disabled image {
     color: @kanso_fg_disabled;
 }
 
-/* Slider experiments (A: ku-scale, B–D: 10 × 18 accented keycap across 6, 8 and 10 px wells) */
+/* Slider comparison (A: shared ku-scale 6 px well, B: local 8 px well reference) */
 .ku-panel.sliders-preview { padding: 12px 16px; }
 .ku-segmented.ku-compact.sliders-picker .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 32px;
@@ -603,91 +603,8 @@ button.ku-button.toggle-solid:checked:disabled image {
 }
 scale.ku-scale.horizontal.sliders-matrix-scale { min-width: 140px; }
 
-/* Scale padding matched to each well height */
-scale.ku-scale.horizontal.slider-mark-rail { padding: 11px 10px; }
-scale.ku-scale.horizontal.slider-slim-8 { padding: 10px 10px; }
-scale.ku-scale.horizontal.slider-slim-10 { padding: 9px 10px; }
-
-/* Shared Toggle/Segmented intruded well base & accent fill across B–D */
-scale.ku-scale.horizontal.slider-mark-rail trough,
-scale.ku-scale.horizontal.slider-slim-8 trough,
-scale.ku-scale.horizontal.slider-slim-10 trough {
-    background-image: none;
-    background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
-}
-scale.ku-scale.horizontal.slider-mark-rail highlight,
-scale.ku-scale.horizontal.slider-slim-8 highlight,
-scale.ku-scale.horizontal.slider-slim-10 highlight {
-    background-image: none;
-    background-color: @kanso_accent;
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.28);
-}
-scale.ku-scale.horizontal.slider-mark-rail.ku-muted highlight,
-scale.ku-scale.horizontal.slider-slim-8.ku-muted highlight,
-scale.ku-scale.horizontal.slider-slim-10.ku-muted highlight {
-    background-color: @kanso_border_hi;
-    box-shadow: none;
-}
-
-/* Shared 10 × 18 Segmented/Toggle @ku_key_face handle with centered 2 × 8 accent line */
-scale.ku-scale.horizontal.slider-mark-rail slider,
-scale.ku-scale.horizontal.slider-slim-8 slider,
-scale.ku-scale.horizontal.slider-slim-10 slider {
-    min-width: 10px;
-    min-height: 18px;
-    border: none;
-    border-radius: 5px;
-    background-color: @ku_key_face;
-    background-image:
-        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
-        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    background-size: 2px 8px, 100% 100%;
-    background-position: center, center;
-    background-repeat: no-repeat;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-mark-rail.ku-muted slider,
-scale.ku-scale.horizontal.slider-slim-8.ku-muted slider,
-scale.ku-scale.horizontal.slider-slim-10.ku-muted slider {
-    background-image:
-        linear-gradient(to bottom, @kanso_fg_muted, @kanso_fg_muted),
-        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-}
-scale.ku-scale.horizontal.slider-mark-rail slider:hover,
-scale.ku-scale.horizontal.slider-slim-8 slider:hover,
-scale.ku-scale.horizontal.slider-slim-10 slider:hover {
-    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
-}
-scale.ku-scale.horizontal.slider-mark-rail slider:active,
-scale.ku-scale.horizontal.slider-slim-8 slider:active,
-scale.ku-scale.horizontal.slider-slim-10 slider:active {
-    background-color: @ku_key_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
-}
-scale.ku-scale.horizontal.slider-mark-rail.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-mark-rail:focus slider,
-scale.ku-scale.horizontal.slider-slim-8.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-slim-8:focus slider,
-scale.ku-scale.horizontal.slider-slim-10.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-slim-10:focus slider {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* B · 6 px well */
-scale.ku-scale.horizontal.slider-mark-rail trough,
-scale.ku-scale.horizontal.slider-mark-rail highlight {
-    min-height: 6px;
-    border-radius: 6px;
-}
-scale.ku-scale.horizontal.slider-mark-rail slider {
-    margin: -6px -2px;
-}
-
-/* C · 8 px well (exact Current ku-scale rail thickness) */
+/* B · 8 px well reference (same shared 10 × 18 accented keycap on an 8 px well) */
+scale.ku-scale.horizontal.slider-slim-8 { padding: 13px 10px; }
 scale.ku-scale.horizontal.slider-slim-8 trough,
 scale.ku-scale.horizontal.slider-slim-8 highlight {
     min-height: 8px;
@@ -695,14 +612,4 @@ scale.ku-scale.horizontal.slider-slim-8 highlight {
 }
 scale.ku-scale.horizontal.slider-slim-8 slider {
     margin: -5px -1px;
-}
-
-/* D · 10 px well (prior F) */
-scale.ku-scale.horizontal.slider-slim-10 trough,
-scale.ku-scale.horizontal.slider-slim-10 highlight {
-    min-height: 10px;
-    border-radius: 6px;
-}
-scale.ku-scale.horizontal.slider-slim-10 slider {
-    margin: -4px 0px;
 }

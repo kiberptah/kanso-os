@@ -1,34 +1,22 @@
-//! Local slider finalists: shared ku-scale (A) alongside the 10 × 18 accented keycap
-//! handle across 6 px (B), 8 px (C, matching Current rail), and 10 px (D) intruded wells.
+//! Local slider comparison: shared ku-scale (A · Current: 10 × 18 accented keycap on
+//! 6 px intruded well) alongside the 8 px well reference (B).
 use gtk::prelude::*;
 use kanso_ui::*;
 
-const DEFAULT_VARIANT: usize = 2;
+const DEFAULT_VARIANT: usize = 0;
 
-const VARIANTS: [(&str, &str, &str, &str); 4] = [
+const VARIANTS: [(&str, &str, &str, &str); 2] = [
     (
         "A",
         "A · Current",
-        "24 px grooved knob on 8 px recessed rail (shared ku-scale)",
+        "10 × 18 accented keycap + 2 × 8 line on 6 px intruded well (shared ku-scale)",
         "slider-current",
     ),
     (
         "B",
-        "B · 6 px well",
-        "10 × 18 accented keycap + 2 × 8 line on 6 px intruded well",
-        "slider-mark-rail",
-    ),
-    (
-        "C",
-        "C · 8 px well · Current rail",
-        "10 × 18 accented keycap + 2 × 8 line on 8 px well (matches A)",
+        "B · 8 px well",
+        "10 × 18 accented keycap + 2 × 8 line on 8 px well (reference)",
         "slider-slim-8",
-    ),
-    (
-        "D",
-        "D · 10 px well",
-        "10 × 18 accented keycap + 2 × 8 line on 10 px intruded well",
-        "slider-slim-10",
     ),
 ];
 
@@ -53,7 +41,7 @@ fn format_balance(value: f64) -> String {
 pub fn page() -> gtk::Box {
     let page = column(14);
     page.add(&supporting(
-        "Shared ku-scale (A) compared with the 10 × 18 accented keycap handle on 6 px (B), 8 px (C, matching A's rail), and 10 px (D) wells.",
+        "Shared ku-scale (A · Current, 6 px intruded well + 10 × 18 accented keycap) compared with the 8 px well reference (B).",
     ));
 
     let matrix = gtk::Grid::new();

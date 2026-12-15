@@ -488,11 +488,10 @@ disabled checked toggle.
 ## Sliders experiment
 
 Open `kanso-studio --page sliders` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. `A · Current` renders the shared `ku-scale` baseline
-alongside the `10 × 18` accented keycap handle (`2 × 8` vertical `@kanso_accent`
-line) on three intruded well heights: `B · 6 px well`, `C · 8 px well · Current
-rail` (matching `A`'s `8 px` rail height), and `D · 10 px well`. Switch the
-`A`–`D` segmented selector in the **In context** preview panel (defaulting to
-`C`) to evaluate each treatment across an interactive volume row with a live
-Mute toggle (`.ku-muted`), a center-marked Balance slider, and an unavailable
-disabled slider.
+and 150% text size. `A · Current` renders the shared `ku-scale` default
+(`10 × 18` top-lit accented keycap with centered `2 × 8` `@kanso_accent` line on
+a `6 px` intruded well), while `B · 8 px well` remains a local reference using
+the same handle on an `8 px` well. Switch the `A` / `B` segmented selector in
+the **In context** preview panel (defaulting to `A`) to evaluate each treatment
+across an interactive volume row with a live Mute toggle (`.ku-muted`), a
+center-marked Balance slider, and an unavailable disabled slider.

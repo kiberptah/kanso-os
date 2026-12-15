@@ -169,3 +169,119 @@ scrollbar.overlay-indicator.dragging.horizontal slider {
 scrollbar slider:disabled {
     background-color: transparent;
 }
+
+/* Global Kanso sliders: 6 px intruded well + 10 × 18 top-lit accented keycap (matches kanso-ui) */
+@define-color kanso_scale_surface mix(@window_bg_color, @kanso_fg, 0.09);
+@define-color kanso_scale_key_face mix(@kanso_scale_surface, @kanso_fg, 0.075);
+@define-color kanso_scale_key_lip shade(@kanso_scale_key_face, 0.78);
+
+scale.horizontal:not(.color) {
+    padding: 14px 10px;
+}
+
+scale.vertical:not(.color) {
+    padding: 10px 14px;
+}
+
+scale:not(.color) > trough,
+scale:not(.color):hover > trough,
+scale:not(.color):active > trough,
+scale:not(.color) > trough > highlight,
+scale:not(.color):hover > trough > highlight,
+scale:not(.color):active > trough > highlight {
+    border: none;
+    border-radius: 6px;
+    background-image: none;
+}
+
+scale.horizontal:not(.color) > trough,
+scale.horizontal:not(.color) > trough > highlight {
+    min-height: 6px;
+}
+
+scale.vertical:not(.color) > trough,
+scale.vertical:not(.color) > trough > highlight {
+    min-width: 6px;
+}
+
+scale:not(.color) > trough,
+scale:not(.color):hover > trough,
+scale:not(.color):active > trough {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+}
+
+scale:not(.color) > trough > highlight,
+scale:not(.color):hover > trough > highlight,
+scale:not(.color):active > trough > highlight {
+    background-color: @kanso_accent;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.28);
+}
+
+scale.horizontal:not(.color) > trough > slider,
+scale.horizontal:not(.color):disabled > trough > slider,
+scale.horizontal.marks-before:not(.marks-after):not(.color) > trough > slider,
+scale.horizontal.marks-before:not(.marks-after):not(.color):disabled > trough > slider,
+scale.horizontal.marks-after:not(.marks-before):not(.color) > trough > slider,
+scale.horizontal.marks-after:not(.marks-before):not(.color):disabled > trough > slider {
+    min-width: 10px;
+    min-height: 18px;
+    margin: -6px -2px;
+    border: none;
+    border-radius: 5px;
+    outline: none;
+    transform: none;
+    background-color: @kanso_scale_key_face;
+    background-image:
+        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 2px 8px, 100% 100%;
+    background-position: center, center;
+    background-repeat: no-repeat;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_scale_key_lip, 0 2px 3px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+
+scale.vertical:not(.color) > trough > slider,
+scale.vertical:not(.color):disabled > trough > slider,
+scale.vertical.marks-before:not(.marks-after):not(.color) > trough > slider,
+scale.vertical.marks-before:not(.marks-after):not(.color):disabled > trough > slider,
+scale.vertical.marks-after:not(.marks-before):not(.color) > trough > slider,
+scale.vertical.marks-after:not(.marks-before):not(.color):disabled > trough > slider {
+    min-width: 18px;
+    min-height: 10px;
+    margin: -2px -6px;
+    border: none;
+    border-radius: 5px;
+    outline: none;
+    transform: none;
+    background-color: @kanso_scale_key_face;
+    background-image:
+        linear-gradient(to right, @kanso_accent, @kanso_accent),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 8px 2px, 100% 100%;
+    background-position: center, center;
+    background-repeat: no-repeat;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_scale_key_lip, 0 2px 3px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+
+scale:not(.color):hover > trough > slider {
+    background-color: mix(@kanso_scale_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_scale_key_lip, 0 3px 5px alpha(black, 0.35);
+}
+
+scale:not(.color):active > trough > slider {
+    background-color: @kanso_scale_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+}
+
+scale:not(.color):focus:focus-visible > trough > slider {
+    outline: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_scale_key_lip, 0 2px 3px alpha(black, 0.32),
+                0 0 7px 1px @kanso_accent_edge;
+}
+
+scale:not(.color):disabled {
+    opacity: 0.48;
+}
