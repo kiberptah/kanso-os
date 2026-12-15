@@ -53,7 +53,10 @@ caller. To launch a file explicitly, use its context menu.
   sandboxed apps, opening is read-only unless the user allows editing.
   The desktop portal handles document export and permissions.
 * `SaveFile` accepts a suggested name or file, selects the stem for
-  editing and asks before replacement. Search is limited to the displayed
+  editing and asks before replacement. After navigation, Enter or keypad
+  Enter in the listing saves in the displayed folder when nothing is
+  selected. Enter opens an explicitly selected folder. Going up a level
+  leaves the previous folder unselected. Search is limited to the displayed
   folder so that a match always refers to the shown save destination.
 * `SaveFiles` selects a directory and generates distinct names in request
   order, including for collisions within one batch.
@@ -70,6 +73,7 @@ starts a private session with headless Wayfire, AT-SPI and the real desktop
 portal. It verifies parenting, live Places and highlight updates, filename
 preservation, filters and choices, search, replacement, directory creation,
 multi-selection, batch collisions and independent cancellation. It also
+checks saving with Enter after folder, Places and breadcrumb navigation,
 exercises the native menus, copies a file into a folder, verifies preview
 placement on maximize and restore, and closes a request during a menu.
 

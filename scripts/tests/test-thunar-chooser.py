@@ -187,7 +187,7 @@ def popup(window):
     return find(window.get_parent(), "", Atspi.Role.WINDOW)
 
 
-def right_click(window, target, blank=False):
+def point_at(window, target, blank=False):
     # AT-SPI positions are relative to the GTK surface, including its shadow.
     title = window.get_name()
     view = wait_for("mapped chooser", lambda: views().get(title))
@@ -199,8 +199,17 @@ def right_click(window, target, blank=False):
     x = origin["x"] + area.x + area.width / 2
     y = origin["y"] + area.y + (area.height - 16 if blank else area.height / 2)
     wayfire("stipc/move_cursor", x=x, y=y)
+
+
+def right_click(window, target, blank=False):
+    point_at(window, target, blank)
     wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="full")
     return wait_for("context menu", lambda: popup(window))
+
+
+def enter(key="KEY_ENTER"):
+    for state in (True, False):
+        wayfire("stipc/feed_key", key=key, state=state)
 
 
 def test_context_and_preview(window, child):
@@ -296,10 +305,28 @@ def run():
     test_context_and_preview(window, child)
     assert handle not in responses, "A right-click must not approve or cancel a portal request"
     # Keyboard focus follows the file menu even if Places had focus earlier.
-    for state in (True, False):
-        wayfire("stipc/feed_key", key="KEY_ENTER", state=state)
+    enter()
     code, result = wait_for("Enter after a context menu", lambda: responses.get(handle))
     assert code == 0 and result["uris"] == [(folder / "notes.txt").as_uri()], result
+
+    # Enter opens an explicitly selected folder, then saves in the displayed
+    # directory without requiring a click back in the filename entry.
+    for route in ("Folder", "Places", "Parent"):
+        handle, window = ask("SaveFile", "Enter" + route, current_name=V("s", "draft.txt"))
+        row = "Project samples" if route == "Places" else child.name
+        point_at(window, wait_for(row, lambda: find(window, row, Atspi.Role.TABLE_CELL)))
+        wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
+        if route != "Places":
+            enter()
+        wait_for("entered folder", lambda: find(window, child.name, Atspi.Role.TOGGLE_BUTTON))
+        if route == "Parent":
+            click(window, folder.name, Atspi.Role.TOGGLE_BUTTON)
+            wait_for("parent listing", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL))
+        assert handle not in responses
+        enter("KEY_KPENTER" if route == "Places" else "KEY_ENTER")
+        code, result = wait_for("save after " + route, lambda: responses.get(handle))
+        target = folder if route == "Parent" else child
+        assert code == 0 and result["uris"] == [(target / "draft.txt").as_uri()], result
 
     filters = [("Images", [(0, "*.png")]), ("Text", [(0, "*.txt")])]
     handle, window = ask("SaveFile", "Report", current_name=V("s", "Example.txt"),

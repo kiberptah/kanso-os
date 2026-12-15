@@ -61,7 +61,7 @@
 #     using ThunarWindow, including native menus, views, jobs and previews.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.31
+pkgrel=1.32
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -125,8 +125,8 @@ sha256sums=(
   '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
-  'a01d0bc6dfec312bf9245086e7df7e5c413fc55a3c0ff50558edfd4b4fe059d1'
-  '956919057c51a4babd0a8bc698f8392fcdd4518224a307383bd9e805455288af'
+  '2724835e197fcf7b9e94aa8256f9dd63bde13002609a1dd560fcd3c2eae0f5bd'
+  '1432d7a4c642873981138e81b54b35274e1934439cad65dfd0c8c79543ca846f'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '61897b73bd78fb0a145db914411d98bd7c52dc1a98256b35503510fc7ad051dc'
   'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'

@@ -1,0 +1,1 @@
+- **Thunar** Pressing Enter after changing folders now saves in the displayed folder without having to click Save or refocus the filename.

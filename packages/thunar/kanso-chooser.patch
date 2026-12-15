@@ -465,7 +465,20 @@
  #include "thunar/thunar-action-manager.h"
  #include "thunar/thunar-application.h"
  #include "thunar/thunar-details-view.h"
-@@ -4176,6 +4177,11 @@
+@@ -1778,8 +1779,10 @@
+   g_object_notify_by_pspec (G_OBJECT (standard_view), standard_view_props[PROP_DISPLAY_NAME]);
+   g_object_notify_by_pspec (G_OBJECT (standard_view), standard_view_props[PROP_FULL_PARSED_PATH]);
+ 
+-  /* restore the selection from the history */
+-  thunar_standard_view_restore_selection_from_history (standard_view);
++  /* In Save As, selecting the folder we just left would make Enter
++   * navigate back into it instead of saving in the displayed folder. */
++  if (!kanso_chooser_mode || !g_object_get_data (G_OBJECT (standard_view->model), "kanso-save"))
++    thunar_standard_view_restore_selection_from_history (standard_view);
+ }
+ 
+ 
+@@ -4176,6 +4179,11 @@
  
    window = gtk_widget_get_toplevel (GTK_WIDGET (standard_view));
  

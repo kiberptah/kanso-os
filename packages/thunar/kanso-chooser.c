@@ -574,6 +574,17 @@ static gboolean
 key_pressed (GtkWidget *window, GdkEventKey *event, Chooser *c)
 {
   guint mods = event->state & gtk_accelerator_get_default_mod_mask ();
+  if (c->save && !mods && (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter))
+    {
+      /* Navigation focuses the listing, which consumes Return even with no
+       * selection. Leave selected rows and editing widgets to Thunar. */
+      GtkWidget *view = kanso_window_view (window);
+      if (view && gtk_widget_is_focus (gtk_bin_get_child (GTK_BIN (view))) && !selection (c))
+        {
+          accept_selection (c);
+          return TRUE;
+        }
+    }
   if (event->keyval == GDK_KEY_Escape && !mods)
     {
       GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (window));
