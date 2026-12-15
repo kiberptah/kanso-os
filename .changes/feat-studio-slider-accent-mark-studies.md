@@ -1,0 +1,1 @@
+- Focused the `Sliders` (`--page sliders`) experiment in `kanso-studio` on `A · Current` plus eight accented keycap, nested-well, and small-circle studies (`B · Keycap + line`, `C · Deep well + line`, `D · Nested 14 + line`, `E · Nested 12 + line`, `F · Well + circle`, `G · Seated circle`, `H · Wide tab + line`, and `I · Deep well + dot`).

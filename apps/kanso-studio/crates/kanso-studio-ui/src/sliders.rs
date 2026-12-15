@@ -1,9 +1,9 @@
-//! Local slider experiments: current ku-scale (A), base Slim blade (B), prior keycap (C)
-//! and six Segmented/Toggle-aligned keycap studies (D–I).
+//! Local slider experiments: current ku-scale (A) alongside eight accented keycap,
+//! nested-well and small-circle studies (B–I).
 use gtk::prelude::*;
 use kanso_ui::*;
 
-const DEFAULT_VARIANT: usize = 3;
+const DEFAULT_VARIANT: usize = 2;
 
 const VARIANTS: [(&str, &str, &str, &str); 9] = [
     (
@@ -14,51 +14,51 @@ const VARIANTS: [(&str, &str, &str, &str); 9] = [
     ),
     (
         "B",
-        "B · Base blade",
-        "8 × 16 bordered pill on 6 px rail (original Slim blade)",
-        "slider-blade-base",
+        "B · Keycap + line",
+        "10 × 18 Segmented keycap + 2 × 8 accent line on 6 px well",
+        "slider-mark-rail",
     ),
     (
         "C",
-        "C · Prior E",
-        "8 × 16 bright top-lit blade with bottom lip on 6 px rail",
-        "slider-keycap-base",
+        "C · Deep well + line",
+        "10 × 16 keycap + accent line rising 3 px from 10 px well",
+        "slider-mark-well",
     ),
     (
         "D",
-        "D · Exact keycap",
-        "8 × 16 exact Segmented/Toggle @ku_key_face on 6 px well",
-        "slider-keycap-exact",
+        "D · Nested 14 + line",
+        "14 × 10 keycap + accent line seated in 14 px well (H + I)",
+        "slider-mark-nested",
     ),
     (
         "E",
-        "E · Lifted keycap",
-        "8 × 16 Segmented keycap lifted slightly for track contrast",
-        "slider-keycap-lit",
+        "E · Nested 12 + line",
+        "14 × 10 keycap + accent line tight inside slimmer 12 px well",
+        "slider-mark-slim",
     ),
     (
         "F",
-        "F · Tab keycap",
-        "12 × 18 rounded miniature tab keycap (6 px corners)",
-        "slider-keycap-tab",
+        "F · Well + circle",
+        "14 px round keycap + accent dot riding 2 px over 10 px well",
+        "slider-well-circle",
     ),
     (
         "G",
-        "G · Proud in well",
-        "10 × 16 @ku_key_face keycap rising 3 px from 10 px well",
-        "slider-keycap-well",
+        "G · Seated circle",
+        "10 px small circle keycap + accent dot inside 12 px pill well",
+        "slider-nested-circle",
     ),
     (
         "H",
-        "H · Nested in well",
-        "14 × 10 keycap seated flush inside 14 px Toggle-style well",
-        "slider-keycap-nested",
+        "H · Wide tab + line",
+        "14 × 18 wide tab keycap (6 px corners) + line on 8 px well",
+        "slider-mark-wide",
     ),
     (
         "I",
-        "I · Keycap + mark",
-        "10 × 18 Segmented keycap with centered 2 × 8 accent mark",
-        "slider-keycap-mark",
+        "I · Deep well + dot",
+        "10 × 16 keycap with centered accent dot on 10 px well",
+        "slider-mark-dot",
     ),
 ];
 
@@ -83,7 +83,7 @@ fn format_balance(value: f64) -> String {
 pub fn page() -> gtk::Box {
     let page = column(10);
     page.add(&supporting(
-        "Shared ku-scale (A), base Slim blade (B) and prior keycap (C) compared with six Segmented/Toggle-aligned keycap studies (D–I).",
+        "Shared ku-scale (A) compared with eight accented keycap, nested-well and small-circle studies (B–I).",
     ));
 
     let matrix = gtk::Grid::new();
@@ -111,7 +111,7 @@ pub fn page() -> gtk::Box {
         desc.set_valign(gtk::Align::Center);
         let heading = label(name, "kanso-body-medium");
         heading.set_valign(gtk::Align::Center);
-        heading.set_width_chars(18);
+        heading.set_width_chars(19);
         heading.set_line_wrap(true);
         let caption = label(note, "kanso-caption ku-muted");
         caption.set_valign(gtk::Align::Center);
@@ -154,7 +154,7 @@ pub fn page() -> gtk::Box {
     let surface = styled(column(6), "sliders-surface");
     let default_class = VARIANTS[DEFAULT_VARIANT].3;
 
-    // Output volume row with live mute toggle to inspect muted-rail treatment.
+    // Output volume row with live mute toggle to inspect muted-rail and muted-mark states.
     let volume_row = row();
     let (mute, mute_icon) = icon_button_with_image("audio-volume-high-symbolic", "Mute preview");
     mute.style_context().add_class("sliders-live-mute");

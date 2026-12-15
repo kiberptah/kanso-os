@@ -7,18 +7,3 @@
 .intruded .ku-indicator check, .intruded .ku-indicator radio {
     background-image: linear-gradient(155deg, alpha(white, 0.15), alpha(white, 0.23) 50%, alpha(white, 0.48));
 }
-
-/* Dark-mode slider keycap experiment adjustments */
-@define-color studio_blade_rail alpha(black, 0.26);
-@define-color studio_blade_face mix(@window_bg_color, white, 0.84);
-@define-color studio_blade_hover mix(@window_bg_color, white, 0.94);
-@define-color studio_blade_edge alpha(black, 0.46);
-@define-color studio_blade_lip alpha(black, 0.52);
-@define-color studio_blade_key_face mix(@ku_key_face, white, 0.42);
-@define-color studio_keycap_lit mix(@ku_key_face, @kanso_fg, 0.16);
-@define-color studio_keycap_lit_hover mix(@ku_key_face, @kanso_fg, 0.24);
-
-scale.ku-scale.horizontal.slider-blade-base trough,
-scale.ku-scale.horizontal.slider-keycap-base trough {
-    box-shadow: inset 0 1px 2px alpha(black, 0.48), inset 0 0 0 1px alpha(white, 0.08);
-}

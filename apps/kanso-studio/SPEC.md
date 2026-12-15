@@ -489,10 +489,10 @@ disabled checked toggle.
 
 Open `kanso-studio --page sliders` in Dark and Light at 1280 × 720, 850 × 720
 and 150% text size. `A · Current` renders the shared `ku-scale` baseline
-alongside `B · Base blade` (original Slim blade), `C · Prior E` (prior bright
-top-lit keycap), and six `Segmented`/`Toggle`-aligned keycap studies (`D`–`I`):
-`D · Exact keycap`, `E · Lifted keycap`, `F · Tab keycap`, `G · Proud in well`,
-`H · Nested in well`, and `I · Keycap + mark`. Switch the `A`–`I` segmented
-selector in the **In context** preview panel (defaulting to `D`) to evaluate
+alongside eight accented keycap, nested-well and small-circle studies (`B`–`I`):
+`B · Keycap + line`, `C · Deep well + line`, `D · Nested 14 + line`,
+`E · Nested 12 + line`, `F · Well + circle`, `G · Seated circle`,
+`H · Wide tab + line`, and `I · Deep well + dot`. Switch the `A`–`I` segmented
+selector in the **In context** preview panel (defaulting to `C`) to evaluate
 each treatment across an interactive volume row with a live Mute toggle
 (`.ku-muted`), a center-marked Balance slider, and an unavailable disabled slider.

@@ -589,7 +589,7 @@ button.ku-button.toggle-solid:checked:disabled image {
     color: @kanso_fg_disabled;
 }
 
-/* Slider experiments (A: ku-scale, B: base Slim blade, C: prior E, D–I: Segmented/Toggle keycaps) */
+/* Slider experiments (A: ku-scale, B–I: accented keycap, nested-well and circle studies) */
 .ku-panel.sliders-preview { padding: 10px 14px; }
 .ku-segmented.ku-compact.sliders-picker .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 28px;
@@ -603,311 +603,265 @@ button.ku-button.toggle-solid:checked:disabled image {
 }
 scale.ku-scale.horizontal.sliders-matrix-scale { min-width: 140px; }
 
-/* Light-mode slider keycap tokens (Dark refinements in studio-dark.css) */
-@define-color studio_blade_rail @kanso_bg_recessed;
-@define-color studio_blade_face alpha(white, 0.96);
-@define-color studio_blade_hover white;
-@define-color studio_blade_edge alpha(black, 0.24);
-@define-color studio_blade_lip alpha(black, 0.20);
-@define-color studio_blade_key_face white;
-@define-color studio_keycap_lit mix(@ku_key_face, white, 0.55);
-@define-color studio_keycap_lit_hover mix(@ku_key_face, white, 0.78);
+/* Scale padding matched to each well height */
+scale.ku-scale.horizontal.slider-mark-rail { padding: 9px 10px; }
+scale.ku-scale.horizontal.slider-mark-well,
+scale.ku-scale.horizontal.slider-well-circle,
+scale.ku-scale.horizontal.slider-mark-wide,
+scale.ku-scale.horizontal.slider-mark-dot { padding: 8px 10px; }
+scale.ku-scale.horizontal.slider-mark-slim,
+scale.ku-scale.horizontal.slider-nested-circle { padding: 7px 10px; }
+scale.ku-scale.horizontal.slider-mark-nested { padding: 6px 10px; }
 
-/* Shared padding for 6 px rail variants (B–F, I) */
-scale.ku-scale.horizontal.slider-blade-base,
-scale.ku-scale.horizontal.slider-keycap-base,
-scale.ku-scale.horizontal.slider-keycap-exact,
-scale.ku-scale.horizontal.slider-keycap-lit,
-scale.ku-scale.horizontal.slider-keycap-tab,
-scale.ku-scale.horizontal.slider-keycap-mark {
-    padding: 9px 10px;
-}
-scale.ku-scale.horizontal.slider-keycap-well { padding: 8px 10px; }
-scale.ku-scale.horizontal.slider-keycap-nested { padding: 6px 10px; }
-
-/* 6 px recessed rail for prior B & C */
-scale.ku-scale.horizontal.slider-blade-base trough,
-scale.ku-scale.horizontal.slider-blade-base highlight,
-scale.ku-scale.horizontal.slider-keycap-base trough,
-scale.ku-scale.horizontal.slider-keycap-base highlight {
-    min-height: 6px;
-    border-radius: 6px;
+/* Shared Toggle/Segmented intruded well base & accent fill across B–I */
+scale.ku-scale.horizontal.slider-mark-rail trough,
+scale.ku-scale.horizontal.slider-mark-well trough,
+scale.ku-scale.horizontal.slider-mark-nested trough,
+scale.ku-scale.horizontal.slider-mark-slim trough,
+scale.ku-scale.horizontal.slider-well-circle trough,
+scale.ku-scale.horizontal.slider-nested-circle trough,
+scale.ku-scale.horizontal.slider-mark-wide trough,
+scale.ku-scale.horizontal.slider-mark-dot trough {
     background-image: none;
-}
-scale.ku-scale.horizontal.slider-blade-base trough,
-scale.ku-scale.horizontal.slider-keycap-base trough {
-    background-color: @studio_blade_rail;
-    box-shadow: inset 0 1px 2px alpha(black, 0.22), inset 0 0 0 1px @kanso_subtle_border;
-}
-scale.ku-scale.horizontal.slider-blade-base highlight,
-scale.ku-scale.horizontal.slider-keycap-base highlight {
-    background-color: @kanso_accent;
-    box-shadow: inset 0 1px alpha(white, 0.22);
-}
-
-/* 6 px Toggle/Segmented-style intruded well rail (D, E, F, I) */
-scale.ku-scale.horizontal.slider-keycap-exact trough,
-scale.ku-scale.horizontal.slider-keycap-exact highlight,
-scale.ku-scale.horizontal.slider-keycap-lit trough,
-scale.ku-scale.horizontal.slider-keycap-lit highlight,
-scale.ku-scale.horizontal.slider-keycap-tab trough,
-scale.ku-scale.horizontal.slider-keycap-tab highlight,
-scale.ku-scale.horizontal.slider-keycap-mark trough,
-scale.ku-scale.horizontal.slider-keycap-mark highlight {
-    min-height: 6px;
-    border-radius: 6px;
-    background-image: none;
-}
-scale.ku-scale.horizontal.slider-keycap-exact trough,
-scale.ku-scale.horizontal.slider-keycap-lit trough,
-scale.ku-scale.horizontal.slider-keycap-tab trough,
-scale.ku-scale.horizontal.slider-keycap-mark trough {
     background-color: @kanso_bg_recessed;
     box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
 }
-scale.ku-scale.horizontal.slider-keycap-exact highlight,
-scale.ku-scale.horizontal.slider-keycap-lit highlight,
-scale.ku-scale.horizontal.slider-keycap-tab highlight,
-scale.ku-scale.horizontal.slider-keycap-mark highlight {
+scale.ku-scale.horizontal.slider-mark-rail highlight,
+scale.ku-scale.horizontal.slider-mark-well highlight,
+scale.ku-scale.horizontal.slider-mark-nested highlight,
+scale.ku-scale.horizontal.slider-mark-slim highlight,
+scale.ku-scale.horizontal.slider-well-circle highlight,
+scale.ku-scale.horizontal.slider-nested-circle highlight,
+scale.ku-scale.horizontal.slider-mark-wide highlight,
+scale.ku-scale.horizontal.slider-mark-dot highlight {
+    background-image: none;
     background-color: @kanso_accent;
     box-shadow: inset 0 0 3px 1px alpha(black, 0.28);
 }
-
-/* Shared muted highlight state across B–I */
-scale.ku-scale.horizontal.slider-blade-base.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-base.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-exact.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-lit.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-tab.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-well.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-nested.ku-muted highlight,
-scale.ku-scale.horizontal.slider-keycap-mark.ku-muted highlight {
+scale.ku-scale.horizontal.slider-mark-rail.ku-muted highlight,
+scale.ku-scale.horizontal.slider-mark-well.ku-muted highlight,
+scale.ku-scale.horizontal.slider-mark-nested.ku-muted highlight,
+scale.ku-scale.horizontal.slider-mark-slim.ku-muted highlight,
+scale.ku-scale.horizontal.slider-well-circle.ku-muted highlight,
+scale.ku-scale.horizontal.slider-nested-circle.ku-muted highlight,
+scale.ku-scale.horizontal.slider-mark-wide.ku-muted highlight,
+scale.ku-scale.horizontal.slider-mark-dot.ku-muted highlight {
     background-color: @kanso_border_hi;
-    background-image: none;
     box-shadow: none;
 }
 
-/* B · Base blade: 8 × 16 bordered pill (original Slim blade) */
-scale.ku-scale.horizontal.slider-blade-base slider {
-    min-width: 6px;
-    min-height: 14px;
-    margin: -5px -1px;
-    border-radius: 4px;
-    border: 1px solid @studio_blade_edge;
-    background-color: @studio_blade_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.30), transparent 55%, alpha(black, 0.10));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.72), 0 1px 3px alpha(black, 0.26);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-blade-base slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: inset 0 1px alpha(white, 0.85), 0 2px 5px alpha(black, 0.30);
-}
-scale.ku-scale.horizontal.slider-blade-base slider:active {
-    background-color: mix(@studio_blade_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px 2px alpha(black, 0.20), 0 1px 2px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-blade-base.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-base:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.72), 0 1px 3px alpha(black, 0.26),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* C · Prior E: 8 × 16 bright top-lit blade kept as reference */
-scale.ku-scale.horizontal.slider-keycap-base slider {
-    min-width: 8px;
-    min-height: 16px;
-    margin: -5px -1px;
-    border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.36), transparent 46%, alpha(black, 0.16));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.78),
-                inset 0 -1px alpha(black, 0.14),
-                0 1px @studio_blade_lip,
-                0 2px 4px alpha(black, 0.32);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-keycap-base slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: inset 0 1px alpha(white, 0.88),
-                inset 0 -1px alpha(black, 0.12),
-                0 1px @studio_blade_lip,
-                0 3px 6px alpha(black, 0.36);
-}
-scale.ku-scale.horizontal.slider-keycap-base slider:active {
-    background-color: mix(@studio_blade_key_face, @kanso_fg, 0.05);
-    box-shadow: inset 0 1px 2px alpha(black, 0.24), 0 1px 2px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-keycap-base.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-base:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.78),
-                inset 0 -1px alpha(black, 0.14),
-                0 1px @studio_blade_lip,
-                0 2px 4px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* Shared exact Segmented/Toggle keycap face, hover, active and focus (D, F, G, H) */
-scale.ku-scale.horizontal.slider-keycap-exact slider,
-scale.ku-scale.horizontal.slider-keycap-tab slider,
-scale.ku-scale.horizontal.slider-keycap-well slider,
-scale.ku-scale.horizontal.slider-keycap-nested slider {
+/* Shared Segmented/Toggle @ku_key_face material, hover, press and keyboard focus across B–I */
+scale.ku-scale.horizontal.slider-mark-rail slider,
+scale.ku-scale.horizontal.slider-mark-well slider,
+scale.ku-scale.horizontal.slider-mark-nested slider,
+scale.ku-scale.horizontal.slider-mark-slim slider,
+scale.ku-scale.horizontal.slider-well-circle slider,
+scale.ku-scale.horizontal.slider-nested-circle slider,
+scale.ku-scale.horizontal.slider-mark-wide slider,
+scale.ku-scale.horizontal.slider-mark-dot slider {
     border: none;
     background-color: @ku_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-keycap-exact slider:hover,
-scale.ku-scale.horizontal.slider-keycap-tab slider:hover,
-scale.ku-scale.horizontal.slider-keycap-well slider:hover,
-scale.ku-scale.horizontal.slider-keycap-nested slider:hover {
-    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
-}
-scale.ku-scale.horizontal.slider-keycap-exact slider:active,
-scale.ku-scale.horizontal.slider-keycap-tab slider:active,
-scale.ku-scale.horizontal.slider-keycap-well slider:active,
-scale.ku-scale.horizontal.slider-keycap-nested slider:active {
-    background-color: @ku_key_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
-}
-scale.ku-scale.horizontal.slider-keycap-exact.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-exact:focus slider,
-scale.ku-scale.horizontal.slider-keycap-tab.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-tab:focus slider,
-scale.ku-scale.horizontal.slider-keycap-well.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-well:focus slider,
-scale.ku-scale.horizontal.slider-keycap-nested.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-nested:focus slider {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* D · Exact keycap: 8 × 16 slim blade using 1:1 Segmented/Toggle material */
-scale.ku-scale.horizontal.slider-keycap-exact slider {
-    min-width: 8px;
-    min-height: 16px;
-    margin: -5px -1px;
-    border-radius: 4px;
-}
-
-/* E · Lifted keycap: 8 × 16 Segmented/Toggle lighting with slightly brighter face */
-scale.ku-scale.horizontal.slider-keycap-lit slider {
-    min-width: 8px;
-    min-height: 16px;
-    margin: -5px -1px;
-    border: none;
-    border-radius: 4px;
-    background-color: @studio_keycap_lit;
-    background-image: linear-gradient(to bottom, alpha(white, 0.18), transparent 50%, alpha(black, 0.10));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-keycap-lit slider:hover {
-    background-color: @studio_keycap_lit_hover;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
-}
-scale.ku-scale.horizontal.slider-keycap-lit slider:active {
-    background-color: @studio_keycap_lit;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
-}
-scale.ku-scale.horizontal.slider-keycap-lit.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-lit:focus slider {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* F · Tab keycap: 12 × 18 miniature Segmented tab-pill proportions (6 px corners) */
-scale.ku-scale.horizontal.slider-keycap-tab slider {
-    min-width: 12px;
-    min-height: 18px;
-    margin: -6px -3px;
-    border-radius: 6px;
-}
-
-/* G · Proud in well: 10 × 16 keycap rising 3 px above a 10 px Toggle-style well */
-scale.ku-scale.horizontal.slider-keycap-well trough,
-scale.ku-scale.horizontal.slider-keycap-well highlight {
-    min-height: 10px;
-    border-radius: 6px;
-    background-image: none;
-}
-scale.ku-scale.horizontal.slider-keycap-well trough {
-    background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
-}
-scale.ku-scale.horizontal.slider-keycap-well highlight {
-    background-color: @kanso_accent;
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
-}
-scale.ku-scale.horizontal.slider-keycap-well slider {
-    min-width: 10px;
-    min-height: 16px;
-    margin: -3px 0px;
-    border-radius: 5px;
-}
-
-/* H · Nested in well: 14 × 10 keycap seated flush inside a 14 px Toggle/Segmented well */
-scale.ku-scale.horizontal.slider-keycap-nested trough {
-    min-height: 14px;
-    border-radius: 8px;
-    background-image: none;
-    background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
-}
-scale.ku-scale.horizontal.slider-keycap-nested highlight {
-    min-height: 10px;
-    margin: 2px;
-    border-radius: 5px;
-    background-image: none;
-    background-color: @kanso_accent;
-    box-shadow: inset 0 0 3px 1px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-keycap-nested slider {
-    min-width: 14px;
-    min-height: 10px;
-    margin: 2px;
-    border-radius: 5px;
-}
-
-/* I · Keycap + mark: 10 × 18 Segmented keycap with Toggle-style centered accent indicator */
-scale.ku-scale.horizontal.slider-keycap-mark slider {
-    min-width: 10px;
-    min-height: 18px;
-    margin: -6px -2px;
-    border: none;
-    border-radius: 5px;
-    background-color: @ku_key_face;
-    background-image:
-        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
-        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    background-size: 2px 8px, 100% 100%;
     background-position: center, center;
     background-repeat: no-repeat;
     box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-scale.ku-scale.horizontal.slider-keycap-mark.ku-muted slider {
+scale.ku-scale.horizontal.slider-mark-rail slider:hover,
+scale.ku-scale.horizontal.slider-mark-well slider:hover,
+scale.ku-scale.horizontal.slider-mark-nested slider:hover,
+scale.ku-scale.horizontal.slider-mark-slim slider:hover,
+scale.ku-scale.horizontal.slider-well-circle slider:hover,
+scale.ku-scale.horizontal.slider-nested-circle slider:hover,
+scale.ku-scale.horizontal.slider-mark-wide slider:hover,
+scale.ku-scale.horizontal.slider-mark-dot slider:hover {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
+}
+scale.ku-scale.horizontal.slider-mark-rail slider:active,
+scale.ku-scale.horizontal.slider-mark-well slider:active,
+scale.ku-scale.horizontal.slider-mark-nested slider:active,
+scale.ku-scale.horizontal.slider-mark-slim slider:active,
+scale.ku-scale.horizontal.slider-well-circle slider:active,
+scale.ku-scale.horizontal.slider-nested-circle slider:active,
+scale.ku-scale.horizontal.slider-mark-wide slider:active,
+scale.ku-scale.horizontal.slider-mark-dot slider:active {
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+}
+scale.ku-scale.horizontal.slider-mark-rail.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-rail:focus slider,
+scale.ku-scale.horizontal.slider-mark-well.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-well:focus slider,
+scale.ku-scale.horizontal.slider-mark-nested.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-nested:focus slider,
+scale.ku-scale.horizontal.slider-mark-slim.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-slim:focus slider,
+scale.ku-scale.horizontal.slider-well-circle.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-well-circle:focus slider,
+scale.ku-scale.horizontal.slider-nested-circle.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-nested-circle:focus slider,
+scale.ku-scale.horizontal.slider-mark-wide.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-wide:focus slider,
+scale.ku-scale.horizontal.slider-mark-dot.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-mark-dot:focus slider {
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* Shared vertical accent line mark (B, C, D, E, H) and smooth circular dot mark (F, G, I) */
+scale.ku-scale.horizontal.slider-mark-rail slider,
+scale.ku-scale.horizontal.slider-mark-well slider,
+scale.ku-scale.horizontal.slider-mark-nested slider,
+scale.ku-scale.horizontal.slider-mark-slim slider,
+scale.ku-scale.horizontal.slider-mark-wide slider {
+    background-image:
+        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+}
+scale.ku-scale.horizontal.slider-mark-rail.ku-muted slider,
+scale.ku-scale.horizontal.slider-mark-well.ku-muted slider,
+scale.ku-scale.horizontal.slider-mark-nested.ku-muted slider,
+scale.ku-scale.horizontal.slider-mark-slim.ku-muted slider,
+scale.ku-scale.horizontal.slider-mark-wide.ku-muted slider {
     background-image:
         linear-gradient(to bottom, @kanso_fg_muted, @kanso_fg_muted),
         linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
 }
-scale.ku-scale.horizontal.slider-keycap-mark slider:hover {
-    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
+scale.ku-scale.horizontal.slider-well-circle slider,
+scale.ku-scale.horizontal.slider-nested-circle slider,
+scale.ku-scale.horizontal.slider-mark-dot slider {
+    background-image:
+        radial-gradient(circle closest-side, @kanso_accent 0%, @kanso_accent 60%, transparent 100%),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
 }
-scale.ku-scale.horizontal.slider-keycap-mark slider:active {
-    background-color: @ku_key_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+scale.ku-scale.horizontal.slider-well-circle.ku-muted slider,
+scale.ku-scale.horizontal.slider-nested-circle.ku-muted slider,
+scale.ku-scale.horizontal.slider-mark-dot.ku-muted slider {
+    background-image:
+        radial-gradient(circle closest-side, @kanso_fg_muted 0%, @kanso_fg_muted 60%, transparent 100%),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
 }
-scale.ku-scale.horizontal.slider-keycap-mark.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-mark:focus slider {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
+
+/* B · Keycap + line (prior I): 10 × 18 keycap + 2 × 8 accent line on 6 px well */
+scale.ku-scale.horizontal.slider-mark-rail trough,
+scale.ku-scale.horizontal.slider-mark-rail highlight {
+    min-height: 6px;
+    border-radius: 6px;
+}
+scale.ku-scale.horizontal.slider-mark-rail slider {
+    min-width: 10px;
+    min-height: 18px;
+    margin: -6px -2px;
+    border-radius: 5px;
+    background-size: 2px 8px, 100% 100%;
+}
+
+/* C · Deep well + line (G + I): 10 × 16 keycap + 2 × 8 line rising 3 px above 10 px well */
+scale.ku-scale.horizontal.slider-mark-well trough,
+scale.ku-scale.horizontal.slider-mark-well highlight {
+    min-height: 10px;
+    border-radius: 6px;
+}
+scale.ku-scale.horizontal.slider-mark-well slider {
+    min-width: 10px;
+    min-height: 16px;
+    margin: -3px 0px;
+    border-radius: 5px;
+    background-size: 2px 8px, 100% 100%;
+}
+
+/* D · Nested 14 + line (H + I): 14 × 10 keycap + 2 × 6 line flush inside 14 px well */
+scale.ku-scale.horizontal.slider-mark-nested trough {
+    min-height: 14px;
+    border-radius: 8px;
+}
+scale.ku-scale.horizontal.slider-mark-nested highlight {
+    min-height: 10px;
+    margin: 2px;
+    border-radius: 5px;
+}
+scale.ku-scale.horizontal.slider-mark-nested slider {
+    min-width: 14px;
+    min-height: 10px;
+    margin: 2px;
+    border-radius: 5px;
+    background-size: 2px 6px, 100% 100%;
+}
+
+/* E · Nested 12 + line: slimmer 12 px well with 1 px inset 14 × 10 keycap + 2 × 6 line */
+scale.ku-scale.horizontal.slider-mark-slim trough {
+    min-height: 12px;
+    border-radius: 7px;
+}
+scale.ku-scale.horizontal.slider-mark-slim highlight {
+    min-height: 10px;
+    margin: 1px;
+    border-radius: 5px;
+}
+scale.ku-scale.horizontal.slider-mark-slim slider {
+    min-width: 14px;
+    min-height: 10px;
+    margin: 1px;
+    border-radius: 5px;
+    background-size: 2px 6px, 100% 100%;
+}
+
+/* F · Well + circle (G + round keycap): 14 px round keycap + accent dot over 10 px pill well */
+scale.ku-scale.horizontal.slider-well-circle trough,
+scale.ku-scale.horizontal.slider-well-circle highlight {
+    min-height: 10px;
+    border-radius: 999px;
+}
+scale.ku-scale.horizontal.slider-well-circle slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -2px;
+    border-radius: 50%;
+    background-size: 6px 6px, 100% 100%;
+}
+
+/* G · Seated circle: 10 px small circle keycap + accent dot seated inside 12 px pill well */
+scale.ku-scale.horizontal.slider-nested-circle trough {
+    min-height: 12px;
+    border-radius: 999px;
+}
+scale.ku-scale.horizontal.slider-nested-circle highlight {
+    min-height: 10px;
+    margin: 1px;
+    border-radius: 999px;
+}
+scale.ku-scale.horizontal.slider-nested-circle slider {
+    min-width: 10px;
+    min-height: 10px;
+    margin: 1px;
+    border-radius: 50%;
+    background-size: 4px 4px, 100% 100%;
+}
+
+/* H · Wide tab + line: 14 × 18 wide tab keycap (6 px corners) + 2 × 8 line on 8 px well */
+scale.ku-scale.horizontal.slider-mark-wide trough,
+scale.ku-scale.horizontal.slider-mark-wide highlight {
+    min-height: 8px;
+    border-radius: 6px;
+}
+scale.ku-scale.horizontal.slider-mark-wide slider {
+    min-width: 14px;
+    min-height: 18px;
+    margin: -5px -3px;
+    border-radius: 6px;
+    background-size: 2px 8px, 100% 100%;
+}
+
+/* I · Deep well + dot: 10 × 16 keycap with centered accent dot on 10 px well */
+scale.ku-scale.horizontal.slider-mark-dot trough,
+scale.ku-scale.horizontal.slider-mark-dot highlight {
+    min-height: 10px;
+    border-radius: 6px;
+}
+scale.ku-scale.horizontal.slider-mark-dot slider {
+    min-width: 10px;
+    min-height: 16px;
+    margin: -3px 0px;
+    border-radius: 5px;
+    background-size: 6px 6px, 100% 100%;
 }
