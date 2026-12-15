@@ -59,7 +59,9 @@ const CAL_PANE_WIDTH_PX: i32 = 340;
 const MENU_PANE_WIDTH_PX: i32 = 340;
 const RAIL_WIDTH_PX: i32 = 52;
 const MENU_SLIDE_MS: u32 = 240;
-const MENU_FADE_MS: u64 = 220;
+const MENU_FADE_IN_MS: u64 = 220;
+const MENU_FADE_OUT_MS: u64 = 190;
+const CAL_RETURN_FADE_MS: u64 = 130;
 const MENU_STACK_CROSSFADE_MS: u32 = 140;
 const TIMER_TICK_MS: u64 = 100;
 const MAX_TIMER_SECS: u32 = 23 * 3600 + 59 * 60 + 59;
@@ -102,6 +104,11 @@ fn animations_enabled() -> bool {
 fn menu_fade_alpha(progress: f64) -> f64 {
     let t = progress.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn cal_return_fade_alpha(progress: f64) -> f64 {
+    let inv = 1.0 - progress.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
 }
 
 fn lookup_accent_rgba(widget: &impl IsA<Widget>) -> RGBA {
@@ -457,6 +464,8 @@ struct DaemonState {
     menu_stack: Stack,
     menu_fade_tick: Option<gtk::TickCallbackId>,
     menu_fade_watchdog: Option<glib::SourceId>,
+    cal_fade_tick: Option<gtk::TickCallbackId>,
+    cal_fade_watchdog: Option<glib::SourceId>,
     icon_rail: GtkBox,
 
     // Rail buttons & adaptive horizontal labels
@@ -977,6 +986,7 @@ impl DaemonState {
         let had_panel = self.active_panel.is_some();
         self.active_panel = None;
         self.cancel_menu_fade(true);
+        self.cancel_cal_fade(true);
         self.menu_revealer.set_transition_duration(0);
         self.menu_revealer.set_reveal_child(false);
         self.menu_revealer.set_transition_duration(MENU_SLIDE_MS);
@@ -1149,18 +1159,53 @@ impl DaemonState {
         }
     }
 
-    fn start_menu_fade_in(&mut self) {
+    fn cancel_cal_fade(&mut self, reset_opacity: bool) {
+        if let Some(tick) = self.cal_fade_tick.take() {
+            tick.remove();
+        }
+        if let Some(wd) = self.cal_fade_watchdog.take() {
+            wd.remove();
+        }
+        if reset_opacity {
+            self.cal_event_box.set_opacity(1.0);
+        }
+    }
+
+    fn start_menu_fade(&mut self, fade_in: bool, from_zero: bool) {
         self.cancel_menu_fade(false);
+        let target = if fade_in { 1.0 } else { 0.0 };
         if !animations_enabled() || !self.visible || !self.window.is_mapped() {
             self.menu_pane.set_opacity(1.0);
             return;
         }
-        self.menu_pane.set_opacity(0.0);
+        let start_opacity = if fade_in {
+            if from_zero {
+                0.0
+            } else {
+                self.menu_pane.opacity().clamp(0.0, 1.0)
+            }
+        } else {
+            self.menu_pane.opacity().clamp(0.0, 1.0)
+        };
+        if (target - start_opacity).abs() < 1e-4 {
+            self.menu_pane.set_opacity(target);
+            return;
+        }
+        self.menu_pane.set_opacity(start_opacity);
         self.menu_pane.queue_draw();
+
+        let base_ms = if fade_in {
+            MENU_FADE_IN_MS
+        } else {
+            MENU_FADE_OUT_MS
+        };
+        let dur_ms = ((base_ms as f64) * (target - start_opacity).abs().clamp(0.25, 1.0))
+            .round()
+            .max(45.0) as u64;
+        let dur_secs = Duration::from_millis(dur_ms).as_secs_f64();
 
         let weak = self.self_weak.clone();
         let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
-        let dur_secs = Duration::from_millis(MENU_FADE_MS).as_secs_f64();
         let tick_id = self.window.add_tick_callback(move |_, _| {
             let Some(rc) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1168,7 +1213,7 @@ impl DaemonState {
             let Ok(mut s) = rc.try_borrow_mut() else {
                 return glib::ControlFlow::Continue;
             };
-            if s.active_panel.is_none() {
+            if s.active_panel.is_some() != fade_in {
                 s.menu_fade_tick = None;
                 if let Some(wd) = s.menu_fade_watchdog.take() {
                     wd.remove();
@@ -1189,29 +1234,104 @@ impl DaemonState {
                 if let Some(wd) = s.menu_fade_watchdog.take() {
                     wd.remove();
                 }
-                s.menu_pane.set_opacity(1.0);
+                s.menu_pane.set_opacity(target);
                 glib::ControlFlow::Break
             } else {
-                s.menu_pane.set_opacity(menu_fade_alpha(t));
+                let eased = menu_fade_alpha(t);
+                let opacity = (start_opacity + (target - start_opacity) * eased).clamp(0.0, 1.0);
+                s.menu_pane.set_opacity(opacity);
                 glib::ControlFlow::Continue
             }
         });
         self.menu_fade_tick = Some(tick_id);
 
         let weak_wd = self.self_weak.clone();
-        let wd_id =
-            glib::timeout_add_local_once(Duration::from_millis(MENU_FADE_MS + 140), move || {
-                if let Some(rc) = weak_wd.upgrade() {
-                    if let Ok(mut s) = rc.try_borrow_mut() {
-                        s.menu_fade_watchdog = None;
-                        if let Some(tick) = s.menu_fade_tick.take() {
-                            tick.remove();
-                        }
-                        s.menu_pane.set_opacity(1.0);
+        let wd_id = glib::timeout_add_local_once(Duration::from_millis(dur_ms + 140), move || {
+            if let Some(rc) = weak_wd.upgrade() {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.menu_fade_watchdog = None;
+                    if let Some(tick) = s.menu_fade_tick.take() {
+                        tick.remove();
+                    }
+                    if s.active_panel.is_some() == fade_in {
+                        s.menu_pane.set_opacity(target);
                     }
                 }
-            });
+            }
+        });
         self.menu_fade_watchdog = Some(wd_id);
+    }
+
+    fn start_cal_fade_in(&mut self) {
+        self.cancel_cal_fade(false);
+        if !animations_enabled()
+            || !self.visible
+            || !self.window.is_mapped()
+            || self.active_panel.is_some()
+        {
+            self.cal_event_box.set_opacity(1.0);
+            return;
+        }
+        self.cal_event_box.set_opacity(0.0);
+        self.cal_event_box.queue_draw();
+
+        let weak = self.self_weak.clone();
+        let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let dur_secs = Duration::from_millis(CAL_RETURN_FADE_MS).as_secs_f64();
+        let tick_id = self.window.add_tick_callback(move |_, _| {
+            let Some(rc) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let Ok(mut s) = rc.try_borrow_mut() else {
+                return glib::ControlFlow::Continue;
+            };
+            if s.active_panel.is_some() {
+                s.cal_fade_tick = None;
+                if let Some(wd) = s.cal_fade_watchdog.take() {
+                    wd.remove();
+                }
+                s.cal_event_box.set_opacity(1.0);
+                return glib::ControlFlow::Break;
+            }
+            let start = match started.get() {
+                Some(t0) => t0,
+                None => {
+                    let now = Instant::now();
+                    started.set(Some(now));
+                    now
+                }
+            };
+            let t = (start.elapsed().as_secs_f64() / dur_secs).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                s.cal_fade_tick = None;
+                if let Some(wd) = s.cal_fade_watchdog.take() {
+                    wd.remove();
+                }
+                s.cal_event_box.set_opacity(1.0);
+                glib::ControlFlow::Break
+            } else {
+                s.cal_event_box.set_opacity(cal_return_fade_alpha(t));
+                glib::ControlFlow::Continue
+            }
+        });
+        self.cal_fade_tick = Some(tick_id);
+
+        let weak_wd = self.self_weak.clone();
+        let wd_id = glib::timeout_add_local_once(
+            Duration::from_millis(CAL_RETURN_FADE_MS + 140),
+            move || {
+                if let Some(rc) = weak_wd.upgrade() {
+                    if let Ok(mut s) = rc.try_borrow_mut() {
+                        s.cal_fade_watchdog = None;
+                        if let Some(tick) = s.cal_fade_tick.take() {
+                            tick.remove();
+                        }
+                        s.cal_event_box.set_opacity(1.0);
+                    }
+                }
+            },
+        );
+        self.cal_fade_watchdog = Some(wd_id);
     }
 
     fn set_active_panel(&mut self, next: Option<RailPanel>) {
@@ -1233,9 +1353,15 @@ impl DaemonState {
             self.time_popover_revealer.set_reveal_child(false);
         }
         let was_collapsed = self.active_panel.is_none();
+        let prev_last_panel = self.last_panel;
         self.active_panel = next;
         if let Some(panel) = next {
+            self.cancel_cal_fade(true);
             self.last_panel = panel;
+            let reversing_same_panel = was_collapsed
+                && prev_last_panel == panel
+                && self.menu_revealer.is_child_revealed()
+                && self.menu_pane.opacity() < 0.99;
             if was_collapsed {
                 // Switch stack child immediately so the newly opened sub-widget fades in cleanly
                 // without crossfading from a previously closed panel.
@@ -1251,7 +1377,7 @@ impl DaemonState {
             }
             self.menu_revealer.set_reveal_child(true);
             if was_collapsed {
-                self.start_menu_fade_in();
+                self.start_menu_fade(true, !reversing_same_panel);
             }
             match panel {
                 RailPanel::Plans => {
@@ -1275,13 +1401,15 @@ impl DaemonState {
                 RailPanel::Zones => self.rebuild_zones_list(),
             }
         } else {
-            self.cancel_menu_fade(false);
+            let had_panel = !was_collapsed;
             self.menu_revealer.set_reveal_child(false);
-            if self.anchor.rail_placement().is_horizontal()
-                && !self.menu_revealer.is_child_revealed()
-            {
-                self.apply_rail_orientation();
-                self.menu_pane.set_opacity(1.0);
+            if !self.menu_revealer.is_child_revealed() {
+                self.cancel_menu_fade(true);
+                if self.anchor.rail_placement().is_horizontal() {
+                    self.apply_rail_orientation();
+                }
+            } else if had_panel {
+                self.start_menu_fade(false, false);
             }
         }
         self.sync_rail_buttons();
@@ -3636,6 +3764,8 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         menu_stack,
         menu_fade_tick: None,
         menu_fade_watchdog: None,
+        cal_fade_tick: None,
+        cal_fade_watchdog: None,
         icon_rail,
         rail_plans_btn: rail_plans_btn.clone(),
         rail_plans_label,
@@ -4183,7 +4313,12 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
                     if s.active_panel.is_none() {
                         s.cancel_menu_fade(true);
                         if s.anchor.rail_placement().is_horizontal() {
+                            let returning_cal = s.cal_event_box.parent().as_ref()
+                                != Some(s.dock_top_slot.upcast_ref::<Widget>());
                             s.apply_rail_orientation();
+                            if returning_cal {
+                                s.start_cal_fade_in();
+                            }
                         }
                     }
                 }
@@ -5147,6 +5282,15 @@ mod tests {
         let a75 = menu_fade_alpha(0.75);
         assert!(0.0 < a25 && a25 < a50 && a50 < a75 && a75 < 1.0);
         assert!((a50 - 0.5).abs() < 1e-9);
+
+        assert_eq!(cal_return_fade_alpha(-0.5), 0.0);
+        assert_eq!(cal_return_fade_alpha(0.0), 0.0);
+        assert_eq!(cal_return_fade_alpha(1.0), 1.0);
+        assert_eq!(cal_return_fade_alpha(1.5), 1.0);
+        let c25 = cal_return_fade_alpha(0.25);
+        let c50 = cal_return_fade_alpha(0.5);
+        let c75 = cal_return_fade_alpha(0.75);
+        assert!(0.0 < c25 && c25 < c50 && c50 < c75 && c75 < 1.0);
     }
 
     #[test]
@@ -6026,7 +6170,7 @@ mod tests {
                     "first sub-widget reveal must attach a VSync fade tick callback"
                 );
             }
-            let fade_deadline = Instant::now() + Duration::from_millis(MENU_FADE_MS + 350);
+            let fade_deadline = Instant::now() + Duration::from_millis(MENU_FADE_IN_MS + 350);
             while Instant::now() < fade_deadline {
                 flush();
                 if state.borrow().menu_fade_tick.is_none()
@@ -6055,10 +6199,73 @@ mod tests {
                     "switching between open sub-widgets must not re-zero menu_pane opacity"
                 );
             }
+
+            // Closing the open sub-widget smoothly fades menu_pane out toward 0.0 while
+            // retracting, then restores Calendar cleanly above the selector at full opacity.
+            rail_timer.emit_clicked();
+            {
+                let st = state.borrow();
+                assert_eq!(st.active_panel, None);
+                assert!(
+                    st.menu_fade_tick.is_some(),
+                    "closing an open sub-widget must start a VSync fade-out tick callback"
+                );
+            }
+            let mut min_close_opacity = 1.0_f64;
+            let close_deadline = Instant::now()
+                + Duration::from_millis(u64::from(MENU_SLIDE_MS) + CAL_RETURN_FADE_MS + 450);
+            while Instant::now() < close_deadline {
+                flush();
+                let (op, done) = {
+                    let st = state.borrow();
+                    let still_revealing = st.menu_revealer.is_child_revealed();
+                    let op = if still_revealing {
+                        st.menu_pane.opacity()
+                    } else {
+                        min_close_opacity
+                    };
+                    let done = !still_revealing
+                        && st.menu_fade_tick.is_none()
+                        && st.menu_fade_watchdog.is_none()
+                        && st.cal_fade_tick.is_none()
+                        && st.cal_fade_watchdog.is_none();
+                    (op, done)
+                };
+                if op < min_close_opacity {
+                    min_close_opacity = op;
+                }
+                if done {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(12));
+            }
+            {
+                let st = state.borrow();
+                assert!(
+                    min_close_opacity < 0.1,
+                    "sub-widget must fade away toward 0.0 while closing (min observed={min_close_opacity})"
+                );
+                assert_eq!(
+                    st.cal_event_box.parent().as_ref(),
+                    Some(st.dock_top_slot.upcast_ref::<gtk::Widget>()),
+                    "calendar must return above horizontal selector after fade-out retract"
+                );
+                assert!(
+                    (st.cal_event_box.opacity() - 1.0).abs() < 1e-6,
+                    "returning calendar must finish at full opacity (got {})",
+                    st.cal_event_box.opacity()
+                );
+                assert!(
+                    (st.menu_pane.opacity() - 1.0).abs() < 1e-6,
+                    "detached menu pane must reset cleanly to full opacity (got {})",
+                    st.menu_pane.opacity()
+                );
+            }
             settings.set_gtk_enable_animations(false);
             state.borrow_mut().reset_transient_submenus_instant();
             flush();
             assert!((state.borrow().menu_pane.opacity() - 1.0).abs() < 1e-6);
+            assert!((state.borrow().cal_event_box.opacity() - 1.0).abs() < 1e-6);
             let _ = footer_plans;
         }
 

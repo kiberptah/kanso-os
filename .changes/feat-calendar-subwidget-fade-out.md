@@ -1,0 +1,1 @@
+- Added a VSync-locked `190ms` smoothstep fade-out transition when closing an open `kanso-calendar` sub-widget (`Plans` / `Timer` / `Zones`), plus a smooth `130ms` ease-out fade-in when the Calendar returns above the horizontal selector on vertical taskbars, reversing cleanly if re-opened mid-retract and snapping immediately when animations are disabled.
