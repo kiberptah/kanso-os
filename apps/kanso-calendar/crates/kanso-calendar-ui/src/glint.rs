@@ -449,7 +449,7 @@ fn query_theme_palette(widget: &Widget) -> GlintPalette {
     let accent_rgb = sc
         .lookup_color("kanso_accent")
         .map(|c| (c.red(), c.green(), c.blue()))
-        .unwrap_or((0.43, 0.47, 0.78));
+        .unwrap_or((0.894, 0.894, 0.906));
 
     compute_glint_palette(is_light, accent_rgb)
 }

@@ -14,7 +14,7 @@ use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, DrawingArea, Entry, EventBox, IconSize, IconTheme, Image, Label,
     Orientation, Overlay, PolicyType, ProgressBar, Revealer, RevealerTransitionType,
-    ScrolledWindow, Separator, StateFlags, Window, WindowType,
+    ScrolledWindow, StateFlags, Widget, Window, WindowType,
 };
 use kanso_notifications_core::config::NotificationsConfig;
 use kanso_notifications_core::desktop::DesktopAppIndex;
@@ -33,7 +33,7 @@ use kanso_notifications_core::taskbar::{
     resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState,
     SurfaceRect, TaskbarEdge, TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
 };
-use kanso_ui::{self as ui, Action};
+use kanso_ui::{self as ui, Action, Toggle};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -53,7 +53,7 @@ const CENTER_TOOLTIP_DELAY_MS: u64 = 600;
 const UNDO_BAR_TIMEOUT_MS: u64 = 4000;
 const CENTER_TICK_INTERVAL_SECS: u32 = 30;
 const TOAST_HOVER_GUARD_INTERVAL_MS: u64 = 250;
-const GROUP_CHILD_INDENT_PX: i32 = 14;
+const GROUP_CHILD_INDENT_PX: i32 = ui::GAP;
 const GROUP_REVEAL_DURATION_MS: u32 = 267;
 const CENTER_RESIZE_DURATION_MS: u32 = 240;
 const UNDO_RESIZE_DURATION_MS: u32 = 213;
@@ -78,22 +78,64 @@ enum CenterNavItem {
     Archived(u32),
 }
 
+struct BuiltCard {
+    outer: GtkBox,
+    event_box: EventBox,
+    card: GtkBox,
+    expand_btn: Option<Button>,
+    reply_entry: Option<Entry>,
+    time_tracker: Option<(u64, Label)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    KeepOrBest,
+    FeedOrFallback,
+    AfterClearActive,
+    AfterClearArchive,
+    AfterUndoHide,
+    AfterInhibitResume,
+    ExpandButton(u32),
+    AfterViewSwitch,
+}
+
+struct GroupChildCard {
+    id: u32,
+    mark_widget: Widget,
+    focus_widget: Widget,
+    card: GtkBox,
+    expand_btn: Option<Button>,
+    reply_entry: Option<Entry>,
+}
+
 enum FeedEntry {
     Single {
         item: CenterNavItem,
+        mark_widget: Widget,
+        focus_widget: Widget,
         card: GtkBox,
+        expand_btn: Option<Button>,
+        reply_entry: Option<Entry>,
     },
     Group {
         group_key: String,
+        display_app_name: String,
+        total_count: usize,
         more_count: usize,
+        header_mark: Widget,
+        header_focus: Widget,
         header_card: GtkBox,
         header_chevron: Image,
         first_id: u32,
+        first_mark: Widget,
+        first_focus: Widget,
         first_card: GtkBox,
+        first_expand_btn: Option<Button>,
+        first_reply_entry: Option<Entry>,
         rest_revealer: Revealer,
         rest_box: GtkBox,
-        rest_items: Vec<(u32, GtkBox)>,
-        toggle_card: GtkBox,
+        rest_items: Vec<GroupChildCard>,
+        toggle_btn: Button,
         toggle_icon: Image,
         toggle_label: Label,
     },
@@ -142,12 +184,11 @@ struct DaemonState {
     center_count_pill: Label,
     center_archive_btn: Button,
     center_archive_count_lbl: Label,
-    center_footer_sep: Separator,
     center_footer: GtkBox,
     center_footer_archive_row: GtkBox,
-    center_dnd_btn: Button,
-    center_dnd_icon: Image,
-    center_dnd_lbl: Label,
+    center_footer_back_btn: Button,
+    center_dnd_toggle: Toggle,
+    suppress_dnd_toggle: Rc<Cell<bool>>,
     center_clear_btn: Button,
     center_delete_all_btn: Button,
     inhibit_banner: GtkBox,
@@ -155,6 +196,7 @@ struct DaemonState {
     inhibit_resume_btn: Button,
     undo_bar: GtkBox,
     undo_label: Label,
+    undo_btn: Button,
     undo_bar_timer: Option<glib::SourceId>,
     center_scroll: ScrolledWindow,
     center_feed: GtkBox,
@@ -168,7 +210,11 @@ struct DaemonState {
     session_new_ids: HashSet<u32>,
     feed_entries: Vec<FeedEntry>,
     nav_items: Vec<CenterNavItem>,
-    nav_cards: Vec<GtkBox>,
+    nav_cards: Vec<Option<GtkBox>>,
+    nav_focus_widgets: Vec<Widget>,
+    nav_mark_widgets: Vec<Widget>,
+    nav_reply_entries: Vec<Option<Entry>>,
+    pending_focus_expand_id: Option<u32>,
     live_time_labels: Vec<(u64, Label)>,
     selected_nav: Option<usize>,
     center_tick_timer: Option<glib::SourceId>,
@@ -252,15 +298,22 @@ fn active_monitor_height(output_name: Option<&str>) -> i32 {
     FALLBACK_MONITOR_HEIGHT_PX
 }
 
+fn animations_enabled(widget: &impl WidgetExt) -> bool {
+    widget
+        .settings()
+        .or_else(gtk::Settings::default)
+        .is_none_or(|s| s.is_gtk_enable_animations())
+}
+
 /// Keep the overlay tooltip in this layer surface, including when a toast
 /// overlaps the taskbar. The shared icon still supplies its accessible name.
 fn card_icon(symbol: &str, description: &str, toast: bool) -> Button {
     let (button, image) = ui::icon_button_with_image(symbol, description);
-    image.set_pixel_size(13);
+    image.set_pixel_size(14);
     button.set_tooltip_text(None);
     button.set_focus_on_click(false);
     button.set_can_focus(!toast);
-    button.style_context().add_class("kanso-notif-mini-btn");
+    button.style_context().add_class("ku-compact");
     button
 }
 
@@ -274,7 +327,10 @@ fn compact_action(action: Action) -> Button {
 fn card_action(text: &str, toast: bool) -> Button {
     let button = compact_action(Action::Secondary);
     button.set_can_focus(!toast);
-    let label = ui::label(text, "kanso-caption-strong");
+    if let Some(accessible) = button.accessible() {
+        accessible.set_name(text);
+    }
+    let label = ui::label(text, "kanso-body-medium");
     label.set_ellipsize(EllipsizeMode::End);
     label.set_max_width_chars(1);
     label.set_hexpand(true);
@@ -295,6 +351,11 @@ fn reply_controls(placeholder: &str, toast: bool) -> (Entry, Button) {
     let send = ui::button("Send", Action::Primary);
     send.set_focus_on_click(false);
     send.set_can_focus(!toast);
+    send.set_sensitive(false);
+    let send_clone = send.clone();
+    entry.connect_changed(move |e| {
+        send_clone.set_sensitive(!e.text().trim().is_empty());
+    });
     (entry, send)
 }
 
@@ -325,10 +386,15 @@ fn attach_pointer_cursor(widget: &EventBox) {
         }
         glib::Propagation::Proceed
     });
-    widget.connect_state_flags_changed(|w, _| {
+    widget.connect_state_flags_changed(|w, old| {
         let flags = w.state_flags();
-        if flags.contains(StateFlags::PRELIGHT) {
-            set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
+        if !w.is_sensitive() || (old ^ flags).contains(StateFlags::INSENSITIVE) {
+            set_widget_cursor(
+                w,
+                (w.is_sensitive() && flags.contains(StateFlags::PRELIGHT)).then_some("pointer"),
+            );
+        } else if flags.contains(StateFlags::PRELIGHT) {
+            set_widget_cursor(w, Some("pointer"));
         }
     });
     widget.connect_hide(|w| {
@@ -610,6 +676,35 @@ fn attach_hover_class(event_box: &EventBox, target: &GtkBox) {
     }
 }
 
+/// Computes `margin_start` for an `Align::Start` overlay tooltip label inside a frame of
+/// width `frame_w`, given physical left-edge coordinates `(bx, bw)` from `translate_coordinates`.
+/// In RTL layouts `Align::Start` anchors the label's right edge to `frame_w - margin_start`,
+/// so physical coordinates are converted back to start-edge margins without mirroring drift.
+fn compute_overlay_tooltip_margin_start(
+    bx: i32,
+    bw: i32,
+    tip_w: i32,
+    frame_w: i32,
+    rtl: bool,
+    prefer_inward_beside: bool,
+) -> i32 {
+    let max_left = (frame_w - tip_w - 8).max(8);
+    let left_x = if prefer_inward_beside {
+        if rtl {
+            (bx + bw + 8).clamp(8, max_left)
+        } else {
+            (bx - tip_w - 8).clamp(8, max_left)
+        }
+    } else {
+        (bx + (bw - tip_w) / 2).clamp(8, max_left)
+    };
+    if rtl {
+        (frame_w - (left_x + tip_w)).max(0)
+    } else {
+        left_x
+    }
+}
+
 /// Attaches a strictly in-window `GtkOverlay` hover tooltip pill to a Notification Center
 /// widget so tooltips are mathematically clamped inside `center_frame` and can never clip
 /// underneath `sfwbar` on any taskbar edge or compositor layer.
@@ -677,12 +772,14 @@ where
                         .max(s.config.center_width_px);
                     let fh = s.center_frame.allocated_height().max(1);
 
-                    let margin_x = (bx + (bw - tip_w) / 2).clamp(8, (fw - tip_w - 8).max(8));
-                    let below_y = by + bh + 6;
+                    let rtl = s.center_frame.direction() == gtk::TextDirection::Rtl;
+                    let margin_x =
+                        compute_overlay_tooltip_margin_start(bx, bw, tip_w, fw, rtl, false);
+                    let below_y = by + bh + 8;
                     let margin_y = if below_y + tip_h <= fh - 8 {
                         below_y
                     } else {
-                        (by - tip_h - 6).max(8)
+                        (by - tip_h - 8).max(8)
                     };
                     s.center_tooltip_lbl.set_margin_start(margin_x);
                     s.center_tooltip_lbl.set_margin_top(margin_y);
@@ -776,6 +873,7 @@ where
                         .map_or((0, 0), |l| l.pixel_size());
                     let tip_w = nat.width.max(lw + 22).max(24);
                     let tip_h = nat.height.max(lh + 10).max(20);
+                    let bw = anchor_clone.allocated_width().max(1);
                     let bh = anchor_clone.allocated_height().max(1);
                     let fw = s
                         .toast_stack_box
@@ -783,9 +881,11 @@ where
                         .max(s.config.toast_width_px);
                     let fh = s.toast_stack_box.allocated_height().max(1);
 
-                    // Prefer placing neatly to the left of the close button so it stays inside the toast.
-                    let margin_x = (bx - tip_w - 6).clamp(8, (fw - tip_w - 8).max(8));
-                    let margin_y = (by + (bh - tip_h) / 2).clamp(6, (fh - tip_h - 6).max(6));
+                    // Prefer placing inward beside the close button so it stays inside the toast in LTR and RTL.
+                    let rtl = s.toast_stack_box.direction() == gtk::TextDirection::Rtl;
+                    let margin_x =
+                        compute_overlay_tooltip_margin_start(bx, bw, tip_w, fw, rtl, true);
+                    let margin_y = (by + (bh - tip_h) / 2).clamp(8, (fh - tip_h - 8).max(8));
                     s.toast_tooltip_lbl.set_margin_start(margin_x);
                     s.toast_tooltip_lbl.set_margin_top(margin_y);
                 },
@@ -1322,49 +1422,89 @@ impl DaemonState {
         let prev_item = self
             .selected_nav
             .and_then(|idx| self.nav_items.get(idx).cloned());
-        for card in &self.nav_cards {
-            set_css_class(card, "selected", false);
+        for mark_w in &self.nav_mark_widgets {
+            ui::focus::set_side_mark_active(mark_w, false);
+        }
+        for card in self.nav_cards.iter().flatten() {
+            set_css_class(card, "kb-focused", false);
         }
 
         let mut items = Vec::new();
         let mut cards = Vec::new();
+        let mut focus_widgets = Vec::new();
+        let mut mark_widgets = Vec::new();
+        let mut reply_entries = Vec::new();
+
         for entry in &self.feed_entries {
             match entry {
-                FeedEntry::Single { item, card } => {
+                FeedEntry::Single {
+                    item,
+                    mark_widget,
+                    focus_widget,
+                    card,
+                    reply_entry,
+                    ..
+                } => {
                     items.push(item.clone());
-                    cards.push(card.clone());
+                    cards.push(Some(card.clone()));
+                    focus_widgets.push(focus_widget.clone());
+                    mark_widgets.push(mark_widget.clone());
+                    reply_entries.push(reply_entry.clone());
                 }
                 FeedEntry::Group {
                     group_key,
+                    header_mark,
+                    header_focus,
                     header_card,
                     first_id,
+                    first_mark,
+                    first_focus,
                     first_card,
+                    first_reply_entry,
                     rest_items,
-                    toggle_card,
+                    toggle_btn,
                     ..
                 } => {
                     items.push(CenterNavItem::GroupHeader {
                         group_key: group_key.clone(),
                     });
-                    cards.push(header_card.clone());
+                    cards.push(Some(header_card.clone()));
+                    focus_widgets.push(header_focus.clone());
+                    mark_widgets.push(header_mark.clone());
+                    reply_entries.push(None);
+
                     items.push(CenterNavItem::Single(*first_id));
-                    cards.push(first_card.clone());
+                    cards.push(Some(first_card.clone()));
+                    focus_widgets.push(first_focus.clone());
+                    mark_widgets.push(first_mark.clone());
+                    reply_entries.push(first_reply_entry.clone());
+
                     if self.store.is_group_expanded(group_key) {
-                        for (id, card) in rest_items {
-                            items.push(CenterNavItem::Single(*id));
-                            cards.push(card.clone());
+                        for child in rest_items {
+                            items.push(CenterNavItem::Single(child.id));
+                            cards.push(Some(child.card.clone()));
+                            focus_widgets.push(child.focus_widget.clone());
+                            mark_widgets.push(child.mark_widget.clone());
+                            reply_entries.push(child.reply_entry.clone());
                         }
                     }
+
                     items.push(CenterNavItem::GroupToggle {
                         group_key: group_key.clone(),
                     });
-                    cards.push(toggle_card.clone());
+                    cards.push(None);
+                    focus_widgets.push(toggle_btn.clone().upcast());
+                    mark_widgets.push(toggle_btn.clone().upcast());
+                    reply_entries.push(None);
                 }
             }
         }
 
         self.nav_items = items;
         self.nav_cards = cards;
+        self.nav_focus_widgets = focus_widgets;
+        self.nav_mark_widgets = mark_widgets;
+        self.nav_reply_entries = reply_entries;
 
         if self.nav_items.is_empty() {
             self.selected_nav = None;
@@ -1381,38 +1521,425 @@ impl DaemonState {
             self.selected_nav = Some(idx.min(self.nav_items.len() - 1));
         }
 
-        if let Some(idx) = self.selected_nav {
-            if let Some(card) = self.nav_cards.get(idx) {
-                set_css_class(card, "selected", true);
+        self.sync_feed_focus_visuals();
+    }
+
+    fn sync_feed_focus_visuals(&self) {
+        self.sync_feed_focus_visuals_for(self.center_window.focused_widget().as_ref());
+    }
+
+    fn sync_feed_focus_visuals_for(&self, focused: Option<&Widget>) {
+        let show_cue = self.center_window.gets_focus_visible();
+        let focused_idx = if show_cue {
+            focused.and_then(|f| self.nav_focus_widgets.iter().position(|w| w == f))
+        } else {
+            None
+        };
+        for (i, mark_w) in self.nav_mark_widgets.iter().enumerate() {
+            let active = focused_idx == Some(i);
+            ui::focus::set_side_mark_active(mark_w, active);
+            if let Some(Some(card)) = self.nav_cards.get(i) {
+                set_css_class(card, "kb-focused", active);
             }
         }
     }
 
-    fn update_selected_nav_in_place(&mut self, next: Option<usize>) {
-        if let Some(old_idx) = self.selected_nav {
-            if let Some(card) = self.nav_cards.get(old_idx) {
-                set_css_class(card, "selected", false);
+    fn scroll_nav_into_view(&self, idx: usize) {
+        let Some(widget) = self.nav_mark_widgets.get(idx) else {
+            return;
+        };
+        if let Some((_, y)) = widget.translate_coordinates(&self.center_feed, 0, 0) {
+            let card_h = widget.allocated_height().max(1);
+            let vadj = self.center_scroll.vadjustment();
+            let page = vadj.page_size();
+            let cur = vadj.value();
+            let top = f64::from(y);
+            let bottom = f64::from(y + card_h);
+            if top < cur {
+                vadj.set_value((top - 8.0).max(vadj.lower()));
+            } else if bottom > cur + page {
+                let target = bottom - page + 8.0;
+                vadj.set_value(target.min((vadj.upper() - page).max(vadj.lower())));
             }
         }
-        self.selected_nav = next;
-        if let Some(new_idx) = next {
-            if let Some(card) = self.nav_cards.get(new_idx) {
-                set_css_class(card, "selected", true);
-                if let Some((_, y)) = card.translate_coordinates(&self.center_feed, 0, 0) {
-                    let card_h = card.allocated_height().max(1);
-                    let vadj = self.center_scroll.vadjustment();
-                    let page = vadj.page_size();
-                    let cur = vadj.value();
-                    let top = f64::from(y);
-                    let bottom = f64::from(y + card_h);
-                    if top < cur {
-                        vadj.set_value((top - 8.0).max(vadj.lower()));
-                    } else if bottom > cur + page {
-                        let target = bottom - page + 8.0;
-                        vadj.set_value(target.min((vadj.upper() - page).max(vadj.lower())));
+    }
+
+    fn focus_nav_index(&mut self, next: usize, reveal_focus: bool) {
+        if next >= self.nav_focus_widgets.len() {
+            return;
+        }
+        self.selected_nav = Some(next);
+        let target = self.nav_focus_widgets[next].clone();
+        target.grab_focus();
+        if reveal_focus {
+            self.center_window.set_focus_visible(true);
+        }
+        self.sync_feed_focus_visuals_for(Some(&target));
+        self.scroll_nav_into_view(next);
+    }
+
+    fn compute_page_nav_target(&self, current: Option<usize>, down: bool) -> Option<usize> {
+        let len = self.nav_items.len();
+        if len == 0 {
+            return None;
+        }
+        let start = match current {
+            Some(i) => i.min(len - 1),
+            None => return Some(if down { 0 } else { len - 1 }),
+        };
+        let page = self.center_scroll.vadjustment().page_size();
+        let start_y = self
+            .nav_mark_widgets
+            .get(start)
+            .and_then(|w| w.translate_coordinates(&self.center_feed, 0, 0))
+            .map(|(_, y)| f64::from(y));
+        if let (Some(sy), true) = (start_y, page > 40.0) {
+            if down {
+                let target_y = sy + page * 0.85;
+                let mut best = (start + 1).min(len - 1);
+                for (i, w) in self.nav_mark_widgets.iter().enumerate().skip(start + 1) {
+                    if let Some((_, y)) = w.translate_coordinates(&self.center_feed, 0, 0) {
+                        best = i;
+                        if f64::from(y) >= target_y {
+                            break;
+                        }
+                    }
+                }
+                return Some(best);
+            } else {
+                let target_y = (sy - page * 0.85).max(0.0);
+                let mut best = start.saturating_sub(1);
+                for i in (0..start).rev() {
+                    if let Some((_, y)) =
+                        self.nav_mark_widgets[i].translate_coordinates(&self.center_feed, 0, 0)
+                    {
+                        best = i;
+                        if f64::from(y) <= target_y {
+                            break;
+                        }
+                    }
+                }
+                return Some(best);
+            }
+        }
+        if down {
+            Some((start + 4).min(len - 1))
+        } else {
+            Some(start.saturating_sub(4))
+        }
+    }
+
+    fn group_key_for_nav_index(&self, idx: usize) -> Option<String> {
+        match self.nav_items.get(idx)? {
+            CenterNavItem::GroupHeader { group_key } | CenterNavItem::GroupToggle { group_key } => {
+                Some(group_key.clone())
+            }
+            CenterNavItem::Single(id) => {
+                for entry in &self.feed_entries {
+                    if let FeedEntry::Group {
+                        group_key,
+                        first_id,
+                        rest_items,
+                        ..
+                    } = entry
+                    {
+                        if first_id == id || rest_items.iter().any(|child| child.id == *id) {
+                            return Some(group_key.clone());
+                        }
+                    }
+                }
+                None
+            }
+            CenterNavItem::Archived(_) => None,
+        }
+    }
+
+    fn expanded_group_for_escape(&self) -> Option<String> {
+        if self.view_mode != CenterViewMode::Active {
+            return None;
+        }
+        if let Some(focused) = self.center_window.focused_widget() {
+            for entry in &self.feed_entries {
+                if let FeedEntry::Group {
+                    group_key,
+                    header_focus,
+                    first_focus,
+                    rest_revealer,
+                    toggle_btn,
+                    ..
+                } = entry
+                {
+                    if !self.store.is_group_expanded(group_key) {
+                        continue;
+                    }
+                    if focused == *header_focus
+                        || focused == *first_focus
+                        || focused == *toggle_btn.upcast_ref::<Widget>()
+                        || focused.is_ancestor(header_focus)
+                        || focused.is_ancestor(first_focus)
+                        || focused.is_ancestor(rest_revealer)
+                    {
+                        return Some(group_key.clone());
                     }
                 }
             }
+        }
+        if let Some(idx) = self.selected_nav {
+            if let Some(gk) = self.group_key_for_nav_index(idx) {
+                if self.store.is_group_expanded(&gk) {
+                    return Some(gk);
+                }
+            }
+        }
+        for entry in &self.feed_entries {
+            if let FeedEntry::Group { group_key, .. } = entry {
+                if self.store.is_group_expanded(group_key) {
+                    return Some(group_key.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn is_widget_focus_usable(&self, w: &Widget) -> bool {
+        if !w.is_visible() || !w.is_sensitive() || !w.can_focus() {
+            return false;
+        }
+        if !w.is_ancestor(&self.center_frame) {
+            return false;
+        }
+        let mut cur = w.parent();
+        while let Some(parent) = cur {
+            if !parent.is_visible() || !parent.is_sensitive() {
+                return false;
+            }
+            if let Some(rev) = parent.downcast_ref::<Revealer>() {
+                if !rev.reveals_child() {
+                    return false;
+                }
+            }
+            if parent == *self.center_frame.upcast_ref::<Widget>() {
+                break;
+            }
+            cur = parent.parent();
+        }
+        true
+    }
+
+    fn keyboard_focus_stops(&self) -> Vec<Widget> {
+        let mut stops = Vec::with_capacity(6);
+        let push_usable = |stops: &mut Vec<Widget>, w: &Widget| {
+            if self.is_widget_focus_usable(w) {
+                stops.push(w.clone());
+            }
+        };
+
+        // 1. Header
+        match self.view_mode {
+            CenterViewMode::Active => {
+                push_usable(&mut stops, self.center_dnd_toggle.button().upcast_ref());
+                push_usable(&mut stops, self.center_clear_btn.upcast_ref());
+            }
+            CenterViewMode::Archive => {
+                push_usable(&mut stops, self.center_back_btn.upcast_ref());
+                push_usable(&mut stops, self.center_delete_all_btn.upcast_ref());
+            }
+        }
+
+        // 2. Inhibitor banner
+        if self.inhibit_banner.is_visible() {
+            push_usable(&mut stops, self.inhibit_resume_btn.upcast_ref());
+        }
+
+        // 3. Feed (one Tab stop per list)
+        if self.center_scroll.is_visible() && !self.nav_focus_widgets.is_empty() {
+            let idx = self
+                .selected_nav
+                .filter(|&i| i < self.nav_focus_widgets.len())
+                .unwrap_or(0);
+            if let Some(target) = self.nav_focus_widgets.get(idx) {
+                push_usable(&mut stops, target);
+            }
+        }
+
+        // 4. Undo bar
+        if self.undo_bar.is_visible() {
+            push_usable(&mut stops, self.undo_btn.upcast_ref());
+        }
+
+        // 5. Footer
+        if self.center_footer.is_visible() {
+            match self.view_mode {
+                CenterViewMode::Active => {
+                    if self.config.archive_enabled {
+                        push_usable(&mut stops, self.center_archive_btn.upcast_ref());
+                    }
+                }
+                CenterViewMode::Archive => {
+                    if self.center_footer_archive_row.is_visible() {
+                        push_usable(&mut stops, self.center_footer_back_btn.upcast_ref());
+                    }
+                }
+            }
+        }
+
+        stops
+    }
+
+    fn advance_keyboard_focus(&mut self, backward: bool) {
+        let stops = self.keyboard_focus_stops();
+        if stops.is_empty() {
+            return;
+        }
+        let current = self.center_window.focused_widget();
+        let current_idx = current.as_ref().and_then(|focused| {
+            stops.iter().position(|stop| {
+                if stop == focused {
+                    return true;
+                }
+                // Treat any widget inside center_feed as belonging to the Feed stop.
+                stop.is_ancestor(&self.center_feed) && focused.is_ancestor(&self.center_feed)
+            })
+        });
+
+        let next_idx = match current_idx {
+            Some(i) if backward => (i + stops.len() - 1) % stops.len(),
+            Some(i) => (i + 1) % stops.len(),
+            None if backward => stops.len() - 1,
+            None => 0,
+        };
+        let target = stops[next_idx].clone();
+        if let Some(nav_idx) = self.nav_focus_widgets.iter().position(|w| w == &target) {
+            self.selected_nav = Some(nav_idx);
+            self.scroll_nav_into_view(nav_idx);
+        }
+        target.grab_focus();
+        self.center_window.set_focus_visible(true);
+        self.sync_feed_focus_visuals_for(Some(&target));
+    }
+
+    fn find_expand_button(&self, id: u32) -> Option<Button> {
+        for entry in &self.feed_entries {
+            match entry {
+                FeedEntry::Single {
+                    item: CenterNavItem::Single(cid) | CenterNavItem::Archived(cid),
+                    expand_btn,
+                    ..
+                } if *cid == id => return expand_btn.clone(),
+                FeedEntry::Group {
+                    first_id,
+                    first_expand_btn,
+                    rest_items,
+                    ..
+                } => {
+                    if *first_id == id {
+                        return first_expand_btn.clone();
+                    }
+                    for child in rest_items {
+                        if child.id == id {
+                            return child.expand_btn.clone();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn find_nav_index_for_card_id(&self, id: u32) -> Option<usize> {
+        self.nav_items.iter().position(|item| {
+            matches!(item, CenterNavItem::Single(cid) | CenterNavItem::Archived(cid) if *cid == id)
+        })
+    }
+
+    fn recover_focus(&mut self, target: FocusTarget, restore_focus_visible: bool) {
+        if !self.store.is_center_visible() {
+            return;
+        }
+        let chosen: Option<Widget> = match target {
+            FocusTarget::KeepOrBest => {
+                if let Some(cur) = self.center_window.focused_widget() {
+                    if self.is_widget_focus_usable(&cur) {
+                        self.sync_feed_focus_visuals_for(Some(&cur));
+                        return;
+                    }
+                }
+                self.pick_fallback_focus(FocusTarget::FeedOrFallback)
+            }
+            FocusTarget::ExpandButton(id) => self
+                .find_expand_button(id)
+                .map(|b| b.upcast::<Widget>())
+                .filter(|w| self.is_widget_focus_usable(w))
+                .or_else(|| {
+                    self.find_nav_index_for_card_id(id)
+                        .and_then(|idx| self.nav_focus_widgets.get(idx).cloned())
+                        .filter(|w| self.is_widget_focus_usable(w))
+                })
+                .or_else(|| self.pick_fallback_focus(FocusTarget::FeedOrFallback)),
+            other => self.pick_fallback_focus(other),
+        };
+
+        if let Some(widget) = chosen {
+            if let Some(nav_idx) = self.nav_focus_widgets.iter().position(|w| w == &widget) {
+                self.selected_nav = Some(nav_idx);
+                self.scroll_nav_into_view(nav_idx);
+            }
+            widget.grab_focus();
+            if restore_focus_visible {
+                self.center_window.set_focus_visible(true);
+            }
+            self.sync_feed_focus_visuals_for(Some(&widget));
+        } else {
+            self.center_window.set_focus(Widget::NONE);
+            self.sync_feed_focus_visuals_for(None);
+        }
+    }
+
+    fn pick_fallback_focus(&self, target: FocusTarget) -> Option<Widget> {
+        let usable = |w: &Widget| self.is_widget_focus_usable(w).then(|| w.clone());
+        let feed_target = || {
+            if !self.center_scroll.is_visible() || self.nav_focus_widgets.is_empty() {
+                return None;
+            }
+            let idx = self
+                .selected_nav
+                .filter(|&i| i < self.nav_focus_widgets.len())
+                .unwrap_or(0);
+            self.nav_focus_widgets
+                .get(idx)
+                .and_then(|w| self.is_widget_focus_usable(w).then(|| w.clone()))
+        };
+        let first_stop = || self.keyboard_focus_stops().into_iter().next();
+
+        match target {
+            FocusTarget::AfterClearActive => usable(self.undo_btn.upcast_ref())
+                .or_else(|| usable(self.center_archive_btn.upcast_ref()))
+                .or_else(|| usable(self.center_dnd_toggle.button().upcast_ref()))
+                .or_else(first_stop),
+            FocusTarget::AfterClearArchive => usable(self.center_back_btn.upcast_ref())
+                .or_else(|| usable(self.center_footer_back_btn.upcast_ref()))
+                .or_else(first_stop),
+            FocusTarget::AfterUndoHide => usable(self.center_archive_btn.upcast_ref())
+                .or_else(feed_target)
+                .or_else(|| usable(self.center_dnd_toggle.button().upcast_ref()))
+                .or_else(first_stop),
+            FocusTarget::AfterInhibitResume => feed_target()
+                .or_else(|| usable(self.center_dnd_toggle.button().upcast_ref()))
+                .or_else(first_stop),
+            FocusTarget::FeedOrFallback
+            | FocusTarget::KeepOrBest
+            | FocusTarget::ExpandButton(_) => feed_target().or_else(|| match self.view_mode {
+                CenterViewMode::Active => self.pick_fallback_focus(FocusTarget::AfterClearActive),
+                CenterViewMode::Archive => self.pick_fallback_focus(FocusTarget::AfterClearArchive),
+            }),
+            FocusTarget::AfterViewSwitch => feed_target()
+                .or_else(|| match self.view_mode {
+                    CenterViewMode::Archive => usable(self.center_back_btn.upcast_ref()),
+                    CenterViewMode::Active => usable(self.center_archive_btn.upcast_ref())
+                        .or_else(|| usable(self.center_dnd_toggle.button().upcast_ref())),
+                })
+                .or_else(first_stop),
         }
     }
 
@@ -1425,7 +1952,7 @@ impl DaemonState {
     }
 
     fn clear_center_cards_hover(&self) {
-        for card in &self.nav_cards {
+        for card in self.nav_cards.iter().flatten() {
             clear_card_hover_visuals(card);
         }
     }
@@ -1578,10 +2105,9 @@ impl DaemonState {
             apply_extruded_classes(
                 self.center_frame.upcast_ref(),
                 &self.center_window,
-                ExtrudeSeam::from(self.anchor.edge),
-                self.anchor.is_extruded(),
-                !self.anchor.is_extruded(),
+                &self.anchor,
             );
+            self.extrude_anim.set_anchor_geometry(&self.anchor);
             reload_provider(&self.provider, &self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::set_layer(
@@ -1593,6 +2119,7 @@ impl DaemonState {
             self.last_backdrop_input_shape = None;
         } else if new_anchor != self.anchor {
             self.anchor = new_anchor;
+            self.extrude_anim.set_anchor_geometry(&self.anchor);
             if layer_shell::is_supported() {
                 layer_shell::apply_anchor_geometry(&self.center_window, &self.anchor);
             }
@@ -1681,28 +2208,40 @@ impl DaemonState {
                     self.center_count_pill.hide();
                 }
 
-                self.center_dnd_btn.show_all();
-                set_css_class(&self.center_dnd_btn, "active", snap.dnd);
-                if snap.dnd {
-                    self.center_dnd_icon.set_from_icon_name(
-                        Some("notifications-disabled-symbolic"),
-                        IconSize::Menu,
-                    );
-                    self.center_dnd_lbl.set_text("Muted");
-                } else {
-                    self.center_dnd_icon.set_from_icon_name(
-                        Some("preferences-system-notifications-symbolic"),
-                        IconSize::Menu,
-                    );
-                    self.center_dnd_lbl.set_text("Mute");
+                self.center_dnd_toggle.widget().show_all();
+                if self.center_dnd_toggle.is_active() != snap.dnd {
+                    let prev = self.suppress_dnd_toggle.replace(true);
+                    self.center_dnd_toggle.set_active(snap.dnd);
+                    self.suppress_dnd_toggle.set(prev);
+                }
+                if let Some(a) = self.center_dnd_toggle.button().accessible() {
+                    a.set_name(if snap.dnd {
+                        "Unmute notifications"
+                    } else {
+                        "Mute notifications"
+                    });
                 }
 
+                ui::set_action(
+                    &self.center_clear_btn,
+                    if archive_enabled {
+                        Action::Quiet
+                    } else {
+                        Action::Destructive
+                    },
+                );
+                if let Some(a) = self.center_clear_btn.accessible() {
+                    a.set_name(if archive_enabled {
+                        "Archive all notifications"
+                    } else {
+                        "Clear all permanently"
+                    });
+                }
                 self.center_clear_btn.show();
                 self.center_clear_btn.set_sensitive(snap.total_count > 0);
                 self.center_delete_all_btn.hide();
 
                 if archive_enabled {
-                    self.center_footer_sep.show();
                     self.center_footer.show();
                     self.center_footer_archive_row.hide();
                     self.center_archive_btn.show_all();
@@ -1713,9 +2252,14 @@ impl DaemonState {
                     } else {
                         self.center_archive_count_lbl.hide();
                     }
-                    set_css_class(&self.center_archive_btn, "active", false);
+                    if let Some(a) = self.center_archive_btn.accessible() {
+                        if snap.archive_count > 0 {
+                            a.set_name(&format!("Archived notifications ({})", snap.archive_count));
+                        } else {
+                            a.set_name("Archived notifications");
+                        }
+                    }
                 } else {
-                    self.center_footer_sep.hide();
                     self.center_footer.hide();
                 }
 
@@ -1770,13 +2314,12 @@ impl DaemonState {
                     self.center_count_pill.hide();
                 }
 
-                self.center_dnd_btn.hide();
+                self.center_dnd_toggle.widget().hide();
                 self.center_clear_btn.hide();
                 self.center_delete_all_btn.show();
                 self.center_delete_all_btn
                     .set_sensitive(snap.archive_count > 0);
                 self.inhibit_banner.hide();
-                self.center_footer_sep.show();
                 self.center_footer.show();
                 self.center_archive_btn.hide();
                 self.center_footer_archive_row.show_all();
@@ -1875,6 +2418,9 @@ impl DaemonState {
             s.apply_anchors(false);
             s.update_backdrop_input_region(true);
             s.publish_extruded_state(true, None);
+            s.center_window.set_focus(Widget::NONE);
+            s.center_window.set_focus_visible(false);
+            s.sync_feed_focus_visuals_for(None);
             s.publish_state();
         }
         start_center_tick_timer(state_rc);
@@ -1922,15 +2468,19 @@ impl DaemonState {
         self.last_backdrop_input_shape = None;
         self.publish_state();
 
-        if self.center_window.is_visible() && self.center_window.is_mapped() {
+        if self.center_window.is_visible()
+            && self.center_window.is_mapped()
+            && animations_enabled(&self.center_window)
+        {
             let weak = self.self_weak.clone();
             self.extrude_anim
                 .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
                     if !opened {
                         if let Some(rc) = weak.upgrade() {
-                            let mut s = rc.borrow_mut();
-                            if !s.store.is_center_visible() {
-                                s.finish_hide_center();
+                            if let Ok(mut s) = rc.try_borrow_mut() {
+                                if !s.store.is_center_visible() {
+                                    s.finish_hide_center();
+                                }
                             }
                         }
                     }
@@ -2006,7 +2556,9 @@ fn show_undo_bar(state_rc: &Rc<RefCell<DaemonState>>, archived_count: usize) {
             format!("Archived {archived_count} notifications")
         };
         s.undo_label.set_text(&msg);
+        s.undo_bar.set_no_show_all(false);
         s.undo_bar.show_all();
+        s.undo_bar.set_no_show_all(true);
         let weak = Rc::downgrade(state_rc);
         s.undo_bar_timer = Some(glib::timeout_add_local_once(
             Duration::from_millis(UNDO_BAR_TIMEOUT_MS),
@@ -2015,12 +2567,20 @@ fn show_undo_bar(state_rc: &Rc<RefCell<DaemonState>>, archived_count: usize) {
                     let hide_from_h = {
                         let mut st = rc.borrow_mut();
                         st.undo_bar_timer = None;
+                        let had_undo_focus = st
+                            .center_window
+                            .focused_widget()
+                            .is_some_and(|w| w.is_ancestor(&st.undo_bar));
+                        let had_focus_visible = st.center_window.gets_focus_visible();
                         let h = if st.store.is_center_visible() && st.center_window.is_mapped() {
                             st.center_window.allocated_height()
                         } else {
                             0
                         };
                         st.undo_bar.hide();
+                        if had_undo_focus {
+                            st.recover_focus(FocusTarget::AfterUndoHide, had_focus_visible);
+                        }
                         h
                     };
                     if hide_from_h > 1 {
@@ -2096,7 +2656,12 @@ fn animate_center_height(
             (win_h, non_body, empty_h, empty_h)
         };
 
-        if (target_win_h - from_win_h).abs() <= 1 || duration_ms == 0 {
+        let effective_duration_ms = if animations_enabled(&s.center_window) {
+            duration_ms
+        } else {
+            0
+        };
+        if (target_win_h - from_win_h).abs() <= 1 || effective_duration_ms == 0 {
             if scroll_mode {
                 lock_scroll_height(&s.center_scroll, target_body_h);
             } else {
@@ -2748,16 +3313,52 @@ fn undo_last_archive_action(state_rc: &Rc<RefCell<DaemonState>>) {
     if restored.is_empty() {
         return;
     }
-    {
+    let (had_undo_focus, had_focus_visible) = {
         let mut s = state_rc.borrow_mut();
+        let had_undo = s
+            .center_window
+            .focused_widget()
+            .is_some_and(|w| w.is_ancestor(&s.undo_bar));
+        let had_vis = s.center_window.gets_focus_visible();
         s.view_mode = CenterViewMode::Active;
         s.hide_undo_bar();
-    }
+        (had_undo, had_vis)
+    };
     schedule_persist_history(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
+        if had_undo_focus {
+            state_rc
+                .borrow_mut()
+                .recover_focus(FocusTarget::FeedOrFallback, had_focus_visible);
+        }
     }
     state_rc.borrow_mut().publish_state();
+}
+
+fn switch_center_view(state_rc: &Rc<RefCell<DaemonState>>, target_mode: CenterViewMode) {
+    let (changed, had_focus, had_focus_visible) = {
+        let mut s = state_rc.borrow_mut();
+        if s.view_mode == target_mode {
+            return;
+        }
+        let had_focus = s.center_window.focused_widget().is_some();
+        let had_vis = s.center_window.gets_focus_visible();
+        s.view_mode = target_mode;
+        s.selected_nav = None;
+        if target_mode == CenterViewMode::Archive {
+            s.hide_undo_bar();
+        }
+        (true, had_focus, had_vis)
+    };
+    if changed {
+        rebuild_center_feed(state_rc);
+        if had_focus || had_focus_visible {
+            state_rc
+                .borrow_mut()
+                .recover_focus(FocusTarget::AfterViewSwitch, had_focus_visible);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2772,14 +3373,14 @@ fn build_notification_card(
     rec: &NotificationRecord,
     surface: CardSurface,
     in_group: bool,
-    selected: bool,
-) -> (GtkBox, GtkBox, Option<(u64, Label)>) {
+) -> BuiltCard {
     let id = rec.id;
     let is_toast = surface == CardSurface::Toast;
     let is_archive = surface == CardSurface::ArchiveCenter;
+    let archive_enabled = state_rc.borrow().config.archive_enabled;
     let has_default_action = !is_archive && !rec.restored_from_disk && rec.has_default_action;
     let is_restored_active = surface == CardSurface::ActiveCenter && rec.restored_from_disk;
-    let is_clickable = has_default_action || is_restored_active;
+    let is_clickable = has_default_action || is_restored_active || is_toast;
     let is_new_this_open =
         surface == CardSurface::ActiveCenter && state_rc.borrow().session_new_ids.contains(&id);
 
@@ -2796,15 +3397,34 @@ fn build_notification_card(
     } else {
         outer.set_hexpand(true);
         outer.set_halign(Align::Fill);
+        ui::focus::side_mark(&outer);
     }
 
     let event_box = EventBox::new();
     event_box.set_above_child(false);
+    event_box.set_can_focus(!is_toast);
+    event_box.set_focus_on_click(false);
+    event_box
+        .style_context()
+        .add_class("kanso-notif-focus-target");
     event_box.add_events(
         EventMask::BUTTON_PRESS_MASK | EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK,
     );
+    if let Some(a) = event_box.accessible() {
+        let urgent_prefix = if !is_archive && rec.hints.urgency == Urgency::Critical {
+            "Urgent — "
+        } else {
+            ""
+        };
+        let label = if rec.summary.is_empty() {
+            format!("{urgent_prefix}{}", rec.display_app_name)
+        } else {
+            format!("{urgent_prefix}{}: {}", rec.display_app_name, rec.summary)
+        };
+        a.set_name(&label);
+    }
 
-    let card = GtkBox::new(Orientation::Vertical, 6);
+    let card = GtkBox::new(Orientation::Vertical, 8);
     card.style_context().add_class(if is_toast {
         "kanso-notif-toast-card"
     } else {
@@ -2819,16 +3439,13 @@ fn build_notification_card(
             Urgency::Normal => {}
         }
     }
-    if selected {
-        card.style_context().add_class("selected");
-    }
     if is_clickable {
         card.style_context().add_class("clickable");
     }
 
-    // 1. Compact Header Strip: [app icon] [app name] [urgent tag] --- [relative time] [↩?] [X]
-    let header = GtkBox::new(Orientation::Horizontal, 6);
-    let app_icon_img = build_app_icon_image(&rec.app_icon, 15);
+    // 1. Compact Header Strip: [app icon] [app name] [urgent tag] ... [dot/earlier] [time] [ring?] [↩?] [X]
+    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let app_icon_img = build_app_icon_image(&rec.app_icon, 16);
 
     let app_label = Label::new(Some(&rec.display_app_name));
     app_label.set_halign(Align::Start);
@@ -2841,68 +3458,39 @@ fn build_notification_card(
     } else {
         app_label.set_max_width_chars(24);
     }
-    app_label.style_context().add_class("kanso-micro-strong");
-    app_label.style_context().add_class("kanso-notif-app-name");
+    app_label.style_context().add_class("kanso-caption-strong");
+    app_label.style_context().add_class("ku-muted");
 
     header.pack_start(&app_icon_img, false, false, 0);
     header.pack_start(&app_label, !is_toast, !is_toast, 0);
 
     if !is_archive && rec.hints.urgency == Urgency::Critical {
-        let urgent_tag = Label::new(Some("Urgent"));
-        urgent_tag.style_context().add_class("kanso-overline");
-        urgent_tag
+        let urgent_box = GtkBox::new(Orientation::Horizontal, 4);
+        urgent_box.set_valign(Align::Center);
+        urgent_box
             .style_context()
             .add_class("kanso-notif-urgent-tag");
-        header.pack_start(&urgent_tag, false, false, 2);
-    }
-
-    let spacer = GtkBox::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    header.pack_start(&spacer, true, true, 0);
-
-    if is_new_this_open {
-        let dot = GtkBox::new(Orientation::Horizontal, 0);
-        dot.set_size_request(6, 6);
-        dot.set_valign(Align::Center);
-        dot.style_context().add_class("kanso-notif-unread-dot");
-        header.pack_start(&dot, false, false, 2);
-    } else if is_restored_active {
-        let earlier = Label::new(Some("Earlier ·"));
-        earlier.style_context().add_class("kanso-micro");
-        earlier
-            .style_context()
-            .add_class("kanso-notif-restored-tag");
-        header.pack_start(&earlier, false, false, 1);
-    }
-
-    let time_str = if is_toast {
-        "now".to_string()
-    } else {
-        format_relative_time(rec.updated_epoch_ms, now_epoch_ms())
-    };
-    let time_label = Label::new(Some(&time_str));
-    time_label.style_context().add_class("kanso-micro");
-    time_label.style_context().add_class("kanso-notif-time");
-    header.pack_start(&time_label, false, false, 2);
-    let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
-
-    if is_toast
-        && state_rc
-            .borrow()
-            .toast_timers
-            .get(&id)
-            .is_some_and(|e| e.total_ms > 0)
-    {
-        let expiry_ring = build_toast_expiry_indicator(state_rc, id);
-        header.pack_start(&expiry_ring, false, false, 0);
+        let urgent_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
+        urgent_icon.set_pixel_size(12);
+        urgent_icon.set_valign(Align::Center);
+        let urgent_tag = Label::new(Some("Urgent"));
+        urgent_tag.style_context().add_class("kanso-micro-strong");
+        urgent_box.pack_start(&urgent_icon, false, false, 0);
+        urgent_box.pack_start(&urgent_tag, false, false, 0);
+        header.pack_start(&urgent_box, false, false, 0);
     }
 
     let close_tip: &'static str = match surface {
         CardSurface::Toast => "Hide banner to Notifications",
-        CardSurface::ActiveCenter => "Move to Archive",
-        CardSurface::ArchiveCenter => "Delete permanently",
+        CardSurface::ActiveCenter if archive_enabled => "Move to Archive",
+        CardSurface::ActiveCenter | CardSurface::ArchiveCenter => "Delete permanently",
     };
     let close_btn = card_icon("window-close-symbolic", close_tip, is_toast);
+    if surface == CardSurface::ArchiveCenter
+        || (surface == CardSurface::ActiveCenter && !archive_enabled)
+    {
+        ui::set_action(&close_btn, Action::Destructive);
+    }
     if is_toast {
         attach_toast_tooltip(state_rc, &close_btn, close_tip);
     } else {
@@ -2930,13 +3518,48 @@ fn build_notification_card(
         header.pack_end(&restore_btn, false, false, 0);
     }
 
+    if is_toast
+        && state_rc
+            .borrow()
+            .toast_timers
+            .get(&id)
+            .is_some_and(|e| e.total_ms > 0)
+    {
+        let expiry_ring = build_toast_expiry_indicator(state_rc, id);
+        header.pack_end(&expiry_ring, false, false, 0);
+    }
+
+    let time_str = if is_toast {
+        "now".to_string()
+    } else {
+        format_relative_time(rec.updated_epoch_ms, now_epoch_ms())
+    };
+    let time_label = Label::new(Some(&time_str));
+    time_label.style_context().add_class("kanso-micro");
+    time_label.style_context().add_class("ku-muted");
+    header.pack_end(&time_label, false, false, 0);
+    let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
+
+    if is_new_this_open {
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.set_size_request(6, 6);
+        dot.set_valign(Align::Center);
+        dot.style_context().add_class("kanso-notif-unread-dot");
+        header.pack_end(&dot, false, false, 0);
+    } else if is_restored_active {
+        let earlier = Label::new(Some("Earlier ·"));
+        earlier.style_context().add_class("kanso-micro");
+        earlier.style_context().add_class("ku-muted");
+        header.pack_end(&earlier, false, false, 0);
+    }
+
     card.pack_start(&header, false, false, 0);
 
     // 2. Main Content Row: [optional 44x44 avatar] + [summary + body]
     let pixbuf = load_notification_pixbuf(rec);
     let wide_preview = pixbuf.as_ref().is_some_and(is_wide_preview_pixbuf);
 
-    let content_row = GtkBox::new(Orientation::Horizontal, 10);
+    let content_row = GtkBox::new(Orientation::Horizontal, ui::GAP);
     if let Some(ref pb) = pixbuf {
         if !wide_preview {
             let avatar = build_rounded_pixbuf_widget(pb, 44, 44, 10.0, true);
@@ -2944,7 +3567,7 @@ fn build_notification_card(
         }
     }
 
-    let text_col = GtkBox::new(Orientation::Vertical, 3);
+    let text_col = GtkBox::new(Orientation::Vertical, 4);
     text_col.set_hexpand(true);
 
     if !rec.summary.is_empty() {
@@ -2958,10 +3581,10 @@ fn build_notification_card(
         summary_lbl.set_ellipsize(EllipsizeMode::End);
         summary_lbl.set_max_width_chars(if is_toast { 38 } else { 1 });
         summary_lbl.style_context().add_class("kanso-body-strong");
-        summary_lbl.style_context().add_class("kanso-notif-summary");
         text_col.pack_start(&summary_lbl, false, false, 0);
     }
 
+    let mut expand_btn: Option<Button> = None;
     if !rec.body_markup.is_empty() {
         let is_expanded = !is_toast && state_rc.borrow().expanded_bodies.contains(&id);
         let body_lbl = Label::new(None);
@@ -2980,7 +3603,7 @@ fn build_notification_card(
             body_lbl.set_lines(if is_toast { 4 } else { 3 });
             body_lbl.set_ellipsize(EllipsizeMode::End);
         }
-        body_lbl.style_context().add_class("kanso-caption");
+        body_lbl.style_context().add_class("kanso-body");
         body_lbl.style_context().add_class("kanso-notif-body");
         {
             let rc = state_rc.clone();
@@ -3003,19 +3626,13 @@ fn build_notification_card(
         let is_long = rec.body_plain.chars().count() > BODY_EXPAND_CHAR_THRESHOLD
             || rec.body_plain.lines().count() > 3;
         if !is_toast && is_long {
-            let toggle_btn = ui::button(
-                if is_expanded {
-                    "Show less"
-                } else {
-                    "Show more"
-                },
-                Action::Quiet,
-            );
-            toggle_btn.set_focus_on_click(false);
+            let toggle_btn = compact_action(Action::Quiet);
+            toggle_btn.set_label(if is_expanded {
+                "Show less"
+            } else {
+                "Show more"
+            });
             toggle_btn.set_halign(Align::Start);
-            toggle_btn
-                .style_context()
-                .add_class("kanso-notif-expand-btn");
             let rc = state_rc.clone();
             toggle_btn.connect_clicked(move |_| {
                 {
@@ -3023,10 +3640,12 @@ fn build_notification_card(
                     if !s.expanded_bodies.remove(&id) {
                         s.expanded_bodies.insert(id);
                     }
+                    s.pending_focus_expand_id = Some(id);
                 }
                 rebuild_center_feed(&rc);
             });
             text_col.pack_start(&toggle_btn, false, false, 0);
+            expand_btn = Some(toggle_btn);
         }
     }
 
@@ -3043,21 +3662,30 @@ fn build_notification_card(
                 (state_rc.borrow().config.center_width_px - 68 - indent).max(160)
             };
             let preview = build_rounded_pixbuf_widget(pb, preview_w, 156, 8.0, false);
-            card.pack_start(&preview, false, false, 2);
+            card.pack_start(&preview, false, false, 0);
         }
     }
 
     // 4. Optional Progress Bar (`value` 0..100 hint)
     if let Some(val) = rec.hints.value {
+        let pct = val.clamp(0, 100);
         let bar = ui::styled(ProgressBar::new(), "ku-progress");
-        bar.set_fraction(f64::from(val.clamp(0, 100)) / 100.0);
-        card.pack_start(&bar, false, false, 2);
+        bar.set_fraction(f64::from(pct) / 100.0);
+        if let Some(a) = bar.accessible() {
+            if rec.summary.is_empty() {
+                a.set_name(&format!("Progress: {pct}%"));
+            } else {
+                a.set_name(&format!("{} progress: {pct}%", rec.summary));
+            }
+        }
+        card.pack_start(&bar, false, false, 0);
     }
 
     // 5. Optional Inline Reply Field (live notifications only)
+    let mut reply_entry: Option<Entry> = None;
     if !is_archive && !rec.restored_from_disk {
         if let Some(ref placeholder) = rec.inline_reply_label {
-            let reply_row = GtkBox::new(Orientation::Horizontal, 6);
+            let reply_row = GtkBox::new(Orientation::Horizontal, 8);
             let (entry, send_btn) = reply_controls(placeholder, is_toast);
 
             if is_toast {
@@ -3116,9 +3744,15 @@ fn build_notification_card(
 
             {
                 let rc = state_rc.clone();
+                let card_focus_target = event_box.clone();
                 entry.connect_key_press_event(move |e, ev| {
                     if ev.keyval() == gtk::gdk::keys::constants::Escape {
-                        e.set_text("");
+                        // Nested Escape levels (1) & (2): clear non-empty text first,
+                        // then blur empty entry back to its owning card / feed.
+                        if !e.text().is_empty() {
+                            e.set_text("");
+                            return glib::Propagation::Stop;
+                        }
                         if is_toast {
                             {
                                 let mut s = rc.borrow_mut();
@@ -3128,7 +3762,20 @@ fn build_notification_card(
                             }
                             resume_toast_timer_if_idle(&rc, id, None, Some(false));
                         } else {
-                            rc.borrow().center_window.set_focus(gtk::Widget::NONE);
+                            let mut s = rc.borrow_mut();
+                            let keep_visible = s.center_window.gets_focus_visible();
+                            if let Some(idx) = s
+                                .nav_focus_widgets
+                                .iter()
+                                .position(|w| w == card_focus_target.upcast_ref::<Widget>())
+                            {
+                                s.selected_nav = Some(idx);
+                            }
+                            card_focus_target.grab_focus();
+                            s.center_window.set_focus_visible(keep_visible);
+                            s.sync_feed_focus_visuals_for(Some(
+                                card_focus_target.upcast_ref::<Widget>(),
+                            ));
                         }
                         return glib::Propagation::Stop;
                     }
@@ -3153,14 +3800,15 @@ fn build_notification_card(
 
             reply_row.pack_start(&entry, true, true, 0);
             reply_row.pack_end(&send_btn, false, false, 0);
-            card.pack_start(&reply_row, false, false, 2);
+            card.pack_start(&reply_row, false, false, 0);
+            reply_entry = Some(entry);
         }
     }
 
     // 6. Optional Action Pill Buttons (live notifications only)
     let visible_actions = rec.visible_actions();
     if !visible_actions.is_empty() {
-        let actions_row = GtkBox::new(Orientation::Horizontal, 6);
+        let actions_row = GtkBox::new(Orientation::Horizontal, 8);
         actions_row.set_homogeneous(visible_actions.len() <= 3);
         for act in visible_actions.into_iter().take(4) {
             let btn = card_action(&act.label, is_toast);
@@ -3171,7 +3819,7 @@ fn build_notification_card(
             });
             actions_row.pack_start(&btn, true, true, 0);
         }
-        card.pack_start(&actions_row, false, false, 2);
+        card.pack_start(&actions_row, false, false, 0);
     }
 
     event_box.add(&card);
@@ -3265,15 +3913,36 @@ fn build_notification_card(
 
     outer.pack_start(&event_box, false, false, 0);
 
-    (outer, card, time_tracker)
+    BuiltCard {
+        outer,
+        event_box,
+        card,
+        expand_btn,
+        reply_entry,
+        time_tracker,
+    }
 }
 
 /// Expands or collapses a grouped app section in place with a smooth `SlideDown`
-/// revealer animation and VSync-synced cubic ease-out window height transition.
-fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
+/// revealer animation (or instant snap under reduced motion) and clamps focus to the
+/// group header whenever collapsing from inside the collapsed section or via Escape/Left.
+fn set_group_expanded_in_place(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    group_key: &str,
+    target_expanded: Option<bool>,
+    focus_header_on_collapse: bool,
+) -> bool {
     let (expanded, revealer_opt, from_win_h, target_feed_h) = {
         let mut s = state_rc.borrow_mut();
+        let currently_expanded = s.store.is_group_expanded(group_key);
+        if let Some(want) = target_expanded {
+            if want == currently_expanded {
+                return false;
+            }
+        }
         s.hide_center_tooltip();
+        let had_focus_visible = s.center_window.gets_focus_visible();
+        let prev_focused = s.center_window.focused_widget();
         let prev_h = if s.store.is_center_visible() && s.center_window.is_mapped() {
             s.center_window.allocated_height()
         } else {
@@ -3282,19 +3951,31 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
         let expanded = s.store.toggle_group_expanded(group_key);
         let mut rev = None;
         let mut target_feed = None;
+        let mut focus_was_in_rest = false;
+        let mut header_focus_widget: Option<Widget> = None;
+
         for entry in &s.feed_entries {
             if let FeedEntry::Group {
                 group_key: gk,
+                display_app_name,
+                total_count,
                 more_count,
+                header_focus,
                 header_chevron,
                 rest_revealer,
                 rest_box,
+                toggle_btn,
                 toggle_icon,
                 toggle_label,
                 ..
             } = entry
             {
                 if gk == group_key {
+                    focus_was_in_rest = prev_focused
+                        .as_ref()
+                        .is_some_and(|w| w.is_ancestor(rest_revealer));
+                    header_focus_widget = Some(header_focus.clone());
+
                     let icon_name = if expanded {
                         "pan-up-symbolic"
                     } else {
@@ -3307,6 +3988,24 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
                     } else {
                         toggle_label.set_text(&format!("+{more_count} more"));
                     }
+                    if let Some(a) = header_focus.accessible() {
+                        a.set_name(&format!(
+                            "{display_app_name} ({total_count} notifications, {})",
+                            if expanded { "expanded" } else { "collapsed" }
+                        ));
+                    }
+                    if let Some(a) = toggle_btn.accessible() {
+                        if expanded {
+                            a.set_name(&format!(
+                                "Show fewer notifications from {display_app_name}"
+                            ));
+                        } else {
+                            a.set_name(&format!(
+                                "Show {more_count} more notifications from {display_app_name}"
+                            ));
+                        }
+                    }
+
                     let body_w = s.center_body_width();
                     let feed_w = s.center_feed.allocated_width().max(body_w);
                     let rev_w = rest_revealer.allocated_width().max((feed_w - 24).max(200));
@@ -3324,10 +4023,29 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
             }
         }
         s.sync_nav_from_feed_entries();
+
+        if !expanded && (focus_header_on_collapse || focus_was_in_rest) {
+            if let Some(header_idx) = s.nav_items.iter().position(
+                |it| matches!(it, CenterNavItem::GroupHeader { group_key: gk } if gk == group_key),
+            ) {
+                s.selected_nav = Some(header_idx);
+                if let Some(hw) = header_focus_widget {
+                    hw.grab_focus();
+                    s.center_window.set_focus_visible(had_focus_visible);
+                    s.sync_feed_focus_visuals_for(Some(&hw));
+                    s.scroll_nav_into_view(header_idx);
+                }
+            }
+        }
         (expanded, rev, prev_h, target_feed)
     };
 
     if let Some(revealer) = revealer_opt {
+        revealer.set_transition_duration(if animations_enabled(&revealer) {
+            GROUP_REVEAL_DURATION_MS
+        } else {
+            0
+        });
         revealer.set_reveal_child(expanded);
         animate_center_height(
             state_rc,
@@ -3338,19 +4056,46 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
     } else {
         rebuild_center_feed(state_rc);
     }
+    true
+}
+
+fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
+    set_group_expanded_in_place(state_rc, group_key, None, false);
 }
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
-    let (view_mode, from_win_h) = {
+    let (
+        view_mode,
+        from_win_h,
+        archive_enabled,
+        prev_focused,
+        had_focus_in_feed,
+        had_focus_visible,
+        pending_expand_id,
+    ) = {
         let mut s = state_rc.borrow_mut();
         s.hide_center_tooltip();
         reset_window_cursor(&s.center_window);
+        let prev_focused = s.center_window.focused_widget();
+        let had_focus_in_feed = prev_focused
+            .as_ref()
+            .is_some_and(|w| w.is_ancestor(&s.center_feed));
+        let had_focus_visible = s.center_window.gets_focus_visible();
+        let pending_expand_id = s.pending_focus_expand_id.take();
         let prev_h = if s.store.is_center_visible() && s.center_window.is_mapped() {
             s.center_window.allocated_height()
         } else {
             0
         };
-        (s.view_mode, prev_h)
+        (
+            s.view_mode,
+            prev_h,
+            s.config.archive_enabled,
+            prev_focused,
+            had_focus_in_feed,
+            had_focus_visible,
+            pending_expand_id,
+        )
     };
 
     let feed = state_rc.borrow().center_feed.clone();
@@ -3360,6 +4105,11 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
 
     let mut feed_entries = Vec::new();
     let mut live_time_labels = Vec::new();
+    let reveal_duration = if animations_enabled(&feed) {
+        GROUP_REVEAL_DURATION_MS
+    } else {
+        0
+    };
 
     match view_mode {
         CenterViewMode::Active => {
@@ -3381,21 +4131,24 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                 if group.ids.len() == 1 {
                     let id = group.ids[0];
                     if let Some(rec) = records_snapshot.get(&id) {
-                        let (outer, inner_card, time_tr) = build_notification_card(
+                        let built = build_notification_card(
                             state_rc,
                             rec,
                             CardSurface::ActiveCenter,
                             false,
-                            false,
                         );
                         feed_entries.push(FeedEntry::Single {
                             item: CenterNavItem::Single(id),
-                            card: inner_card,
+                            mark_widget: built.outer.clone().upcast(),
+                            focus_widget: built.event_box.clone().upcast(),
+                            card: built.card,
+                            expand_btn: built.expand_btn,
+                            reply_entry: built.reply_entry,
                         });
-                        if let Some(t) = time_tr {
+                        if let Some(t) = built.time_tracker {
                             live_time_labels.push(t);
                         }
-                        feed.pack_start(&outer, false, false, 0);
+                        feed.pack_start(&built.outer, false, false, 0);
                     }
                 } else {
                     let Some(&first_id) = group.ids.first() else {
@@ -3404,19 +4157,41 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     let Some(first_rec) = records_snapshot.get(&first_id) else {
                         continue;
                     };
-                    let more_count = group.ids.len().saturating_sub(1);
+                    let total_count = group.ids.len();
+                    let more_count = total_count.saturating_sub(1);
                     let group_box = GtkBox::new(Orientation::Vertical, 0);
                     group_box.set_hexpand(true);
                     group_box.set_halign(Align::Fill);
 
                     // 1. Separate Group Header Bubble (app icon + name + count + chevron + close)
+                    let header_outer = GtkBox::new(Orientation::Vertical, 0);
+                    header_outer.set_hexpand(true);
+                    header_outer.set_halign(Align::Fill);
+                    ui::focus::side_mark(&header_outer);
+
                     let header_event = EventBox::new();
                     header_event.set_above_child(false);
+                    header_event.set_can_focus(true);
+                    header_event.set_focus_on_click(false);
+                    header_event
+                        .style_context()
+                        .add_class("kanso-notif-focus-target");
                     header_event.add_events(
                         EventMask::BUTTON_PRESS_MASK
                             | EventMask::ENTER_NOTIFY_MASK
                             | EventMask::LEAVE_NOTIFY_MASK,
                     );
+                    if let Some(a) = header_event.accessible() {
+                        a.set_name(&format!(
+                            "{} ({total_count} notifications, {})",
+                            group.display_app_name,
+                            if group.expanded {
+                                "expanded"
+                            } else {
+                                "collapsed"
+                            }
+                        ));
+                    }
                     attach_pointer_cursor(&header_event);
 
                     let header_card = GtkBox::new(Orientation::Horizontal, 8);
@@ -3434,15 +4209,15 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     title.set_hexpand(true);
                     title.set_max_width_chars(1);
                     title.set_ellipsize(EllipsizeMode::End);
-                    title.style_context().add_class("kanso-caption-strong");
-                    title.style_context().add_class("kanso-notif-group-title");
+                    title.style_context().add_class("kanso-body-medium");
 
-                    let count_pill = Label::new(Some(&group.ids.len().to_string()));
+                    let count_pill = Label::new(Some(&total_count.to_string()));
                     count_pill.set_valign(Align::Center);
-                    count_pill.style_context().add_class("kanso-overline");
+                    count_pill.style_context().add_class("kanso-micro-strong");
                     count_pill
                         .style_context()
                         .add_class("kanso-notif-group-count-pill");
+                    count_pill.style_context().add_class("ku-muted");
 
                     let chevron_name = if group.expanded {
                         "pan-up-symbolic"
@@ -3452,14 +4227,19 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     let header_chevron = Image::from_icon_name(Some(chevron_name), IconSize::Menu);
                     header_chevron.set_pixel_size(14);
                     header_chevron.set_valign(Align::Center);
-                    header_chevron
-                        .style_context()
-                        .add_class("kanso-notif-group-chevron");
+                    header_chevron.style_context().add_class("ku-muted");
 
-                    let clear_grp_btn =
-                        card_icon("window-close-symbolic", "Archive app group", false);
-                    attach_center_tooltip(state_rc, &clear_grp_btn, |_| {
-                        Some("Archive app group".to_string())
+                    let clear_grp_tip = if archive_enabled {
+                        "Archive app group"
+                    } else {
+                        "Delete permanently"
+                    };
+                    let clear_grp_btn = card_icon("window-close-symbolic", clear_grp_tip, false);
+                    if !archive_enabled {
+                        ui::set_action(&clear_grp_btn, Action::Destructive);
+                    }
+                    attach_center_tooltip(state_rc, &clear_grp_btn, move |_| {
+                        Some(clear_grp_tip.to_string())
                     });
                     {
                         let rc = state_rc.clone();
@@ -3472,9 +4252,10 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     header_card.pack_start(&icon, false, false, 0);
                     header_card.pack_start(&title, true, true, 0);
                     header_card.pack_end(&clear_grp_btn, false, false, 0);
-                    header_card.pack_end(&header_chevron, false, false, 2);
+                    header_card.pack_end(&header_chevron, false, false, 0);
                     header_card.pack_end(&count_pill, false, false, 0);
                     header_event.add(&header_card);
+                    header_outer.pack_start(&header_event, false, false, 0);
                     attach_hover_class(&header_event, &header_card);
                     {
                         let gk = group.group_key.clone();
@@ -3501,51 +4282,56 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                             _ => glib::Propagation::Proceed,
                         });
                     }
-                    group_box.pack_start(&header_event, false, false, 0);
+                    group_box.pack_start(&header_outer, false, false, 0);
 
-                    // 2. Newest Notification Card (indented with left margin)
-                    let (first_outer, first_card, first_time_tr) = build_notification_card(
+                    // 2. Newest Notification Card (indented with start margin)
+                    let first_built = build_notification_card(
                         state_rc,
                         first_rec,
                         CardSurface::ActiveCenter,
                         true,
-                        false,
                     );
-                    first_outer.set_margin_start(GROUP_CHILD_INDENT_PX);
-                    first_outer.set_margin_top(6);
-                    if let Some(t) = first_time_tr {
+                    first_built.outer.set_margin_start(GROUP_CHILD_INDENT_PX);
+                    first_built.outer.set_margin_top(8);
+                    if let Some(t) = first_built.time_tracker {
                         live_time_labels.push(t);
                     }
-                    group_box.pack_start(&first_outer, false, false, 0);
+                    group_box.pack_start(&first_built.outer, false, false, 0);
 
-                    // 3. Remaining Notifications inside Animated SlideDown Revealer (same left margin & spacing)
-                    let rest_box = GtkBox::new(Orientation::Vertical, 6);
+                    // 3. Remaining Notifications inside Animated SlideDown Revealer
+                    let rest_box = GtkBox::new(Orientation::Vertical, 8);
                     rest_box.set_hexpand(true);
                     rest_box.set_halign(Align::Fill);
                     rest_box.set_margin_start(GROUP_CHILD_INDENT_PX);
-                    rest_box.set_margin_top(6);
+                    rest_box.set_margin_top(8);
 
                     let mut rest_items = Vec::new();
                     for &id in group.ids.iter().skip(1) {
                         if let Some(rec) = records_snapshot.get(&id) {
-                            let (outer, inner_card, time_tr) = build_notification_card(
+                            let built = build_notification_card(
                                 state_rc,
                                 rec,
                                 CardSurface::ActiveCenter,
                                 true,
-                                false,
                             );
-                            if let Some(t) = time_tr {
+                            if let Some(t) = built.time_tracker {
                                 live_time_labels.push(t);
                             }
-                            rest_box.pack_start(&outer, false, false, 0);
-                            rest_items.push((id, inner_card));
+                            rest_box.pack_start(&built.outer, false, false, 0);
+                            rest_items.push(GroupChildCard {
+                                id,
+                                mark_widget: built.outer.upcast(),
+                                focus_widget: built.event_box.upcast(),
+                                card: built.card,
+                                expand_btn: built.expand_btn,
+                                reply_entry: built.reply_entry,
+                            });
                         }
                     }
 
                     let rest_revealer = Revealer::new();
                     rest_revealer.set_transition_type(RevealerTransitionType::SlideDown);
-                    rest_revealer.set_transition_duration(GROUP_REVEAL_DURATION_MS);
+                    rest_revealer.set_transition_duration(reveal_duration);
                     rest_revealer.set_reveal_child(group.expanded);
                     rest_revealer.add(&rest_box);
                     {
@@ -3562,35 +4348,34 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     }
                     group_box.pack_start(&rest_revealer, false, false, 0);
 
-                    // 4. Separate "+X more" / "Show less" Toggle Bubble (same left margin)
-                    let toggle_event = EventBox::new();
-                    toggle_event.set_above_child(false);
-                    toggle_event.add_events(
-                        EventMask::BUTTON_PRESS_MASK
-                            | EventMask::ENTER_NOTIFY_MASK
-                            | EventMask::LEAVE_NOTIFY_MASK,
-                    );
-                    toggle_event.set_margin_start(GROUP_CHILD_INDENT_PX);
-                    toggle_event.set_margin_top(6);
-                    attach_pointer_cursor(&toggle_event);
+                    // 4. Shared Compact Focusable "+X more" / "Show less" Toggle Button
+                    let toggle_btn = compact_action(Action::Quiet);
+                    toggle_btn.set_hexpand(true);
+                    toggle_btn.set_halign(Align::Fill);
+                    toggle_btn.set_margin_start(GROUP_CHILD_INDENT_PX);
+                    toggle_btn.set_margin_top(8);
+                    ui::focus::side_mark(&toggle_btn);
+                    if let Some(a) = toggle_btn.accessible() {
+                        if group.expanded {
+                            a.set_name(&format!(
+                                "Show fewer notifications from {}",
+                                group.display_app_name
+                            ));
+                        } else {
+                            a.set_name(&format!(
+                                "Show {more_count} more notifications from {}",
+                                group.display_app_name
+                            ));
+                        }
+                    }
 
-                    let toggle_card = GtkBox::new(Orientation::Horizontal, 0);
-                    toggle_card.set_hexpand(true);
-                    toggle_card.set_halign(Align::Fill);
-                    toggle_card
-                        .style_context()
-                        .add_class("kanso-notif-group-toggle-bubble");
-
-                    let toggle_inner = GtkBox::new(Orientation::Horizontal, 5);
+                    let toggle_inner = GtkBox::new(Orientation::Horizontal, 4);
                     toggle_inner.set_halign(Align::Center);
                     toggle_inner.set_hexpand(true);
 
                     let toggle_icon = Image::from_icon_name(Some(chevron_name), IconSize::Menu);
-                    toggle_icon.set_pixel_size(13);
+                    toggle_icon.set_pixel_size(14);
                     toggle_icon.set_valign(Align::Center);
-                    toggle_icon
-                        .style_context()
-                        .add_class("kanso-notif-group-toggle-icon");
 
                     let toggle_text = if group.expanded {
                         "Show less".to_string()
@@ -3599,40 +4384,38 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     };
                     let toggle_label = Label::new(Some(&toggle_text));
                     toggle_label.set_valign(Align::Center);
-                    toggle_label.style_context().add_class("kanso-micro-strong");
-                    toggle_label
-                        .style_context()
-                        .add_class("kanso-notif-group-toggle-label");
 
                     toggle_inner.pack_start(&toggle_icon, false, false, 0);
                     toggle_inner.pack_start(&toggle_label, false, false, 0);
-                    toggle_card.pack_start(&toggle_inner, true, true, 0);
-                    toggle_event.add(&toggle_card);
-                    attach_hover_class(&toggle_event, &toggle_card);
+                    toggle_btn.add(&toggle_inner);
                     {
                         let rc = state_rc.clone();
                         let gk = group.group_key.clone();
-                        toggle_event.connect_button_press_event(move |_, ev| {
-                            if ev.button() == 1 {
-                                toggle_group_in_place(&rc, &gk);
-                                return glib::Propagation::Stop;
-                            }
-                            glib::Propagation::Proceed
+                        toggle_btn.connect_clicked(move |_| {
+                            toggle_group_in_place(&rc, &gk);
                         });
                     }
-                    group_box.pack_start(&toggle_event, false, false, 0);
+                    group_box.pack_start(&toggle_btn, false, false, 0);
 
                     feed_entries.push(FeedEntry::Group {
                         group_key: group.group_key,
+                        display_app_name: group.display_app_name,
+                        total_count,
                         more_count,
+                        header_mark: header_outer.upcast(),
+                        header_focus: header_event.upcast(),
                         header_card,
                         header_chevron,
                         first_id,
-                        first_card,
+                        first_mark: first_built.outer.upcast(),
+                        first_focus: first_built.event_box.upcast(),
+                        first_card: first_built.card,
+                        first_expand_btn: first_built.expand_btn,
+                        first_reply_entry: first_built.reply_entry,
                         rest_revealer,
                         rest_box,
                         rest_items,
-                        toggle_card,
+                        toggle_btn,
                         toggle_icon,
                         toggle_label,
                     });
@@ -3650,21 +4433,20 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                 .collect();
 
             for rec in &archived {
-                let (outer, inner_card, time_tr) = build_notification_card(
-                    state_rc,
-                    rec,
-                    CardSurface::ArchiveCenter,
-                    false,
-                    false,
-                );
+                let built =
+                    build_notification_card(state_rc, rec, CardSurface::ArchiveCenter, false);
                 feed_entries.push(FeedEntry::Single {
                     item: CenterNavItem::Archived(rec.id),
-                    card: inner_card,
+                    mark_widget: built.outer.clone().upcast(),
+                    focus_widget: built.event_box.clone().upcast(),
+                    card: built.card,
+                    expand_btn: built.expand_btn,
+                    reply_entry: built.reply_entry,
                 });
-                if let Some(t) = time_tr {
+                if let Some(t) = built.time_tracker {
                     live_time_labels.push(t);
                 }
-                feed.pack_start(&outer, false, false, 0);
+                feed.pack_start(&built.outer, false, false, 0);
             }
         }
     }
@@ -3677,6 +4459,22 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
         s.live_time_labels = live_time_labels;
         s.sync_nav_from_feed_entries();
         s.sync_center_header_and_banners();
+        if s.store.is_center_visible() {
+            if let Some(eid) = pending_expand_id {
+                if had_focus_in_feed || had_focus_visible {
+                    s.recover_focus(FocusTarget::ExpandButton(eid), had_focus_visible);
+                }
+            } else if had_focus_in_feed {
+                s.recover_focus(FocusTarget::FeedOrFallback, had_focus_visible);
+            } else if prev_focused
+                .as_ref()
+                .is_some_and(|w| !s.is_widget_focus_usable(w))
+            {
+                s.recover_focus(FocusTarget::KeepOrBest, had_focus_visible);
+            } else {
+                s.sync_feed_focus_visuals();
+            }
+        }
         s.store.is_center_visible()
     };
     if is_visible {
@@ -3736,36 +4534,38 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
         stack_box.remove(&child);
     }
 
-    let overflow_btn = if overflow_count > 0 {
-        let btn = ui::styled(
-            Button::with_label(&format!("+{overflow_count} more in Notifications")),
-            "kanso-notif-overflow-btn kanso-micro-strong",
-        );
-        btn.set_focus_on_click(false);
-        btn.set_can_focus(false);
-        btn.set_halign(if state_rc.borrow().toast_anchor.anchor_right {
+    let overflow_chip = if overflow_count > 0 {
+        let chip = GtkBox::new(Orientation::Horizontal, 0);
+        chip.style_context().add_class("kanso-notif-overflow-chip");
+        chip.set_halign(if state_rc.borrow().toast_anchor.anchor_right {
             Align::End
         } else {
             Align::Start
         });
+        let btn = compact_action(Action::Quiet);
+        btn.set_label(&format!("+{overflow_count} more in Notifications"));
+        btn.set_can_focus(false);
         let rc = state_rc.clone();
         btn.connect_clicked(move |_| {
             DaemonState::show_center(&rc, None);
         });
-        Some(btn)
+        chip.pack_start(&btn, false, false, 0);
+        Some(chip)
     } else {
         None
     };
 
     if newest_at_bottom {
-        if let Some(ref btn) = overflow_btn {
-            stack_box.pack_start(btn, false, false, 0);
+        if let Some(ref chip) = overflow_chip {
+            stack_box.pack_start(chip, false, false, 0);
         }
     }
 
     let mut new_cards = HashMap::new();
     let newest_id = visible_ids.first().copied();
-    let can_animate_newest = state_rc.borrow().toast_window.is_mapped() && records.len() > 1;
+    let toast_anim_on = animations_enabled(&stack_box);
+    let can_animate_newest =
+        toast_anim_on && state_rc.borrow().toast_window.is_mapped() && records.len() > 1;
     let transition = if newest_at_bottom {
         RevealerTransitionType::SlideUp
     } else {
@@ -3774,17 +4574,16 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
 
     for rec in &records {
         let id = rec.id;
-        let (outer, inner_card, _) =
-            build_notification_card(state_rc, rec, CardSurface::Toast, false, false);
+        let built = build_notification_card(state_rc, rec, CardSurface::Toast, false);
         let revealer = Revealer::new();
         revealer.set_transition_type(transition);
-        revealer.set_transition_duration(180);
-        revealer.add(&outer);
+        revealer.set_transition_duration(if toast_anim_on { 180 } else { 0 });
+        revealer.add(&built.outer);
 
         let already_shown = state_rc.borrow().toast_cards.contains_key(&id);
-        // Only start collapsed when the layer-shell toast window is already mapped with
-        // at least one other revealed card; starting collapsed on a hidden 0->1 surface
-        // commits a 0-height buffer that never receives wl_surface.frame ticks on Wayland.
+        // Only start collapsed when animations are enabled and the layer-shell toast window is
+        // already mapped with at least one other revealed card; starting collapsed on a hidden
+        // 0->1 surface commits a 0-height buffer that never receives wl_surface.frame ticks on Wayland.
         if can_animate_newest && !already_shown && Some(id) == newest_id {
             revealer.set_reveal_child(false);
             let rev_clone = revealer.clone();
@@ -3796,12 +4595,12 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
         }
 
         stack_box.pack_start(&revealer, false, false, 0);
-        new_cards.insert(id, inner_card);
+        new_cards.insert(id, built.card);
     }
 
     if !newest_at_bottom {
-        if let Some(ref btn) = overflow_btn {
-            stack_box.pack_start(btn, false, false, 0);
+        if let Some(ref chip) = overflow_chip {
+            stack_box.pack_start(chip, false, false, 0);
         }
     }
 
@@ -4251,11 +5050,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
     monitors
 }
 
-pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<(), String> {
-    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
-        .map_err(|e| format!("bind IPC socket: {e}"))?;
-    gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
-
+fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>> {
     let config = NotificationsConfig::load(&paths);
     let hints = load_taskbar_hints(&paths);
     let widget_hint = load_widget_anchor_hint(&paths);
@@ -4361,16 +5156,11 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .style_context()
         .add_class("kanso-notif-center-frame");
     let extrude_anim = ExtrudeAnimator::attach(&center_window, &center_frame);
-    apply_extruded_classes(
-        center_frame.upcast_ref(),
-        &center_window,
-        ExtrudeSeam::from(anchor.edge),
-        anchor.is_extruded(),
-        !anchor.is_extruded(),
-    );
+    extrude_anim.set_anchor_geometry(&anchor);
+    apply_extruded_classes(center_frame.upcast_ref(), &center_window, &anchor);
 
     // Sticky Single-Row Header (adapts cleanly between Active & Archive views)
-    let header_bar = GtkBox::new(Orientation::Horizontal, 6);
+    let header_bar = GtkBox::new(Orientation::Horizontal, 8);
     header_bar.style_context().add_class("kanso-notif-header");
 
     let center_back_btn = card_icon("go-previous-symbolic", "Back to Notifications", false);
@@ -4379,9 +5169,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_title_lbl.set_halign(Align::Start);
     center_title_lbl.set_ellipsize(EllipsizeMode::End);
     center_title_lbl.style_context().add_class("kanso-heading");
-    center_title_lbl
-        .style_context()
-        .add_class("kanso-notif-title");
 
     let center_count_pill = Label::new(Some("0"));
     center_count_pill
@@ -4392,29 +5179,22 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         .add_class("kanso-notif-count-pill");
     center_count_pill.set_valign(Align::Center);
 
-    let header_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    header_spacer.set_hexpand(true);
+    let center_dnd_toggle =
+        Toggle::with_icon("notifications-disabled-symbolic", "Mute", store.is_dnd()).compact();
+    center_dnd_toggle.button().set_focus_on_click(false);
+    if let Some(a) = center_dnd_toggle.button().accessible() {
+        a.set_name(if store.is_dnd() {
+            "Unmute notifications"
+        } else {
+            "Mute notifications"
+        });
+    }
 
-    let center_dnd_btn = compact_action(Action::Quiet);
-    center_dnd_btn
-        .style_context()
-        .add_class("kanso-notif-dnd-btn");
-    let dnd_inner = GtkBox::new(Orientation::Horizontal, 5);
-    dnd_inner.set_halign(Align::Center);
-    let center_dnd_icon = Image::from_icon_name(
-        Some("preferences-system-notifications-symbolic"),
-        IconSize::Menu,
-    );
-    center_dnd_icon.set_pixel_size(14);
-    let center_dnd_lbl = Label::new(Some("Mute"));
-    center_dnd_lbl
-        .style_context()
-        .add_class("kanso-micro-strong");
-    dnd_inner.pack_start(&center_dnd_icon, false, false, 0);
-    dnd_inner.pack_start(&center_dnd_lbl, false, false, 0);
-    center_dnd_btn.add(&dnd_inner);
-
-    let center_clear_btn = compact_action(Action::Quiet);
+    let center_clear_btn = compact_action(if config.archive_enabled {
+        Action::Quiet
+    } else {
+        Action::Destructive
+    });
     center_clear_btn.set_label("Clear All");
     let center_delete_all_btn = compact_action(Action::Destructive);
     center_delete_all_btn.set_label("Delete All");
@@ -4422,58 +5202,54 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     header_bar.pack_start(&center_back_btn, false, false, 0);
     header_bar.pack_start(&center_title_lbl, false, false, 0);
     header_bar.pack_start(&center_count_pill, false, false, 0);
-    header_bar.pack_start(&header_spacer, true, true, 0);
     header_bar.pack_end(&center_delete_all_btn, false, false, 0);
     header_bar.pack_end(&center_clear_btn, false, false, 0);
-    header_bar.pack_end(&center_dnd_btn, false, false, 0);
+    header_bar.pack_end(center_dnd_toggle.widget(), false, false, 0);
 
-    let header_sep = Separator::new(Orientation::Horizontal);
-    header_sep.style_context().add_class("kanso-notif-divider");
-
-    // Conditional Auto-Paused Inhibitor Banner
+    // Conditional Auto-Paused Inhibitor Banner (shared .ku-notice)
     let inhibit_banner = GtkBox::new(Orientation::Horizontal, 8);
+    inhibit_banner.style_context().add_class("ku-notice");
     inhibit_banner
         .style_context()
-        .add_class("kanso-notif-inhibit-banner");
-    let inhibit_icon =
-        Image::from_icon_name(Some("notifications-disabled-symbolic"), IconSize::Menu);
-    inhibit_icon.set_pixel_size(14);
+        .add_class("kanso-notif-banner");
+    let inhibit_icon = ui::icon("notifications-disabled-symbolic");
+    inhibit_icon.set_valign(Align::Center);
     let inhibit_label = Label::new(Some("Popups paused"));
     inhibit_label.set_halign(Align::Fill);
+    inhibit_label.set_valign(Align::Center);
     inhibit_label.set_xalign(0.0);
     inhibit_label.set_hexpand(true);
+    inhibit_label.set_line_wrap(true);
+    inhibit_label.set_line_wrap_mode(WrapMode::WordChar);
     inhibit_label.set_max_width_chars(1);
-    inhibit_label.set_ellipsize(EllipsizeMode::End);
-    inhibit_label
-        .style_context()
-        .add_class("kanso-micro-medium");
-    inhibit_label
-        .style_context()
-        .add_class("kanso-notif-inhibit-label");
-    let inhibit_resume_btn = ui::button("Resume", Action::Quiet);
-    inhibit_resume_btn.set_focus_on_click(false);
-    inhibit_resume_btn.style_context().add_class("ku-compact");
+    inhibit_label.style_context().add_class("kanso-body");
+    let inhibit_resume_btn = compact_action(Action::Quiet);
+    inhibit_resume_btn.set_label("Resume");
+    inhibit_resume_btn.set_valign(Align::Center);
     inhibit_banner.pack_start(&inhibit_icon, false, false, 0);
     inhibit_banner.pack_start(&inhibit_label, true, true, 0);
     inhibit_banner.pack_end(&inhibit_resume_btn, false, false, 0);
 
-    // Inline Auto-Dismissing Undo Bar (discoverable Ctrl+Z after archiving cards / Clear All)
+    // Inline Auto-Dismissing Undo Bar (shared .ku-notice with symbolic icon)
     let undo_bar = GtkBox::new(Orientation::Horizontal, 8);
     undo_bar.set_no_show_all(true);
-    undo_bar.style_context().add_class("kanso-notif-undo-bar");
+    undo_bar.style_context().add_class("ku-notice");
+    undo_bar.style_context().add_class("kanso-notif-banner");
+    let undo_icon = ui::icon("edit-undo-symbolic");
+    undo_icon.set_valign(Align::Center);
     let undo_label = Label::new(Some("Moved to Archive"));
     undo_label.set_halign(Align::Fill);
+    undo_label.set_valign(Align::Center);
     undo_label.set_xalign(0.0);
     undo_label.set_hexpand(true);
+    undo_label.set_line_wrap(true);
+    undo_label.set_line_wrap_mode(WrapMode::WordChar);
     undo_label.set_max_width_chars(1);
-    undo_label.set_ellipsize(EllipsizeMode::End);
-    undo_label.style_context().add_class("kanso-micro-medium");
-    undo_label
-        .style_context()
-        .add_class("kanso-notif-undo-label");
-    let undo_btn = ui::button("Undo", Action::Quiet);
-    undo_btn.set_focus_on_click(false);
-    undo_btn.style_context().add_class("ku-compact");
+    undo_label.style_context().add_class("kanso-body");
+    let undo_btn = compact_action(Action::Quiet);
+    undo_btn.set_label("Undo");
+    undo_btn.set_valign(Align::Center);
+    undo_bar.pack_start(&undo_icon, false, false, 0);
     undo_bar.pack_start(&undo_label, true, true, 0);
     undo_bar.pack_end(&undo_btn, false, false, 0);
 
@@ -4490,9 +5266,6 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     ui::style_scroll(&center_scroll);
     center_scroll.set_hexpand(true);
     center_scroll.set_halign(Align::Fill);
-    center_scroll
-        .style_context()
-        .add_class("kanso-notif-scroll");
 
     let center_feed = GtkBox::new(Orientation::Vertical, 8);
     center_feed.set_hexpand(true);
@@ -4505,7 +5278,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_empty_host.set_hexpand(true);
     center_empty_host.set_halign(Align::Fill);
 
-    let center_empty_box = GtkBox::new(Orientation::Vertical, 6);
+    let center_empty_box = GtkBox::new(Orientation::Vertical, 8);
     center_empty_box.set_hexpand(true);
     center_empty_box.set_halign(Align::Fill);
     center_empty_box.set_valign(Align::Center);
@@ -4521,35 +5294,27 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_empty_icon
         .style_context()
         .add_class("kanso-notif-empty-icon");
+    center_empty_icon.style_context().add_class("ku-muted");
     let center_empty_title = Label::new(Some("You're all caught up"));
     center_empty_title.set_halign(Align::Center);
     center_empty_title
         .style_context()
         .add_class("kanso-body-strong");
-    center_empty_title
-        .style_context()
-        .add_class("kanso-notif-empty-title");
     let center_empty_sub = Label::new(Some("No notifications right now."));
     center_empty_sub.set_halign(Align::Fill);
     center_empty_sub.set_xalign(0.5);
     center_empty_sub.set_justify(gtk::Justification::Center);
     center_empty_sub.set_line_wrap(true);
+    center_empty_sub.set_line_wrap_mode(WrapMode::WordChar);
     center_empty_sub.set_max_width_chars(1);
-    center_empty_sub.style_context().add_class("kanso-caption");
-    center_empty_sub
-        .style_context()
-        .add_class("kanso-notif-empty-sub");
+    center_empty_sub.style_context().add_class("kanso-body");
+    center_empty_sub.style_context().add_class("ku-muted");
     center_empty_box.pack_start(&center_empty_icon, false, false, 0);
-    center_empty_box.pack_start(&center_empty_title, false, false, 2);
+    center_empty_box.pack_start(&center_empty_title, false, false, 0);
     center_empty_box.pack_start(&center_empty_sub, false, false, 0);
     center_empty_host.pack_start(&center_empty_box, true, true, 0);
 
-    // Persistent Bottom Footer (identical 3-zone structure across Active & Archive views)
-    let center_footer_sep = Separator::new(Orientation::Horizontal);
-    center_footer_sep
-        .style_context()
-        .add_class("kanso-notif-divider");
-
+    // Persistent Transparent Bottom Footer (identical 3-zone structure across Active & Archive views)
     let center_footer = GtkBox::new(Orientation::Horizontal, 0);
     center_footer.set_hexpand(true);
     center_footer.set_halign(Align::Fill);
@@ -4559,12 +5324,14 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     let center_archive_btn = compact_action(Action::Quiet);
     center_archive_btn.set_halign(Align::End);
-    let archive_inner = GtkBox::new(Orientation::Horizontal, 6);
+    if let Some(a) = center_archive_btn.accessible() {
+        a.set_name("Archived notifications");
+    }
+    let archive_inner = GtkBox::new(Orientation::Horizontal, 8);
     archive_inner.set_halign(Align::Center);
     let archive_icon = Image::from_icon_name(Some("document-open-recent-symbolic"), IconSize::Menu);
     archive_icon.set_pixel_size(14);
     let archive_lbl = Label::new(Some("Archived"));
-    archive_lbl.style_context().add_class("kanso-micro-strong");
     let center_archive_count_lbl = Label::new(Some("0"));
     center_archive_count_lbl
         .style_context()
@@ -4582,22 +5349,23 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_footer_archive_row.set_halign(Align::Fill);
     let footer_note = Label::new(Some("Archive gets cleared on log out"));
     footer_note.set_halign(Align::Fill);
+    footer_note.set_valign(Align::Center);
     footer_note.set_xalign(0.0);
     footer_note.set_hexpand(true);
+    footer_note.set_line_wrap(true);
+    footer_note.set_line_wrap_mode(WrapMode::WordChar);
     footer_note.set_max_width_chars(1);
-    footer_note.set_ellipsize(EllipsizeMode::End);
-    footer_note.style_context().add_class("kanso-micro");
-    footer_note
-        .style_context()
-        .add_class("kanso-notif-footer-note");
+    footer_note.style_context().add_class("kanso-caption");
+    footer_note.style_context().add_class("ku-muted");
     let center_footer_back_btn = compact_action(Action::Quiet);
-    let back_footer_inner = GtkBox::new(Orientation::Horizontal, 5);
+    center_footer_back_btn.set_valign(Align::Center);
+    if let Some(a) = center_footer_back_btn.accessible() {
+        a.set_name("Back to Notifications");
+    }
+    let back_footer_inner = GtkBox::new(Orientation::Horizontal, 4);
     let back_footer_icon = Image::from_icon_name(Some("go-previous-symbolic"), IconSize::Menu);
-    back_footer_icon.set_pixel_size(13);
+    back_footer_icon.set_pixel_size(14);
     let back_footer_lbl = Label::new(Some("Notifications"));
-    back_footer_lbl
-        .style_context()
-        .add_class("kanso-micro-strong");
     back_footer_inner.pack_start(&back_footer_icon, false, false, 0);
     back_footer_inner.pack_start(&back_footer_lbl, false, false, 0);
     center_footer_back_btn.add(&back_footer_inner);
@@ -4608,12 +5376,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_footer.pack_start(&center_footer_archive_row, true, true, 0);
 
     center_frame.pack_start(&header_bar, false, false, 0);
-    center_frame.pack_start(&header_sep, false, false, 0);
     center_frame.pack_start(&inhibit_banner, false, false, 0);
     center_frame.pack_start(&center_scroll, true, true, 0);
     center_frame.pack_start(&center_empty_host, true, true, 0);
     center_frame.pack_start(&undo_bar, false, false, 0);
-    center_frame.pack_start(&center_footer_sep, false, false, 0);
     center_frame.pack_start(&center_footer, false, false, 0);
 
     // Wrap center_frame in a GtkOverlay so hover tooltips render strictly inside the window
@@ -4627,7 +5393,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     center_tooltip_lbl.set_no_show_all(true);
     center_tooltip_lbl
         .style_context()
-        .add_class("kanso-micro-medium");
+        .add_class("kanso-caption");
     center_tooltip_lbl
         .style_context()
         .add_class("kanso-notif-tooltip");
@@ -4679,9 +5445,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     toast_tooltip_lbl.set_halign(Align::Start);
     toast_tooltip_lbl.set_valign(Align::Start);
     toast_tooltip_lbl.set_no_show_all(true);
-    toast_tooltip_lbl
-        .style_context()
-        .add_class("kanso-micro-medium");
+    toast_tooltip_lbl.style_context().add_class("kanso-caption");
     toast_tooltip_lbl
         .style_context()
         .add_class("kanso-notif-tooltip");
@@ -4690,8 +5454,9 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     toast_window.add(&toast_overlay);
 
+    let suppress_dnd_toggle = Rc::new(Cell::new(false));
     let state = Rc::new(RefCell::new(DaemonState {
-        paths: paths.clone(),
+        paths,
         config,
         desktop_index,
         store,
@@ -4718,12 +5483,11 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         center_count_pill,
         center_archive_btn: center_archive_btn.clone(),
         center_archive_count_lbl,
-        center_footer_sep,
         center_footer,
         center_footer_archive_row,
-        center_dnd_btn: center_dnd_btn.clone(),
-        center_dnd_icon,
-        center_dnd_lbl,
+        center_footer_back_btn: center_footer_back_btn.clone(),
+        center_dnd_toggle: center_dnd_toggle.clone(),
+        suppress_dnd_toggle: suppress_dnd_toggle.clone(),
         center_clear_btn: center_clear_btn.clone(),
         center_delete_all_btn: center_delete_all_btn.clone(),
         inhibit_banner,
@@ -4731,6 +5495,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         inhibit_resume_btn: inhibit_resume_btn.clone(),
         undo_bar,
         undo_label,
+        undo_btn: undo_btn.clone(),
         undo_bar_timer: None,
         center_scroll,
         center_feed,
@@ -4743,6 +5508,10 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         feed_entries: Vec::new(),
         nav_items: Vec::new(),
         nav_cards: Vec::new(),
+        nav_focus_widgets: Vec::new(),
+        nav_mark_widgets: Vec::new(),
+        nav_reply_entries: Vec::new(),
+        pending_focus_expand_id: None,
         live_time_labels: Vec::new(),
         selected_nav: None,
         center_tick_timer: None,
@@ -4767,6 +5536,33 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
 
     state.borrow_mut().self_weak = Rc::downgrade(&state);
 
+    // Keep leading feed side-marks synchronized with keyboard focus visibility and focused widget.
+    {
+        let weak = Rc::downgrade(&state);
+        center_window.connect_focus_visible_notify(move |_| {
+            if let Some(rc) = weak.upgrade() {
+                if let Ok(s) = rc.try_borrow() {
+                    s.sync_feed_focus_visuals();
+                }
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&state);
+        center_window.connect_set_focus(move |_, focused| {
+            if let Some(rc) = weak.upgrade() {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    if let Some(f) = focused {
+                        if let Some(idx) = s.nav_focus_widgets.iter().position(|w| w == f) {
+                            s.selected_nav = Some(idx);
+                        }
+                    }
+                    s.sync_feed_focus_visuals_for(focused);
+                }
+            }
+        });
+    }
+
     // Wire Center header, footer, and navigation buttons + strictly in-window hover tooltips
     attach_center_tooltip(&state, &center_back_btn, |_| {
         Some("Back to Notifications (Esc)".to_string())
@@ -4774,15 +5570,19 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     attach_center_tooltip(&state, &center_footer_back_btn, |_| {
         Some("Back to Notifications (Esc)".to_string())
     });
-    attach_center_tooltip(&state, &center_dnd_btn, |s| {
+    attach_center_tooltip(&state, center_dnd_toggle.button(), |s| {
         Some(if s.store.is_dnd() {
             "Unmute notifications (D)".to_string()
         } else {
             "Mute notifications (D)".to_string()
         })
     });
-    attach_center_tooltip(&state, &center_clear_btn, |_| {
-        Some("Archive all notifications".to_string())
+    attach_center_tooltip(&state, &center_clear_btn, |s| {
+        Some(if s.config.archive_enabled {
+            "Archive all notifications".to_string()
+        } else {
+            "Clear all permanently".to_string()
+        })
     });
     attach_center_tooltip(&state, &center_delete_all_btn, |_| {
         Some("Delete all archived".to_string())
@@ -4790,43 +5590,27 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     attach_center_tooltip(&state, &center_archive_btn, |s| {
         let count = s.store.archive_len();
         Some(if count > 0 {
-            format!("{count} dismissed this session (Tab / A)")
+            format!("{count} dismissed this session (A)")
         } else {
-            "Session Archive (Tab / A)".to_string()
+            "Session Archive (A)".to_string()
         })
     });
     {
         let rc = state.clone();
         center_archive_btn.connect_clicked(move |_| {
-            {
-                let mut s = rc.borrow_mut();
-                s.view_mode = CenterViewMode::Archive;
-                s.selected_nav = None;
-                s.hide_undo_bar();
-            }
-            rebuild_center_feed(&rc);
+            switch_center_view(&rc, CenterViewMode::Archive);
         });
     }
     {
         let rc = state.clone();
         center_back_btn.connect_clicked(move |_| {
-            {
-                let mut s = rc.borrow_mut();
-                s.view_mode = CenterViewMode::Active;
-                s.selected_nav = None;
-            }
-            rebuild_center_feed(&rc);
+            switch_center_view(&rc, CenterViewMode::Active);
         });
     }
     {
         let rc = state.clone();
         center_footer_back_btn.connect_clicked(move |_| {
-            {
-                let mut s = rc.borrow_mut();
-                s.view_mode = CenterViewMode::Active;
-                s.selected_nav = None;
-            }
-            rebuild_center_feed(&rc);
+            switch_center_view(&rc, CenterViewMode::Active);
         });
     }
     {
@@ -4837,37 +5621,58 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     }
     {
         let rc = state.clone();
-        center_dnd_btn.connect_clicked(move |_| {
+        let suppress = suppress_dnd_toggle.clone();
+        center_dnd_toggle.connect_toggled(move |active| {
+            if suppress.get() {
+                return;
+            }
             let mut s = rc.borrow_mut();
-            s.store.toggle_dnd();
-            s.sync_center_header_and_banners();
-            s.publish_state();
+            if s.store.is_dnd() != active {
+                s.store.set_dnd(active);
+                s.sync_center_header_and_banners();
+                s.publish_state();
+            }
         });
     }
     {
         let rc = state.clone();
         center_clear_btn.connect_clicked(move |_| {
-            let outcome = {
+            let (outcome, had_focus, had_focus_visible) = {
                 let mut s = rc.borrow_mut();
+                let had_focus = s.center_window.focused_widget().is_some();
+                let had_vis = s.center_window.gets_focus_visible();
                 s.clear_all_toast_timers();
                 s.expanded_bodies.clear();
-                s.store.archive_all(now_epoch_ms())
+                (s.store.archive_all(now_epoch_ms()), had_focus, had_vis)
             };
             rc.borrow().handle_removal_outcome(&outcome);
             schedule_persist_history(&rc);
             show_undo_bar(&rc, outcome.archived_count);
             rebuild_center_feed(&rc);
+            if had_focus || had_focus_visible {
+                rc.borrow_mut()
+                    .recover_focus(FocusTarget::AfterClearActive, had_focus_visible);
+            }
             rc.borrow_mut().publish_state();
         });
     }
     {
         let rc = state.clone();
         center_delete_all_btn.connect_clicked(move |_| {
-            let removed = rc.borrow_mut().store.clear_archive();
+            let (removed, had_focus, had_focus_visible) = {
+                let mut s = rc.borrow_mut();
+                let had_focus = s.center_window.focused_widget().is_some();
+                let had_vis = s.center_window.gets_focus_visible();
+                (s.store.clear_archive(), had_focus, had_vis)
+            };
             if !removed.is_empty() {
                 remove_thumbnails_for_ids(&rc.borrow().paths, &removed);
             }
             rebuild_center_feed(&rc);
+            if had_focus || had_focus_visible {
+                rc.borrow_mut()
+                    .recover_focus(FocusTarget::AfterClearArchive, had_focus_visible);
+            }
             rc.borrow_mut().publish_state();
         });
     }
@@ -4875,8 +5680,16 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         let rc = state.clone();
         inhibit_resume_btn.connect_clicked(move |_| {
             let mut s = rc.borrow_mut();
+            let had_inhibit_focus = s
+                .center_window
+                .focused_widget()
+                .is_some_and(|w| w.is_ancestor(&s.inhibit_banner));
+            let had_vis = s.center_window.gets_focus_visible();
             s.store.clear_inhibitors();
             s.sync_center_header_and_banners();
+            if had_inhibit_focus {
+                s.recover_focus(FocusTarget::AfterInhibitResume, had_vis);
+            }
             s.publish_state();
         });
     }
@@ -4997,86 +5810,200 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         });
     }
 
-    // Center keyboard navigation (Active & Archive + Ctrl+Z Undo + Tab/A view switch)
+    // Center keyboard traversal, nested Escape hierarchy, feed navigation & shortcuts
     {
         let rc = state.clone();
         center_window.connect_key_press_event(move |win, ev| {
             use gtk::gdk::keys::constants as keys;
             use gtk::gdk::ModifierType;
 
+            let key = ev.keyval();
+            let mods = ev.state() & gtk::accelerator_get_default_mod_mask();
+            let no_ctrl_alt = !mods.intersects(ModifierType::CONTROL_MASK | ModifierType::MOD1_MASK);
+
+            // Reading-order Tab / Shift+Tab across Header -> Inhibitor -> Feed (1 stop) -> Undo -> Footer.
+            if matches!(key, keys::Tab | keys::ISO_Left_Tab | keys::KP_Tab)
+                && (mods - ModifierType::SHIFT_MASK).is_empty()
+            {
+                let backward = key == keys::ISO_Left_Tab || mods.contains(ModifierType::SHIFT_MASK);
+                rc.borrow_mut().advance_keyboard_focus(backward);
+                return glib::Propagation::Stop;
+            }
+
+            // Leave inline reply editing in control of its keys (including Escape levels 1 & 2).
             let focus_is_entry = win.focused_widget().is_some_and(|w| w.is::<Entry>());
             if focus_is_entry {
                 return glib::Propagation::Proceed;
             }
 
-            let key = ev.keyval();
-            let mods = ev.state();
+            // Nested Escape hierarchy: (1)-(2) handled by Entry, (3) collapse expanded group &
+            // focus header, (4) return from Archive to Active, (5) hide Center.
             if key == keys::Escape {
-                let in_archive = rc.borrow().view_mode == CenterViewMode::Archive;
-                if in_archive {
-                    {
-                        let mut s = rc.borrow_mut();
-                        s.view_mode = CenterViewMode::Active;
-                        s.selected_nav = None;
-                    }
-                    rebuild_center_feed(&rc);
+                let expanded_group = rc.borrow().expanded_group_for_escape();
+                if let Some(group_key) = expanded_group {
+                    set_group_expanded_in_place(&rc, &group_key, Some(false), true);
+                } else if rc.borrow().view_mode == CenterViewMode::Archive {
+                    switch_center_view(&rc, CenterViewMode::Active);
                 } else {
                     rc.borrow_mut().hide_center();
                 }
                 return glib::Propagation::Stop;
             }
+
             if (key == keys::z || key == keys::Z) && mods.contains(ModifierType::CONTROL_MASK) {
                 undo_last_archive_action(&rc);
                 return glib::Propagation::Stop;
             }
-            if (key == keys::Tab || key == keys::a) && !mods.contains(ModifierType::CONTROL_MASK) {
-                let archive_enabled = rc.borrow().config.archive_enabled;
-                if archive_enabled {
-                    {
-                        let mut s = rc.borrow_mut();
-                        s.view_mode = match s.view_mode {
-                            CenterViewMode::Active => {
-                                s.hide_undo_bar();
-                                CenterViewMode::Archive
-                            }
+
+            if (key == keys::a || key == keys::A) && no_ctrl_alt {
+                let target_mode = {
+                    let s = rc.borrow();
+                    if !s.config.archive_enabled {
+                        None
+                    } else {
+                        Some(match s.view_mode {
+                            CenterViewMode::Active => CenterViewMode::Archive,
                             CenterViewMode::Archive => CenterViewMode::Active,
-                        };
-                        s.selected_nav = None;
+                        })
                     }
-                    rebuild_center_feed(&rc);
+                };
+                if let Some(mode) = target_mode {
+                    switch_center_view(&rc, mode);
                     return glib::Propagation::Stop;
                 }
             }
-            if key == keys::Down || key == keys::j {
+
+            if (matches!(key, keys::Down | keys::KP_Down) || key == keys::j) && no_ctrl_alt {
                 let mut s = rc.borrow_mut();
                 let len = s.nav_items.len();
-                if len > 0 {
+                if len > 0 && s.center_scroll.is_visible() {
                     let next = match s.selected_nav {
                         None => 0,
-                        Some(i) => (i + 1) % len,
+                        Some(i) => (i + 1).min(len - 1),
                     };
-                    s.update_selected_nav_in_place(Some(next));
+                    s.focus_nav_index(next, true);
                 }
                 return glib::Propagation::Stop;
             }
-            if key == keys::Up || key == keys::k {
+
+            if (matches!(key, keys::Up | keys::KP_Up) || key == keys::k) && no_ctrl_alt {
                 let mut s = rc.borrow_mut();
                 let len = s.nav_items.len();
-                if len > 0 {
+                if len > 0 && s.center_scroll.is_visible() {
                     let next = match s.selected_nav {
-                        None | Some(0) => len - 1,
-                        Some(i) => i - 1,
+                        None => len - 1,
+                        Some(i) => i.saturating_sub(1),
                     };
-                    s.update_selected_nav_in_place(Some(next));
+                    s.focus_nav_index(next, true);
                 }
                 return glib::Propagation::Stop;
             }
-            if key == keys::Return || key == keys::KP_Enter {
-                let item = {
-                    let s = rc.borrow();
-                    s.selected_nav.and_then(|i| s.nav_items.get(i).cloned())
+
+            if matches!(key, keys::Home | keys::KP_Home) && no_ctrl_alt {
+                let mut s = rc.borrow_mut();
+                if !s.nav_items.is_empty() && s.center_scroll.is_visible() {
+                    s.focus_nav_index(0, true);
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if matches!(key, keys::End | keys::KP_End) && no_ctrl_alt {
+                let mut s = rc.borrow_mut();
+                let len = s.nav_items.len();
+                if len > 0 && s.center_scroll.is_visible() {
+                    s.focus_nav_index(len - 1, true);
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if matches!(key, keys::Page_Down | keys::KP_Page_Down) && no_ctrl_alt {
+                let mut s = rc.borrow_mut();
+                if s.center_scroll.is_visible() {
+                    if let Some(next) = s.compute_page_nav_target(s.selected_nav, true) {
+                        s.focus_nav_index(next, true);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
+            if matches!(key, keys::Page_Up | keys::KP_Page_Up) && no_ctrl_alt {
+                let mut s = rc.borrow_mut();
+                if s.center_scroll.is_visible() {
+                    if let Some(next) = s.compute_page_nav_target(s.selected_nav, false) {
+                        s.focus_nav_index(next, true);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
+            if matches!(key, keys::Left | keys::KP_Left | keys::Right | keys::KP_Right)
+                && no_ctrl_alt
+            {
+                let rtl = win.direction() == gtk::TextDirection::Rtl;
+                let is_expand = if rtl {
+                    matches!(key, keys::Left | keys::KP_Left)
+                } else {
+                    matches!(key, keys::Right | keys::KP_Right)
                 };
-                if let Some(item) = item {
+                let action = {
+                    let s = rc.borrow();
+                    let focused_idx = win
+                        .focused_widget()
+                        .and_then(|f| s.nav_focus_widgets.iter().position(|w| w == &f));
+                    focused_idx.and_then(|idx| {
+                        let gk = s.group_key_for_nav_index(idx)?;
+                        let expanded = s.store.is_group_expanded(&gk);
+                        let on_header = matches!(
+                            s.nav_items.get(idx),
+                            Some(CenterNavItem::GroupHeader { .. })
+                        );
+                        let header_idx = s.nav_items.iter().position(|it| {
+                            matches!(it, CenterNavItem::GroupHeader { group_key } if group_key == &gk)
+                        });
+                        Some((idx, gk, expanded, on_header, header_idx))
+                    })
+                };
+                if let Some((idx, gk, expanded, on_header, header_idx)) = action {
+                    if is_expand {
+                        if !expanded {
+                            set_group_expanded_in_place(&rc, &gk, Some(true), false);
+                        } else if on_header {
+                            let mut s = rc.borrow_mut();
+                            if idx + 1 < s.nav_items.len() {
+                                s.focus_nav_index(idx + 1, true);
+                            }
+                        }
+                    } else if expanded {
+                        set_group_expanded_in_place(&rc, &gk, Some(false), true);
+                    } else if !on_header {
+                        if let Some(hidx) = header_idx {
+                            rc.borrow_mut().focus_nav_index(hidx, true);
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if matches!(key, keys::Return | keys::KP_Enter | keys::space) {
+                // Let Return/Space activate the currently focused button natively instead of
+                // hijacking Return for the feed when a header/banner/undo/footer/card button has focus.
+                if win.focused_widget().is_some_and(|w| w.is::<Button>()) {
+                    return glib::Propagation::Proceed;
+                }
+                let active_feed = {
+                    let s = rc.borrow();
+                    let idx = win
+                        .focused_widget()
+                        .and_then(|f| s.nav_focus_widgets.iter().position(|w| w == &f))
+                        .or_else(|| win.focused_widget().is_none().then_some(s.selected_nav)?);
+                    idx.and_then(|i| {
+                        Some((
+                            s.nav_items.get(i)?.clone(),
+                            s.nav_reply_entries.get(i).and_then(Clone::clone),
+                        ))
+                    })
+                };
+                if let Some((item, reply_entry)) = active_feed {
                     match item {
                         CenterNavItem::Single(id) => {
                             let (has_def, is_restored) =
@@ -5090,6 +6017,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                                 invoke_notification_action(&rc, id, DEFAULT_ACTION_KEY, false);
                             } else if is_restored {
                                 activate_restored_notification_app(&rc, id);
+                            } else if let Some(entry) = reply_entry {
+                                entry.grab_focus();
                             }
                         }
                         CenterNavItem::GroupHeader { group_key }
@@ -5103,10 +6032,15 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                     return glib::Propagation::Stop;
                 }
             }
-            if key == keys::Delete || key == keys::BackSpace {
+
+            if matches!(key, keys::Delete | keys::BackSpace) && no_ctrl_alt {
                 let item = {
                     let s = rc.borrow();
-                    s.selected_nav.and_then(|i| s.nav_items.get(i).cloned())
+                    let idx = win
+                        .focused_widget()
+                        .and_then(|f| s.nav_focus_widgets.iter().position(|w| w == &f))
+                        .or_else(|| win.focused_widget().is_none().then_some(s.selected_nav)?);
+                    idx.and_then(|i| s.nav_items.get(i).cloned())
                 };
                 if let Some(item) = item {
                     match item {
@@ -5120,21 +6054,35 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                     return glib::Propagation::Stop;
                 }
             }
-            if key == keys::d && !mods.contains(ModifierType::CONTROL_MASK) {
+
+            if (key == keys::d || key == keys::D) && no_ctrl_alt {
                 let mut s = rc.borrow_mut();
                 s.store.toggle_dnd();
                 s.sync_center_header_and_banners();
                 s.publish_state();
                 return glib::Propagation::Stop;
             }
+
             if (key == keys::C || key == keys::c)
                 && mods.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
             {
-                let in_archive = rc.borrow().view_mode == CenterViewMode::Archive;
+                let (in_archive, had_focus, had_focus_visible) = {
+                    let s = rc.borrow();
+                    (
+                        s.view_mode == CenterViewMode::Archive,
+                        s.center_window.focused_widget().is_some(),
+                        s.center_window.gets_focus_visible(),
+                    )
+                };
                 if in_archive {
                     let removed = rc.borrow_mut().store.clear_archive();
                     if !removed.is_empty() {
                         remove_thumbnails_for_ids(&rc.borrow().paths, &removed);
+                    }
+                    rebuild_center_feed(&rc);
+                    if had_focus || had_focus_visible {
+                        rc.borrow_mut()
+                            .recover_focus(FocusTarget::AfterClearArchive, had_focus_visible);
                     }
                 } else {
                     let outcome = {
@@ -5146,8 +6094,12 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
                     rc.borrow().handle_removal_outcome(&outcome);
                     schedule_persist_history(&rc);
                     show_undo_bar(&rc, outcome.archived_count);
+                    rebuild_center_feed(&rc);
+                    if had_focus || had_focus_visible {
+                        rc.borrow_mut()
+                            .recover_focus(FocusTarget::AfterClearActive, had_focus_visible);
+                    }
                 }
-                rebuild_center_feed(&rc);
                 rc.borrow_mut().publish_state();
                 return glib::Propagation::Stop;
             }
@@ -5155,6 +6107,16 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
             glib::Propagation::Proceed
         });
     }
+
+    state
+}
+
+pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
+    gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
+
+    let state = build_daemon_state(paths);
 
     // Start D-Bus org.freedesktop.Notifications server
     let bus = {
@@ -5253,10 +6215,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlay_tooltip_margin_start_handles_ltr_and_rtl() {
+        // Centered tooltip above/below a button in a 380px frame.
+        // Button at physical x=280, w=80 -> centered tip (w=120) sits at physical left=260, right=380 -> clamped to [252, 372].
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(280, 80, 120, 380, false, false),
+            252
+        );
+        // In RTL, Align::Start anchors from the right edge: 380 - (252 + 120) = 8.
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(280, 80, 120, 380, true, false),
+            8
+        );
+        // Left-side button (x=12, w=30, tip_w=100) clamps to physical left=8 -> RTL margin_start = 380 - 108 = 272.
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(12, 30, 100, 380, false, false),
+            8
+        );
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(12, 30, 100, 380, true, false),
+            272
+        );
+
+        // Toast close button inward placement:
+        // LTR: close button at right (x=320, w=30) -> tip (w=110) placed to its left at x=202.
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(320, 30, 110, 360, false, true),
+            202
+        );
+        // RTL: close button at left (x=10, w=30) -> tip (w=110) placed to its right at physical x=48 -> RTL margin_start = 360 - (48 + 110) = 202.
+        assert_eq!(
+            compute_overlay_tooltip_margin_start(10, 30, 110, 360, true, true),
+            202
+        );
+    }
+
+    #[test]
     #[ignore = "requires an isolated GTK display"]
     fn toast_controls_keep_focus_outside_actions_until_reply() {
         kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
+        verify_toast_controls_and_scrollbar();
+        verify_center_shared_controls_keyboard_escape_recovery_and_reduced_motion();
+    }
+
+    fn verify_toast_controls_and_scrollbar() {
         let paths = KansoNotificationPaths::new(None);
         let _style = create_provider(
             &paths,
@@ -5271,12 +6274,35 @@ mod tests {
         }
         for toast in [true, false] {
             let close = card_icon("window-close-symbolic", "Dismiss", toast);
+            close.show_all();
+            assert!(close.style_context().has_class("ku-compact"));
+            assert!(close.style_context().has_class("ku-icon"));
+            assert_eq!(close.preferred_width().0, 30);
+            assert_eq!(close.preferred_height().0, 30);
+
             let action = card_action("Open", toast);
+            assert_eq!(
+                action
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some("Open")
+            );
             let (entry, send) = reply_controls("Reply", toast);
             assert!(entry.style_context().has_class("ku-entry") && entry.can_focus());
             assert!(send.style_context().has_class("ku-primary"));
             assert!(action.style_context().has_class("ku-secondary"));
             assert!(close.tooltip_text().is_none());
+
+            // Blank / whitespace replies keep Send insensitive.
+            assert!(!send.is_sensitive());
+            entry.set_text("   \t  ");
+            assert!(!send.is_sensitive());
+            entry.set_text("Sounds good");
+            assert!(send.is_sensitive());
+            entry.set_text("");
+            assert!(!send.is_sensitive());
+
             for button in [close, action, send] {
                 assert_eq!(button.can_focus(), !toast);
                 assert!(button.style_context().has_class("ku-pointer"));
@@ -5293,7 +6319,6 @@ mod tests {
         scroll.set_max_content_width(scroll_inner);
         scroll.set_size_request(scroll_inner, 120);
         ui::style_scroll(&scroll);
-        scroll.style_context().add_class("kanso-notif-scroll");
         let feed = GtkBox::new(Orientation::Vertical, 8);
         feed.style_context().add_class("kanso-notif-feed");
         feed.style_context().add_class("scrolling");
@@ -5313,6 +6338,610 @@ mod tests {
         assert_eq!(vbar.allocated_width(), 14);
         assert_eq!(scroll.allocated_width(), scroll_inner);
         host.hide();
+    }
+
+    fn verify_center_shared_controls_keyboard_escape_recovery_and_reduced_motion() {
+        use gtk::gdk;
+        use gtk::gdk::keys::constants as keys;
+        use gtk::gdk::{EventType, ModifierType};
+        use gtk::glib::translate::ToGlibPtr;
+        use kanso_notifications_core::model::{
+            NotificationAction, NotificationHints, INLINE_REPLY_ACTION_KEY,
+        };
+
+        let settings = gtk::Settings::default().unwrap();
+        let prev_anim = settings.is_gtk_enable_animations();
+        let prev_font = settings.gtk_font_name();
+        settings.set_gtk_enable_animations(false);
+
+        struct TempHome(std::path::PathBuf);
+        impl Drop for TempHome {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp_dir = TempHome(std::env::temp_dir().join(format!(
+            "kanso-notif-ui-test-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        )));
+        fs::create_dir_all(&temp_dir.0).unwrap();
+
+        let paths = KansoNotificationPaths::new(Some(temp_dir.0.clone()));
+        let state = build_daemon_state(paths);
+
+        let flush = || {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        };
+
+        let send_key = |win: &Window, keyval: gdk::keys::Key, mods: ModifierType| {
+            let target = win.window().expect("center window must be realized");
+            let keyboard = target.display().default_seat().unwrap().keyboard();
+            let keymap = gdk::Keymap::for_display(&target.display()).unwrap();
+            let mut event = gdk::Event::new(EventType::KeyPress);
+            event.set_device(keyboard.as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = target.to_glib_full();
+            k.keyval = *keyval;
+            k.hardware_keycode = keymap
+                .entries_for_keyval(*keyval)
+                .first()
+                .map_or(0, |e| e.keycode() as u16);
+            k.state = mods.bits();
+            gtk::main_do_event(&mut event);
+            flush();
+        };
+
+        let make_incoming = |app: &str,
+                             summary: &str,
+                             body: &str,
+                             urgency: Urgency,
+                             with_reply: bool,
+                             progress: Option<i32>| {
+            let mut actions = vec![NotificationAction {
+                key: "open".to_string(),
+                label: "Open item".to_string(),
+            }];
+            if with_reply {
+                actions.push(NotificationAction {
+                    key: INLINE_REPLY_ACTION_KEY.to_string(),
+                    label: "Write a reply...".to_string(),
+                });
+            }
+            IncomingNotification {
+                app_name: app.to_string(),
+                resolved_app_name: None,
+                resolved_app_icon: None,
+                replaces_id: 0,
+                app_icon: String::new(),
+                summary: summary.to_string(),
+                body: body.to_string(),
+                actions,
+                hints: NotificationHints {
+                    urgency,
+                    value: progress,
+                    ..NotificationHints::default()
+                },
+                expire_timeout_ms: -1,
+            }
+        };
+
+        let long_body = "This is a detailed notification body that spans well beyond the truncation threshold so the Notification Center renders a shared Show more toggle button inside the card for keyboard and pointer expansion tests. Adding extra words ensures it always crosses the limit cleanly.";
+        let urgent_id = handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Mail",
+                "Urgent alert",
+                long_body,
+                Urgency::Critical,
+                false,
+                Some(65),
+            ),
+        );
+        let _chat1 = handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Chat",
+                "Message 1",
+                "First message",
+                Urgency::Normal,
+                true,
+                None,
+            ),
+        );
+        let _chat2 = handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Chat",
+                "Message 2",
+                "Second message",
+                Urgency::Normal,
+                false,
+                None,
+            ),
+        );
+        let _chat3 = handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Chat",
+                "Message 3",
+                "Third message",
+                Urgency::Normal,
+                false,
+                None,
+            ),
+        );
+        let extra_id = handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Calendar",
+                "Standup",
+                "Starts in 5 minutes",
+                Urgency::Normal,
+                false,
+                None,
+            ),
+        );
+
+        // Add external screen-share inhibitor so Resume banner shows.
+        state
+            .borrow_mut()
+            .store
+            .inhibit("screen-share", "Screen sharing");
+
+        DaemonState::show_center(&state, None);
+        flush();
+
+        // 1. Open state, shared controls, Toggle DND sync, banners & zero focus glow on open.
+        {
+            let s = state.borrow();
+            assert!(s.store.is_center_visible());
+            assert!(!s.center_window.gets_focus_visible());
+            assert!(s.center_window.focused_widget().is_none());
+            assert!(s
+                .center_dnd_toggle
+                .widget()
+                .style_context()
+                .has_class("ku-toggle"));
+            assert!(s
+                .center_dnd_toggle
+                .widget()
+                .style_context()
+                .has_class("ku-compact"));
+            assert!(s
+                .center_dnd_toggle
+                .button()
+                .style_context()
+                .has_class("ku-button"));
+            assert!(s
+                .center_dnd_toggle
+                .button()
+                .style_context()
+                .has_class("ku-compact"));
+            assert!(!s.center_dnd_toggle.is_active());
+            assert_eq!(
+                s.center_dnd_toggle
+                    .button()
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some("Mute notifications")
+            );
+            assert!(s.inhibit_banner.style_context().has_class("ku-notice"));
+            assert!(s.undo_bar.style_context().has_class("ku-notice"));
+            assert!(s.center_scroll.style_context().has_class("ku-scroll"));
+            assert!(!s.center_scroll.is_overlay_scrolling());
+
+            // Group toggle is a real focusable Button with shared classes & accessible name.
+            let group_entry = s
+                .feed_entries
+                .iter()
+                .find_map(|e| match e {
+                    FeedEntry::Group {
+                        toggle_btn,
+                        rest_revealer,
+                        ..
+                    } => Some((toggle_btn, rest_revealer)),
+                    _ => None,
+                })
+                .expect("Chat notifications should form a group");
+            assert!(group_entry.0.can_focus());
+            assert!(group_entry.0.style_context().has_class("ku-button"));
+            assert!(group_entry.0.style_context().has_class("ku-compact"));
+            assert!(group_entry.0.style_context().has_class("ku-side-mark"));
+            assert!(group_entry
+                .0
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .is_some());
+            assert_eq!(group_entry.1.transition_duration(), 0);
+            assert!(s.height_anim_id.is_none());
+        }
+
+        // Toggle DND via button AND via `d` key without width shift or recursive loop.
+        let win = state.borrow().center_window.clone();
+        let dnd_width_off = state
+            .borrow()
+            .center_dnd_toggle
+            .widget()
+            .preferred_width()
+            .1;
+        {
+            let btn = state.borrow().center_dnd_toggle.button().clone();
+            btn.set_active(true);
+            flush();
+        }
+        {
+            let s = state.borrow();
+            assert!(s.store.is_dnd());
+            assert!(s.center_dnd_toggle.is_active());
+            assert_eq!(
+                s.center_dnd_toggle.widget().preferred_width().1,
+                dnd_width_off
+            );
+            assert_eq!(
+                s.center_dnd_toggle
+                    .button()
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some("Unmute notifications")
+            );
+        }
+        send_key(&win, keys::d, ModifierType::empty());
+        assert!(!state.borrow().store.is_dnd());
+        assert!(!state.borrow().center_dnd_toggle.is_active());
+
+        // Archive one card so Undo bar becomes visible for full Tab traversal verification.
+        archive_notification_card(&state, extra_id);
+        flush();
+        assert!(state.borrow().undo_bar.is_visible());
+
+        // 2. Reading-order Tab & Shift+Tab traversal (Header -> Inhibitor -> Feed(1 stop) -> Undo -> Footer).
+        let expected_stops = state.borrow().keyboard_focus_stops();
+        assert_eq!(expected_stops.len(), 6);
+        for expected in &expected_stops {
+            send_key(&win, keys::Tab, ModifierType::empty());
+            assert_eq!(
+                win.focused_widget().as_ref(),
+                Some(expected),
+                "Tab did not land on expected stop"
+            );
+            assert!(win.gets_focus_visible());
+            assert_eq!(
+                state.borrow().view_mode,
+                CenterViewMode::Active,
+                "Tab must not hijack Active/Archive switching"
+            );
+        }
+        // Shift+Tab walks backward cleanly.
+        send_key(&win, keys::ISO_Left_Tab, ModifierType::SHIFT_MASK);
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(&expected_stops[expected_stops.len() - 2])
+        );
+
+        // Return on a focused button activates the button natively (GTK's 250ms activate timeout)
+        // instead of hijacking Return for the feed.
+        {
+            let dnd_btn = state.borrow().center_dnd_toggle.button().clone();
+            state.borrow_mut().selected_nav = Some(0);
+            dnd_btn.grab_focus();
+            flush();
+        }
+        send_key(&win, keys::Return, ModifierType::empty());
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while !state.borrow().store.is_dnd() && Instant::now() < deadline {
+            flush();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(state.borrow().store.is_dnd());
+        send_key(&win, keys::d, ModifierType::empty());
+        assert!(!state.borrow().store.is_dnd());
+
+        // 3. Feed navigation (Down/Up/End/Home/Page_Down/Page_Up) + side mark gating.
+        send_key(&win, keys::Home, ModifierType::empty());
+        assert_eq!(state.borrow().selected_nav, Some(0));
+        assert!(state.borrow().nav_mark_widgets[0]
+            .style_context()
+            .has_class("ku-side-mark-active"));
+        send_key(&win, keys::Down, ModifierType::empty());
+        assert_eq!(state.borrow().selected_nav, Some(1));
+        assert!(!state.borrow().nav_mark_widgets[0]
+            .style_context()
+            .has_class("ku-side-mark-active"));
+        assert!(state.borrow().nav_mark_widgets[1]
+            .style_context()
+            .has_class("ku-side-mark-active"));
+        let last_idx = state.borrow().nav_items.len() - 1;
+        send_key(&win, keys::End, ModifierType::empty());
+        assert_eq!(state.borrow().selected_nav, Some(last_idx));
+        send_key(&win, keys::Page_Up, ModifierType::empty());
+        assert!(state.borrow().selected_nav.unwrap() < last_idx);
+        send_key(&win, keys::Page_Down, ModifierType::empty());
+        assert!(state.borrow().selected_nav.is_some());
+
+        // 4. Left/Right group expand/collapse (LTR + RTL) + focus clamp to GroupHeader on collapse.
+        let group_header_idx = state
+            .borrow()
+            .nav_items
+            .iter()
+            .position(|it| matches!(it, CenterNavItem::GroupHeader { .. }))
+            .expect("group header in nav");
+        state.borrow_mut().focus_nav_index(group_header_idx, true);
+        flush();
+        send_key(&win, keys::Right, ModifierType::empty());
+        assert!(state.borrow().store.is_group_expanded("chat"));
+        // Move focus into one of the revealed rest_items cards, then collapse with Left.
+        let rest_idx = group_header_idx + 2;
+        state.borrow_mut().focus_nav_index(rest_idx, true);
+        flush();
+        send_key(&win, keys::Left, ModifierType::empty());
+        assert!(!state.borrow().store.is_group_expanded("chat"));
+        assert_eq!(
+            state.borrow().selected_nav,
+            Some(group_header_idx),
+            "collapsing group must clamp focus to GroupHeader"
+        );
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(&state.borrow().nav_focus_widgets[group_header_idx])
+        );
+
+        // RTL mirrors Left (expand) and Right (collapse).
+        win.set_direction(gtk::TextDirection::Rtl);
+        send_key(&win, keys::Left, ModifierType::empty());
+        assert!(state.borrow().store.is_group_expanded("chat"));
+        send_key(&win, keys::Right, ModifierType::empty());
+        assert!(!state.borrow().store.is_group_expanded("chat"));
+        win.set_direction(gtk::TextDirection::Ltr);
+
+        // 5. Full 5-level nested Escape hierarchy:
+        // (1) clear non-empty reply Entry -> (2) blur empty Entry back to card ->
+        // (3) collapse expanded group & focus header -> (4) Archive to Active -> (5) hide Center.
+        send_key(&win, keys::Right, ModifierType::empty()); // expand "chat" group
+        assert!(state.borrow().store.is_group_expanded("chat"));
+        let reply_entry = state
+            .borrow()
+            .nav_reply_entries
+            .iter()
+            .find_map(Clone::clone)
+            .expect("chat group notification should have inline reply entry");
+        reply_entry.grab_focus();
+        reply_entry.set_text("Draft reply");
+        flush();
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(reply_entry.upcast_ref::<Widget>())
+        );
+
+        // Escape 1: clears draft text, keeps focus in Entry.
+        send_key(&win, keys::Escape, ModifierType::empty());
+        assert_eq!(reply_entry.text(), "");
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(reply_entry.upcast_ref::<Widget>())
+        );
+        assert!(state.borrow().store.is_group_expanded("chat"));
+        assert!(state.borrow().store.is_center_visible());
+
+        // Escape 2: blurs empty Entry back to its owning card in Feed.
+        send_key(&win, keys::Escape, ModifierType::empty());
+        assert_ne!(
+            win.focused_widget().as_ref(),
+            Some(reply_entry.upcast_ref::<Widget>())
+        );
+        assert!(win
+            .focused_widget()
+            .is_some_and(|w| w.is_ancestor(&state.borrow().center_feed)));
+        assert!(state.borrow().store.is_group_expanded("chat"));
+        assert!(state.borrow().store.is_center_visible());
+
+        // Escape 3: collapses expanded group & focuses its header.
+        send_key(&win, keys::Escape, ModifierType::empty());
+        assert!(!state.borrow().store.is_group_expanded("chat"));
+        assert_eq!(state.borrow().selected_nav, Some(group_header_idx));
+        assert!(state.borrow().store.is_center_visible());
+
+        // Switch to Archive via `a`, then Escape 4 returns from Archive to Active.
+        send_key(&win, keys::a, ModifierType::empty());
+        assert_eq!(state.borrow().view_mode, CenterViewMode::Archive);
+        send_key(&win, keys::Escape, ModifierType::empty());
+        assert_eq!(state.borrow().view_mode, CenterViewMode::Active);
+        assert!(state.borrow().store.is_center_visible());
+
+        // Escape 5: hides Center immediately under reduced motion.
+        send_key(&win, keys::Escape, ModifierType::empty());
+        assert!(!state.borrow().store.is_center_visible());
+        assert!(!win.is_visible());
+
+        // 6. Reopen and verify focus recovery across Resume, body-expand, Clear All, Undo hide, Delete All.
+        DaemonState::show_center(&state, None);
+        flush();
+
+        // Resume inhibitor recovery.
+        {
+            let resume = state.borrow().inhibit_resume_btn.clone();
+            resume.grab_focus();
+            win.set_focus_visible(true);
+            resume.emit_clicked();
+            flush();
+        }
+        assert!(!state.borrow().inhibit_banner.is_visible());
+        assert!(win
+            .focused_widget()
+            .is_some_and(|w| state.borrow().is_widget_focus_usable(&w)));
+
+        // Body-expand ("Show more" -> "Show less") focus recovery.
+        {
+            let expand_btn = state
+                .borrow()
+                .find_expand_button(urgent_id)
+                .expect("urgent card should have Show more button");
+            expand_btn.grab_focus();
+            win.set_focus_visible(true);
+            expand_btn.emit_clicked();
+            flush();
+        }
+        {
+            let s = state.borrow();
+            let rebuilt = s
+                .find_expand_button(urgent_id)
+                .expect("rebuilt Show less button");
+            assert_eq!(rebuilt.label().as_deref(), Some("Show less"));
+            assert_eq!(
+                win.focused_widget().as_ref(),
+                Some(rebuilt.upcast_ref::<Widget>())
+            );
+        }
+
+        // Clear All recovery -> moves focus to Undo button.
+        {
+            let clear = state.borrow().center_clear_btn.clone();
+            clear.grab_focus();
+            win.set_focus_visible(true);
+            clear.emit_clicked();
+            flush();
+        }
+        assert!(!state.borrow().center_clear_btn.is_sensitive());
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(state.borrow().undo_btn.upcast_ref::<Widget>())
+        );
+
+        // Undo auto-hide recovery -> moves focus off hidden undo bar to usable control.
+        {
+            let mut s = state.borrow_mut();
+            let had_vis = s.center_window.gets_focus_visible();
+            s.undo_bar.hide();
+            s.recover_focus(FocusTarget::AfterUndoHide, had_vis);
+            flush();
+        }
+        assert!(win
+            .focused_widget()
+            .is_some_and(|w| state.borrow().is_widget_focus_usable(&w)));
+
+        // Switch to Archive, Delete All recovery -> focuses Back button.
+        switch_center_view(&state, CenterViewMode::Archive);
+        flush();
+        {
+            let del_all = state.borrow().center_delete_all_btn.clone();
+            del_all.grab_focus();
+            win.set_focus_visible(true);
+            del_all.emit_clicked();
+            flush();
+        }
+        assert!(!state.borrow().center_delete_all_btn.is_sensitive());
+        assert_eq!(
+            win.focused_widget().as_ref(),
+            Some(state.borrow().center_back_btn.upcast_ref::<Widget>())
+        );
+
+        // 7. Floating toast overflow chip uses .kanso-notif-overflow-chip + compact Quiet button + 0ms reduced motion.
+        state.borrow_mut().hide_center_immediately();
+        flush();
+        for i in 1..=5 {
+            handle_incoming_notification(
+                &state,
+                make_incoming(
+                    "Build",
+                    &format!("Job {i}"),
+                    "Completed",
+                    Urgency::Normal,
+                    false,
+                    None,
+                ),
+            );
+        }
+        flush();
+        {
+            let s = state.borrow();
+            let children = s.toast_stack_box.children();
+            let chip = children
+                .iter()
+                .find(|w| w.style_context().has_class("kanso-notif-overflow-chip"))
+                .expect("overflow chip should be present when >3 toasts are queued");
+            let chip_box = chip.clone().downcast::<GtkBox>().unwrap();
+            let chip_btn = chip_box
+                .children()
+                .into_iter()
+                .next()
+                .unwrap()
+                .downcast::<Button>()
+                .unwrap();
+            assert!(chip_btn.style_context().has_class("ku-button"));
+            assert!(chip_btn.style_context().has_class("ku-quiet"));
+            assert!(chip_btn.style_context().has_class("ku-compact"));
+            for rev in children
+                .iter()
+                .filter_map(|w| w.clone().downcast::<Revealer>().ok())
+            {
+                assert_eq!(rev.transition_duration(), 0);
+            }
+        }
+
+        // 8. 15pt layout fit check across Active & Archive views.
+        settings.set_gtk_font_name(Some("Google Sans 15"));
+        state
+            .borrow_mut()
+            .store
+            .inhibit("screen-share", "Screen sharing");
+        handle_incoming_notification(
+            &state,
+            make_incoming(
+                "Mail",
+                "Urgent 15pt check",
+                long_body,
+                Urgency::Critical,
+                true,
+                Some(50),
+            ),
+        );
+        DaemonState::show_center(&state, None);
+        flush();
+        {
+            let s = state.borrow();
+            let max_w = s.config.center_width_px;
+            assert!(
+                s.center_frame.preferred_width().0 <= max_w,
+                "Active center min width {} exceeded {} at 15pt",
+                s.center_frame.preferred_width().0,
+                max_w
+            );
+        }
+        switch_center_view(&state, CenterViewMode::Archive);
+        flush();
+        {
+            let s = state.borrow();
+            let max_w = s.config.center_width_px;
+            assert!(
+                s.center_frame.preferred_width().0 <= max_w,
+                "Archive center min width {} exceeded {} at 15pt",
+                s.center_frame.preferred_width().0,
+                max_w
+            );
+        }
+
+        // 9. !archive_enabled switches Clear All to Destructive and hides footer.
+        switch_center_view(&state, CenterViewMode::Active);
+        {
+            let mut s = state.borrow_mut();
+            s.config.archive_enabled = false;
+            s.sync_center_header_and_banners();
+            assert!(s
+                .center_clear_btn
+                .style_context()
+                .has_class("ku-destructive"));
+            assert!(!s.center_footer.is_visible());
+            s.hide_center_immediately();
+        }
+
+        if let Some(font) = prev_font {
+            settings.set_gtk_font_name(Some(font.as_str()));
+        }
+        settings.set_gtk_enable_animations(prev_anim);
     }
 
     #[test]

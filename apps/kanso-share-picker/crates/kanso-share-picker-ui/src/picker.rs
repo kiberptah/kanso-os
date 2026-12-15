@@ -391,6 +391,9 @@ impl PickerUi {
         close_btn.set_relief(ReliefStyle::None);
         close_btn.set_can_focus(false);
         close_btn.set_tooltip_text(Some("Close"));
+        if let Some(accessible) = close_btn.accessible() {
+            accessible.set_name("Close");
+        }
         let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
         close_icon.set_pixel_size(16);
         close_btn.add(&close_icon);
@@ -414,9 +417,7 @@ impl PickerUi {
 
         let icon_badge = GtkBox::new(Orientation::Vertical, 0);
         icon_badge.set_valign(Align::Center);
-        icon_badge
-            .style_context()
-            .add_class("kanso-share-icon-badge");
+        icon_badge.style_context().add_class("ku-app-icon-compact");
         let header_icon = Image::from_icon_name(
             Some(match state.active_tab {
                 SourceTab::Screens => "video-display-symbolic",
@@ -444,10 +445,8 @@ impl PickerUi {
         subtitle_label.set_halign(Align::Start);
         subtitle_label.set_xalign(0.0);
         subtitle_label.set_ellipsize(EllipsizeMode::End);
-        subtitle_label.style_context().add_class("kanso-caption");
-        subtitle_label
-            .style_context()
-            .add_class("kanso-share-subtitle");
+        subtitle_label.style_context().add_class("kanso-body");
+        subtitle_label.style_context().add_class("ku-muted");
 
         title_col.pack_start(&title_label, false, false, 0);
         title_col.pack_start(&subtitle_label, false, false, 0);
@@ -470,9 +469,6 @@ impl PickerUi {
             )
             .compact();
             seg.widget().set_valign(Align::Center);
-            for button in seg.buttons() {
-                button.set_can_focus(false);
-            }
             header.pack_end(seg.widget(), false, false, 0);
             Some(seg)
         } else {
@@ -503,10 +499,8 @@ impl PickerUi {
         let arr_caption = Label::new(Some("Display Arrangement — click a display to select"));
         arr_caption.set_halign(Align::Start);
         arr_caption.set_xalign(0.0);
-        arr_caption.style_context().add_class("kanso-micro-strong");
-        arr_caption
-            .style_context()
-            .add_class("kanso-share-arrangement-label");
+        arr_caption.style_context().add_class("kanso-caption");
+        arr_caption.style_context().add_class("ku-muted");
 
         let arrangement_area = DrawingArea::new();
         arrangement_area.set_size_request(-1, 84);
@@ -514,6 +508,7 @@ impl PickerUi {
         arrangement_area.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::POINTER_MOTION_MASK
+                | EventMask::ENTER_NOTIFY_MASK
                 | EventMask::LEAVE_NOTIFY_MASK,
         );
 
@@ -559,6 +554,7 @@ impl PickerUi {
         windows_page.set_vexpand(true);
 
         let search_entry = ui::entry();
+        search_entry.set_activates_default(true);
         search_entry.set_placeholder_text(Some("Filter windows by title or app…"));
         search_entry
             .set_icon_from_icon_name(EntryIconPosition::Primary, Some("system-search-symbolic"));
@@ -612,9 +608,7 @@ impl PickerUi {
         footer_status.set_ellipsize(EllipsizeMode::End);
         footer_status.set_max_width_chars(1);
         footer_status.style_context().add_class("kanso-caption");
-        footer_status
-            .style_context()
-            .add_class("kanso-share-footer-status");
+        footer_status.style_context().add_class("ku-muted");
 
         let cancel_btn = ui::button("Cancel", Action::Secondary);
 
@@ -628,6 +622,7 @@ impl PickerUi {
 
         frame.pack_start(&root, true, true, 0);
         window.add(&frame);
+        window.set_default(Some(&share_btn));
 
         let arrangement_rects: Rc<RefCell<Vec<ArrangementRect>>> =
             Rc::new(RefCell::new(Vec::new()));
@@ -820,23 +815,39 @@ impl PickerUi {
         {
             let rects_ref = Rc::clone(&arrangement_rects);
             let hovered_ref = Rc::clone(&arrangement_hovered_id);
-            arrangement_area.connect_motion_notify_event(move |area, ev| {
+            arrangement_area.connect_enter_notify_event(move |area, ev| {
                 let (px, py) = ev.position();
                 let hit = hit_test_arrangement(&rects_ref.borrow(), px, py);
                 if hovered_ref.get() != hit {
                     hovered_ref.set(hit);
                     area.queue_draw();
                 }
+                set_pointer_cursor(ev.window().as_ref(), hit.is_some());
+                Propagation::Proceed
+            });
+        }
+        {
+            let rects_ref = Rc::clone(&arrangement_rects);
+            let hovered_ref = Rc::clone(&arrangement_hovered_id);
+            arrangement_area.connect_motion_notify_event(move |area, ev| {
+                let (px, py) = ev.position();
+                let hit = hit_test_arrangement(&rects_ref.borrow(), px, py);
+                if hovered_ref.get() != hit {
+                    hovered_ref.set(hit);
+                    area.queue_draw();
+                    set_pointer_cursor(ev.window().as_ref(), hit.is_some());
+                }
                 Propagation::Proceed
             });
         }
         {
             let hovered_ref = Rc::clone(&arrangement_hovered_id);
-            arrangement_area.connect_leave_notify_event(move |area, _| {
+            arrangement_area.connect_leave_notify_event(move |area, ev| {
                 if hovered_ref.get().is_some() {
                     hovered_ref.set(None);
                     area.queue_draw();
                 }
+                set_pointer_cursor(ev.window().as_ref(), false);
                 Propagation::Proceed
             });
         }
@@ -1087,15 +1098,25 @@ impl PickerUi {
             empty_box.style_context().add_class("kanso-share-empty-box");
 
             let lbl = Label::new(Some("No matching windows found"));
-            lbl.style_context().add_class("kanso-body-strong");
+            lbl.style_context().add_class("kanso-body-medium");
             lbl.style_context().add_class("kanso-share-card-title");
 
             let sub = Label::new(Some("Try a different filter or clear the search field."));
             sub.style_context().add_class("kanso-caption");
-            sub.style_context().add_class("kanso-share-card-sub");
+            sub.style_context().add_class("ku-muted");
+
+            let clear_btn = ui::button("Clear search", Action::Quiet);
+            clear_btn.set_halign(Align::Center);
+            clear_btn.set_margin_top(6);
+            let entry_clear = self.search_entry.clone();
+            clear_btn.connect_clicked(move |_| {
+                entry_clear.set_text("");
+                entry_clear.grab_focus();
+            });
 
             empty_box.pack_start(&lbl, false, false, 0);
             empty_box.pack_start(&sub, false, false, 0);
+            empty_box.pack_start(&clear_btn, false, false, 0);
             self.windows_grid.set_valign(Align::Center);
             self.windows_grid.attach(&empty_box, 0, 0, 1, 1);
             self.windows_grid.show_all();
@@ -1279,6 +1300,12 @@ impl PickerUi {
                 | EventMask::ENTER_NOTIFY_MASK
                 | EventMask::LEAVE_NOTIFY_MASK,
         );
+        if let Some(accessible) = event_box.accessible() {
+            accessible.set_name(title);
+            if !subtitle.trim().is_empty() {
+                accessible.set_description(subtitle);
+            }
+        }
 
         let card_box = GtkBox::new(Orientation::Vertical, 8);
         card_box.set_size_request(card_width, -1);
@@ -1305,7 +1332,7 @@ impl PickerUi {
         title_lbl.set_hexpand(true);
         title_lbl.set_ellipsize(EllipsizeMode::End);
         title_lbl.set_max_width_chars(1);
-        title_lbl.style_context().add_class("kanso-body-strong");
+        title_lbl.style_context().add_class("kanso-body-medium");
         title_lbl
             .style_context()
             .add_class("kanso-share-card-title");
@@ -1316,8 +1343,8 @@ impl PickerUi {
         sub_lbl.set_hexpand(true);
         sub_lbl.set_ellipsize(EllipsizeMode::End);
         sub_lbl.set_max_width_chars(1);
-        sub_lbl.style_context().add_class("kanso-micro");
-        sub_lbl.style_context().add_class("kanso-share-card-sub");
+        sub_lbl.style_context().add_class("kanso-caption");
+        sub_lbl.style_context().add_class("ku-muted");
 
         text_col.pack_start(&title_lbl, false, false, 0);
         text_col.pack_start(&sub_lbl, false, false, 0);
@@ -1330,10 +1357,11 @@ impl PickerUi {
             let card_c = card_box.clone();
             let area_c = preview_area.clone();
             let hov = Rc::clone(&hovered_flag);
-            event_box.connect_enter_notify_event(move |_, _| {
+            event_box.connect_enter_notify_event(move |_, ev| {
                 hov.set(true);
                 card_c.style_context().add_class("hovered");
                 area_c.queue_draw();
+                set_pointer_cursor(ev.window().as_ref(), true);
                 Propagation::Proceed
             });
         }
@@ -1341,10 +1369,11 @@ impl PickerUi {
             let card_c = card_box.clone();
             let area_c = preview_area.clone();
             let hov = Rc::clone(&hovered_flag);
-            event_box.connect_leave_notify_event(move |_, _| {
+            event_box.connect_leave_notify_event(move |_, ev| {
                 hov.set(false);
                 card_c.style_context().remove_class("hovered");
                 area_c.queue_draw();
+                set_pointer_cursor(ev.window().as_ref(), false);
                 Propagation::Proceed
             });
         }
@@ -1416,6 +1445,11 @@ impl PickerUi {
         let ctrl = mods.contains(ModifierType::CONTROL_MASK);
         let search_focused = self.search_entry.has_focus();
 
+        let tabs_focused = self
+            .tabs_seg
+            .as_ref()
+            .is_some_and(|seg| seg.buttons().iter().any(WidgetExt::has_focus));
+
         if keyval == keys::Escape {
             if self.state.active_tab == SourceTab::Windows && !self.state.search_query.is_empty() {
                 return KeyPressAction::ClearSearch;
@@ -1425,6 +1459,13 @@ impl PickerUi {
         }
 
         if keyval == keys::Return || keyval == keys::KP_Enter {
+            if self
+                .window
+                .focused_widget()
+                .is_some_and(|w| w.is::<Button>())
+            {
+                return KeyPressAction::Done(Propagation::Proceed);
+            }
             self.confirm_and_close();
             return KeyPressAction::Done(Propagation::Stop);
         }
@@ -1438,24 +1479,13 @@ impl PickerUi {
             return KeyPressAction::FocusSearch;
         }
 
-        if (keyval == keys::Tab || keyval == keys::ISO_Left_Tab)
-            && self.state.sources.has_both_tabs()
-        {
-            let next = match self.state.active_tab {
-                SourceTab::Screens => SourceTab::Windows,
-                SourceTab::Windows => SourceTab::Screens,
-            };
-            self.switch_tab(next);
-            return KeyPressAction::Done(Propagation::Stop);
-        }
-
         let nav = match keyval {
             keys::Up => Some(GridNav::Up),
             keys::Down => Some(GridNav::Down),
-            keys::Left if !search_focused => Some(GridNav::Left),
-            keys::Right if !search_focused => Some(GridNav::Right),
-            keys::Home if !search_focused => Some(GridNav::Home),
-            keys::End if !search_focused => Some(GridNav::End),
+            keys::Left if !search_focused && !tabs_focused => Some(GridNav::Left),
+            keys::Right if !search_focused && !tabs_focused => Some(GridNav::Right),
+            keys::Home if !search_focused && !tabs_focused => Some(GridNav::Home),
+            keys::End if !search_focused && !tabs_focused => Some(GridNav::End),
             _ => None,
         };
         if let Some(dir) = nav {
@@ -1536,6 +1566,15 @@ fn apply_rgba_visual(window: &Window) {
     }
 }
 
+fn set_pointer_cursor(window: Option<&gtk::gdk::Window>, pointer: bool) {
+    if let Some(window) = window {
+        let cursor = pointer
+            .then(|| gtk::gdk::Cursor::from_name(&window.display(), "pointer"))
+            .flatten();
+        window.set_cursor(cursor.as_ref());
+    }
+}
+
 fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
     let ctx = widget.style_context();
     if enabled {
@@ -1562,7 +1601,7 @@ fn active_monitor_workarea() -> (i32, i32) {
 fn lookup_token_rgba(widget: &impl IsA<gtk::Widget>, token: &str) -> (f64, f64, f64, f64) {
     let ctx = widget.style_context();
     let fallback = match token {
-        "kanso_accent" | "kanso_active" => "theme_selected_bg_color",
+        "kanso_accent" | "kanso_active" | "kanso_accent_edge" => "theme_selected_bg_color",
         "kanso_accent_fg" => "theme_selected_fg_color",
         "kanso_bg" | "kanso_bg_recessed" | "kanso_hover" | "kanso_control_bg" => "theme_bg_color",
         _ => "theme_fg_color",
@@ -1684,7 +1723,8 @@ fn draw_preview_surface(
 
     cairo_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     if selected {
-        cr.set_source_rgba(ar, ag, ab, 0.85);
+        let b = lookup_token_rgba(area, "kanso_accent_edge");
+        cr.set_source_rgba(b.0, b.1, b.2, b.3);
         cr.set_line_width(1.5);
     } else if hovered {
         let b = lookup_token_rgba(area, "kanso_border_hi");
@@ -1762,7 +1802,7 @@ fn draw_arrangement_diagram(
     selected_id: Option<usize>,
     hovered_id: Option<usize>,
 ) {
-    let (ar, ag, ab, _) = lookup_token_rgba(area, "kanso_accent");
+    let selected_border = lookup_token_rgba(area, "kanso_accent_edge");
     let active_fill = lookup_token_rgba(area, "kanso_active");
     let hover_fill = lookup_token_rgba(area, "kanso_hover");
     let base_fill = lookup_token_rgba(area, "kanso_control_bg");
@@ -1786,7 +1826,12 @@ fn draw_arrangement_diagram(
         let _ = cr.fill_preserve();
 
         if is_sel {
-            cr.set_source_rgba(ar, ag, ab, 0.95);
+            cr.set_source_rgba(
+                selected_border.0,
+                selected_border.1,
+                selected_border.2,
+                selected_border.3,
+            );
             cr.set_line_width(1.75);
         } else if is_hov {
             cr.set_source_rgba(
@@ -1873,14 +1918,27 @@ mod tests {
             }),
             Rc::new(RefCell::new(None)),
         );
+        let window = picker.borrow().window.clone();
         let entry = picker.borrow().search_entry.clone();
         let share = picker.borrow().share_btn.clone();
+        let windows_grid = picker.borrow().windows_grid.clone();
         assert!(entry.style_context().has_class("ku-entry"));
         assert!(share.style_context().has_class("ku-primary"));
+        assert_eq!(window.default_widget(), Some(share.clone().upcast()));
         entry.set_text("unmatched");
         assert!(!share.is_sensitive());
         assert_eq!(picker.borrow().state.confirm_raw_line(), None);
-        entry.set_text("");
+        let clear_btn = windows_grid
+            .children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<GtkBox>().ok())
+            .flat_map(|b| b.children())
+            .filter_map(|w| w.downcast::<Button>().ok())
+            .find(|b| b.label().as_deref() == Some("Clear search"))
+            .expect("empty search view must provide an inline Clear search action");
+        assert!(clear_btn.style_context().has_class("ku-quiet"));
+        clear_btn.emit_clicked();
+        assert!(entry.text().is_empty());
         assert!(share.is_sensitive());
         assert_eq!(picker.borrow().state.confirm_raw_line(), Some(line));
 
@@ -1903,6 +1961,7 @@ mod tests {
             .clone()
             .expect("segmented tab bar present when both monitors and windows exist");
         assert!(tabs.widget().style_context().has_class("ku-segmented"));
+        assert!(tabs.buttons().iter().all(WidgetExt::can_focus));
         assert_eq!(tabs.active(), 0);
         tabs.select(1);
         assert_eq!(dual.borrow().state.active_tab, SourceTab::Windows);

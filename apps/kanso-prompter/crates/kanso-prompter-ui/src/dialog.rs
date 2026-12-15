@@ -5,7 +5,7 @@ use gtk::pango::WrapMode;
 use gtk::prelude::*;
 use gtk::{
     Align, Box as GtkBox, Button, CheckButton, Entry, EntryIconPosition, IconSize, Image,
-    InputPurpose, Label, LevelBar, LevelBarMode, Orientation, Window, WindowPosition, WindowType,
+    InputPurpose, Label, Orientation, ProgressBar, Window, WindowPosition, WindowType,
 };
 use kanso_prompter_core::paths::KansoPrompterPaths;
 use kanso_prompter_core::protocol::{
@@ -59,7 +59,7 @@ struct PromptDialog {
     confirm_entry: Entry,
     feedback_label: Label,
     strength_box: GtkBox,
-    strength_bar: LevelBar,
+    strength_bar: ProgressBar,
     strength_label: Label,
     choice_check: CheckButton,
     cancel_btn: Button,
@@ -135,7 +135,6 @@ impl PromptDialog {
         let warning_box = GtkBox::new(Orientation::Horizontal, 8);
         warning_box.style_context().add_class("ku-alert");
         let warning_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-        warning_icon.style_context().add_class("ku-error");
         let warning_label = Label::new(None);
         warning_label.set_halign(Align::Start);
         warning_label.set_xalign(0.0);
@@ -154,7 +153,7 @@ impl PromptDialog {
         password_label.set_halign(Align::Start);
         password_label
             .style_context()
-            .add_class("kanso-body-strong");
+            .add_class("kanso-body-medium");
         let password_entry = make_password_entry("Enter password");
         password_label.set_mnemonic_widget(Some(&password_entry));
         pw_group.pack_start(&password_label, false, false, 0);
@@ -164,7 +163,7 @@ impl PromptDialog {
         let confirm_box = GtkBox::new(Orientation::Vertical, 5);
         let confirm_label = Label::new(Some("Confirm password"));
         confirm_label.set_halign(Align::Start);
-        confirm_label.style_context().add_class("kanso-body-strong");
+        confirm_label.style_context().add_class("kanso-body-medium");
         let confirm_entry = make_password_entry("Re-enter password");
         confirm_label.set_mnemonic_widget(Some(&confirm_entry));
         confirm_box.pack_start(&confirm_label, false, false, 0);
@@ -173,13 +172,12 @@ impl PromptDialog {
 
         // Strength indicator for new passwords
         let strength_box = GtkBox::new(Orientation::Horizontal, 8);
-        let strength_bar = LevelBar::for_interval(0.0, 4.0);
-        strength_bar.set_mode(LevelBarMode::Continuous);
+        let strength_bar = ui::styled(ProgressBar::new(), "ku-progress");
         strength_bar.set_hexpand(true);
         strength_bar.set_valign(Align::Center);
-        strength_bar
-            .style_context()
-            .add_class("kanso-prompter-strength");
+        if let Some(accessible) = strength_bar.accessible() {
+            accessible.set_name("Password strength");
+        }
         let strength_label = Label::new(None);
         strength_label.style_context().add_class("kanso-caption");
         strength_label.style_context().add_class("ku-muted");
@@ -218,6 +216,7 @@ impl PromptDialog {
         root.pack_start(&actions, false, false, 0);
 
         window.add(&root);
+        window.set_default(Some(&confirm_btn));
         // In GTK3 all newly created widgets default to visible=false; show the
         // container tree up front so show_or_update can toggle optional sections.
         root.show_all();
@@ -442,7 +441,8 @@ impl PromptDialog {
 
         if prompt_type == PromptType::Password && password_new && !pw.is_empty() {
             let score = password_strength_score(&pw);
-            self.strength_bar.set_value(f64::from(score));
+            self.strength_bar
+                .set_fraction((f64::from(score) / 4.0).clamp(0.0, 1.0));
             let label = match score {
                 0..=1 => "Weak",
                 2 => "Fair",
@@ -452,6 +452,7 @@ impl PromptDialog {
             self.strength_label.set_text(label);
             self.strength_box.show_all();
         } else {
+            self.strength_bar.set_fraction(0.0);
             self.strength_box.hide();
         }
     }
@@ -519,35 +520,34 @@ impl PromptDialog {
     fn clear_entries(&self) {
         self.password_entry.set_text("");
         self.confirm_entry.set_text("");
-        self.password_entry.set_visibility(false);
-        self.confirm_entry.set_visibility(false);
-        self.password_entry
-            .set_icon_from_icon_name(EntryIconPosition::Secondary, Some("view-reveal-symbolic"));
-        self.confirm_entry
-            .set_icon_from_icon_name(EntryIconPosition::Secondary, Some("view-reveal-symbolic"));
+        set_password_visibility(&self.password_entry, false);
+        set_password_visibility(&self.confirm_entry, false);
     }
+}
+
+fn set_password_visibility(entry: &Entry, visible: bool) {
+    entry.set_visibility(visible);
+    let (icon, tooltip) = if visible {
+        ("view-conceal-symbolic", "Hide password")
+    } else {
+        ("view-reveal-symbolic", "Show password")
+    };
+    entry.set_icon_from_icon_name(EntryIconPosition::Secondary, Some(icon));
+    entry.set_icon_tooltip_text(EntryIconPosition::Secondary, Some(tooltip));
 }
 
 fn make_password_entry(placeholder: &str) -> Entry {
     let entry = ui::entry();
-    entry.set_visibility(false);
     entry.set_input_purpose(InputPurpose::Password);
     entry.set_placeholder_text(Some(placeholder));
     entry.set_activates_default(false);
-    entry.set_icon_from_icon_name(EntryIconPosition::Secondary, Some("view-reveal-symbolic"));
     entry.set_icon_activatable(EntryIconPosition::Secondary, true);
-    entry.set_icon_tooltip_text(EntryIconPosition::Secondary, Some("Show or hide password"));
+    set_password_visibility(&entry, false);
 
     entry.connect_icon_press(|e, pos, _| {
         if pos == EntryIconPosition::Secondary {
             let visible = !EntryExt::is_visible(e);
-            e.set_visibility(visible);
-            let icon = if visible {
-                "view-conceal-symbolic"
-            } else {
-                "view-reveal-symbolic"
-            };
-            e.set_icon_from_icon_name(EntryIconPosition::Secondary, Some(icon));
+            set_password_visibility(e, visible);
         }
     });
 
@@ -725,9 +725,30 @@ mod tests {
         );
         assert!(dialog.confirm_btn.is_sensitive());
         assert!(dialog.confirm_btn.style_context().has_class("ku-primary"));
+        assert_eq!(
+            dialog.window.default_widget(),
+            Some(dialog.confirm_btn.clone().upcast())
+        );
         assert!(dialog.password_entry.style_context().has_class("ku-entry"));
+        assert!(dialog.strength_bar.style_context().has_class("ku-progress"));
         assert!(!EntryExt::is_visible(&dialog.password_entry));
+        assert_eq!(
+            dialog
+                .password_entry
+                .icon_tooltip_text(EntryIconPosition::Secondary)
+                .as_deref(),
+            Some("Show password")
+        );
+        set_password_visibility(&dialog.password_entry, true);
+        assert_eq!(
+            dialog
+                .password_entry
+                .icon_tooltip_text(EntryIconPosition::Secondary)
+                .as_deref(),
+            Some("Hide password")
+        );
         dialog.password_entry.set_text("sample");
+        assert!(dialog.strength_bar.fraction() > 0.0);
         dialog.confirm_entry.set_text("different");
         assert!(!dialog.confirm_btn.is_sensitive());
         assert!(dialog.confirm_entry.style_context().has_class("error"));
@@ -739,5 +760,12 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(UiResponse::Cancelled)));
         assert!(dialog.password_entry.text().is_empty());
         assert!(dialog.confirm_entry.text().is_empty());
+        assert_eq!(
+            dialog
+                .password_entry
+                .icon_tooltip_text(EntryIconPosition::Secondary)
+                .as_deref(),
+            Some("Show password")
+        );
     }
 }

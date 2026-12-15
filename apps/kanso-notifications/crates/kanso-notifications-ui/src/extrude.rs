@@ -1,9 +1,12 @@
 use gtk::cairo::{Context, Operator};
 use gtk::glib;
-use gtk::prelude::{BinExt, ContainerExt, StyleContextExt, WidgetExt, WidgetExtManual};
+use gtk::prelude::{
+    BinExt, ContainerExt, GtkSettingsExt, StyleContextExt, WidgetExt, WidgetExtManual,
+};
 use gtk::{Container, Widget, Window};
-use kanso_notifications_core::taskbar::TaskbarEdge;
+use kanso_notifications_core::taskbar::{AnchorGeometry, TaskbarEdge};
 use std::cell::RefCell;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +16,7 @@ const EXTRUDE_MIN_REVERSAL_MS: u64 = 45;
 const EXTRUDE_WATCHDOG_SLACK_MS: u64 = 120;
 
 const SEAM_CLASSES: [&str; 4] = ["seam-bottom", "seam-top", "seam-left", "seam-right"];
+const FLUSH_CLASSES: [&str; 4] = ["flush-left", "flush-right", "flush-top", "flush-bottom"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtrudeSeam {
@@ -53,19 +57,30 @@ fn set_class(widget: &Widget, name: &str, active: bool) {
     }
 }
 
-pub fn apply_extruded_classes(
-    surface: &Widget,
-    shell: &Window,
-    seam: ExtrudeSeam,
-    extruded: bool,
-    floating: bool,
-) {
-    let target = seam.css_class();
+pub fn apply_extruded_classes(surface: &Widget, shell: &Window, anchor: &AnchorGeometry) {
+    let seam = ExtrudeSeam::from(anchor.edge);
+    let target_seam = seam.css_class();
+    let extruded = anchor.is_extruded();
+    let floating = !extruded;
+    let [bt, br, bb, bl] = anchor.border_widths;
+
+    // Adjacent screen-edge flush classes (excluding the seam edge itself).
+    let flush_left = extruded && bl == 0 && seam != ExtrudeSeam::Left;
+    let flush_right = extruded && br == 0 && seam != ExtrudeSeam::Right;
+    let flush_top = extruded && bt == 0 && seam != ExtrudeSeam::Top;
+    let flush_bottom = extruded && bb == 0 && seam != ExtrudeSeam::Bottom;
+    let flush_flags = [flush_left, flush_right, flush_top, flush_bottom];
+
     set_class(surface, "kanso-extruded", true);
-    set_class(surface, "floating", floating || !extruded);
+    set_class(surface, "floating", floating);
+
     for cls in SEAM_CLASSES {
-        set_class(surface, cls, cls == target);
+        set_class(surface, cls, cls == target_seam);
     }
+    for (cls, on) in FLUSH_CLASSES.into_iter().zip(flush_flags) {
+        set_class(surface, cls, on);
+    }
+
     shell.style_context().add_class("kanso-extruded-shell");
 }
 
@@ -90,6 +105,8 @@ struct AnimInner {
     window: Window,
     phase: AnimPhase,
     seam: ExtrudeSeam,
+    corner_radii: [i32; 4],
+    border_widths: [i32; 4],
     progress: f64,
     start_progress: f64,
     target_progress: f64,
@@ -121,6 +138,8 @@ impl ExtrudeAnimator {
             window: window.clone(),
             phase: AnimPhase::IdleOpen,
             seam: ExtrudeSeam::Bottom,
+            corner_radii: [0, 0, 0, 0],
+            border_widths: [0, 0, 0, 0],
             progress: 1.0,
             start_progress: 1.0,
             target_progress: 1.0,
@@ -168,22 +187,34 @@ impl ExtrudeAnimator {
         let inner_surface = Rc::clone(&inner);
         let surface: &Container = surface.as_ref();
         surface.connect_draw(move |surf, cr| {
-            let (progress, active) = {
+            let (progress, active, corner_radii, border_widths) = {
                 let st = inner_surface.borrow();
-                (st.progress, st.phase != AnimPhase::IdleOpen)
+                (
+                    st.progress,
+                    st.phase != AnimPhase::IdleOpen,
+                    st.corner_radii,
+                    st.border_widths,
+                )
             };
-            if !active && progress >= 0.999 {
-                return glib::Propagation::Proceed;
-            }
-            let alpha = content_alpha_for_progress(progress);
-            if alpha >= 0.999 {
-                return glib::Propagation::Proceed;
-            }
-            draw_surface_with_faded_content(surf, cr, alpha);
+            let alpha = if !active && progress >= 0.999 {
+                1.0
+            } else {
+                content_alpha_for_progress(progress)
+            };
+            draw_surface_clipped(surf, cr, alpha, corner_radii, border_widths);
             glib::Propagation::Stop
         });
 
         Rc::new(Self { inner })
+    }
+
+    pub fn set_anchor_geometry(&self, anchor: &AnchorGeometry) {
+        let mut st = self.inner.borrow_mut();
+        st.corner_radii = anchor.corner_radii;
+        st.border_widths = anchor.border_widths;
+        if st.window.is_visible() {
+            st.window.queue_draw();
+        }
     }
 
     pub fn open(&self, seam: ExtrudeSeam) {
@@ -207,6 +238,35 @@ impl ExtrudeAnimator {
     }
 
     fn start(&self, seam: ExtrudeSeam, opening: bool, on_done: Option<Box<dyn FnOnce(bool)>>) {
+        let animations_enabled = {
+            let st = self.inner.borrow();
+            st.window
+                .settings()
+                .is_none_or(|s| s.is_gtk_enable_animations())
+        };
+        if !animations_enabled {
+            let window = {
+                let mut st = self.inner.borrow_mut();
+                st.stop_timers();
+                st.seam = seam;
+                st.phase = AnimPhase::IdleOpen;
+                let final_p = if opening { 1.0 } else { 0.0 };
+                st.start_progress = final_p;
+                st.progress = final_p;
+                st.target_progress = final_p;
+                st.started_at = None;
+                st.on_done = None;
+                st.window.clone()
+            };
+            if window.is_visible() {
+                window.queue_draw();
+            }
+            if let Some(f) = on_done {
+                f(opening);
+            }
+            return;
+        }
+
         let (window, dur_ms) = {
             let mut st = self.inner.borrow_mut();
             let start_p = match st.phase {
@@ -361,7 +421,45 @@ fn apply_clip_and_translate(cr: &Context, w: i32, h: i32, seam: ExtrudeSeam, pro
     }
 }
 
-fn draw_surface_with_faded_content(surface: &Container, cr: &Context, content_alpha: f64) {
+fn rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, radii: [f64; 4]) {
+    let max_r = (w * 0.5).min(h * 0.5).max(0.0);
+    let tl = radii[0].clamp(0.0, max_r);
+    let tr = radii[1].clamp(0.0, max_r);
+    let br = radii[2].clamp(0.0, max_r);
+    let bl = radii[3].clamp(0.0, max_r);
+
+    cr.new_sub_path();
+    cr.move_to(x + tl, y);
+    if tr > 0.0 {
+        cr.arc(x + w - tr, y + tr, tr, -FRAC_PI_2, 0.0);
+    } else {
+        cr.line_to(x + w, y);
+    }
+    if br > 0.0 {
+        cr.arc(x + w - br, y + h - br, br, 0.0, FRAC_PI_2);
+    } else {
+        cr.line_to(x + w, y + h);
+    }
+    if bl > 0.0 {
+        cr.arc(x + bl, y + h - bl, bl, FRAC_PI_2, PI);
+    } else {
+        cr.line_to(x, y + h);
+    }
+    if tl > 0.0 {
+        cr.arc(x + tl, y + tl, tl, PI, 3.0 * FRAC_PI_2);
+    } else {
+        cr.line_to(x, y);
+    }
+    cr.close_path();
+}
+
+fn draw_surface_clipped(
+    surface: &Container,
+    cr: &Context,
+    content_alpha: f64,
+    corner_radii: [i32; 4],
+    border_widths: [i32; 4],
+) {
     let ctx = surface.style_context();
     let margin = ctx.margin(ctx.state());
     let x = f64::from(margin.left);
@@ -375,14 +473,41 @@ fn draw_surface_with_faded_content(surface: &Container, cr: &Context, content_al
     }
 
     if content_alpha > 0.001 {
-        cr.push_group();
-        for child in surface.children() {
-            if child.is_visible() {
-                surface.propagate_draw(&child, cr);
-            }
+        let [b_t, b_r, b_b, b_l] = border_widths;
+        let [r_tl, r_tr, r_br, r_bl] = corner_radii;
+        let cx = x + f64::from(b_l);
+        let cy = y + f64::from(b_t);
+        let cw = (w - f64::from(b_l + b_r)).max(0.0);
+        let ch = (h - f64::from(b_t + b_b)).max(0.0);
+        let inner_radii = [
+            f64::from((r_tl - b_t.max(b_l)).max(0)),
+            f64::from((r_tr - b_t.max(b_r)).max(0)),
+            f64::from((r_br - b_b.max(b_r)).max(0)),
+            f64::from((r_bl - b_b.max(b_l)).max(0)),
+        ];
+
+        let _ = cr.save();
+        if cw > 0.0 && ch > 0.0 {
+            rounded_rect_path(cr, cx, cy, cw, ch, inner_radii);
+            cr.clip();
         }
-        let _ = cr.pop_group_to_source();
-        let _ = cr.paint_with_alpha(content_alpha);
+        if content_alpha >= 0.999 {
+            for child in surface.children() {
+                if child.is_visible() {
+                    surface.propagate_draw(&child, cr);
+                }
+            }
+        } else {
+            cr.push_group();
+            for child in surface.children() {
+                if child.is_visible() {
+                    surface.propagate_draw(&child, cr);
+                }
+            }
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint_with_alpha(content_alpha);
+        }
+        let _ = cr.restore();
     }
 }
 

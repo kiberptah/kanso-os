@@ -170,7 +170,7 @@ pub fn show_open_dialog(
         info_lbl.set_xalign(0.0);
         info_lbl.set_line_wrap(true);
         info_lbl.set_max_width_chars(44);
-        info_lbl.style_context().add_class("kanso-caption");
+        info_lbl.style_context().add_class("kanso-body");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         root.pack_start(&info_box, false, false, 0);
@@ -181,7 +181,6 @@ pub fn show_open_dialog(
         let warn_box = GtkBox::new(Orientation::Horizontal, 8);
         warn_box.style_context().add_class("ku-alert");
         let warn_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-        warn_icon.style_context().add_class("ku-error");
         let warn_lbl = Label::new(Some(
             "FUSE 2 (fuse2) is not installed. Most Type 2 AppImages require fuse2 to launch.",
         ));
@@ -189,7 +188,7 @@ pub fn show_open_dialog(
         warn_lbl.set_xalign(0.0);
         warn_lbl.set_line_wrap(true);
         warn_lbl.set_max_width_chars(44);
-        warn_lbl.style_context().add_class("kanso-caption");
+        warn_lbl.style_context().add_class("kanso-body");
         warn_box.pack_start(&warn_icon, false, false, 0);
         warn_box.pack_start(&warn_lbl, true, true, 0);
         root.pack_start(&warn_box, false, false, 0);
@@ -346,7 +345,7 @@ pub fn show_uninstall_dialog(
     card.style_context().add_class("ku-detail");
     let key_lbl = Label::new(Some("Location"));
     key_lbl.set_halign(Align::Start);
-    key_lbl.style_context().add_class("kanso-micro-heading");
+    key_lbl.style_context().add_class("kanso-caption-heading");
     key_lbl.style_context().add_class("ku-muted");
     let val_lbl = Label::new(Some(&record.appimage_path.to_string_lossy()));
     val_lbl.set_halign(Align::Start);
@@ -455,6 +454,7 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     root.pack_start(&header, false, false, 0);
 
     let ok_btn = ui::button("Close", Action::Primary);
+    ok_btn.set_can_default(true);
     ok_btn.set_halign(Align::End);
     {
         let win = window.clone();
@@ -463,10 +463,11 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     root.pack_start(&ok_btn, false, false, 0);
 
     window.add(&root);
+    window.set_default(Some(&ok_btn));
     {
         let win = window.clone();
         window.connect_key_press_event(move |_, ev| {
-            if ev.keyval() == keys::Escape || ev.keyval() == keys::Return {
+            if matches!(ev.keyval(), keys::Escape | keys::Return | keys::KP_Enter) {
                 win.close();
                 Propagation::Stop
             } else {

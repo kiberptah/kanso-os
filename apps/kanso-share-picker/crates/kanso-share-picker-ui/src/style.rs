@@ -52,6 +52,7 @@ button.kanso-share-close-btn {
     min-height: 36px;
     padding: 0;
     margin: 0;
+    transition: background-color 120ms ease-out;
 }
 
 button.kanso-share-close-btn:hover {
@@ -65,31 +66,20 @@ button.kanso-share-close-btn:active {
 }
 
 .kanso-share-root,
-scrolledwindow.kanso-share-scroll,
-scrolledwindow.kanso-share-scroll > viewport {
+.kanso-share-scroll,
+.kanso-share-scroll > viewport {
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
 }
 
-.kanso-share-icon-badge {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border_hi;
-    border-radius: 14px;
-    padding: 10px;
-}
-
 .kanso-share-header-icon {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 .kanso-share-title {
     color: @kanso_fg;
-}
-
-.kanso-share-subtitle {
-    color: @kanso_fg_muted;
 }
 
 .kanso-share-arrangement-card {
@@ -99,15 +89,12 @@ scrolledwindow.kanso-share-scroll > viewport {
     padding: 8px 10px;
 }
 
-.kanso-share-arrangement-label {
-    color: @kanso_fg_muted;
-}
-
 .kanso-share-card {
     background-color: @kanso_bg_elevated;
     border: 1px solid @kanso_border;
     border-radius: 13px;
     padding: 8px;
+    transition: background-color 120ms ease-out;
 }
 
 .kanso-share-card.hovered {
@@ -129,12 +116,8 @@ scrolledwindow.kanso-share-scroll > viewport {
     color: @kanso_fg;
 }
 
-.kanso-share-card-sub {
-    color: @kanso_fg_muted;
-}
-
 .kanso-share-card-icon-muted {
-    color: @kanso_accent;
+    color: @kanso_accent_text;
 }
 
 .kanso-share-empty-box {
@@ -142,10 +125,6 @@ scrolledwindow.kanso-share-scroll > viewport {
     border: 1px solid @kanso_border;
     border-radius: 12px;
     padding: 28px 20px;
-}
-
-.kanso-share-footer-status {
-    color: @kanso_fg_muted;
 }
 "#;
 

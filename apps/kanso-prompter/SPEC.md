@@ -56,7 +56,7 @@
 ### Dialog controls
 
 Use [kanso-ui](../kanso-ui/SPEC.md) for the standalone prompt, password
-fields, choice, warning and actions. Password strength remains a local meter.
+fields, strength meter, choice, warning and actions.
 Run `shared_fields_preserve_password_validation_and_masking` in an isolated
 GTK session to check that blank input is permitted, a mismatch disables
 confirmation and cancellation clears both masked entries.

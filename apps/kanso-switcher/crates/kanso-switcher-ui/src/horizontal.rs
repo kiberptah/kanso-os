@@ -4,12 +4,12 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, build_nav_button, cairo_rounded_rect, is_emulated_scroll_event,
-    lookup_accent_rgba, set_nav_indicator, set_window_input_passthrough, snapshot_widget,
-    IconCache,
+    animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
+    is_emulated_scroll_event, set_event_window_pointer, set_nav_indicator,
+    set_window_input_passthrough, snapshot_widget, window_accessible_name, IconCache,
 };
 use gtk::cairo::{self, Operator};
-use gtk::gdk::keys::constants as keys;
+use gtk::gdk::keys::{constants as keys, Key};
 use gtk::gdk::{Display, EventMask, EventScroll, ModifierType, NotifyType, ScrollDirection};
 use gtk::gdk_pixbuf::Pixbuf;
 use gtk::glib;
@@ -42,8 +42,47 @@ struct CardWidgets {
     event_box: EventBox,
     card_box: GtkBox,
     preview_area: DrawingArea,
-    selected_flag: Rc<Cell<bool>>,
-    hovered_flag: Rc<Cell<bool>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HorizontalKeyAction {
+    Cancel,
+    Commit,
+    Step(StepDirection),
+    SelectFirst,
+    SelectLast,
+}
+
+fn map_horizontal_key(key: Key, shift: bool, rtl: bool) -> Option<HorizontalKeyAction> {
+    match key {
+        keys::Escape => Some(HorizontalKeyAction::Cancel),
+        keys::Return | keys::KP_Enter | keys::space | keys::KP_Space => {
+            Some(HorizontalKeyAction::Commit)
+        }
+        keys::Right | keys::KP_Right => Some(HorizontalKeyAction::Step(if rtl {
+            StepDirection::Prev
+        } else {
+            StepDirection::Next
+        })),
+        keys::Left | keys::KP_Left => Some(HorizontalKeyAction::Step(if rtl {
+            StepDirection::Next
+        } else {
+            StepDirection::Prev
+        })),
+        keys::Down | keys::KP_Down | keys::l => {
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        }
+        keys::Up | keys::KP_Up | keys::h => Some(HorizontalKeyAction::Step(StepDirection::Prev)),
+        keys::Tab | keys::KP_Tab => Some(HorizontalKeyAction::Step(if shift {
+            StepDirection::Prev
+        } else {
+            StepDirection::Next
+        })),
+        keys::ISO_Left_Tab => Some(HorizontalKeyAction::Step(StepDirection::Prev)),
+        keys::Home | keys::KP_Home => Some(HorizontalKeyAction::SelectFirst),
+        keys::End | keys::KP_End => Some(HorizontalKeyAction::SelectLast),
+        _ => None,
+    }
 }
 
 struct CollapsingCard {
@@ -297,7 +336,7 @@ impl HorizontalSwitcher {
         caption_area.add_events(
             EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
         );
-        caption_area.style_context().add_class("kanso-title-4");
+        caption_area.style_context().add_class("kanso-subtitle");
         caption_area
             .style_context()
             .add_class("kanso-switcher-caption");
@@ -563,57 +602,7 @@ impl HorizontalSwitcher {
                 let shift = ev.state().contains(ModifierType::SHIFT_MASK);
 
                 if let Ok(mut state) = d.try_borrow_mut() {
-                    if !state.visible {
-                        return glib::Propagation::Proceed;
-                    }
-                    match key {
-                        keys::Escape => {
-                            state.cancel_and_hide();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Return | keys::KP_Enter | keys::space => {
-                            state.commit_and_hide();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Right | keys::KP_Right | keys::Down | keys::l => {
-                            state.step_selection(StepDirection::Next);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Left | keys::KP_Left | keys::Up | keys::h => {
-                            state.step_selection(StepDirection::Prev);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Tab => {
-                            let dir = if shift {
-                                StepDirection::Prev
-                            } else {
-                                StepDirection::Next
-                            };
-                            state.step_selection(dir);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::ISO_Left_Tab => {
-                            state.step_selection(StepDirection::Prev);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Home => {
-                            state.caption_follows_hover = false;
-                            if let Some(ref mut sess) = state.session {
-                                sess.select_first();
-                            }
-                            state.sync_selection_ui();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::End => {
-                            state.caption_follows_hover = false;
-                            if let Some(ref mut sess) = state.session {
-                                sess.select_last();
-                            }
-                            state.sync_selection_ui();
-                            return glib::Propagation::Stop;
-                        }
-                        _ => {}
-                    }
+                    return state.handle_key_press(key, shift);
                 }
                 glib::Propagation::Proceed
             });
@@ -662,6 +651,36 @@ impl HorizontalSwitcher {
                 glib::Propagation::Proceed
             });
         }
+    }
+
+    fn handle_key_press(&mut self, key: Key, shift: bool) -> glib::Propagation {
+        if !self.visible {
+            return glib::Propagation::Proceed;
+        }
+        let rtl = self.window.direction() == gtk::TextDirection::Rtl;
+        let Some(action) = map_horizontal_key(key, shift, rtl) else {
+            return glib::Propagation::Proceed;
+        };
+        match action {
+            HorizontalKeyAction::Cancel => self.cancel_and_hide(),
+            HorizontalKeyAction::Commit => self.commit_and_hide(),
+            HorizontalKeyAction::Step(dir) => self.step_selection(dir),
+            HorizontalKeyAction::SelectFirst => {
+                self.caption_follows_hover = false;
+                if let Some(ref mut sess) = self.session {
+                    sess.select_first();
+                }
+                self.sync_selection_ui();
+            }
+            HorizontalKeyAction::SelectLast => {
+                self.caption_follows_hover = false;
+                if let Some(ref mut sess) = self.session {
+                    sess.select_last();
+                }
+                self.sync_selection_ui();
+            }
+        }
+        glib::Propagation::Stop
     }
 
     pub fn is_visible(&self) -> bool {
@@ -974,8 +993,7 @@ impl HorizontalSwitcher {
 
         for (idx, (win, card_geo)) in session.windows.iter().zip(layout.cards.iter()).enumerate() {
             let is_selected = idx == session.selected;
-            let selected_flag = Rc::new(Cell::new(is_selected));
-            let hovered_flag = Rc::new(Cell::new(false));
+            let a11y_name = window_accessible_name(win);
 
             let event_box = EventBox::new();
             event_box.set_visible_window(false);
@@ -987,6 +1005,9 @@ impl HorizontalSwitcher {
                     | EventMask::SCROLL_MASK
                     | EventMask::SMOOTH_SCROLL_MASK,
             );
+            if let Some(accessible) = event_box.accessible() {
+                accessible.set_name(&a11y_name);
+            }
 
             let vbox = GtkBox::new(Orientation::Vertical, 8);
             vbox.set_halign(Align::Center);
@@ -997,6 +1018,9 @@ impl HorizontalSwitcher {
             }
             if win.minimized {
                 vbox.style_context().add_class("minimized");
+            }
+            if let Some(accessible) = vbox.accessible() {
+                accessible.set_name(&a11y_name);
             }
 
             let icon_pb =
@@ -1010,16 +1034,12 @@ impl HorizontalSwitcher {
             preview_area.set_valign(Align::Center);
 
             let view_id = win.id;
-            let sel_for_draw = Rc::clone(&selected_flag);
-            let hov_for_draw = Rc::clone(&hovered_flag);
             preview_area.connect_draw(move |area, cr| {
                 draw_rounded_preview(
                     area,
                     cr,
                     view_id,
                     corner_radius,
-                    sel_for_draw.get(),
-                    hov_for_draw.get(),
                     is_light,
                     placeholder_pb.as_ref(),
                 );
@@ -1045,14 +1065,11 @@ impl HorizontalSwitcher {
 
             {
                 let vbox_enter = vbox.clone();
-                let preview_enter = preview_area.clone();
-                let hov_enter = Rc::clone(&hovered_flag);
                 let d_enter = Rc::clone(ui_rc);
                 event_box.connect_enter_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
-                        hov_enter.set(true);
+                        set_event_window_pointer(ev.window().as_ref(), true);
                         vbox_enter.style_context().add_class("hovered");
-                        preview_enter.queue_draw();
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
                             state.hovered_view_id = Some(view_id);
                             state.caption_follows_hover = true;
@@ -1064,14 +1081,11 @@ impl HorizontalSwitcher {
             }
             {
                 let vbox_leave = vbox.clone();
-                let preview_leave = preview_area.clone();
-                let hov_leave = Rc::clone(&hovered_flag);
                 let d_leave = Rc::clone(ui_rc);
                 event_box.connect_leave_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
-                        hov_leave.set(false);
+                        set_event_window_pointer(ev.window().as_ref(), false);
                         vbox_leave.style_context().remove_class("hovered");
-                        preview_leave.queue_draw();
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
                             if state.hovered_view_id == Some(view_id) {
                                 state.hovered_view_id = None;
@@ -1137,8 +1151,6 @@ impl HorizontalSwitcher {
                 event_box,
                 card_box: vbox,
                 preview_area,
-                selected_flag,
-                hovered_flag,
             });
         }
     }
@@ -1221,14 +1233,12 @@ impl HorizontalSwitcher {
 
         for (idx, card) in self.cards.iter().enumerate() {
             let is_sel = idx == sel;
-            card.selected_flag.set(is_sel);
             let ctx = card.card_box.style_context();
             if is_sel {
                 ctx.add_class("selected");
             } else {
                 ctx.remove_class("selected");
             }
-            card.preview_area.queue_draw();
         }
     }
 
@@ -1357,6 +1367,11 @@ impl HorizontalSwitcher {
             }
             return glib::ControlFlow::Break;
         }
+        if !animations_enabled(&self.window) {
+            self.collapse_tick_id = None;
+            self.finish_collapses();
+            return glib::ControlFlow::Break;
+        }
 
         let dur = CLOSE_COLLAPSE_DURATION.as_secs_f64().max(0.001);
         let mut finished_indices = Vec::new();
@@ -1399,6 +1414,10 @@ impl HorizontalSwitcher {
 
     fn ensure_collapse_animation(&mut self) {
         if self.collapsing.is_empty() {
+            return;
+        }
+        if !animations_enabled(&self.window) {
+            self.finish_collapses();
             return;
         }
         if self.collapse_tick_id.is_none() {
@@ -1455,6 +1474,10 @@ impl HorizontalSwitcher {
             return;
         }
 
+        Self::apply_closed_window(ui_rc, view_id);
+    }
+
+    fn apply_closed_window(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
         let mut this = ui_rc.borrow_mut();
         if !this.visible {
             capture::stop_capture(view_id);
@@ -1475,19 +1498,23 @@ impl HorizontalSwitcher {
             return;
         }
 
+        let animate_collapse = animations_enabled(&this.window);
+
         // Snapshot the closing card *without* selection/hover highlight and *before*
         // stopping live capture so its latest thumbnail stays crisp while fading out.
         let pos = this.cards.iter().position(|c| c.view_id == view_id);
-        let snapshot = pos.and_then(|idx| {
-            let card = &this.cards[idx];
-            card.selected_flag.set(false);
-            card.hovered_flag.set(false);
-            let ctx = card.card_box.style_context();
-            ctx.remove_class("selected");
-            ctx.remove_class("hovered");
-            let scale = this.window.scale_factor().max(1);
-            snapshot_widget(&card.card_box, scale)
-        });
+        let snapshot = if animate_collapse {
+            pos.and_then(|idx| {
+                let card = &this.cards[idx];
+                let ctx = card.card_box.style_context();
+                ctx.remove_class("selected");
+                ctx.remove_class("hovered");
+                let scale = this.window.scale_factor().max(1);
+                snapshot_widget(&card.card_box, scale)
+            })
+        } else {
+            None
+        };
 
         capture::stop_capture(view_id);
 
@@ -1604,7 +1631,7 @@ impl HorizontalSwitcher {
         };
 
         let needs_scroll = new_layout.needs_scroll;
-        let animating = !this.collapsing.is_empty();
+        let animating = animate_collapse && !this.collapsing.is_empty();
         this.scroll.set_policy(
             if needs_scroll {
                 PolicyType::Automatic
@@ -1653,8 +1680,8 @@ impl HorizontalSwitcher {
             .unwrap_or(false);
         if !self.visible || !needs_scroll {
             let changed = self.fade_left.replace(false) || self.fade_right.replace(false);
-            set_nav_indicator(&self.left_nav_btn, &self.left_count_label, 0);
-            set_nav_indicator(&self.right_nav_btn, &self.right_count_label, 0);
+            set_nav_indicator(&self.left_nav_btn, &self.left_count_label, Edge::Left, 0);
+            set_nav_indicator(&self.right_nav_btn, &self.right_count_label, Edge::Right, 0);
             if changed {
                 if let Some(vp) = self.scroll.child() {
                     vp.queue_draw();
@@ -1706,8 +1733,18 @@ impl HorizontalSwitcher {
         let fade_changed = self.fade_left.replace(next_fl) != next_fl
             || self.fade_right.replace(next_fr) != next_fr;
 
-        set_nav_indicator(&self.left_nav_btn, &self.left_count_label, left_count);
-        set_nav_indicator(&self.right_nav_btn, &self.right_count_label, right_count);
+        set_nav_indicator(
+            &self.left_nav_btn,
+            &self.left_count_label,
+            Edge::Left,
+            left_count,
+        );
+        set_nav_indicator(
+            &self.right_nav_btn,
+            &self.right_count_label,
+            Edge::Right,
+            right_count,
+        );
 
         if fade_changed {
             if let Some(vp) = self.scroll.child() {
@@ -1809,14 +1846,11 @@ impl HorizontalSwitcher {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_rounded_preview(
     area: &DrawingArea,
     cr: &cairo::Context,
     view_id: i64,
     radius: f64,
-    selected: bool,
-    hovered: bool,
     is_light: bool,
     placeholder_icon: Option<&Pixbuf>,
 ) {
@@ -1832,11 +1866,11 @@ fn draw_rounded_preview(
 
     let backing = crate::ui_common::lookup_token_rgba(
         area,
-        "kanso_bg",
+        "kanso_bg_recessed",
         if is_light {
-            (0.96, 0.96, 0.96, 0.82)
+            (0.0, 0.0, 0.0, 0.04)
         } else {
-            (0.09, 0.09, 0.09, 0.50)
+            (0.0, 0.0, 0.0, 0.12)
         },
     );
     cr.set_source_rgba(backing.0, backing.1, backing.2, backing.3);
@@ -1877,7 +1911,7 @@ fn draw_rounded_preview(
 
     let _ = cr.restore();
 
-    let inset = if selected { 0.75 } else { 0.5 };
+    let inset = 0.5;
     cairo_rounded_rect(
         cr,
         inset,
@@ -1886,34 +1920,204 @@ fn draw_rounded_preview(
         ah - inset * 2.0,
         (radius - inset).max(0.0),
     );
-    if selected {
-        let (ar, ag, ab) = lookup_accent_rgba(area);
-        cr.set_source_rgba(ar, ag, ab, 0.90);
-        cr.set_line_width(1.5);
-    } else if hovered {
-        let b = crate::ui_common::lookup_token_rgba(
-            area,
-            "kanso_border_hi",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.26)
-            } else {
-                (1.0, 1.0, 1.0, 0.18)
-            },
-        );
-        cr.set_source_rgba(b.0, b.1, b.2, b.3);
-        cr.set_line_width(1.0);
-    } else {
-        let b = crate::ui_common::lookup_token_rgba(
-            area,
-            "kanso_border",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.16)
-            } else {
-                (1.0, 1.0, 1.0, 0.11)
-            },
-        );
-        cr.set_source_rgba(b.0, b.1, b.2, b.3);
-        cr.set_line_width(1.0);
-    }
+    let b = crate::ui_common::lookup_token_rgba(
+        area,
+        "kanso_border",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.16)
+        } else {
+            (1.0, 1.0, 1.0, 0.11)
+        },
+    );
+    cr.set_source_rgba(b.0, b.1, b.2, b.3);
+    cr.set_line_width(1.0);
     let _ = cr.stroke();
+}
+
+#[cfg(test)]
+pub(crate) fn assert_horizontal_switcher_gtk_invariants() {
+    use kanso_switcher_core::model::{WindowEntry, WindowGeometry};
+
+    let paths = KansoSwitcherPaths::new(None);
+    let wf_ipc = Rc::new(RefCell::new(WayfireIpcClient::new()));
+    let cfg = SwitcherConfig::default();
+    let ui = HorizontalSwitcher::new(paths, wf_ipc, cfg.clone(), ThemeMode::Dark);
+    let icon_index = DesktopIconIndex::default();
+    let mut icon_cache = IconCache::new();
+    let windows: Vec<WindowEntry> = (1..=3)
+        .map(|id| WindowEntry {
+            id,
+            app_id: format!("app-{id}"),
+            title: format!("Window {id}"),
+            output_id: 1,
+            output_name: "DP-1".into(),
+            geometry: WindowGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 1280.0,
+                height: 720.0,
+            },
+            last_focus_timestamp: id as u64,
+            activated: id == 1,
+            minimized: id == 3,
+            sticky: false,
+            fullscreen: false,
+            wset_index: 1,
+            icon_name: None,
+        })
+        .collect();
+    let session = SwitcherSession::open(windows, StepDirection::Next, false).unwrap();
+    HorizontalSwitcher::present_session(
+        &ui,
+        session,
+        cfg,
+        ThemeMode::Dark,
+        &icon_index,
+        &mut icon_cache,
+        1920,
+        false,
+    );
+
+    {
+        let mut s = ui.borrow_mut();
+        assert_eq!(s.cards.len(), 3);
+        assert_eq!(
+            s.cards[0]
+                .event_box
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .as_deref(),
+            Some("Window 1 — app-1")
+        );
+        assert_eq!(
+            s.cards[2]
+                .event_box
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .as_deref(),
+            Some("Window 3 — app-3 (minimized)")
+        );
+        assert!(s.caption_area.style_context().has_class("kanso-subtitle"));
+
+        // LTR: Right advances selection (1 -> 2), Left moves backward (2 -> 1).
+        s.window.set_direction(gtk::TextDirection::Ltr);
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+        assert_eq!(
+            s.handle_key_press(keys::Right, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 2);
+        assert_eq!(
+            s.handle_key_press(keys::Left, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+
+        // RTL: Left advances selection (1 -> 2), Right moves backward (2 -> 1).
+        s.window.set_direction(gtk::TextDirection::Rtl);
+        assert_eq!(
+            s.handle_key_press(keys::Left, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 2);
+        assert_eq!(
+            s.handle_key_press(keys::Right, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+
+        // Keypad Home / End / Tab work cleanly.
+        assert_eq!(
+            s.handle_key_press(keys::KP_Home, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 0);
+        assert_eq!(
+            s.handle_key_press(keys::KP_End, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 2);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Tab, true),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+        s.window.set_direction(gtk::TextDirection::Ltr);
+    }
+
+    // Reduced motion: closing a window skips the 200ms collapse animation and finishes immediately.
+    let settings = gtk::Settings::default().unwrap();
+    let prev_anim = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
+    HorizontalSwitcher::apply_closed_window(&ui, 2);
+    {
+        let s = ui.borrow();
+        assert_eq!(s.cards.len(), 2);
+        assert!(
+            s.collapsing.is_empty(),
+            "reduced motion must skip close collapse animation"
+        );
+        assert!(s.collapse_tick_id.is_none());
+        assert!(s.collapse_watchdog.is_none());
+    }
+    settings.set_gtk_enable_animations(prev_anim);
+
+    ui.borrow_mut().destroy();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_key_mapping_mirrors_arrows_in_rtl_and_supports_keypad() {
+        assert_eq!(
+            map_horizontal_key(keys::Right, false, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::Left, false, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::Right, false, true),
+            Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::Left, false, true),
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Right, false, true),
+            Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Left, false, true),
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Up, false, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Down, false, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Home, false, false),
+            Some(HorizontalKeyAction::SelectFirst)
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_End, false, false),
+            Some(HorizontalKeyAction::SelectLast)
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Tab, false, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::KP_Tab, true, false),
+            Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+    }
 }

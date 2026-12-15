@@ -1,6 +1,8 @@
 use gtk::cairo::{Context, Operator};
 use gtk::glib;
-use gtk::prelude::{BinExt, ContainerExt, StyleContextExt, WidgetExt, WidgetExtManual};
+use gtk::prelude::{
+    BinExt, ContainerExt, GtkSettingsExt, StyleContextExt, WidgetExt, WidgetExtManual,
+};
 use gtk::{Container, Widget, Window};
 use kanso_volume_core::taskbar::TaskbarEdge;
 use std::cell::RefCell;
@@ -191,6 +193,17 @@ impl ExtrudeAnimator {
         self.inner.borrow().phase == AnimPhase::Closing
     }
 
+    #[cfg(test)]
+    pub fn progress(&self) -> f64 {
+        self.inner.borrow().progress
+    }
+
+    #[cfg(test)]
+    pub fn is_animating(&self) -> bool {
+        let st = self.inner.borrow();
+        st.phase != AnimPhase::IdleOpen || st.tick_id.is_some() || st.watchdog_id.is_some()
+    }
+
     pub fn open(&self, seam: ExtrudeSeam) {
         self.start(seam, true, None);
     }
@@ -212,6 +225,35 @@ impl ExtrudeAnimator {
     }
 
     fn start(&self, seam: ExtrudeSeam, opening: bool, on_done: Option<Box<dyn FnOnce(bool)>>) {
+        let animations_enabled = {
+            let st = self.inner.borrow();
+            st.window
+                .settings()
+                .is_none_or(|s| s.is_gtk_enable_animations())
+        };
+        if !animations_enabled {
+            let window = {
+                let mut st = self.inner.borrow_mut();
+                st.stop_timers();
+                st.seam = seam;
+                st.phase = AnimPhase::IdleOpen;
+                let final_p = if opening { 1.0 } else { 0.0 };
+                st.start_progress = final_p;
+                st.progress = final_p;
+                st.target_progress = final_p;
+                st.started_at = None;
+                st.on_done = None;
+                st.window.clone()
+            };
+            if window.is_visible() {
+                window.queue_draw();
+            }
+            if let Some(f) = on_done {
+                f(opening);
+            }
+            return;
+        }
+
         let (window, dur_ms) = {
             let mut st = self.inner.borrow_mut();
             let start_p = match st.phase {

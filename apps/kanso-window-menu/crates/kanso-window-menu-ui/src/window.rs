@@ -1,7 +1,8 @@
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::style::create_provider;
 use gtk::cairo::{Operator, RectangleInt, Region};
-use gtk::gdk::{Display, EventMask, Monitor};
+use gtk::gdk::keys::{constants as keys, Key};
+use gtk::gdk::{Display, EventMask, ModifierType, Monitor};
 use gtk::glib::{self, ControlFlow, IOCondition};
 use gtk::prelude::*;
 use gtk::{
@@ -63,17 +64,55 @@ struct DaemonState {
     unsupported_logged: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuKeyCommand {
+    Dismiss,
+    Move(bool),
+    SelectEdge(bool),
+    Activate,
+}
+
+fn classify_menu_key(key: Key, mods: ModifierType) -> Option<MenuKeyCommand> {
+    if key == keys::Escape {
+        return Some(MenuKeyCommand::Dismiss);
+    }
+    if key == keys::Tab || key == keys::KP_Tab {
+        return Some(MenuKeyCommand::Move(
+            !mods.contains(ModifierType::SHIFT_MASK),
+        ));
+    }
+    if key == keys::Down || key == keys::KP_Down {
+        return Some(MenuKeyCommand::Move(true));
+    }
+    if key == keys::Up || key == keys::KP_Up || key == keys::ISO_Left_Tab {
+        return Some(MenuKeyCommand::Move(false));
+    }
+    if key == keys::Home || key == keys::KP_Home {
+        return Some(MenuKeyCommand::SelectEdge(true));
+    }
+    if key == keys::End || key == keys::KP_End {
+        return Some(MenuKeyCommand::SelectEdge(false));
+    }
+    if key == keys::Return || key == keys::KP_Enter || key == keys::space || key == keys::KP_Space {
+        return Some(MenuKeyCommand::Activate);
+    }
+    None
+}
+
 impl DaemonState {
     fn set_selected_idx(&mut self, next: Option<usize>) {
         if let Some(prev) = self.selected_idx {
             if let Some(row) = self.rows.get(prev) {
                 row.button.style_context().remove_class("kb-selected");
+                ui::focus::set_side_mark_active(&row.button, false);
             }
         }
+        let next = next.filter(|&i| self.rows.get(i).is_some_and(|r| r.sensitive));
         self.selected_idx = next;
         if let Some(idx) = next {
             if let Some(row) = self.rows.get(idx) {
                 row.button.style_context().add_class("kb-selected");
+                ui::focus::set_side_mark_active(&row.button, true);
             }
         }
     }
@@ -128,9 +167,13 @@ impl DaemonState {
             row.danger = spec.danger;
             row.label.set_text(&spec.label);
             row.icon
-                .set_from_icon_name(Some(&spec.icon_name), IconSize::Menu);
+                .set_from_icon_name(Some(&spec.icon_name), IconSize::Button);
             row.button.set_sensitive(spec.sensitive);
+            set_css_class(&row.button, "ku-destructive", spec.danger);
             set_css_class(&row.button, "kanso-wmenu-item-danger", spec.danger);
+            if let Some(accessible) = row.button.accessible() {
+                accessible.set_name(&spec.label);
+            }
             if let Some(ref sep) = row.separator {
                 sep.set_visible(spec.separator_before);
             }
@@ -223,6 +266,9 @@ impl DaemonState {
             ));
         }
         gdk_win.input_shape_combine_region(&full, 0, 0);
+        if self.backdrop.is_mapped() {
+            self.backdrop.queue_draw();
+        }
     }
 
     fn prepare_hide(&mut self) -> Option<(Window, Window)> {
@@ -281,12 +327,54 @@ fn show_for_target(state: &Rc<RefCell<DaemonState>>, target: WindowMenuTarget) {
 
 fn hide_menu(state: &Rc<RefCell<DaemonState>>) {
     let windows = {
-        let mut s = state.borrow_mut();
+        let Ok(mut s) = state.try_borrow_mut() else {
+            return;
+        };
         s.prepare_hide()
     };
     if let Some((window, backdrop)) = windows {
         window.hide();
         backdrop.hide();
+    }
+}
+
+fn dispatch_key_press(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    key: Key,
+    mods: ModifierType,
+) -> glib::Propagation {
+    let Some(cmd) = classify_menu_key(key, mods) else {
+        return glib::Propagation::Proceed;
+    };
+    match cmd {
+        MenuKeyCommand::Dismiss => {
+            hide_menu(state_rc);
+            glib::Propagation::Stop
+        }
+        MenuKeyCommand::Move(forward) => {
+            if let Ok(mut s) = state_rc.try_borrow_mut() {
+                s.move_selection(forward);
+            }
+            glib::Propagation::Stop
+        }
+        MenuKeyCommand::SelectEdge(first) => {
+            if let Ok(mut s) = state_rc.try_borrow_mut() {
+                s.select_edge(first);
+            }
+            glib::Propagation::Stop
+        }
+        MenuKeyCommand::Activate => {
+            let action = state_rc.try_borrow().ok().and_then(|s| {
+                s.selected_idx
+                    .and_then(|i| s.rows.get(i))
+                    .filter(|r| r.sensitive)
+                    .map(|r| r.action)
+            });
+            if let Some(act) = action {
+                trigger_action(state_rc, act);
+            }
+            glib::Propagation::Stop
+        }
     }
 }
 
@@ -606,14 +694,19 @@ fn build_menu_rows(frame: &GtkBox) -> Vec<MenuRow> {
             None
         };
 
-        let button = ui::styled(Button::new(), "ku-choice kanso-wmenu-item");
+        let button = ui::styled(Button::new(), "ku-choice ku-compact kanso-wmenu-item");
+        ui::focus::side_mark(&button);
         button.set_can_focus(false);
         button.set_focus_on_click(false);
         if spec.danger {
+            button.style_context().add_class("ku-destructive");
             button.style_context().add_class("kanso-wmenu-item-danger");
         }
+        if let Some(accessible) = button.accessible() {
+            accessible.set_name(&spec.label);
+        }
 
-        let inner = GtkBox::new(Orientation::Horizontal, 8);
+        let inner = GtkBox::new(Orientation::Horizontal, ui::GAP);
         let icon = ui::icon(&spec.icon_name);
         icon.set_pixel_size(16);
         icon.set_valign(Align::Center);
@@ -642,11 +735,7 @@ fn build_menu_rows(frame: &GtkBox) -> Vec<MenuRow> {
     rows
 }
 
-pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
-    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
-        .map_err(|e| format!("bind IPC socket: {e}"))?;
-    gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
-
+fn build_daemon_state(paths: KansoWindowMenuPaths) -> Rc<RefCell<DaemonState>> {
     let provider = create_provider(&paths);
     let layer_supported = layer_shell::is_supported();
 
@@ -693,7 +782,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     window.style_context().add_class("kanso-wmenu-window");
     window.style_context().add_class("kanso-extruded-shell");
     apply_rgba_visual(&window);
-    window.add_events(EventMask::KEY_PRESS_MASK);
+    window.add_events(EventMask::KEY_PRESS_MASK | EventMask::FOCUS_CHANGE_MASK);
     window.connect_draw(|_, cr| {
         cr.save().ok();
         cr.set_operator(Operator::Source);
@@ -715,7 +804,7 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         layer_shell::set_anchor(&window, Edge::Bottom, false);
     }
 
-    let frame = GtkBox::new(Orientation::Vertical, 0);
+    let frame = GtkBox::new(Orientation::Vertical, 2);
     frame.style_context().add_class("kanso-wmenu-frame");
     frame.style_context().add_class("kanso-extruded");
     frame.style_context().add_class("floating");
@@ -823,59 +912,35 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
         });
     }
 
-    // Keyboard navigation and Escape dismiss
+    // Dismiss when another overlay steals keyboard focus
     {
         let state_rc = state.clone();
-        window.connect_key_press_event(move |_, ev| {
-            let key = ev.keyval();
-            if key == gtk::gdk::keys::constants::Escape {
+        window.connect_focus_out_event(move |_, _| {
+            let should_hide = state_rc.try_borrow().is_ok_and(|s| s.visible);
+            if should_hide {
                 hide_menu(&state_rc);
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::keys::constants::Down || key == gtk::gdk::keys::constants::Tab {
-                if let Ok(mut s) = state_rc.try_borrow_mut() {
-                    s.move_selection(true);
-                }
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::keys::constants::Up
-                || key == gtk::gdk::keys::constants::ISO_Left_Tab
-            {
-                if let Ok(mut s) = state_rc.try_borrow_mut() {
-                    s.move_selection(false);
-                }
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::keys::constants::Home {
-                if let Ok(mut s) = state_rc.try_borrow_mut() {
-                    s.select_edge(true);
-                }
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::keys::constants::End {
-                if let Ok(mut s) = state_rc.try_borrow_mut() {
-                    s.select_edge(false);
-                }
-                return glib::Propagation::Stop;
-            }
-            if key == gtk::gdk::keys::constants::Return
-                || key == gtk::gdk::keys::constants::KP_Enter
-                || key == gtk::gdk::keys::constants::space
-            {
-                let action = state_rc.try_borrow().ok().and_then(|s| {
-                    s.selected_idx
-                        .and_then(|i| s.rows.get(i))
-                        .filter(|r| r.sensitive)
-                        .map(|r| r.action)
-                });
-                if let Some(act) = action {
-                    trigger_action(&state_rc, act);
-                }
-                return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
     }
+
+    // Keyboard navigation and Escape dismiss
+    {
+        let state_rc = state.clone();
+        window.connect_key_press_event(move |_, ev| {
+            dispatch_key_press(&state_rc, ev.keyval(), ev.state())
+        });
+    }
+
+    state
+}
+
+pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
+    gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
+
+    let state = build_daemon_state(paths);
 
     // Control socket watcher
     let control_fd = listener.as_raw_fd();
@@ -913,21 +978,258 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kanso_window_menu_core::model::TILED_EDGES_ALL;
+
+    fn sample_target(tiled_edges: u32, fullscreen: bool, can_resize: bool) -> WindowMenuTarget {
+        WindowMenuTarget {
+            view_id: 7,
+            title: "Editor".into(),
+            app_id: "foot".into(),
+            tiled_edges,
+            fullscreen,
+            minimized: false,
+            can_resize,
+            output_name: None,
+            output_geometry: Rect::new(0, 0, 1920, 1080),
+            workarea: Rect::new(0, 0, 1920, 1027),
+            anchor_x: 320,
+            anchor_y: 40,
+            kanso_header: None,
+        }
+    }
+
+    fn cleanup_state(state: &Rc<RefCell<DaemonState>>) {
+        hide_menu(state);
+        let (window, backdrop) = {
+            let s = state.borrow();
+            (s.window.clone(), s.backdrop.clone())
+        };
+        unsafe {
+            window.destroy();
+            backdrop.destroy();
+        }
+    }
+
+    #[test]
+    fn key_classifier_handles_shift_tab_and_keypad_keys() {
+        assert_eq!(
+            classify_menu_key(keys::Tab, ModifierType::empty()),
+            Some(MenuKeyCommand::Move(true))
+        );
+        assert_eq!(
+            classify_menu_key(keys::Tab, ModifierType::SHIFT_MASK),
+            Some(MenuKeyCommand::Move(false))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Tab, ModifierType::empty()),
+            Some(MenuKeyCommand::Move(true))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Tab, ModifierType::SHIFT_MASK),
+            Some(MenuKeyCommand::Move(false))
+        );
+        assert_eq!(
+            classify_menu_key(keys::ISO_Left_Tab, ModifierType::SHIFT_MASK),
+            Some(MenuKeyCommand::Move(false))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Down, ModifierType::empty()),
+            Some(MenuKeyCommand::Move(true))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Up, ModifierType::empty()),
+            Some(MenuKeyCommand::Move(false))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Home, ModifierType::empty()),
+            Some(MenuKeyCommand::SelectEdge(true))
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_End, ModifierType::empty()),
+            Some(MenuKeyCommand::SelectEdge(false))
+        );
+        assert_eq!(
+            classify_menu_key(keys::Escape, ModifierType::empty()),
+            Some(MenuKeyCommand::Dismiss)
+        );
+        assert_eq!(
+            classify_menu_key(keys::KP_Space, ModifierType::empty()),
+            Some(MenuKeyCommand::Activate)
+        );
+    }
+
+    fn assert_shared_choice_rows_and_layout(state: &Rc<RefCell<DaemonState>>) {
+        let s = state.borrow();
+        assert_eq!(s.rows.len(), 4);
+        let pad = s.frame.style_context().padding(gtk::StateFlags::NORMAL);
+        assert!(
+            pad.left >= 12 && pad.right >= 12,
+            "frame needs >=12px horizontal padding for focus::side_mark, got L={} R={}",
+            pad.left,
+            pad.right
+        );
+
+        for row in &s.rows {
+            let style = row.button.style_context();
+            assert!(style.has_class("ku-choice") && style.has_class("ku-pointer"));
+            assert!(style.has_class("ku-compact"));
+            assert!(style.has_class("ku-side-mark"));
+            assert_eq!(style.has_class("ku-destructive"), row.danger);
+            assert_eq!(style.has_class("kanso-wmenu-item-danger"), row.danger);
+            assert!(!row.button.can_focus());
+            assert!(row.label.style_context().has_class("kanso-body"));
+
+            let (_, nat_h) = row.button.preferred_height();
+            assert!(
+                nat_h >= 30,
+                "compact menu row {} height {} < 30px",
+                row.label.text(),
+                nat_h
+            );
+            let a11y = row
+                .button
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .map(|g| g.to_string());
+            assert_eq!(a11y.as_deref(), Some(row.label.text().as_str()));
+        }
+    }
+
+    fn assert_keyboard_nav_hover_a11y_and_dismiss(state: &Rc<RefCell<DaemonState>>) {
+        // Maximized target updates Maximize -> Restore label & accessible name.
+        show_for_target(state, sample_target(TILED_EDGES_ALL, false, true));
+        {
+            let s = state.borrow();
+            assert!(s.visible);
+            assert_eq!(s.rows[0].label.text(), "Restore");
+            assert_eq!(
+                s.rows[0]
+                    .button
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some("Restore")
+            );
+        }
+
+        // Non-resizable target disables Maximize (0) and Comfort Size (1).
+        show_for_target(state, sample_target(0, false, false));
+        {
+            let s = state.borrow();
+            assert_eq!(s.rows[0].label.text(), "Maximize");
+            assert_eq!(
+                s.rows[0]
+                    .button
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some("Maximize")
+            );
+            assert!(!s.rows[0].button.is_sensitive());
+            assert!(!s.rows[1].button.is_sensitive());
+            assert!(s.rows[2].button.is_sensitive());
+            assert!(s.rows[3].button.is_sensitive());
+        }
+
+        // Down skips disabled rows 0 and 1, landing directly on Minimize (2).
+        assert_eq!(
+            dispatch_key_press(state, keys::Down, ModifierType::empty()),
+            glib::Propagation::Stop
+        );
+        {
+            let s = state.borrow();
+            assert_eq!(s.selected_idx, Some(2));
+            assert!(s.rows[2].button.style_context().has_class("kb-selected"));
+            assert!(s.rows[2]
+                .button
+                .style_context()
+                .has_class("ku-side-mark-active"));
+            assert!(!s.rows[0]
+                .button
+                .style_context()
+                .has_class("ku-side-mark-active"));
+            assert!(!s.rows[3]
+                .button
+                .style_context()
+                .has_class("ku-side-mark-active"));
+        }
+
+        // Tab advances to Close (3) keeping destructive styling and activating side_mark.
+        assert_eq!(
+            dispatch_key_press(state, keys::Tab, ModifierType::empty()),
+            glib::Propagation::Stop
+        );
+        {
+            let s = state.borrow();
+            assert_eq!(s.selected_idx, Some(3));
+            let close_ctx = s.rows[3].button.style_context();
+            assert!(close_ctx.has_class("ku-destructive"));
+            assert!(close_ctx.has_class("kanso-wmenu-item-danger"));
+            assert!(close_ctx.has_class("kb-selected"));
+            assert!(close_ctx.has_class("ku-side-mark-active"));
+            assert!(!s.rows[2]
+                .button
+                .style_context()
+                .has_class("ku-side-mark-active"));
+        }
+
+        // Shift+Tab moves backward to Minimize (2).
+        assert_eq!(
+            dispatch_key_press(state, keys::Tab, ModifierType::SHIFT_MASK),
+            glib::Propagation::Stop
+        );
+        assert_eq!(state.borrow().selected_idx, Some(2));
+
+        // Pointer entering a row clears keyboard selection and side_mark.
+        let target_btn = state.borrow().rows[2].button.clone();
+        let enter_ev = gtk::gdk::Event::new(gtk::gdk::EventType::EnterNotify);
+        let _ = target_btn.emit_by_name::<bool>("enter-notify-event", &[&enter_ev]);
+        {
+            let s = state.borrow();
+            assert_eq!(s.selected_idx, None);
+            for row in &s.rows {
+                assert!(!row.button.style_context().has_class("kb-selected"));
+                assert!(!row.button.style_context().has_class("ku-side-mark-active"));
+            }
+        }
+
+        // KP_End selects Close (3), then Escape dismisses and clears selection.
+        assert_eq!(
+            dispatch_key_press(state, keys::KP_End, ModifierType::empty()),
+            glib::Propagation::Stop
+        );
+        assert_eq!(state.borrow().selected_idx, Some(3));
+        assert_eq!(
+            dispatch_key_press(state, keys::Escape, ModifierType::empty()),
+            glib::Propagation::Stop
+        );
+        {
+            let s = state.borrow();
+            assert!(!s.visible);
+            assert_eq!(s.selected_idx, None);
+            assert!(!s.rows[3]
+                .button
+                .style_context()
+                .has_class("ku-side-mark-active"));
+        }
+
+        // Focus-out dismisses the menu when visible.
+        show_for_target(state, sample_target(0, false, true));
+        assert!(state.borrow().visible);
+        let win = state.borrow().window.clone();
+        let focus_ev = gtk::gdk::Event::new(gtk::gdk::EventType::FocusChange);
+        let _ = win.emit_by_name::<bool>("focus-out-event", &[&focus_ev]);
+        assert!(!state.borrow().visible);
+    }
 
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn menu_uses_flat_choices_with_one_window_keyboard_handler() {
         kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
-        let _style = create_provider(&KansoWindowMenuPaths::resolve());
-        let rows = build_menu_rows(&ui::column(0));
-        assert_eq!(rows.len(), 4);
-        for row in rows {
-            let style = row.button.style_context();
-            assert!(style.has_class("ku-choice") && style.has_class("ku-pointer"));
-            assert_eq!(style.has_class("kanso-wmenu-item-danger"), row.danger);
-            assert!(!row.button.can_focus());
-            assert!(row.label.style_context().has_class("kanso-body"));
-        }
+        let state = build_daemon_state(KansoWindowMenuPaths::resolve());
+        assert_shared_choice_rows_and_layout(&state);
+        assert_keyboard_nav_hover_a11y_and_dismiss(&state);
+        cleanup_state(&state);
     }
 }

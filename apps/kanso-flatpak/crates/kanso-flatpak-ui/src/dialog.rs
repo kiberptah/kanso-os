@@ -299,7 +299,7 @@ impl UnifiedDialogShell {
             dev_lbl.set_halign(Align::Start);
             dev_lbl.set_ellipsize(EllipsizeMode::End);
             dev_lbl.set_max_width_chars(24);
-            dev_lbl.style_context().add_class("kanso-micro");
+            dev_lbl.style_context().add_class("kanso-caption");
             dev_lbl.style_context().add_class("ku-muted");
             self.trust_row.pack_start(&dev_lbl, false, false, 0);
         }
@@ -433,7 +433,9 @@ impl UnifiedDialogShell {
             PolicyType::External
         };
 
-        if (target_cw - start_cw).abs() <= 1 && (target_ch - start_ch).abs() <= 1 {
+        if !animations_enabled(&self.window)
+            || ((target_cw - start_cw).abs() <= 1 && (target_ch - start_ch).abs() <= 1)
+        {
             self.current_content_size.set((target_cw, target_ch));
             self.content_scroller
                 .set_policy(PolicyType::External, final_vpolicy);
@@ -461,6 +463,23 @@ impl UnifiedDialogShell {
 
         glib::timeout_add_local(Duration::from_millis(16), move || {
             if shell_anim.morph_generation.get() != gen {
+                return ControlFlow::Break;
+            }
+            if !animations_enabled(&shell_anim.window) {
+                shell_anim.current_content_size.set((target_cw, target_ch));
+                let (gtk_w, gtk_h, wf_w, wf_h) =
+                    shell_anim.compute_frame_sizes(target_cw, target_ch, action_h);
+                if let Some(ref p) = shell_anim.pivot {
+                    p.pivot_to_size(wf_w, wf_h);
+                }
+                shell_anim
+                    .content_scroller
+                    .set_size_request(target_cw, target_ch);
+                shell_anim.window.resize(gtk_w, gtk_h);
+                shell_anim
+                    .content_scroller
+                    .set_policy(PolicyType::External, final_vpolicy);
+                shell_anim.body_box.set_opacity(1.0);
                 return ControlFlow::Break;
             }
             let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
@@ -551,6 +570,7 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
         let shell_ui = shell.clone();
         let cancel_ui = Rc::clone(&active_cancel);
         let ok_ui = Rc::clone(&succeeded);
+        let was_pulsing = Cell::new(false);
         glib::timeout_add_local(Duration::from_millis(75), move || {
             match inspect_rx.try_recv() {
                 Ok(Ok(target)) => {
@@ -570,7 +590,12 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
                     ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    loading_bar.pulse();
+                    if animations_enabled(&loading_bar) {
+                        was_pulsing.set(true);
+                        loading_bar.pulse();
+                    } else if was_pulsing.replace(false) {
+                        loading_bar.set_fraction(0.0);
+                    }
                     ControlFlow::Continue
                 }
                 Err(mpsc::TryRecvError::Disconnected) => ControlFlow::Break,
@@ -636,7 +661,7 @@ fn show_uninstall_dialog_for_app(
 
     let key_lbl = Label::new(Some("Application ID"));
     key_lbl.set_halign(Align::Start);
-    key_lbl.style_context().add_class("kanso-micro-heading");
+    key_lbl.style_context().add_class("kanso-caption-heading");
     key_lbl.style_context().add_class("ku-muted");
 
     let val_lbl = Label::new(Some(&app.app_id));
@@ -656,7 +681,7 @@ fn show_uninstall_dialog_for_app(
     }
     let meta_lbl = Label::new(Some(&meta_parts.join("  ·  ")));
     meta_lbl.set_halign(Align::Start);
-    meta_lbl.style_context().add_class("kanso-micro");
+    meta_lbl.style_context().add_class("kanso-caption");
     meta_lbl.style_context().add_class("ku-muted");
 
     card.pack_start(&key_lbl, false, false, 0);
@@ -730,6 +755,7 @@ fn show_uninstall_dialog_for_app(
             let done_poll = Rc::clone(&done_flag);
             let log_lines: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
             let had_fraction = Rc::new(Cell::new(false));
+            let was_pulsing = Cell::new(false);
 
             glib::timeout_add_local(Duration::from_millis(60), move || {
                 let mut finished = false;
@@ -739,6 +765,7 @@ fn show_uninstall_dialog_for_app(
                             status_lbl.set_text(&upd.status);
                             if let Some(frac) = upd.fraction {
                                 had_fraction.set(true);
+                                was_pulsing.set(false);
                                 bar.set_fraction(frac);
                             }
                             if let Some(line) = upd.log_line {
@@ -785,7 +812,12 @@ fn show_uninstall_dialog_for_app(
                     ControlFlow::Break
                 } else {
                     if !had_fraction.get() {
-                        bar.pulse();
+                        if animations_enabled(&bar) {
+                            was_pulsing.set(true);
+                            bar.pulse();
+                        } else if was_pulsing.replace(false) {
+                            bar.set_fraction(0.0);
+                        }
                     }
                     ControlFlow::Continue
                 }
@@ -866,8 +898,14 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
             shell.snap_initial_size();
             shell.window.present();
 
+            let was_pulsing = Cell::new(false);
             glib::timeout_add_local(Duration::from_millis(75), move || {
-                loading_bar.pulse();
+                if animations_enabled(&loading_bar) {
+                    was_pulsing.set(true);
+                    loading_bar.pulse();
+                } else if was_pulsing.replace(false) {
+                    loading_bar.set_fraction(0.0);
+                }
                 ControlFlow::Continue
             });
             gtk::main();
@@ -1041,7 +1079,7 @@ fn populate_app_confirm_state(
         info_lbl.set_xalign(0.0);
         info_lbl.set_line_wrap(true);
         info_lbl.set_max_width_chars(44);
-        info_lbl.style_context().add_class("kanso-caption");
+        info_lbl.style_context().add_class("kanso-body");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         shell.body_box.pack_start(&info_box, false, false, 0);
@@ -1256,7 +1294,7 @@ fn populate_repo_confirm_state(
     card.style_context().add_class("ku-detail");
     let key_lbl = Label::new(Some("Repository URL"));
     key_lbl.set_halign(Align::Start);
-    key_lbl.style_context().add_class("kanso-micro-heading");
+    key_lbl.style_context().add_class("kanso-caption-heading");
     key_lbl.style_context().add_class("ku-muted");
 
     let url_lbl = Label::new(Some(&repo.url));
@@ -1280,7 +1318,7 @@ fn populate_repo_confirm_state(
             scope_names.join(", ")
         )));
         info_lbl.set_halign(Align::Start);
-        info_lbl.style_context().add_class("kanso-caption");
+        info_lbl.style_context().add_class("kanso-body");
         info_box.pack_start(&info_icon, false, false, 0);
         info_box.pack_start(&info_lbl, true, true, 0);
         shell.body_box.pack_start(&info_box, false, false, 0);
@@ -1395,6 +1433,7 @@ fn wire_install_button(
         let name_done = display_name.clone();
         let log_lines: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let had_fraction = Rc::new(Cell::new(false));
+        let was_pulsing = Cell::new(false);
 
         glib::timeout_add_local(Duration::from_millis(60), move || {
             let mut finished = false;
@@ -1404,6 +1443,7 @@ fn wire_install_button(
                         status_lbl.set_text(&upd.status);
                         if let Some(frac) = upd.fraction {
                             had_fraction.set(true);
+                            was_pulsing.set(false);
                             bar.set_fraction(frac);
                         }
                         if let Some(line) = upd.log_line {
@@ -1464,7 +1504,12 @@ fn wire_install_button(
                 ControlFlow::Break
             } else {
                 if !had_fraction.get() {
-                    bar.pulse();
+                    if animations_enabled(&bar) {
+                        was_pulsing.set(true);
+                        bar.pulse();
+                    } else if was_pulsing.replace(false) {
+                        bar.set_fraction(0.0);
+                    }
                 }
                 ControlFlow::Continue
             }
@@ -1512,7 +1557,7 @@ fn populate_progress_state(
     status_lbl.set_xalign(0.0);
     status_lbl.set_ellipsize(EllipsizeMode::End);
     status_lbl.set_max_width_chars(46);
-    status_lbl.style_context().add_class("kanso-caption");
+    status_lbl.style_context().add_class("kanso-body-medium");
 
     let bar = ui::styled(ProgressBar::new(), "ku-progress");
     bar.set_pulse_step(0.16);
@@ -1522,7 +1567,7 @@ fn populate_progress_state(
     shell.body_box.pack_start(&card, false, false, 0);
     shell.body_box.show_all();
 
-    let cancel_btn = ui::button("Cancel", Action::Secondary);
+    let cancel_btn = ui::button("Cancelling…", Action::Secondary);
     {
         let h = Arc::clone(cancel_handle);
         cancel_btn.connect_clicked(move |b| {
@@ -1533,6 +1578,10 @@ fn populate_progress_state(
     }
     shell.action_row.pack_end(&cancel_btn, false, false, 0);
     shell.action_row.show_all();
+    // Reserve the wider busy label's width so relabeling to "Cancelling…" never shifts layout.
+    let (_, cancelling_w) = cancel_btn.preferred_width();
+    cancel_btn.set_size_request(cancelling_w, -1);
+    cancel_btn.set_label("Cancel");
     shell.morph_to_natural_size(true);
 
     (bar, status_lbl, cancel_btn)
@@ -1552,22 +1601,19 @@ fn populate_done_state(
     let info_box = GtkBox::new(Orientation::Horizontal, 10);
     info_box.style_context().add_class("ku-notice");
     let ok_icon = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
-    ok_icon
-        .style_context()
-        .add_class("kanso-flatpak-verified-icon");
 
     let col = GtkBox::new(Orientation::Vertical, 2);
     let head_lbl = Label::new(Some(done_headline));
     head_lbl.set_halign(Align::Start);
     head_lbl.set_xalign(0.0);
-    head_lbl.style_context().add_class("kanso-caption-strong");
+    head_lbl.style_context().add_class("kanso-body-medium");
 
     let sub_lbl = Label::new(Some(done_detail));
     sub_lbl.set_halign(Align::Start);
     sub_lbl.set_xalign(0.0);
     sub_lbl.set_line_wrap(true);
     sub_lbl.set_max_width_chars(44);
-    sub_lbl.style_context().add_class("kanso-caption");
+    sub_lbl.style_context().add_class("kanso-body");
     sub_lbl.style_context().add_class("ku-muted");
 
     col.pack_start(&head_lbl, false, false, 0);
@@ -1652,7 +1698,7 @@ fn populate_error_state(
         tv.set_wrap_mode(gtk::WrapMode::WordChar);
         tv.style_context().add_class("kanso-flatpak-log");
         tv.style_context().add_class("kanso-monospace");
-        tv.style_context().add_class("kanso-micro");
+        tv.style_context().add_class("kanso-caption");
         if let Some(buf) = tv.buffer() {
             buf.set_text(log);
         }
@@ -1690,36 +1736,27 @@ fn populate_error_state(
 fn build_sandbox_headline_row(sandbox: &SandboxSummary) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 8);
     let (box_class, icon_name, icon_class) = match sandbox.overall_risk {
-        Some(PermissionRisk::High) => (
-            "kanso-flatpak-sandbox-high",
-            "security-low-symbolic",
-            "kanso-flatpak-sandbox-high-icon",
-        ),
+        Some(PermissionRisk::High) => ("ku-alert", "security-low-symbolic", None),
         Some(PermissionRisk::Safe) | None => (
-            "kanso-flatpak-sandbox-row",
+            "ku-detail",
             "security-high-symbolic",
-            "kanso-flatpak-sandbox-safe-icon",
+            Some("kanso-flatpak-sandbox-safe-icon"),
         ),
-        Some(PermissionRisk::Notice) => (
-            "kanso-flatpak-sandbox-row",
-            "security-medium-symbolic",
-            "kanso-flatpak-sandbox-notice-icon",
-        ),
+        Some(PermissionRisk::Notice) => ("ku-detail", "security-medium-symbolic", Some("ku-muted")),
     };
 
     row.style_context().add_class(box_class);
     let icon = Image::from_icon_name(Some(icon_name), IconSize::Menu);
-    icon.style_context().add_class(icon_class);
+    if let Some(cls) = icon_class {
+        icon.style_context().add_class(cls);
+    }
 
     let lbl = Label::new(Some(&sandbox.headline));
     lbl.set_halign(Align::Start);
     lbl.set_xalign(0.0);
     lbl.set_ellipsize(EllipsizeMode::End);
     lbl.set_max_width_chars(46);
-    lbl.style_context().add_class("kanso-caption");
-    if sandbox.overall_risk == Some(PermissionRisk::High) {
-        lbl.style_context().add_class("ku-error");
-    }
+    lbl.style_context().add_class("kanso-body");
 
     row.pack_start(&icon, false, false, 0);
     row.pack_start(&lbl, true, true, 0);
@@ -1736,7 +1773,7 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         key.set_halign(Align::Start);
         key.set_xalign(0.0);
         key.set_width_chars(11);
-        key.style_context().add_class("kanso-micro-heading");
+        key.style_context().add_class("kanso-caption-heading");
         key.style_context().add_class("ku-muted");
 
         let val = Label::new(Some(v));
@@ -1745,7 +1782,7 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         val.set_hexpand(true);
         val.set_ellipsize(EllipsizeMode::Middle);
         val.set_max_width_chars(38);
-        val.style_context().add_class("kanso-micro");
+        val.style_context().add_class("kanso-caption");
         if mono {
             val.style_context().add_class("kanso-monospace");
         }
@@ -1772,14 +1809,14 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
         let perm_hdr = Label::new(Some("Permissions"));
         perm_hdr.set_halign(Align::Start);
         perm_hdr.set_margin_top(4);
-        perm_hdr.style_context().add_class("kanso-micro-heading");
+        perm_hdr.style_context().add_class("kanso-caption-heading");
         perm_hdr.style_context().add_class("ku-muted");
         card.pack_start(&perm_hdr, false, false, 0);
 
         for item in &app.sandbox.items {
             let prow = GtkBox::new(Orientation::Horizontal, 6);
             let bullet = Label::new(Some("•"));
-            bullet.style_context().add_class("kanso-micro-strong");
+            bullet.style_context().add_class("kanso-caption-strong");
             bullet.style_context().add_class(match item.risk {
                 PermissionRisk::High => "ku-error",
                 PermissionRisk::Notice => "ku-muted",
@@ -1791,7 +1828,7 @@ fn build_app_details_card(app: &InspectedApp) -> GtkBox {
             plbl.set_xalign(0.0);
             plbl.set_line_wrap(true);
             plbl.set_max_width_chars(44);
-            plbl.style_context().add_class("kanso-micro");
+            plbl.style_context().add_class("kanso-caption");
             if item.risk == PermissionRisk::High {
                 plbl.style_context().add_class("ku-error");
             }
@@ -1982,6 +2019,9 @@ fn build_kanso_dialog_window(
     min_btn.set_relief(ReliefStyle::None);
     min_btn.set_can_focus(false);
     min_btn.set_tooltip_text(Some("Minimize"));
+    if let Some(accessible) = min_btn.accessible() {
+        accessible.set_name("Minimize");
+    }
     let min_icon = Image::from_icon_name(Some("window-minimize-symbolic"), IconSize::Menu);
     min_icon.set_pixel_size(18);
     min_btn.add(&min_icon);
@@ -1994,6 +2034,9 @@ fn build_kanso_dialog_window(
     close_btn.set_relief(ReliefStyle::None);
     close_btn.set_can_focus(false);
     close_btn.set_tooltip_text(Some("Close"));
+    if let Some(accessible) = close_btn.accessible() {
+        accessible.set_name("Close");
+    }
     let close_icon = Image::from_icon_name(Some("window-close-symbolic"), IconSize::Menu);
     close_icon.set_pixel_size(18);
     close_btn.add(&close_icon);
@@ -2068,10 +2111,12 @@ fn draw_pixdecor_header_bg_and_bevel(
     }
 
     // 1. Paint exact live `@kanso_bg` across the rounded top headerbar area
-    let bg = header_bar
-        .style_context()
+    let ctx = header_bar.style_context();
+    let bg = ctx
         .lookup_color("kanso_bg")
-        .unwrap_or_else(|| gtk::gdk::RGBA::new(22.0 / 255.0, 22.0 / 255.0, 22.0 / 255.0, 0.70));
+        .or_else(|| ctx.lookup_color("window_bg_color"))
+        .or_else(|| ctx.lookup_color("theme_bg_color"))
+        .unwrap_or_else(|| gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 0.5));
     let outer_r = (chrome.rounded_corner_radius as f64).min(w * 0.5);
     let _ = cr.save();
     trace_top_rounded_rect(cr, 0.0, 0.0, w, h, outer_r);
@@ -2081,12 +2126,22 @@ fn draw_pixdecor_header_bg_and_bevel(
 
     // 2. Paint curved specular top light bevel strictly inside the 1px outer outline
     let bevel_w = chrome.top_bevel_width;
-    let color = if active {
-        chrome.top_bevel_color
+    let bevel_token = if active {
+        "kanso_top_bevel"
     } else {
-        chrome.inactive_top_bevel_color
+        "kanso_top_bevel_inactive"
     };
-    if bevel_w <= 0.001 || color.a <= 0.001 {
+    let (br, bg_c, bb, ba) = if let Some(rgba) = ctx.lookup_color(bevel_token) {
+        (rgba.red(), rgba.green(), rgba.blue(), rgba.alpha())
+    } else {
+        let fallback = if active {
+            chrome.top_bevel_color
+        } else {
+            chrome.inactive_top_bevel_color
+        };
+        (fallback.r, fallback.g, fallback.b, fallback.a)
+    };
+    if bevel_w <= 0.001 || ba <= 0.001 {
         return;
     }
 
@@ -2108,7 +2163,7 @@ fn draw_pixdecor_header_bg_and_bevel(
     trace_top_rounded_rect(cr, inset, inset, inner_w, ext_h, r);
     trace_top_rounded_rect(cr, inset, inset + bevel_w, inner_w, ext_h, r);
     cr.set_fill_rule(FillRule::EvenOdd);
-    cr.set_source_rgba(color.r, color.g, color.b, color.a);
+    cr.set_source_rgba(br, bg_c, bb, ba);
     let _ = cr.fill();
     let _ = cr.restore();
 }
@@ -2129,9 +2184,77 @@ fn trace_top_rounded_rect(cr: &CairoContext, x: f64, y: f64, w: f64, h: f64, r: 
     cr.close_path();
 }
 
+fn animations_enabled(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget
+        .settings()
+        .or_else(gtk::Settings::default)
+        .is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+type SyncIconCacheKey = (i32, (u16, u16, u16, u16), String);
+
+fn lookup_sync_icon_color(widget: &DrawingArea) -> gtk::gdk::RGBA {
+    let ctx = widget.style_context();
+    ctx.lookup_color("kanso_accent_text")
+        .or_else(|| ctx.lookup_color("kanso_accent"))
+        .unwrap_or_else(|| ctx.color(widget.state_flags()))
+}
+
+fn sync_icon_cache_key(
+    widget: &DrawingArea,
+    scale: i32,
+    color: &gtk::gdk::RGBA,
+) -> SyncIconCacheKey {
+    let rgba_key = (
+        (color.red().clamp(0.0, 1.0) * 65535.0).round() as u16,
+        (color.green().clamp(0.0, 1.0) * 65535.0).round() as u16,
+        (color.blue().clamp(0.0, 1.0) * 65535.0).round() as u16,
+        (color.alpha().clamp(0.0, 1.0) * 65535.0).round() as u16,
+    );
+    let icon_theme = widget
+        .settings()
+        .or_else(gtk::Settings::default)
+        .and_then(|s| s.gtk_icon_theme_name())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    (scale, rgba_key, icon_theme)
+}
+
+fn start_sync_spin(area: &DrawingArea, angle: &Rc<Cell<f64>>, spinning: &Rc<Cell<bool>>) {
+    if spinning.get() || !animations_enabled(area) {
+        return;
+    }
+    spinning.set(true);
+    let start_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
+    let angle_tick = Rc::clone(angle);
+    let spinning_tick = Rc::clone(spinning);
+    area.add_tick_callback(move |widget, frame_clock| {
+        if widget.parent().is_none() || !animations_enabled(widget) {
+            spinning_tick.set(false);
+            angle_tick.set(0.0);
+            widget.queue_draw();
+            return ControlFlow::Break;
+        }
+        let now_us = frame_clock.frame_time();
+        let origin = match start_us.get() {
+            Some(s) => s,
+            None => {
+                start_us.set(Some(now_us));
+                now_us
+            }
+        };
+        let elapsed_secs = ((now_us - origin).max(0) as f64) / 1_000_000.0;
+        let theta = ((elapsed_secs / SYNC_SPIN_PERIOD_SECS) * 2.0 * PI) % (2.0 * PI);
+        angle_tick.set(theta);
+        widget.queue_draw();
+        ControlFlow::Continue
+    });
+}
+
 /// Builds a VSync-driven (`GdkFrameClock`) clockwise-rotating `view-refresh-symbolic`
-/// (`arrow_sync.svg`) widget tinted with `@kanso_accent`. Angular speed (`SYNC_SPIN_PERIOD_SECS`)
-/// is strictly time-based so rotation feels identical at 60 Hz, 120 Hz, 144 Hz, and 240 Hz.
+/// (`arrow_sync.svg`) widget tinted with `@kanso_accent_text`. Angular speed (`SYNC_SPIN_PERIOD_SECS`)
+/// is strictly time-based so rotation feels identical at 60 Hz, 120 Hz, 144 Hz, and 240 Hz,
+/// and renders statically when `gtk-enable-animations` is false.
 fn build_rotating_sync_icon(size_px: i32) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_size_request(size_px, size_px);
@@ -2141,19 +2264,22 @@ fn build_rotating_sync_icon(size_px: i32) -> DrawingArea {
 
     let glyph_px = ((size_px * 2 / 3) & !1).max(24);
     let angle = Rc::new(Cell::new(0.0_f64));
-    let cached_pb: Rc<RefCell<Option<(i32, Pixbuf)>>> = Rc::new(RefCell::new(None));
+    let spinning = Rc::new(Cell::new(false));
+    let cached_pb: Rc<RefCell<Option<(SyncIconCacheKey, Pixbuf)>>> = Rc::new(RefCell::new(None));
 
     {
         let angle_draw = Rc::clone(&angle);
         let cache = Rc::clone(&cached_pb);
         area.connect_draw(move |widget, cr| {
             let scale = widget.scale_factor().max(1);
+            let color = lookup_sync_icon_color(widget);
+            let key = sync_icon_cache_key(widget, scale, &color);
             let mut cache_ref = cache.borrow_mut();
-            let needs_reload = cache_ref.as_ref().is_none_or(|(s, _)| *s != scale);
+            let needs_reload = cache_ref.as_ref().is_none_or(|(k, _)| *k != key);
             if needs_reload {
                 *cache_ref =
-                    load_tinted_symbolic_pixbuf(widget, "view-refresh-symbolic", glyph_px, scale)
-                        .map(|pb| (scale, pb));
+                    load_tinted_symbolic_pixbuf("view-refresh-symbolic", glyph_px, scale, &color)
+                        .map(|pb| (key, pb));
             }
             let Some((_, ref pb)) = *cache_ref else {
                 return Propagation::Proceed;
@@ -2172,35 +2298,40 @@ fn build_rotating_sync_icon(size_px: i32) -> DrawingArea {
         });
     }
 
-    let start_us: Rc<Cell<Option<i64>>> = Rc::new(Cell::new(None));
-    let angle_tick = Rc::clone(&angle);
-    area.add_tick_callback(move |widget, frame_clock| {
-        if widget.parent().is_none() {
-            return ControlFlow::Break;
-        }
-        let now_us = frame_clock.frame_time();
-        let origin = match start_us.get() {
-            Some(s) => s,
-            None => {
-                start_us.set(Some(now_us));
-                now_us
+    area.connect_style_updated(|w| w.queue_draw());
+    start_sync_spin(&area, &angle, &spinning);
+
+    if let Some(settings) = gtk::Settings::default() {
+        let area_weak = area.downgrade();
+        let angle_notify = Rc::clone(&angle);
+        let spinning_notify = Rc::clone(&spinning);
+        let sig_id = settings.connect_gtk_enable_animations_notify(move |s| {
+            let Some(area) = area_weak.upgrade() else {
+                return;
+            };
+            if s.is_gtk_enable_animations() {
+                start_sync_spin(&area, &angle_notify, &spinning_notify);
+            } else {
+                angle_notify.set(0.0);
+                area.queue_draw();
             }
-        };
-        let elapsed_secs = ((now_us - origin).max(0) as f64) / 1_000_000.0;
-        let theta = ((elapsed_secs / SYNC_SPIN_PERIOD_SECS) * 2.0 * PI) % (2.0 * PI);
-        angle_tick.set(theta);
-        widget.queue_draw();
-        ControlFlow::Continue
-    });
+        });
+        let sig_cell = Rc::new(RefCell::new(Some(sig_id)));
+        area.connect_destroy(move |_| {
+            if let Some(id) = sig_cell.borrow_mut().take() {
+                settings.disconnect(id);
+            }
+        });
+    }
 
     area
 }
 
 fn load_tinted_symbolic_pixbuf(
-    widget: &DrawingArea,
     icon_name: &str,
     glyph_px: i32,
     scale: i32,
+    color: &gtk::gdk::RGBA,
 ) -> Option<Pixbuf> {
     let theme = gtk::IconTheme::default()?;
     let info = theme.lookup_icon_for_scale(
@@ -2209,18 +2340,7 @@ fn load_tinted_symbolic_pixbuf(
         scale,
         gtk::IconLookupFlags::FORCE_SYMBOLIC | gtk::IconLookupFlags::FORCE_SIZE,
     )?;
-    let accent = widget
-        .style_context()
-        .lookup_color("kanso_accent")
-        .unwrap_or_else(|| {
-            gtk::gdk::RGBA::new(
-                0x35 as f64 / 255.0,
-                0x84 as f64 / 255.0,
-                0xe4 as f64 / 255.0,
-                1.0,
-            )
-        });
-    let (pb, _) = info.load_symbolic(&accent, None, None, None).ok()?;
+    let (pb, _) = info.load_symbolic(color, None, None, None).ok()?;
     Some(pb)
 }
 
@@ -2303,5 +2423,42 @@ mod tests {
             }
             shell.window.close();
         }
+
+        // Verify reduced motion, Cancel width reservation, and header button accessible names.
+        let settings = gtk::Settings::default().unwrap();
+        settings.set_gtk_enable_animations(false);
+        let shell = UnifiedDialogShell::new("Preview", 500, 72, false, chrome, None);
+        shell.set_icon(build_rotating_sync_icon(72));
+        shell.window.show_all();
+        shell.snap_initial_size();
+
+        let handle = CancelHandle::new();
+        let (_bar, _status, cancel_btn) = populate_progress_state(&shell, &handle);
+        assert_eq!(cancel_btn.label().as_deref(), Some("Cancel"));
+        let (_, cancel_w) = cancel_btn.preferred_width();
+        cancel_btn.set_label("Cancelling…");
+        let (_, cancelling_w) = cancel_btn.preferred_width();
+        assert_eq!(
+            cancel_w, cancelling_w,
+            "Cancel must reserve the width of Cancelling… to prevent layout shift"
+        );
+        assert_eq!(shell.body_box.opacity(), 1.0);
+
+        let mut btn_names = Vec::new();
+        fn collect_button_names(container: &gtk::Container, out: &mut Vec<String>) {
+            for child in container.children() {
+                if let Some(btn) = child.downcast_ref::<Button>() {
+                    if let Some(name) = btn.accessible().and_then(|a| a.accessible_name()) {
+                        out.push(name.to_string());
+                    }
+                } else if let Some(inner) = child.downcast_ref::<gtk::Container>() {
+                    collect_button_names(inner, out);
+                }
+            }
+        }
+        collect_button_names(shell.titlebar.upcast_ref(), &mut btn_names);
+        assert!(btn_names.contains(&"Minimize".to_string()));
+        assert!(btn_names.contains(&"Close".to_string()));
+        shell.window.close();
     }
 }

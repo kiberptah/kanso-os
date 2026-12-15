@@ -308,11 +308,11 @@ pub fn draw_pinned_grid_overlay(
     let drop_fill = style_ctx
         .lookup_color("kanso_active")
         .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
-        .unwrap_or((0.38, 0.65, 0.98, 0.16));
+        .unwrap_or((0.894, 0.894, 0.906, 0.24));
     let drop_border = style_ctx
         .lookup_color("kanso_accent_edge")
         .map(|c| (c.red(), c.green(), c.blue(), c.alpha()))
-        .unwrap_or((0.38, 0.65, 0.98, 0.65));
+        .unwrap_or((0.894, 0.894, 0.906, 0.55));
 
     let pitch = metrics.pitch_px().max(1);
     let visible_rows = ((canvas_height_px - metrics.padding_px) / pitch).max(6);

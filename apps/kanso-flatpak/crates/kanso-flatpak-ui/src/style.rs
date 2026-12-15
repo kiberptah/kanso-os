@@ -4,8 +4,8 @@ use kanso_ui::foundation::LiveStyle;
 
 const STATIC_FLATPAK_CSS: &str = r#"
 .kanso-flatpak-root,
-scrolledwindow.kanso-flatpak-scroller,
-scrolledwindow.kanso-flatpak-scroller > viewport {
+.kanso-flatpak-scroller,
+.kanso-flatpak-scroller > viewport {
     background-color: transparent;
     background-image: none;
     border: none;
@@ -13,7 +13,7 @@ scrolledwindow.kanso-flatpak-scroller > viewport {
 }
 
 .kanso-flatpak-verified-badge {
-    background-color: @kanso_active;
+    background-color: @kanso_control_bg;
     border: 1px solid @kanso_border_hi;
     border-radius: 999px;
     padding: 2px 8px;
@@ -21,38 +21,16 @@ scrolledwindow.kanso-flatpak-scroller > viewport {
 }
 
 .kanso-flatpak-verified-icon {
-    color: @kanso_accent;
-}
-
-.kanso-flatpak-sandbox-row {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 8px 12px;
-}
-
-.kanso-flatpak-sandbox-high {
-    background-color: @kanso_urgent_subtle;
-    border: 1px solid @kanso_urgent_edge;
-    border-radius: 10px;
-    padding: 8px 12px;
+    color: @kanso_accent_text;
 }
 
 .kanso-flatpak-sandbox-safe-icon {
-    color: @kanso_accent;
-}
-
-.kanso-flatpak-sandbox-notice-icon {
-    color: @kanso_fg_muted;
-}
-
-.kanso-flatpak-sandbox-high-icon {
-    color: @kanso_urgent;
+    color: @kanso_accent_text;
 }
 
 textview.kanso-flatpak-log,
 textview.kanso-flatpak-log text {
-    background-color: @kanso_bg_elevated;
+    background-color: @kanso_bg_recessed;
     color: @kanso_fg_muted;
 }
 "#;
@@ -121,7 +99,7 @@ button.kanso-win-btn {{
     background-image: none;
     box-shadow: none;
     color: @kanso_fg;
-    transition: background-color 150ms ease, color 150ms ease;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
 }}
 
 button.kanso-win-btn:backdrop {{

@@ -13,7 +13,20 @@ pub fn mark_rows(list: &gtk::ListBox) {
     }
 }
 
+fn invalidate_side_mark_gutter(w: &gtk::Widget) {
+    if !w.is_mapped() {
+        return;
+    }
+    let Some(window) = w.toplevel() else { return };
+    if let Some((x, y)) = w.translate_coordinates(&window, 0, 0) {
+        window.queue_draw_area(x - 10, y, w.allocated_width() + 20, w.allocated_height());
+    }
+}
+
 pub fn side_mark(widget: &impl IsA<gtk::Widget>) {
+    if widget.style_context().has_class("ku-side-mark") {
+        return;
+    }
     widget.style_context().add_class("ku-side-mark");
     widget.connect_draw(|w, cr| {
         draw_focus_mark(w.upcast_ref(), cr);
@@ -21,21 +34,29 @@ pub fn side_mark(widget: &impl IsA<gtk::Widget>) {
     });
     // Marks and the leading end of a gradient extend into the gutter.
     // Invalidate it on every transition frame, including the last clear one.
-    widget.connect_style_updated(|w| {
-        if !w.is_mapped() {
-            return;
-        }
-        let Some(window) = w.toplevel() else { return };
-        if let Some((x, y)) = w.translate_coordinates(&window, 0, 0) {
-            window.queue_draw_area(x - 10, y, w.allocated_width() + 20, w.allocated_height());
-        }
-    });
+    widget.connect_style_updated(|w| invalidate_side_mark_gutter(w.upcast_ref()));
+}
+
+/// Programmatically show or hide the shared leading focus mark on rows hosted
+/// inside non-focusable layer-shell popups (e.g., output drawers or window menus).
+pub fn set_side_mark_active(widget: &impl IsA<gtk::Widget>, active: bool) {
+    let style = widget.style_context();
+    let had = style.has_class("ku-side-mark-active");
+    if active == had {
+        return;
+    }
+    if active {
+        style.add_class("ku-side-mark-active");
+    } else {
+        style.remove_class("ku-side-mark-active");
+    }
+    invalidate_side_mark_gutter(widget.upcast_ref());
 }
 
 /// Keep the keyboard cursor separate from the selected fill, including
 /// when Ctrl+Up/Down moves it to an unselected row.
 fn draw_focus_mark(widget: &gtk::Widget, cr: &Context) {
-    if !widget.has_visible_focus() {
+    if !widget.has_visible_focus() && !widget.style_context().has_class("ku-side-mark-active") {
         return;
     }
     let Some(color) = widget.style_context().lookup_color("kanso_focus_ring") else {

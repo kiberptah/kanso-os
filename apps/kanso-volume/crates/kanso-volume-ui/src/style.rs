@@ -13,51 +13,27 @@ window.kanso-volume-backdrop {
 }
 
 .kanso-volume-section-header {
-    padding: 14px 18px 4px;
-    color: @kanso_fg;
+    padding: 12px 16px 4px;
 }
 
-scrolledwindow.kanso-volume-scroll {
-    background-color: transparent;
-    border: none;
-}
-
-scrolledwindow.kanso-volume-scroll viewport {
-    background-color: transparent;
-}
-
-scrolledwindow.kanso-volume-scroll scrollbar,
-scrolledwindow.kanso-volume-scroll scrollbar:hover {
+scrolledwindow.kanso-volume-scroll scrollbar {
     margin: 4px 4px 4px 0px;
 }
 
+scrolledwindow.kanso-volume-scroll scrollbar:dir(rtl) {
+    margin: 4px 0px 4px 4px;
+}
+
 .kanso-volume-apps-list {
-    padding: 6px 12px 10px 12px;
+    padding: 8px 12px;
 }
 
 .kanso-volume-empty-box {
-    padding: 18px 16px;
-}
-
-.kanso-volume-empty-label {
-    color: @kanso_fg_muted;
+    padding: 16px;
 }
 
 .kanso-volume-app-row {
-    padding: 4px 6px;
-}
-
-.kanso-volume-app-title {
-    color: @kanso_fg;
-}
-
-.kanso-volume-muted-label {
-    color: @kanso_fg_muted;
-}
-
-.kanso-volume-pct {
-    color: @kanso_fg_muted;
-    min-width: 40px;
+    padding: 4px;
 }
 
 separator.kanso-volume-divider {
@@ -71,92 +47,36 @@ separator.kanso-volume-divider {
     padding: 10px 12px 12px 12px;
 }
 
-.kanso-volume-device-label {
-    color: @kanso_fg;
-}
-
-button.ku-button.kanso-volume-output-btn {
-    border: 1px solid transparent;
-    padding: 0 6px;
-}
-
-/* A single output is a read-only device label. */
-button.ku-button.kanso-volume-output-btn:disabled {
-    color: @kanso_fg;
-    opacity: 1;
-    background: transparent;
+.kanso-volume-output-readonly {
+    min-height: 36px;
+    padding: 0 14px;
 }
 
 button.ku-button.kanso-volume-output-btn.expanded {
-    background: @window_bg_color;
-    border-color: transparent @kanso_border @kanso_border;
-    border-radius: 0 0 9px 9px;
+    background-color: @window_bg_color;
+    border: 1px solid @kanso_border;
+    border-top-width: 0;
+    border-radius: 0 0 10px 10px;
+    padding: 0 13px;
+    min-height: 35px;
+    transition: none;
 }
 
-.kanso-volume-output-icon,
-.kanso-volume-chevron {
-    color: @kanso_fg_muted;
+button.ku-button.kanso-volume-output-btn.expanded.below {
+    border-top-width: 1px;
+    border-bottom-width: 0;
+    border-radius: 10px 10px 0 0;
 }
 
 .kanso-volume-output-drawer {
     background-color: @window_bg_color;
     border-color: @kanso_border;
-    border-radius: 8px 8px 0px 0px;
-    border-bottom-width: 0px;
     box-shadow: inset 0px 2px 0 @kanso_top_bevel;
-    padding: 10px 4px;
-}
-
-scrolledwindow.kanso-volume-output-scroll {
-    background-color: transparent;
-    border: none;
-}
-
-scrolledwindow.kanso-volume-output-scroll viewport {
-    background-color: transparent;
-}
-
-scrolledwindow.kanso-volume-output-scroll scrollbar,
-scrolledwindow.kanso-volume-output-scroll scrollbar:hover {
-    margin: 2px 0px 2px 3px;
+    padding: 8px 0px;
 }
 
 .kanso-volume-output-list {
-    background-color: transparent;
-    border: none;
-    border-radius: 0px;
-    padding: 0px;
-    margin: 0px;
-}
-
-button.ku-choice.kanso-volume-output-row {
-    padding: 2px 8px;
-}
-
-button.ku-choice.output-cursor { box-shadow: inset 3px 0 @kanso_focus_ring; }
-button.ku-choice.output-cursor:dir(rtl) { box-shadow: inset -3px 0 @kanso_focus_ring; }
-
-button.kanso-volume-mute-btn.muted,
-button.kanso-volume-mic-btn.muted {
-    color: @kanso_urgent;
-    background-color: @kanso_urgent_subtle;
-    border-color: @kanso_urgent_edge;
-}
-
-button.kanso-volume-mute-btn.muted:hover,
-button.kanso-volume-mic-btn.muted:hover {
-    background-color: @kanso_urgent_hover;
-    border-color: @kanso_urgent;
-}
-
-scale.kanso-volume-slider marks indicator {
-    color: @kanso_control_edge;
-    min-height: 5px;
-    min-width: 1px;
-}
-
-scale.ku-scale.kanso-volume-slider.muted contents trough highlight {
-    background: @kanso_border_hi;
+    padding: 0px 12px;
 }
 "#;
 
@@ -202,7 +122,7 @@ mod tests {
             .collect();
         assert_eq!(
             rules,
-            ["margin: 4px 4px 4px 0px;", "margin: 2px 0px 2px 3px;"]
+            ["margin: 4px 4px 4px 0px;", "margin: 4px 0px 4px 4px;"]
         );
     }
 

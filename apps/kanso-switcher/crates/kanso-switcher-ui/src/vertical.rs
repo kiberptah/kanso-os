@@ -18,12 +18,12 @@
 use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
-    apply_rgba_visual, build_nav_button, cairo_rounded_rect, is_emulated_scroll_event,
-    lookup_accent_rgba, set_nav_indicator, set_window_input_passthrough, snapshot_widget,
-    IconCache,
+    animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
+    is_emulated_scroll_event, set_event_window_pointer, set_nav_indicator,
+    set_window_input_passthrough, snapshot_widget, window_accessible_name, IconCache,
 };
 use gtk::cairo::{self, Operator};
-use gtk::gdk::keys::constants as keys;
+use gtk::gdk::keys::{constants as keys, Key};
 use gtk::gdk::{Display, EventMask, EventScroll, ModifierType, NotifyType, ScrollDirection};
 use gtk::glib;
 use gtk::pango::{self, EllipsizeMode};
@@ -44,7 +44,7 @@ use kanso_switcher_core::paths::{KansoSwitcherPaths, ThemeMode};
 use kanso_switcher_core::vertical_layout::{
     compute_vertical_layout, compute_vertical_overflow_counts, scroll_offset_for_row,
     vertical_title_baseline, VerticalListLayout, VERTICAL_FRAME_CHROME_Y_NO_SCROLL_PX,
-    VERTICAL_NAV_BAR_HEIGHT_PX, VERTICAL_NAV_GAP_PX, VERTICAL_ROW_PADDING_Y_PX,
+    VERTICAL_NAV_GAP_PX, VERTICAL_ROW_PADDING_Y_PX,
 };
 use kanso_switcher_core::wayfire::WayfireIpcClient;
 use std::cell::{Cell, RefCell};
@@ -57,8 +57,39 @@ struct RowWidgets {
     row_box: GtkBox,
     preview_area: DrawingArea,
     title_area: DrawingArea,
-    selected_flag: Rc<Cell<bool>>,
-    hovered_flag: Rc<Cell<bool>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerticalKeyAction {
+    Cancel,
+    Commit,
+    Step(StepDirection),
+    SelectFirst,
+    SelectLast,
+}
+
+fn map_vertical_key(key: Key, shift: bool) -> Option<VerticalKeyAction> {
+    match key {
+        keys::Escape => Some(VerticalKeyAction::Cancel),
+        keys::Return | keys::KP_Enter | keys::space | keys::KP_Space => {
+            Some(VerticalKeyAction::Commit)
+        }
+        keys::Down | keys::KP_Down | keys::Right | keys::KP_Right | keys::j | keys::l => {
+            Some(VerticalKeyAction::Step(StepDirection::Next))
+        }
+        keys::Up | keys::KP_Up | keys::Left | keys::KP_Left | keys::k | keys::h => {
+            Some(VerticalKeyAction::Step(StepDirection::Prev))
+        }
+        keys::Tab | keys::KP_Tab => Some(VerticalKeyAction::Step(if shift {
+            StepDirection::Prev
+        } else {
+            StepDirection::Next
+        })),
+        keys::ISO_Left_Tab => Some(VerticalKeyAction::Step(StepDirection::Prev)),
+        keys::Home | keys::KP_Home => Some(VerticalKeyAction::SelectFirst),
+        keys::End | keys::KP_End => Some(VerticalKeyAction::SelectLast),
+        _ => None,
+    }
 }
 
 struct CollapsingRow {
@@ -496,60 +527,7 @@ impl VerticalSwitcher {
                 let shift = ev.state().contains(ModifierType::SHIFT_MASK);
 
                 if let Ok(mut state) = d.try_borrow_mut() {
-                    if !state.visible {
-                        return glib::Propagation::Proceed;
-                    }
-                    match key {
-                        keys::Escape => {
-                            state.cancel_and_hide();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Return | keys::KP_Enter | keys::space => {
-                            state.commit_and_hide();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Down
-                        | keys::KP_Down
-                        | keys::Right
-                        | keys::KP_Right
-                        | keys::j
-                        | keys::l => {
-                            state.step_selection(StepDirection::Next);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Up | keys::KP_Up | keys::Left | keys::KP_Left | keys::k | keys::h => {
-                            state.step_selection(StepDirection::Prev);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Tab => {
-                            let dir = if shift {
-                                StepDirection::Prev
-                            } else {
-                                StepDirection::Next
-                            };
-                            state.step_selection(dir);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::ISO_Left_Tab => {
-                            state.step_selection(StepDirection::Prev);
-                            return glib::Propagation::Stop;
-                        }
-                        keys::Home => {
-                            if let Some(ref mut sess) = state.session {
-                                sess.select_first();
-                            }
-                            state.sync_selection_ui();
-                            return glib::Propagation::Stop;
-                        }
-                        keys::End => {
-                            if let Some(ref mut sess) = state.session {
-                                sess.select_last();
-                            }
-                            state.sync_selection_ui();
-                            return glib::Propagation::Stop;
-                        }
-                        _ => {}
-                    }
+                    return state.handle_key_press(key, shift);
                 }
                 glib::Propagation::Proceed
             });
@@ -600,6 +578,41 @@ impl VerticalSwitcher {
                 glib::Propagation::Proceed
             });
         }
+    }
+
+    fn handle_key_press(&mut self, key: Key, shift: bool) -> glib::Propagation {
+        if !self.visible {
+            return glib::Propagation::Proceed;
+        }
+        let Some(action) = map_vertical_key(key, shift) else {
+            return glib::Propagation::Proceed;
+        };
+        match action {
+            VerticalKeyAction::Cancel => self.cancel_and_hide(),
+            VerticalKeyAction::Commit => self.commit_and_hide(),
+            VerticalKeyAction::Step(dir) => self.step_selection(dir),
+            VerticalKeyAction::SelectFirst => {
+                if let Some(ref mut sess) = self.session {
+                    sess.select_first();
+                }
+                self.sync_selection_ui();
+            }
+            VerticalKeyAction::SelectLast => {
+                if let Some(ref mut sess) = self.session {
+                    sess.select_last();
+                }
+                self.sync_selection_ui();
+            }
+        }
+        glib::Propagation::Stop
+    }
+
+    fn sync_nav_buttons(&self, viewport_width: i32, needs_scroll: bool) {
+        let margin_end = if needs_scroll { 12 } else { 0 };
+        self.top_nav_btn.set_margin_end(margin_end);
+        self.bottom_nav_btn.set_margin_end(margin_end);
+        self.top_nav_btn.set_size_request(viewport_width, -1);
+        self.bottom_nav_btn.set_size_request(viewport_width, -1);
     }
 
     pub fn is_visible(&self) -> bool {
@@ -742,10 +755,7 @@ impl VerticalSwitcher {
                 PolicyType::Never
             },
         );
-        this.top_nav_btn
-            .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
-        this.bottom_nav_btn
-            .set_size_request(layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+        this.sync_nav_buttons(layout.viewport_width, needs_scroll);
         if needs_scroll {
             this.top_nav_btn.show();
             this.bottom_nav_btn.show();
@@ -926,8 +936,7 @@ impl VerticalSwitcher {
 
         for (idx, (win, row_geo)) in session.windows.iter().zip(layout.rows.iter()).enumerate() {
             let is_selected = idx == session.selected;
-            let selected_flag = Rc::new(Cell::new(is_selected));
-            let hovered_flag = Rc::new(Cell::new(false));
+            let a11y_name = window_accessible_name(win);
 
             // InputOnly overlay above children so DrawingAreas never swallow hover, click, or scroll.
             let event_box = EventBox::new();
@@ -942,6 +951,9 @@ impl VerticalSwitcher {
                     | EventMask::SCROLL_MASK
                     | EventMask::SMOOTH_SCROLL_MASK,
             );
+            if let Some(accessible) = event_box.accessible() {
+                accessible.set_name(&a11y_name);
+            }
 
             let row_box = GtkBox::new(Orientation::Horizontal, 0);
             row_box.set_hexpand(true);
@@ -953,6 +965,9 @@ impl VerticalSwitcher {
             }
             if win.minimized {
                 row_box.style_context().add_class("minimized");
+            }
+            if let Some(accessible) = row_box.accessible() {
+                accessible.set_name(&a11y_name);
             }
 
             let preview_size = row_geo.preview_size;
@@ -988,24 +1003,13 @@ impl VerticalSwitcher {
             preview_area.set_valign(Align::Center);
 
             let view_id = win.id;
-            let sel_for_draw = Rc::clone(&selected_flag);
-            let hov_for_draw = Rc::clone(&hovered_flag);
             let is_minimized = win.minimized;
             preview_area.connect_draw(move |area, cr| {
-                draw_square_preview(
-                    area,
-                    cr,
-                    view_id,
-                    corner_radius,
-                    sel_for_draw.get(),
-                    hov_for_draw.get(),
-                    is_light,
-                    is_minimized,
-                );
+                draw_square_preview(area, cr, view_id, corner_radius, is_light, is_minimized);
                 glib::Propagation::Stop
             });
 
-            // 3. Right: left-aligned window title rendered on a locked primary-font baseline
+            // 3. Right: start-aligned window title rendered on a locked primary-font baseline
             // so tall Unicode glyphs / emojis never shift row heights or clip regular text.
             let sanitized_title = win.display_title().replace(['\r', '\n', '\t'], " ");
             let title_area = DrawingArea::new();
@@ -1014,7 +1018,7 @@ impl VerticalSwitcher {
             title_area.set_hexpand(true);
             title_area.set_halign(Align::Fill);
             title_area.set_valign(Align::Center);
-            title_area.style_context().add_class("kanso-title-4");
+            title_area.style_context().add_class("kanso-subtitle");
             title_area
                 .style_context()
                 .add_class("kanso-vswitcher-title");
@@ -1029,18 +1033,15 @@ impl VerticalSwitcher {
             event_box.add(&row_box);
 
             // Mouse hovering rules matching the horizontal switcher:
-            // subtle colorless hover highlight alongside keyboard accent selection;
+            // subtle flat hover highlight alongside keyboard selection;
             // hovering does NOT alter `session.selected`.
             {
                 let row_enter = row_box.clone();
-                let preview_enter = preview_area.clone();
-                let hov_enter = Rc::clone(&hovered_flag);
                 let d_enter = Rc::clone(ui_rc);
                 event_box.connect_enter_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
-                        hov_enter.set(true);
+                        set_event_window_pointer(ev.window().as_ref(), true);
                         row_enter.style_context().add_class("hovered");
-                        preview_enter.queue_draw();
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
                             state.hovered_view_id = Some(view_id);
                         }
@@ -1050,14 +1051,11 @@ impl VerticalSwitcher {
             }
             {
                 let row_leave = row_box.clone();
-                let preview_leave = preview_area.clone();
-                let hov_leave = Rc::clone(&hovered_flag);
                 let d_leave = Rc::clone(ui_rc);
                 event_box.connect_leave_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
-                        hov_leave.set(false);
+                        set_event_window_pointer(ev.window().as_ref(), false);
                         row_leave.style_context().remove_class("hovered");
-                        preview_leave.queue_draw();
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
                             if state.hovered_view_id == Some(view_id) {
                                 state.hovered_view_id = None;
@@ -1123,8 +1121,6 @@ impl VerticalSwitcher {
                 row_box,
                 preview_area,
                 title_area,
-                selected_flag,
-                hovered_flag,
             });
         }
     }
@@ -1184,14 +1180,12 @@ impl VerticalSwitcher {
 
         for (idx, row) in self.rows.iter().enumerate() {
             let is_sel = idx == sel;
-            row.selected_flag.set(is_sel);
             let ctx = row.row_box.style_context();
             if is_sel {
                 ctx.add_class("selected");
             } else {
                 ctx.remove_class("selected");
             }
-            row.preview_area.queue_draw();
             row.title_area.queue_draw();
         }
     }
@@ -1327,6 +1321,11 @@ impl VerticalSwitcher {
             }
             return glib::ControlFlow::Break;
         }
+        if !animations_enabled(&self.window) {
+            self.collapse_tick_id = None;
+            self.finish_collapses();
+            return glib::ControlFlow::Break;
+        }
 
         let dur = CLOSE_COLLAPSE_DURATION.as_secs_f64().max(0.001);
         let mut finished_indices = Vec::new();
@@ -1368,6 +1367,10 @@ impl VerticalSwitcher {
 
     fn ensure_collapse_animation(&mut self) {
         if self.collapsing.is_empty() {
+            return;
+        }
+        if !animations_enabled(&self.window) {
+            self.finish_collapses();
             return;
         }
         if self.collapse_tick_id.is_none() {
@@ -1424,6 +1427,10 @@ impl VerticalSwitcher {
             return;
         }
 
+        Self::apply_closed_window(ui_rc, view_id);
+    }
+
+    fn apply_closed_window(ui_rc: &Rc<RefCell<Self>>, view_id: i64) {
         let mut this = ui_rc.borrow_mut();
         if !this.visible {
             capture::stop_capture(view_id);
@@ -1444,19 +1451,23 @@ impl VerticalSwitcher {
             return;
         }
 
+        let animate_collapse = animations_enabled(&this.window);
+
         // Snapshot the closing row *without* selection/hover highlight and *before*
         // stopping live capture so its latest thumbnail stays crisp while fading out.
         let pos = this.rows.iter().position(|r| r.view_id == view_id);
-        let snapshot = pos.and_then(|idx| {
-            let row = &this.rows[idx];
-            row.selected_flag.set(false);
-            row.hovered_flag.set(false);
-            let ctx = row.row_box.style_context();
-            ctx.remove_class("selected");
-            ctx.remove_class("hovered");
-            let scale = this.window.scale_factor().max(1);
-            snapshot_widget(&row.row_box, scale)
-        });
+        let snapshot = if animate_collapse {
+            pos.and_then(|idx| {
+                let row = &this.rows[idx];
+                let ctx = row.row_box.style_context();
+                ctx.remove_class("selected");
+                ctx.remove_class("hovered");
+                let scale = this.window.scale_factor().max(1);
+                snapshot_widget(&row.row_box, scale)
+            })
+        } else {
+            None
+        };
 
         capture::stop_capture(view_id);
 
@@ -1578,7 +1589,7 @@ impl VerticalSwitcher {
         };
 
         let needs_scroll = new_layout.needs_scroll;
-        let animating = !this.collapsing.is_empty();
+        let animating = animate_collapse && !this.collapsing.is_empty();
         let frame_ctx = this.frame.style_context();
         if needs_scroll {
             frame_ctx.add_class("scrolling");
@@ -1596,10 +1607,7 @@ impl VerticalSwitcher {
                 PolicyType::Never
             },
         );
-        this.top_nav_btn
-            .set_size_request(new_layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
-        this.bottom_nav_btn
-            .set_size_request(new_layout.viewport_width, VERTICAL_NAV_BAR_HEIGHT_PX);
+        this.sync_nav_buttons(new_layout.viewport_width, needs_scroll);
 
         if needs_scroll {
             this.top_nav_btn.show_all();
@@ -1633,8 +1641,13 @@ impl VerticalSwitcher {
             .unwrap_or(false);
         if !self.visible || !needs_scroll {
             let changed = self.fade_top.replace(false) || self.fade_bottom.replace(false);
-            set_nav_indicator(&self.top_nav_btn, &self.top_count_label, 0);
-            set_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, 0);
+            set_nav_indicator(&self.top_nav_btn, &self.top_count_label, Edge::Top, 0);
+            set_nav_indicator(
+                &self.bottom_nav_btn,
+                &self.bottom_count_label,
+                Edge::Bottom,
+                0,
+            );
             if changed {
                 if let Some(vp) = self.scroll.child() {
                     vp.queue_draw();
@@ -1686,8 +1699,18 @@ impl VerticalSwitcher {
         let fade_changed = self.fade_top.replace(next_ft) != next_ft
             || self.fade_bottom.replace(next_fb) != next_fb;
 
-        set_nav_indicator(&self.top_nav_btn, &self.top_count_label, top_count);
-        set_nav_indicator(&self.bottom_nav_btn, &self.bottom_count_label, bottom_count);
+        set_nav_indicator(
+            &self.top_nav_btn,
+            &self.top_count_label,
+            Edge::Top,
+            top_count,
+        );
+        set_nav_indicator(
+            &self.bottom_nav_btn,
+            &self.bottom_count_label,
+            Edge::Bottom,
+            bottom_count,
+        );
 
         // Always redraw viewport when scrolling with an active gradient mask so GTK's
         // bin_window scroll blit cannot smear faded edge pixels.
@@ -1790,14 +1813,11 @@ impl VerticalSwitcher {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_square_preview(
     area: &DrawingArea,
     cr: &cairo::Context,
     view_id: i64,
     radius: f64,
-    selected: bool,
-    hovered: bool,
     is_light: bool,
     minimized: bool,
 ) {
@@ -1811,14 +1831,14 @@ fn draw_square_preview(
     cairo_rounded_rect(cr, 0.0, 0.0, aw, ah, radius);
     cr.clip();
 
-    // Subtle backing so translucent Acrylic windows stay crisp and readable.
+    // Recessed thumbnail well backing (avoid stacking outer acrylic fills).
     let backing = crate::ui_common::lookup_token_rgba(
         area,
-        "kanso_bg",
+        "kanso_bg_recessed",
         if is_light {
-            (0.96, 0.96, 0.96, 0.82)
+            (0.0, 0.0, 0.0, 0.04)
         } else {
-            (0.09, 0.09, 0.09, 0.50)
+            (0.0, 0.0, 0.0, 0.12)
         },
     );
     cr.set_source_rgba(backing.0, backing.1, backing.2, backing.3);
@@ -1901,8 +1921,8 @@ fn draw_square_preview(
 
     let _ = cr.restore();
 
-    // Crisp hairline contour matching horizontal switcher selection/hover rules.
-    let inset = if selected { 0.75 } else { 0.5 };
+    // Subtle 1px hairline border on the thumbnail well itself (row state uses flat fills).
+    let inset = 0.5;
     cairo_rounded_rect(
         cr,
         inset,
@@ -1911,36 +1931,29 @@ fn draw_square_preview(
         ah - inset * 2.0,
         (radius - inset).max(0.0),
     );
-    if selected {
-        let (ar, ag, ab) = lookup_accent_rgba(area);
-        cr.set_source_rgba(ar, ag, ab, 0.90);
-        cr.set_line_width(1.5);
-    } else if hovered {
-        let b = crate::ui_common::lookup_token_rgba(
-            area,
-            "kanso_border_hi",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.26)
-            } else {
-                (1.0, 1.0, 1.0, 0.18)
-            },
-        );
-        cr.set_source_rgba(b.0, b.1, b.2, b.3);
-        cr.set_line_width(1.0);
-    } else {
-        let b = crate::ui_common::lookup_token_rgba(
-            area,
-            "kanso_border",
-            if is_light {
-                (0.0, 0.0, 0.0, 0.16)
-            } else {
-                (1.0, 1.0, 1.0, 0.11)
-            },
-        );
-        cr.set_source_rgba(b.0, b.1, b.2, b.3);
-        cr.set_line_width(1.0);
-    }
+    let b = crate::ui_common::lookup_token_rgba(
+        area,
+        "kanso_border",
+        if is_light {
+            (0.0, 0.0, 0.0, 0.16)
+        } else {
+            (1.0, 1.0, 1.0, 0.11)
+        },
+    );
+    cr.set_source_rgba(b.0, b.1, b.2, b.3);
+    cr.set_line_width(1.0);
     let _ = cr.stroke();
+}
+
+fn title_alignment_and_origin(
+    direction: gtk::TextDirection,
+    pad_end: f64,
+) -> (pango::Alignment, f64) {
+    if direction == gtk::TextDirection::Rtl {
+        (pango::Alignment::Right, pad_end)
+    } else {
+        (pango::Alignment::Left, 0.0)
+    }
 }
 
 fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) {
@@ -1949,8 +1962,8 @@ fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) 
     }
     let aw = f64::from(area.allocated_width()).max(1.0);
     let ah = f64::from(area.allocated_height()).max(1.0);
-    let pad_right = 4.0;
-    let max_w = (aw - pad_right).max(1.0);
+    let pad_end = 4.0;
+    let max_w = (aw - pad_end).max(1.0);
 
     // Reference metrics strictly from the primary UI font ("Ag") so mixed-script
     // fallback fonts (e.g. emojis, Tibetan, combining marks) never shift baselines.
@@ -1960,13 +1973,14 @@ fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) 
     let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
     let target_baseline = vertical_title_baseline(ah, ref_h, ref_baseline);
 
+    let (alignment, x) = title_alignment_and_origin(area.direction(), pad_end);
     let layout = area.create_pango_layout(Some(text));
     layout.set_single_paragraph_mode(true);
     layout.set_ellipsize(EllipsizeMode::End);
     layout.set_width((max_w * f64::from(pango::SCALE)).round() as i32);
+    layout.set_alignment(alignment);
 
     let actual_baseline = f64::from(layout.baseline()) / f64::from(pango::SCALE);
-    let x = 0.0;
     let y = (target_baseline - actual_baseline).round();
 
     cr.save().ok();
@@ -1974,4 +1988,217 @@ fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) 
     cr.clip();
     gtk::render_layout(&area.style_context(), cr, x, y, &layout);
     cr.restore().ok();
+}
+
+#[cfg(test)]
+pub(crate) fn assert_vertical_switcher_gtk_invariants() {
+    use kanso_switcher_core::model::{WindowEntry, WindowGeometry};
+
+    let paths = KansoSwitcherPaths::new(None);
+    let wf_ipc = Rc::new(RefCell::new(WayfireIpcClient::new()));
+    let cfg = SwitcherConfig::default();
+    let ui = VerticalSwitcher::new(paths, wf_ipc, cfg.clone(), ThemeMode::Dark);
+    let icon_index = DesktopIconIndex::default();
+    let mut icon_cache = IconCache::new();
+
+    // 10 windows force scrolling on 1080p (max 60% = 648px).
+    let windows: Vec<WindowEntry> = (1..=10)
+        .map(|id| WindowEntry {
+            id,
+            app_id: format!("app-{id}"),
+            title: format!("Window {id}"),
+            output_id: 1,
+            output_name: "DP-1".into(),
+            geometry: WindowGeometry {
+                x: 0.0,
+                y: 0.0,
+                width: 1280.0,
+                height: 720.0,
+            },
+            last_focus_timestamp: id as u64,
+            activated: id == 1,
+            minimized: id == 10,
+            sticky: false,
+            fullscreen: false,
+            wset_index: 1,
+            icon_name: None,
+        })
+        .collect();
+    let session = SwitcherSession::open(windows, StepDirection::Next, false).unwrap();
+    VerticalSwitcher::present_session(
+        &ui,
+        session,
+        cfg,
+        ThemeMode::Dark,
+        &icon_index,
+        &mut icon_cache,
+        1920,
+        1080,
+        false,
+    );
+
+    {
+        let mut s = ui.borrow_mut();
+        assert_eq!(s.rows.len(), 10);
+        assert!(s.frame.style_context().has_class("scrolling"));
+        assert_eq!(s.top_nav_btn.margin_end(), 12);
+        assert_eq!(s.bottom_nav_btn.margin_end(), 12);
+        assert_eq!(
+            s.rows[0]
+                .event_box
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .as_deref(),
+            Some("Window 1 — app-1")
+        );
+        assert_eq!(
+            s.rows[9]
+                .event_box
+                .accessible()
+                .and_then(|a| a.accessible_name())
+                .as_deref(),
+            Some("Window 10 — app-10 (minimized)")
+        );
+
+        // Typography: canonical .kanso-subtitle with zero font-weight jump on selection.
+        assert!(s.rows[0]
+            .title_area
+            .style_context()
+            .has_class("kanso-subtitle"));
+        assert!(s.rows[1]
+            .title_area
+            .style_context()
+            .has_class("kanso-subtitle"));
+        let unselected_font = s.rows[0]
+            .title_area
+            .style_context()
+            .font(gtk::StateFlags::NORMAL);
+        let selected_font = s.rows[1]
+            .title_area
+            .style_context()
+            .font(gtk::StateFlags::NORMAL);
+        assert_eq!(
+            unselected_font.weight(),
+            selected_font.weight(),
+            "selection must leave vertical title font weight unchanged"
+        );
+        assert_eq!(
+            unselected_font.size(),
+            selected_font.size(),
+            "selection must leave vertical title font size unchanged"
+        );
+
+        // Scrolling frame padding mirrors cleanly in RTL.
+        s.frame.set_direction(gtk::TextDirection::Ltr);
+        let ltr_ctx = s.frame.style_context();
+        let ltr_pad = ltr_ctx.padding(ltr_ctx.state());
+        assert_eq!((ltr_pad.left, ltr_pad.right), (12, 0));
+        s.frame.set_direction(gtk::TextDirection::Rtl);
+        let rtl_ctx = s.frame.style_context();
+        assert!(rtl_ctx.state().contains(gtk::StateFlags::DIR_RTL));
+        let rtl_pad = rtl_ctx.padding(rtl_ctx.state());
+        assert_eq!((rtl_pad.left, rtl_pad.right), (0, 12));
+        s.frame.set_direction(gtk::TextDirection::Ltr);
+
+        // Keypad Home / End / Tab / Up / Down navigation works cleanly.
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Down, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 2);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Up, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+        assert_eq!(
+            s.handle_key_press(keys::KP_End, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 9);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Home, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 0);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Tab, false),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 1);
+        assert_eq!(
+            s.handle_key_press(keys::KP_Tab, true),
+            glib::Propagation::Stop
+        );
+        assert_eq!(s.session.as_ref().unwrap().selected, 0);
+    }
+
+    // Reduced motion: closing a window skips the 200ms collapse animation and finishes immediately.
+    let settings = gtk::Settings::default().unwrap();
+    let prev_anim = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
+    VerticalSwitcher::apply_closed_window(&ui, 2);
+    {
+        let s = ui.borrow();
+        assert_eq!(s.rows.len(), 9);
+        assert!(
+            s.collapsing.is_empty(),
+            "reduced motion must skip vertical close collapse animation"
+        );
+        assert!(s.collapse_tick_id.is_none());
+        assert!(s.collapse_watchdog.is_none());
+    }
+    settings.set_gtk_enable_animations(prev_anim);
+
+    ui.borrow_mut().destroy();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_key_mapping_supports_keypad_and_shift_tab() {
+        assert_eq!(
+            map_vertical_key(keys::KP_Up, false),
+            Some(VerticalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_vertical_key(keys::KP_Down, false),
+            Some(VerticalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_vertical_key(keys::KP_Home, false),
+            Some(VerticalKeyAction::SelectFirst)
+        );
+        assert_eq!(
+            map_vertical_key(keys::KP_End, false),
+            Some(VerticalKeyAction::SelectLast)
+        );
+        assert_eq!(
+            map_vertical_key(keys::KP_Tab, false),
+            Some(VerticalKeyAction::Step(StepDirection::Next))
+        );
+        assert_eq!(
+            map_vertical_key(keys::KP_Tab, true),
+            Some(VerticalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_vertical_key(keys::ISO_Left_Tab, true),
+            Some(VerticalKeyAction::Step(StepDirection::Prev))
+        );
+    }
+
+    #[test]
+    fn vertical_title_alignment_mirrors_in_rtl() {
+        assert_eq!(
+            title_alignment_and_origin(gtk::TextDirection::Ltr, 4.0),
+            (pango::Alignment::Left, 0.0)
+        );
+        assert_eq!(
+            title_alignment_and_origin(gtk::TextDirection::Rtl, 4.0),
+            (pango::Alignment::Right, 4.0)
+        );
+    }
 }

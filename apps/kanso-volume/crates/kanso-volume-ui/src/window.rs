@@ -41,6 +41,7 @@ const POPUP_WIDTH_PX: i32 = 356;
 const APPS_MAX_HEIGHT_PX: i32 = 260;
 const OUTPUTS_MAX_HEIGHT_PX: i32 = 504;
 const RESIZE_ANIM_DURATION_MS: u32 = 180;
+const OUTPUT_PAGE_STEP: isize = 5;
 const ECHO_GUARD_DURATION: Duration = Duration::from_millis(160);
 
 fn volume_scroll(class: &str, max_height: i32) -> ScrolledWindow {
@@ -48,9 +49,109 @@ fn volume_scroll(class: &str, max_height: i32) -> ScrolledWindow {
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_propagate_natural_height(true);
     scroll.set_max_content_height(max_height);
+    scroll.set_can_focus(false);
     scroll.style_context().add_class(class);
     ui::style_scroll(&scroll);
     scroll
+}
+
+fn animations_enabled(window: &Window) -> bool {
+    window
+        .settings()
+        .is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+fn app_mute_label(name: &str, muted: bool) -> String {
+    if muted {
+        format!("Unmute {name}")
+    } else {
+        format!("Mute {name}")
+    }
+}
+
+fn apply_mute_button_state(button: &Button, muted: bool) {
+    ui::set_action(
+        button,
+        if muted {
+            ui::Action::Destructive
+        } else {
+            ui::Action::Quiet
+        },
+    );
+    set_css_class(button, "muted", muted);
+}
+
+fn apply_muted_scale_state(scale: &Scale, muted: bool) {
+    set_css_class(scale, "muted", muted);
+    set_css_class(scale, "ku-muted", muted);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutputDrawerPlacement {
+    height: i32,
+    anchor_top: bool,
+    anchor_bottom: bool,
+    margin_top: i32,
+    margin_bottom: i32,
+    opens_below: bool,
+}
+
+fn resolve_output_drawer_placement(
+    anchor: &AnchorGeometry,
+    win_h: i32,
+    btn_y: i32,
+    btn_h: i32,
+    nat_h: i32,
+    backdrop_h: i32,
+) -> OutputDrawerPlacement {
+    if anchor.anchor_bottom {
+        let bottom_offset = (anchor.margin_bottom + (win_h - btn_y)).max(0);
+        let screen_avail = if backdrop_h > 0 {
+            (backdrop_h - bottom_offset - 8).max(60)
+        } else {
+            OUTPUTS_MAX_HEIGHT_PX + 24
+        };
+        let height = nat_h.clamp(1, screen_avail);
+        OutputDrawerPlacement {
+            height,
+            anchor_top: false,
+            anchor_bottom: true,
+            margin_top: 0,
+            margin_bottom: bottom_offset,
+            opens_below: false,
+        }
+    } else {
+        let top_offset = (anchor.margin_top + btn_y).max(0);
+        let space_above = (top_offset - 8).max(0);
+        let btn_bottom = (anchor.margin_top + btn_y + btn_h).max(0);
+        let space_below = if backdrop_h > 0 {
+            (backdrop_h - btn_bottom - 8).max(0)
+        } else {
+            OUTPUTS_MAX_HEIGHT_PX + 24
+        };
+        if space_above >= nat_h || space_above >= space_below {
+            let height = nat_h.clamp(1, space_above.max(60));
+            let margin_top = (top_offset - height).max(0);
+            OutputDrawerPlacement {
+                height,
+                anchor_top: true,
+                anchor_bottom: false,
+                margin_top,
+                margin_bottom: 0,
+                opens_below: false,
+            }
+        } else {
+            let height = nat_h.clamp(1, space_below.max(60));
+            OutputDrawerPlacement {
+                height,
+                anchor_top: true,
+                anchor_bottom: false,
+                margin_top: btn_bottom,
+                margin_bottom: 0,
+                opens_below: true,
+            }
+        }
+    }
 }
 
 fn set_apps_height(scroll: &ScrolledWindow, height: i32) {
@@ -101,22 +202,28 @@ struct DaemonState {
     scroll_inner: GtkBox,
     apps_box: GtkBox,
     empty_box: GtkBox,
+    empty_label: Label,
     apps_height_anim_id: Option<gtk::TickCallbackId>,
     output_btn: Button,
     output_device_icon: Image,
     master_device_label: Label,
     output_chevron: Image,
+    output_readonly: GtkBox,
+    readonly_device_icon: Image,
+    readonly_device_label: Label,
     output_scrim: EventBox,
     output_window: Window,
     output_surface: GtkBox,
     output_extrude_anim: Rc<ExtrudeAnimator>,
     output_list_box: GtkBox,
     output_expanded: bool,
+    output_opens_below: bool,
     output_cursor: Option<usize>,
     output_scroll: ScrolledWindow,
     visible_outputs: Vec<OutputDevice>,
     mic_mute_btn: Button,
     mic_mute_icon: Image,
+    mixer_btn: Button,
     master_mute_btn: Button,
     master_mute_icon: Image,
     master_scale: Scale,
@@ -137,6 +244,8 @@ struct DaemonState {
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
     reload_timer: Option<glib::SourceId>,
     _monitors: Vec<FileMonitor>,
+    #[cfg(test)]
+    last_selected_output: Option<String>,
 }
 
 impl DaemonState {
@@ -166,12 +275,82 @@ impl DaemonState {
                 self.master_scale
                     .add_mark(100.0, PositionType::Bottom, None);
             }
-            set_css_class(&self.master_scale, "over-amp", enabled);
-            let clamped = self.snapshot.master.volume_percent.min(max_vol);
+            let clamped = if self.snapshot.connected {
+                self.snapshot.master.volume_percent.min(max_vol)
+            } else {
+                (self.master_scale.value().round().max(0.0) as u32).min(max_vol)
+            };
             self.master_scale.set_value(f64::from(clamped));
             self.master_programmatic.set(false);
             self.master_pct_label.set_text(&format!("{clamped}%"));
         }
+    }
+
+    fn widget_is_focused(&self, widget: &impl IsA<gtk::Widget>) -> bool {
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        widget.is_focus()
+            || widget.has_focus()
+            || self.window.focused_widget().as_ref() == Some(widget)
+    }
+
+    fn recover_focus(&self, hiding: &impl IsA<gtk::Widget>) {
+        let hiding_widget = hiding.upcast_ref::<gtk::Widget>();
+        if !self.widget_is_focused(hiding) {
+            return;
+        }
+        let focus_visible = self.window.gets_focus_visible();
+        let hiding_mic = hiding_widget == self.mic_mute_btn.upcast_ref::<gtk::Widget>();
+        let master_usable = hiding_widget != self.master_mute_btn.upcast_ref::<gtk::Widget>()
+            && self.master_mute_btn.is_visible()
+            && self.master_mute_btn.is_sensitive();
+        let target: &gtk::Widget = if hiding_mic {
+            if self.mixer_btn.is_visible() && self.mixer_btn.is_sensitive() {
+                self.mixer_btn.upcast_ref()
+            } else if master_usable {
+                self.master_mute_btn.upcast_ref()
+            } else {
+                return;
+            }
+        } else if master_usable {
+            self.master_mute_btn.upcast_ref()
+        } else if self.mixer_btn.is_visible() && self.mixer_btn.is_sensitive() {
+            self.mixer_btn.upcast_ref()
+        } else {
+            return;
+        };
+        target.grab_focus();
+        self.window.set_focus_visible(focus_visible);
+    }
+
+    fn request_default_sink(&mut self, sink_name: &str) {
+        if let Some(ref client) = self.pulse {
+            client.set_default_sink(sink_name);
+        }
+        #[cfg(test)]
+        {
+            self.last_selected_output = Some(sink_name.to_string());
+        }
+    }
+
+    fn update_output_chevron(&self) {
+        let icon = match (self.output_expanded, self.output_opens_below) {
+            (false, false) => "pan-up-symbolic",
+            (true, false) => "pan-down-symbolic",
+            (false, true) => "pan-down-symbolic",
+            (true, true) => "pan-up-symbolic",
+        };
+        self.output_chevron
+            .set_from_icon_name(Some(icon), IconSize::Button);
+    }
+
+    fn apply_output_drawer_seam(&self, opens_below: bool) {
+        set_css_class(&self.output_surface, "seam-bottom", !opens_below);
+        set_css_class(&self.output_surface, "seam-top", opens_below);
+        set_css_class(
+            &self.output_btn,
+            "below",
+            self.output_expanded && opens_below,
+        );
     }
 
     fn sync_preferences(&mut self) {
@@ -185,46 +364,29 @@ impl DaemonState {
         }
     }
 
-    fn reposition_output_window(&mut self) -> Option<(i32, i32)> {
-        let (btn_x, btn_y) = self.output_btn.translate_coordinates(&self.window, 0, 0)?;
-        let btn_w = self.output_btn.allocated_width().max(1);
-        let win_w = self.window.allocated_width().max(POPUP_WIDTH_PX);
-        let win_h = self.window.allocated_height().max(1);
+    fn apply_output_drawer_placement(
+        &mut self,
+        btn_x: i32,
+        btn_w: i32,
+        win_w: i32,
+        placement: OutputDrawerPlacement,
+    ) {
+        self.output_opens_below = placement.opens_below;
+        self.apply_output_drawer_seam(placement.opens_below);
+        self.update_output_chevron();
 
-        self.output_surface.set_size_request(btn_w, -1);
-        let (_, nat_h) = self.output_surface.preferred_height_for_width(btn_w);
-
-        let backdrop_h = self.backdrop.allocated_height();
-        let (drawer_h, anchor_top, anchor_bottom, margin_top, margin_bottom) =
-            if self.anchor.anchor_bottom {
-                let bottom_offset = (self.anchor.margin_bottom + (win_h - btn_y)).max(0);
-                let screen_avail = if backdrop_h > 0 {
-                    (backdrop_h - bottom_offset - 8).max(60)
-                } else {
-                    OUTPUTS_MAX_HEIGHT_PX + 24
-                };
-                let h = nat_h.clamp(1, screen_avail);
-                (h, false, true, 0, bottom_offset)
-            } else {
-                let top_offset = (self.anchor.margin_top + btn_y).max(0);
-                let screen_avail = (top_offset - 8).max(60);
-                let h = nat_h.clamp(1, screen_avail);
-                let m_top = (top_offset - h).max(0);
-                (h, true, false, m_top, 0)
-            };
-
-        self.output_window.set_size_request(btn_w, drawer_h);
-        self.output_window.resize(btn_w, drawer_h);
+        self.output_window.set_size_request(btn_w, placement.height);
+        self.output_window.resize(btn_w, placement.height);
 
         if layer_shell::is_supported() {
             layer_shell::set_layer(
                 &self.output_window,
                 layer_shell::surface_layer_to_layer(self.anchor.layer),
             );
-            layer_shell::set_anchor(&self.output_window, Edge::Top, anchor_top);
-            layer_shell::set_anchor(&self.output_window, Edge::Bottom, anchor_bottom);
-            layer_shell::set_margin(&self.output_window, Edge::Top, margin_top);
-            layer_shell::set_margin(&self.output_window, Edge::Bottom, margin_bottom);
+            layer_shell::set_anchor(&self.output_window, Edge::Top, placement.anchor_top);
+            layer_shell::set_anchor(&self.output_window, Edge::Bottom, placement.anchor_bottom);
+            layer_shell::set_margin(&self.output_window, Edge::Top, placement.margin_top);
+            layer_shell::set_margin(&self.output_window, Edge::Bottom, placement.margin_bottom);
 
             if self.anchor.anchor_left {
                 let m_left = (self.anchor.margin_left + btn_x).max(0);
@@ -241,97 +403,221 @@ impl DaemonState {
                 layer_shell::set_margin(&self.output_window, Edge::Right, m_right);
             }
         }
+    }
 
-        Some((btn_w, drawer_h))
+    fn reposition_output_window(&mut self) -> Option<(i32, i32)> {
+        let (btn_x, btn_y) = self.output_btn.translate_coordinates(&self.window, 0, 0)?;
+        let btn_w = self.output_btn.allocated_width().max(1);
+        let btn_h = self.output_btn.allocated_height().max(1);
+        let win_w = self.window.allocated_width().max(POPUP_WIDTH_PX);
+        let win_h = self.window.allocated_height().max(1);
+
+        self.output_surface.set_size_request(btn_w, -1);
+        let (_, nat_h) = self.output_surface.preferred_height_for_width(btn_w);
+
+        let backdrop_h = self.backdrop.allocated_height();
+        let placement =
+            resolve_output_drawer_placement(&self.anchor, win_h, btn_y, btn_h, nat_h, backdrop_h);
+        self.apply_output_drawer_placement(btn_x, btn_w, win_w, placement);
+
+        Some((btn_w, placement.height))
+    }
+
+    fn clear_output_cursor(&mut self) {
+        self.output_cursor = None;
+        for row in self.output_list_box.children() {
+            ui::focus::set_side_mark_active(&row, false);
+            set_css_class(&row, "output-cursor", false);
+        }
+    }
+
+    fn set_output_cursor(&mut self, index: Option<usize>) {
+        let rows = self.output_list_box.children();
+        let Some(idx) = index.filter(|&i| i < rows.len()) else {
+            self.clear_output_cursor();
+            return;
+        };
+        self.output_cursor = Some(idx);
+        self.window.set_focus_visible(true);
+        for (i, row) in rows.iter().enumerate() {
+            let active = i == idx;
+            ui::focus::set_side_mark_active(row, active);
+            set_css_class(row, "output-cursor", active);
+        }
+        let row = &rows[idx];
+        let row_h = row.allocated_height().max(row.preferred_height().1);
+        if let Some((_, y)) = row.translate_coordinates(&self.output_list_box, 0, 0) {
+            self.output_scroll
+                .vadjustment()
+                .clamp_page(f64::from(y), f64::from(y + row_h));
+        } else {
+            let rect = row.allocation();
+            if rect.height() > 0 {
+                self.output_scroll
+                    .vadjustment()
+                    .clamp_page(f64::from(rect.y()), f64::from(rect.y() + rect.height()));
+            }
+        }
     }
 
     fn collapse_output_immediately(&mut self) {
         self.output_expanded = false;
+        self.output_opens_below = false;
+        self.clear_output_cursor();
         self.output_extrude_anim.cancel();
         self.output_window.hide();
         self.output_scrim.hide();
-        self.output_chevron
-            .set_from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
+        self.apply_output_drawer_seam(false);
         set_css_class(&self.output_btn, "expanded", false);
+        set_css_class(&self.output_btn, "below", false);
+        self.update_output_chevron();
     }
 
-    fn set_output_expanded(&mut self, expanded: bool) {
-        let can_expand = self.visible_outputs.len() > 1;
+    fn set_output_expanded(&mut self, expanded: bool, keyboard: bool) {
+        let can_expand = self.snapshot.connected && self.visible_outputs.len() > 1;
         let next = expanded && can_expand;
         let was_closing = self.output_extrude_anim.is_closing();
         let was_visible = self.output_window.is_visible();
         self.output_expanded = next;
-        if next {
-            self.output_cursor = None;
-            for row in self.output_list_box.children() {
-                row.style_context().remove_class("output-cursor");
-            }
-        }
-        self.output_chevron.set_from_icon_name(
-            Some(if next {
-                "pan-down-symbolic"
-            } else {
-                "pan-up-symbolic"
-            }),
-            IconSize::Menu,
-        );
 
         if next {
             set_css_class(&self.output_btn, "expanded", true);
             self.output_scrim.show();
             self.reposition_output_window();
+            let seam = if self.output_opens_below {
+                ExtrudeSeam::Top
+            } else {
+                ExtrudeSeam::Bottom
+            };
+            if keyboard {
+                let initial = self
+                    .visible_outputs
+                    .iter()
+                    .position(|dev| dev.is_default)
+                    .or(Some(0));
+                self.set_output_cursor(initial);
+            } else {
+                self.clear_output_cursor();
+            }
+            self.update_output_chevron();
             if !was_visible || was_closing {
-                self.output_extrude_anim.open(ExtrudeSeam::Bottom);
+                self.output_extrude_anim.open(seam);
             }
             self.output_window.show();
-        } else if self.output_window.is_visible() && self.output_window.is_mapped() && self.visible
-        {
-            let weak = self.self_weak.clone();
-            self.output_extrude_anim
-                .close(ExtrudeSeam::Bottom, move |opened| {
+        } else {
+            let seam = if self.output_opens_below {
+                ExtrudeSeam::Top
+            } else {
+                ExtrudeSeam::Bottom
+            };
+            self.clear_output_cursor();
+            self.output_opens_below = false;
+            self.update_output_chevron();
+            if animations_enabled(&self.window)
+                && self.output_window.is_visible()
+                && self.output_window.is_mapped()
+                && self.visible
+            {
+                let weak = self.self_weak.clone();
+                self.output_extrude_anim.close(seam, move |opened| {
                     if !opened {
                         if let Some(rc) = weak.upgrade() {
-                            let st = rc.borrow();
-                            if !st.output_expanded {
-                                st.output_window.hide();
-                                st.output_scrim.hide();
-                                set_css_class(&st.output_btn, "expanded", false);
+                            if let Ok(st) = rc.try_borrow() {
+                                if !st.output_expanded {
+                                    st.output_window.hide();
+                                    st.output_scrim.hide();
+                                    st.apply_output_drawer_seam(false);
+                                    set_css_class(&st.output_btn, "expanded", false);
+                                    set_css_class(&st.output_btn, "below", false);
+                                }
                             }
                         }
                     }
                 });
-        } else {
-            self.output_extrude_anim.cancel();
-            self.output_window.hide();
-            self.output_scrim.hide();
-            set_css_class(&self.output_btn, "expanded", false);
+            } else {
+                self.output_extrude_anim.cancel();
+                self.output_window.hide();
+                self.output_scrim.hide();
+                self.apply_output_drawer_seam(false);
+                set_css_class(&self.output_btn, "expanded", false);
+                set_css_class(&self.output_btn, "below", false);
+            }
         }
     }
 
     // The drawer is a non-focusable layer surface. Keep keyboard focus in
     // the main popup and browse outputs without changing the active sink.
-    fn browse_outputs(&mut self, down: bool) {
-        let rows = self.output_list_box.children();
-        if rows.is_empty() {
+    fn step_output_cursor(&mut self, delta: isize) {
+        let len = self.output_list_box.children().len();
+        if len == 0 {
             return;
         }
         let current = self
             .output_cursor
             .or_else(|| self.visible_outputs.iter().position(|dev| dev.is_default));
-        let next = match (current, down) {
-            (Some(i), true) => (i + 1).min(rows.len() - 1),
-            (Some(i), false) => i.saturating_sub(1),
-            (None, true) => 0,
-            (None, false) => rows.len() - 1,
+        let next = match current {
+            Some(i) => (i as isize + delta).clamp(0, (len - 1) as isize) as usize,
+            None if delta >= 0 => 0,
+            None => len - 1,
         };
-        self.output_cursor = Some(next);
-        for (i, row) in rows.iter().enumerate() {
-            set_css_class(row, "output-cursor", i == next);
+        self.set_output_cursor(Some(next));
+    }
+
+    fn jump_output_cursor(&mut self, to_end: bool) {
+        let len = self.output_list_box.children().len();
+        if len == 0 {
+            return;
         }
-        let rect = rows[next].allocation();
-        self.output_scroll
-            .vadjustment()
-            .clamp_page(f64::from(rect.y()), f64::from(rect.y() + rect.height()));
+        let next = if to_end { len - 1 } else { 0 };
+        self.set_output_cursor(Some(next));
+    }
+
+    fn activate_output_cursor(&mut self) {
+        if let Some(sink_name) = self
+            .output_cursor
+            .and_then(|i| self.visible_outputs.get(i))
+            .map(|dev| dev.name.clone())
+        {
+            self.request_default_sink(&sink_name);
+        }
+        self.set_output_expanded(false, false);
+    }
+
+    fn select_output_and_collapse(&mut self, sink_name: &str) {
+        self.request_default_sink(sink_name);
+        self.set_output_expanded(false, false);
+    }
+
+    fn handle_output_drawer_key(&mut self, keyval: gtk::gdk::keys::Key) -> glib::Propagation {
+        use gtk::gdk::keys::constants as key;
+        match keyval {
+            key::Up | key::KP_Up => self.step_output_cursor(-1),
+            key::Down | key::KP_Down => self.step_output_cursor(1),
+            key::Home | key::KP_Home => self.jump_output_cursor(false),
+            key::End | key::KP_End => self.jump_output_cursor(true),
+            key::Page_Up | key::KP_Page_Up => self.step_output_cursor(-OUTPUT_PAGE_STEP),
+            key::Page_Down | key::KP_Page_Down => self.step_output_cursor(OUTPUT_PAGE_STEP),
+            key::Left | key::Right | key::KP_Left | key::KP_Right => {}
+            key::Return | key::KP_Enter | key::space | key::KP_Space => {
+                self.activate_output_cursor();
+            }
+            key::Escape => self.set_output_expanded(false, false),
+            key::Tab | key::ISO_Left_Tab | key::KP_Tab => {
+                self.set_output_expanded(false, false);
+            }
+            key::Shift_L
+            | key::Shift_R
+            | key::Control_L
+            | key::Control_R
+            | key::Alt_L
+            | key::Alt_R
+            | key::Super_L
+            | key::Super_R
+            | key::Meta_L
+            | key::Meta_R => return glib::Propagation::Proceed,
+            _ => {}
+        }
+        glib::Propagation::Stop
     }
 
     fn sync_master_ui(&self, snap: &AudioSnapshot) {
@@ -344,10 +630,28 @@ impl DaemonState {
             master.description.as_str()
         };
         self.master_device_label.set_text(desc);
+        self.readonly_device_label.set_text(desc);
         self.output_btn.set_tooltip_text(Some(desc));
+        self.output_readonly.set_tooltip_text(Some(desc));
         if let Some(a) = self.output_btn.accessible() {
             a.set_name(&format!("Output device, {desc}"));
         }
+
+        if !snap.connected {
+            let had_focus = self.widget_is_focused(&self.master_mute_btn)
+                || self.widget_is_focused(&self.master_scale);
+            let focus_visible = self.window.gets_focus_visible();
+            self.master_mute_btn.set_sensitive(false);
+            self.master_scale.set_sensitive(false);
+            if had_focus && self.mixer_btn.is_visible() && self.mixer_btn.is_sensitive() {
+                self.mixer_btn.grab_focus();
+                self.window.set_focus_visible(focus_visible);
+            }
+            return;
+        }
+
+        self.master_mute_btn.set_sensitive(true);
+        self.master_scale.set_sensitive(true);
 
         let active_icon = snap
             .outputs
@@ -358,14 +662,25 @@ impl DaemonState {
                 resolve_output_icon_name(None, None, &master.sink_name, &master.description)
             });
         self.output_device_icon
-            .set_from_icon_name(Some(active_icon), IconSize::Menu);
+            .set_from_icon_name(Some(active_icon), IconSize::Button);
+        self.readonly_device_icon
+            .set_from_icon_name(Some(active_icon), IconSize::Button);
 
         self.master_muted_cell.set(master.muted);
         let icon = volume_icon_name(master.volume_percent, master.muted);
         self.master_mute_icon
-            .set_from_icon_name(Some(icon), IconSize::Menu);
-        set_css_class(&self.master_mute_btn, "muted", master.muted);
-        set_css_class(&self.master_scale, "muted", master.muted);
+            .set_from_icon_name(Some(icon), IconSize::Button);
+        apply_mute_button_state(&self.master_mute_btn, master.muted);
+        apply_muted_scale_state(&self.master_scale, master.muted);
+        let mute_label = if master.muted {
+            "Unmute output"
+        } else {
+            "Mute output"
+        };
+        self.master_mute_btn.set_tooltip_text(Some(mute_label));
+        if let Some(a) = self.master_mute_btn.accessible() {
+            a.set_name(mute_label);
+        }
 
         let guard_active = self.master_dragging.get()
             || self
@@ -384,20 +699,29 @@ impl DaemonState {
     }
 
     fn sync_outputs_ui(&mut self, snap: &AudioSnapshot) {
-        let visible = visible_output_devices(&snap.outputs, self.hide_split_parent_nodes);
-        if self.visible_outputs == visible {
-            return;
-        }
-        let expandable = visible.len() > 1;
-        self.output_btn.set_can_focus(expandable);
-        self.output_btn.set_sensitive(expandable);
+        let visible = if snap.connected {
+            visible_output_devices(&snap.outputs, self.hide_split_parent_nodes)
+        } else {
+            Vec::new()
+        };
+        let expandable = snap.connected && visible.len() > 1;
         if expandable {
+            self.output_readonly.hide();
+            self.output_btn.show();
+            self.output_btn.set_can_focus(true);
+            self.output_btn.set_sensitive(true);
             self.output_chevron.show();
         } else {
-            self.output_chevron.hide();
+            self.recover_focus(&self.output_btn);
             if self.output_expanded {
-                self.set_output_expanded(false);
+                self.set_output_expanded(false, false);
             }
+            self.output_btn.hide();
+            self.output_readonly.show();
+            self.output_chevron.hide();
+        }
+        if self.visible_outputs == visible {
+            return;
         }
 
         self.output_cursor = None;
@@ -407,23 +731,25 @@ impl DaemonState {
             self.output_list_box.remove(&child);
         }
 
-        let pulse = self.pulse.clone();
         let state_weak = self.self_weak.clone();
         for dev in &self.visible_outputs {
             let row_btn = ui::styled(Button::new(), "ku-choice kanso-volume-output-row");
+            ui::focus::side_mark(&row_btn);
             row_btn.set_relief(gtk::ReliefStyle::None);
             row_btn.set_focus_on_click(false);
             row_btn.set_tooltip_text(Some(&dev.description));
             if let Some(a) = row_btn.accessible() {
                 a.set_name(&dev.description);
+                if dev.is_default {
+                    a.set_description("Active output device");
+                }
             }
             if dev.is_default {
                 row_btn.style_context().add_class("ku-current");
             }
 
-            let row_box = GtkBox::new(Orientation::Horizontal, 8);
-            let dev_icon = Image::from_icon_name(Some(&dev.icon_name), IconSize::Menu);
-            dev_icon.set_pixel_size(15);
+            let row_box = GtkBox::new(Orientation::Horizontal, ui::GAP);
+            let dev_icon = ui::icon(&dev.icon_name);
             dev_icon.set_valign(Align::Center);
 
             let name_label = Label::new(Some(&dev.description));
@@ -431,14 +757,13 @@ impl DaemonState {
             name_label.set_xalign(0.0);
             name_label.set_hexpand(true);
             name_label.set_ellipsize(EllipsizeMode::End);
-            name_label.style_context().add_class("kanso-body");
+            name_label.style_context().add_class("kanso-body-lg");
 
             row_box.pack_start(&dev_icon, false, false, 0);
             row_box.pack_start(&name_label, true, true, 0);
 
             if dev.is_default {
-                let check = Image::from_icon_name(Some("object-select-symbolic"), IconSize::Menu);
-                check.set_pixel_size(14);
+                let check = ui::icon("object-select-symbolic");
                 check.set_valign(Align::Center);
                 row_box.pack_end(&check, false, false, 0);
             }
@@ -446,14 +771,10 @@ impl DaemonState {
             row_btn.add(&row_box);
 
             let sink_name = dev.name.clone();
-            let pa = pulse.clone();
             let weak = state_weak.clone();
             row_btn.connect_clicked(move |_| {
-                if let Some(ref client) = pa {
-                    client.set_default_sink(&sink_name);
-                }
                 if let Some(rc) = weak.upgrade() {
-                    rc.borrow_mut().set_output_expanded(false);
+                    rc.borrow_mut().select_output_and_collapse(&sink_name);
                 }
             });
 
@@ -468,25 +789,24 @@ impl DaemonState {
     fn sync_mic_ui(&self, snap: &AudioSnapshot) {
         let mic = &snap.default_mic;
         if !snap.connected || !mic.available {
+            self.recover_focus(&self.mic_mute_btn);
             self.mic_mute_btn.hide();
             return;
         }
         self.mic_mute_btn.show();
         self.mic_mute_icon
-            .set_from_icon_name(Some(mic_icon_name(mic.muted)), IconSize::Menu);
-        set_css_class(&self.mic_mute_btn, "muted", mic.muted);
-        let state_text = if mic.muted {
-            "muted — click to unmute"
+            .set_from_icon_name(Some(mic_icon_name(mic.muted)), IconSize::Button);
+        apply_mute_button_state(&self.mic_mute_btn, mic.muted);
+        let mic_label = if mic.muted {
+            "Unmute microphone"
         } else {
-            "active — click to mute"
+            "Mute microphone"
         };
-        let label = if mic.description.trim().is_empty() {
-            "Microphone"
-        } else {
-            mic.description.as_str()
-        };
-        self.mic_mute_btn
-            .set_tooltip_text(Some(&format!("{label} ({state_text})")));
+        self.mic_mute_btn.set_tooltip_text(Some(mic_label));
+        if let Some(a) = self.mic_mute_btn.accessible() {
+            a.set_name(mic_label);
+            a.set_description(mic.description.trim());
+        }
     }
 
     fn sync_apps_ui(&mut self, snap: &AudioSnapshot) {
@@ -495,6 +815,11 @@ impl DaemonState {
         } else {
             0
         };
+        self.empty_label.set_text(if snap.connected {
+            "No applications playing audio"
+        } else {
+            "Audio server unavailable"
+        });
         let new_order: Vec<u32> = snap.apps.iter().map(|a| a.index).collect();
 
         // Remove streams that are no longer active
@@ -506,6 +831,8 @@ impl DaemonState {
             .collect();
         for id in stale {
             if let Some(row) = self.app_rows.remove(&id) {
+                self.recover_focus(&row.mute_btn);
+                self.recover_focus(&row.scale);
                 self.apps_box.remove(&row.container);
             }
         }
@@ -557,6 +884,9 @@ impl DaemonState {
 
     fn animate_apps_scroll_height(&mut self, from_scroll_h: i32) {
         self.stop_apps_height_anim();
+        if !animations_enabled(&self.window) {
+            return;
+        }
         let target_h = self
             .scroll_inner
             .preferred_height()
@@ -780,6 +1110,12 @@ impl DaemonState {
         }
 
         self.last_backdrop_input_shape = None;
+        self.window.set_focus_visible(false);
+        self.empty_label.set_text(if self.snapshot.connected {
+            "No applications playing audio"
+        } else {
+            "Audio server unavailable"
+        });
         if self.snapshot.apps.is_empty() {
             self.empty_box.show();
             self.apps_box.hide();
@@ -787,10 +1123,14 @@ impl DaemonState {
             self.empty_box.hide();
             self.apps_box.show();
         }
-        if self.visible_outputs.len() <= 1 {
-            self.output_chevron.hide();
-        } else {
+        if self.snapshot.connected && self.visible_outputs.len() > 1 {
+            self.output_readonly.hide();
+            self.output_btn.show();
             self.output_chevron.show();
+        } else {
+            self.output_btn.hide();
+            self.output_readonly.show();
+            self.output_chevron.hide();
         }
         if !self.snapshot.connected || !self.snapshot.default_mic.available {
             self.mic_mute_btn.hide();
@@ -845,15 +1185,16 @@ impl DaemonState {
         self.visible = false;
         self.last_backdrop_input_shape = None;
 
-        if self.window.is_visible() && self.window.is_mapped() {
+        if animations_enabled(&self.window) && self.window.is_visible() && self.window.is_mapped() {
             let weak = self.self_weak.clone();
             self.extrude_anim
                 .close(ExtrudeSeam::from(self.anchor.edge), move |opened| {
                     if !opened {
                         if let Some(rc) = weak.upgrade() {
-                            let mut st = rc.borrow_mut();
-                            if !st.visible {
-                                st.finish_hide();
+                            if let Ok(mut st) = rc.try_borrow_mut() {
+                                if !st.visible {
+                                    st.finish_hide();
+                                }
                             }
                         }
                     }
@@ -910,10 +1251,8 @@ impl DaemonState {
         let Some(dev) = resolve_output_target(&self.snapshot.outputs, target).cloned() else {
             return self.error_response(format!("output device '{target}' not found"));
         };
-        if let Some(ref pulse) = self.pulse {
-            pulse.set_default_sink(&dev.name);
-        }
-        self.set_output_expanded(false);
+        self.request_default_sink(&dev.name);
+        self.set_output_expanded(false, false);
         let mut resp = self.status_response(false);
         resp.message = Some(format!("switched output to {}", dev.description));
         resp
@@ -984,13 +1323,12 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
     let container = GtkBox::new(Orientation::Vertical, 4);
     container.style_context().add_class("kanso-volume-app-row");
 
-    let header = GtkBox::new(Orientation::Horizontal, 8);
+    let header = GtkBox::new(Orientation::Horizontal, ui::GAP);
     let icon_name = resolve_gtk_icon_name(app.icon_name.as_deref());
-    let icon = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
-    icon.set_pixel_size(18);
+    let icon = ui::icon(&icon_name);
     icon.set_valign(Align::Center);
 
-    let title_box = GtkBox::new(Orientation::Vertical, 1);
+    let title_box = GtkBox::new(Orientation::Vertical, 4);
     title_box.set_hexpand(true);
     title_box.set_valign(Align::Center);
 
@@ -999,18 +1337,13 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
     title_label.set_xalign(0.0);
     title_label.set_ellipsize(EllipsizeMode::End);
     title_label.style_context().add_class("kanso-body-lg");
-    title_label
-        .style_context()
-        .add_class("kanso-volume-app-title");
 
     let subtitle_label = Label::new(None);
     subtitle_label.set_halign(Align::Start);
     subtitle_label.set_xalign(0.0);
     subtitle_label.set_ellipsize(EllipsizeMode::End);
     subtitle_label.style_context().add_class("kanso-caption");
-    subtitle_label
-        .style_context()
-        .add_class("kanso-volume-muted-label");
+    subtitle_label.style_context().add_class("ku-muted");
 
     title_box.pack_start(&title_label, false, false, 0);
     title_box.pack_start(&subtitle_label, false, false, 0);
@@ -1018,22 +1351,22 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
     let pct_label = Label::new(Some(&format!("{}%", app.volume_percent)));
     pct_label.set_halign(Align::End);
     pct_label.set_xalign(1.0);
-    pct_label.set_width_chars(4);
+    pct_label.set_width_chars(5);
     pct_label.set_valign(Align::Center);
     pct_label.style_context().add_class("kanso-body-medium");
-    pct_label.style_context().add_class("kanso-volume-pct");
+    pct_label.style_context().add_class("ku-muted");
 
     header.pack_start(&icon, false, false, 0);
     header.pack_start(&title_box, true, true, 0);
     header.pack_end(&pct_label, false, false, 0);
 
     let controls = GtkBox::new(Orientation::Horizontal, 8);
-    let (mute_btn, mute_icon) = ui::icon_button_with_image(
-        volume_icon_name(app.volume_percent, app.muted),
-        "Toggle application mute",
-    );
+    let mute_label = app_mute_label(&app.name, app.muted);
+    let (mute_btn, mute_icon) =
+        ui::icon_button_with_image(volume_icon_name(app.volume_percent, app.muted), &mute_label);
     mute_btn.set_focus_on_click(false);
     mute_btn.style_context().add_class("kanso-volume-mute-btn");
+    apply_mute_button_state(&mute_btn, app.muted);
 
     let adj = Adjustment::new(f64::from(app.volume_percent), 0.0, 100.0, 1.0, 5.0, 0.0);
     let scale = Scale::new(Orientation::Horizontal, Some(&adj));
@@ -1043,6 +1376,7 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
     scale.set_digits(0);
     scale.set_round_digits(0);
     scale.style_context().add_class("kanso-volume-slider");
+    apply_muted_scale_state(&scale, app.muted);
 
     // Critical requirement: scrolling over a per-app slider must NOT move the slider;
     // stop GtkRange's default scroll-event handler and propagate the wheel event up
@@ -1096,7 +1430,7 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
             last_write.set(Some(Instant::now()));
             mute_icon.set_from_icon_name(
                 Some(volume_icon_name(pct, current_muted.get())),
-                IconSize::Menu,
+                IconSize::Button,
             );
             if let Some(ref pa) = pulse {
                 pa.set_app_volume(stream_index, pct);
@@ -1135,7 +1469,7 @@ fn build_app_row(app: &AppStream, pulse: Option<Rc<PulseClient>>) -> AppRowWidge
 fn update_app_row(row: &AppRowWidgets, app: &AppStream) {
     let icon_name = resolve_gtk_icon_name(app.icon_name.as_deref());
     row.icon
-        .set_from_icon_name(Some(&icon_name), IconSize::Menu);
+        .set_from_icon_name(Some(&icon_name), IconSize::Button);
     if row.title_label.text() != app.name {
         row.title_label.set_text(&app.name);
         if let Some(a) = row.scale.accessible() {
@@ -1143,12 +1477,10 @@ fn update_app_row(row: &AppRowWidgets, app: &AppStream) {
         }
     }
     row.title_label.set_tooltip_text(Some(&app.name));
+    let mute_label = app_mute_label(&app.name, app.muted);
+    row.mute_btn.set_tooltip_text(Some(&mute_label));
     if let Some(a) = row.mute_btn.accessible() {
-        a.set_name(&format!(
-            "{} {}",
-            if app.muted { "Unmute" } else { "Mute" },
-            app.name
-        ));
+        a.set_name(&mute_label);
     }
     if let Some(ref sub) = app.media_name {
         row.subtitle_label.set_text(sub);
@@ -1161,10 +1493,10 @@ fn update_app_row(row: &AppRowWidgets, app: &AppStream) {
     row.current_muted.set(app.muted);
     row.mute_icon.set_from_icon_name(
         Some(volume_icon_name(app.volume_percent, app.muted)),
-        IconSize::Menu,
+        IconSize::Button,
     );
-    set_css_class(&row.mute_btn, "muted", app.muted);
-    set_css_class(&row.scale, "muted", app.muted);
+    apply_mute_button_state(&row.mute_btn, app.muted);
+    apply_muted_scale_state(&row.scale, app.muted);
 
     let guard_active = row.dragging.get()
         || row
@@ -1202,6 +1534,25 @@ fn spawn_sound_settings_detached() {
         .spawn();
 }
 
+fn is_watched_config_file(name: &str) -> bool {
+    matches!(
+        name,
+        "tokens.css"
+            | "tokens-dark.css"
+            | "tokens-light.css"
+            | "typography.css"
+            | "extruded.css"
+            | "geometry.css"
+            | "appearance.ini"
+            | "theme-state"
+            | "sound.ini"
+            | "audio-routing.json"
+            | "sfwbar.config"
+            | "gtk.css"
+            | "settings.ini"
+    )
+}
+
 fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> {
     let dirs = {
         let s = state.borrow();
@@ -1217,26 +1568,14 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
             continue;
         }
         let gfile = File::for_path(&dir);
-        if let Ok(mon) = gfile.monitor_directory(FileMonitorFlags::NONE, Cancellable::NONE) {
+        if let Ok(mon) = gfile.monitor_directory(FileMonitorFlags::WATCH_MOVES, Cancellable::NONE) {
             let state_weak = Rc::downgrade(state);
-            mon.connect_changed(move |_, file, _, _| {
-                let Some(name) = file.basename().and_then(|b| b.to_str().map(str::to_owned)) else {
-                    return;
-                };
-                let interesting = matches!(
-                    name.as_str(),
-                    "tokens.css"
-                        | "tokens-dark.css"
-                        | "tokens-light.css"
-                        | "typography.css"
-                        | "extruded.css"
-                        | "theme-state"
-                        | "sound.ini"
-                        | "audio-routing.json"
-                        | "sfwbar.config"
-                        | "gtk.css"
-                        | "settings.ini"
-                );
+            mon.connect_changed(move |_, file, other, _| {
+                let interesting = [Some(file), other].into_iter().flatten().any(|f| {
+                    f.basename()
+                        .and_then(|b| b.to_str().map(is_watched_config_file))
+                        .unwrap_or(false)
+                });
                 if !interesting {
                     return;
                 }
@@ -1264,11 +1603,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
     monitors
 }
 
-pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), String> {
-    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
-        .map_err(|e| format!("bind IPC socket: {e}"))?;
-    gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
-
+fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonState>> {
     let hints = load_taskbar_hints(&paths);
     let anchor = resolve_anchor_geometry(&hints);
     let provider = create_provider(&paths, &anchor);
@@ -1342,7 +1677,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     );
 
     // Root overlay hosts the full popup content (apps list + divider + static bottom section)
-    // so the audio output drawer can extrude directly upwards from the output selector button
+    // so the audio output drawer can extrude directly from the output selector button
     // with exact matching X/width and zero layout shift.
     let root_overlay = Overlay::new();
     let content_box = GtkBox::new(Orientation::Vertical, 0);
@@ -1366,12 +1701,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     empty_box
         .style_context()
         .add_class("kanso-volume-empty-box");
-    let empty_label = Label::new(Some("No applications playing audio"));
+    let empty_label = Label::new(Some("Audio server unavailable"));
     empty_label.set_halign(Align::Center);
+    empty_label.set_line_wrap(true);
+    empty_label.set_justify(gtk::Justification::Center);
     empty_label.style_context().add_class("kanso-body");
-    empty_label
-        .style_context()
-        .add_class("kanso-volume-empty-label");
+    empty_label.style_context().add_class("ku-muted");
     empty_box.pack_start(&empty_label, false, false, 0);
 
     let apps_box = GtkBox::new(Orientation::Vertical, 8);
@@ -1394,25 +1729,22 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         .add_class("kanso-volume-master-section");
 
     let master_header = GtkBox::new(Orientation::Horizontal, 4);
+    let output_slot = GtkBox::new(Orientation::Horizontal, 0);
+    output_slot.set_hexpand(true);
 
-    // Compact Output Switcher row button (active output icon + ellipsized name + chevron)
+    // Interactive Output Switcher button (shown only when >1 visible outputs exist)
     let output_btn = ui::action_button(Button::new(), ui::Action::Quiet);
     output_btn.set_relief(gtk::ReliefStyle::None);
     output_btn.set_focus_on_click(false);
-    output_btn.set_can_focus(false);
-    output_btn.set_sensitive(false);
     output_btn.set_hexpand(true);
     output_btn
         .style_context()
         .add_class("kanso-volume-output-btn");
 
-    let output_btn_inner = GtkBox::new(Orientation::Horizontal, 6);
-    let output_device_icon = Image::from_icon_name(Some("audio-speakers-symbolic"), IconSize::Menu);
-    output_device_icon.set_pixel_size(15);
+    let output_btn_inner = GtkBox::new(Orientation::Horizontal, 8);
+    let output_device_icon = ui::icon("audio-speakers-symbolic");
     output_device_icon.set_valign(Align::Center);
-    output_device_icon
-        .style_context()
-        .add_class("kanso-volume-output-icon");
+    output_device_icon.style_context().add_class("ku-muted");
 
     let master_device_label = Label::new(Some("Output Device"));
     master_device_label.set_halign(Align::Start);
@@ -1422,27 +1754,42 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_device_label
         .style_context()
         .add_class("kanso-body-lg");
-    master_device_label
-        .style_context()
-        .add_class("kanso-volume-device-label");
 
-    let output_chevron = Image::from_icon_name(Some("pan-up-symbolic"), IconSize::Menu);
-    output_chevron.set_pixel_size(14);
+    let output_chevron = ui::icon("pan-up-symbolic");
     output_chevron.set_valign(Align::Center);
-    output_chevron
-        .style_context()
-        .add_class("kanso-volume-chevron");
+    output_chevron.style_context().add_class("ku-muted");
 
     output_btn_inner.pack_start(&output_device_icon, false, false, 0);
     output_btn_inner.pack_start(&master_device_label, true, true, 0);
     output_btn_inner.pack_end(&output_chevron, false, false, 0);
     output_btn.add(&output_btn_inner);
 
+    // Read-only device label (shown when <=1 visible output or audio server unavailable)
+    let output_readonly = GtkBox::new(Orientation::Horizontal, 8);
+    output_readonly.set_hexpand(true);
+    output_readonly
+        .style_context()
+        .add_class("kanso-volume-output-readonly");
+    let readonly_device_icon = ui::icon("audio-speakers-symbolic");
+    readonly_device_icon.set_valign(Align::Center);
+    readonly_device_icon.style_context().add_class("ku-muted");
+    let readonly_device_label = Label::new(Some("Audio server unavailable"));
+    readonly_device_label.set_halign(Align::Start);
+    readonly_device_label.set_xalign(0.0);
+    readonly_device_label.set_hexpand(true);
+    readonly_device_label.set_ellipsize(EllipsizeMode::End);
+    readonly_device_label
+        .style_context()
+        .add_class("kanso-body-lg");
+    output_readonly.pack_start(&readonly_device_icon, false, false, 0);
+    output_readonly.pack_start(&readonly_device_label, true, true, 0);
+
+    output_slot.pack_start(&output_btn, true, true, 0);
+    output_slot.pack_start(&output_readonly, true, true, 0);
+
     // Compact Mic Quick-Mute button beside Settings gear
-    let (mic_mute_btn, mic_mute_icon) = ui::icon_button_with_image(
-        "microphone-sensitivity-high-symbolic",
-        "Toggle microphone mute",
-    );
+    let (mic_mute_btn, mic_mute_icon) =
+        ui::icon_button_with_image("microphone-sensitivity-high-symbolic", "Mute microphone");
     mic_mute_btn.set_focus_on_click(false);
     mic_mute_btn
         .style_context()
@@ -1451,14 +1798,15 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let mixer_btn = ui::icon_button("preferences-system-symbolic", "Sound settings");
     mixer_btn.set_focus_on_click(false);
 
-    master_header.pack_start(&output_btn, true, true, 0);
+    master_header.pack_start(&output_slot, true, true, 0);
     master_header.pack_end(&mixer_btn, false, false, 0);
     master_header.pack_end(&mic_mute_btn, false, false, 0);
 
     let master_controls = GtkBox::new(Orientation::Horizontal, 8);
     let (master_mute_btn, master_mute_icon) =
-        ui::icon_button_with_image("audio-volume-high-symbolic", "Toggle output mute");
+        ui::icon_button_with_image("audio-volume-high-symbolic", "Mute output");
     master_mute_btn.set_focus_on_click(false);
+    master_mute_btn.set_sensitive(false);
     master_mute_btn
         .style_context()
         .add_class("kanso-volume-mute-btn");
@@ -1470,12 +1818,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     master_scale.set_hexpand(true);
     master_scale.set_digits(0);
     master_scale.set_round_digits(0);
+    master_scale.set_sensitive(false);
     master_scale
         .style_context()
         .add_class("kanso-volume-slider");
     if initial_over_amp {
         master_scale.add_mark(100.0, PositionType::Bottom, None);
-        master_scale.style_context().add_class("over-amp");
     }
 
     // Disable mouse wheel on Master slider as well for consistent popup behavior.
@@ -1487,14 +1835,12 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     let master_pct_label = Label::new(Some("0%"));
     master_pct_label.set_halign(Align::End);
     master_pct_label.set_xalign(1.0);
-    master_pct_label.set_width_chars(4);
+    master_pct_label.set_width_chars(5);
     master_pct_label.set_valign(Align::Center);
     master_pct_label
         .style_context()
         .add_class("kanso-body-medium");
-    master_pct_label
-        .style_context()
-        .add_class("kanso-volume-pct");
+    master_pct_label.style_context().add_class("ku-muted");
 
     master_controls.pack_start(&master_mute_btn, false, false, 0);
     master_controls.pack_start(&master_scale, true, true, 0);
@@ -1516,7 +1862,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     root_overlay.add_overlay(&output_scrim);
 
     // Separate layer-shell surface for the opaque extruded audio output menu so it can
-    // extrude upwards directly from output_btn up to OUTPUTS_MAX_HEIGHT_PX even when the
+    // extrude directly from output_btn up to OUTPUTS_MAX_HEIGHT_PX even when the
     // playback sources section is short, without altering the main popup's layout or height.
     let output_window = Window::new(WindowType::Toplevel);
     output_window.set_title("Kanso Volume Outputs");
@@ -1554,7 +1900,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 
     let output_scroll = volume_scroll("kanso-volume-output-scroll", OUTPUTS_MAX_HEIGHT_PX);
 
-    let output_list_box = GtkBox::new(Orientation::Vertical, 3);
+    let output_list_box = GtkBox::new(Orientation::Vertical, 4);
     output_list_box
         .style_context()
         .add_class("kanso-volume-output-list");
@@ -1571,10 +1917,14 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     frame.show_all();
     apps_box.set_no_show_all(true);
     empty_box.set_no_show_all(true);
+    output_btn.set_no_show_all(true);
+    output_readonly.set_no_show_all(true);
     output_chevron.set_no_show_all(true);
     mic_mute_btn.set_no_show_all(true);
     output_scrim.set_no_show_all(true);
     apps_box.hide();
+    output_btn.hide();
+    output_readonly.show();
     output_chevron.hide();
     mic_mute_btn.hide();
     output_scrim.hide();
@@ -1602,22 +1952,28 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         scroll_inner,
         apps_box,
         empty_box,
+        empty_label,
         apps_height_anim_id: None,
         output_btn: output_btn.clone(),
         output_device_icon,
         master_device_label,
         output_chevron,
+        output_readonly,
+        readonly_device_icon,
+        readonly_device_label,
         output_scrim: output_scrim.clone(),
         output_window: output_window.clone(),
         output_surface,
         output_extrude_anim,
         output_list_box,
         output_expanded: false,
+        output_opens_below: false,
         output_cursor: None,
         output_scroll,
         visible_outputs: Vec::new(),
         mic_mute_btn: mic_mute_btn.clone(),
         mic_mute_icon,
+        mixer_btn: mixer_btn.clone(),
         master_mute_btn: master_mute_btn.clone(),
         master_mute_icon: master_mute_icon.clone(),
         master_scale: master_scale.clone(),
@@ -1638,43 +1994,54 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         last_backdrop_input_shape: None,
         reload_timer: None,
         _monitors: Vec::new(),
+        #[cfg(test)]
+        last_selected_output: None,
     }));
 
     state.borrow_mut().self_weak = Rc::downgrade(&state);
 
-    // Connect live PulseAudio / PipeWire-Pulse bridge on GLib main loop
-    let pulse = {
-        let state_weak = Rc::downgrade(&state);
-        Rc::new(PulseClient::new(move |snap| {
-            if let Some(rc) = state_weak.upgrade() {
-                rc.borrow_mut().apply_snapshot(snap);
-            }
-        }))
-    };
-    state.borrow_mut().pulse = Some(pulse.clone());
+    if live {
+        // Connect live PulseAudio / PipeWire-Pulse bridge on GLib main loop
+        let pulse = {
+            let state_weak = Rc::downgrade(&state);
+            Rc::new(PulseClient::new(move |snap| {
+                if let Some(rc) = state_weak.upgrade() {
+                    rc.borrow_mut().apply_snapshot(snap);
+                }
+            }))
+        };
+        state.borrow_mut().pulse = Some(pulse);
 
-    // Attach config/theme directory file monitors
-    let monitors = attach_config_monitors(&state);
-    state.borrow_mut()._monitors = monitors;
+        // Attach config/theme directory file monitors
+        let monitors = attach_config_monitors(&state);
+        state.borrow_mut()._monitors = monitors;
+    }
 
     // Clicking the dimmed scrim behind the extruded output drawer collapses it
     {
         let state_ref = state.clone();
         output_scrim.connect_button_press_event(move |_, _| {
-            state_ref.borrow_mut().set_output_expanded(false);
+            state_ref.borrow_mut().set_output_expanded(false, false);
             glib::Propagation::Stop
         });
     }
     output_scrim.connect_scroll_event(|_, _| glib::Propagation::Stop);
 
-    // Output switcher header click toggles upward-extruding output drawer
+    // Output switcher header click toggles extruded output drawer
     {
         let state_ref = state.clone();
         output_btn.connect_clicked(move |_| {
             let mut st = state_ref.borrow_mut();
-            if st.visible_outputs.len() > 1 {
+            if st.snapshot.connected && st.visible_outputs.len() > 1 {
+                let via_keyboard = st.window.gets_focus_visible()
+                    || gtk::current_event().is_some_and(|e| {
+                        matches!(
+                            e.event_type(),
+                            gtk::gdk::EventType::KeyPress | gtk::gdk::EventType::KeyRelease
+                        )
+                    });
                 let next = !st.output_expanded;
-                st.set_output_expanded(next);
+                st.set_output_expanded(next, via_keyboard);
             }
         });
     }
@@ -1712,7 +2079,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
         let mute_icon = master_mute_icon.clone();
         let muted_cell = master_muted_cell.clone();
         let max_vol_cell = master_max_vol_cell.clone();
-        let pa = pulse.clone();
+        let state_weak = Rc::downgrade(&state);
         master_scale.connect_value_changed(move |s| {
             let max_v = f64::from(max_vol_cell.get());
             let pct = s.value().round().clamp(0.0, max_v) as u32;
@@ -1723,20 +2090,30 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
             last_write.set(Some(Instant::now()));
             mute_icon.set_from_icon_name(
                 Some(volume_icon_name(pct, muted_cell.get())),
-                IconSize::Menu,
+                IconSize::Button,
             );
-            pa.set_master_volume(pct);
+            if let Some(pa) = state_weak
+                .upgrade()
+                .and_then(|rc| rc.borrow().pulse.clone())
+            {
+                pa.set_master_volume(pct);
+            }
         });
     }
     {
         let muted_cell = master_muted_cell.clone();
         let last_write = master_last_write.clone();
-        let pa = pulse.clone();
+        let state_weak = Rc::downgrade(&state);
         master_mute_btn.connect_clicked(move |_| {
             let next = !muted_cell.get();
             muted_cell.set(next);
             last_write.set(Some(Instant::now()));
-            pa.set_master_mute(next);
+            if let Some(pa) = state_weak
+                .upgrade()
+                .and_then(|rc| rc.borrow().pulse.clone())
+            {
+                pa.set_master_mute(next);
+            }
         });
     }
     {
@@ -1786,25 +2163,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
             use gtk::gdk::keys::constants as key;
             let mut st = state_ref.borrow_mut();
             if st.output_expanded {
-                match ev.keyval() {
-                    key::Up | key::Down => st.browse_outputs(ev.keyval() == key::Down),
-                    key::Return | key::KP_Enter | key::space => {
-                        if let Some(dev) = st.output_cursor.and_then(|i| st.visible_outputs.get(i))
-                        {
-                            if let Some(client) = &st.pulse {
-                                client.set_default_sink(&dev.name);
-                            }
-                        }
-                        st.set_output_expanded(false);
-                    }
-                    key::Escape => st.set_output_expanded(false),
-                    key::Tab | key::ISO_Left_Tab => {
-                        st.set_output_expanded(false);
-                        return glib::Propagation::Proceed;
-                    }
-                    _ => return glib::Propagation::Proceed,
-                }
-                return glib::Propagation::Stop;
+                return st.handle_output_drawer_key(ev.keyval());
             }
             if ev.keyval() == key::Escape {
                 st.hide();
@@ -1816,13 +2175,23 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
     {
         let state_ref = state.clone();
         output_window.connect_key_press_event(move |_, ev| {
-            if ev.keyval() == gtk::gdk::keys::constants::Escape {
-                state_ref.borrow_mut().set_output_expanded(false);
-                return glib::Propagation::Stop;
+            let mut st = state_ref.borrow_mut();
+            if st.output_expanded {
+                return st.handle_output_drawer_key(ev.keyval());
             }
             glib::Propagation::Proceed
         });
     }
+
+    state
+}
+
+pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), String> {
+    let (_socket_guard, listener) = kanso_ipc::bind_nonblocking(&paths.socket_path())
+        .map_err(|e| format!("bind IPC socket: {e}"))?;
+    gtk::init().map_err(|e| format!("GTK3 initialization failed: {e}"))?;
+
+    let state = build_daemon_state(paths, true);
 
     // Event-driven GLib FD watch on the Unix IPC socket (zero polling)
     let raw_fd = listener.as_raw_fd();
@@ -1939,6 +2308,156 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gtk::gdk::{self, keys::constants as key, EventType, ModifierType, ScrollDirection};
+    use gtk::glib::translate::{IntoGlib, ToGlibPtr};
+    use kanso_volume_core::model::{DefaultMicState, MasterState};
+
+    fn flush_events() {
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+    }
+
+    fn run_on_gtk_thread<F: FnOnce() + Send + 'static>(f: F) {
+        use std::sync::{mpsc, OnceLock};
+        static TX: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+            std::thread::Builder::new()
+                .name("gtk-test-main".into())
+                .spawn(move || {
+                    gtk::init().unwrap();
+                    for job in rx {
+                        job();
+                    }
+                })
+                .expect("spawn GTK test thread");
+            tx
+        });
+        let (done_tx, done_rx) = mpsc::channel();
+        tx.send(Box::new(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let _ = done_tx.send(res);
+        }))
+        .expect("send GTK test job");
+        if let Err(payload) = done_rx.recv().expect("receive GTK test result") {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    struct TestStateGuard(Rc<RefCell<DaemonState>>);
+
+    impl TestStateGuard {
+        fn new(paths: KansoVolumePaths) -> Self {
+            Self(build_daemon_state(paths, false))
+        }
+    }
+
+    impl Drop for TestStateGuard {
+        fn drop(&mut self) {
+            destroy_state(&self.0);
+        }
+    }
+
+    fn destroy_state(state: &Rc<RefCell<DaemonState>>) {
+        let (window, backdrop, output_window) = {
+            let mut st = state.borrow_mut();
+            st.hide_immediately();
+            (
+                st.window.clone(),
+                st.backdrop.clone(),
+                st.output_window.clone(),
+            )
+        };
+        unsafe {
+            output_window.destroy();
+            window.destroy();
+            backdrop.destroy();
+        }
+        flush_events();
+    }
+
+    fn make_output(index: u32, name: &str, desc: &str, is_default: bool) -> OutputDevice {
+        OutputDevice {
+            index,
+            name: name.to_string(),
+            description: desc.to_string(),
+            icon_name: "audio-speakers-symbolic".to_string(),
+            is_default,
+            channels: 2,
+            kanso_managed: false,
+            kanso_parent_node: String::new(),
+            kanso_parent_channels: String::new(),
+        }
+    }
+
+    fn make_app(index: u32, name: &str, volume_percent: u32, muted: bool) -> AppStream {
+        AppStream {
+            index,
+            name: name.to_string(),
+            media_name: Some("Playing media".to_string()),
+            icon_name: None,
+            binary: None,
+            volume_percent,
+            muted,
+            corked: false,
+        }
+    }
+
+    fn send_key(window: &Window, keyval: gdk::keys::Key) {
+        let target = window.window().expect("window must be realized");
+        let keyboard = target.display().default_seat().and_then(|s| s.keyboard());
+        let keymap = gdk::Keymap::for_display(&target.display());
+        let mut event = gdk::Event::new(EventType::KeyPress);
+        event.set_device(keyboard.as_ref());
+        let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+        k.window = target.to_glib_full();
+        k.keyval = *keyval;
+        if let Some(km) = keymap {
+            if let Some(entry) = km.entries_for_keyval(*keyval).first() {
+                k.hardware_keycode = entry.keycode() as u16;
+            }
+        }
+        k.state = ModifierType::empty().bits();
+        gtk::main_do_event(&mut event);
+        flush_events();
+    }
+
+    #[test]
+    fn resolve_output_drawer_placement_handles_bottom_and_top_edges() {
+        let bottom_anchor = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Bottom,
+            margin_px: 0,
+            ..TaskbarHints::default()
+        });
+        let bottom = resolve_output_drawer_placement(&bottom_anchor, 220, 120, 36, 180, 1027);
+        assert!(!bottom.opens_below);
+        assert!(bottom.anchor_bottom && !bottom.anchor_top);
+        assert_eq!(bottom.height, 180);
+        assert_eq!(bottom.margin_bottom, 100);
+
+        let top_anchor = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Top,
+            margin_px: 0,
+            ..TaskbarHints::default()
+        });
+        // Short popup near top edge: insufficient room above, opens downward below output_btn
+        let top_below = resolve_output_drawer_placement(&top_anchor, 180, 80, 36, 180, 1027);
+        assert!(top_below.opens_below);
+        assert!(top_below.anchor_top && !top_below.anchor_bottom);
+        assert_eq!(top_below.margin_top, 116);
+        assert_eq!(top_below.height, 180);
+
+        // Tall popup near top edge: ample space above fits the full drawer
+        let top_above = resolve_output_drawer_placement(&top_anchor, 420, 320, 36, 120, 1027);
+        assert!(!top_above.opens_below);
+        assert!(top_above.anchor_top && !top_above.anchor_bottom);
+        assert_eq!(top_above.margin_top, 200);
+        assert_eq!(top_above.height, 120);
+
+        assert!(is_watched_config_file("appearance.ini"));
+        assert!(is_watched_config_file("geometry.css"));
+    }
 
     #[test]
     fn mixer_rows_keep_state_and_resize_in_both_directions() {
@@ -1946,54 +2465,754 @@ mod tests {
             return;
         }
         kanso_ui::foundation::assert_isolated_session();
-        gtk::init().unwrap();
-        let paths = KansoVolumePaths::new(None);
-        let anchor = resolve_anchor_geometry(&TaskbarHints::default());
-        let _provider = create_provider(&paths, &anchor);
-        let scroll = volume_scroll("kanso-volume-scroll", APPS_MAX_HEIGHT_PX);
-        let outputs = volume_scroll("kanso-volume-output-scroll", OUTPUTS_MAX_HEIGHT_PX);
-        for (view, margin) in [(&scroll, 4), (&outputs, 3)] {
-            assert!(!view.is_overlay_scrolling());
-            assert!(view.style_context().has_class("ku-scroll"));
-            let bar = view.vscrollbar().unwrap();
-            assert!(bar.style_context().has_class("ku-scrollbar-drag"));
-            for state in [
-                gtk::StateFlags::NORMAL,
-                gtk::StateFlags::PRELIGHT,
-                gtk::StateFlags::ACTIVE,
-            ] {
-                bar.set_state_flags(state, true);
-                assert_eq!(bar.preferred_width().0, 14 + margin);
+        run_on_gtk_thread(|| {
+            let paths = KansoVolumePaths::new(None);
+            let anchor = resolve_anchor_geometry(&TaskbarHints::default());
+            let _provider = create_provider(&paths, &anchor);
+            let scroll = volume_scroll("kanso-volume-scroll", APPS_MAX_HEIGHT_PX);
+            let outputs = volume_scroll("kanso-volume-output-scroll", OUTPUTS_MAX_HEIGHT_PX);
+            assert!(!scroll.can_focus());
+            assert!(!outputs.can_focus());
+            for (view, margin) in [(&scroll, 4), (&outputs, 0)] {
+                assert!(!view.is_overlay_scrolling());
+                assert!(view.style_context().has_class("ku-scroll"));
+                let bar = view.vscrollbar().unwrap();
+                assert!(bar.style_context().has_class("ku-scrollbar-drag"));
+                for state in [
+                    gtk::StateFlags::NORMAL,
+                    gtk::StateFlags::PRELIGHT,
+                    gtk::StateFlags::ACTIVE,
+                ] {
+                    bar.set_state_flags(state, true);
+                    assert_eq!(bar.preferred_width().0, 14 + margin);
+                }
             }
-        }
-        for height in [60, 120, APPS_MAX_HEIGHT_PX, 100, 60] {
-            set_apps_height(&scroll, height);
-            assert_eq!(scroll.min_content_height(), height);
-            assert_eq!(scroll.max_content_height(), height);
-        }
-        let mut app = AppStream {
-            index: 1,
-            name: "Music".into(),
-            media_name: None,
-            icon_name: None,
-            binary: None,
-            volume_percent: 36,
-            muted: false,
-            corked: false,
-        };
-        let row = build_app_row(&app, None);
-        assert!(row.scale.style_context().has_class("ku-scale"));
-        assert!(row.mute_btn.style_context().has_class("ku-icon"));
-        app.volume_percent = 62;
-        app.muted = true;
-        row.dragging.set(true);
-        update_app_row(&row, &app);
-        assert_eq!(row.scale.value(), 36.);
-        assert!(row.mute_btn.style_context().has_class("muted"));
-        row.dragging.set(false);
-        update_app_row(&row, &app);
-        assert_eq!(row.scale.value(), 62.);
-        assert_eq!(row.pct_label.text(), "62%");
-        assert!(row.last_user_write.get().is_none());
+            for height in [60, 120, APPS_MAX_HEIGHT_PX, 100, 60] {
+                set_apps_height(&scroll, height);
+                assert_eq!(scroll.min_content_height(), height);
+                assert_eq!(scroll.max_content_height(), height);
+            }
+            let mut app = AppStream {
+                index: 1,
+                name: "Music".into(),
+                media_name: None,
+                icon_name: None,
+                binary: None,
+                volume_percent: 36,
+                muted: false,
+                corked: false,
+            };
+            let row = build_app_row(&app, None);
+            assert!(row.scale.style_context().has_class("ku-scale"));
+            assert!(row.mute_btn.style_context().has_class("ku-icon"));
+            assert!(row.mute_btn.style_context().has_class("ku-quiet"));
+            assert!(!row.scale.style_context().has_class("ku-muted"));
+            app.volume_percent = 62;
+            app.muted = true;
+            row.dragging.set(true);
+            update_app_row(&row, &app);
+            assert_eq!(row.scale.value(), 36.);
+            assert!(row.mute_btn.style_context().has_class("muted"));
+            assert!(row.mute_btn.style_context().has_class("ku-destructive"));
+            assert!(row.scale.style_context().has_class("ku-muted"));
+            row.dragging.set(false);
+            update_app_row(&row, &app);
+            assert_eq!(row.scale.value(), 62.);
+            assert_eq!(row.pct_label.text(), "62%");
+            assert!(row.last_user_write.get().is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn output_drawer_keyboard_navigation_no_leakage_and_escape_enter() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+            let outputs = vec![
+                make_output(1, "sink.0", "Studio Monitors", true),
+                make_output(2, "sink.1", "USB Headphones", false),
+                make_output(3, "sink.2", "HDMI Display", false),
+                make_output(4, "sink.3", "Bluetooth Speaker", false),
+            ];
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Studio Monitors".into(),
+                    volume_percent: 50,
+                    muted: false,
+                },
+                outputs,
+                default_mic: DefaultMicState::default(),
+                apps: Vec::new(),
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+
+            let (window, output_btn, master_scale) = {
+                let st = state.borrow();
+                (
+                    st.window.clone(),
+                    st.output_btn.clone(),
+                    st.master_scale.clone(),
+                )
+            };
+
+            // Opening via keyboard sets cursor on the active device and reveals focus cues.
+            window.set_focus_visible(true);
+            output_btn.grab_focus();
+            output_btn.clicked();
+            flush_events();
+
+            {
+                let st = state.borrow();
+                assert!(st.output_expanded);
+                assert_eq!(st.output_cursor, Some(0));
+                assert!(st.window.gets_focus_visible());
+                let rows = st.output_list_box.children();
+                assert_eq!(rows.len(), 4);
+                assert!(rows[0].style_context().has_class("ku-side-mark-active"));
+                assert!(rows[0].style_context().has_class("ku-current"));
+                assert!(!rows[1].style_context().has_class("ku-side-mark-active"));
+                assert_eq!(
+                    rows[0]
+                        .accessible()
+                        .and_then(|a| a.description())
+                        .as_deref(),
+                    Some("Active output device")
+                );
+                // Verify >=10px gutter inside viewport so the -7.5px side mark paints unclipped.
+                if let Some((x, _)) = rows[0].translate_coordinates(&st.output_scroll, 0, 0) {
+                    assert!(
+                        x >= 10,
+                        "expected >=10px leading gutter inside viewport, got {x}"
+                    );
+                }
+            }
+
+            // Focus master_scale behind the scrim and ensure navigation/volume keys never leak.
+            master_scale.grab_focus();
+            flush_events();
+            for (k, expected_cursor) in [
+                (key::Left, Some(0)),
+                (key::Right, Some(0)),
+                (key::KP_Left, Some(0)),
+                (key::KP_Right, Some(0)),
+                (key::Down, Some(1)),
+                (key::KP_Down, Some(2)),
+                (key::End, Some(3)),
+                (key::KP_Home, Some(0)),
+                (key::Page_Down, Some(3)),
+                (key::KP_Page_Up, Some(0)),
+                (key::KP_End, Some(3)),
+                (key::Home, Some(0)),
+                (key::KP_Page_Down, Some(3)),
+                (key::Page_Up, Some(0)),
+                (key::Down, Some(1)),
+                (key::KP_Up, Some(0)),
+                (key::Up, Some(0)),
+            ] {
+                send_key(&window, k);
+                assert_eq!(
+                    state.borrow().output_cursor,
+                    expected_cursor,
+                    "unexpected cursor after key {k:?}"
+                );
+                assert_eq!(
+                    master_scale.value(),
+                    50.0,
+                    "key {k:?} leaked through output drawer to master_scale"
+                );
+            }
+
+            // Escape closes the drawer without selecting or hiding the main popup.
+            send_key(&window, key::Down);
+            assert_eq!(state.borrow().output_cursor, Some(1));
+            send_key(&window, key::Escape);
+            assert!(!state.borrow().output_expanded);
+            assert!(state.borrow().visible);
+            assert_eq!(state.borrow().last_selected_output, None);
+
+            // Reopen via keyboard, move to sink.2 and confirm with Return.
+            window.set_focus_visible(true);
+            output_btn.clicked();
+            flush_events();
+            send_key(&window, key::Down);
+            send_key(&window, key::Down);
+            send_key(&window, key::Return);
+            assert!(!state.borrow().output_expanded);
+            assert_eq!(
+                state.borrow().last_selected_output.as_deref(),
+                Some("sink.2")
+            );
+
+            // KP_Space confirms current cursor and KP_Tab closes without leaking to master_scale.
+            window.set_focus_visible(true);
+            output_btn.clicked();
+            flush_events();
+            master_scale.grab_focus();
+            send_key(&window, key::Down);
+            send_key(&window, key::KP_Space);
+            assert!(!state.borrow().output_expanded);
+            assert_eq!(
+                state.borrow().last_selected_output.as_deref(),
+                Some("sink.1")
+            );
+            assert_eq!(master_scale.value(), 50.0);
+
+            window.set_focus_visible(true);
+            output_btn.clicked();
+            flush_events();
+            master_scale.grab_focus();
+            send_key(&window, key::KP_Tab);
+            assert!(!state.borrow().output_expanded);
+            assert_eq!(master_scale.value(), 50.0);
+
+            // Top taskbar with short space above flips the drawer downward (.seam-top + .below).
+            state.borrow_mut().set_output_expanded(true, false);
+            flush_events();
+            {
+                let mut st = state.borrow_mut();
+                st.anchor = resolve_anchor_geometry(&TaskbarHints {
+                    edge: TaskbarEdge::Top,
+                    margin_px: 0,
+                    ..TaskbarHints::default()
+                });
+                let placement = resolve_output_drawer_placement(&st.anchor, 180, 80, 36, 180, 1027);
+                st.apply_output_drawer_placement(12, 250, POPUP_WIDTH_PX, placement);
+                assert!(st.output_opens_below);
+                assert!(st.output_surface.style_context().has_class("seam-top"));
+                assert!(!st.output_surface.style_context().has_class("seam-bottom"));
+                assert!(st.output_btn.style_context().has_class("expanded"));
+                assert!(st.output_btn.style_context().has_class("below"));
+                assert_eq!(
+                    st.output_chevron.icon_name().as_deref(),
+                    Some("pan-up-symbolic")
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn single_output_readonly_header_multi_output_button_and_focus_recovery() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+
+            // Single output shows read-only GtkBox header and hides output_btn.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Built-in Speakers".into(),
+                    volume_percent: 40,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Built-in Speakers", true)],
+                default_mic: DefaultMicState {
+                    index: Some(10),
+                    name: "mic.0".into(),
+                    description: "Built-in Mic".into(),
+                    muted: false,
+                    available: true,
+                },
+                apps: Vec::new(),
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(!st.apps_scroll.can_focus());
+                assert!(!st.window.gets_focus_visible());
+                assert!(st.output_readonly.is_visible());
+                assert!(!st.output_btn.is_visible());
+                assert_eq!(st.readonly_device_label.text(), "Built-in Speakers");
+            }
+
+            // Multiple outputs switches to interactive output_btn with stable height when expanded.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Built-in Speakers".into(),
+                    volume_percent: 40,
+                    muted: false,
+                },
+                outputs: vec![
+                    make_output(1, "sink.0", "Built-in Speakers", true),
+                    make_output(2, "sink.1", "USB Headphones", false),
+                ],
+                default_mic: DefaultMicState {
+                    index: Some(10),
+                    name: "mic.0".into(),
+                    description: "Built-in Mic".into(),
+                    muted: false,
+                    available: true,
+                },
+                apps: Vec::new(),
+            });
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(st.output_btn.is_visible());
+                assert!(st.output_btn.is_sensitive());
+                assert!(st.output_btn.can_focus());
+                assert!(!st.output_readonly.is_visible());
+                let collapsed_h = st.output_btn.preferred_height().1;
+                set_css_class(&st.output_btn, "expanded", true);
+                let expanded_h = st.output_btn.preferred_height().1;
+                set_css_class(&st.output_btn, "expanded", false);
+                assert_eq!(collapsed_h, expanded_h);
+            }
+
+            // Focus output_btn, then drop back to 1 output -> focus recovers to master_mute_btn.
+            {
+                let st = state.borrow();
+                st.output_btn.grab_focus();
+                st.window.set_focus_visible(true);
+                assert!(st.output_btn.is_focus());
+            }
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Built-in Speakers".into(),
+                    volume_percent: 40,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Built-in Speakers", true)],
+                default_mic: DefaultMicState {
+                    index: Some(10),
+                    name: "mic.0".into(),
+                    description: "Built-in Mic".into(),
+                    muted: false,
+                    available: true,
+                },
+                apps: Vec::new(),
+            });
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(!st.output_btn.is_visible());
+                assert!(st.master_mute_btn.is_focus());
+                assert!(st.window.gets_focus_visible());
+            }
+
+            // Focus mic_mute_btn, then remove mic -> focus recovers to mixer_btn.
+            {
+                let st = state.borrow();
+                st.mic_mute_btn.grab_focus();
+                st.window.set_focus_visible(true);
+                assert!(st.mic_mute_btn.is_focus());
+            }
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Built-in Speakers".into(),
+                    volume_percent: 40,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Built-in Speakers", true)],
+                default_mic: DefaultMicState::default(),
+                apps: Vec::new(),
+            });
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(!st.mic_mute_btn.is_visible());
+                assert!(st.mixer_btn.is_focus());
+                assert!(st.window.gets_focus_visible());
+            }
+
+            // Re-showing clears stale focus_visible state.
+            state.borrow_mut().show(None);
+            flush_events();
+            assert!(!state.borrow().window.gets_focus_visible());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn mute_buttons_use_shared_actions_and_dynamic_tooltips_and_a11y() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Speakers".into(),
+                    volume_percent: 60,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Speakers", true)],
+                default_mic: DefaultMicState {
+                    index: Some(10),
+                    name: "mic.0".into(),
+                    description: "USB Mic".into(),
+                    muted: false,
+                    available: true,
+                },
+                apps: vec![make_app(7, "Firefox", 75, false)],
+            });
+            {
+                let st = state.borrow();
+                assert!(st.master_mute_btn.style_context().has_class("ku-quiet"));
+                assert!(!st
+                    .master_mute_btn
+                    .style_context()
+                    .has_class("ku-destructive"));
+                assert!(!st.master_scale.style_context().has_class("ku-muted"));
+                assert_eq!(
+                    st.master_mute_btn.tooltip_text().as_deref(),
+                    Some("Mute output")
+                );
+                assert_eq!(
+                    st.master_mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Mute output")
+                );
+
+                assert!(st.mic_mute_btn.style_context().has_class("ku-quiet"));
+                assert_eq!(
+                    st.mic_mute_btn.tooltip_text().as_deref(),
+                    Some("Mute microphone")
+                );
+                assert_eq!(
+                    st.mic_mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Mute microphone")
+                );
+
+                let row = st.app_rows.get(&7).expect("Firefox row");
+                assert!(row.mute_btn.style_context().has_class("ku-quiet"));
+                assert!(!row.scale.style_context().has_class("ku-muted"));
+                assert_eq!(row.mute_btn.tooltip_text().as_deref(), Some("Mute Firefox"));
+                assert_eq!(
+                    row.mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Mute Firefox")
+                );
+            }
+
+            // Mute all three -> Action::Destructive + ku-muted on scales + "Unmute ..." tooltips/a11y.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Speakers".into(),
+                    volume_percent: 60,
+                    muted: true,
+                },
+                outputs: vec![make_output(1, "sink.0", "Speakers", true)],
+                default_mic: DefaultMicState {
+                    index: Some(10),
+                    name: "mic.0".into(),
+                    description: "USB Mic".into(),
+                    muted: true,
+                    available: true,
+                },
+                apps: vec![make_app(7, "Firefox", 75, true)],
+            });
+            {
+                let st = state.borrow();
+                assert!(st
+                    .master_mute_btn
+                    .style_context()
+                    .has_class("ku-destructive"));
+                assert!(!st.master_mute_btn.style_context().has_class("ku-quiet"));
+                assert!(st.master_mute_btn.style_context().has_class("muted"));
+                assert!(st.master_scale.style_context().has_class("ku-muted"));
+                assert_eq!(
+                    st.master_mute_btn.tooltip_text().as_deref(),
+                    Some("Unmute output")
+                );
+                assert_eq!(
+                    st.master_mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Unmute output")
+                );
+
+                assert!(st.mic_mute_btn.style_context().has_class("ku-destructive"));
+                assert!(!st.mic_mute_btn.style_context().has_class("ku-quiet"));
+                assert_eq!(
+                    st.mic_mute_btn.tooltip_text().as_deref(),
+                    Some("Unmute microphone")
+                );
+                assert_eq!(
+                    st.mic_mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Unmute microphone")
+                );
+
+                let row = st.app_rows.get(&7).expect("Firefox row");
+                assert!(row.mute_btn.style_context().has_class("ku-destructive"));
+                assert!(!row.mute_btn.style_context().has_class("ku-quiet"));
+                assert!(row.scale.style_context().has_class("ku-muted"));
+                assert_eq!(
+                    row.mute_btn.tooltip_text().as_deref(),
+                    Some("Unmute Firefox")
+                );
+                assert_eq!(
+                    row.mute_btn
+                        .accessible()
+                        .and_then(|a| a.accessible_name())
+                        .as_deref(),
+                    Some("Unmute Firefox")
+                );
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn per_app_slider_wheel_scroll_leaves_volume_unchanged() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Speakers".into(),
+                    volume_percent: 55,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Speakers", true)],
+                default_mic: DefaultMicState::default(),
+                apps: vec![make_app(11, "Spotify", 45, false)],
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+
+            let (scale, pct_label, win) = {
+                let st = state.borrow();
+                let row = st.app_rows.get(&11).expect("Spotify row");
+                (row.scale.clone(), row.pct_label.clone(), st.window.clone())
+            };
+            let target = scale
+                .window()
+                .or_else(|| win.window())
+                .expect("realized window");
+            let pointer = target.display().default_seat().and_then(|s| s.pointer());
+            for dir in [
+                ScrollDirection::Up,
+                ScrollDirection::Down,
+                ScrollDirection::Smooth,
+            ] {
+                let mut event = gdk::Event::new(EventType::Scroll);
+                event.set_device(pointer.as_ref());
+                let s = event.downcast_mut::<gdk::EventScroll>().unwrap().as_mut();
+                s.window = target.to_glib_full();
+                s.direction = dir.into_glib();
+                s.delta_y = -1.0;
+                scale.event(&event);
+                flush_events();
+                assert_eq!(
+                    scale.value(),
+                    45.0,
+                    "wheel {dir:?} must not alter app scale"
+                );
+                assert_eq!(pct_label.text(), "45%");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn disconnected_audio_server_disables_master_controls_without_discarding_values() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Studio 26c".into(),
+                    volume_percent: 68,
+                    muted: false,
+                },
+                outputs: vec![
+                    make_output(1, "sink.0", "Studio 26c", true),
+                    make_output(2, "sink.1", "Headphones", false),
+                ],
+                default_mic: DefaultMicState::default(),
+                apps: vec![make_app(1, "Firefox", 70, false)],
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+
+            {
+                let st = state.borrow();
+                assert!(st.master_scale.is_sensitive());
+                assert!(st.master_mute_btn.is_sensitive());
+                assert_eq!(st.master_scale.value(), 68.0);
+                assert_eq!(st.master_pct_label.text(), "68%");
+                st.master_scale.grab_focus();
+                assert!(st.master_scale.is_focus());
+            }
+
+            // Disconnecting disables master controls, keeps displayed values, updates empty state, and recovers focus.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: false,
+                ..AudioSnapshot::default()
+            });
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(!st.master_scale.is_sensitive());
+                assert!(!st.master_mute_btn.is_sensitive());
+                assert_eq!(st.master_scale.value(), 68.0);
+                assert_eq!(st.master_pct_label.text(), "68%");
+                assert_eq!(st.empty_label.text(), "Audio server unavailable");
+                assert_eq!(st.readonly_device_label.text(), "Audio server unavailable");
+                assert!(!st.output_btn.is_visible());
+                assert!(st.output_readonly.is_visible());
+                assert!(st.mixer_btn.is_focus());
+            }
+
+            // Reconnecting with no active streams restores interactivity and standard empty copy.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Studio 26c".into(),
+                    volume_percent: 72,
+                    muted: false,
+                },
+                outputs: vec![make_output(1, "sink.0", "Studio 26c", true)],
+                default_mic: DefaultMicState::default(),
+                apps: Vec::new(),
+            });
+            flush_events();
+            {
+                let st = state.borrow();
+                assert!(st.master_scale.is_sensitive());
+                assert!(st.master_mute_btn.is_sensitive());
+                assert_eq!(st.master_scale.value(), 72.0);
+                assert_eq!(st.master_pct_label.text(), "72%");
+                assert_eq!(st.empty_label.text(), "No applications playing audio");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn reduced_motion_snaps_extrude_and_apps_height_immediately() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            struct AnimGuard {
+                settings: gtk::Settings,
+                prev: bool,
+            }
+            impl Drop for AnimGuard {
+                fn drop(&mut self) {
+                    self.settings.set_gtk_enable_animations(self.prev);
+                }
+            }
+            let settings = gtk::Settings::default().expect("GTK settings");
+            let _anim_guard = AnimGuard {
+                prev: settings.is_gtk_enable_animations(),
+                settings: settings.clone(),
+            };
+            settings.set_gtk_enable_animations(false);
+
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Speakers".into(),
+                    volume_percent: 50,
+                    muted: false,
+                },
+                outputs: vec![
+                    make_output(1, "sink.0", "Speakers", true),
+                    make_output(2, "sink.1", "Headphones", false),
+                ],
+                default_mic: DefaultMicState::default(),
+                apps: vec![
+                    make_app(1, "Firefox", 80, false),
+                    make_app(2, "Spotify", 60, false),
+                ],
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+
+            // ExtrudeAnimator::open and close snap immediately without timers or tick callbacks.
+            {
+                let st = state.borrow();
+                assert_eq!(st.extrude_anim.progress(), 1.0);
+                assert!(!st.extrude_anim.is_animating());
+
+                let closed_cb = Rc::new(Cell::new(None::<bool>));
+                let closed_cb_ref = closed_cb.clone();
+                st.extrude_anim.close(ExtrudeSeam::Bottom, move |opened| {
+                    closed_cb_ref.set(Some(opened));
+                });
+                assert_eq!(st.extrude_anim.progress(), 0.0);
+                assert!(!st.extrude_anim.is_animating());
+                assert_eq!(closed_cb.get(), Some(false));
+
+                st.extrude_anim.open(ExtrudeSeam::Bottom);
+                assert_eq!(st.extrude_anim.progress(), 1.0);
+                assert!(!st.extrude_anim.is_animating());
+            }
+
+            // animate_apps_scroll_height snaps immediately with no tick callback.
+            {
+                let mut st = state.borrow_mut();
+                st.animate_apps_scroll_height(40);
+                assert!(st.apps_height_anim_id.is_none());
+                assert_eq!(st.apps_scroll.min_content_height(), -1);
+                assert_eq!(st.apps_scroll.max_content_height(), APPS_MAX_HEIGHT_PX);
+            }
+
+            // Output drawer open/close and main hide complete synchronously without panicking.
+            state.borrow_mut().set_output_expanded(true, false);
+            flush_events();
+            assert!(state.borrow().output_expanded);
+            assert_eq!(state.borrow().output_extrude_anim.progress(), 1.0);
+            assert!(!state.borrow().output_extrude_anim.is_animating());
+
+            state.borrow_mut().set_output_expanded(false, false);
+            assert!(!state.borrow().output_expanded);
+            assert!(!state.borrow().output_window.is_visible());
+
+            state.borrow_mut().hide();
+            assert!(!state.borrow().visible);
+            assert!(!state.borrow().window.is_visible());
+        });
     }
 }

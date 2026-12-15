@@ -533,6 +533,29 @@ pub fn resolve_aligned_anchor_geometry(
         }
     }
 
+    if geo.is_extruded() {
+        if geo.anchor_left && !geo.anchor_right && geo.margin_left == 0 {
+            geo.border_widths[3] = 0;
+            geo.corner_radii[0] = 0;
+            geo.corner_radii[3] = 0;
+        }
+        if geo.anchor_right && !geo.anchor_left && geo.margin_right == 0 {
+            geo.border_widths[1] = 0;
+            geo.corner_radii[1] = 0;
+            geo.corner_radii[2] = 0;
+        }
+        if geo.anchor_top && !geo.anchor_bottom && geo.margin_top == 0 {
+            geo.border_widths[0] = 0;
+            geo.corner_radii[0] = 0;
+            geo.corner_radii[1] = 0;
+        }
+        if geo.anchor_bottom && !geo.anchor_top && geo.margin_bottom == 0 {
+            geo.border_widths[2] = 0;
+            geo.corner_radii[2] = 0;
+            geo.corner_radii[3] = 0;
+        }
+    }
+
     geo
 }
 
@@ -702,5 +725,22 @@ window { min-height: 48px; }
         let rcut = rgeo.backdrop_cutout_rect(1866, 1080, 388, 300).unwrap();
         assert_eq!(rcut.x, 1866 - 388);
         assert_eq!(rcut.y, 1018 + 47 - 300);
+
+        // Flush right-edge alignment zeroes the screen-edge border and corners.
+        let flush_widget = WidgetAnchorHint {
+            edge: TaskbarEdge::Bottom,
+            output: Some("HDMI-A-2".to_string()),
+            margin_px: 0,
+            bar_width: 1920,
+            bar_height: 53,
+            widget_x: 1884,
+            widget_y: 4,
+            widget_width: 36,
+            widget_height: 45,
+        };
+        let fgeo = resolve_aligned_anchor_geometry(&hints, Some(&flush_widget), 388, 300);
+        assert_eq!(fgeo.margin_right, 0);
+        assert_eq!(fgeo.border_widths, [1, 0, 0, 1]);
+        assert_eq!(fgeo.corner_radii, [10, 0, 0, 0]);
     }
 }

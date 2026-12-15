@@ -11,6 +11,7 @@ use gtk::{
     Window,
 };
 use kanso_switcher_core::icon::DesktopIconIndex;
+use kanso_switcher_core::model::WindowEntry;
 use kanso_ui as ui;
 use std::collections::HashMap;
 use std::path::Path;
@@ -51,6 +52,7 @@ pub fn cairo_rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r
     cr.close_path();
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
     let ctx = area.style_context();
     for name in ["kanso_accent", "accent_bg_color", "theme_selected_bg_color"] {
@@ -58,7 +60,57 @@ pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
             return (rgba.red(), rgba.green(), rgba.blue());
         }
     }
-    (0.208, 0.518, 0.894)
+    (0.894, 0.894, 0.906)
+}
+
+pub fn set_event_window_pointer(window: Option<&gtk::gdk::Window>, pointer: bool) {
+    if let Some(window) = window {
+        if pointer {
+            let cursor = gtk::gdk::Cursor::from_name(&window.display(), "pointer");
+            window.set_cursor(cursor.as_ref());
+        } else {
+            window.set_cursor(None);
+        }
+    }
+}
+
+pub fn animations_enabled(widget: &impl IsA<gtk::Widget>) -> bool {
+    widget
+        .settings()
+        .is_some_and(|s| s.is_gtk_enable_animations())
+}
+
+pub fn window_accessible_name(win: &WindowEntry) -> String {
+    let title = win.display_title().replace(['\r', '\n', '\t'], " ");
+    let app = win.app_id.trim();
+    let mut name = if !app.is_empty()
+        && app != "nil"
+        && !title
+            .to_ascii_lowercase()
+            .contains(&app.to_ascii_lowercase())
+    {
+        format!("{title} — {app}")
+    } else {
+        title
+    };
+    if win.minimized {
+        name.push_str(" (minimized)");
+    }
+    name
+}
+
+pub fn nav_action_label(edge: Edge, count: usize) -> String {
+    let direction = match edge {
+        Edge::Left => "to the left",
+        Edge::Right => "to the right",
+        Edge::Top => "above",
+        Edge::Bottom => "below",
+    };
+    match count {
+        0 => format!("Show windows {direction}"),
+        1 => format!("Show 1 more window {direction}"),
+        n => format!("Show {n} more windows {direction}"),
+    }
 }
 
 pub fn lookup_token_rgba(
@@ -197,11 +249,11 @@ pub fn is_emulated_scroll_event(ev: &gtk::gdk::EventScroll) -> bool {
 /// The two layouts use different hit areas, but share the same quiet action
 /// and overflow semantics. The switcher owns arrow keys and Alt release.
 pub fn build_nav_button(edge: Edge) -> (Button, Label) {
-    let (symbol, action) = match edge {
-        Edge::Left => ("go-previous-symbolic", "Show windows to the left"),
-        Edge::Right => ("go-next-symbolic", "Show windows to the right"),
-        Edge::Top => ("go-up-symbolic", "Show windows above"),
-        Edge::Bottom => ("go-down-symbolic", "Show windows below"),
+    let symbol = match edge {
+        Edge::Left => "go-previous-symbolic",
+        Edge::Right => "go-next-symbolic",
+        Edge::Top => "go-up-symbolic",
+        Edge::Bottom => "go-down-symbolic",
     };
     let vertical = matches!(edge, Edge::Top | Edge::Bottom);
     let btn = ui::action_button(Button::new(), ui::Action::Quiet);
@@ -212,13 +264,11 @@ pub fn build_nav_button(edge: Edge) -> (Button, Label) {
     btn.add_events(
         EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
     );
-    btn.style_context().add_class(if vertical {
-        "kanso-vswitcher-nav-btn"
+    if vertical {
+        btn.style_context().add_class("ku-compact");
+        btn.style_context().add_class("kanso-vswitcher-nav-btn");
     } else {
-        "kanso-switcher-nav-btn"
-    });
-    if let Some(accessible) = btn.accessible() {
-        accessible.set_name(action);
+        btn.style_context().add_class("kanso-switcher-nav-btn");
     }
     let hbox = GtkBox::new(Orientation::Horizontal, if vertical { 8 } else { 6 });
     hbox.set_halign(Align::Center);
@@ -230,7 +280,7 @@ pub fn build_nav_button(edge: Edge) -> (Button, Label) {
         if vertical {
             "kanso-subtitle"
         } else {
-            "kanso-page-title"
+            "kanso-title-2"
         },
     );
     if edge == Edge::Right {
@@ -241,18 +291,24 @@ pub fn build_nav_button(edge: Edge) -> (Button, Label) {
         hbox.add(&count);
     }
     btn.add(&hbox);
-    set_nav_indicator(&btn, &count, 0);
+    set_nav_indicator(&btn, &count, edge, 0);
     (btn, count)
 }
 
-pub fn set_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
+pub fn set_nav_indicator(btn: &Button, count_label: &Label, edge: Edge, count: usize) {
     let ctx = btn.style_context();
+    let description = nav_action_label(edge, count);
     if count > 0 {
         count_label.set_text(&count.to_string());
         ctx.remove_class("empty");
+        btn.set_tooltip_text(Some(&description));
     } else {
         count_label.set_text("");
         ctx.add_class("empty");
+        btn.set_tooltip_text(None);
+    }
+    if let Some(accessible) = btn.accessible() {
+        accessible.set_name(&description);
     }
     btn.set_sensitive(count > 0);
 }
@@ -260,6 +316,47 @@ pub fn set_nav_indicator(btn: &Button, count_label: &Label, count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kanso_switcher_core::model::WindowGeometry;
+
+    #[test]
+    fn nav_action_label_formats_singular_plural_and_empty_counts() {
+        assert_eq!(nav_action_label(Edge::Left, 0), "Show windows to the left");
+        assert_eq!(
+            nav_action_label(Edge::Right, 1),
+            "Show 1 more window to the right"
+        );
+        assert_eq!(nav_action_label(Edge::Top, 4), "Show 4 more windows above");
+        assert_eq!(
+            nav_action_label(Edge::Bottom, 2),
+            "Show 2 more windows below"
+        );
+    }
+
+    #[test]
+    fn window_accessible_name_includes_title_distinct_app_and_minimized_state() {
+        let mut win = WindowEntry {
+            id: 1,
+            app_id: "foot".into(),
+            title: "Shell".into(),
+            output_id: 1,
+            output_name: "DP-1".into(),
+            geometry: WindowGeometry::default(),
+            last_focus_timestamp: 1,
+            activated: false,
+            minimized: false,
+            sticky: false,
+            fullscreen: false,
+            wset_index: 1,
+            icon_name: None,
+        };
+        assert_eq!(window_accessible_name(&win), "Shell — foot");
+        win.minimized = true;
+        assert_eq!(window_accessible_name(&win), "Shell — foot (minimized)");
+        win.title = "Mozilla Firefox".into();
+        win.app_id = "firefox".into();
+        win.minimized = false;
+        assert_eq!(window_accessible_name(&win), "Mozilla Firefox");
+    }
 
     #[test]
     #[ignore = "requires an isolated GTK display"]
@@ -271,17 +368,88 @@ mod tests {
         );
         for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             let (button, count) = build_nav_button(edge);
+            let host = gtk::OffscreenWindow::new();
+            host.add(&button);
+            host.show_all();
             let ctx = button.style_context();
+            let vertical = matches!(edge, Edge::Top | Edge::Bottom);
             assert!(ctx.has_class("ku-quiet") && ctx.has_class("ku-pointer"));
+            assert_eq!(ctx.has_class("ku-compact"), vertical);
             assert!(ctx.has_class("empty") && !button.is_sensitive());
             assert!(!button.can_focus());
-            set_nav_indicator(&button, &count, 9);
+            assert_eq!(button.tooltip_text(), None);
+            assert_eq!(
+                button
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some(nav_action_label(edge, 0).as_str())
+            );
+            assert!(
+                !count.style_context().has_class("kanso-page-title"),
+                "nav counter must not reuse single-per-page kanso-page-title"
+            );
+            assert!(count.style_context().has_class(if vertical {
+                "kanso-subtitle"
+            } else {
+                "kanso-title-2"
+            }));
+
+            let (_, empty_h) = button.preferred_height();
+            set_nav_indicator(&button, &count, edge, 9);
             assert!(button.is_sensitive() && !ctx.has_class("empty"));
             assert_eq!(count.text(), "9");
-            set_nav_indicator(&button, &count, 0);
+            let expected_desc = nav_action_label(edge, 9);
+            assert_eq!(
+                button.tooltip_text().as_deref(),
+                Some(expected_desc.as_str())
+            );
+            assert_eq!(
+                button
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some(expected_desc.as_str())
+            );
+
+            let (_, active_h) = button.preferred_height();
+            if vertical {
+                assert!(
+                    active_h >= 30,
+                    "vertical nav button compact height {active_h} < 30px"
+                );
+                let (_, label_h) = count.preferred_height();
+                assert!(
+                    active_h >= label_h,
+                    "vertical nav button height {active_h} clips count label height {label_h}"
+                );
+                assert_eq!(
+                    empty_h, active_h,
+                    "vertical nav button height must stay stable when count changes"
+                );
+            }
+
+            set_nav_indicator(&button, &count, edge, 0);
             assert!(ctx.has_class("empty") && !button.is_sensitive());
             assert_eq!(count.text(), "");
+            assert_eq!(button.tooltip_text(), None);
+            assert_eq!(
+                button
+                    .accessible()
+                    .and_then(|a| a.accessible_name())
+                    .as_deref(),
+                Some(nav_action_label(edge, 0).as_str())
+            );
+            host.hide();
         }
+
+        // Accent lookup returns resolved theme color or neutral grayscale (never Adwaita blue).
+        let probe = DrawingArea::new();
+        let (r, g, b) = lookup_accent_rgba(&probe);
+        assert!(
+            !((r - 0.208).abs() < 0.01 && (g - 0.518).abs() < 0.01 && (b - 0.894).abs() < 0.01),
+            "accent fallback must not be Adwaita blue: ({r}, {g}, {b})"
+        );
 
         // Both horizontal and vertical switcher scroll views keep the global 14px target.
         let hscroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -319,5 +487,9 @@ mod tests {
         vhost.check_resize();
         assert_eq!(vscroll.vscrollbar().unwrap().allocated_width(), 14);
         vhost.hide();
+
+        // Exercise horizontal and vertical switcher RTL, accessibility, flat styling & reduced motion.
+        crate::horizontal::assert_horizontal_switcher_gtk_invariants();
+        crate::vertical::assert_vertical_switcher_gtk_invariants();
     }
 }

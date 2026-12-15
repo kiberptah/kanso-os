@@ -12,15 +12,11 @@ window.kanso-notif-toast-window {
     box-shadow: none;
 }
 
-/* ---------------- Center Header ---------------- */
+/* ---------------- Center Header, Banners & Footer ---------------- */
 
 .kanso-notif-header {
-    padding: 12px 14px 10px 14px;
+    padding: 12px 12px 8px 12px;
     min-height: 30px;
-}
-
-.kanso-notif-title {
-    color: @kanso_fg;
 }
 
 .kanso-notif-count-pill {
@@ -28,122 +24,66 @@ window.kanso-notif-toast-window {
     color: @kanso_accent_text;
     border: 1px solid @kanso_accent_edge;
     border-radius: 999px;
-    padding: 1px 7px;
+    padding: 0px 8px;
     min-width: 16px;
 }
 
-/* Persistent state toggle pill (Mute / Muted) */
-button.kanso-notif-dnd-btn {
-    background-color: @kanso_control_bg;
-    border: 1px solid @kanso_border;
-    padding: 0 9px;
-    min-width: 72px;
-}
-
-button.kanso-notif-dnd-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-button.kanso-notif-dnd-btn.active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent_edge;
-    color: @kanso_accent_text;
-}
-
-.kanso-notif-undo-bar {
-    background-color: @kanso_accent_subtle;
-    border-top: 1px solid @kanso_accent_edge;
-    padding: 6px 14px;
-}
-
-.kanso-notif-undo-label {
-    color: @kanso_fg;
+.kanso-notif-banner {
+    margin: 4px 12px;
 }
 
 .kanso-notif-footer {
-    background-color: @kanso_bg_recessed;
-    padding: 7px 14px 8px 14px;
-    min-height: 28px;
-}
-
-.kanso-notif-footer-note {
-    color: @kanso_fg_muted;
+    background-color: transparent;
+    padding: 8px 12px;
+    min-height: 30px;
 }
 
 .kanso-notif-archive-pill {
     background-color: @kanso_active;
     color: @kanso_accent_text;
     border-radius: 999px;
-    padding: 0px 6px;
-    min-width: 14px;
-}
-
-separator.kanso-notif-divider {
-    background-color: @kanso_border;
-    min-height: 1px;
-    margin: 0px;
-}
-
-/* ---------------- Auto-Paused Inhibitor Banner ---------------- */
-
-.kanso-notif-inhibit-banner {
-    background-color: @kanso_accent_subtle;
-    border-bottom: 1px solid @kanso_accent_edge;
-    padding: 7px 14px;
-}
-
-.kanso-notif-inhibit-label {
-    color: @kanso_fg;
+    padding: 0px 8px;
+    min-width: 16px;
 }
 
 /* ---------------- Scrollable Feed ---------------- */
 
-scrolledwindow.kanso-notif-scroll {
-    background-color: transparent;
-    border: none;
-}
-
-scrolledwindow.kanso-notif-scroll viewport {
-    background-color: transparent;
-}
-
 .kanso-notif-feed {
-    padding: 10px 12px 12px 12px;
+    padding: 8px 12px 12px 12px;
 }
 
 .kanso-notif-feed.scrolling {
     padding-right: 4px;
 }
 
+.kanso-notif-feed.scrolling:dir(rtl) {
+    padding-right: 12px;
+    padding-left: 4px;
+}
+
 /* ---------------- Empty State ---------------- */
 
 .kanso-notif-empty-box {
-    padding: 28px 18px 32px 18px;
+    padding: 28px 16px 32px 16px;
 }
 
 .kanso-notif-empty-icon {
-    color: @kanso_fg_muted;
     opacity: 0.65;
 }
 
-.kanso-notif-empty-title {
-    color: @kanso_fg;
-}
-
-.kanso-notif-empty-sub {
-    color: @kanso_fg_muted;
-}
-
 /* ---------------- Center Notification Cards & Groups ---------------- */
+
+.kanso-notif-focus-target:focus {
+    outline: none;
+}
 
 .kanso-notif-card {
     background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
     border-radius: 10px;
-    padding: 10px 12px;
+    padding: 12px;
     color: @kanso_fg;
-    transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
 }
 
 .kanso-notif-card:hover,
@@ -179,6 +119,10 @@ scrolledwindow.kanso-notif-scroll viewport {
     box-shadow: inset 3px 0 0 @kanso_urgent;
 }
 
+.kanso-notif-card.critical:dir(rtl) {
+    box-shadow: inset -3px 0 0 @kanso_urgent;
+}
+
 .kanso-notif-card.critical:hover,
 .kanso-notif-card.critical.hovered {
     background-color: @kanso_hover;
@@ -186,15 +130,14 @@ scrolledwindow.kanso-notif-scroll viewport {
     box-shadow: inset 3px 0 0 @kanso_urgent;
 }
 
-.kanso-notif-card.selected {
-    border-color: @kanso_accent_edge;
-    background-color: @kanso_accent_subtle;
+.kanso-notif-card.critical:dir(rtl):hover,
+.kanso-notif-card.critical.hovered:dir(rtl) {
+    box-shadow: inset -3px 0 0 @kanso_urgent;
 }
 
-.kanso-notif-card.selected:hover,
-.kanso-notif-card.selected.hovered {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
+window.keyboard-focus .kanso-notif-card.kb-focused,
+window.keyboard-focus .kanso-notif-group-header-bubble.kb-focused {
+    background-color: @kanso_hover;
 }
 
 .kanso-notif-unread-dot {
@@ -204,17 +147,13 @@ scrolledwindow.kanso-notif-scroll viewport {
     min-height: 6px;
 }
 
-.kanso-notif-restored-tag {
-    color: @kanso_fg_muted;
-}
-
 .kanso-notif-group-header-bubble {
-    background-color: @kanso_bg_elevated;
+    background-color: @kanso_control_bg;
     border: 1px solid @kanso_border;
     border-radius: 10px;
-    padding: 7px 10px 7px 12px;
+    padding: 8px 12px;
     color: @kanso_fg;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 
 .kanso-notif-group-header-bubble:hover,
@@ -223,63 +162,12 @@ scrolledwindow.kanso-notif-scroll viewport {
     border-color: @kanso_border_hi;
 }
 
-.kanso-notif-group-header-bubble.selected {
-    border-color: @kanso_accent_edge;
-    background-color: @kanso_accent_subtle;
-}
-
-.kanso-notif-group-header-bubble.selected:hover,
-.kanso-notif-group-header-bubble.selected.hovered {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
-}
-
-.kanso-notif-group-title {
-    color: @kanso_fg;
-}
-
 .kanso-notif-group-count-pill {
     background-color: @kanso_hover;
-    color: @kanso_fg_muted;
     border: 1px solid @kanso_border;
     border-radius: 999px;
-    padding: 1px 6px;
-    min-width: 14px;
-}
-
-.kanso-notif-group-chevron {
-    color: @kanso_fg_muted;
-}
-
-.kanso-notif-group-toggle-bubble {
-    background-color: @kanso_control_bg;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 6px 12px;
-    color: @kanso_accent_text;
-    transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.kanso-notif-group-toggle-bubble:hover,
-.kanso-notif-group-toggle-bubble.hovered {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-.kanso-notif-group-toggle-bubble.selected {
-    border-color: @kanso_accent_edge;
-    background-color: @kanso_accent_subtle;
-}
-
-.kanso-notif-group-toggle-bubble.selected:hover,
-.kanso-notif-group-toggle-bubble.selected.hovered {
-    border-color: @kanso_accent;
-    background-color: @kanso_active;
-}
-
-.kanso-notif-group-toggle-icon,
-.kanso-notif-group-toggle-label {
-    color: @kanso_accent_text;
+    padding: 0px 8px;
+    min-width: 16px;
 }
 
 /* ---------------- Floating Toast Cards ---------------- */
@@ -294,9 +182,9 @@ scrolledwindow.kanso-notif-scroll viewport {
     border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    padding: 11px 13px;
+    padding: 12px;
     color: @kanso_fg;
-    transition: background-image 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    transition: background-image 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
 }
 
 .kanso-notif-toast-card:hover,
@@ -319,36 +207,23 @@ scrolledwindow.kanso-notif-scroll viewport {
     box-shadow: inset 0 2px 0 @kanso_top_bevel, inset 3px 0 0 @kanso_urgent;
 }
 
+.kanso-notif-toast-card.critical:dir(rtl) {
+    box-shadow: inset 0 2px 0 @kanso_top_bevel, inset -3px 0 0 @kanso_urgent;
+}
+
 .kanso-notif-toast-card.critical:hover,
 .kanso-notif-toast-card.critical.hovered {
     border-color: @kanso_urgent;
 }
 
-button.kanso-notif-overflow-btn {
+.kanso-notif-overflow-chip {
     background-color: @kanso_bg_popover;
-    background-image: none;
     border: 1px solid @kanso_shell_outline;
-    border-radius: 999px;
+    border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
-    color: @kanso_fg;
-    padding: 4px 12px;
-    outline-style: none;
 }
 
-button.kanso-notif-overflow-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-}
-
-/* ---------------- Card Interior Typography & Controls ---------------- */
-
-.kanso-notif-app-name {
-    color: @kanso_fg_muted;
-}
-
-.kanso-notif-time {
-    color: @kanso_fg_muted;
-}
+/* ---------------- Card Interior Accents & Tooltips ---------------- */
 
 .kanso-notif-expiry-ring {
     color: @kanso_accent;
@@ -358,14 +233,6 @@ button.kanso-notif-overflow-btn:hover {
     color: @kanso_urgent;
 }
 
-.kanso-notif-summary {
-    color: @kanso_fg;
-}
-
-.kanso-notif-body {
-    color: @kanso_fg;
-}
-
 .kanso-notif-body link {
     color: @kanso_accent_text;
 }
@@ -373,45 +240,36 @@ button.kanso-notif-overflow-btn:hover {
 .kanso-notif-urgent-tag {
     background-color: @kanso_urgent_subtle;
     color: @kanso_urgent;
-    border-radius: 5px;
-    padding: 0px 5px;
-}
-
-/* The heading also carries an app name, a timestamp and an expiry ring. */
-button.ku-icon.kanso-notif-mini-btn {
-    min-width: 32px;
-    min-height: 26px;
-}
-
-button.kanso-notif-expand-btn {
-    color: @kanso_accent_text;
-    padding: 0;
-    min-height: 0;
-}
-
-button.kanso-notif-expand-btn:hover {
-    text-decoration: underline;
+    border-radius: 6px;
+    padding: 0px 8px;
 }
 
 .kanso-notif-tooltip {
     background-color: @kanso_bg_popover;
     border: 1px solid @kanso_shell_outline;
-    border-radius: 8px;
-    box-shadow: inset 0 1px 0 @kanso_top_bevel, 0 4px 12px @kanso_shadow;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;
-    padding: 4px 9px;
+    padding: 4px 8px;
 }
 "#;
 
 pub fn build_frame_css(anchor: &AnchorGeometry) -> String {
-    let [_, _, br, bl] = anchor.corner_radii;
-    let footer_bl = (bl - 1).max(0);
-    let footer_br = (br - 1).max(0);
+    let [r_tl, r_tr, r_br, r_bl] = anchor.corner_radii;
 
     format!(
         r#"
-.kanso-notif-footer {{
-    border-radius: 0px 0px {footer_br}px {footer_bl}px;
+.kanso-notif-center-frame.kanso-extruded,
+.kanso-notif-center-frame.kanso-extruded.seam-bottom,
+.kanso-notif-center-frame.kanso-extruded.seam-top,
+.kanso-notif-center-frame.kanso-extruded.seam-left,
+.kanso-notif-center-frame.kanso-extruded.seam-right,
+.kanso-notif-center-frame.kanso-extruded.flush-left,
+.kanso-notif-center-frame.kanso-extruded.flush-right,
+.kanso-notif-center-frame.kanso-extruded.flush-top,
+.kanso-notif-center-frame.kanso-extruded.flush-bottom,
+.kanso-notif-center-frame.kanso-extruded.floating {{
+    border-radius: {r_tl}px {r_tr}px {r_br}px {r_bl}px;
 }}
 "#
     )
@@ -436,7 +294,7 @@ mod tests {
     use kanso_ui::foundation::FALLBACK_EXTRUDED;
 
     #[test]
-    fn extruded_css_and_footer_radii_cover_all_taskbar_edges() {
+    fn extruded_css_and_frame_radii_cover_all_taskbar_edges() {
         assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded {"));
         assert!(FALLBACK_EXTRUDED.contains("background-color: @kanso_bg_bar;"));
         assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-bottom {"));
@@ -444,11 +302,11 @@ mod tests {
         assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-left {"));
         assert!(FALLBACK_EXTRUDED.contains(".kanso-extruded.seam-right {"));
 
-        for (edge, expected_footer_radii) in [
-            (TaskbarEdge::Bottom, "border-radius: 0px 0px 0px 0px;"),
-            (TaskbarEdge::Top, "border-radius: 0px 0px 9px 9px;"),
-            (TaskbarEdge::Right, "border-radius: 0px 0px 0px 9px;"),
-            (TaskbarEdge::Left, "border-radius: 0px 0px 9px 0px;"),
+        for (edge, expected_radii) in [
+            (TaskbarEdge::Bottom, "border-radius: 10px 10px 0px 0px;"),
+            (TaskbarEdge::Top, "border-radius: 0px 0px 10px 10px;"),
+            (TaskbarEdge::Right, "border-radius: 10px 0px 0px 10px;"),
+            (TaskbarEdge::Left, "border-radius: 0px 10px 10px 0px;"),
         ] {
             let geo = resolve_anchor_geometry(&TaskbarHints {
                 edge,
@@ -456,7 +314,7 @@ mod tests {
                 ..TaskbarHints::default()
             });
             let css = build_frame_css(&geo);
-            assert!(css.contains(expected_footer_radii), "{edge:?}: {css}");
+            assert!(css.contains(expected_radii), "{edge:?}: {css}");
             assert!(!css.contains("-1px"), "{edge:?} negative radius: {css}");
         }
     }
@@ -468,21 +326,71 @@ mod tests {
             ".kanso-notif-card.low.hovered",
             ".kanso-notif-card.archived.hovered",
             ".kanso-notif-card.critical.hovered",
-            ".kanso-notif-card.selected.hovered",
             ".kanso-notif-group-header-bubble.hovered",
-            ".kanso-notif-group-header-bubble.selected.hovered",
-            ".kanso-notif-group-toggle-bubble.hovered",
-            ".kanso-notif-group-toggle-bubble.selected.hovered",
             ".kanso-notif-toast-card.hovered",
             ".kanso-notif-toast-card.low.hovered",
             ".kanso-notif-toast-card.critical.hovered",
+            ".kanso-notif-overflow-chip",
             ".kanso-notif-expiry-ring",
             ".kanso-notif-toast-card.critical .kanso-notif-expiry-ring",
         ] {
             assert!(
                 STATIC_NOTIFICATIONS_CSS.contains(selector),
-                "missing hover selector: {selector}"
+                "missing selector: {selector}"
             );
         }
+    }
+
+    #[test]
+    fn static_css_follows_design_system_surfaces_rtl_and_motion() {
+        // Zero control overrides, zero dividers, zero unconditional .selected accent frames.
+        for forbidden in [
+            "button.",
+            "scrolledwindow.",
+            "scrollbar",
+            "separator.",
+            ".ku-",
+            ".kanso-notif-card.selected",
+            ".kanso-notif-group-header-bubble.selected",
+            ".kanso-notif-group-toggle-bubble",
+            "120ms ease,",
+            "120ms ease;",
+            "@kanso_bg_recessed",
+            "@kanso_bg_elevated",
+            "alpha(",
+        ] {
+            assert!(
+                !STATIC_NOTIFICATIONS_CSS.contains(forbidden),
+                "unexpected legacy/forbidden CSS token: {forbidden}"
+            );
+        }
+
+        // Transparent footer, shared shell outline + 2px top bevel on floating surfaces & tooltips.
+        let footer_block = STATIC_NOTIFICATIONS_CSS
+            .split(".kanso-notif-footer {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-notif-footer rule must exist");
+        assert!(footer_block.contains("background-color: transparent;"));
+
+        let tooltip_block = STATIC_NOTIFICATIONS_CSS
+            .split(".kanso-notif-tooltip {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-notif-tooltip rule must exist");
+        assert!(tooltip_block.contains("border: 1px solid @kanso_shell_outline;"));
+        assert!(tooltip_block.contains("box-shadow: inset 0 2px 0 @kanso_top_bevel;"));
+
+        // RTL mirrors for critical bar and scrolling gutter.
+        assert!(STATIC_NOTIFICATIONS_CSS.contains(".kanso-notif-card.critical:dir(rtl)"));
+        assert!(STATIC_NOTIFICATIONS_CSS.contains(".kanso-notif-toast-card.critical:dir(rtl)"));
+        assert!(STATIC_NOTIFICATIONS_CSS.contains("inset -3px 0 0 @kanso_urgent"));
+        assert!(STATIC_NOTIFICATIONS_CSS.contains(".kanso-notif-feed.scrolling:dir(rtl)"));
+
+        // Keyboard focus tint gated on window.keyboard-focus.
+        assert!(
+            STATIC_NOTIFICATIONS_CSS.contains("window.keyboard-focus .kanso-notif-card.kb-focused")
+        );
+        assert!(STATIC_NOTIFICATIONS_CSS.contains("120ms ease-out"));
     }
 }

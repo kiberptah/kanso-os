@@ -78,7 +78,9 @@ struct CanvasPalette {
     fg: RGBA,
     fg_muted: RGBA,
     accent: RGBA,
+    accent_text: RGBA,
     accent_fg: RGBA,
+    focus_ring: RGBA,
     active_bg: RGBA,
     hover_bg: RGBA,
     control_bg: RGBA,
@@ -243,13 +245,18 @@ impl CalendarCanvas {
         let area = DrawingArea::new();
         area.set_hexpand(true);
         area.set_vexpand(true);
+        area.set_can_focus(true);
         area.set_size_request(-1, CALENDAR_CANVAS_HEIGHT_PX);
+        if let Some(a) = area.accessible() {
+            a.set_name("Calendar date grid");
+        }
         area.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::POINTER_MOTION_MASK
                 | EventMask::LEAVE_NOTIFY_MASK
                 | EventMask::SCROLL_MASK
-                | EventMask::SMOOTH_SCROLL_MASK,
+                | EventMask::SMOOTH_SCROLL_MASK
+                | EventMask::FOCUS_CHANGE_MASK,
         );
 
         let initial_row = month_anchor_week(today.year, today.month, week_starts_on_sunday) as f64;
@@ -339,6 +346,16 @@ impl CalendarCanvas {
             });
         }
 
+        // Redraw when keyboard focus enters or leaves the date grid.
+        area.connect_focus_in_event(|da, _| {
+            da.queue_draw();
+            glib::Propagation::Proceed
+        });
+        area.connect_focus_out_event(|da, _| {
+            da.queue_draw();
+            glib::Propagation::Proceed
+        });
+
         // Click & double-click handling
         {
             let canvas_click = canvas.clone();
@@ -346,10 +363,8 @@ impl CalendarCanvas {
                 if ev.button() != 1 {
                     return glib::Propagation::Proceed;
                 }
-                // Release focus from any side-panel Entry so calendar keyboard shortcuts work immediately.
-                if let Some(win) = da.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok()) {
-                    win.set_focus(None::<&gtk::Widget>);
-                }
+                // Move focus to the calendar canvas so arrow/Home/PageUp/Down shortcuts work immediately.
+                da.grab_focus();
                 let is_double = ev.event_type() == EventType::DoubleButtonPress;
                 let (x, y) = ev.position();
                 canvas_click.handle_click(x, y, is_double);
@@ -1039,10 +1054,20 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
     });
     let accent = ctx
         .lookup_color("kanso_accent")
-        .unwrap_or_else(|| RGBA::new(0.906, 0.604, 0.831, 1.0));
+        .unwrap_or_else(|| RGBA::new(0.894, 0.894, 0.906, 1.0));
+    let accent_text = ctx
+        .lookup_color("kanso_accent_text")
+        .unwrap_or_else(|| RGBA::new(0.894, 0.894, 0.906, 1.0));
     let accent_fg = ctx
         .lookup_color("kanso_accent_fg")
         .unwrap_or_else(|| RGBA::new(0.08, 0.08, 0.08, 1.0));
+    let focus_ring = ctx.lookup_color("kanso_focus_ring").unwrap_or_else(|| {
+        if is_light {
+            RGBA::new(0.251, 0.251, 0.251, 1.0)
+        } else {
+            RGBA::new(0.949, 0.949, 0.949, 1.0)
+        }
+    });
     let active_bg = ctx
         .lookup_color("kanso_active")
         .unwrap_or_else(|| RGBA::new(accent.red(), accent.green(), accent.blue(), 0.22));
@@ -1079,7 +1104,9 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
         fg,
         fg_muted,
         accent,
+        accent_text,
         accent_fg,
+        focus_ring,
         active_bg,
         hover_bg,
         control_bg,
@@ -1285,7 +1312,7 @@ fn draw_days_view(
         };
         let is_today_col = today_in_dom && col == today_col;
         let (color, alpha, weight) = if is_today_col {
-            (palette.accent, 0.92, Weight::Bold)
+            (palette.accent_text, 0.92, Weight::Bold)
         } else if is_weekend_col {
             (palette.fg_muted, 0.62, Weight::Semibold)
         } else {
@@ -1320,6 +1347,7 @@ fn draw_days_view(
 
     // 2. Clipped Continuous Week Rows
     let is_moving = (scroll_row - scroll_row.round()).abs() > 0.008 || st.scroll_anim.is_some();
+    let show_focus_mark = interactive && area.has_visible_focus();
 
     let _ = cr.save();
     cr.rectangle(0.0, metrics.grid_y, metrics.width, metrics.grid_h);
@@ -1482,7 +1510,7 @@ fn draw_days_view(
             if tag_fade > 0.02 {
                 let tag = st.locale_names.month_short(date.month);
                 let tag_color = if is_moving {
-                    palette.accent
+                    palette.accent_text
                 } else {
                     palette.fg_muted
                 };
@@ -1545,7 +1573,11 @@ fn draw_days_view(
                 let spacing = 5.0;
                 let total_w = (plan_dots.saturating_sub(1) as f64) * spacing;
                 let start_x = pill.x + (pill.w - total_w) * 0.5;
-                let dot_y = pill.y + pill.h - 3.5;
+                let dot_y = if is_selected && show_focus_mark {
+                    pill.y + pill.h - 5.5
+                } else {
+                    pill.y + pill.h - 3.5
+                };
                 let (dot_col, dot_a) = if is_today {
                     (palette.accent_fg, 0.85)
                 } else {
@@ -1556,6 +1588,15 @@ fn draw_days_view(
                     cr.arc(start_x + (i as f64) * spacing, dot_y, dot_r, 0.0, 2.0 * PI);
                     let _ = cr.fill();
                 }
+            }
+
+            if is_selected && show_focus_mark {
+                let focus_col = if is_today {
+                    palette.accent_fg
+                } else {
+                    palette.focus_ring
+                };
+                draw_focus_underbar(cr, pill, focus_col);
             }
         }
     }
@@ -1682,6 +1723,7 @@ fn draw_picker_grid(
     interactive: bool,
 ) {
     let block_start = year_block_start(view_year);
+    let show_focus_mark = interactive && area.has_visible_focus();
 
     for idx in 0..12 {
         let rect = metrics.zoom_tile_rect(idx);
@@ -1844,15 +1886,41 @@ fn draw_picker_grid(
                 palette.accent
             };
             set_rgba(cr, dot_col, if is_current { 0.85 } else { 0.92 });
-            cr.arc(
-                rect.x + rect.w * 0.5,
-                rect.y + rect.h - 8.5,
-                2.0,
-                0.0,
-                2.0 * PI,
-            );
+            let dot_y = if is_viewed && show_focus_mark {
+                rect.y + rect.h - 10.5
+            } else {
+                rect.y + rect.h - 8.5
+            };
+            cr.arc(rect.x + rect.w * 0.5, dot_y, 2.0, 0.0, 2.0 * PI);
             let _ = cr.fill();
         }
+
+        if is_viewed && show_focus_mark {
+            let focus_col = if is_current {
+                palette.accent_fg
+            } else {
+                palette.focus_ring
+            };
+            draw_focus_underbar(cr, rect, focus_col);
+        }
+    }
+}
+
+fn draw_focus_underbar(cr: &Context, rect: CanvasRect, color: RGBA) {
+    let bar_w = (rect.w * 0.48).clamp(12.0, 22.0);
+    let x0 = rect.x + (rect.w - bar_w) * 0.5;
+    let x1 = x0 + bar_w;
+    let y = rect.y + rect.h - 2.0;
+    if cr.save().is_ok() {
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        for (width, alpha) in [(6.0, 0.16), (2.5, 0.95)] {
+            set_rgba(cr, color, color.alpha() * alpha);
+            cr.set_line_width(width);
+            cr.move_to(x0, y);
+            cr.line_to(x1, y);
+            let _ = cr.stroke();
+        }
+        let _ = cr.restore();
     }
 }
 

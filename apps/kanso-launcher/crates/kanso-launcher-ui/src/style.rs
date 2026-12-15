@@ -115,6 +115,11 @@ menuitem.kanso-context-item:focus {
     background-color: @kanso_hover;
 }
 
+menuitem.kanso-power-item:active,
+menuitem.kanso-context-item:active {
+    background-color: @kanso_pressed;
+}
+
 menuitem.kanso-context-item.active {
     background-color: @kanso_active;
 }
@@ -131,7 +136,8 @@ menuitem.kanso-context-item:disabled .kanso-context-item-icon {
 }
 
 menuitem.kanso-context-item:disabled:hover,
-menuitem.kanso-context-item:disabled:focus {
+menuitem.kanso-context-item:disabled:focus,
+menuitem.kanso-context-item:disabled:active {
     background-color: transparent;
 }
 
@@ -406,8 +412,7 @@ pub(crate) fn build_frame_css(geo: &AnchorGeometry, has_bevel: bool) -> String {
 .kanso-pinned-pane {{
     border-radius: 0px 0px {inner_r_br}px 0px;
 }}
-.kanso-pinned-pane .kanso-scroll scrollbar.vertical,
-.kanso-pinned-pane .kanso-scroll scrollbar.vertical:hover {{
+.kanso-pinned-pane .kanso-scroll scrollbar.vertical {{
     margin-right: {pinned_scroll_right_pad}px;
     margin-bottom: {pinned_scroll_bottom_pad}px;
 }}
@@ -549,7 +554,7 @@ mod tests {
             assert!(pinned_block.contains(expected_pinned_radius));
 
             let scroll_block = css
-                .split(".kanso-pinned-pane .kanso-scroll scrollbar.vertical,")
+                .split(".kanso-pinned-pane .kanso-scroll scrollbar.vertical {")
                 .nth(1)
                 .and_then(|s| s.split('}').next())
                 .expect("pinned vertical scrollbar margin rule must exist");

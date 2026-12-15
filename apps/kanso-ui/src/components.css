@@ -82,15 +82,44 @@ button.ku-button:disabled {
 list.ku-choices { background-color: transparent; }
 list.ku-choices row { padding: 3px 12px; margin: 1px 0; }
 button.ku-choice { padding: 6px 12px; }
+button.ku-choice.ku-compact { min-height: 30px; padding: 4px 10px; }
 button.ku-choice image, list.ku-choices row image { color: @kanso_fg_muted; }
+button.ku-choice:hover image,
+button.ku-choice.ku-side-mark-active image { color: @kanso_fg; }
+button.ku-choice.ku-side-mark-active { background-color: @kanso_hover; }
 button.ku-choice.ku-current, list.ku-choices row:selected, button.ku-button:checked {
     background-color: @kanso_active;
     color: @kanso_fg;
 }
 button.ku-choice.ku-current image, list.ku-choices row:selected image { color: @kanso_accent_text; }
-button.ku-choice.ku-current:hover, list.ku-choices row:selected:hover, button.ku-button:checked:hover {
+button.ku-choice.ku-current:hover,
+button.ku-choice.ku-current.ku-side-mark-active,
+list.ku-choices row:selected:hover,
+button.ku-button:checked:hover {
     background-color: @kanso_accent_hover;
 }
+button.ku-choice.ku-current:hover image,
+button.ku-choice.ku-current.ku-side-mark-active image { color: @kanso_accent_text; }
+button.ku-choice.ku-destructive:hover,
+button.ku-choice.ku-destructive.ku-side-mark-active {
+    background-color: @kanso_urgent_subtle;
+    color: @kanso_fg;
+}
+button.ku-choice.ku-destructive:active {
+    background-color: @kanso_urgent_hover;
+    color: @kanso_fg;
+}
+button.ku-choice.ku-destructive:hover image,
+button.ku-choice.ku-destructive.ku-side-mark-active image,
+button.ku-choice.ku-destructive:active image { color: @kanso_urgent; }
+button.ku-choice:disabled,
+button.ku-choice.ku-destructive:disabled {
+    background-color: transparent;
+    color: @kanso_fg_disabled;
+    box-shadow: none;
+}
+button.ku-choice:disabled image,
+button.ku-choice.ku-destructive:disabled image { color: @kanso_fg_disabled; }
 
 /* Segmented controls: raised sliding face inside a recessed track. */
 .ku-segmented {
@@ -396,6 +425,7 @@ scale.ku-scale.horizontal slider {
 .ku-sidebar list.ku-choices { padding-left: 10px; padding-right: 4px; }
 .ku-sidebar:dir(rtl) list.ku-choices { padding-left: 4px; padding-right: 10px; }
 /* Keep the leading cursor in GTK's paint clip without shifting content. */
+.ku-side-mark,
 button.ku-side-mark, list.ku-choices row.ku-side-mark, expander.ku-side-mark {
     box-shadow: -10px 0 transparent, 10px 0 transparent;
 }
@@ -626,6 +656,14 @@ scale.ku-scale.horizontal highlight {
     background: @kanso_accent;
     box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
 }
+scale.ku-scale.horizontal.ku-muted highlight {
+    background-color: @kanso_border_hi;
+}
+scale.ku-scale marks indicator {
+    color: @kanso_control_edge;
+    min-height: 5px;
+    min-width: 1px;
+}
 scale.ku-scale.horizontal slider {
     background-image:
         repeating-linear-gradient(to right, alpha(black, 0.32) 0px, alpha(black, 0.32) 1px,
@@ -762,6 +800,11 @@ window.csd.unified scrollbar.overlay-indicator.horizontal.hovering trough > slid
 scrollbar slider:disabled,
 scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider:disabled {
     background-color: transparent;
+}
+scrolledwindow.ku-scroll,
+scrolledwindow.ku-scroll > viewport {
+    background-color: transparent;
+    border: none;
 }
 scrolledwindow.ku-scroll.ku-key-target:focus scrollbar slider,
 window.keyboard-focus scrolledwindow.ku-scroll:focus scrollbar slider {
