@@ -233,6 +233,8 @@ struct DaemonState {
     mixer_btn: Button,
     master_mute_btn: Button,
     master_mute_icon: Image,
+    #[cfg(test)]
+    master_scroll_area: EventBox,
     master_scale: Scale,
     master_pct_label: Label,
     master_dragging: Rc<Cell<bool>>,
@@ -1847,9 +1849,19 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
         .add_class("kanso-body-medium");
     master_pct_label.style_context().add_class("ku-muted");
 
+    let master_scroll_area = EventBox::new();
+    master_scroll_area.set_visible_window(false);
+    master_scroll_area.set_above_child(false);
+    master_scroll_area.set_hexpand(true);
+    master_scroll_area.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
+
+    let master_slider_row = GtkBox::new(Orientation::Horizontal, 8);
+    master_slider_row.pack_start(&master_scale, true, true, 0);
+    master_slider_row.pack_end(&master_pct_label, false, false, 0);
+    master_scroll_area.add(&master_slider_row);
+
     master_controls.pack_start(&master_mute_btn, false, false, 0);
-    master_controls.pack_start(&master_scale, true, true, 0);
-    master_controls.pack_end(&master_pct_label, false, false, 0);
+    master_controls.pack_start(&master_scroll_area, true, true, 0);
 
     master_section.pack_start(&master_header, false, false, 0);
     master_section.pack_start(&master_controls, false, false, 0);
@@ -1984,6 +1996,8 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
         mixer_btn: mixer_btn.clone(),
         master_mute_btn: master_mute_btn.clone(),
         master_mute_icon: master_mute_icon.clone(),
+        #[cfg(test)]
+        master_scroll_area: master_scroll_area.clone(),
         master_scale: master_scale.clone(),
         master_pct_label: master_pct_label.clone(),
         master_dragging: master_dragging.clone(),
@@ -2074,14 +2088,19 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
             glib::Propagation::Proceed
         });
     }
+    // Stop GtkRange's default scroll-event handler (which maps wheel-up to lower values on
+    // horizontal scales and double-steps Wayland emulated events) and let the wheel event
+    // bubble into the single unified scroll area covering the slider through the percentage text.
+    master_scale.connect_scroll_event(|w, _| {
+        w.stop_signal_emission_by_name("scroll-event");
+        glib::Propagation::Proceed
+    });
     {
+        let scale = master_scale.clone();
         let dragging = master_dragging.clone();
         let scroll_accum = master_scroll_accum.clone();
         let state_weak = Rc::downgrade(&state);
-        master_scale.connect_scroll_event(move |scale, ev| {
-            // Stop GtkRange's default scroll-event handler (which maps wheel-up to
-            // lower values on horizontal scales and double-steps Wayland emulated events).
-            scale.stop_signal_emission_by_name("scroll-event");
+        master_scroll_area.connect_scroll_event(move |_, ev| {
             if !scale.is_sensitive() || dragging.get() {
                 return glib::Propagation::Stop;
             }
@@ -3111,14 +3130,14 @@ mod tests {
     }
 
     fn send_scroll(
-        scale: &Scale,
+        widget: &impl IsA<gtk::Widget>,
         win: &Window,
         dir: ScrollDirection,
         dx: f64,
         dy: f64,
         is_stop: bool,
     ) {
-        let target = scale
+        let target = widget
             .window()
             .or_else(|| win.window())
             .expect("realized window");
@@ -3131,7 +3150,7 @@ mod tests {
         s.delta_x = dx;
         s.delta_y = dy;
         s.is_stop = u32::from(is_stop);
-        scale.event(&event);
+        gtk::propagate_event(widget, &mut event);
         flush_events();
     }
 
@@ -3162,11 +3181,13 @@ mod tests {
             state.borrow_mut().show(None);
             flush_events();
 
-            let (scale, pct_label, mute_icon, win, last_write, dragging) = {
+            let (scroll_area, scale, pct_label, mute_btn, mute_icon, win, last_write, dragging) = {
                 let st = state.borrow();
                 (
+                    st.master_scroll_area.clone(),
                     st.master_scale.clone(),
                     st.master_pct_label.clone(),
+                    st.master_mute_btn.clone(),
                     st.master_mute_icon.clone(),
                     st.window.clone(),
                     st.master_last_write.clone(),
@@ -3181,6 +3202,25 @@ mod tests {
             );
             assert!(last_write.get().is_none());
 
+            // A single continuous EventBox wraps both the slider and the percentage readout
+            // (including the gap and vertical band around the percentage text), leaving the
+            // mute button outside.
+            assert!(!scroll_area.is_above_child());
+            assert!(!scroll_area.is_visible_window());
+            let area_alloc = scroll_area.allocation();
+            let scale_alloc = scale.allocation();
+            let pct_alloc = pct_label.allocation();
+            assert!(
+                area_alloc.x() <= scale_alloc.x()
+                    && area_alloc.x() + area_alloc.width() >= pct_alloc.x() + pct_alloc.width(),
+                "unified scroll area {area_alloc:?} must continuously span slider {scale_alloc:?} through percent {pct_alloc:?}"
+            );
+            assert!(
+                area_alloc.y() <= pct_alloc.y()
+                    && area_alloc.y() + area_alloc.height() >= pct_alloc.y() + pct_alloc.height(),
+                "unified scroll area {area_alloc:?} must cover full height around percent {pct_alloc:?}"
+            );
+
             // Discrete Up / Down step by ±5%, update label/icon/echo-guard, and keep keyboard focus hidden.
             send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
             assert_eq!(scale.value(), 70.0);
@@ -3192,9 +3232,29 @@ mod tests {
             assert!(last_write.get().is_some());
             assert!(!win.gets_focus_visible());
 
-            send_scroll(&scale, &win, ScrollDirection::Down, 0.0, 0.0, false);
+            // Scrolling over the percentage readout or the extended scroll area adjusts the same slider.
+            send_scroll(&pct_label, &win, ScrollDirection::Down, 0.0, 0.0, false);
             assert_eq!(scale.value(), 65.0);
             assert_eq!(pct_label.text(), "65%");
+
+            send_scroll(
+                &scroll_area,
+                &win,
+                ScrollDirection::Smooth,
+                0.0,
+                -1.5,
+                false,
+            );
+            assert_eq!(scale.value(), 70.0);
+            assert_eq!(pct_label.text(), "70%");
+
+            send_scroll(&pct_label, &win, ScrollDirection::Smooth, 0.0, 1.5, false);
+            assert_eq!(scale.value(), 65.0);
+            assert_eq!(pct_label.text(), "65%");
+
+            // Scrolling over the mute button stays outside the slider scroll region.
+            send_scroll(&mute_btn, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 65.0);
 
             // Horizontal Left / Right follows slider direction in LTR and mirrors in RTL.
             scale.set_direction(gtk::TextDirection::Ltr);
@@ -3273,6 +3333,7 @@ mod tests {
             flush_events();
             send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
             send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -1.5, false);
+            send_scroll(&pct_label, &win, ScrollDirection::Up, 0.0, 0.0, false);
             assert_eq!(scale.value(), 50.0);
             state.borrow_mut().set_output_expanded(false, false);
             flush_events();
@@ -3291,6 +3352,7 @@ mod tests {
             assert!(!scale.is_sensitive());
             send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
             send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -1.5, false);
+            send_scroll(&pct_label, &win, ScrollDirection::Up, 0.0, 0.0, false);
             assert_eq!(scale.value(), 50.0);
             assert_eq!(pct_label.text(), "50%");
         });

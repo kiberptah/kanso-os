@@ -1,0 +1,1 @@
+- Extended the `kanso-volume` master volume slider's scroll-catching hit area into a single continuous region spanning from the slider through the percentage readout (including the gap and vertical band around the percentage text) while leaving the mute button outside.
