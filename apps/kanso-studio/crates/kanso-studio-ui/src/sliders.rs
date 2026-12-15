@@ -1,4 +1,5 @@
-//! Local slider experiments: shared ku-scale (A) alongside eight Slim blade studies (B–I).
+//! Local slider experiments: current ku-scale (A), base Slim blade (B), prior keycap (C)
+//! and six Segmented/Toggle-aligned keycap studies (D–I).
 use gtk::prelude::*;
 use kanso_ui::*;
 
@@ -14,50 +15,50 @@ const VARIANTS: [(&str, &str, &str, &str); 9] = [
     (
         "B",
         "B · Base blade",
-        "8 × 16 bordered pill on 6 px rail (prior F)",
+        "8 × 16 bordered pill on 6 px rail (original Slim blade)",
         "slider-blade-base",
     ),
     (
         "C",
-        "C · Flat crisp",
-        "6 × 16 flat borderless blade on 4 px hairline rail",
-        "slider-blade-flat",
+        "C · Prior E",
+        "8 × 16 bright top-lit blade with bottom lip on 6 px rail",
+        "slider-keycap-base",
     ),
     (
         "D",
-        "D · Soft pill",
-        "8 × 16 borderless full-round satin pill on 6 px rail",
-        "slider-blade-pill",
+        "D · Exact keycap",
+        "8 × 16 exact Segmented/Toggle @ku_key_face on 6 px well",
+        "slider-keycap-exact",
     ),
     (
         "E",
-        "E · Top-lit keycap",
-        "8 × 16 raised blade with top highlight and bottom lip",
-        "slider-blade-bevel",
+        "E · Lifted keycap",
+        "8 × 16 Segmented keycap lifted slightly for track contrast",
+        "slider-keycap-lit",
     ),
     (
         "F",
-        "F · Crowned fader",
-        "8 × 18 left-to-right cylindrical highlight ridge",
-        "slider-blade-cylinder",
+        "F · Tab keycap",
+        "12 × 18 rounded miniature tab keycap (6 px corners)",
+        "slider-keycap-tab",
     ),
     (
         "G",
-        "G · Concave fader",
-        "10 × 16 sculpted side shoulders with shaded center flute",
-        "slider-blade-concave",
+        "G · Proud in well",
+        "10 × 16 @ku_key_face keycap rising 3 px from 10 px well",
+        "slider-keycap-well",
     ),
     (
         "H",
-        "H · Frosted glass",
-        "8 × 16 translucent glass blade with diagonal sheen",
-        "slider-blade-glass",
+        "H · Nested in well",
+        "14 × 10 keycap seated flush inside 14 px Toggle-style well",
+        "slider-keycap-nested",
     ),
     (
         "I",
-        "I · Smoked acrylic",
-        "8 × 16 quiet tone-on-tone acrylic blade on 4 px rail",
-        "slider-blade-smoked",
+        "I · Keycap + mark",
+        "10 × 18 Segmented keycap with centered 2 × 8 accent mark",
+        "slider-keycap-mark",
     ),
 ];
 
@@ -82,7 +83,7 @@ fn format_balance(value: f64) -> String {
 pub fn page() -> gtk::Box {
     let page = column(10);
     page.add(&supporting(
-        "Shared ku-scale (A) compared with eight Slim blade variations (B–I) across flatness, anti-aliased silhouettes, directional shading and glass.",
+        "Shared ku-scale (A), base Slim blade (B) and prior keycap (C) compared with six Segmented/Toggle-aligned keycap studies (D–I).",
     ));
 
     let matrix = gtk::Grid::new();

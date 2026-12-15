@@ -1,0 +1,1 @@
+- Refined the `Sliders` (`--page sliders`) experiment in `kanso-studio` to keep `A · Current`, `B · Base blade`, and `C · Prior E` alongside six `Segmented`/`Toggle`-aligned keycap studies (`D · Exact keycap`, `E · Lifted keycap`, `F · Tab keycap`, `G · Proud in well`, `H · Nested in well`, and `I · Keycap + mark`).

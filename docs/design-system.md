@@ -342,7 +342,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `sliders` | Experiment | Shared `ku-scale` (A · Current) compared with eight Slim blade variations B–I. |
+| `sliders` | Experiment | Shared `ku-scale` (A), base Slim blade (B) and prior keycap (C) compared with Segmented/Toggle-aligned keycap studies D–I. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

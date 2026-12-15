@@ -589,7 +589,7 @@ button.ku-button.toggle-solid:checked:disabled image {
     color: @kanso_fg_disabled;
 }
 
-/* Slider experiments (A: shared ku-scale baseline, B–I: eight Slim blade studies) */
+/* Slider experiments (A: ku-scale, B: base Slim blade, C: prior E, D–I: Segmented/Toggle keycaps) */
 .ku-panel.sliders-preview { padding: 10px 14px; }
 .ku-segmented.ku-compact.sliders-picker .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 28px;
@@ -603,103 +603,91 @@ button.ku-button.toggle-solid:checked:disabled image {
 }
 scale.ku-scale.horizontal.sliders-matrix-scale { min-width: 140px; }
 
-/* Light-mode Slim blade palette tokens (refined for Dark in studio-dark.css) */
+/* Light-mode slider keycap tokens (Dark refinements in studio-dark.css) */
 @define-color studio_blade_rail @kanso_bg_recessed;
-@define-color studio_blade_hairline alpha(@kanso_fg, 0.14);
 @define-color studio_blade_face alpha(white, 0.96);
 @define-color studio_blade_hover white;
 @define-color studio_blade_edge alpha(black, 0.24);
 @define-color studio_blade_lip alpha(black, 0.20);
 @define-color studio_blade_key_face white;
-@define-color studio_blade_metal_face mix(@window_bg_color, white, 0.90);
-@define-color studio_blade_glass_rail @kanso_control_bg;
-@define-color studio_blade_glass_bg alpha(white, 0.62);
-@define-color studio_blade_glass_hover alpha(white, 0.80);
-@define-color studio_blade_glass_rim alpha(black, 0.20);
-@define-color studio_blade_glass_top alpha(white, 0.96);
-@define-color studio_blade_smoked_bg alpha(mix(@window_bg_color, @kanso_fg, 0.24), 0.74);
-@define-color studio_blade_smoked_hover alpha(mix(@window_bg_color, @kanso_fg, 0.30), 0.84);
-@define-color studio_blade_smoked_edge alpha(black, 0.26);
-@define-color studio_blade_smoked_bevel alpha(white, 0.78);
+@define-color studio_keycap_lit mix(@ku_key_face, white, 0.55);
+@define-color studio_keycap_lit_hover mix(@ku_key_face, white, 0.78);
 
-/* Shared Slim blade scale padding and reset of ku-scale grooved background */
+/* Shared padding for 6 px rail variants (B–F, I) */
 scale.ku-scale.horizontal.slider-blade-base,
-scale.ku-scale.horizontal.slider-blade-flat,
-scale.ku-scale.horizontal.slider-blade-pill,
-scale.ku-scale.horizontal.slider-blade-bevel,
-scale.ku-scale.horizontal.slider-blade-cylinder,
-scale.ku-scale.horizontal.slider-blade-concave,
-scale.ku-scale.horizontal.slider-blade-glass,
-scale.ku-scale.horizontal.slider-blade-smoked {
+scale.ku-scale.horizontal.slider-keycap-base,
+scale.ku-scale.horizontal.slider-keycap-exact,
+scale.ku-scale.horizontal.slider-keycap-lit,
+scale.ku-scale.horizontal.slider-keycap-tab,
+scale.ku-scale.horizontal.slider-keycap-mark {
     padding: 9px 10px;
 }
+scale.ku-scale.horizontal.slider-keycap-well { padding: 8px 10px; }
+scale.ku-scale.horizontal.slider-keycap-nested { padding: 6px 10px; }
 
-/* Shared 6 px frosted recessed channel (B, D, E, F, G) */
+/* 6 px recessed rail for prior B & C */
 scale.ku-scale.horizontal.slider-blade-base trough,
 scale.ku-scale.horizontal.slider-blade-base highlight,
-scale.ku-scale.horizontal.slider-blade-pill trough,
-scale.ku-scale.horizontal.slider-blade-pill highlight,
-scale.ku-scale.horizontal.slider-blade-bevel trough,
-scale.ku-scale.horizontal.slider-blade-bevel highlight,
-scale.ku-scale.horizontal.slider-blade-cylinder trough,
-scale.ku-scale.horizontal.slider-blade-cylinder highlight,
-scale.ku-scale.horizontal.slider-blade-concave trough,
-scale.ku-scale.horizontal.slider-blade-concave highlight {
+scale.ku-scale.horizontal.slider-keycap-base trough,
+scale.ku-scale.horizontal.slider-keycap-base highlight {
     min-height: 6px;
     border-radius: 6px;
     background-image: none;
 }
 scale.ku-scale.horizontal.slider-blade-base trough,
-scale.ku-scale.horizontal.slider-blade-pill trough,
-scale.ku-scale.horizontal.slider-blade-bevel trough,
-scale.ku-scale.horizontal.slider-blade-cylinder trough,
-scale.ku-scale.horizontal.slider-blade-concave trough {
+scale.ku-scale.horizontal.slider-keycap-base trough {
     background-color: @studio_blade_rail;
     box-shadow: inset 0 1px 2px alpha(black, 0.22), inset 0 0 0 1px @kanso_subtle_border;
 }
 scale.ku-scale.horizontal.slider-blade-base highlight,
-scale.ku-scale.horizontal.slider-blade-pill highlight,
-scale.ku-scale.horizontal.slider-blade-bevel highlight,
-scale.ku-scale.horizontal.slider-blade-cylinder highlight,
-scale.ku-scale.horizontal.slider-blade-concave highlight {
+scale.ku-scale.horizontal.slider-keycap-base highlight {
     background-color: @kanso_accent;
     box-shadow: inset 0 1px alpha(white, 0.22);
 }
 
-/* Shared 4 px minimal hairline rail (C, I) */
-scale.ku-scale.horizontal.slider-blade-flat trough,
-scale.ku-scale.horizontal.slider-blade-flat highlight,
-scale.ku-scale.horizontal.slider-blade-smoked trough,
-scale.ku-scale.horizontal.slider-blade-smoked highlight {
-    min-height: 4px;
-    border-radius: 4px;
+/* 6 px Toggle/Segmented-style intruded well rail (D, E, F, I) */
+scale.ku-scale.horizontal.slider-keycap-exact trough,
+scale.ku-scale.horizontal.slider-keycap-exact highlight,
+scale.ku-scale.horizontal.slider-keycap-lit trough,
+scale.ku-scale.horizontal.slider-keycap-lit highlight,
+scale.ku-scale.horizontal.slider-keycap-tab trough,
+scale.ku-scale.horizontal.slider-keycap-tab highlight,
+scale.ku-scale.horizontal.slider-keycap-mark trough,
+scale.ku-scale.horizontal.slider-keycap-mark highlight {
+    min-height: 6px;
+    border-radius: 6px;
     background-image: none;
-    box-shadow: none;
 }
-scale.ku-scale.horizontal.slider-blade-flat trough,
-scale.ku-scale.horizontal.slider-blade-smoked trough {
-    background-color: @studio_blade_hairline;
+scale.ku-scale.horizontal.slider-keycap-exact trough,
+scale.ku-scale.horizontal.slider-keycap-lit trough,
+scale.ku-scale.horizontal.slider-keycap-tab trough,
+scale.ku-scale.horizontal.slider-keycap-mark trough {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
 }
-scale.ku-scale.horizontal.slider-blade-flat highlight,
-scale.ku-scale.horizontal.slider-blade-smoked highlight {
+scale.ku-scale.horizontal.slider-keycap-exact highlight,
+scale.ku-scale.horizontal.slider-keycap-lit highlight,
+scale.ku-scale.horizontal.slider-keycap-tab highlight,
+scale.ku-scale.horizontal.slider-keycap-mark highlight {
     background-color: @kanso_accent;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.28);
 }
 
 /* Shared muted highlight state across B–I */
 scale.ku-scale.horizontal.slider-blade-base.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-flat.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-pill.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-bevel.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-cylinder.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-concave.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-glass.ku-muted highlight,
-scale.ku-scale.horizontal.slider-blade-smoked.ku-muted highlight {
+scale.ku-scale.horizontal.slider-keycap-base.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-exact.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-lit.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-tab.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-well.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-nested.ku-muted highlight,
+scale.ku-scale.horizontal.slider-keycap-mark.ku-muted highlight {
     background-color: @kanso_border_hi;
     background-image: none;
     box-shadow: none;
 }
 
-/* B · Base blade (prior F): 8 × 16 bordered pill kept as visual baseline */
+/* B · Base blade: 8 × 16 bordered pill (original Slim blade) */
 scale.ku-scale.horizontal.slider-blade-base slider {
     min-width: 6px;
     min-height: 14px;
@@ -726,62 +714,8 @@ window.keyboard-focus scale.ku-scale.horizontal.slider-blade-base:focus slider {
                 0 0 7px 1px @ku_control_focus;
 }
 
-/* C · Flat crisp: 6 × 16 ultra-flat borderless squircle on a 4 px hairline rail */
-scale.ku-scale.horizontal.slider-blade-flat slider {
-    min-width: 6px;
-    min-height: 16px;
-    margin: -6px -1px;
-    border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_face;
-    background-image: none;
-    background-size: 100% 100%;
-    box-shadow: 0 0 0 1px alpha(black, 0.14), 0 1px 2px alpha(black, 0.20);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-blade-flat slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: 0 0 0 1px alpha(black, 0.18), 0 2px 4px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-blade-flat slider:active {
-    background-color: mix(@studio_blade_face, @kanso_fg, 0.08);
-    box-shadow: 0 0 0 1px alpha(black, 0.22);
-}
-scale.ku-scale.horizontal.slider-blade-flat.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-flat:focus slider {
-    box-shadow: 0 0 0 1px alpha(black, 0.14), 0 1px 2px alpha(black, 0.20),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* D · Soft pill: 8 × 16 borderless full-round satin pill (anti-aliased without border seam) */
-scale.ku-scale.horizontal.slider-blade-pill slider {
-    min-width: 8px;
-    min-height: 16px;
-    margin: -5px -1px;
-    border: none;
-    border-radius: 999px;
-    background-color: @studio_blade_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.24), transparent 52%, alpha(black, 0.08));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.55), 0 1px 3px alpha(black, 0.28);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-blade-pill slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: inset 0 1px alpha(white, 0.72), 0 2px 5px alpha(black, 0.34);
-}
-scale.ku-scale.horizontal.slider-blade-pill slider:active {
-    background-color: mix(@studio_blade_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px 2px alpha(black, 0.18), 0 1px 2px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-blade-pill.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-pill:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.55), 0 1px 3px alpha(black, 0.28),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* E · Top-lit keycap: 8 × 16 raised blade matching Kanso's Toggle/Segmented lighting */
-scale.ku-scale.horizontal.slider-blade-bevel slider {
+/* C · Prior E: 8 × 16 bright top-lit blade kept as reference */
+scale.ku-scale.horizontal.slider-keycap-base slider {
     min-width: 8px;
     min-height: 16px;
     margin: -5px -1px;
@@ -796,19 +730,19 @@ scale.ku-scale.horizontal.slider-blade-bevel slider {
                 0 2px 4px alpha(black, 0.32);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-scale.ku-scale.horizontal.slider-blade-bevel slider:hover {
+scale.ku-scale.horizontal.slider-keycap-base slider:hover {
     background-color: @studio_blade_hover;
     box-shadow: inset 0 1px alpha(white, 0.88),
                 inset 0 -1px alpha(black, 0.12),
                 0 1px @studio_blade_lip,
                 0 3px 6px alpha(black, 0.36);
 }
-scale.ku-scale.horizontal.slider-blade-bevel slider:active {
+scale.ku-scale.horizontal.slider-keycap-base slider:active {
     background-color: mix(@studio_blade_key_face, @kanso_fg, 0.05);
     box-shadow: inset 0 1px 2px alpha(black, 0.24), 0 1px 2px alpha(black, 0.24);
 }
-scale.ku-scale.horizontal.slider-blade-bevel.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-bevel:focus slider {
+scale.ku-scale.horizontal.slider-keycap-base.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-base:focus slider {
     box-shadow: inset 0 1px alpha(white, 0.78),
                 inset 0 -1px alpha(black, 0.14),
                 0 1px @studio_blade_lip,
@@ -816,152 +750,164 @@ window.keyboard-focus scale.ku-scale.horizontal.slider-blade-bevel:focus slider 
                 0 0 7px 1px @ku_control_focus;
 }
 
-/* F · Crowned fader: 8 × 18 left-to-right cylindrical highlight ridge */
-scale.ku-scale.horizontal.slider-blade-cylinder slider {
+/* Shared exact Segmented/Toggle keycap face, hover, active and focus (D, F, G, H) */
+scale.ku-scale.horizontal.slider-keycap-exact slider,
+scale.ku-scale.horizontal.slider-keycap-tab slider,
+scale.ku-scale.horizontal.slider-keycap-well slider,
+scale.ku-scale.horizontal.slider-keycap-nested slider {
+    border: none;
+    background-color: @ku_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 100% 100%;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-keycap-exact slider:hover,
+scale.ku-scale.horizontal.slider-keycap-tab slider:hover,
+scale.ku-scale.horizontal.slider-keycap-well slider:hover,
+scale.ku-scale.horizontal.slider-keycap-nested slider:hover {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
+}
+scale.ku-scale.horizontal.slider-keycap-exact slider:active,
+scale.ku-scale.horizontal.slider-keycap-tab slider:active,
+scale.ku-scale.horizontal.slider-keycap-well slider:active,
+scale.ku-scale.horizontal.slider-keycap-nested slider:active {
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+}
+scale.ku-scale.horizontal.slider-keycap-exact.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-exact:focus slider,
+scale.ku-scale.horizontal.slider-keycap-tab.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-tab:focus slider,
+scale.ku-scale.horizontal.slider-keycap-well.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-well:focus slider,
+scale.ku-scale.horizontal.slider-keycap-nested.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-nested:focus slider {
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* D · Exact keycap: 8 × 16 slim blade using 1:1 Segmented/Toggle material */
+scale.ku-scale.horizontal.slider-keycap-exact slider {
     min-width: 8px;
-    min-height: 18px;
-    margin: -6px -1px;
-    border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_metal_face;
-    background-image:
-        linear-gradient(to right, alpha(black, 0.20), alpha(white, 0.36) 36%, alpha(white, 0.14) 64%, alpha(black, 0.24)),
-        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.56), 0 1px 4px alpha(black, 0.34);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-blade-cylinder slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: inset 0 1px alpha(white, 0.72), 0 2px 5px alpha(black, 0.38);
-}
-scale.ku-scale.horizontal.slider-blade-cylinder slider:active {
-    background-color: mix(@studio_blade_metal_face, @kanso_fg, 0.08);
-    box-shadow: inset 0 1px 2px alpha(black, 0.22), 0 1px 2px alpha(black, 0.28);
-}
-scale.ku-scale.horizontal.slider-blade-cylinder.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-cylinder:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.56), 0 1px 4px alpha(black, 0.34),
-                0 0 7px 1px @ku_control_focus;
-}
-
-/* G · Concave fader: 10 × 16 sculpted console fader with bright outer shoulders and shaded flute */
-scale.ku-scale.horizontal.slider-blade-concave slider {
-    min-width: 10px;
     min-height: 16px;
-    margin: -5px -2px;
-    border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_metal_face;
-    background-image:
-        linear-gradient(to right, alpha(white, 0.34), alpha(black, 0.22) 44%, alpha(black, 0.14) 58%, alpha(white, 0.28)),
-        linear-gradient(to bottom, alpha(white, 0.14), transparent 60%, alpha(black, 0.10));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.52),
-                inset 0 -1px alpha(black, 0.16),
-                0 1px 4px alpha(black, 0.32);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-blade-concave slider:hover {
-    background-color: @studio_blade_hover;
-    box-shadow: inset 0 1px alpha(white, 0.68),
-                inset 0 -1px alpha(black, 0.14),
-                0 2px 5px alpha(black, 0.36);
-}
-scale.ku-scale.horizontal.slider-blade-concave slider:active {
-    background-color: mix(@studio_blade_metal_face, @kanso_fg, 0.08);
-    box-shadow: inset 0 1px 2px alpha(black, 0.24), 0 1px 2px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-blade-concave.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-concave:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.52),
-                inset 0 -1px alpha(black, 0.16),
-                0 1px 4px alpha(black, 0.32),
-                0 0 7px 1px @ku_control_focus;
+    margin: -5px -1px;
+    border-radius: 4px;
 }
 
-/* H · Frosted glass: 8 × 16 translucent glass blade on a 6 px etched channel */
-scale.ku-scale.horizontal.slider-blade-glass trough,
-scale.ku-scale.horizontal.slider-blade-glass highlight {
-    min-height: 6px;
-    border-radius: 6px;
-}
-scale.ku-scale.horizontal.slider-blade-glass trough {
-    background-color: @studio_blade_glass_rail;
-    background-image: none;
-    box-shadow: inset 0 0 0 1px @kanso_border, inset 0 1px 2px alpha(black, 0.14);
-}
-scale.ku-scale.horizontal.slider-blade-glass highlight {
-    background-color: alpha(@kanso_accent, 0.82);
-    background-image: linear-gradient(to bottom, alpha(white, 0.26), transparent 65%);
-    box-shadow: inset 0 1px alpha(white, 0.34);
-}
-scale.ku-scale.horizontal.slider-blade-glass slider {
+/* E · Lifted keycap: 8 × 16 Segmented/Toggle lighting with slightly brighter face */
+scale.ku-scale.horizontal.slider-keycap-lit slider {
     min-width: 8px;
     min-height: 16px;
     margin: -5px -1px;
     border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_glass_bg;
-    background-image: linear-gradient(155deg, alpha(white, 0.52), alpha(white, 0.10) 48%, alpha(black, 0.12));
+    border-radius: 4px;
+    background-color: @studio_keycap_lit;
+    background-image: linear-gradient(to bottom, alpha(white, 0.18), transparent 50%, alpha(black, 0.10));
     background-size: 100% 100%;
-    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
-                inset 0 1px @studio_blade_glass_top,
-                0 2px 5px alpha(black, 0.24);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-scale.ku-scale.horizontal.slider-blade-glass slider:hover {
-    background-color: @studio_blade_glass_hover;
-    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
-                inset 0 1px @studio_blade_glass_top,
-                0 3px 6px alpha(black, 0.30);
+scale.ku-scale.horizontal.slider-keycap-lit slider:hover {
+    background-color: @studio_keycap_lit_hover;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
 }
-scale.ku-scale.horizontal.slider-blade-glass slider:active {
-    background-color: @studio_blade_glass_bg;
-    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
-                inset 0 1px 2px alpha(black, 0.22),
-                0 1px 3px alpha(black, 0.22);
+scale.ku-scale.horizontal.slider-keycap-lit slider:active {
+    background-color: @studio_keycap_lit;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
 }
-scale.ku-scale.horizontal.slider-blade-glass.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-glass:focus slider {
-    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
-                inset 0 1px @studio_blade_glass_top,
-                0 2px 5px alpha(black, 0.24),
+scale.ku-scale.horizontal.slider-keycap-lit.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-lit:focus slider {
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
                 0 0 7px 1px @ku_control_focus;
 }
 
-/* I · Smoked acrylic: 8 × 16 quiet tone-on-tone acrylic blade on a 4 px rail */
-scale.ku-scale.horizontal.slider-blade-smoked slider {
-    min-width: 8px;
+/* F · Tab keycap: 12 × 18 miniature Segmented tab-pill proportions (6 px corners) */
+scale.ku-scale.horizontal.slider-keycap-tab slider {
+    min-width: 12px;
+    min-height: 18px;
+    margin: -6px -3px;
+    border-radius: 6px;
+}
+
+/* G · Proud in well: 10 × 16 keycap rising 3 px above a 10 px Toggle-style well */
+scale.ku-scale.horizontal.slider-keycap-well trough,
+scale.ku-scale.horizontal.slider-keycap-well highlight {
+    min-height: 10px;
+    border-radius: 6px;
+    background-image: none;
+}
+scale.ku-scale.horizontal.slider-keycap-well trough {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+}
+scale.ku-scale.horizontal.slider-keycap-well highlight {
+    background-color: @kanso_accent;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
+}
+scale.ku-scale.horizontal.slider-keycap-well slider {
+    min-width: 10px;
     min-height: 16px;
+    margin: -3px 0px;
+    border-radius: 5px;
+}
+
+/* H · Nested in well: 14 × 10 keycap seated flush inside a 14 px Toggle/Segmented well */
+scale.ku-scale.horizontal.slider-keycap-nested trough {
+    min-height: 14px;
+    border-radius: 8px;
+    background-image: none;
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+}
+scale.ku-scale.horizontal.slider-keycap-nested highlight {
+    min-height: 10px;
+    margin: 2px;
+    border-radius: 5px;
+    background-image: none;
+    background-color: @kanso_accent;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.24);
+}
+scale.ku-scale.horizontal.slider-keycap-nested slider {
+    min-width: 14px;
+    min-height: 10px;
+    margin: 2px;
+    border-radius: 5px;
+}
+
+/* I · Keycap + mark: 10 × 18 Segmented keycap with Toggle-style centered accent indicator */
+scale.ku-scale.horizontal.slider-keycap-mark slider {
+    min-width: 10px;
+    min-height: 18px;
     margin: -6px -2px;
     border: none;
-    border-radius: 3px;
-    background-color: @studio_blade_smoked_bg;
+    border-radius: 5px;
+    background-color: @ku_key_face;
     background-image:
-        linear-gradient(to right, transparent 32%, alpha(white, 0.28) 50%, transparent 68%),
-        linear-gradient(to bottom, alpha(white, 0.18), transparent 55%, alpha(black, 0.12));
-    background-size: 100% 100%;
-    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
-                inset 0 1px @studio_blade_smoked_bevel,
-                0 2px 4px alpha(black, 0.26);
+        linear-gradient(to bottom, @kanso_accent, @kanso_accent),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 2px 8px, 100% 100%;
+    background-position: center, center;
+    background-repeat: no-repeat;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-scale.ku-scale.horizontal.slider-blade-smoked slider:hover {
-    background-color: @studio_blade_smoked_hover;
-    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
-                inset 0 1px @studio_blade_smoked_bevel,
-                0 2px 6px alpha(black, 0.32);
+scale.ku-scale.horizontal.slider-keycap-mark.ku-muted slider {
+    background-image:
+        linear-gradient(to bottom, @kanso_fg_muted, @kanso_fg_muted),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
 }
-scale.ku-scale.horizontal.slider-blade-smoked slider:active {
-    background-color: @studio_blade_smoked_bg;
-    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
-                inset 0 1px 2px alpha(black, 0.26);
+scale.ku-scale.horizontal.slider-keycap-mark slider:hover {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 3px 5px alpha(black, 0.35);
 }
-scale.ku-scale.horizontal.slider-blade-smoked.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade-smoked:focus slider {
-    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
-                inset 0 1px @studio_blade_smoked_bevel,
-                0 2px 4px alpha(black, 0.26),
+scale.ku-scale.horizontal.slider-keycap-mark slider:active {
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+}
+scale.ku-scale.horizontal.slider-keycap-mark.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-keycap-mark:focus slider {
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32),
                 0 0 7px 1px @ku_control_focus;
 }
