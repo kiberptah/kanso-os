@@ -335,6 +335,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `overlays` | Example | [Nested dismissal and focus recovery](#keyboard-and-pointer) |
 | `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
+| `toggles` | Experiment | Five toolbar toggle button treatments (current, tab-inspired and three alternatives) for review. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

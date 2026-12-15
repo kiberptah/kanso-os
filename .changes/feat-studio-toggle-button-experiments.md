@@ -1,0 +1,1 @@
+- Added a `Toggle buttons` (`--page toggles`) experiment page in `kanso-studio` comparing five toolbar toggle button treatments for global UI review: Current flat fill (`A`), Tab underline (`B`), Recessed latch (`C`), Raised keycap (`D`), and Solid accent (`E`), with side-by-side active/inactive/icon/text controls and an interactive mock Launcher pane header preview.

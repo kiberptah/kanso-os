@@ -448,3 +448,138 @@ window.keyboard-focus paned.album-split:focus > separator {
 .album-frame.inactive .album-pane, window:backdrop .album-pane { opacity: 0.76; }
 
 .studio .ku-editor:focus, .studio scrolledwindow:focus, .studio expander title { outline: none; }
+
+/* Toggle button experiments (A: shared baseline, B–E: local comparisons) */
+.ku-panel.toggles-preview { padding: 14px 18px; }
+.toggles-bar {
+    padding: 8px 12px;
+    border-radius: 10px;
+    background-color: @kanso_bg;
+    box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
+}
+.toggles-pane { padding: 2px 10px; }
+.toggles-pane-left { border-right: 1px solid @kanso_border; }
+.toggles-pane-left:dir(rtl) { border-right: 0; border-left: 1px solid @kanso_border; }
+
+/* B · Tab underline: muted off, soft tint + accent bottom rule when active */
+button.ku-button.toggle-tab {
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
+}
+button.ku-button.toggle-tab:hover {
+    color: @kanso_fg;
+    background-color: @kanso_hover;
+}
+button.ku-button.toggle-tab:checked {
+    color: @kanso_fg;
+    background-color: @kanso_accent_subtle;
+    box-shadow: inset 0 -2px @kanso_accent;
+}
+button.ku-button.toggle-tab:checked image { color: @kanso_accent_text; }
+button.ku-button.toggle-tab:checked:hover {
+    background-color: @kanso_hover;
+    box-shadow: inset 0 -2px @kanso_accent;
+}
+button.ku-button.toggle-tab:checked:active {
+    background-color: @kanso_pressed;
+    box-shadow: inset 0 -2px @kanso_accent, inset 0 2px 3px @kanso_bg_recessed;
+}
+
+/* C · Recessed latch: sinks into a recessed well with an accent edge when active */
+button.ku-button.toggle-recessed {
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
+}
+button.ku-button.toggle-recessed:hover {
+    color: @kanso_fg;
+    background-color: @kanso_hover;
+}
+button.ku-button.toggle-recessed:checked {
+    color: @kanso_fg;
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 0 0 1px @kanso_accent_edge,
+                inset 0 -1px @kanso_top_bevel;
+}
+button.ku-button.toggle-recessed:checked image { color: @kanso_accent_text; }
+button.ku-button.toggle-recessed:checked:hover {
+    background-color: @kanso_control_bg;
+    box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 0 0 1px @kanso_accent,
+                inset 0 -1px @kanso_top_bevel;
+}
+button.ku-button.toggle-recessed:checked:active {
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 2px 4px @ku_field_shadow, inset 0 0 0 1px @kanso_accent;
+}
+
+/* D · Raised keycap: lifts to a top-lit keycap face matching Segmented */
+button.ku-button.toggle-extruded {
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 100ms ease-out;
+}
+button.ku-button.toggle-extruded:hover {
+    color: @kanso_fg;
+    background-color: @kanso_hover;
+}
+button.ku-button.toggle-extruded:checked {
+    color: @kanso_fg;
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip,
+                0 2px 3px alpha(black, 0.28);
+}
+button.ku-button.toggle-extruded:checked image { color: @kanso_accent_text; }
+button.ku-button.toggle-extruded:checked:hover {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip,
+                0 3px 5px alpha(black, 0.32);
+}
+button.ku-button.toggle-extruded:checked:active {
+    background-color: @ku_key_face;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
+}
+
+/* E · Solid accent: subtle bordered chip off; high-contrast accent flip when active */
+button.ku-button.toggle-solid {
+    color: @kanso_fg_muted;
+    background-color: @kanso_control_bg;
+    box-shadow: inset 0 0 0 1px @kanso_border;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 100ms ease-out;
+}
+button.ku-button.toggle-solid:hover {
+    color: @kanso_fg;
+    background-color: @kanso_hover;
+    box-shadow: inset 0 0 0 1px @kanso_border_hi;
+}
+button.ku-button.toggle-solid:checked {
+    color: @kanso_accent_fg;
+    background-color: @ku_primary_fill;
+    box-shadow: inset 0 1px alpha(white, 0.24), 0 1px 3px alpha(@kanso_shadow, 0.55);
+}
+button.ku-button.toggle-solid:checked image { color: @kanso_accent_fg; }
+button.ku-button.toggle-solid:checked:hover {
+    background-color: mix(@ku_primary_fill, @ku_primary_hover, 0.775);
+    box-shadow: inset 0 1px alpha(white, 0.32), 0 2px 6px alpha(@kanso_shadow, 0.65);
+}
+button.ku-button.toggle-solid:checked:active {
+    background-color: mix(@ku_primary_fill, @ku_primary_press, 0.775);
+    box-shadow: inset 0 2px 4px alpha(@kanso_shadow, 0.65);
+}
+
+/* Keep disabled toggle states flat and muted across all experiments */
+button.ku-button.toggle-tab:disabled,
+button.ku-button.toggle-recessed:disabled,
+button.ku-button.toggle-extruded:disabled,
+button.ku-button.toggle-solid:disabled,
+button.ku-button.toggle-tab:checked:disabled,
+button.ku-button.toggle-recessed:checked:disabled,
+button.ku-button.toggle-extruded:checked:disabled,
+button.ku-button.toggle-solid:checked:disabled {
+    color: @kanso_fg_disabled;
+    background-color: @kanso_control_bg;
+    box-shadow: inset 0 0 0 1px @kanso_border;
+}
+button.ku-button.toggle-tab:checked:disabled image,
+button.ku-button.toggle-recessed:checked:disabled image,
+button.ku-button.toggle-extruded:checked:disabled image,
+button.ku-button.toggle-solid:checked:disabled image {
+    color: @kanso_fg_disabled;
+}

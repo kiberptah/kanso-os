@@ -7,6 +7,7 @@ pub fn build(id: &str, editor: &TextBuffer) -> Box {
     match id {
         "sound" => sound(),
         "gradients" => crate::gradients::page(DEVICES),
+        "toggles" => crate::toggles::page(),
         "compare" => compare(),
         "foundations" => foundations(),
         "materials" => materials(),

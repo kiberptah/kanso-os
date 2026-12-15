@@ -474,3 +474,14 @@ to the following year. Tab through the four arrows and the selected date.
 Move by day or week with the arrow keys, by month with Page Up/Down,
 and by year with Ctrl+Page Up/Down. Focus follows the selection across
 month boundaries. Home returns to today.
+
+## Toggle buttons experiment
+
+Open `kanso-studio --page toggles` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. Compare all five toolbar toggle treatments (`A · Current`,
+`B · Tab underline`, `C · Recessed latch`, `D · Raised keycap`, and
+`E · Solid accent`) across active, inactive, icon-only, and text-only buttons.
+Switch the `A`–`E` segmented selector in the pane header preview to inspect
+each treatment beside the shared `All apps` icon-only segmented control and a
+disabled checked toggle. All five treatments stay local to Studio until one is
+approved for shared `kanso-ui`.

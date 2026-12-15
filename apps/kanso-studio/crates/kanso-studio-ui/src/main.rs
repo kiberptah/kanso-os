@@ -13,6 +13,7 @@ mod progress;
 mod settings;
 mod specialized;
 mod tabs;
+mod toggles;
 mod windows;
 
 use clap::Parser;
@@ -113,6 +114,7 @@ const SECTIONS: &[(&str, &[Page])] = &[
                 "preferences-desktop-appearance-symbolic",
                 "Gradients",
             ),
+            ("toggles", "view-pin-symbolic", "Toggle buttons"),
             ("lab", "applications-development-symbolic", "CSS lab"),
         ],
     ),
@@ -567,7 +569,7 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 22);
+        assert_eq!(pages().count(), 23);
         let mut ids = std::collections::HashSet::new();
         for (page, _, _) in pages() {
             assert!(ids.insert(page), "duplicate page {page}");
@@ -925,6 +927,9 @@ mod tests {
             }
             if id == "content" {
                 content::verify(&view);
+            }
+            if id == "toggles" {
+                toggles::verify(&view);
             }
             if id == "feedback" {
                 feedback::verify(&view);
