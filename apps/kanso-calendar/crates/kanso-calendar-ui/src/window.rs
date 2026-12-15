@@ -308,7 +308,8 @@ struct DaemonState {
     plans_entry: Entry,
     time_pill_btn: Button,
     time_popover_revealer: Revealer,
-    time_popover_box: GtkBox,
+    composer_mode_seg: ui::Segmented,
+    time_popover_body: GtkBox,
     composer_mode: ComposerMode,
     composer_mode_manual: bool,
     composer_time_overridden: bool,
@@ -1129,64 +1130,13 @@ impl DaemonState {
     }
 
     fn rebuild_time_popover(&self) {
-        for child in self.time_popover_box.children() {
-            self.time_popover_box.remove(&child);
+        self.composer_mode_seg
+            .set_active_quiet(usize::from(self.composer_mode == ComposerMode::Scheduled));
+        for child in self.time_popover_body.children() {
+            self.time_popover_body.remove(&child);
         }
 
         let weak = self.self_weak.clone();
-
-        // Segmented mode toggle: To-do | Scheduled
-        let mode_row = GtkBox::new(Orientation::Horizontal, 4);
-        mode_row.set_homogeneous(true);
-        let todo_btn = ui::styled(Button::with_label("To-do"), "kanso-cal-seg-btn");
-        todo_btn.set_relief(gtk::ReliefStyle::None);
-        todo_btn.set_can_focus(false);
-        todo_btn.style_context().add_class("kanso-micro-strong");
-        set_css_class(
-            &todo_btn,
-            "active",
-            self.composer_mode == ComposerMode::Todo,
-        );
-        {
-            let w = weak.clone();
-            todo_btn.connect_clicked(move |_| {
-                if let Some(rc) = w.upgrade() {
-                    let mut st = rc.borrow_mut();
-                    st.composer_mode = ComposerMode::Todo;
-                    st.composer_mode_manual = true;
-                    st.plans_entry.set_attributes(&AttrList::new());
-                    st.sync_time_pill_label();
-                    st.rebuild_time_popover();
-                }
-            });
-        }
-
-        let sched_btn = ui::styled(Button::with_label("Scheduled"), "kanso-cal-seg-btn");
-        sched_btn.set_relief(gtk::ReliefStyle::None);
-        sched_btn.set_can_focus(false);
-        sched_btn.style_context().add_class("kanso-micro-strong");
-        set_css_class(
-            &sched_btn,
-            "active",
-            self.composer_mode == ComposerMode::Scheduled,
-        );
-        {
-            let w = weak.clone();
-            sched_btn.connect_clicked(move |_| {
-                if let Some(rc) = w.upgrade() {
-                    let mut st = rc.borrow_mut();
-                    st.composer_mode = ComposerMode::Scheduled;
-                    st.composer_mode_manual = true;
-                    st.reapply_entry_time_highlight();
-                    st.sync_time_pill_label();
-                    st.rebuild_time_popover();
-                }
-            });
-        }
-
-        mode_row.pack_start(&todo_btn, true, true, 0);
-        mode_row.pack_start(&sched_btn, true, true, 0);
-        self.time_popover_box.pack_start(&mode_row, false, false, 0);
 
         if self.composer_mode == ComposerMode::Scheduled {
             // HH : MM manual inputs
@@ -1293,14 +1243,14 @@ impl DaemonState {
             hm_row.pack_start(&h_entry, false, false, 0);
             hm_row.pack_start(&colon, false, false, 0);
             hm_row.pack_start(&m_entry, false, false, 0);
-            self.time_popover_box.pack_start(&hm_row, false, false, 0);
+            self.time_popover_body.pack_start(&hm_row, false, false, 0);
 
             // Duration chips
             let dur_lbl = Label::new(Some("DURATION"));
             dur_lbl.set_halign(Align::Start);
             dur_lbl.style_context().add_class("kanso-overline");
             dur_lbl.style_context().add_class("kanso-cal-kicker");
-            self.time_popover_box.pack_start(&dur_lbl, false, false, 0);
+            self.time_popover_body.pack_start(&dur_lbl, false, false, 0);
 
             let dur_flow = FlowBox::new();
             dur_flow.set_selection_mode(SelectionMode::None);
@@ -1330,16 +1280,17 @@ impl DaemonState {
                 });
                 dur_flow.add(&chip);
             }
-            self.time_popover_box.pack_start(&dur_flow, false, false, 0);
+            self.time_popover_body
+                .pack_start(&dur_flow, false, false, 0);
         } else {
             let hint = Label::new(Some("Saves to To-Do list without a time"));
             hint.set_margin_top(4);
             hint.style_context().add_class("kanso-micro");
             hint.style_context().add_class("ku-muted");
-            self.time_popover_box.pack_start(&hint, false, false, 0);
+            self.time_popover_body.pack_start(&hint, false, false, 0);
         }
 
-        self.time_popover_box.show_all();
+        self.time_popover_body.show_all();
     }
 
     fn reapply_entry_time_highlight(&self) {
@@ -2380,8 +2331,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     plans_view.pack_start(&plans_head, false, false, 0);
 
     let plans_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    ui::compact_scroll(&plans_scroll);
+    ui::style_scroll(&plans_scroll);
     plans_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    plans_scroll.set_propagate_natural_width(false);
     plans_scroll.set_vexpand(true);
     plans_scroll.style_context().add_class("kanso-cal-scroll");
     let plans_list_box = GtkBox::new(Orientation::Vertical, 4);
@@ -2397,6 +2349,14 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     time_popover_box
         .style_context()
         .add_class("kanso-cal-time-pop");
+    let composer_mode_seg = ui::Segmented::new(&["To-do", "Scheduled"], 0).compact();
+    composer_mode_seg.widget().set_hexpand(true);
+    for button in composer_mode_seg.buttons() {
+        button.set_can_focus(false);
+    }
+    let time_popover_body = GtkBox::new(Orientation::Vertical, 4);
+    time_popover_box.pack_start(composer_mode_seg.widget(), false, false, 0);
+    time_popover_box.pack_start(&time_popover_body, false, false, 0);
     time_popover_revealer.add(&time_popover_box);
 
     // Composer Row: [ Time Selector Pill ] [ "17:00 event or task..." ] [ + ]
@@ -2454,8 +2414,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     timer_ring_page.pack_start(&timer_ring_area, false, false, 0);
 
     let timer_presets_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    ui::compact_scroll(&timer_presets_scroll);
+    ui::style_scroll(&timer_presets_scroll);
     timer_presets_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    timer_presets_scroll.set_propagate_natural_width(false);
     timer_presets_scroll.set_propagate_natural_height(true);
     timer_presets_scroll.set_max_content_height(74);
     timer_presets_scroll
@@ -2485,8 +2446,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     // Timer Preset Editor subpage (One-column H/M/S list + bottom "+ Add preset")
     let timer_edit_page = GtkBox::new(Orientation::Vertical, 6);
     let timer_edit_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    ui::compact_scroll(&timer_edit_scroll);
+    ui::style_scroll(&timer_edit_scroll);
     timer_edit_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    timer_edit_scroll.set_propagate_natural_width(false);
     timer_edit_scroll.set_vexpand(true);
     timer_edit_scroll
         .style_context()
@@ -2532,8 +2494,9 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
     zones_view.pack_start(&zones_head, false, false, 0);
 
     let zones_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    ui::compact_scroll(&zones_scroll);
+    ui::style_scroll(&zones_scroll);
     zones_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    zones_scroll.set_propagate_natural_width(false);
     zones_scroll.set_vexpand(true);
     zones_scroll.style_context().add_class("kanso-cal-scroll");
     let zones_list_box = GtkBox::new(Orientation::Vertical, 5);
@@ -2628,7 +2591,8 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         plans_entry: plans_entry.clone(),
         time_pill_btn: time_pill_btn.clone(),
         time_popover_revealer: time_popover_revealer.clone(),
-        time_popover_box,
+        composer_mode_seg: composer_mode_seg.clone(),
+        time_popover_body,
         composer_mode: ComposerMode::Todo,
         composer_mode_manual: false,
         composer_time_overridden: false,
@@ -3020,6 +2984,23 @@ pub fn run_daemon(paths: KansoCalendarPaths, show_on_start: bool) -> ExitCode {
         let st = Rc::clone(&state);
         plans_add_btn.connect_clicked(move |_| {
             st.borrow_mut().submit_plan();
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        composer_mode_seg.connect_changed(move |index| {
+            let mut s = st.borrow_mut();
+            if index == 1 {
+                s.composer_mode = ComposerMode::Scheduled;
+                s.composer_mode_manual = true;
+                s.reapply_entry_time_highlight();
+            } else {
+                s.composer_mode = ComposerMode::Todo;
+                s.composer_mode_manual = true;
+                s.plans_entry.set_attributes(&AttrList::new());
+            }
+            s.sync_time_pill_label();
+            s.rebuild_time_popover();
         });
     }
     {
@@ -3548,13 +3529,24 @@ mod tests {
             assert_eq!(label.style_context().has_class("ku-muted"), done);
         }
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        ui::compact_scroll(&scroll);
-        assert!(scroll.is_overlay_scrolling());
-        assert!(scroll.style_context().has_class("ku-compact-scroll"));
-        assert!(scroll
-            .vscrollbar()
-            .unwrap()
-            .style_context()
-            .has_class("ku-scrollbar-drag"));
+        ui::style_scroll(&scroll);
+        scroll.set_policy(PolicyType::Never, PolicyType::Always);
+        scroll.set_min_content_height(60);
+        let tall = GtkBox::new(Orientation::Vertical, 4);
+        for n in 0..12 {
+            tall.add(&Label::new(Some(&format!("Plan {n}"))));
+        }
+        scroll.add(&tall);
+        let scroll_host = gtk::OffscreenWindow::new();
+        scroll_host.set_default_size(MENU_PANE_WIDTH_PX, 80);
+        scroll_host.add(&scroll);
+        scroll_host.show_all();
+        scroll_host.check_resize();
+        assert!(!scroll.is_overlay_scrolling());
+        assert!(scroll.style_context().has_class("ku-scroll"));
+        let vbar = scroll.vscrollbar().unwrap();
+        assert!(vbar.style_context().has_class("ku-scrollbar-drag"));
+        assert_eq!(vbar.allocated_width(), 14);
+        scroll_host.hide();
     }
 }

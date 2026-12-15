@@ -91,6 +91,59 @@ button.ku-choice.ku-current image, list.ku-choices row:selected image { color: @
 button.ku-choice.ku-current:hover, list.ku-choices row:selected:hover, button.ku-button:checked:hover {
     background-color: @kanso_accent_hover;
 }
+
+/* Segmented controls: raised sliding face inside a recessed track. */
+.ku-segmented {
+    padding: 4px;
+    border-radius: 13px;
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+}
+.ku-segmented.ku-compact {
+    border-radius: 12px;
+}
+.ku-segmented-strip.ku-segment-face {
+    border-radius: 9px;
+    background-color: @ku_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
+}
+.ku-segmented-strip button.ku-button {
+    min-width: 52px;
+    min-height: 24px;
+    padding: 6px 12px;
+    color: @kanso_fg_muted;
+    background-color: transparent;
+    box-shadow: none;
+}
+.ku-segmented.ku-compact .ku-segmented-strip button.ku-button.ku-compact {
+    min-width: 48px;
+    min-height: 20px;
+    padding: 5px 10px;
+}
+.ku-segmented-strip button.ku-button image { color: @kanso_fg_muted; }
+.ku-segmented-strip button.ku-button:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+.ku-segmented-strip button.ku-button:hover image { color: @kanso_fg; }
+.ku-segmented-strip button.ku-button:checked,
+.ku-segmented-strip button.ku-button:checked:hover,
+.ku-segmented-strip button.ku-button:active,
+.ku-segmented-strip button.ku-button:checked:active {
+    background-color: transparent;
+    box-shadow: none;
+    color: @kanso_fg;
+}
+.ku-segmented-strip button.ku-button:checked image,
+.ku-segmented-strip button.ku-button:checked:hover image { color: @kanso_fg; }
+.ku-segmented-strip button.ku-button:disabled {
+    background-color: transparent;
+    color: @kanso_fg_disabled;
+    box-shadow: none;
+}
+.ku-segmented-strip button.ku-button:disabled image { color: @kanso_fg_disabled; }
+
 /* Entries sink and dropdowns rise. Reserve background-image for focus marks. */
 @define-color ku_field_hover mix(@kanso_bg_recessed, @kanso_hover, 0.45);
 @define-color ku_field_shadow alpha(@kanso_shadow, 0.65);
@@ -627,21 +680,6 @@ scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider:disabled {
 scrolledwindow.ku-scroll.ku-key-target:focus scrollbar slider,
 window.keyboard-focus scrolledwindow.ku-scroll:focus scrollbar slider {
     box-shadow: 0 0 7px 1px @ku_control_focus;
-}
-
-/* Preserve the compact vertical overlays in Calendar and Notifications,
-   including GTK's idle, hovering and dragging indicator states. */
-scrolledwindow.ku-compact-scroll scrollbar.vertical,
-scrolledwindow.ku-compact-scroll scrollbar.vertical trough {
-    min-width: 6px;
-}
-scrolledwindow.ku-compact-scroll scrollbar.vertical slider,
-scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator:not(.dragging):not(.hovering) slider,
-scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator.hovering slider,
-scrolledwindow.ku-compact-scroll scrollbar.vertical.overlay-indicator.dragging slider {
-    min-width: 4px;
-    min-height: 24px;
-    margin: 2px 1px;
 }
 
 /* Standalone prompts have no parent to dim. Keep one acrylic fill. */

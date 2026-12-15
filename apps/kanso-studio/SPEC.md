@@ -39,9 +39,9 @@ gallery keeps all synthetic state, comparison variants and experiments in
 ## Shared controls
 
 The library owns the Quiet setting rows, device summary, disclosure,
-navigation rows and sidebar fade. It also supplies button roles, entries,
-live dropdowns, recessed switches, grooved scales, B extruded checkboxes
-and radios, the floating modal and keyboard focus behavior. Scope these
+navigation rows and sidebar fade. It also supplies button roles, segmented
+selectors, entries, live dropdowns, recessed switches, grooved scales, B
+extruded checkboxes and radios, the floating modal and keyboard focus behavior. Scope these
 styles to shared classes. Keep gradients and the other indicator variants
 available for comparison in Studio.
 
@@ -394,7 +394,9 @@ Favorite, Join and Save also confirm the action with a toast.
 If Undo holds focus when the toast expires or is replaced, focus returns
 to Restore. Removing a card moves focus to the next available card or Notify.
 
-Compare the four labeled inline alerts. Start Sync album and Export photo
+Compare the four labeled inline alerts: Information, Success and Warning stay
+neutral grayscale with explicit icons and copy, while Error uses the shared
+destructive color. Start Sync album and Export photo
 together. Each button shows its own busy state for three seconds. With
 GTK animations disabled, the busy text remains without rotation. All
 actions stay in memory, including copying, saving and sending notifications.

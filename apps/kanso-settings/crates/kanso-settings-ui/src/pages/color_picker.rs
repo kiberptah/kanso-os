@@ -7,7 +7,7 @@ use gtk::gdk::EventMask;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DrawingArea, Entry, Label, MenuButton, Orientation, Popover,
+    Align, Box as GtkBox, DrawingArea, Entry, Label, MenuButton, Orientation, Popover,
     PopoverConstraint, PositionType, ReliefStyle, Separator, Stack, StackTransitionType,
     StateFlags, Switch,
 };
@@ -354,15 +354,9 @@ impl ColorPickerButton {
         root.pack_start(&hex_row, false, false, 0);
 
         // 4. RGB / HSV Mode Switcher
-        let mode_row = GtkBox::new(Orientation::Horizontal, 6);
-        let rgb_mode_btn = super::choice_button("RGB");
-        let hsv_mode_btn = super::choice_button("HSV");
-        rgb_mode_btn.set_hexpand(true);
-        hsv_mode_btn.set_hexpand(true);
-        style_mode_toggle(&rgb_mode_btn, &hsv_mode_btn, true);
-        mode_row.pack_start(&rgb_mode_btn, true, true, 0);
-        mode_row.pack_start(&hsv_mode_btn, true, true, 0);
-        root.pack_start(&mode_row, false, false, 0);
+        let mode_seg = kanso_ui::segmented(&["RGB", "HSV"], 0).compact();
+        mode_seg.widget().set_hexpand(true);
+        root.pack_start(mode_seg.widget(), false, false, 0);
 
         // 5. RGB & HSV Channel Sliders + Numeric Inputs Stack
         let stack = Stack::new();
@@ -434,20 +428,8 @@ impl ColorPickerButton {
 
         {
             let stack = stack.clone();
-            let rgb_b = rgb_mode_btn.clone();
-            let hsv_b = hsv_mode_btn.clone();
-            rgb_mode_btn.connect_clicked(move |_| {
-                stack.set_visible_child_name("rgb");
-                style_mode_toggle(&rgb_b, &hsv_b, true);
-            });
-        }
-        {
-            let stack = stack.clone();
-            let rgb_b = rgb_mode_btn.clone();
-            let hsv_b = hsv_mode_btn.clone();
-            hsv_mode_btn.connect_clicked(move |_| {
-                stack.set_visible_child_name("hsv");
-                style_mode_toggle(&rgb_b, &hsv_b, false);
+            mode_seg.connect_changed(move |index| {
+                stack.set_visible_child_name(if index == 1 { "hsv" } else { "rgb" });
             });
         }
 
@@ -942,11 +924,6 @@ fn parse_channel_int(raw: &str) -> Option<i32> {
         return None;
     }
     cleaned.parse::<f64>().ok().map(|v| v.round() as i32)
-}
-
-fn style_mode_toggle(rgb_btn: &Button, hsv_btn: &Button, is_rgb: bool) {
-    super::set_current(rgb_btn, is_rgb);
-    super::set_current(hsv_btn, !is_rgb);
 }
 
 fn make_channel_bar(

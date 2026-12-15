@@ -282,5 +282,42 @@ mod tests {
             assert!(ctx.has_class("empty") && !button.is_sensitive());
             assert_eq!(count.text(), "");
         }
+
+        // Both horizontal and vertical switcher scroll views keep the global 14px target.
+        let hscroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        kanso_ui::style_scroll(&hscroll);
+        hscroll.set_policy(gtk::PolicyType::Always, gtk::PolicyType::Never);
+        hscroll.style_context().add_class("kanso-switcher-scroll");
+        let wide = GtkBox::new(Orientation::Horizontal, 8);
+        for i in 0..8 {
+            let item = Label::new(Some(&format!("Window {i}")));
+            item.set_size_request(120, 40);
+            wide.add(&item);
+        }
+        hscroll.add(&wide);
+        let hhost = gtk::OffscreenWindow::new();
+        hhost.set_default_size(320, 80);
+        hhost.add(&hscroll);
+        hhost.show_all();
+        hhost.check_resize();
+        assert_eq!(hscroll.hscrollbar().unwrap().allocated_height(), 14);
+        hhost.hide();
+
+        let vscroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        kanso_ui::style_scroll(&vscroll);
+        vscroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Always);
+        vscroll.style_context().add_class("kanso-vswitcher-scroll");
+        let tall = GtkBox::new(Orientation::Vertical, 4);
+        for i in 0..12 {
+            tall.add(&Label::new(Some(&format!("Window {i}"))));
+        }
+        vscroll.add(&tall);
+        let vhost = gtk::OffscreenWindow::new();
+        vhost.set_default_size(320, 120);
+        vhost.add(&vscroll);
+        vhost.show_all();
+        vhost.check_resize();
+        assert_eq!(vscroll.vscrollbar().unwrap().allocated_width(), 14);
+        vhost.hide();
     }
 }

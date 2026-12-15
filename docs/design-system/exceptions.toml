@@ -13,7 +13,7 @@ browser = "Gecko and Chromium supply their own menu content. Opaque browser menu
 sandbox = "Sandboxed apps may lack access to host CSS. XWayland helper surfaces and custom renderers have separate drawing and blur rules."
 
 [kanso-calendar]
-reason = "The date grid and timer are drawn with Cairo. Compact overlays keep row actions visible. Rail icons, date navigation, timer chips, add actions and digit fields must fit the fixed clock panel."
+reason = "The date grid and timer are drawn with Cairo. Rail icons, date navigation, timer chips, add actions and digit fields must fit the fixed clock panel."
 allow = [
     "style.rs override .kanso-cal-event-row.hovered button.kanso-cal-row-del",
     "style.rs override .kanso-cal-preset-row.hovered button.kanso-cal-row-del:not(:disabled)",
@@ -48,10 +48,6 @@ allow = [
     "style.rs override button.kanso-cal-row-del.preset-del",
     "style.rs override button.kanso-cal-row-del.preset-del:disabled",
     "style.rs override button.kanso-cal-row-del:hover:not(:disabled)",
-    "style.rs override button.kanso-cal-seg-btn",
-    "style.rs override button.kanso-cal-seg-btn.active",
-    "style.rs override button.kanso-cal-seg-btn.active:hover",
-    "style.rs override button.kanso-cal-seg-btn:hover",
     "style.rs override button.kanso-cal-time-pill",
     "style.rs override button.kanso-cal-time-pill.has-time",
     "style.rs override button.kanso-cal-time-pill.has-time:hover",
@@ -66,13 +62,11 @@ allow = [
     "style.rs override entry.kanso-cal-hms-entry",
     "style.rs override scrolledwindow.kanso-cal-scroll",
     "style.rs override scrolledwindow.kanso-cal-scroll viewport",
-    "window.rs compact scrollbars",
     "window.rs control kanso-cal-chip",
     "window.rs control kanso-cal-date-sub-btn",
     "window.rs control kanso-cal-footer-action",
     "window.rs control kanso-cal-hms-entry kanso-monospace",
     "window.rs control kanso-cal-nav-pill",
-    "window.rs control kanso-cal-seg-btn",
     "window.rs control kanso-cal-time-pill",
     "window.rs control kanso-cal-today-pill",
 ]
@@ -117,7 +111,7 @@ allow = [
 ]
 
 [kanso-notifications]
-reason = "Compact overlays and miniature actions leave room for reply and dismissal. Toast stacks need a separate overflow chip. Cards retain their hover, grouping and DND states."
+reason = "Miniature actions leave room for reply and dismissal. Toast stacks need a separate overflow chip. Cards retain their hover, grouping and DND states."
 allow = [
     "style.rs override button.kanso-notif-dnd-btn",
     "style.rs override button.kanso-notif-dnd-btn.active",
@@ -129,7 +123,6 @@ allow = [
     "style.rs override button.ku-icon.kanso-notif-mini-btn",
     "style.rs override scrolledwindow.kanso-notif-scroll",
     "style.rs override scrolledwindow.kanso-notif-scroll viewport",
-    "window.rs compact scrollbars",
     "window.rs control kanso-notif-overflow-btn kanso-micro-strong",
 ]
 
@@ -218,57 +211,37 @@ allow = [
 ]
 
 [kanso-share-picker]
-reason = "The portal picker has a close-only header, view tabs and an independently drawn map of capture targets. Overlay scrolling preserves fixed preview widths."
+reason = "The portal picker has a close-only header and an independently drawn map of capture targets. Overlay scrolling preserves fixed preview widths while keeping the shared 14 px scrollbar target."
 allow = [
     "picker.rs control kanso-share-close-btn",
-    "picker.rs control kanso-share-tab-btn",
     "style.rs override button.kanso-share-close-btn",
     "style.rs override button.kanso-share-close-btn:active",
     "style.rs override button.kanso-share-close-btn:hover",
-    "style.rs override button.kanso-share-tab-btn",
-    "style.rs override button.kanso-share-tab-btn.active",
-    "style.rs override button.kanso-share-tab-btn:hover",
     "style.rs override scrolledwindow.kanso-share-scroll",
     "style.rs override scrolledwindow.kanso-share-scroll > viewport",
 ]
 
 [kanso-studio]
-reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs, mode and window-state radios, illustration and experimental feedback colors stay in the preview process."
+reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs and illustration stay in the preview process."
 allow = [
     "indicators.rs control RadioButton.disabled",
     "indicators.rs control RadioButton.play",
     "indicators.rs control RadioButton.wait",
-    "main.rs control RadioButton.dark",
-    "main.rs control RadioButton.light",
     "main.rs local CSS provider",
     "pages.rs override list.ku-choices row",
     "pages.rs override list.ku-choices row:selected",
     "studio-dark.css override gallery comparisons",
     "studio.css literal .coast-scene",
-    "studio.css literal .feedback-alert.tone-info",
-    "studio.css literal .feedback-alert.tone-info image",
-    "studio.css literal .feedback-alert.tone-success",
-    "studio.css literal .feedback-alert.tone-success image",
-    "studio.css literal .feedback-alert.tone-warning",
-    "studio.css literal .feedback-alert.tone-warning image",
     "studio.css literal .studio-backdrop.dim",
     "studio.css override gallery comparisons",
     "tabs.rs control RadioButton.anonymous",
     "tabs.rs control RadioButton.first",
-    "windows.rs control RadioButton.active",
-    "windows.rs control RadioButton.inactive",
 ]
 
 [kanso-switcher]
-reason = "Preview tiles carry live Wayland buffers. The navigation buttons track overflow. Preserve 18 px vertical and 8 px horizontal scrollbar space for centered thumbs at fixed panel sizes. Both use shared drag behavior."
+reason = "Preview tiles carry live Wayland buffers and overflow navigation buttons track hidden items. Both layouts use the shared 14 px scrollbar target and drag behavior."
 allow = [
-    "style.rs override .kanso-switcher-scroll scrollbar.horizontal",
-    "style.rs override .kanso-switcher-scroll scrollbar.horizontal slider",
-    "style.rs override .kanso-switcher-scroll scrollbar.horizontal trough",
     "style.rs override .kanso-vswitcher-frame.scrolling button.kanso-vswitcher-nav-btn",
-    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical",
-    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical slider",
-    "style.rs override .kanso-vswitcher-scroll scrollbar.vertical trough",
     "style.rs override button.kanso-switcher-nav-btn",
     "style.rs override button.kanso-switcher-nav-btn.empty",
     "style.rs override button.kanso-vswitcher-nav-btn",

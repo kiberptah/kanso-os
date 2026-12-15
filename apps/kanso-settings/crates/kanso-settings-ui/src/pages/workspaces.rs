@@ -124,7 +124,7 @@ struct WorkspacesHandles {
     canvas: DrawingArea,
     summary_lbl: Label,
     active_badge_lbl: Label,
-    mode_buttons: [(WorkspaceLayoutMode, Button); 3],
+    mode_seg: kanso_ui::Segmented,
     strip_box: GtkBox,
     strip_count: EditableSlider,
     grid_box: GtkBox,
@@ -323,24 +323,22 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
     summary_bar.pack_end(&expo_btn, false, false, 0);
     layout_card.pack_start(&summary_bar, false, false, 0);
 
-    // Layout mode pills
+    // Layout mode segmented control
     let (mode_row, mode_ctrl) = make_setting_row(
         "Layout Mode",
         "Arrange workspaces as a linear strip or a 2D grid.",
     );
     let initial_mode = initial.layout_mode();
-    let mode_pills_box = GtkBox::new(Orientation::Horizontal, 6);
-    let mut mode_btn_vec: Vec<(WorkspaceLayoutMode, Button)> = Vec::with_capacity(3);
-    for mode in WorkspaceLayoutMode::ALL {
-        let btn = super::choice_button(mode.short_label());
-        super::set_current(&btn, mode == initial_mode);
-        mode_pills_box.pack_start(&btn, false, false, 0);
-        mode_btn_vec.push((mode, btn));
-    }
-    let mode_buttons: [(WorkspaceLayoutMode, Button); 3] = mode_btn_vec
-        .try_into()
-        .expect("WorkspaceLayoutMode::ALL has exactly 3 entries");
-    mode_ctrl.pack_start(&mode_pills_box, false, false, 0);
+    let mode_labels: Vec<&str> = WorkspaceLayoutMode::ALL
+        .iter()
+        .map(|m| m.short_label())
+        .collect();
+    let initial_mode_idx = WorkspaceLayoutMode::ALL
+        .iter()
+        .position(|&m| m == initial_mode)
+        .unwrap_or(0);
+    let mode_seg = kanso_ui::segmented(&mode_labels, initial_mode_idx);
+    mode_ctrl.pack_start(mode_seg.widget(), false, false, 0);
     layout_card.pack_start(&mode_row, false, false, 0);
 
     // Strip workspace count slider (visible in Horizontal / Vertical Strip modes)
@@ -784,7 +782,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         canvas,
         summary_lbl,
         active_badge_lbl,
-        mode_buttons,
+        mode_seg,
         strip_box,
         strip_count,
         grid_box,
@@ -1242,19 +1240,21 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
         });
     }
 
-    // ── Wire Layout Mode Pills ──────────────────────────────────────────────
-    for (mode, btn) in &handles.mode_buttons {
-        let target_mode = *mode;
+    // ── Wire Layout Mode Segmented Control ──────────────────────────────────
+    {
         let state = state.clone();
-        let handles = handles.clone();
+        let handles_cb = handles.clone();
         let suppress = suppress.clone();
         let apply_now = apply_live_now.clone();
         let record = record_history_now.clone();
         let refresh_chrome = refresh_layout_chrome.clone();
-        btn.connect_clicked(move |_| {
+        handles.mode_seg.connect_changed(move |idx| {
             if suppress.get() {
                 return;
             }
+            let Some(&target_mode) = WorkspaceLayoutMode::ALL.get(idx) else {
+                return;
+            };
             let next_cfg = {
                 let mut st = state.borrow_mut();
                 if st.layout_mode() == target_mode {
@@ -1265,7 +1265,7 @@ pub fn build_workspaces_page(paths: KansoPaths) -> BuiltPage {
                 st.vheight = nh;
                 st.clone()
             };
-            sync_widgets(&handles, &next_cfg, &suppress);
+            sync_widgets(&handles_cb, &next_cfg, &suppress);
             refresh_chrome();
             apply_now();
             record();
@@ -1710,8 +1710,8 @@ fn sync_widgets(h: &WorkspacesHandles, cfg: &WorkspacesConfig, suppress: &Rc<Cel
     suppress.set(true);
 
     let mode = cfg.layout_mode();
-    for (btn_mode, btn) in &h.mode_buttons {
-        super::set_current(btn, *btn_mode == mode);
+    if let Some(idx) = WorkspaceLayoutMode::ALL.iter().position(|&m| m == mode) {
+        h.mode_seg.set_active_quiet(idx);
     }
     let is_grid = mode == WorkspaceLayoutMode::Grid;
     h.strip_box.set_visible(!is_grid);

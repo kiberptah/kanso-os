@@ -10,9 +10,6 @@ window.studio.background {
     padding-right: 18px;
 }
 .studio viewport, .studio scrolledwindow { background: transparent; border: 0; }
-.studio-modes { background: @kanso_bg_recessed; padding: 4px; border-radius: 12px; }
-/* Leave room for the action mark below descenders at large text sizes. */
-.studio-modes button.ku-button.ku-compact { min-height: 16px; padding: 7px 10px; }
 .studio-error { color: @kanso_urgent; padding: 10px 34px; }
 .studio-swatch { min-width: 68px; min-height: 38px; border-radius: 8px; box-shadow: inset 0 0 0 1px @kanso_border; }
 .studio-accent { background: @kanso_accent; }
@@ -162,22 +159,7 @@ button.ku-button.progress-toggle { min-width: 4em; }
     background: @kanso_accent_subtle;
     box-shadow: inset 0 -2px @kanso_accent;
 }
-.segment-well {
-    padding: 4px;
-    border-radius: 13px;
-    background: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black,0.38);
-}
-.file-views.segment-face {
-    border-radius: 9px;
-    background-color: @ku_key_face;
-    background-image: linear-gradient(to bottom, alpha(white,0.16), transparent 50%, alpha(black,0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black,0.32);
-}
-.file-views button.ku-button { min-width: 52px; color: @kanso_fg_muted; }
-.file-views button.ku-button:checked { background-color: transparent; color: @kanso_fg; }
-.file-views button.ku-button:active { box-shadow: none; }
-.file-views button.ku-button:hover, .file-tabs button.ku-button:hover { color: @kanso_fg; }
+.file-tabs button.ku-button:hover { color: @kanso_fg; }
 .file-tile { padding: 16px; background: @kanso_control_bg; border-radius: 10px; }
 
 /* In the playlist demo the shared thumb glow is the only keyboard cue. */
@@ -258,14 +240,18 @@ menu.float-sample separator { margin: 5px 8px; background: @kanso_border; min-he
     background: @kanso_accent;
     color: @kanso_accent_fg;
 }
-.feedback-alert { padding: 12px 16px; border-radius: 12px; }
-.feedback-alert.tone-info { background: alpha(#509cf8, 0.13); }
-.feedback-alert.tone-success { background: alpha(#24bc87, 0.13); }
-.feedback-alert.tone-warning { background: alpha(#eea120, 0.14); }
-.feedback-alert.tone-error { background: @kanso_urgent_subtle; }
-.feedback-alert.tone-info image { color: mix(#4295fb, @kanso_fg, 0.24); }
-.feedback-alert.tone-success image { color: mix(#0aba80, @kanso_fg, 0.24); }
-.feedback-alert.tone-warning image { color: mix(#eba016, @kanso_fg, 0.24); }
+/* Keep ordinary inline alerts neutral grayscale; only error uses destructive red. */
+.feedback-alert {
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: @kanso_control_bg;
+    border: 1px solid @kanso_border;
+}
+.feedback-alert image { color: @kanso_fg; }
+.feedback-alert.tone-error {
+    background: @kanso_urgent_subtle;
+    border-color: @kanso_urgent_edge;
+}
 .feedback-alert.tone-error image { color: @kanso_urgent; }
 .feedback-alert label.ku-muted { color: alpha(@kanso_fg, 0.82); }
 button.ku-button.feedback-task:disabled,

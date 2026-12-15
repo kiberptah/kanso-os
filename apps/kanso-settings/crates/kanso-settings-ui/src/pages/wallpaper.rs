@@ -355,23 +355,22 @@ where
 
     // ── Image Fit Row ───────────────────────────────────────────────
     let (custom_row, fit_ctrl) = make_setting_row("Image Fit", "");
-    fit_ctrl.set_spacing(4);
-    let mut fit_buttons: Vec<(WallpaperFit, Button)> = Vec::new();
-    for fit in WallpaperFit::ALL {
-        let btn = super::choice_button(fit.label());
-        super::set_current(&btn, fit == initial_fit);
-        fit_ctrl.pack_start(&btn, false, false, 0);
-        fit_buttons.push((fit, btn));
-    }
+    let fit_labels: Vec<&str> = WallpaperFit::ALL.iter().map(|f| f.label()).collect();
+    let initial_fit_idx = WallpaperFit::ALL
+        .iter()
+        .position(|&f| f == initial_fit)
+        .unwrap_or(0);
+    let fit_seg = kanso_ui::segmented(&fit_labels, initial_fit_idx);
+    fit_ctrl.pack_start(fit_seg.widget(), false, false, 0);
     section.pack_start(&custom_row, false, false, 0);
 
     let refresh_fit_buttons: Rc<dyn Fn()> = {
         let current_fit = current_fit.clone();
-        let fit_buttons = fit_buttons.clone();
+        let fit_seg = fit_seg.clone();
         Rc::new(move || {
             let fit = *current_fit.borrow();
-            for (mode, btn) in &fit_buttons {
-                super::set_current(btn, *mode == fit);
+            if let Some(idx) = WallpaperFit::ALL.iter().position(|&f| f == fit) {
+                fit_seg.set_active_quiet(idx);
             }
         })
     };
@@ -736,13 +735,15 @@ where
     };
     *rebuild_strip_slot.borrow_mut() = Some(rebuild_strip.clone());
 
-    // Wire Image Fit buttons.
-    for (fit, btn) in &fit_buttons {
-        let fit = *fit;
+    // Wire Image Fit segmented control.
+    {
         let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
         let apply_selection = apply_selection.clone();
-        btn.connect_clicked(move |_| {
+        fit_seg.connect_changed(move |idx| {
+            let Some(&fit) = WallpaperFit::ALL.get(idx) else {
+                return;
+            };
             if *current_fit.borrow() == fit {
                 return;
             }

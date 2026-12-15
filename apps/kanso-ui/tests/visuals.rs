@@ -30,6 +30,8 @@ fn sample() -> (gtk::Box, gtk::Button) {
     limit.set_active(true);
     options.add(&limit);
     controls.add(&options);
+    let view = ui::segmented(&["List", "Tiles", "Grid"], 1);
+    controls.add(&settings::field("View", view.widget()));
     let output = ui::column(ui::GAP);
     let rate = ui::menu(&["48 kHz", "44.1 kHz"]);
     output.add(&settings::field("Sample rate", &rate));

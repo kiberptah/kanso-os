@@ -249,19 +249,8 @@ pub fn page() -> gtk::Box {
     let page = column(20);
     let controls = row();
     controls.add(&label("Window state", "kanso-subtitle"));
-    let states = styled(row(), "file-views");
-    states.set_homogeneous(true);
-    states.set_spacing(0);
-    let active = gtk::RadioButton::with_label("Active");
-    let inactive = gtk::RadioButton::with_label_from_widget(&active, "Inactive");
-    for b in [&active, &inactive] {
-        b.set_mode(false);
-        states.add(&styled(b.clone(), "ku-button kanso-body-medium"));
-    }
-    crate::tabs::sliding_face(&states);
-    let well = styled(column(0), "segment-well");
-    well.add(&states);
-    controls.add(&well);
+    let states = segmented(&["Active", "Inactive"], 0);
+    controls.add(states.widget());
     let reset = button("Reset", Action::Secondary);
     reset.set_valign(gtk::Align::Center);
     controls.pack_end(&reset, false, false, 0);
@@ -275,9 +264,9 @@ pub fn page() -> gtk::Box {
     frame.add(&toolbar);
     frame.add(&overlay);
     page.add(&frame);
-    inactive.connect_toggled(
-        clone!(@weak frame => move |b| switch_class(&frame,"inactive",b.is_active())),
-    );
+    states.connect_changed(clone!(@weak frame => move |index| {
+        switch_class(&frame, "inactive", index == 1);
+    }));
     let editor = Rc::new(Editor {
         album: RefCell::new(Album::default()),
         back: icon_button("go-previous-symbolic", "Back"),
@@ -356,9 +345,10 @@ pub fn page() -> gtk::Box {
                 editor.focus_item();
             }
         }));
+    let states_reset = states.clone();
     reset.connect_clicked(clone!(@weak editor => move |_| {
         split.set_position(SPLIT);
-        active.set_active(true);
+        states_reset.select(0);
         *editor.album.borrow_mut() = Album::default();
         for child in editor.browser.children() {
             if let Some(list) = child.downcast_ref::<gtk::ListBox>() {

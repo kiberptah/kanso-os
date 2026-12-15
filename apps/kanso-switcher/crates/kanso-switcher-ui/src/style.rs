@@ -82,18 +82,6 @@ button.kanso-vswitcher-nav-btn.empty {
     opacity: 0;
 }
 
-/* The strip allows 8 px plus the gap below the previews. */
-.kanso-switcher-scroll scrollbar.horizontal,
-.kanso-switcher-scroll scrollbar.horizontal trough {
-    margin-top: 4px;
-    min-height: 8px;
-}
-
-.kanso-switcher-scroll scrollbar.horizontal slider {
-    min-width: 36px;
-    margin: 2px 4px;
-}
-
 /* ---------------- Vertical List Layout (.kanso-vswitcher-*) ---------------- */
 
 window.kanso-vswitcher-window,
@@ -177,17 +165,6 @@ button.kanso-vswitcher-nav-btn {
     min-width: 120px;
     min-height: 26px;
     padding: 4px 13px;
-}
-
-/* Center the thumb in the fixed 18 px reserved alongside the previews. */
-.kanso-vswitcher-scroll scrollbar.vertical,
-.kanso-vswitcher-scroll scrollbar.vertical trough {
-    min-width: 18px;
-}
-
-.kanso-vswitcher-scroll scrollbar.vertical slider {
-    min-height: 36px;
-    margin: 4px 7px;
 }
 "#;
 

@@ -99,3 +99,20 @@ class TestDesignSystem(unittest.TestCase):
                     for part in ("", " trough", " slider", " slider:hover", " slider:active"):
                         self.assertEqual(overlay["scrollbar" + part]["transition"], "none")
                         self.assertEqual(shared["scrollbar" + part]["transition"], "none")
+        self.assertNotIn("ku-compact-scroll", (UI / "components.css").read_text(encoding="utf-8"))
+        # Decision 6A: no native app may override scrollbar target or thumb dimensions.
+        import ui_policy  # noqa: E402
+        for path in sorted((ROOT / "apps").glob("*/crates/*-ui/src/**/*")):
+            if path.suffix not in {".rs", ".css"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            styles = list(ui_policy.embedded_styles(ui_policy.production(text))) if path.suffix == ".rs" else [text]
+            for style in styles:
+                for selector, props in lint.parse_css_rules(style).items():
+                    if re.search(r"\bscrollbar\b", selector):
+                        for dim in ("min-width", "min-height"):
+                            self.assertNotIn(
+                                dim,
+                                props,
+                                f"{path.relative_to(ROOT)} overrides {dim} on {selector}",
+                            )

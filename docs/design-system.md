@@ -9,8 +9,8 @@ Apply it to native apps, the shell, new controls and Kanso's toolkit themes.
 The [platform plan](custom_arch_wayland_system_plan.md) owns compositor and
 toolkit constraints. App specs own task-specific behavior and acceptance tests.
 Record a new shared decision here, update its implementation and show it in
-[Studio](../apps/kanso-studio/SPEC.md). Keep unresolved choices in the
-[decision list](design-system/studio-review.md#open-decisions).
+[Studio](../apps/kanso-studio/SPEC.md). Historical baseline notes live in the
+[Studio review log](design-system/studio-review.md).
 
 [Studio's index](#studio-index) separates shared controls, examples and
 experiments. Studio is optional and uses simulated data. Its sample text,
@@ -23,7 +23,7 @@ timers, item counts and comparison variants stay local to the gallery.
 | Appearance, per-mode material and accent values | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [Dark](../configs/skel/.config/kanso/tokens-dark.css) and [Light](../configs/skel/.config/kanso/tokens-light.css) defaults |
 | Type scale and icon theme | [typography.css](../configs/skel/.config/kanso/typography.css) and [theme.toml](../configs/icons/theme.toml) |
 | Attached surfaces and shell corners | [extruded.css](../configs/skel/.config/kanso/extruded.css) and Settings-generated [geometry.css](../configs/skel/.config/kanso/geometry.css) |
-| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-ui/src/lib.rs), [settings layout](../apps/kanso-ui/src/settings.rs), [focus](../apps/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-ui/src/dialog.rs) |
+| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-ui/src/lib.rs), [segmented](../apps/kanso-ui/src/segmented.rs), [settings layout](../apps/kanso-ui/src/settings.rs), [focus](../apps/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-ui/src/dialog.rs) |
 | Native control geometry, lighting and states | [components.css](../apps/kanso-ui/src/components.css) with [Dark adjustments](../apps/kanso-ui/src/components-dark.css) |
 | Toolkit equivalents | [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Kvantum](../configs/kvantum/) |
 | Examples and experiments | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) and [gallery styles](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) |
@@ -71,8 +71,12 @@ Studio reads the requested mode directly, then layers the shared type,
 extrusions, geometry, controls, gallery styles, watched file and CSS lab.
 Its previews leave the desktop mode and other apps untouched.
 
-Use semantic roles for colors. Centralize any new role in both modes and
-the Settings generator. Keep local artwork and experiments out of the palette.
+Use semantic roles for colors. Keep the chromatic palette limited to the
+user's accent (`@kanso_accent` family) and destructive/urgent (`@kanso_urgent`
+family) roles; keep all other chrome, surfaces and ordinary information,
+success or warning messages neutral grayscale with explicit icons and wording.
+Centralize any new role in both modes and the Settings generator. Keep local
+artwork and experiments out of the palette.
 
 | Intent | Roles and use |
 | --- | --- |
@@ -85,7 +89,9 @@ the Settings generator. Keep local artwork and experiments out of the palette.
 
 Paint one acrylic background per outer surface. Wayfire supplies blur. Keep
 content opaque and avoid stacking translucent window fills. Respect the user's
-opacity and opaque mode. Let inactive windows recede without losing selection.
+opacity and opaque mode without imposing a global minimum opacity floor; where
+low opacity over bright or busy backgrounds lowers legibility, strengthen text
+or its local backing instead. Let inactive windows recede without losing selection.
 
 | Surface | Treatment |
 | --- | --- |
@@ -166,8 +172,11 @@ and counts visible. Selection and focus leave the type unchanged.
   hover and keyboard focus can refer to different rows. Keep a checkmark
   where it identifies the committed choice while the user browses.
 - In tabbed content, show the active tab with a flat tint and underline.
-  Keep the view choice when switching collections. Leave the appearance of
-  segmented controls open pending the [design decision](design-system/studio-review.md#open-decisions).
+  Keep the view choice when switching collections. Use `kanso_ui::Segmented`
+  (`segmented`) for mutually exclusive mode and view switches: a raised
+  sliding face inside a recessed track (`.ku-segmented`), supporting Left/Right
+  arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
+  and immediate snapping when GTK animations are off.
 - Use **B · Extruded** for checkboxes and radio buttons. Pressing collapses
   the 1 px lip and moves the face 1 px without moving the label. Keep the
   whole label clickable. Show a dash for mixed state and a solid accent dot
@@ -183,6 +192,11 @@ and counts visible. Selection and focus leave the type unchanged.
   preserve pointer feedback without flashing a caret or selection. Mark the
   chosen swatch explicitly. Let Escape or Tab cancel shortcut capture. Global
   shortcuts still belong in `wayfire.ini`.
+- Keep calendar accent distinct by purpose: in a date picker, fill the
+  selected date with solid `@kanso_accent` and outline today
+  (`@kanso_accent_edge`), committing forms with side effects on day activation
+  or Apply. In the taskbar calendar, fill today with solid `@kanso_accent` and
+  outline the day being browsed.
 - Use `settings::toggle` for switches. Slide a neutral raised thumb over a
   recessed track. Accent the track when on. Support click, drag and Space.
 - Use `slider`, `range` or `style_range` for horizontal scales. Center a
@@ -201,7 +215,9 @@ and counts visible. Selection and focus leave the type unchanged.
 - Keep `.ku-current` on the saved option until activation. Escape preserves
   it. A backend refresh must never issue a command. Show an out-of-list
   current value without making it selectable.
-- Use native menus for commands and popovers for interactive content.
+- Use native menus for commands (which Wayfire blurs independently) and
+  in-window popovers for interactive content (sharing the parent surface). Do
+  not add custom focusable popup layers for interactive blur.
   Anchor a context menu at the invocation point and offer a keyboard path.
   Keep the default shadow light on Kanso's own floating controls. Shared
   `.ku-actions` menus have 12 px corners. GTK and Kvantum toolkit popups
@@ -250,9 +266,11 @@ cursor unchanged. Pointer movement alone never turns on keyboard glow.
 
 ### Scrolling
 
-Use a **4 px thumb inside a transparent 14 px target** on either axis.
+Use a **4 px thumb inside a transparent 14 px target** on either axis
+everywhere — across every native app, shell panel and both GTK3 and GTK4
+overlays. Do not introduce compact or per-app scrollbar dimension overrides.
 Keep the track clear and thickness static on hover, drag and focus.
-Use `transition: none`. The GTK3 and GTK4 overlays share this geometry.
+Use `transition: none`.
 In native `kanso-ui` views use `style_scroll` for non-overlay layout,
 `grab` and `grabbing` cursors and drag handling. Use `attach_scrollbars`
 when the host already supplies layout and styling. A thumb press preserves
@@ -265,8 +283,10 @@ only for keyboard focus on its scrollable container.
 Use the shared tooltip fill, shell outline and top bevel. The generated
 geometry layer supplies the radius. Standalone prompts use `.ku-prompt` and
 `.ku-prompt-body` for one window fill. Use `.ku-detail` for metadata,
-`.ku-notice` for neutral information and `.ku-alert` for important warnings
-and errors. Include an icon and explanatory text.
+`.ku-notice` (or neutral grayscale banners) for ordinary information, success
+and warning messages, and `.ku-alert` (`@kanso_urgent`) for errors and
+destructive warnings. Include an icon and explanatory text without adding extra
+chromatic status colors.
 
 - Use a short 120 ms ease-out for ordinary fill changes. Do not shift or
   resize on hover. Keep immediate press travel, the switch's 140 ms fill
@@ -304,7 +324,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `specialized` | Example | [Editors, steppers, swatches and capture](#fields-and-values), inline calendar |
 | `selection` | Shared | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
 | `progress` | Shared | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
-| `navigation` | Example | Flat active tabs, persistent view choice and [segment study](design-system/studio-review.md#open-decisions) |
+| `navigation` | Shared | Flat active tabs, persistent view choice and [raised sliding segmented control](#actions-and-choices) |
 | `scrolling` | Shared | [Minimal thumb, hit area and drag](#scrolling) |
 | `content` | Example | [Sort, loading, empty results and tag removal](#feedback-and-motion) |
 | `windows` | Example | [History](#actions-and-choices), split panes, drop targets and inactive chrome |

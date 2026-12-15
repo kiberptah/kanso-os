@@ -318,7 +318,7 @@ impl HorizontalSwitcher {
                 let (_ref_ink, ref_log) = ref_layout.pixel_extents();
                 let ref_h = f64::from(ref_log.height().max(1));
                 let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
-                let top_above_area = if has_scrollbar_rc.get() { 2.0 } else { 0.0 };
+                let top_above_area = if has_scrollbar_rc.get() { 5.0 } else { 0.0 };
                 let bottom_below_area = 1.0;
                 let target_baseline = caption_target_baseline(
                     ah,

@@ -149,8 +149,7 @@ struct PickerUi {
     window: Window,
     header_icon: Image,
     subtitle_label: Label,
-    screens_tab_btn: Option<Button>,
-    windows_tab_btn: Option<Button>,
+    tabs_seg: Option<ui::Segmented>,
     stack: Stack,
     arrangement_area: DrawingArea,
     screens_grid: Grid,
@@ -456,26 +455,28 @@ impl PickerUi {
         header.pack_start(&icon_badge, false, false, 0);
         header.pack_start(&title_col, true, true, 0);
 
-        let (screens_tab_btn, windows_tab_btn) = if state.sources.has_both_tabs() {
-            let tabs_box = GtkBox::new(Orientation::Horizontal, 4);
-            tabs_box.set_valign(Align::Center);
-            tabs_box.style_context().add_class("kanso-share-tabs");
-
-            let screens_btn = build_tab_button(
-                "video-display-symbolic",
-                &format!("Screens ({})", state.sources.monitors.len()),
-            );
-            let windows_btn = build_tab_button(
-                "preferences-desktop-multitasking-symbolic",
-                &format!("Windows ({})", state.sources.windows.len()),
-            );
-
-            tabs_box.pack_start(&screens_btn, false, false, 0);
-            tabs_box.pack_start(&windows_btn, false, false, 0);
-            header.pack_end(&tabs_box, false, false, 0);
-            (Some(screens_btn), Some(windows_btn))
+        let tabs_seg = if state.sources.has_both_tabs() {
+            let screens_lbl = format!("Screens ({})", state.sources.monitors.len());
+            let windows_lbl = format!("Windows ({})", state.sources.windows.len());
+            let seg = ui::Segmented::with_icons(
+                &[
+                    ("video-display-symbolic", screens_lbl.as_str()),
+                    (
+                        "preferences-desktop-multitasking-symbolic",
+                        windows_lbl.as_str(),
+                    ),
+                ],
+                usize::from(state.active_tab == SourceTab::Windows),
+            )
+            .compact();
+            seg.widget().set_valign(Align::Center);
+            for button in seg.buttons() {
+                button.set_can_focus(false);
+            }
+            header.pack_end(seg.widget(), false, false, 0);
+            Some(seg)
         } else {
-            (None, None)
+            None
         };
 
         root.pack_start(&header, false, false, 0);
@@ -647,8 +648,7 @@ impl PickerUi {
             window: window.clone(),
             header_icon,
             subtitle_label,
-            screens_tab_btn: screens_tab_btn.clone(),
-            windows_tab_btn: windows_tab_btn.clone(),
+            tabs_seg: tabs_seg.clone(),
             stack,
             arrangement_area: arrangement_area.clone(),
             screens_grid,
@@ -751,20 +751,17 @@ impl PickerUi {
             });
         }
 
-        // Wire segmented tab buttons
-        if let Some(btn) = screens_tab_btn {
+        // Wire segmented tab control
+        if let Some(seg) = tabs_seg {
             let ui_weak = Rc::downgrade(&ui);
-            btn.connect_clicked(move |_| {
+            seg.connect_changed(move |index| {
                 if let Some(u) = ui_weak.upgrade() {
-                    u.borrow_mut().switch_tab(SourceTab::Screens);
-                }
-            });
-        }
-        if let Some(btn) = windows_tab_btn {
-            let ui_weak = Rc::downgrade(&ui);
-            btn.connect_clicked(move |_| {
-                if let Some(u) = ui_weak.upgrade() {
-                    u.borrow_mut().switch_tab(SourceTab::Windows);
+                    let tab = if index == 1 {
+                        SourceTab::Windows
+                    } else {
+                        SourceTab::Screens
+                    };
+                    u.borrow_mut().switch_tab(tab);
                 }
             });
         }
@@ -941,11 +938,8 @@ impl PickerUi {
         self.subtitle_label
             .set_text(self.state.sources.header_subtitle(self.state.active_tab));
 
-        if let Some(ref btn) = self.screens_tab_btn {
-            set_css_class(btn, "active", self.state.active_tab == SourceTab::Screens);
-        }
-        if let Some(ref btn) = self.windows_tab_btn {
-            set_css_class(btn, "active", self.state.active_tab == SourceTab::Windows);
+        if let Some(ref tabs) = self.tabs_seg {
+            tabs.set_active_quiet(usize::from(self.state.active_tab == SourceTab::Windows));
         }
 
         let page_name = match self.state.active_tab {
@@ -1542,22 +1536,6 @@ fn apply_rgba_visual(window: &Window) {
     }
 }
 
-fn build_tab_button(icon_name: &str, text: &str) -> Button {
-    let btn = ui::styled(Button::new(), "kanso-share-tab-btn");
-    btn.set_relief(ReliefStyle::None);
-    btn.set_can_focus(false);
-
-    let row = GtkBox::new(Orientation::Horizontal, 6);
-    let icon = Image::from_icon_name(Some(icon_name), IconSize::Menu);
-    icon.set_pixel_size(15);
-    let lbl = Label::new(Some(text));
-    lbl.style_context().add_class("kanso-caption-strong");
-    row.pack_start(&icon, false, false, 0);
-    row.pack_start(&lbl, false, false, 0);
-    btn.add(&row);
-    btn
-}
-
 fn set_css_class(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
     let ctx = widget.style_context();
     if enabled {
@@ -1905,5 +1883,30 @@ mod tests {
         entry.set_text("");
         assert!(share.is_sensitive());
         assert_eq!(picker.borrow().state.confirm_raw_line(), Some(line));
+
+        // Both monitors and windows render the shared segmented selector and switch cleanly.
+        let both = "Monitor: DP-1 (1920x1080)\nWindow: Example (abc-123)";
+        let dual = PickerUi::new(
+            ParsedSources::parse_xdpw_stdin(both),
+            1280,
+            720,
+            60_000,
+            DesktopAppIndex::default(),
+            Rc::new(FrameRegistry {
+                areas: RefCell::new(HashMap::new()),
+            }),
+            Rc::new(RefCell::new(None)),
+        );
+        let tabs = dual
+            .borrow()
+            .tabs_seg
+            .clone()
+            .expect("segmented tab bar present when both monitors and windows exist");
+        assert!(tabs.widget().style_context().has_class("ku-segmented"));
+        assert_eq!(tabs.active(), 0);
+        tabs.select(1);
+        assert_eq!(dual.borrow().state.active_tab, SourceTab::Windows);
+        tabs.select(0);
+        assert_eq!(dual.borrow().state.active_tab, SourceTab::Screens);
     }
 }

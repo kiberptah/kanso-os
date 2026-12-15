@@ -65,7 +65,7 @@ def custom_controls(text: str):
         name = binding[1] if binding else ""
         if name:
             after = text[match.end():match.end() + 650]
-            helper = r"\b(?:action_button|set_action|style_range|style_scroll|compact_scroll|attach_scrollbars)"
+            helper = r"\b(?:action_button|set_action|style_range|style_scroll|attach_scrollbars)"
             if re.search(helper + r"\(\s*&?" + re.escape(name) + r"\b", after):
                 continue
         yield f"{match[1]}.{name or 'anonymous'}"
@@ -119,8 +119,6 @@ def exceptions_in(src: Path, faces=None):
             text = production(text)
             for name in custom_controls(text):
                 yield f"{rel} control {name}"
-            if "compact_scroll(" in text:
-                yield f"{rel} compact scrollbars"
             if "CssProvider::new(" in text:
                 yield f"{rel} local CSS provider"
             styles = embedded_styles(text)

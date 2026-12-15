@@ -1508,7 +1508,13 @@ impl DaemonState {
     fn desired_scroll_height(&self) -> i32 {
         let body_w = self.center_body_width();
         let feed_h = self.center_feed.preferred_height_for_width(body_w).1;
-        feed_h.clamp(1, self.center_scroll_max_h)
+        if feed_h > self.center_scroll_max_h {
+            set_css_class(&self.center_feed, "scrolling", true);
+            self.center_scroll_max_h
+        } else {
+            set_css_class(&self.center_feed, "scrolling", false);
+            feed_h.max(1)
+        }
     }
 
     fn sync_center_scroll_height(&self) {
@@ -1532,8 +1538,10 @@ impl DaemonState {
             .clamp(220, 920);
         self.center_scroll_max_h = max_h;
         let scroll_w = (self.config.center_width_px - 2).max(260);
-        self.center_scroll.set_min_content_width(scroll_w);
+        self.center_scroll
+            .set_min_content_width((scroll_w - 14).max(246));
         self.center_scroll.set_max_content_width(scroll_w);
+        self.center_scroll.set_size_request(scroll_w, -1);
         if self.height_anim_id.is_none() {
             self.sync_center_scroll_height();
         }
@@ -3032,7 +3040,7 @@ fn build_notification_card(
                 (card_width - 28).max(160)
             } else {
                 let indent = if in_group { GROUP_CHILD_INDENT_PX } else { 0 };
-                (state_rc.borrow().config.center_width_px - 56 - indent).max(160)
+                (state_rc.borrow().config.center_width_px - 68 - indent).max(160)
             };
             let preview = build_rounded_pixbuf_widget(pb, preview_w, 156, 8.0, false);
             card.pack_start(&preview, false, false, 2);
@@ -4474,11 +4482,12 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     let center_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     center_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     center_scroll.set_propagate_natural_width(false);
-    center_scroll.set_min_content_width(scroll_inner_width);
+    center_scroll.set_min_content_width((scroll_inner_width - 14).max(246));
     center_scroll.set_max_content_width(scroll_inner_width);
+    center_scroll.set_size_request(scroll_inner_width, -1);
     center_scroll.set_propagate_natural_height(false);
     center_scroll.set_max_content_height(640);
-    ui::compact_scroll(&center_scroll);
+    ui::style_scroll(&center_scroll);
     center_scroll.set_hexpand(true);
     center_scroll.set_halign(Align::Fill);
     center_scroll
@@ -5273,6 +5282,37 @@ mod tests {
                 assert!(button.style_context().has_class("ku-pointer"));
             }
         }
+
+        // Standard 14px non-overlay scrollbar stays inside the locked center width.
+        let center_w = 380;
+        let scroll_inner = center_w - 2;
+        let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(PolicyType::Never, PolicyType::Always);
+        scroll.set_propagate_natural_width(false);
+        scroll.set_min_content_width(scroll_inner - 14);
+        scroll.set_max_content_width(scroll_inner);
+        scroll.set_size_request(scroll_inner, 120);
+        ui::style_scroll(&scroll);
+        scroll.style_context().add_class("kanso-notif-scroll");
+        let feed = GtkBox::new(Orientation::Vertical, 8);
+        feed.style_context().add_class("kanso-notif-feed");
+        feed.style_context().add_class("scrolling");
+        for i in 0..10 {
+            feed.add(&Label::new(Some(&format!("Notification {i}"))));
+        }
+        scroll.add(&feed);
+        let host = gtk::OffscreenWindow::new();
+        host.set_default_size(scroll_inner, 120);
+        host.add(&scroll);
+        host.show_all();
+        host.check_resize();
+        assert!(!scroll.is_overlay_scrolling());
+        assert!(scroll.style_context().has_class("ku-scroll"));
+        let vbar = scroll.vscrollbar().unwrap();
+        assert!(vbar.style_context().has_class("ku-scrollbar-drag"));
+        assert_eq!(vbar.allocated_width(), 14);
+        assert_eq!(scroll.allocated_width(), scroll_inner);
+        host.hide();
     }
 
     #[test]

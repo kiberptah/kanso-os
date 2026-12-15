@@ -71,8 +71,7 @@ struct AppearanceHandles {
     translucent_alpha: EditableSlider,
     opaque_entry: Entry,
     translucent_entry: Entry,
-    dark_btn: Button,
-    light_btn: Button,
+    mode_seg: kanso_ui::Segmented,
     btn_reset: Button,
 }
 
@@ -206,11 +205,11 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     let theme_card = make_section("Theme and accent", None);
 
     let (mode_row, mode_ctrl) = make_setting_row("Color Mode", "");
-    let dark_btn = super::choice_button("Dark");
-    let light_btn = super::choice_button("Light");
-    style_mode_buttons(&dark_btn, &light_btn, state.borrow().mode);
-    mode_ctrl.pack_start(&dark_btn, false, false, 0);
-    mode_ctrl.pack_start(&light_btn, false, false, 0);
+    let mode_seg = kanso_ui::segmented(
+        &["Dark", "Light"],
+        usize::from(state.borrow().mode == ThemeMode::Light),
+    );
+    mode_ctrl.pack_start(mode_seg.widget(), false, false, 0);
     theme_card.pack_start(&mode_row, false, false, 0);
 
     let initial = state.borrow().clone();
@@ -752,8 +751,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         translucent_alpha,
         opaque_entry,
         translucent_entry,
-        dark_btn,
-        light_btn,
+        mode_seg,
         btn_reset: btn_reset.clone(),
     });
 
@@ -1532,11 +1530,8 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         }
     }
 
-    // Wire Dark / Light theme buttons
-    for (btn, target_mode) in [
-        (&handles.dark_btn, ThemeMode::Dark),
-        (&handles.light_btn, ThemeMode::Light),
-    ] {
+    // Wire Dark / Light theme segmented control
+    {
         let paths = paths.clone();
         let state = state.clone();
         let wallpaper_state = wallpaper_state.clone();
@@ -1545,11 +1540,19 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let wallpaper_section = wallpaper_section.clone();
         let pending_apply = pending_apply.clone();
         let suppress = suppress.clone();
-        let handles = handles.clone();
+        let handles_cb = handles.clone();
         let css_provider = css_provider.clone();
         let footer = footer.clone();
         let record = record_history_now.clone();
-        btn.connect_clicked(move |_| {
+        handles.mode_seg.connect_changed(move |index| {
+            if suppress.get() {
+                return;
+            }
+            let target_mode = if index == 1 {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
             // Flush any pending debounced accent/slider write before switching modes so edits persist
             if let Some(id) = pending_apply.borrow_mut().take() {
                 id.remove();
@@ -1565,7 +1568,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                     *wallpaper_state.borrow_mut() = reloaded_wp;
                     *wallpaper_fit_state.borrow_mut() = reloaded_fit;
                     *gradient_state.borrow_mut() = reloaded_grad;
-                    sync_widgets_from_state(&handles, &reloaded, &suppress);
+                    sync_widgets_from_state(&handles_cb, &reloaded, &suppress);
                     style::reload_provider(&css_provider, &paths);
                     schedule_refocus_own_window();
                     record();
@@ -1575,6 +1578,10 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                     ));
                 }
                 Err(err) => {
+                    let actual = state.borrow().mode;
+                    handles_cb
+                        .mode_seg
+                        .set_active_quiet(usize::from(actual == ThemeMode::Light));
                     footer.set_status_warn(&format!("Theme switch failed: {err}"));
                 }
             }
@@ -1825,7 +1832,8 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     h.opaque_entry.set_text(&cfg.opaque_apps.join(", "));
     h.translucent_entry
         .set_text(&cfg.translucent_apps.join(", "));
-    style_mode_buttons(&h.dark_btn, &h.light_btn, cfg.mode);
+    h.mode_seg
+        .set_active_quiet(usize::from(cfg.mode == ThemeMode::Light));
     suppress.set(false);
 }
 
@@ -1871,11 +1879,6 @@ fn set_slider_sensitive(slider: &EditableSlider, sensitive: bool) {
     slider.scale.set_sensitive(sensitive);
     slider.value_field.root.set_sensitive(sensitive);
     slider.entry.set_sensitive(sensitive);
-}
-
-fn style_mode_buttons(dark_btn: &Button, light_btn: &Button, mode: ThemeMode) {
-    super::set_current(dark_btn, mode == ThemeMode::Dark);
-    super::set_current(light_btn, mode == ThemeMode::Light);
 }
 
 #[cfg(test)]

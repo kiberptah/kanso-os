@@ -40,10 +40,11 @@ come from the system skeleton. Both mode palettes and structural CSS are
 also compiled from those same files for a missing installation. New palette
 roles belong in both modes and the Settings generator.
 
-Use the shared helpers for actions, entries, dropdowns, indicators, ranges,
-choices, prompts, scrolling and settings groups. Wire task-specific labels,
-selection, navigation and recovery in the app. Document a justified local
-control in the [exception registry](../../docs/design-system/exceptions.toml).
+Use the shared helpers for actions, segmented selectors, entries, dropdowns,
+indicators, ranges, choices, prompts, scrolling and settings groups. Wire
+task-specific labels, selection, navigation and recovery in the app. Every
+scrolled container uses the shared 4 px thumb inside a 14 px target. Document a
+justified local control in the [exception registry](../../docs/design-system/exceptions.toml).
 
 ## Verification and packaging
 

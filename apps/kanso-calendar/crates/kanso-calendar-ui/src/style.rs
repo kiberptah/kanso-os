@@ -375,36 +375,6 @@ entry.kanso-cal-entry {
     box-shadow: inset 0px 2px 0 @kanso_top_bevel;
 }
 
-button.kanso-cal-seg-btn {
-    background-color: @kanso_control_bg;
-    background-image: none;
-    border: 1px solid @kanso_border;
-    border-radius: 6px;
-    padding: 4px 8px;
-    min-height: 24px;
-    color: @kanso_fg_muted;
-    box-shadow: none;
-    outline-style: none;
-}
-
-button.kanso-cal-seg-btn:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border_hi;
-    color: @kanso_fg;
-}
-
-button.kanso-cal-seg-btn.active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
-    color: @kanso_accent_text;
-}
-
-button.kanso-cal-seg-btn.active:hover {
-    background-color: @kanso_accent_hover;
-    border-color: @kanso_accent;
-    color: @kanso_accent_text;
-}
-
 button.kanso-cal-chip {
     background-color: @kanso_control_bg;
     background-image: none;

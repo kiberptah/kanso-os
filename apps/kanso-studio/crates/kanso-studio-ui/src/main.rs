@@ -339,32 +339,24 @@ impl Preview {
 }
 
 fn modes(preview: &Rc<Preview>) -> Box {
-    let line = styled(row(), "studio-modes");
-    line.set_spacing(4);
-    line.set_homogeneous(true);
-    let dark = gtk::RadioButton::with_label("Dark");
-    let light = gtk::RadioButton::with_label_from_widget(&dark, "Light");
-    for (mode, b) in [(Mode::Dark, dark), (Mode::Light, light)] {
-        b.set_mode(false);
-        b.set_active(preview.mode.get() == mode);
-        let state = preview.clone();
-        b.connect_toggled(move |b| {
-            if b.is_active() && state.mode.get() != mode {
-                let previous = state.mode.replace(mode);
-                state.refresh();
-                if state.error.is_visible() && state.provider.borrow().is_some() {
-                    // The last valid provider is still on screen.
-                    state.mode.set(previous);
-                    state.previous.take();
-                    if let Some(old) = b.group().into_iter().find(|other| other != b) {
-                        old.set_active(true);
-                    }
-                }
+    let initial = usize::from(preview.mode.get() == Mode::Light);
+    let switcher = Segmented::new(&["Dark", "Light"], initial).compact();
+    let state = preview.clone();
+    let revert = switcher.clone();
+    switcher.connect_changed(move |index| {
+        let mode = if index == 1 { Mode::Light } else { Mode::Dark };
+        if state.mode.get() != mode {
+            let previous = state.mode.replace(mode);
+            state.refresh();
+            if state.error.is_visible() && state.provider.borrow().is_some() {
+                // The last valid provider is still on screen.
+                state.mode.set(previous);
+                state.previous.take();
+                revert.set_active_quiet(usize::from(previous == Mode::Light));
             }
-        });
-        line.add(&styled(b, "ku-button ku-compact"));
-    }
-    line
+        }
+    });
+    switcher.widget().clone()
 }
 
 fn zoom() -> Box {
@@ -1854,10 +1846,9 @@ mod tests {
         let dark = preview.provider.borrow().clone().unwrap();
         let controls = modes(&preview);
         focus::verify_coverage(controls.upcast_ref());
-        let light = controls.children()[1]
-            .clone()
-            .downcast::<gtk::RadioButton>()
-            .unwrap();
+        let mode_buttons = find::<gtk::RadioButton>(controls.upcast_ref());
+        let dark_btn = &mode_buttons[0];
+        let light = &mode_buttons[1];
         light.set_active(true);
         assert_eq!(preview.mode.get(), Mode::Light);
         gradients::verify_states(0.36);
@@ -1874,10 +1865,7 @@ mod tests {
             "{}",
             preview.error.text()
         );
-        controls.children()[0]
-            .downcast_ref::<gtk::RadioButton>()
-            .unwrap()
-            .set_active(true);
+        dark_btn.set_active(true);
         assert!(light.is_active());
         assert_eq!(preview.mode.get(), Mode::Light);
         assert_eq!(*preview.provider.borrow(), Some(good.clone()));

@@ -1325,7 +1325,7 @@ mod tests {
         }
         let required: &[&str] = match page_id {
             "appearance" => &[
-                "ku-choice",
+                "ku-segmented",
                 "ku-switch",
                 "ku-scale",
                 "ku-entry",
@@ -1334,7 +1334,8 @@ mod tests {
                 "kanso-wallpaper-tile",
             ],
             "input" | "language" => &["ku-extruded", "ku-dropdown", "ku-switch"],
-            "taskbar" | "workspaces" => &["ku-scale", "ku-dropdown", "ku-switch"],
+            "taskbar" => &["ku-scale", "ku-dropdown", "ku-switch"],
+            "workspaces" => &["ku-segmented", "ku-scale", "ku-dropdown", "ku-switch"],
             "fonts" => &["ku-entry", "ku-dropdown"],
             "time" => &["ku-hero", "ku-switch", "ku-dropdown"],
             "updates" => &["ku-progress"],

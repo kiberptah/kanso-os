@@ -112,6 +112,10 @@ scrolledwindow.kanso-notif-scroll viewport {
     padding: 10px 12px 12px 12px;
 }
 
+.kanso-notif-feed.scrolling {
+    padding-right: 4px;
+}
+
 /* ---------------- Empty State ---------------- */
 
 .kanso-notif-empty-box {

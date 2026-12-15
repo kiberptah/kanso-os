@@ -92,36 +92,6 @@ scrolledwindow.kanso-share-scroll > viewport {
     color: @kanso_fg_muted;
 }
 
-.kanso-share-tabs {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 10px;
-    padding: 3px;
-}
-
-button.kanso-share-tab-btn {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    box-shadow: none;
-    outline-style: none;
-    color: @kanso_fg_muted;
-    padding: 6px 12px;
-    font-weight: 600;
-}
-
-button.kanso-share-tab-btn:hover {
-    background-color: @kanso_hover;
-    color: @kanso_fg;
-}
-
-button.kanso-share-tab-btn.active {
-    background-color: @kanso_active;
-    border-color: @kanso_accent;
-    color: @kanso_fg;
-}
-
 .kanso-share-arrangement-card {
     background-color: @kanso_bg_elevated;
     border: 1px solid @kanso_border;

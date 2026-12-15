@@ -4,20 +4,19 @@ Use the [global Kanso UI rules](../design-system.md) for current defaults.
 The [gallery spec](../../apps/kanso-studio/SPEC.md) gives the steps for each
 example. The original findings and screenshots below describe older builds.
 
-## Open decisions
+## Resolved decisions
 
-These choices affect more than one surface. The recommendations describe
-what to try next. Move each approved outcome to the global rules and remove
-its row here.
+All six cross-surface decisions from the initial Studio review have been
+approved and moved to the [global Kanso UI rules](../design-system.md):
 
-| Decision | Current behavior | Recommendation and trade-off |
-| --- | --- | --- |
-| Which date gets the solid accent? | The [inline picker](../../apps/kanso-studio/SPEC.md#specialized-inputs) fills the selection and outlines today. The [taskbar calendar](../../apps/kanso-calendar/SPEC.md) fills today and outlines the day being browsed. | Keep the distinction by purpose. A picker emphasizes the chosen value and the calendar emphasizes today. For a form with side effects, commit on day activation or Apply. A single treatment would make the two surfaces more alike but weaken one of those cues. |
-| Should information, success and warning have their own theme colors? | [Studio alerts](../../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) use local colors. Only urgency has shared status tokens. | Keep ordinary messages neutral with explicit icons and text. Add paired foreground and subtle fill roles in both themes when another app needs these distinctions. This avoids adding untested colors to translucent surfaces. |
-| Should all segmented controls use a sliding raised face? | [Tabs and segments](../../apps/kanso-studio/crates/kanso-studio-ui/src/tabs.rs) moves a face in a recessed track. The theme selector uses a simpler fill. | Keep the simple treatment as the fallback. Try the raised version for view switches with rapid input, right-to-left layouts and animations off before sharing it. |
-| Should interactive popups get independent blur? | A GTK3 menu can blur independently. Studio's Details panel inside a menu is read-only. An in-window popover can host editable controls but shares its parent surface. | Keep native menus for commands and popovers for interactive content. A separate focusable surface would need Wayfire checks for outside clicks, Escape, keyboard return and assistive technology. |
-| How transparent may dark glass become? | The user's opacity and wallpaper can leave muted text hard to read. A gallery backdrop cannot establish live contrast. | Preserve user control while measuring over bright and busy backgrounds in Wayfire. Prefer strengthening text or its local backing before imposing a global opacity floor. |
-| Should compact shell lists adopt the standard scrollbar allocation? | [Calendar](../../apps/kanso-calendar/crates/kanso-calendar-ui/src/style.rs) and [Notifications](../../apps/kanso-notifications/crates/kanso-notifications-ui/src/style.rs) use narrow overlay styles. [Switcher](../../apps/kanso-switcher/crates/kanso-switcher-ui/src/vertical.rs) reserves room to center its thumb at a fixed panel width. | Use the shared target for new work. Test the existing panels individually before changing their layout. Preserve the switcher's larger grab area and check for overlap with row actions and loss of usable width. |
+| Decision | Approved rule |
+| --- | --- |
+| Calendar accent | Keep the distinction by purpose: date pickers fill the selected date and outline today; the taskbar calendar fills today and outlines the browsed day. |
+| Semantic status colors | Keep only the user's accent and destructive/urgent color roles; ordinary information, success and warning messages stay neutral grayscale with explicit icons and copy. |
+| Segmented controls | Standardize on the raised sliding face in a recessed track (`kanso_ui::Segmented`), with arrow/RTL/Home/End navigation, rapid-switch retargeting and reduced-motion snapping. |
+| Independent popup blur | Keep native menus for commands and in-window popovers for interactive content. |
+| Minimum acrylic opacity | Preserve user-controlled opacity without imposing a global opacity floor; improve text or local backing where contrast needs help. |
+| Scrollbar dimensions | Enforce the global **4 px thumb inside a 14 px target** everywhere, removing compact and custom-width scrollbar overrides across Calendar, Notifications and Switcher. |
 
 ## Try it in three minutes
 
