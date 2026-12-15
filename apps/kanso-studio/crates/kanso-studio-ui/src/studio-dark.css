@@ -7,3 +7,36 @@
 .intruded .ku-indicator check, .intruded .ku-indicator radio {
     background-image: linear-gradient(155deg, alpha(white, 0.15), alpha(white, 0.23) 50%, alpha(white, 0.48));
 }
+
+/* Dark-mode slider experiment material adjustments */
+@define-color studio_slider_rail alpha(white, 0.13);
+@define-color studio_slider_min_face mix(@window_bg_color, white, 0.86);
+@define-color studio_slider_min_hover mix(@window_bg_color, white, 0.94);
+@define-color studio_slider_min_edge alpha(black, 0.46);
+@define-color studio_slider_glass_rail alpha(white, 0.06);
+@define-color studio_slider_glass_bg alpha(mix(@window_bg_color, white, 0.44), 0.56);
+@define-color studio_slider_glass_hover alpha(mix(@window_bg_color, white, 0.54), 0.66);
+@define-color studio_slider_glass_edge alpha(white, 0.36);
+@define-color studio_slider_glass_rim alpha(white, 0.60);
+@define-color studio_slider_acrylic_rail alpha(black, 0.28);
+@define-color studio_slider_acrylic_bg alpha(mix(@window_bg_color, white, 0.36), 0.76);
+@define-color studio_slider_acrylic_hover alpha(mix(@window_bg_color, white, 0.46), 0.84);
+@define-color studio_slider_acrylic_edge alpha(white, 0.32);
+@define-color studio_slider_acrylic_bevel alpha(white, 0.46);
+@define-color studio_slider_ring_rim mix(@kanso_fg, white, 0.12);
+@define-color studio_slider_ring_core alpha(@window_bg_color, 0.40);
+@define-color studio_slider_ring_hover alpha(white, 0.16);
+@define-color studio_slider_blade_rail alpha(black, 0.26);
+@define-color studio_slider_blade_bg mix(@window_bg_color, white, 0.84);
+@define-color studio_slider_blade_hover mix(@window_bg_color, white, 0.94);
+@define-color studio_slider_blade_edge alpha(black, 0.46);
+
+scale.ku-scale.horizontal.slider-glass trough {
+    box-shadow: inset 0 0 0 1px alpha(white, 0.12), inset 0 1px 2px alpha(black, 0.42);
+}
+scale.ku-scale.horizontal.slider-acrylic trough {
+    box-shadow: inset 0 0 0 1px alpha(white, 0.10);
+}
+scale.ku-scale.horizontal.slider-blade trough {
+    box-shadow: inset 0 1px 2px alpha(black, 0.48), inset 0 0 0 1px alpha(white, 0.08);
+}

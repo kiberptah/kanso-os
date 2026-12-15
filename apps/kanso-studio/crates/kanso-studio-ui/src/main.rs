@@ -11,6 +11,7 @@ mod navigation;
 mod pages;
 mod progress;
 mod settings;
+mod sliders;
 mod specialized;
 mod tabs;
 mod toggles;
@@ -115,6 +116,7 @@ const SECTIONS: &[(&str, &[Page])] = &[
                 "Gradients",
             ),
             ("toggles", "view-pin-symbolic", "Toggle buttons"),
+            ("sliders", "multimedia-equalizer-symbolic", "Sliders"),
             ("lab", "applications-development-symbolic", "CSS lab"),
         ],
     ),
@@ -569,7 +571,7 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 23);
+        assert_eq!(pages().count(), 24);
         let mut ids = std::collections::HashSet::new();
         for (page, _, _) in pages() {
             assert!(ids.insert(page), "duplicate page {page}");
@@ -930,6 +932,9 @@ mod tests {
             }
             if id == "toggles" {
                 toggles::verify(&view);
+            }
+            if id == "sliders" {
+                sliders::verify(&view);
             }
             if id == "feedback" {
                 feedback::verify(&view);

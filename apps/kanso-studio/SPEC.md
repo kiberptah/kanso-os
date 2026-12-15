@@ -88,7 +88,7 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 22 pages are grouped under Examples,
+Studio opens at Examples → Sound. The 24 pages are grouped under Examples,
 Foundations, Controls, Navigation, Surfaces and Experiments. Use the arrow
 keys across section boundaries. Headings are never selectable or Tab stops.
 The page IDs for Colors and spacing and Tabs and segments remain
@@ -484,3 +484,14 @@ across active, inactive, icon-only, and text-only buttons. Switch the `A`–`F`
 segmented selector in the pane header preview (defaulting to `F`) to inspect
 each treatment beside the shared `All apps` icon-only segmented control and a
 disabled checked toggle.
+
+## Sliders experiment
+
+Open `kanso-studio --page sliders` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. `A · Grooved knob · Current` renders the shared `ku-scale`
+baseline alongside five smaller, lighter local treatments: `B · Slim dot`,
+`C · Frosted glass`, `D · Acrylic pill`, `E · Clear lens`, and `F · Slim blade`.
+Switch the `A`–`F` segmented selector in the **In context** preview panel
+(defaulting to `C`) to evaluate each treatment across an interactive volume row
+with a live Mute toggle (`.ku-muted`), a center-marked Balance slider, and an
+unavailable disabled slider.
