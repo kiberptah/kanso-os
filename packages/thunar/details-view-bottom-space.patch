@@ -1,0 +1,64 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -218,6 +218,44 @@
+ 
+ 
+ 
++/* Give the native empty-space menu a target below the final row. Update
++ * the range after GtkTreeView measures its rows, before GtkScrolledWindow
++ * decides whether the list needs a scrollbar. */
++static void
++thunar_details_view_extend_scroll_range (GtkWidget     *tree_view,
++                                         GtkAllocation *allocation,
++                                         gpointer       user_data)
++{
++  GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (tree_view));
++  gdouble        page = gtk_adjustment_get_page_size (adjustment);
++  gint           height;
++
++  /* Both heights include the header. Short lists already have room. */
++  gtk_widget_get_preferred_height (tree_view, &height, NULL);
++  gtk_adjustment_set_upper (adjustment, page + MAX (0, height - allocation->height + 32));
++}
++
++
++
++static void
++thunar_details_view_size_allocate (GtkWidget     *widget,
++                                   GtkAllocation *allocation)
++{
++  GtkAdjustment *adjustment = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (widget));
++  gdouble        end = gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment);
++  gboolean       at_end = end > 0 && gtk_adjustment_get_value (adjustment) >= end;
++
++  GTK_WIDGET_CLASS (thunar_details_view_parent_class)->size_allocate (widget, allocation);
++
++  /* GtkTreeView clamps the offset to the last row during allocation.
++   * Keep the space visible when resizing a list scrolled to the end. */
++  if (at_end)
++    gtk_adjustment_set_value (adjustment, gtk_adjustment_get_upper (adjustment)
++                                          - gtk_adjustment_get_page_size (adjustment));
++}
++
++
++
+ static void
+ thunar_details_view_class_init (ThunarDetailsViewClass *klass)
+ {
+@@ -231,6 +269,7 @@
+   gobject_class->set_property = thunar_details_view_set_property;
+ 
+   gtkwidget_class = GTK_WIDGET_CLASS (klass);
++  gtkwidget_class->size_allocate = thunar_details_view_size_allocate;
+   gtkwidget_class->get_accessible = thunar_details_view_get_accessible;
+ 
+   thunarstandard_view_class = THUNAR_STANDARD_VIEW_CLASS (klass);
+@@ -316,6 +355,8 @@
+   g_signal_connect (G_OBJECT (details_view->tree_view), "select-cursor-row",
+                     G_CALLBACK (thunar_details_view_select_cursor_row), details_view);
+   gtk_container_add (GTK_CONTAINER (details_view), GTK_WIDGET (details_view->tree_view));
++  g_signal_connect_after (details_view->tree_view, "size-allocate",
++                          G_CALLBACK (thunar_details_view_extend_scroll_range), NULL);
+   gtk_widget_show (GTK_WIDGET (details_view->tree_view));
+ 
+   /* configure general aspects of the details view */

@@ -59,9 +59,11 @@
 #     current leftmost tab's exact position.
 #   - kanso-chooser.patch and kanso-*.c: a separate FileChooser portal mode
 #     using ThunarWindow, including native menus, views, jobs and previews.
+#   - details-view-bottom-space.patch: leave a scrollable background target
+#     below the last row in Details view, including the file chooser.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.32
+pkgrel=1.33
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -104,6 +106,7 @@ source=(
   'tab-bar-new-tab-button.patch'
   'tab-scroll-step-per-tab.patch'
   'kanso-chooser.patch'
+  'details-view-bottom-space.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -126,6 +129,7 @@ sha256sums=(
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
   '2724835e197fcf7b9e94aa8256f9dd63bde13002609a1dd560fcd3c2eae0f5bd'
+  '47560ab349ee1cf247a68637f2316a20c87b9f0add6b7b59b50d0f1af5f3baa2'
   '1432d7a4c642873981138e81b54b35274e1934439cad65dfd0c8c79543ca846f'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '61897b73bd78fb0a145db914411d98bd7c52dc1a98256b35503510fc7ad051dc'
@@ -149,6 +153,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/tab-bar-new-tab-button.patch"
   patch -Np1 -i "${srcdir}/tab-scroll-step-per-tab.patch"
   patch -Np1 -i "${srcdir}/kanso-chooser.patch"
+  patch -Np1 -i "${srcdir}/details-view-bottom-space.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
 }
 

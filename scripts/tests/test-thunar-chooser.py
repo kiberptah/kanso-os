@@ -70,7 +70,7 @@ def wait_for(what, condition):
     raise RuntimeError(f"Timed out waiting for {what}")
 
 
-def start_session():
+def start_session(thunar):
     os.environ.update(GDK_BACKEND="wayland", GIO_USE_VOLUME_MONITOR="unix")
     config = Path(os.environ["XDG_CONFIG_HOME"])
     skel = ROOT / "configs/skel/.config"
@@ -111,7 +111,6 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
 
     has_owner("org.a11y.atspi.Registry")
     Atspi.init()
-    thunar = Path(sys.argv[1]).absolute() if len(sys.argv) == 2 else "thunar"
     launch(thunar, "--kanso-portal", NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
     has_owner(BACKEND)
     # Restrict the real broker to this checkout's chooser, even before installation.
@@ -212,6 +211,39 @@ def enter(key="KEY_ENTER"):
         wayfire("stipc/feed_key", key=key, state=state)
 
 
+def test_list_bottom(window, last):
+    # Leave only a few rows visible, as in a small Save dialog.
+    view = wait_for("mapped list", lambda: views().get(window.get_name()))
+    geometry = dict(x=120, y=100, width=720, height=390)
+    wayfire("window-rules/configure-view", id=view["id"], geometry=geometry)
+    table = last
+    while table.get_role() == Atspi.Role.TABLE_CELL:
+        table = table.get_parent()
+    wait_for("small list", lambda: 0 < bounds(table).height < 320)
+    pane = table.get_parent()
+    bar = next(item for item in (pane.get_child_at_index(i) for i in range(pane.get_child_count()))
+               if item.get_role() == Atspi.Role.SCROLL_BAR and item.get_state_set().contains(Atspi.StateType.VERTICAL))
+    end = wait_for("scrollable list", lambda: Atspi.Value.get_maximum_value(bar))
+    Atspi.Value.set_current_value(bar, end)
+
+    def gap():
+        area, row = bounds(table), bounds(last)
+        return area.y <= row.y and area.y + area.height - row.y - row.height >= 32
+
+    wait_for("background below the last row", gap)
+    height = bounds(table).height
+    geometry["height"] += 40
+    wayfire("window-rules/configure-view", id=view["id"], geometry=geometry)
+    wait_for("resized list at the bottom", lambda: bounds(table).height > height and gap())
+    for target, blank, command in ((last, False, "Rename..."), (table, True, "Create Folder...")):
+        menu = right_click(window, target, blank)
+        assert find(menu, command), f"Missing {command} at the bottom of the list"
+        assert bool(find(menu, "Arrange Items")) == blank
+        for state in (True, False):
+            wayfire("stipc/feed_key", key="KEY_ESC", state=state)
+        wait_for("menu dismissed", lambda: not popup(window))
+
+
 def test_context_and_preview(window, child):
     # This request has no file filters or choices. There must be no view combo.
     assert not find(window, None, Atspi.Role.COMBO_BOX)
@@ -271,7 +303,8 @@ def test_highlight(folder):
 
 
 def run():
-    bus = start_session()
+    thunar = Path(sys.argv[1]).absolute() if len(sys.argv) == 2 else "thunar"
+    bus = start_session(thunar)
     desktop = Atspi.get_desktop(0)
     responses = {}
 
@@ -426,7 +459,22 @@ def run():
     click(window, "Cancel")
     assert wait_for("cancel", lambda: responses.get(other))[0] == 1
     assert closed not in responses, "Request.Close must not emit a Response"
-    print("PASS: Thunar portal, Wayland parent, menus, preview, live bookmarks and highlights, save, open, batch and cancel.")
+
+    for i in range(40):
+        (folder / f"sample-{i:02}.txt").touch()
+    handle, window = ask("SaveFile", "FullList", current_name=V("s", "draft.txt"))
+    last = wait_for("last row in Save", lambda: find(window, "sample-39.txt", Atspi.Role.TABLE_CELL))
+    test_list_bottom(window, last)
+    assert handle not in responses
+    click(window, "Cancel")
+    assert wait_for("close Save", lambda: responses.get(handle))[0] == 1
+    launch(thunar, folder, NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
+    last = wait_for("last row in Thunar", lambda: find(desktop, "sample-39.txt", Atspi.Role.TABLE_CELL))
+    window = last
+    while window.get_parent().get_role() != Atspi.Role.APPLICATION:
+        window = window.get_parent()
+    test_list_bottom(window, last)
+    print("PASS: Thunar portal, Wayland parent, menus in full lists, preview, live bookmarks and highlights, save, open, batch and cancel.")
 
 
 if __name__ == "__main__":

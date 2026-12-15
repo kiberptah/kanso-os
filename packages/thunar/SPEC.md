@@ -27,6 +27,11 @@ survive Cancel. Double-clicking a folder navigates into it. Double-clicking
 a file or pressing Enter in the listing confirms the selection for the
 caller. To launch a file explicitly, use its context menu.
 
+In Details view, scrolling to the end of a full list reveals 32 logical
+pixels of background below the last row in both Thunar and the chooser.
+Right-clicking there opens the current folder's menu. The gap stays visible
+when resizing at the bottom. Short lists use the space they already have.
+
 ## Routing and lifecycle
 
 * The Wayfire system default and the new-user template prefer
@@ -76,6 +81,8 @@ multi-selection, batch collisions and independent cancellation. It also
 checks saving with Enter after folder, Places and breadcrumb navigation,
 exercises the native menus, copies a file into a folder, verifies preview
 placement on maximize and restore, and closes a request during a menu.
+In small Save and file manager windows, it checks that the last item and
+the space below it open different menus after scrolling and resizing.
 
 For visual checks, use an isolated session in both Kanso themes. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the

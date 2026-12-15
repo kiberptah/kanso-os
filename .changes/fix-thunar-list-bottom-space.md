@@ -1,0 +1,1 @@
+- **Thunar** Scroll to the bottom of Details view to right-click the space below the last item, including in Open and Save dialogs.
