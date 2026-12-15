@@ -27,6 +27,10 @@ survive Cancel. Double-clicking a folder navigates into it. Double-clicking
 a file or pressing Enter in the listing confirms the selection for the
 caller. To launch a file explicitly, use its context menu.
 
+When a modal chooser opens Properties, the child dialog takes input until
+it closes. Closing Properties returns control to the same chooser without
+answering the request. Nonmodal choosers keep Properties nonmodal.
+
 In Details view, scrolling to the end of a full list reveals 32 logical
 pixels of background below the last row in both Thunar and the chooser.
 Right-clicking there opens the current folder's menu. The gap stays visible
@@ -83,6 +87,8 @@ exercises the native menus, copies a file into a folder, verifies preview
 placement on maximize and restore, and closes a request during a menu.
 In small Save and file manager windows, it checks that the last item and
 the space below it open different menus after scrolling and resizing.
+It also clicks the Highlight tab and Close button in file and folder
+Properties and checks that the Save dialog accepts clicks afterward.
 
 For visual checks, use an isolated session in both Kanso themes. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the

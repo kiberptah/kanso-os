@@ -206,6 +206,24 @@ def right_click(window, target, blank=False):
     return wait_for("context menu", lambda: popup(window))
 
 
+def left_click(window, target):
+    point_at(window, target)
+    wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
+
+
+def test_properties(window, name):
+    row = wait_for(name, lambda: find(window, name, Atspi.Role.TABLE_CELL))
+    click(right_click(window, row), "Properties...", Atspi.Role.MENU_ITEM)
+    title = f"{name} - Properties"
+    dialog = wait_for(title, lambda: find(window.get_parent(), title, Atspi.Role.DIALOG))
+    # AT-SPI actions can bypass GTK's input grab. Send actual pointer clicks.
+    tab = wait_for("Highlight tab", lambda: find(dialog, "Highlight", Atspi.Role.PAGE_TAB))
+    left_click(dialog, tab)
+    wait_for("click in Properties", lambda: tab.get_state_set().contains(Atspi.StateType.SELECTED))
+    left_click(dialog, find(dialog, "Close", Atspi.Role.BUTTON))
+    wait_for("Properties closed", lambda: title not in views())
+
+
 def enter(key="KEY_ENTER"):
     for state in (True, False):
         wayfire("stipc/feed_key", key=key, state=state)
@@ -342,13 +360,19 @@ def run():
     code, result = wait_for("Enter after a context menu", lambda: responses.get(handle))
     assert code == 0 and result["uris"] == [(folder / "notes.txt").as_uri()], result
 
+    handle, window = ask("SaveFile", "Inspect", current_name=V("s", "draft.txt"), modal=V("b", True))
+    test_properties(window, "notes.txt")
+    test_properties(window, child.name)
+    assert handle not in responses
+    left_click(window, find(window, "Cancel", Atspi.Role.BUTTON))
+    assert wait_for("Save accepts clicks after Properties", lambda: responses.get(handle))[0] == 1
+
     # Enter opens an explicitly selected folder, then saves in the displayed
     # directory without requiring a click back in the filename entry.
     for route in ("Folder", "Places", "Parent"):
         handle, window = ask("SaveFile", "Enter" + route, current_name=V("s", "draft.txt"))
         row = "Project samples" if route == "Places" else child.name
-        point_at(window, wait_for(row, lambda: find(window, row, Atspi.Role.TABLE_CELL)))
-        wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
+        left_click(window, wait_for(row, lambda: find(window, row, Atspi.Role.TABLE_CELL)))
         if route != "Places":
             enter()
         wait_for("entered folder", lambda: find(window, child.name, Atspi.Role.TOGGLE_BUTTON))

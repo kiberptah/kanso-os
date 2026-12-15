@@ -416,6 +416,18 @@
            else
              {
                /* add to our file list */
+@@ -2288,6 +2294,11 @@
+     {
+       dialog = thunar_properties_dialog_new (GTK_WINDOW (toplevel), THUNAR_PROPERTIES_DIALOG_SHOW_HIGHLIGHT);
+
++      /* A modal chooser otherwise keeps the GTK input grab while its
++       * transient Properties dialog is visible. */
++      if (kanso_chooser_mode && gtk_window_get_modal (GTK_WINDOW (toplevel)))
++        gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
++
+       /* check if no files are currently selected */
+       if (action_mgr->files_to_process == NULL)
+         {
 --- a/thunar/thunar-location-entry.c
 +++ b/thunar/thunar-location-entry.c
 @@ -23,6 +23,7 @@

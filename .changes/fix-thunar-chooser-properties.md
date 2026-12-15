@@ -1,0 +1,1 @@
+- **Thunar** File and folder Properties windows opened from Open and Save dialogs now respond to clicks.

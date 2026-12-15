@@ -63,7 +63,7 @@
 #     below the last row in Details view, including the file chooser.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.33
+pkgrel=1.34
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -128,7 +128,7 @@ sha256sums=(
   '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
-  '2724835e197fcf7b9e94aa8256f9dd63bde13002609a1dd560fcd3c2eae0f5bd'
+  '542fea5c70df43fc2d0fcd852485c22677d3b49c68d4f3c658b2ecf7c53d8973'
   '47560ab349ee1cf247a68637f2316a20c87b9f0add6b7b59b50d0f1af5f3baa2'
   '1432d7a4c642873981138e81b54b35274e1934439cad65dfd0c8c79543ca846f'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
