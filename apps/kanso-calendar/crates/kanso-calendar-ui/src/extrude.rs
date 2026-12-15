@@ -8,7 +8,7 @@ use kanso_calendar_core::taskbar::{AnchorGeometry, TaskbarEdge};
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const EXTRUDE_OPEN_MS: u64 = 170;
 pub const EXTRUDE_CLOSE_MS: u64 = 130;
@@ -105,6 +105,15 @@ pub fn content_alpha_for_progress(progress: f64) -> f64 {
     p * p
 }
 
+fn frame_interval_us(clock: &gtk::gdk::FrameClock, now_us: i64) -> i64 {
+    let (interval, _) = clock.refresh_info(now_us);
+    if interval > 0 {
+        interval.clamp(4_000, 16_667)
+    } else {
+        16_667
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnimPhase {
     IdleOpen,
@@ -121,8 +130,10 @@ struct AnimInner {
     progress: f64,
     start_progress: f64,
     target_progress: f64,
-    started_at: Option<Instant>,
-    duration: Duration,
+    awaiting_first_vsync: bool,
+    start_frame_us: Option<i64>,
+    initial_offset_us: i64,
+    duration_us: i64,
     tick_id: Option<gtk::TickCallbackId>,
     watchdog_id: Option<glib::SourceId>,
     on_done: Option<Box<dyn FnOnce(bool)>>,
@@ -154,8 +165,10 @@ impl ExtrudeAnimator {
             progress: 1.0,
             start_progress: 1.0,
             target_progress: 1.0,
-            started_at: None,
-            duration: Duration::from_millis(EXTRUDE_OPEN_MS),
+            awaiting_first_vsync: false,
+            start_frame_us: None,
+            initial_offset_us: 0,
+            duration_us: (EXTRUDE_OPEN_MS as i64) * 1_000,
             tick_id: None,
             watchdog_id: None,
             on_done: None,
@@ -249,7 +262,9 @@ impl ExtrudeAnimator {
         st.stop_timers();
         st.phase = AnimPhase::IdleOpen;
         st.progress = 1.0;
-        st.started_at = None;
+        st.awaiting_first_vsync = false;
+        st.start_frame_us = None;
+        st.initial_offset_us = 0;
         st.on_done = None;
     }
 
@@ -280,7 +295,9 @@ impl ExtrudeAnimator {
                 st.start_progress = final_p;
                 st.progress = final_p;
                 st.target_progress = final_p;
-                st.started_at = None;
+                st.awaiting_first_vsync = false;
+                st.start_frame_us = None;
+                st.initial_offset_us = 0;
                 st.on_done = None;
                 st.window.clone()
             };
@@ -326,46 +343,71 @@ impl ExtrudeAnimator {
             st.start_progress = start_p;
             st.progress = start_p;
             st.target_progress = target_p;
-            st.started_at = if st.window.is_mapped() {
-                Some(Instant::now())
-            } else {
-                None
-            };
-            st.duration = Duration::from_millis(dur_ms);
+            st.awaiting_first_vsync = opening && !st.window.is_mapped() && start_p <= 0.001;
+            st.start_frame_us = None;
+            st.initial_offset_us = 0;
+            st.duration_us = (dur_ms as i64).saturating_mul(1_000).max(1_000);
             st.on_done = on_done;
             (st.window.clone(), dur_ms)
         };
 
         let inner_tick = Rc::clone(&self.inner);
-        let tick_id = window.add_tick_callback(move |win, _| {
+        let tick_id = window.add_tick_callback(move |win, clock| {
+            let now_us = clock.frame_time();
+            let refresh_us = frame_interval_us(clock, now_us);
             let done_cb = {
                 let mut st = inner_tick.borrow_mut();
                 if st.phase == AnimPhase::IdleOpen {
                     st.tick_id = None;
                     return glib::ControlFlow::Break;
                 }
-                let started = *st.started_at.get_or_insert_with(Instant::now);
-                let elapsed = started.elapsed().as_secs_f64();
-                let dur = st.duration.as_secs_f64().max(0.001);
-                let t = (elapsed / dur).clamp(0.0, 1.0);
-                if t >= 1.0 {
-                    let opened = st.phase == AnimPhase::Opening;
-                    st.tick_id = None;
-                    if let Some(wd) = st.watchdog_id.take() {
-                        wd.remove();
-                    }
-                    st.progress = if opened { 1.0 } else { 0.0 };
-                    st.phase = AnimPhase::IdleOpen;
-                    st.started_at = None;
-                    win.queue_draw();
-                    Some((st.on_done.take(), opened))
-                } else {
+                if st.awaiting_first_vsync {
+                    // Initial map frame before the compositor delivers the first frame callback:
+                    // paint a subtle leading edge immediately instead of a blank frame, and defer
+                    // anchoring the animation clock until the first post-present VSync tick so
+                    // surface-map latency never eats the first 25-35% of the extrusion.
+                    st.awaiting_first_vsync = false;
+                    let seed_us = (refresh_us / 3).min(st.duration_us / 4).max(1_000);
+                    st.initial_offset_us = seed_us;
+                    let t = (seed_us as f64 / st.duration_us as f64).clamp(0.0, 1.0);
                     let eased = ease_out_cubic(t);
                     st.progress = (st.start_progress
                         + (st.target_progress - st.start_progress) * eased)
                         .clamp(0.0, 1.0);
                     win.queue_draw();
                     None
+                } else {
+                    let initial_offset_us = st.initial_offset_us;
+                    let start_us = *st.start_frame_us.get_or_insert_with(|| {
+                        if initial_offset_us > 0 {
+                            now_us.saturating_sub(initial_offset_us + refresh_us)
+                        } else {
+                            now_us.saturating_sub(refresh_us / 2)
+                        }
+                    });
+                    let elapsed_us = now_us.saturating_sub(start_us).max(0);
+                    let t = (elapsed_us as f64 / st.duration_us as f64).clamp(0.0, 1.0);
+                    if t >= 1.0 {
+                        let opened = st.phase == AnimPhase::Opening;
+                        st.tick_id = None;
+                        if let Some(wd) = st.watchdog_id.take() {
+                            wd.remove();
+                        }
+                        st.progress = if opened { 1.0 } else { 0.0 };
+                        st.phase = AnimPhase::IdleOpen;
+                        st.awaiting_first_vsync = false;
+                        st.start_frame_us = None;
+                        st.initial_offset_us = 0;
+                        win.queue_draw();
+                        Some((st.on_done.take(), opened))
+                    } else {
+                        let eased = ease_out_cubic(t);
+                        st.progress = (st.start_progress
+                            + (st.target_progress - st.start_progress) * eased)
+                            .clamp(0.0, 1.0);
+                        win.queue_draw();
+                        None
+                    }
                 }
             };
             if let Some((cb, opened)) = done_cb {
@@ -393,7 +435,9 @@ impl ExtrudeAnimator {
                         }
                         st.progress = if opened { 1.0 } else { 0.0 };
                         st.phase = AnimPhase::IdleOpen;
-                        st.started_at = None;
+                        st.awaiting_first_vsync = false;
+                        st.start_frame_us = None;
+                        st.initial_offset_us = 0;
                         st.window.queue_draw();
                         Some((st.on_done.take(), opened))
                     }
@@ -551,5 +595,21 @@ mod tests {
         let a50 = content_alpha_for_progress(0.5);
         let a75 = content_alpha_for_progress(0.75);
         assert!(0.0 < a25 && a25 < a50 && a50 < a75 && a75 < 1.0);
+    }
+
+    #[test]
+    fn ease_out_cubic_is_monotonic_and_clamped() {
+        assert_eq!(ease_out_cubic(-0.5), 0.0);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_out_cubic(1.5), 1.0);
+        let mut prev = 0.0;
+        for step in 1..=20 {
+            let t = f64::from(step) / 20.0;
+            let v = ease_out_cubic(t);
+            assert!(v > prev && v <= 1.0);
+            prev = v;
+        }
+        assert!(ease_out_cubic(0.1) > 0.25);
     }
 }

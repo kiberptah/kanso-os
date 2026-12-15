@@ -10,14 +10,15 @@
 //! - Smooth scale + crossfade transitions between Days, Months, and Years pickers
 //! - Zero steady-state CPU: the frame-clock tick callback runs strictly while animating.
 
-use gtk::cairo::{Context, LinearGradient, Operator};
+use gtk::cairo::{Context, Format, ImageSurface, LinearGradient, Operator};
 use gtk::gdk::{Cursor, EventMask, EventScroll, EventType, InputSource, ScrollDirection, RGBA};
 use gtk::glib::{self, ControlFlow, SourceId};
 use gtk::pango::{
-    AttrColor, AttrFontFeatures, AttrInt, AttrList, FontDescription, Weight, SCALE as PANGO_SCALE,
+    AttrColor, AttrFontFeatures, AttrInt, AttrList, FontDescription, Layout, Weight,
+    SCALE as PANGO_SCALE,
 };
 use gtk::prelude::*;
-use gtk::{DrawingArea, StateFlags, TickCallbackId};
+use gtk::{DrawingArea, StateFlags, StyleContext, TickCallbackId};
 use kanso_calendar_core::calendar::{step_month, CalendarLocaleNames, CivilDate};
 use kanso_calendar_core::calendar_view::{
     clamped_glide_start, date_for_week_col, ease_out_cubic, ease_out_quart, month_anchor_week,
@@ -89,8 +90,69 @@ struct CanvasPalette {
     is_light: bool,
 }
 
-type HeaderChangeCb = Box<dyn Fn(i32, u8, CalendarZoom)>;
-type DateSelectCb = Box<dyn Fn(CivilDate, bool)>;
+type HeaderChangeCb = Rc<dyn Fn(i32, u8, CalendarZoom)>;
+type DateSelectCb = Rc<dyn Fn(CivilDate, bool)>;
+
+struct CanvasStyleCache {
+    palette: CanvasPalette,
+    base_font: FontDescription,
+    layout: Layout,
+    scaled_fonts: Vec<(u16, Weight, FontDescription)>,
+    last_font_key: Option<(u16, Weight)>,
+}
+
+impl CanvasStyleCache {
+    fn new(area: &DrawingArea) -> Self {
+        let ctx = area.style_context();
+        let palette = resolve_palette(area);
+        let base_font = ctx.font(StateFlags::NORMAL);
+        let layout = area.create_pango_layout(None);
+        Self {
+            palette,
+            base_font,
+            layout,
+            scaled_fonts: Vec::with_capacity(8),
+            last_font_key: None,
+        }
+    }
+
+    fn set_layout_text_and_font(&mut self, text: &str, size_scale: f64, weight: Weight) {
+        self.layout.set_text(text);
+        let scale_milli = (size_scale * 1000.0).round().clamp(1.0, 65000.0) as u16;
+        let key = (scale_milli, weight);
+        if self.last_font_key == Some(key) {
+            return;
+        }
+        let idx = if let Some(pos) = self
+            .scaled_fonts
+            .iter()
+            .position(|(s, w, _)| *s == scale_milli && *w == weight)
+        {
+            pos
+        } else {
+            let mut desc = self.base_font.clone();
+            let base_sz = if desc.size() > 0 {
+                f64::from(desc.size())
+            } else {
+                13.0 * f64::from(PANGO_SCALE)
+            };
+            let scaled_sz = (base_sz * size_scale)
+                .round()
+                .max(6.0 * f64::from(PANGO_SCALE)) as i32;
+            if desc.is_size_absolute() {
+                desc.set_absolute_size(f64::from(scaled_sz));
+            } else {
+                desc.set_size(scaled_sz);
+            }
+            desc.set_weight(weight);
+            self.scaled_fonts.push((scale_milli, weight, desc));
+            self.scaled_fonts.len() - 1
+        };
+        self.layout
+            .set_font_description(Some(&self.scaled_fonts[idx].2));
+        self.last_font_key = Some(key);
+    }
+}
 
 struct CanvasInner {
     area: DrawingArea,
@@ -127,6 +189,9 @@ struct CanvasInner {
 
     // Cached last emitted header tuple to avoid redundant UI label updates
     last_emitted_header: (i32, u8, CalendarZoom),
+
+    // Cached palette, scaled font descriptions & reusable Pango layout (invalidated on style-updated)
+    style_cache: Option<CanvasStyleCache>,
 
     on_header_change: Option<HeaderChangeCb>,
     on_date_select: Option<DateSelectCb>,
@@ -287,6 +352,7 @@ impl CalendarCanvas {
             hover_year: None,
             pointer_cursor_active: false,
             last_emitted_header: (today.year, today.month, CalendarZoom::Days),
+            style_cache: None,
             on_header_change: None,
             on_date_select: None,
         }));
@@ -295,12 +361,24 @@ impl CalendarCanvas {
             inner: Rc::clone(&inner),
         };
 
+        // Invalidate cached palette/fonts when theme, CSS tokens, or font size change.
+        {
+            let inner_style = Rc::clone(&inner);
+            area.connect_style_updated(move |_| {
+                if let Ok(mut st) = inner_style.try_borrow_mut() {
+                    st.style_cache = None;
+                }
+            });
+        }
+
         // Cairo render signal
         {
             let inner_draw = Rc::clone(&inner);
             area.connect_draw(move |da, cr| {
-                if let Ok(st) = inner_draw.try_borrow() {
-                    draw_canvas(da, cr, &st);
+                if let Ok(mut st) = inner_draw.try_borrow_mut() {
+                    let w = f64::from(da.allocated_width());
+                    let h = f64::from(da.allocated_height());
+                    draw_canvas_sized(da, cr, &mut st, w, h);
                 }
                 glib::Propagation::Stop
             });
@@ -385,8 +463,95 @@ impl CalendarCanvas {
         S: Fn(CivilDate, bool) + 'static,
     {
         let mut st = self.inner.borrow_mut();
-        st.on_header_change = Some(Box::new(on_header_change));
-        st.on_date_select = Some(Box::new(on_date_select));
+        st.on_header_change = Some(Rc::new(on_header_change));
+        st.on_date_select = Some(Rc::new(on_date_select));
+    }
+
+    pub fn invalidate_style_cache(&self) {
+        self.inner.borrow_mut().style_cache = None;
+    }
+
+    /// Pre-warms Pango/FreeType/Cairo font faces and glyph bitmaps into an offscreen surface
+    /// at daemon startup so the very first flyout open never stalls mid-extrusion.
+    pub fn warm_up(&self, width: i32, height: i32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        let Ok(mut st) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        let area = st.area.clone();
+        let scale = area.scale_factor().max(1);
+        let Ok(surface) = ImageSurface::create(Format::ARgb32, w * scale, h * scale) else {
+            return;
+        };
+        surface.set_device_scale(f64::from(scale), f64::from(scale));
+        let Ok(cr) = Context::new(&surface) else {
+            return;
+        };
+        if let Some(opts) = area.screen().and_then(|s| s.font_options()) {
+            cr.set_font_options(&opts);
+        }
+        // Pre-populate Cairo's scaled-font glyph cache grouped by weight BEFORE drawing the
+        // grid so variable fonts (e.g. Google Sans VF) only configure each weight axis once
+        // instead of re-parsing gvar tables across weekday/weekend weight transitions.
+        let ctx = area.style_context();
+        let mut cache = st
+            .style_cache
+            .take()
+            .unwrap_or_else(|| CanvasStyleCache::new(&area));
+        let palette = cache.palette;
+        let box_rect = CanvasRect {
+            x: 0.0,
+            y: 0.0,
+            w: f64::from(w),
+            h: 32.0,
+        };
+        for (scale_f, weight, sample, tnum) in [
+            (0.98, Weight::Normal, "0123456789", true),
+            (0.98, Weight::Medium, "0123456789", true),
+            (0.98, Weight::Bold, "0123456789", true),
+            (0.76, Weight::Semibold, "MoTuWeThFrSaSu", false),
+            (0.76, Weight::Bold, "MoTuWeThFrSaSu", false),
+            (0.68, Weight::Normal, "0123456789W", true),
+            (0.68, Weight::Semibold, "0123456789W", true),
+            (
+                0.94,
+                Weight::Normal,
+                "JanFebMarAprMayJunJulAugSepOctNovDec0123456789",
+                true,
+            ),
+            (
+                0.94,
+                Weight::Semibold,
+                "JanFebMarAprMayJunJulAugSepOctNovDec0123456789",
+                true,
+            ),
+            (
+                0.94,
+                Weight::Bold,
+                "JanFebMarAprMayJunJulAugSepOctNovDec0123456789",
+                true,
+            ),
+        ] {
+            draw_centered_text(
+                &ctx, &cr, sample, box_rect, &mut cache, scale_f, weight, palette.fg, 1.0, tnum,
+            );
+        }
+        st.style_cache = Some(cache);
+        draw_canvas_sized(&area, &cr, &mut st, f64::from(w), f64::from(h));
+    }
+
+    pub fn is_resting_on(&self, today: CivilDate) -> bool {
+        let st = self.inner.borrow();
+        let target_row =
+            month_anchor_week(today.year, today.month, st.week_starts_on_sunday) as f64;
+        !st.is_animating()
+            && st.zoom == CalendarZoom::Days
+            && st.today == today
+            && st.selected_date == today
+            && st.view_year == today.year
+            && st.view_month == today.month
+            && (st.scroll_row - target_row).abs() < 1e-4
     }
 
     pub fn zoom(&self) -> CalendarZoom {
@@ -913,7 +1078,7 @@ impl CalendarCanvas {
         self.emit_header_if_changed(false);
     }
 
-    fn handle_click(&self, x: f64, y: f64, is_double: bool) {
+    pub(crate) fn handle_click(&self, x: f64, y: f64, is_double: bool) {
         enum Action {
             None,
             PickDate(CivilDate, bool),
@@ -968,10 +1133,10 @@ impl CalendarCanvas {
                 } else {
                     self.inner.borrow().area.queue_draw();
                 }
-                let cb_rc = Rc::clone(&self.inner);
-                // Invoke callback outside mutable borrow.
-                let st = cb_rc.borrow();
-                if let Some(cb) = st.on_date_select.as_ref() {
+                let cb = self.inner.borrow().on_date_select.clone();
+                // Invoke callback with zero RefCell borrows held so callbacks may call
+                // `sync_dates` / `glide_to_month` re-entrantly without panicking.
+                if let Some(cb) = cb {
                     cb(date, open_plans);
                 }
             }
@@ -1070,8 +1235,8 @@ impl CalendarCanvas {
             st.last_emitted_header = tup;
             tup
         };
-        let st = self.inner.borrow();
-        if let Some(cb) = st.on_header_change.as_ref() {
+        let cb = self.inner.borrow().on_header_change.clone();
+        if let Some(cb) = cb {
             cb(next.0, next.1, next.2);
         }
     }
@@ -1159,17 +1324,18 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
     }
 }
 
-fn draw_canvas(area: &DrawingArea, cr: &Context, st: &CanvasInner) {
-    let w = f64::from(area.allocated_width());
-    let h = f64::from(area.allocated_height());
+fn draw_canvas_sized(area: &DrawingArea, cr: &Context, st: &mut CanvasInner, w: f64, h: f64) {
     if w <= 2.0 || h <= 2.0 {
         return;
     }
 
-    let palette = resolve_palette(area);
+    let mut cache = st
+        .style_cache
+        .take()
+        .unwrap_or_else(|| CanvasStyleCache::new(area));
+    let palette = cache.palette;
     let metrics = CalendarCanvasMetrics::new(w, h, st.show_week_numbers);
     let ctx = area.style_context();
-    let base_font = ctx.font(StateFlags::NORMAL);
 
     if let Some(anim) = st.zoom_anim {
         let t = (anim.started_at.elapsed().as_secs_f64() / anim.duration.as_secs_f64().max(0.001))
@@ -1200,11 +1366,12 @@ fn draw_canvas(area: &DrawingArea, cr: &Context, st: &CanvasInner) {
             apply_center_scale(cr, w, h, out_scale);
             draw_zoom_layer(
                 area,
+                &ctx,
                 cr,
                 st,
                 &metrics,
                 &palette,
-                &base_font,
+                &mut cache,
                 anim.from_zoom,
                 anim.from_year,
                 anim.from_month,
@@ -1223,11 +1390,12 @@ fn draw_canvas(area: &DrawingArea, cr: &Context, st: &CanvasInner) {
             apply_center_scale(cr, w, h, in_scale);
             draw_zoom_layer(
                 area,
+                &ctx,
                 cr,
                 st,
                 &metrics,
                 &palette,
-                &base_font,
+                &mut cache,
                 anim.to_zoom,
                 st.view_year,
                 st.view_month,
@@ -1238,32 +1406,36 @@ fn draw_canvas(area: &DrawingArea, cr: &Context, st: &CanvasInner) {
             let _ = cr.paint_with_alpha(e);
             let _ = cr.restore();
         }
+        st.style_cache = Some(cache);
         return;
     }
 
     draw_zoom_layer(
         area,
+        &ctx,
         cr,
         st,
         &metrics,
         &palette,
-        &base_font,
+        &mut cache,
         st.zoom,
         st.view_year,
         st.view_month,
         st.scroll_row,
         true,
     );
+    st.style_cache = Some(cache);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_zoom_layer(
     area: &DrawingArea,
+    ctx: &StyleContext,
     cr: &Context,
     st: &CanvasInner,
     metrics: &CalendarCanvasMetrics,
     palette: &CanvasPalette,
-    base_font: &FontDescription,
+    cache: &mut CanvasStyleCache,
     zoom: CalendarZoom,
     view_year: i32,
     view_month: u8,
@@ -1274,11 +1446,12 @@ fn draw_zoom_layer(
         CalendarZoom::Days => {
             draw_days_view(
                 area,
+                ctx,
                 cr,
                 st,
                 metrics,
                 palette,
-                base_font,
+                cache,
                 scroll_row,
                 interactive,
             );
@@ -1286,11 +1459,12 @@ fn draw_zoom_layer(
         CalendarZoom::Months | CalendarZoom::Years => {
             draw_picker_view(
                 area,
+                ctx,
                 cr,
                 st,
                 metrics,
                 palette,
-                base_font,
+                cache,
                 zoom,
                 view_year,
                 view_month,
@@ -1303,11 +1477,12 @@ fn draw_zoom_layer(
 #[allow(clippy::too_many_arguments)]
 fn draw_days_view(
     area: &DrawingArea,
+    ctx: &StyleContext,
     cr: &Context,
     st: &CanvasInner,
     metrics: &CalendarCanvasMetrics,
     palette: &CanvasPalette,
-    base_font: &FontDescription,
+    cache: &mut CanvasStyleCache,
     scroll_row: f64,
     interactive: bool,
 ) {
@@ -1319,7 +1494,7 @@ fn draw_days_view(
     // 1. Borderless Sticky Weekday Header Bar
     if metrics.show_week_numbers {
         draw_centered_text(
-            area,
+            ctx,
             cr,
             "W",
             CanvasRect {
@@ -1328,7 +1503,7 @@ fn draw_days_view(
                 w: metrics.wk_col_w,
                 h: metrics.header_h,
             },
-            base_font,
+            cache,
             0.68,
             Weight::Semibold,
             palette.fg_muted,
@@ -1354,7 +1529,7 @@ fn draw_days_view(
             (palette.fg_muted, 0.80, Weight::Semibold)
         };
         draw_centered_text(
-            area,
+            ctx,
             cr,
             wd,
             CanvasRect {
@@ -1363,7 +1538,7 @@ fn draw_days_view(
                 w: metrics.col_w,
                 h: metrics.header_h,
             },
-            base_font,
+            cache,
             0.76,
             weight,
             color,
@@ -1417,17 +1592,19 @@ fn draw_days_view(
             } else {
                 (palette.fg_muted, 0.40, Weight::Normal)
             };
+            let mut wk_buf = [0u8; 3];
+            let wk_text = format_small_u8(iso_wk, &mut wk_buf);
             draw_centered_text(
-                area,
+                ctx,
                 cr,
-                &iso_wk.to_string(),
+                wk_text,
                 CanvasRect {
                     x: 0.0,
                     y: row_top,
                     w: metrics.wk_col_w,
                     h: metrics.row_h,
                 },
-                base_font,
+                cache,
                 0.68,
                 wk_weight,
                 wk_color,
@@ -1523,17 +1700,19 @@ fn draw_days_view(
             };
 
             let num_y_shift = if plan_dots > 0 { -2.0 } else { 0.0 };
+            let mut day_buf = [0u8; 3];
+            let day_text = format_small_u8(date.day, &mut day_buf);
             draw_centered_text(
-                area,
+                ctx,
                 cr,
-                &date.day.to_string(),
+                day_text,
                 CanvasRect {
                     x: pill.x,
                     y: pill.y + num_y_shift,
                     w: pill.w,
                     h: pill.h,
                 },
-                base_font,
+                cache,
                 0.98,
                 weight,
                 text_color,
@@ -1656,11 +1835,12 @@ fn draw_month_boundary_contours(
 #[allow(clippy::too_many_arguments)]
 fn draw_picker_view(
     area: &DrawingArea,
+    ctx: &StyleContext,
     cr: &Context,
     st: &CanvasInner,
     metrics: &CalendarCanvasMetrics,
     palette: &CanvasPalette,
-    base_font: &FontDescription,
+    cache: &mut CanvasStyleCache,
     zoom: CalendarZoom,
     view_year: i32,
     view_month: u8,
@@ -1683,11 +1863,12 @@ fn draw_picker_view(
             cr.translate(0.0, -anim.direction * travel * e);
             draw_picker_grid(
                 area,
+                ctx,
                 cr,
                 st,
                 metrics,
                 palette,
-                base_font,
+                cache,
                 zoom,
                 anim.from_year,
                 view_month,
@@ -1705,11 +1886,12 @@ fn draw_picker_view(
             cr.translate(0.0, anim.direction * travel * (1.0 - e));
             draw_picker_grid(
                 area,
+                ctx,
                 cr,
                 st,
                 metrics,
                 palette,
-                base_font,
+                cache,
                 zoom,
                 view_year,
                 view_month,
@@ -1726,11 +1908,12 @@ fn draw_picker_view(
 
     draw_picker_grid(
         area,
+        ctx,
         cr,
         st,
         metrics,
         palette,
-        base_font,
+        cache,
         zoom,
         view_year,
         view_month,
@@ -1741,11 +1924,12 @@ fn draw_picker_view(
 #[allow(clippy::too_many_arguments)]
 fn draw_picker_grid(
     area: &DrawingArea,
+    ctx: &StyleContext,
     cr: &Context,
     st: &CanvasInner,
     metrics: &CalendarCanvasMetrics,
     palette: &CanvasPalette,
-    base_font: &FontDescription,
+    cache: &mut CanvasStyleCache,
     zoom: CalendarZoom,
     view_year: i32,
     view_month: u8,
@@ -1841,7 +2025,7 @@ fn draw_picker_grid(
         };
         let y_shift = if has_plans { -2.5 } else { 0.0 };
         draw_centered_text(
-            area,
+            ctx,
             cr,
             &label,
             CanvasRect {
@@ -1850,7 +2034,7 @@ fn draw_picker_grid(
                 w: rect.w,
                 h: rect.h,
             },
-            base_font,
+            cache,
             0.94,
             weight,
             text_col,
@@ -1931,13 +2115,29 @@ fn rgba_u16(c: f64) -> u16 {
     (c.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
+fn format_small_u8(val: u8, buf: &mut [u8; 3]) -> &str {
+    if val >= 100 {
+        buf[0] = b'0' + (val / 100);
+        buf[1] = b'0' + ((val / 10) % 10);
+        buf[2] = b'0' + (val % 10);
+        std::str::from_utf8(buf).unwrap_or("0")
+    } else if val >= 10 {
+        buf[0] = b'0' + (val / 10);
+        buf[1] = b'0' + (val % 10);
+        std::str::from_utf8(&buf[..2]).unwrap_or("0")
+    } else {
+        buf[0] = b'0' + val;
+        std::str::from_utf8(&buf[..1]).unwrap_or("0")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_centered_text(
-    area: &DrawingArea,
+    ctx: &StyleContext,
     cr: &Context,
     text: &str,
     rect: CanvasRect,
-    base_font: &FontDescription,
+    cache: &mut CanvasStyleCache,
     size_scale: f64,
     weight: Weight,
     color: RGBA,
@@ -1949,23 +2149,8 @@ fn draw_centered_text(
         return;
     }
 
-    let layout = area.create_pango_layout(Some(text));
-    let mut desc = base_font.clone();
-    let base_sz = if desc.size() > 0 {
-        f64::from(desc.size())
-    } else {
-        13.0 * f64::from(PANGO_SCALE)
-    };
-    let scaled_sz = (base_sz * size_scale)
-        .round()
-        .max(6.0 * f64::from(PANGO_SCALE)) as i32;
-    if desc.is_size_absolute() {
-        desc.set_absolute_size(f64::from(scaled_sz));
-    } else {
-        desc.set_size(scaled_sz);
-    }
-    desc.set_weight(weight);
-    layout.set_font_description(Some(&desc));
+    cache.set_layout_text_and_font(text, size_scale, weight);
+    let layout = &cache.layout;
 
     let attrs = AttrList::new();
     attrs.insert(AttrColor::new_foreground(
@@ -1988,6 +2173,20 @@ fn draw_centered_text(
         w: f64::from(ink.width()),
         h: f64::from(ink.height()),
     });
-    let ctx = area.style_context();
-    gtk::render_layout(&ctx, cr, tx, ty, &layout);
+    gtk::render_layout(ctx, cr, tx.round(), ty.round(), layout);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_small_u8;
+
+    #[test]
+    fn format_small_u8_handles_one_two_and_three_digits() {
+        let mut buf = [0u8; 3];
+        assert_eq!(format_small_u8(0, &mut buf), "0");
+        assert_eq!(format_small_u8(7, &mut buf), "7");
+        assert_eq!(format_small_u8(31, &mut buf), "31");
+        assert_eq!(format_small_u8(53, &mut buf), "53");
+        assert_eq!(format_small_u8(128, &mut buf), "128");
+    }
 }
