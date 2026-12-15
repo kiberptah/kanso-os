@@ -1,0 +1,1 @@
+- Added variant `F · Keycap in well` (`toggle-well` / `.toggle-well-host`) to `kanso-studio`'s `Toggle buttons` experiment (`--page toggles`), pairing Option D's raised top-lit keycap with an intruded `Segmented`-style recessed well background.

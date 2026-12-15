@@ -2,7 +2,7 @@
 use gtk::prelude::*;
 use kanso_ui::{Action::Quiet, *};
 
-const VARIANTS: [(&str, &str, &str, &str); 5] = [
+const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
         "A · Current",
@@ -33,7 +33,24 @@ const VARIANTS: [(&str, &str, &str, &str); 5] = [
         "Subtle chip off; flips to solid accent when on",
         "toggle-solid",
     ),
+    (
+        "F",
+        "F · Keycap in well",
+        "Option D keycap seated inside an intruded Segmented well",
+        "toggle-well",
+    ),
 ];
+
+fn wrap_toggle(btn: &gtk::ToggleButton, variant: &str) -> gtk::Box {
+    let host = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    host.set_halign(gtk::Align::Center);
+    host.set_valign(gtk::Align::Center);
+    if variant == "toggle-well" {
+        host.style_context().add_class("toggle-well-host");
+    }
+    host.add(btn);
+    host
+}
 
 fn icon_label_toggle(symbol: &str, text: &str, active: bool, variant: &str) -> gtk::ToggleButton {
     let btn = action_button(gtk::ToggleButton::new(), Quiet);
@@ -95,14 +112,14 @@ fn text_only_toggle(text: &str, active: bool, variant: &str) -> gtk::ToggleButto
 }
 
 pub fn page() -> gtk::Box {
-    let page = column(18);
+    let page = column(14);
     page.add(&supporting(
-        "Compare five compact toolbar toggle treatments across active, inactive, icon-only, and text controls. Click or press Space to toggle.",
+        "Compare six compact toolbar toggle treatments across active, inactive, icon-only, and text controls. Click or press Space to toggle.",
     ));
 
     let matrix = gtk::Grid::new();
     matrix.set_column_spacing(14);
-    matrix.set_row_spacing(8);
+    matrix.set_row_spacing(6);
 
     for (col, heading) in [
         (0, "Treatment"),
@@ -132,29 +149,33 @@ pub fn page() -> gtk::Box {
 
         let on = icon_label_toggle("view-grid-symbolic", "Grid", true, class);
         on.set_tooltip_text(Some("Grid snapping enabled"));
-        matrix.attach(&on, 1, row_idx, 1, 1);
+        matrix.attach(&wrap_toggle(&on, class), 1, row_idx, 1, 1);
 
         let off = icon_label_toggle("view-grid-symbolic", "Grid", false, class);
         off.set_tooltip_text(Some("Grid snapping disabled"));
-        matrix.attach(&off, 2, row_idx, 1, 1);
+        matrix.attach(&wrap_toggle(&off, class), 2, row_idx, 1, 1);
 
         let pin = icon_only_toggle("view-pin-symbolic", "Pin", true, class);
-        matrix.attach(&pin, 3, row_idx, 1, 1);
+        matrix.attach(&wrap_toggle(&pin, class), 3, row_idx, 1, 1);
 
         let snap = text_only_toggle("Snap", true, class);
         snap.set_tooltip_text(Some("Snap items"));
-        matrix.attach(&snap, 4, row_idx, 1, 1);
+        matrix.attach(&wrap_toggle(&snap, class), 4, row_idx, 1, 1);
     }
     page.add(&matrix);
 
     // Live context bar matching the Launcher header (All apps icon-only Segmented | Pinned Grid toggle).
-    let preview = styled(column(12), "ku-panel toggles-preview");
+    let preview = styled(column(10), "ku-panel toggles-preview");
     let top = row();
     let title = label("In a pane header", "kanso-heading");
     title.set_valign(gtk::Align::Center);
     top.pack_start(&title, true, true, 0);
 
-    let selector = Segmented::new(&["A", "B", "C", "D", "E"], 0).compact();
+    let selector = Segmented::new(&["A", "B", "C", "D", "E", "F"], 0).compact();
+    selector
+        .widget()
+        .style_context()
+        .add_class("toggles-picker");
     selector.widget().set_valign(gtk::Align::Center);
     top.add(selector.widget());
     preview.add(&top);
@@ -190,33 +211,51 @@ pub fn page() -> gtk::Box {
     right.set_hexpand(true);
     let pinned_title = category::group("Pinned");
     pinned_title.set_valign(gtk::Align::Center);
+
     let live_grid = icon_label_toggle("view-grid-symbolic", "Grid", true, VARIANTS[0].3);
     live_grid.style_context().add_class("toggles-live-grid");
     live_grid.set_tooltip_text(Some("Snap pinned tiles to grid"));
+    let live_grid_host = wrap_toggle(&live_grid, VARIANTS[0].3);
+
     let live_pin = icon_only_toggle("view-pin-symbolic", "Keep pinned", false, VARIANTS[0].3);
     live_pin.style_context().add_class("toggles-live-pin");
+    let live_pin_host = wrap_toggle(&live_pin, VARIANTS[0].3);
+
     let live_disabled = icon_label_toggle("view-grid-symbolic", "Locked", true, VARIANTS[0].3);
     live_disabled
         .style_context()
         .add_class("toggles-live-disabled");
     live_disabled.set_sensitive(false);
+    let live_disabled_host = wrap_toggle(&live_disabled, VARIANTS[0].3);
+
     right.pack_start(&pinned_title, true, true, 0);
-    right.pack_end(&live_disabled, false, false, 0);
-    right.pack_end(&live_pin, false, false, 0);
-    right.pack_end(&live_grid, false, false, 0);
+    right.pack_end(&live_disabled_host, false, false, 0);
+    right.pack_end(&live_pin_host, false, false, 0);
+    right.pack_end(&live_grid_host, false, false, 0);
     bar.pack_start(&styled(right, "toggles-pane"), true, true, 0);
 
     preview.add(&bar);
 
-    let targets = [live_grid, live_pin, live_disabled];
+    let targets = [
+        (live_grid, live_grid_host),
+        (live_pin, live_pin_host),
+        (live_disabled, live_disabled_host),
+    ];
     selector.connect_changed(move |index| {
         let next = VARIANTS[index].3;
-        for btn in &targets {
+        let is_well = next == "toggle-well";
+        for (btn, host) in &targets {
             let style = btn.style_context();
             for &(_, _, _, class) in &VARIANTS {
                 style.remove_class(class);
             }
             style.add_class(next);
+            let host_style = host.style_context();
+            if is_well {
+                host_style.add_class("toggle-well-host");
+            } else {
+                host_style.remove_class("toggle-well-host");
+            }
         }
     });
 
@@ -248,21 +287,30 @@ pub fn verify(view: &gtk::ScrolledWindow) {
         .iter()
         .find(|b| b.style_context().has_class("toggles-live-grid"))
         .expect("live preview Grid toggle must exist");
+    let live_host = live
+        .parent()
+        .expect("live preview Grid toggle must sit inside a host box");
     assert!(live.style_context().has_class("toggle-current"));
+    assert!(!live_host.style_context().has_class("toggle-well-host"));
 
     let radios = crate::find::<gtk::RadioButton>(view.upcast_ref());
-    let pick_b = radios
-        .iter()
-        .find(|r| r.label().as_deref() == Some("B"))
-        .expect("variant B selector must exist");
-    pick_b.set_active(true);
-    assert!(live.style_context().has_class("toggle-tab"));
-    assert!(!live.style_context().has_class("toggle-current"));
+    let pick = |label: &str| {
+        radios
+            .iter()
+            .find(|r| r.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("variant {label} selector must exist"))
+            .set_active(true);
+    };
 
-    let pick_a = radios
-        .iter()
-        .find(|r| r.label().as_deref() == Some("A"))
-        .expect("variant A selector must exist");
-    pick_a.set_active(true);
+    pick("B");
+    assert!(live.style_context().has_class("toggle-tab"));
+    assert!(!live_host.style_context().has_class("toggle-well-host"));
+
+    pick("F");
+    assert!(live.style_context().has_class("toggle-well"));
+    assert!(live_host.style_context().has_class("toggle-well-host"));
+
+    pick("A");
     assert!(live.style_context().has_class("toggle-current"));
+    assert!(!live_host.style_context().has_class("toggle-well-host"));
 }
