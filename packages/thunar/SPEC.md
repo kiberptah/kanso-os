@@ -15,6 +15,9 @@ that request. Manage bookmarks and highlights in the file manager. The
 chooser omits tabs, context menus, file launching and file management
 actions except explicit folder creation.
 
+Search sits between Forward and the current path. The bottom row groups
+New Folder, Cancel and the caller's primary action in that order.
+
 ## Routing and lifecycle
 
 * The Wayfire system default and the new-user template prefer

@@ -62,7 +62,7 @@
 #     with the native shortcuts pane, history, file model and cell renderers.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.29
+pkgrel=1.30
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -127,7 +127,7 @@ sha256sums=(
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
   '61df84f3eac37400ee7edaffe0037f1da5e0d8ef42e5528ed93e1e32b3c9a708'
-  'f1b6e90eeb3c6443378981205d49367170abc355ccc3d37b271921a1f5a03900'
+  '6bc9e701abd6ab0169d20162fb9588c7ab15b85f16143fa56a9431fcc931837a'
   '372d6d17fd5a2c57cd02491708c81b44b9e35eb3df06b0468677381506011c03'
   '88579485a7ab98a580a7932ea68537832edb298d7dc04e3afacd0483bd59be5c'
   'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'

@@ -932,6 +932,7 @@ toolbar (Chooser *c)
   tool (bar, "go-home-symbolic", _("Home"), G_CALLBACK (go_home), c);
   c->back = tool (bar, "go-previous-symbolic", _("Back"), G_CALLBACK (thunar_history_action_back), c->history);
   c->forward = tool (bar, "go-next-symbolic", _("Forward"), G_CALLBACK (thunar_history_action_forward), c->history);
+  tool (bar, "edit-find-symbolic", _("Search"), G_CALLBACK (toggle_search), c);
   c->location = gtk_stack_new ();
   gtk_stack_set_homogeneous (GTK_STACK (c->location), FALSE);
   c->crumbs = g_object_new (THUNAR_TYPE_LOCATION_BUTTONS, NULL);
@@ -948,8 +949,6 @@ toolbar (Chooser *c)
   g_signal_connect_swapped (c->address, "activate", G_CALLBACK (enter_address), c);
   g_signal_connect_swapped (c->search, "search-changed", G_CALLBACK (search_changed), c);
   tool (bar, "view-refresh-symbolic", _("Reload"), G_CALLBACK (reload), c);
-  tool (bar, "edit-find-symbolic", _("Search"), G_CALLBACK (toggle_search), c);
-  tool (bar, "folder-new-symbolic", _("New Folder"), G_CALLBACK (new_folder), c);
   c->preview_toggle = tool (bar, "insert-image-symbolic", _("Image Preview"), NULL, NULL);
   c->views = gtk_combo_box_text_new ();
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (c->views), _("Details"));
@@ -1026,6 +1025,9 @@ footer (Chooser *c)
     accept = c->save ? _("_Save") : c->directory ? _("_Select") : _("_Open");
   c->accept = gtk_button_new_with_mnemonic (accept);
   GtkWidget *cancel = gtk_button_new_with_mnemonic (_("_Cancel"));
+  GtkWidget *create = gtk_button_new_with_label (_("New Folder"));
+  gtk_button_set_image (GTK_BUTTON (create), gtk_image_new_from_icon_name ("folder-new-symbolic", GTK_ICON_SIZE_BUTTON));
+  gtk_button_set_always_show_image (GTK_BUTTON (create), TRUE);
   if (!c->save && !c->batch && c->invocation)
     {
       const char *app_id;
@@ -1043,6 +1045,8 @@ footer (Chooser *c)
   gtk_widget_set_size_request (cancel, 96, -1);
   gtk_box_pack_end (row, c->accept, FALSE, FALSE, 0);
   gtk_box_pack_end (row, cancel, FALSE, FALSE, 0);
+  gtk_box_pack_end (row, create, FALSE, FALSE, 0);
+  g_signal_connect_swapped (create, "clicked", G_CALLBACK (new_folder), c);
   g_signal_connect_swapped (cancel, "clicked", G_CALLBACK (gtk_widget_destroy), c->window);
   g_signal_connect_swapped (c->accept, "clicked", G_CALLBACK (accept_selection), c);
   return GTK_WIDGET (box);

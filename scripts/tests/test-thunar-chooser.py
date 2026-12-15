@@ -127,6 +127,21 @@ def click(window, name):
     assert Atspi.Action.do_action(item, 0), name
 
 
+def check_action_layout(window, search_entry):
+    # Search replaces the breadcrumbs in the same slot. Compare positions
+    # within the window so compositor placement and scaling do not matter.
+    def button_bounds(name):
+        button = find(window, name, Atspi.Role.BUTTON)
+        return Atspi.Component.get_extents(button, Atspi.CoordType.WINDOW)
+
+    search = button_bounds("Search")
+    location = Atspi.Component.get_extents(search_entry, Atspi.CoordType.WINDOW)
+    assert search.x + search.width <= location.x, "Search should precede the path"
+    create, cancel, confirm = map(button_bounds, ("New Folder", "Cancel", "Confirm"))
+    assert search.y < create.y == cancel.y == confirm.y, "New Folder belongs in the footer"
+    assert create.x < cancel.x < confirm.x, "Unexpected footer button order"
+
+
 def test_parent(desktop):
     # Enable portals only in this client. GTK exports a real xdg-foreign
     # handle, allowing us to verify the parent as seen by the compositor.
@@ -234,6 +249,7 @@ def run():
     wait_for("unfiltered view", lambda: find(window, "report.txt"))
     click(window, "Search")
     search = wait_for("search entry", lambda: find(window, "", Atspi.Role.TEXT))
+    check_action_layout(window, search)
     assert Atspi.EditableText.set_text_contents(search, "NOTES")
     wait_for("save search", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL) and not find(window, "report.txt"))
     assert not find(window, "other-notes.txt")

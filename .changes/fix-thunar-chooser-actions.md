@@ -1,0 +1,1 @@
+- **Thunar** places Search directly before the path and New Folder beside Cancel in Open and Save dialogs.
