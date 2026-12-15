@@ -9,6 +9,7 @@
 #include "thunar/thunar-util.h"
 #include "thunar/thunar-window.h"
 
+#include <libxfce4ui/libxfce4ui.h>
 #include <libxfce4util/libxfce4util.h>
 #include <glib/gstdio.h>
 #include <errno.h>
@@ -291,9 +292,106 @@ replace_response (GtkDialog *dialog, int response, Chooser *c)
 }
 
 static void
-accept_selection (Chooser *c)
+save_to_folder (Chooser *c, const char *directory)
 {
   g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
+  if (directory == NULL || !g_file_test (directory, G_FILE_TEST_IS_DIR)
+      || g_access (directory, W_OK | X_OK) != 0)
+    {
+      message (c, _("Choose a writable folder."));
+      return;
+    }
+  if (c->batch)
+    {
+      if (!batch_uris (c, directory, uris))
+        {
+          message (c, _("Could not create unique file names in this folder."));
+          return;
+        }
+    }
+  else
+    {
+      const char *name = gtk_entry_get_text (GTK_ENTRY (c->name));
+      if (!valid_name (name))
+        {
+          message (c, _("Enter a file name without slashes."));
+          gtk_widget_grab_focus (c->name);
+          return;
+        }
+      g_autofree char *path = g_build_filename (directory, name, NULL);
+      GStatBuf st;
+      g_ptr_array_add (uris, g_filename_to_uri (path, NULL, NULL));
+      if (g_lstat (path, &st) == 0)
+        {
+          if (g_file_test (path, G_FILE_TEST_IS_DIR))
+            {
+              message (c, _("A folder already has that name."));
+              return;
+            }
+          if (!g_file_test (path, G_FILE_TEST_IS_REGULAR))
+            {
+              message (c, _("Choose a regular file."));
+              return;
+            }
+          GtkWidget *dialog = gtk_message_dialog_new (GTK_WINDOW (c->window),
+               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
+               GTK_BUTTONS_NONE, _("Replace “%s”?"), name);
+          g_autofree char *display = g_filename_display_name (path);
+          gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+               _("Replacing “%s” will overwrite its contents."), display);
+          gtk_dialog_add_buttons (GTK_DIALOG (dialog), _("_Cancel"), GTK_RESPONSE_CANCEL,
+                                  _("_Replace"), GTK_RESPONSE_ACCEPT, NULL);
+          gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
+          g_object_set_data_full (G_OBJECT (dialog), "uris", g_steal_pointer (&uris), (GDestroyNotify) g_ptr_array_unref);
+          g_signal_connect (dialog, "response", G_CALLBACK (replace_response), c);
+          gtk_widget_show (dialog);
+          return;
+        }
+      if (errno != ENOENT)
+        {
+          message (c, g_strerror (errno));
+          return;
+        }
+    }
+  finish (c, uris);
+}
+
+static void
+save_here (GtkMenuItem *item, GtkWidget *window)
+{
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  save_to_folder (c, g_object_get_data (G_OBJECT (item), "kanso-save-directory"));
+}
+
+void
+kanso_chooser_append_save_here (GtkWidget *origin, GtkMenuShell *menu, ThunarFile *folder)
+{
+  GtkWidget *window = gtk_widget_get_toplevel (origin);
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  if (!c || (!c->save && !c->batch) || !thunar_file_is_directory (folder))
+    return;
+
+  /* Only context menus start with the Open section. The File menu
+   * already has commands when Thunar asks for this section. */
+  g_autoptr (GList) existing = gtk_container_get_children (GTK_CONTAINER (menu));
+  if (existing)
+    return;
+
+  /* Pin the clicked folder independently of the listing's selection.
+   * A Places shortcut or breadcrumb can point outside the current view. */
+  char *directory = local_path (folder);
+  if (!directory)
+    return;
+  GtkWidget *item = xfce_gtk_image_menu_item_new_from_icon_name (
+      _("_Save Here"), _("Save in this folder"), NULL, NULL, NULL, "document-save", menu);
+  g_object_set_data_full (G_OBJECT (item), "kanso-save-directory", directory, g_free);
+  g_signal_connect_object (item, "activate", G_CALLBACK (save_here), window, 0);
+  xfce_gtk_menu_append_separator (menu);
+}
+
+static void
+accept_selection (Chooser *c)
+{
   g_autolist (GObject) files = thunar_g_list_copy_deep (selection (c));
   if (current (c) == NULL)
     return;
@@ -313,84 +411,27 @@ accept_selection (Chooser *c)
       /* An expanded Details row may belong to a nested directory. */
       g_autofree char *selected = c->save && files ? local_path (files->data) : NULL;
       g_autofree char *directory = selected ? g_path_get_dirname (selected) : local_path (folder);
-      if (directory == NULL || !g_file_test (directory, G_FILE_TEST_IS_DIR)
-          || g_access (directory, W_OK | X_OK) != 0)
-        {
-          message (c, _("Choose a writable folder."));
-          return;
-        }
-      if (c->batch)
-        {
-          if (!batch_uris (c, directory, uris))
-            {
-              message (c, _("Could not create unique file names in this folder."));
-              return;
-            }
-        }
-      else
-        {
-          const char *name = gtk_entry_get_text (GTK_ENTRY (c->name));
-          if (!valid_name (name))
-            {
-              message (c, _("Enter a file name without slashes."));
-              gtk_widget_grab_focus (c->name);
-              return;
-            }
-          g_autofree char *path = g_build_filename (directory, name, NULL);
-          GStatBuf st;
-          g_ptr_array_add (uris, g_filename_to_uri (path, NULL, NULL));
-          if (g_lstat (path, &st) == 0)
-            {
-              if (g_file_test (path, G_FILE_TEST_IS_DIR))
-                {
-                  message (c, _("A folder already has that name."));
-                  return;
-                }
-              if (!g_file_test (path, G_FILE_TEST_IS_REGULAR))
-                {
-                  message (c, _("Choose a regular file."));
-                  return;
-                }
-              GtkWidget *dialog = gtk_message_dialog_new (GTK_WINDOW (c->window),
-                   GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
-                   GTK_BUTTONS_NONE, _("Replace “%s”?"), name);
-              g_autofree char *display = g_filename_display_name (path);
-              gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-                   _("Replacing “%s” will overwrite its contents."), display);
-              gtk_dialog_add_buttons (GTK_DIALOG (dialog), _("_Cancel"), GTK_RESPONSE_CANCEL,
-                                      _("_Replace"), GTK_RESPONSE_ACCEPT, NULL);
-              gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
-              g_object_set_data_full (G_OBJECT (dialog), "uris", g_steal_pointer (&uris), (GDestroyNotify) g_ptr_array_unref);
-              g_signal_connect (dialog, "response", G_CALLBACK (replace_response), c);
-              gtk_widget_show (dialog);
-              return;
-            }
-          if (errno != ENOENT)
-            {
-              message (c, g_strerror (errno));
-              return;
-            }
-        }
+      save_to_folder (c, directory);
+      return;
     }
-  else
+
+  g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
+  if (files == NULL && c->directory)
+    files = g_list_append (NULL, g_object_ref (current (c)));
+  if (files == NULL)
     {
-      if (files == NULL && c->directory)
-        files = g_list_append (NULL, g_object_ref (current (c)));
-      if (files == NULL)
+      message (c, _("Select a file."));
+      return;
+    }
+  for (GList *lp = files; lp; lp = lp->next)
+    {
+      g_autofree char *path = local_path (lp->data);
+      if (!path || !g_file_test (path, c->directory ? G_FILE_TEST_IS_DIR : G_FILE_TEST_IS_REGULAR))
         {
-          message (c, _("Select a file."));
+          message (c, c->directory ? _("Select an accessible folder.") : _("Select accessible files only."));
           return;
         }
-      for (GList *lp = files; lp; lp = lp->next)
-        {
-          g_autofree char *path = local_path (lp->data);
-          if (!path || !g_file_test (path, c->directory ? G_FILE_TEST_IS_DIR : G_FILE_TEST_IS_REGULAR))
-            {
-              message (c, c->directory ? _("Select an accessible folder.") : _("Select accessible files only."));
-              return;
-            }
-          g_ptr_array_add (uris, g_filename_to_uri (path, NULL, NULL));
-        }
+      g_ptr_array_add (uris, g_filename_to_uri (path, NULL, NULL));
     }
   finish (c, uris);
 }

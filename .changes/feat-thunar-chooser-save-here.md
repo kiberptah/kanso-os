@@ -1,0 +1,1 @@
+- **Thunar** Right-click a folder in the Save dialog and choose **Save Here** to save directly into it using the current filename.

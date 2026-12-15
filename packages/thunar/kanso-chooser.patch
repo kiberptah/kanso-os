@@ -428,6 +428,16 @@
        /* check if no files are currently selected */
        if (action_mgr->files_to_process == NULL)
          {
+@@ -3396,6 +3407,9 @@
+   if (action_mgr->files_are_selected == FALSE && !force)
+     return FALSE;
+
++  if (kanso_chooser_mode && action_mgr->files_are_selected && action_mgr->single_folder != NULL)
++    kanso_chooser_append_save_here (action_mgr->widget, menu, action_mgr->single_folder);
++
+   /* determine the set of applications that work for all selected files */
+   applications = thunar_file_list_get_applications (action_mgr->files_to_process);
+
 --- a/thunar/thunar-location-entry.c
 +++ b/thunar/thunar-location-entry.c
 @@ -23,6 +23,7 @@

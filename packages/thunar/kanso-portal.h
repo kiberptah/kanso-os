@@ -14,6 +14,7 @@ void       kanso_window_setup         (GtkWidget *window, GtkWidget *footer);
 GtkWidget *kanso_window_view          (GtkWidget *window);
 void       kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view);
 void       kanso_chooser_switch_view  (GtkWidget *window, GtkWidget *view);
+void       kanso_chooser_append_save_here (GtkWidget *origin, GtkMenuShell *menu, ThunarFile *folder);
 gboolean   kanso_chooser_activate     (GtkWidget *window);
 gboolean   kanso_chooser_reveal       (GtkWidget *origin, ThunarFile *file, GError **error);
 gboolean   kanso_chooser_matches      (GObject *model, ThunarFile *file);

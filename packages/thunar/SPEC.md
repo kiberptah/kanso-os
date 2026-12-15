@@ -69,6 +69,11 @@ when resizing at the bottom. Short lists use the space they already have.
   folder so that a match always refers to the shown save destination.
 * `SaveFiles` selects a directory and generates distinct names in request
   order, including for collisions within one batch.
+* In both save modes, a single folder's context menu starts with
+  **Save Here** and a separator. The command saves directly into that
+  folder without navigating, including from Places and breadcrumbs.
+  It uses the entered filename, filters, choices and normal replacement
+  checks. File, background and Open menus omit this command.
 * File types, active filters, choices and action labels come from the
   caller. Accepted destinations must resolve to local file URIs, including
   accessible GVfs mounts. The calling application writes the files.
@@ -89,6 +94,8 @@ In small Save and file manager windows, it checks that the last item and
 the space below it open different menus after scrolling and resizing.
 It also clicks the Highlight tab and Close button in file and folder
 Properties and checks that the Save dialog accepts clicks afterward.
+For Save Here, it checks menu order, invalid names, the selected filter
+and the exact replacement destination for a bookmark.
 
 For visual checks, use an isolated session in both Kanso themes. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the

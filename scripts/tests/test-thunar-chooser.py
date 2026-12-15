@@ -211,6 +211,15 @@ def left_click(window, target):
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
 
 
+def save_here(window, name):
+    row = wait_for(name, lambda: find(window, name, Atspi.Role.TABLE_CELL))
+    menu = right_click(window, row)
+    item = find(menu, "Save Here", Atspi.Role.MENU_ITEM)
+    assert item and item.get_index_in_parent() == 0, "Save Here should be first"
+    assert item.get_parent().get_child_at_index(1).get_role() == Atspi.Role.SEPARATOR
+    assert Atspi.Action.do_action(item, 0)
+
+
 def test_properties(window, name):
     row = wait_for(name, lambda: find(window, name, Atspi.Role.TABLE_CELL))
     click(right_click(window, row), "Properties...", Atspi.Role.MENU_ITEM)
@@ -255,6 +264,7 @@ def test_list_bottom(window, last):
     wait_for("resized list at the bottom", lambda: bounds(table).height > height and gap())
     for target, blank, command in ((last, False, "Rename..."), (table, True, "Create Folder...")):
         menu = right_click(window, target, blank)
+        assert not find(menu, "Save Here"), "Save Here requires a folder"
         assert find(menu, command), f"Missing {command} at the bottom of the list"
         assert bool(find(menu, "Arrange Items")) == blank
         for state in (True, False):
@@ -268,6 +278,7 @@ def test_context_and_preview(window, child):
 
     def check_menu(target, *commands, blank=False, activate=None):
         menu = right_click(window, target, blank)
+        assert not find(menu, "Save Here"), "Open requests must not offer Save Here"
         for command in commands:
             assert find(menu, command), f"Missing context action {command}"
         if activate:
@@ -386,6 +397,30 @@ def run():
         assert code == 0 and result["uris"] == [(target / "draft.txt").as_uri()], result
 
     filters = [("Images", [(0, "*.png")]), ("Text", [(0, "*.txt")])]
+    handle, window = ask("SaveFile", "SaveHere", current_name=V("s", "draft.txt"),
+                         current_filter=V("(sa(us))", filters[1]))
+    entry = wait_for("name entry", lambda: find(window, "draft.txt", Atspi.Role.TEXT))
+    assert Atspi.EditableText.set_text_contents(entry, "../draft.txt")
+    save_here(window, child.name)
+    wait_for("Save Here validates names", lambda: find(window, "Enter a file name without slashes."))
+    assert handle not in responses
+    assert Atspi.EditableText.set_text_contents(entry, "Résumé 1.txt")
+    save_here(window, child.name)
+    code, result = wait_for("save in clicked folder", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(child / "Résumé 1.txt").as_uri()], result
+    assert result["current_filter"] == filters[1], result
+    assert not (child / "Résumé 1.txt").exists()
+
+    # Both folders contain report.txt. The prompt must name the clicked one.
+    handle, window = ask("SaveFile", "SaveHereReplace", current_name=V("s", "report.txt"))
+    save_here(window, "Project samples")
+    wait_for("Save Here overwrite destination", lambda: find(desktop,
+             f"Replacing “{child / 'report.txt'}” will overwrite its contents."))
+    assert handle not in responses
+    click(desktop, "Replace")
+    code, result = wait_for("Save Here replacement", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(child / "report.txt").as_uri()], result
+
     handle, window = ask("SaveFile", "Report", current_name=V("s", "Example.txt"),
                          filters=V("a(sa(us))", filters), current_filter=V("(sa(us))", filters[1]),
                          choices=V("a(ssa(ss)s)", [
