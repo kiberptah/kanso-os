@@ -1,0 +1,1 @@
+- Added a VSync-locked `220ms` smoothstep fade-in transition on the `kanso-calendar` sub-widget menu (`Plans` / `Timer` / `Zones`) when first selected from the collapsed Calendar view as the Calendar slides aside, switching the underlying `GtkStack` child immediately to prevent stale crossfade ghosting and snapping directly to full opacity when animations are disabled.
