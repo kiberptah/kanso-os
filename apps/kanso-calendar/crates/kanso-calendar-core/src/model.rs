@@ -130,6 +130,21 @@ pub fn format_countdown(total_secs: u32) -> String {
     }
 }
 
+/// Normalizes arbitrary `(hours, minutes, seconds)` carrying overflow minutes/seconds
+/// into hours/minutes (e.g. `99m -> 1h 39m`, `99s -> 1m 39s`) and capping at `23:59:59`.
+pub fn normalize_timer_hms(hours: u32, minutes: u32, seconds: u32) -> (u8, u8, u8) {
+    const MAX_SECS: u32 = 23 * 3600 + 59 * 60 + 59;
+    let total = hours
+        .saturating_mul(3600)
+        .saturating_add(minutes.saturating_mul(60))
+        .saturating_add(seconds)
+        .min(MAX_SECS);
+    let h = (total / 3600) as u8;
+    let m = ((total % 3600) / 60) as u8;
+    let s = (total % 60) as u8;
+    (h, m, s)
+}
+
 /// Always formats a countdown with zero-padded hours, minutes, and seconds (`HH:MM:SS`).
 pub fn format_countdown_hms(total_secs: u32) -> String {
     let h = total_secs / 3600;
@@ -532,6 +547,11 @@ mod tests {
         assert_eq!(format_countdown_hms(7), "00:00:07");
         assert_eq!(format_countdown_hms(300), "00:05:00");
         assert_eq!(format_countdown_hms(p2.total_seconds()), "01:30:15");
+        assert_eq!(normalize_timer_hms(0, 99, 0), (1, 39, 0));
+        assert_eq!(normalize_timer_hms(0, 0, 99), (0, 1, 39));
+        assert_eq!(normalize_timer_hms(0, 59, 90), (1, 0, 30));
+        assert_eq!(normalize_timer_hms(1, 99, 0), (2, 39, 0));
+        assert_eq!(normalize_timer_hms(23, 99, 99), (23, 59, 59));
     }
 
     #[test]

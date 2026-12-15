@@ -16,16 +16,6 @@ window.kanso-calendar-backdrop {
     background-color: transparent;
 }
 
-.kanso-cal-pane.has-bottom-rail,
-.kanso-cal-menu-pane.has-bottom-rail {
-    padding-bottom: 6px;
-}
-
-.kanso-cal-pane.has-top-rail,
-.kanso-cal-menu-pane.has-top-rail {
-    padding-top: 6px;
-}
-
 .kanso-cal-menu-pane {
     padding: 16px 16px 12px 16px;
     background-color: transparent;
@@ -50,11 +40,11 @@ window.kanso-calendar-backdrop {
 }
 
 .kanso-cal-rail.rail-horizontal.rail-bottom {
-    padding: 4px 16px 12px 16px;
+    padding: 0px 16px 12px 16px;
 }
 
 .kanso-cal-rail.rail-horizontal.rail-top {
-    padding: 12px 16px 4px 16px;
+    padding: 12px 16px 0px 16px;
 }
 
 /* Header clock (sizes inherited from typography.css .kanso-title-1 / .kanso-caption / .kanso-overline) */

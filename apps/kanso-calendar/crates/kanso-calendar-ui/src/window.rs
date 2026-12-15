@@ -23,13 +23,13 @@ use kanso_calendar_core::calendar::{
 use kanso_calendar_core::calendar_view::{format_relative_day, year_block_start, CalendarZoom};
 use kanso_calendar_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse};
 use kanso_calendar_core::model::{
-    default_timer_presets, format_countdown, format_countdown_hms, CalendarConfig, PlansStore,
-    RailPanel, TimerPreset,
+    default_timer_presets, format_countdown, format_countdown_hms, normalize_timer_hms,
+    CalendarConfig, PlansStore, RailPanel, TimerPreset,
 };
 use kanso_calendar_core::paths::KansoCalendarPaths;
 use kanso_calendar_core::smart_time::{
-    find_time_in_text, format_duration_short, format_hm_mode, step_duration_minutes,
-    strip_time_from_title,
+    find_time_in_text, format_duration_short, format_hm_mode, next_full_hour,
+    step_duration_minutes, strip_time_from_title,
 };
 use kanso_calendar_core::taskbar::{
     load_taskbar_hints, load_widget_anchor_hint, resolve_aligned_anchor_geometry_with_snap_ref,
@@ -441,9 +441,9 @@ struct DaemonState {
     suppress_toggles: Rc<Cell<bool>>,
 
     // Top-level layout containers (adapted for vertical vs horizontal screen-edge rail)
+    _pane_height_group: SizeGroup,
     dock_column: GtkBox,
     dock_top_slot: GtkBox,
-    cal_pane: GtkBox,
     cal_event_box: EventBox,
     menu_revealer: Revealer,
     menu_pane: GtkBox,
@@ -702,26 +702,6 @@ impl DaemonState {
             &self.icon_rail,
             "rail-left",
             placement == RailPlacement::Left,
-        );
-        set_css_class(
-            &self.cal_pane,
-            "has-bottom-rail",
-            placement == RailPlacement::Bottom,
-        );
-        set_css_class(
-            &self.cal_pane,
-            "has-top-rail",
-            placement == RailPlacement::Top,
-        );
-        set_css_class(
-            &self.menu_pane,
-            "has-bottom-rail",
-            placement == RailPlacement::Bottom,
-        );
-        set_css_class(
-            &self.menu_pane,
-            "has-top-rail",
-            placement == RailPlacement::Top,
         );
 
         let rail_items = [
@@ -1239,6 +1219,7 @@ impl DaemonState {
         }
         self.date_sub_label
             .set_text(&self.locale_names.format_long_subtitle(now.date));
+        self.sync_composer_time_placeholders_for(now.hour, now.minute);
 
         if self.sync_date_rollover(now.date) {
             self.sync_calendar_ui();
@@ -1599,19 +1580,40 @@ impl DaemonState {
         }
     }
 
+    fn sync_composer_time_placeholders_for(&self, hour: u8, minute: u8) {
+        self.composer_h_entry
+            .set_placeholder_text(Some(&format!("{hour:02}")));
+        self.composer_m_entry
+            .set_placeholder_text(Some(&format!("{minute:02}")));
+    }
+
+    fn sync_composer_time_placeholders(&self) {
+        let now = LocalDateTime::now();
+        self.sync_composer_time_placeholders_for(now.hour, now.minute);
+    }
+
     fn sync_time_popover_controls(&self) {
+        self.sync_composer_time_placeholders();
         let is_sched = self.composer_mode == ComposerMode::Scheduled;
         self.composer_mode_seg
             .set_active_quiet(usize::from(is_sched));
 
         let prev_hms = self.suppress_composer_hms.replace(true);
         if !self.composer_h_entry.is_focus() {
-            self.composer_h_entry
-                .set_text(&format!("{:02}", self.composer_hour));
+            if is_sched {
+                self.composer_h_entry
+                    .set_text(&format!("{:02}", self.composer_hour));
+            } else {
+                self.composer_h_entry.set_text("");
+            }
         }
         if !self.composer_m_entry.is_focus() {
-            self.composer_m_entry
-                .set_text(&format!("{:02}", self.composer_minute));
+            if is_sched {
+                self.composer_m_entry
+                    .set_text(&format!("{:02}", self.composer_minute));
+            } else {
+                self.composer_m_entry.set_text("");
+            }
         }
         if !self.composer_dur_entry.is_focus() {
             let dur_txt = if self.composer_duration_min > 0 {
@@ -1625,11 +1627,18 @@ impl DaemonState {
     }
 
     fn sync_time_popover_entries_force(&self) {
+        self.sync_composer_time_placeholders();
+        let is_sched = self.composer_mode == ComposerMode::Scheduled;
         let prev_hms = self.suppress_composer_hms.replace(true);
-        self.composer_h_entry
-            .set_text(&format!("{:02}", self.composer_hour));
-        self.composer_m_entry
-            .set_text(&format!("{:02}", self.composer_minute));
+        if is_sched {
+            self.composer_h_entry
+                .set_text(&format!("{:02}", self.composer_hour));
+            self.composer_m_entry
+                .set_text(&format!("{:02}", self.composer_minute));
+        } else {
+            self.composer_h_entry.set_text("");
+            self.composer_m_entry.set_text("");
+        }
         let dur_txt = if self.composer_duration_min > 0 {
             self.composer_duration_min.to_string()
         } else {
@@ -1734,15 +1743,20 @@ impl DaemonState {
         self.plans_entry.set_attributes(&AttrList::new());
         self.suppress_entry_signal = false;
 
+        let now = LocalDateTime::now();
+        let (nh, nm) = next_full_hour(now.hour, now.minute);
         self.composer_mode = ComposerMode::Todo;
         self.composer_mode_manual = false;
         self.composer_time_overridden = false;
+        self.composer_hour = nh;
+        self.composer_minute = nm;
         self.composer_duration_min = 0;
         self.last_caught_token = None;
         self.time_popover_open = false;
         self.time_popover_revealer.set_reveal_child(false);
         self.sync_plans_add_sensitivity();
         self.sync_time_pill_label();
+        self.sync_time_popover_entries_force();
         self.sync_time_popover_controls();
         self.rebuild_plans_list();
         self.sync_calendar_ui();
@@ -1876,7 +1890,7 @@ impl DaemonState {
         if self.timer_running {
             return;
         }
-        let parse_clamped = |ent: &Entry, max_v: u32| -> u32 {
+        let parse_raw = |ent: &Entry, max_v: u32| -> u32 {
             let digits: String = ent
                 .text()
                 .chars()
@@ -1885,12 +1899,27 @@ impl DaemonState {
                 .collect();
             digits.parse::<u32>().unwrap_or(0).min(max_v)
         };
-        let h = parse_clamped(&self.timer_custom_h, 23);
-        let m = parse_clamped(&self.timer_custom_m, 59);
-        let s = parse_clamped(&self.timer_custom_s, 59);
-        let secs = h * 3600 + m * 60 + s;
+        let raw_h = parse_raw(&self.timer_custom_h, 23);
+        let raw_m = parse_raw(&self.timer_custom_m, 99);
+        let raw_s = parse_raw(&self.timer_custom_s, 99);
+        let (h, m, s) = normalize_timer_hms(raw_h, raw_m, raw_s);
+        let overflowed =
+            raw_m > 59 || raw_s > 59 || raw_h * 3600 + raw_m * 60 + raw_s > MAX_TIMER_SECS;
+        let secs = u32::from(h) * 3600 + u32::from(m) * 60 + u32::from(s);
         self.timer_total_secs = secs;
         self.timer_remaining_secs = secs;
+        if overflowed {
+            self.sync_timer_custom_hms_entries_force(true);
+            for ent in [
+                &self.timer_custom_h,
+                &self.timer_custom_m,
+                &self.timer_custom_s,
+            ] {
+                if ent.is_focus() {
+                    ent.set_position(ent.text().len() as i32);
+                }
+            }
+        }
         self.sync_timer_controls();
         self.timer_ring_area.queue_draw();
         self.sync_rail_buttons();
@@ -2034,10 +2063,12 @@ impl DaemonState {
             fields.set_homogeneous(true);
             fields.set_hexpand(true);
 
+            let row_guard = Rc::new(Cell::new(false));
+            let mut row_entries: Vec<(Entry, GtkBox, char, u8)> = Vec::with_capacity(3);
             for (unit, unit_name, val, max_v) in [
                 ('h', "hours", preset.hours, 23u8),
-                ('m', "minutes", preset.minutes, 59u8),
-                ('s', "seconds", preset.seconds, 59u8),
+                ('m', "minutes", preset.minutes, 99u8),
+                ('s', "seconds", preset.seconds, 99u8),
             ] {
                 let hms_box = GtkBox::new(Orientation::Horizontal, 4);
                 hms_box.style_context().add_class("kanso-cal-hms-box");
@@ -2052,20 +2083,64 @@ impl DaemonState {
                 if let Some(a) = ent.accessible() {
                     a.set_name(&format!("Preset {} {unit_name}", idx + 1));
                 }
-                let guard = Rc::new(Cell::new(false));
+
+                let unit_lbl = Label::new(Some(&unit.to_string()));
+                unit_lbl.style_context().add_class("kanso-caption");
+                unit_lbl.style_context().add_class("kanso-cal-hms-unit");
+
+                hms_box.pack_start(&ent, true, true, 0);
+                hms_box.pack_end(&unit_lbl, false, false, 0);
+                fields.pack_start(&hms_box, true, true, 0);
+                row_entries.push((ent, hms_box, unit, max_v));
+            }
+            let h_ent = row_entries[0].0.clone();
+            let m_ent = row_entries[1].0.clone();
+            let s_ent = row_entries[2].0.clone();
+            for (ent, hms_box, unit, max_v) in row_entries {
                 {
                     let w_e = weak.clone();
-                    let g_chg = Rc::clone(&guard);
+                    let g_chg = Rc::clone(&row_guard);
+                    let he = h_ent.clone();
+                    let me = m_ent.clone();
+                    let se = s_ent.clone();
                     ent.connect_changed(move |e| {
-                        let parsed = sanitize_two_digit_entry(e, max_v, &g_chg).unwrap_or(0);
+                        if g_chg.get() {
+                            return;
+                        }
+                        let _ = sanitize_two_digit_entry(e, max_v, &g_chg);
+                        let parse_raw = |entry: &Entry, cap: u32| -> u32 {
+                            let d: String = entry
+                                .text()
+                                .chars()
+                                .filter(|c| c.is_ascii_digit())
+                                .take(2)
+                                .collect();
+                            d.parse::<u32>().unwrap_or(0).min(cap)
+                        };
+                        let rh = parse_raw(&he, 23);
+                        let rm = parse_raw(&me, 99);
+                        let rs = parse_raw(&se, 99);
+                        let (nh, nm, ns) = normalize_timer_hms(rh, rm, rs);
+                        let overflowed =
+                            rm > 59 || rs > 59 || rh * 3600 + rm * 60 + rs > MAX_TIMER_SECS;
+                        if overflowed {
+                            g_chg.set(true);
+                            he.set_text(&format!("{nh:02}"));
+                            me.set_text(&format!("{nm:02}"));
+                            se.set_text(&format!("{ns:02}"));
+                            for field in [&he, &me, &se] {
+                                if field.is_focus() {
+                                    field.set_position(field.text().len() as i32);
+                                }
+                            }
+                            g_chg.set(false);
+                        }
                         if let Some(rc) = w_e.upgrade() {
                             if let Ok(mut st) = rc.try_borrow_mut() {
                                 if let Some(p) = st.config.timer_presets.get_mut(idx) {
-                                    match unit {
-                                        'h' => p.hours = parsed,
-                                        'm' => p.minutes = parsed,
-                                        _ => p.seconds = parsed,
-                                    }
+                                    p.hours = nh;
+                                    p.minutes = nm;
+                                    p.seconds = ns;
                                     st.save_config();
                                 }
                             }
@@ -2080,7 +2155,7 @@ impl DaemonState {
                     });
                     let hb_out = hms_box.clone();
                     let w_out = weak.clone();
-                    let g_out = Rc::clone(&guard);
+                    let g_out = Rc::clone(&row_guard);
                     ent.connect_focus_out_event(move |e, _| {
                         hb_out.style_context().remove_class("focused");
                         if let Some(rc) = w_out.upgrade() {
@@ -2100,14 +2175,6 @@ impl DaemonState {
                         glib::Propagation::Proceed
                     });
                 }
-
-                let unit_lbl = Label::new(Some(&unit.to_string()));
-                unit_lbl.style_context().add_class("kanso-caption");
-                unit_lbl.style_context().add_class("kanso-cal-hms-unit");
-
-                hms_box.pack_start(&ent, true, true, 0);
-                hms_box.pack_end(&unit_lbl, false, false, 0);
-                fields.pack_start(&hms_box, true, true, 0);
             }
 
             row.pack_start(&fields, true, true, 0);
@@ -2997,12 +3064,14 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         config.show_week_numbers,
         locale_names.clone(),
     );
-    cal_pane.pack_start(&calendar_canvas.widget(), true, true, 0);
+    cal_pane.pack_start(&calendar_canvas.widget(), false, false, 0);
 
     // Interactive context footer: ISO week badge + relative day distance + clickable Plans action
     let cal_footer = GtkBox::new(Orientation::Horizontal, 8);
+    cal_footer.set_size_request(-1, 30);
     cal_footer.style_context().add_class("kanso-cal-footer");
     let footer_week_label = Label::new(Some("W1"));
+    footer_week_label.set_valign(Align::Center);
     footer_week_label
         .style_context()
         .add_class("kanso-overline");
@@ -3010,6 +3079,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         .style_context()
         .add_class("kanso-cal-footer-week");
     let footer_rel_label = Label::new(Some("Today"));
+    footer_rel_label.set_valign(Align::Center);
     footer_rel_label.style_context().add_class("kanso-caption");
     footer_rel_label.style_context().add_class("ku-muted");
 
@@ -3041,6 +3111,12 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
     menu_pane.set_size_request(MENU_PANE_WIDTH_PX, -1);
     menu_pane.set_vexpand(true);
     menu_pane.style_context().add_class("kanso-cal-menu-pane");
+
+    // Lock vertical requisition of the Calendar pane and Sub-widget pane together so toggling
+    // Plans / Timer / Zones never shrinks, jumps, or realigns the flyout height vertically.
+    let pane_height_group = SizeGroup::new(SizeGroupMode::Vertical);
+    pane_height_group.add_widget(&cal_pane);
+    pane_height_group.add_widget(&menu_pane);
 
     let menu_stack = Stack::new();
     menu_stack.set_transition_type(StackTransitionType::Crossfade);
@@ -3099,7 +3175,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
     composer_h_entry.set_width_chars(2);
     composer_h_entry.set_max_length(2);
     composer_h_entry.set_alignment(0.5);
-    composer_h_entry.set_text("17");
+    composer_h_entry.set_placeholder_text(Some(&format!("{:02}", now.hour)));
     composer_h_entry
         .style_context()
         .add_class("kanso-monospace");
@@ -3117,7 +3193,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
     composer_m_entry.set_width_chars(2);
     composer_m_entry.set_max_length(2);
     composer_m_entry.set_alignment(0.5);
-    composer_m_entry.set_text("00");
+    composer_m_entry.set_placeholder_text(Some(&format!("{:02}", now.minute)));
     composer_m_entry
         .style_context()
         .add_class("kanso-monospace");
@@ -3133,7 +3209,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
 
     let dur_group = GtkBox::new(Orientation::Horizontal, 6);
     dur_group.set_valign(Align::Center);
-    let dur_caption = ui::label("Dur", "kanso-caption ku-muted");
+    let dur_caption = ui::label("Duration", "kanso-caption ku-muted");
     dur_caption.set_valign(Align::Center);
 
     let composer_dur_ev = EventBox::new();
@@ -3431,6 +3507,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         .find(|&s| s > 0)
         .unwrap_or(1500);
 
+    let (initial_sched_hour, initial_sched_minute) = next_full_hour(now.hour, now.minute);
     let state = Rc::new(RefCell::new(DaemonState {
         paths,
         taskbar_hints,
@@ -3448,9 +3525,9 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         extrude_anim,
         self_weak: Weak::new(),
         suppress_toggles: Rc::clone(&suppress_toggles),
+        _pane_height_group: pane_height_group,
         dock_column,
         dock_top_slot,
-        cal_pane,
         cal_event_box: cal_event_box.clone(),
         menu_revealer: menu_revealer.clone(),
         menu_pane,
@@ -3505,8 +3582,8 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         composer_mode: ComposerMode::Todo,
         composer_mode_manual: false,
         composer_time_overridden: false,
-        composer_hour: 17,
-        composer_minute: 0,
+        composer_hour: initial_sched_hour,
+        composer_minute: initial_sched_minute,
         composer_duration_min: 0,
         last_caught_token: None,
         time_popover_open: false,
@@ -4033,8 +4110,15 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         composer_mode_seg.connect_changed(move |index| {
             if let Ok(mut s) = st.try_borrow_mut() {
                 if index == 1 {
+                    if s.composer_mode == ComposerMode::Todo {
+                        let now = LocalDateTime::now();
+                        let (nh, nm) = next_full_hour(now.hour, now.minute);
+                        s.composer_hour = nh;
+                        s.composer_minute = nm;
+                    }
                     s.composer_mode = ComposerMode::Scheduled;
                     s.composer_mode_manual = true;
+                    s.composer_time_overridden = true;
                     s.reapply_entry_time_highlight();
                 } else {
                     s.composer_mode = ComposerMode::Todo;
@@ -4042,6 +4126,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
                     s.plans_entry.set_attributes(&AttrList::new());
                 }
                 s.sync_time_pill_label();
+                s.sync_time_popover_entries_force();
                 s.sync_time_popover_controls();
             }
         });
@@ -4056,20 +4141,39 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
             if guard.get() {
                 return;
             }
-            let v = sanitize_two_digit_entry(e, max_v, &guard).unwrap_or(0);
+            let parsed = sanitize_two_digit_entry(e, max_v, &guard);
             if let Ok(mut s) = st.try_borrow_mut() {
-                if is_hour {
-                    s.composer_hour = v;
-                } else {
-                    s.composer_minute = v;
+                if let Some(v) = parsed {
+                    let was_todo = s.composer_mode == ComposerMode::Todo;
+                    if is_hour {
+                        s.composer_hour = v;
+                        if was_todo {
+                            s.composer_minute = 0;
+                        }
+                    } else {
+                        if was_todo {
+                            s.composer_hour = LocalDateTime::now().hour;
+                        }
+                        s.composer_minute = v;
+                    }
+                    // Typing a time automatically flips the tab from To-do to Scheduled.
+                    s.composer_mode = ComposerMode::Scheduled;
+                    s.composer_mode_manual = true;
+                    s.composer_time_overridden = true;
+                    s.reapply_entry_time_highlight();
+                    s.sync_time_pill_label();
+                    s.sync_time_popover_controls();
+                } else if s.composer_mode == ComposerMode::Scheduled {
+                    if is_hour {
+                        s.composer_hour = 0;
+                    } else {
+                        s.composer_minute = 0;
+                    }
+                    s.composer_time_overridden = true;
+                    s.reapply_entry_time_highlight();
+                    s.sync_time_pill_label();
+                    s.sync_time_popover_controls();
                 }
-                // Typing a time automatically flips the tab from To-do to Scheduled.
-                s.composer_mode = ComposerMode::Scheduled;
-                s.composer_mode_manual = true;
-                s.composer_time_overridden = true;
-                s.reapply_entry_time_highlight();
-                s.sync_time_pill_label();
-                s.sync_time_popover_controls();
             }
         });
         let st_scroll = Rc::clone(&state);
@@ -4078,6 +4182,11 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
             let step = scroll_step_from_event(ev, &scroll_acc);
             if step != 0 {
                 if let Ok(mut s) = st_scroll.try_borrow_mut() {
+                    if s.composer_mode == ComposerMode::Todo {
+                        let now = LocalDateTime::now();
+                        s.composer_hour = now.hour;
+                        s.composer_minute = if is_hour { 0 } else { now.minute };
+                    }
                     if is_hour {
                         s.composer_hour = (i32::from(s.composer_hour) + step).rem_euclid(24) as u8;
                     } else {
@@ -4108,13 +4217,17 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         let guard_out = Rc::clone(&suppress_composer_hms);
         ent.connect_focus_out_event(move |e, _| {
             if let Ok(s) = st_out.try_borrow() {
-                let v = if is_hour {
-                    s.composer_hour
-                } else {
-                    s.composer_minute
-                };
                 guard_out.set(true);
-                e.set_text(&format!("{v:02}"));
+                if s.composer_mode == ComposerMode::Scheduled {
+                    let v = if is_hour {
+                        s.composer_hour
+                    } else {
+                        s.composer_minute
+                    };
+                    e.set_text(&format!("{v:02}"));
+                } else {
+                    e.set_text("");
+                }
                 guard_out.set(false);
             }
             glib::Propagation::Proceed
@@ -4139,8 +4252,15 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
             if let Ok(mut s) = st.try_borrow_mut() {
                 s.composer_duration_min = dur;
                 if dur > 0 {
+                    if s.composer_mode == ComposerMode::Todo {
+                        let now = LocalDateTime::now();
+                        let (nh, nm) = next_full_hour(now.hour, now.minute);
+                        s.composer_hour = nh;
+                        s.composer_minute = nm;
+                    }
                     s.composer_mode = ComposerMode::Scheduled;
                     s.composer_mode_manual = true;
+                    s.composer_time_overridden = true;
                     s.reapply_entry_time_highlight();
                 }
                 s.sync_time_pill_label();
@@ -4189,8 +4309,15 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
                         s.composer_duration_min =
                             step_duration_minutes(s.composer_duration_min, step);
                         if s.composer_duration_min > 0 {
+                            if s.composer_mode == ComposerMode::Todo {
+                                let now = LocalDateTime::now();
+                                let (nh, nm) = next_full_hour(now.hour, now.minute);
+                                s.composer_hour = nh;
+                                s.composer_minute = nm;
+                            }
                             s.composer_mode = ComposerMode::Scheduled;
                             s.composer_mode_manual = true;
+                            s.composer_time_overridden = true;
                             s.reapply_entry_time_highlight();
                         }
                         s.sync_time_pill_label();
@@ -4209,6 +4336,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
                 let mut s = st.borrow_mut();
                 s.time_popover_open = !s.time_popover_open;
                 if s.time_popover_open {
+                    s.sync_time_popover_entries_force();
                     s.sync_time_popover_controls();
                     s.time_popover_revealer.set_reveal_child(true);
                     Some(s.composer_h_entry.clone())
@@ -4245,7 +4373,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
             &timer_custom_m,
             &timer_custom_m_box,
             &timer_custom_m_ev,
-            59u8,
+            99u8,
             'm',
             60i64,
         ),
@@ -4253,7 +4381,7 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
             &timer_custom_s,
             &timer_custom_s_box,
             &timer_custom_s_ev,
-            59u8,
+            99u8,
             's',
             1i64,
         ),
@@ -5166,7 +5294,7 @@ mod tests {
                 "opening Plans must immediately focus the text input"
             );
 
-            let (entry, add_btn, time_btn, mode_seg, h_ent, dur_ent) = {
+            let (entry, add_btn, time_btn, mode_seg, h_ent, m_ent, dur_ent) = {
                 let st = state.borrow();
                 (
                     st.plans_entry.clone(),
@@ -5174,6 +5302,7 @@ mod tests {
                     st.time_pill_btn.clone(),
                     st.composer_mode_seg.clone(),
                     st.composer_h_entry.clone(),
+                    st.composer_m_entry.clone(),
                     st.composer_dur_entry.clone(),
                 )
             };
@@ -5182,19 +5311,49 @@ mod tests {
             flush();
             assert!(!add_btn.is_sensitive());
 
-            // Opening time popover keeps To-do tab while exposing time & duration inputs immediately;
-            // typing a time auto-switches the tab to Scheduled, and clicking To-do tab switches back.
+            // Opening time popover keeps To-do tab with empty HH/MM inputs showing greyed-out
+            // current time placeholders; switching to Scheduled fills the nearest next full hour;
+            // typing a time auto-switches to Scheduled; clicking To-do clears back to placeholders.
             time_btn.emit_clicked();
             flush();
             assert!(state.borrow().time_popover_open);
             assert_eq!(state.borrow().composer_mode, ComposerMode::Todo);
             assert!(gtk::prelude::WidgetExt::is_visible(&h_ent));
             assert!(gtk::prelude::WidgetExt::is_visible(&dur_ent));
+            assert_eq!(h_ent.text(), "");
+            assert_eq!(m_ent.text(), "");
+            assert_eq!(h_ent.placeholder_text().map(|s| s.len()), Some(2));
+            assert_eq!(m_ent.placeholder_text().map(|s| s.len()), Some(2));
+
+            let now_before_tab = LocalDateTime::now();
+            let (exp_h, exp_m) = next_full_hour(now_before_tab.hour, now_before_tab.minute);
+            mode_seg.buttons()[1].emit_clicked();
+            flush();
+            let now_after_tab = LocalDateTime::now();
+            let (exp_h2, exp_m2) = next_full_hour(now_after_tab.hour, now_after_tab.minute);
+            assert_eq!(state.borrow().composer_mode, ComposerMode::Scheduled);
+            assert_eq!(mode_seg.active(), 1);
+            assert!(
+                (state.borrow().composer_hour, state.borrow().composer_minute) == (exp_h, exp_m)
+                    || (state.borrow().composer_hour, state.borrow().composer_minute)
+                        == (exp_h2, exp_m2),
+                "switching to Scheduled tab must default to the nearest next full hour"
+            );
+            assert_eq!(h_ent.text(), format!("{:02}", state.borrow().composer_hour));
+            assert_eq!(m_ent.text(), "00");
+
+            mode_seg.buttons()[0].emit_clicked();
+            flush();
+            assert_eq!(state.borrow().composer_mode, ComposerMode::Todo);
+            assert_eq!(h_ent.text(), "");
+            assert_eq!(m_ent.text(), "");
+            assert!(time_btn.style_context().has_class("ku-secondary"));
 
             h_ent.set_text("14");
             flush();
             assert_eq!(state.borrow().composer_mode, ComposerMode::Scheduled);
             assert_eq!(mode_seg.active(), 1);
+            assert_eq!(m_ent.text(), "00");
             assert!(time_btn.style_context().has_class("ku-primary"));
 
             dur_ent.set_text("45");
@@ -5204,6 +5363,8 @@ mod tests {
             mode_seg.buttons()[0].emit_clicked();
             flush();
             assert_eq!(state.borrow().composer_mode, ComposerMode::Todo);
+            assert_eq!(h_ent.text(), "");
+            assert_eq!(m_ent.text(), "");
             assert!(time_btn.style_context().has_class("ku-secondary"));
 
             // Close time popover and verify smart time catch still toggles Scheduled/To-do
@@ -5362,6 +5523,39 @@ mod tests {
                     "arbitrary custom duration should not force any preset active"
                 );
             }
+            // Overflow normalization: 99m -> 01:39:00, 59m 90s -> 01:00:30, capped at 23:59:59
+            ch.set_text("00");
+            cs.set_text("00");
+            cm.set_text("99");
+            flush();
+            assert_eq!(ch.text(), "01");
+            assert_eq!(cm.text(), "39");
+            assert_eq!(cs.text(), "00");
+            assert_eq!(state.borrow().timer_total_secs, 99 * 60);
+
+            ch.set_text("00");
+            cm.set_text("59");
+            cs.set_text("90");
+            flush();
+            assert_eq!(ch.text(), "01");
+            assert_eq!(cm.text(), "00");
+            assert_eq!(cs.text(), "30");
+            assert_eq!(state.borrow().timer_total_secs, 3630);
+
+            ch.set_text("23");
+            cm.set_text("99");
+            flush();
+            assert_eq!(ch.text(), "23");
+            assert_eq!(cm.text(), "59");
+            assert_eq!(cs.text(), "59");
+            assert_eq!(state.borrow().timer_total_secs, MAX_TIMER_SECS);
+
+            // Restore 00:07:19 before testing scroll stepping
+            ch.set_text("00");
+            cm.set_text("07");
+            cs.set_text("19");
+            flush();
+
             // Scroll wheel helper adjusts timer while stopped, and ignores input while running
             state.borrow_mut().adjust_timer_by_secs(60);
             flush();
@@ -5575,7 +5769,8 @@ mod tests {
             );
 
             // Adaptive rail switches to horizontal bottom screen-edge bar on vertical Right taskbar;
-            // opening a sub-widget places it directly above the selector while Calendar slides aside.
+            // opening any sub-widget places it directly above the selector while Calendar slides
+            // aside, keeping overall vertical window height strictly constant (zero drop/realign).
             {
                 let mut st = state.borrow_mut();
                 st.taskbar_hints.edge = TaskbarEdge::Right;
@@ -5583,6 +5778,9 @@ mod tests {
                 st.apply_anchor_for_size(CAL_PANE_WIDTH_PX, 420, true);
             }
             flush();
+            window.check_resize();
+            flush();
+            let collapsed_h = window.allocated_height();
             {
                 let st = state.borrow();
                 assert_eq!(st.anchor.rail_placement(), RailPlacement::Bottom);
@@ -5601,7 +5799,18 @@ mod tests {
                 );
             }
 
+            let (rail_timer, rail_zones, time_btn) = {
+                let st = state.borrow();
+                (
+                    st.rail_timer_btn.clone(),
+                    st.rail_zones_btn.clone(),
+                    st.time_pill_btn.clone(),
+                )
+            };
+
             rail_plans.emit_clicked();
+            flush();
+            window.check_resize();
             flush();
             {
                 let st = state.borrow();
@@ -5617,9 +5826,48 @@ mod tests {
                     "calendar must slide out to the side in menu_revealer"
                 );
                 assert!(!st.menu_pane.style_context().has_class("rail-left"));
+                assert_eq!(
+                    window.allocated_height(),
+                    collapsed_h,
+                    "opening Plans must not change vertical flyout height"
+                );
             }
 
-            rail_plans.emit_clicked();
+            // Opening the Plans time popover inside Plans also preserves vertical height
+            time_btn.emit_clicked();
+            flush();
+            window.check_resize();
+            flush();
+            assert_eq!(
+                window.allocated_height(),
+                collapsed_h,
+                "opening Plans time popover must not change vertical flyout height"
+            );
+
+            // Switching to Timer & Zones preserves the exact same vertical height
+            rail_timer.emit_clicked();
+            flush();
+            window.check_resize();
+            flush();
+            assert_eq!(
+                window.allocated_height(),
+                collapsed_h,
+                "switching to Timer must not change vertical flyout height"
+            );
+
+            rail_zones.emit_clicked();
+            flush();
+            window.check_resize();
+            flush();
+            assert_eq!(
+                window.allocated_height(),
+                collapsed_h,
+                "switching to Zones must not change vertical flyout height"
+            );
+
+            rail_zones.emit_clicked();
+            flush();
+            window.check_resize();
             flush();
             {
                 let st = state.borrow();
@@ -5628,6 +5876,11 @@ mod tests {
                     st.cal_event_box.parent().as_ref(),
                     Some(st.dock_top_slot.upcast_ref::<gtk::Widget>()),
                     "closing sub-widget restores calendar cleanly above the selector bar"
+                );
+                assert_eq!(
+                    window.allocated_height(),
+                    collapsed_h,
+                    "closing sub-widget must preserve vertical flyout height"
                 );
             }
             let _ = footer_plans;

@@ -154,6 +154,12 @@ pub fn format_hm(hour: u8, minute: u8) -> String {
     format!("{:02}:{:02}", hour.min(23), minute.min(59))
 }
 
+/// Returns the nearest next whole hour `(hour, 0)` after `(now_hour, now_minute)`
+/// (e.g. `17:21 -> (18, 0)`, `23:45 -> (0, 0)`).
+pub fn next_full_hour(now_hour: u8, _now_minute: u8) -> (u8, u8) {
+    (((now_hour % 24) + 1) % 24, 0)
+}
+
 pub fn format_hm_mode(hour: u8, minute: u8, use_24h: bool) -> String {
     let h = hour.min(23);
     let m = minute.min(59);
@@ -308,5 +314,8 @@ mod tests {
         assert_eq!(step_duration_minutes(0, -1), 0);
         assert_eq!(step_duration_minutes(7, 1), 10);
         assert_eq!(step_duration_minutes(7, -1), 5);
+        assert_eq!(next_full_hour(17, 21), (18, 0));
+        assert_eq!(next_full_hour(17, 0), (18, 0));
+        assert_eq!(next_full_hour(23, 59), (0, 0));
     }
 }

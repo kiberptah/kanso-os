@@ -244,7 +244,7 @@ impl CalendarCanvas {
     ) -> Self {
         let area = DrawingArea::new();
         area.set_hexpand(true);
-        area.set_vexpand(true);
+        area.set_vexpand(false);
         area.set_can_focus(true);
         area.set_size_request(-1, CALENDAR_CANVAS_HEIGHT_PX);
         if let Some(a) = area.accessible() {
