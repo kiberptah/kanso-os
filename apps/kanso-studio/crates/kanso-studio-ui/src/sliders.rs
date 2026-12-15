@@ -1,64 +1,34 @@
-//! Local slider experiments: current ku-scale (A), base accented keycap (B) and seven
-//! matched-well and proportional-well keycap studies (C–I).
+//! Local slider finalists: shared ku-scale (A) alongside the 10 × 18 accented keycap
+//! handle across 6 px (B), 8 px (C, matching Current rail), and 10 px (D) intruded wells.
 use gtk::prelude::*;
 use kanso_ui::*;
 
 const DEFAULT_VARIANT: usize = 2;
 
-const VARIANTS: [(&str, &str, &str, &str); 9] = [
+const VARIANTS: [(&str, &str, &str, &str); 4] = [
     (
         "A",
         "A · Current",
-        "24 px grooved knob on 8 px rail (shared ku-scale)",
+        "24 px grooved knob on 8 px recessed rail (shared ku-scale)",
         "slider-current",
     ),
     (
         "B",
-        "B · Keycap + line",
-        "10 × 18 keycap + 2 × 8 accent line on 6 px well",
+        "B · 6 px well",
+        "10 × 18 accented keycap + 2 × 8 line on 6 px intruded well",
         "slider-mark-rail",
     ),
     (
         "C",
-        "C · Flush circle · 14",
-        "14 px round keycap + accent dot flush in 14 px pill well",
-        "slider-circle-14",
+        "C · 8 px well · Current rail",
+        "10 × 18 accented keycap + 2 × 8 line on 8 px well (matches A)",
+        "slider-slim-8",
     ),
     (
         "D",
-        "D · Wide tab · 10 well",
-        "14 × 18 wide tab keycap + accent line on 10 px well",
-        "slider-wide-10",
-    ),
-    (
-        "E",
-        "E · Wide tab · 14 well",
-        "14 × 18 wide tab keycap + accent line on 14 px well",
-        "slider-wide-14",
-    ),
-    (
-        "F",
-        "F · Slim keycap · 10 well",
-        "10 × 18 narrower B handle + accent line on 10 px well",
+        "D · 10 px well",
+        "10 × 18 accented keycap + 2 × 8 line on 10 px intruded well",
         "slider-slim-10",
-    ),
-    (
-        "G",
-        "G · Slim keycap · 14 well",
-        "10 × 18 narrower B handle + accent line on 14 px well",
-        "slider-slim-14",
-    ),
-    (
-        "H",
-        "H · Flush tab · 18",
-        "14 × 18 wide tab keycap + accent line flush in 18 px well",
-        "slider-wide-18",
-    ),
-    (
-        "I",
-        "I · Flush dot · 16",
-        "10 × 16 keycap + accent dot flush in 16 px well",
-        "slider-dot-16",
     ),
 ];
 
@@ -81,14 +51,14 @@ fn format_balance(value: f64) -> String {
 }
 
 pub fn page() -> gtk::Box {
-    let page = column(10);
+    let page = column(14);
     page.add(&supporting(
-        "Shared ku-scale (A) and B compared with flush-matched wells (C, H, I) and wider/narrower accented keycaps on 10 px and 14 px wells (D–G).",
+        "Shared ku-scale (A) compared with the 10 × 18 accented keycap handle on 6 px (B), 8 px (C, matching A's rail), and 10 px (D) wells.",
     ));
 
     let matrix = gtk::Grid::new();
-    matrix.set_column_spacing(12);
-    matrix.set_row_spacing(3);
+    matrix.set_column_spacing(14);
+    matrix.set_row_spacing(8);
 
     for (col, heading, align) in [
         (0, "Treatment", 0.),
@@ -106,17 +76,12 @@ pub fn page() -> gtk::Box {
     for (idx, (_, name, note, class)) in VARIANTS.iter().enumerate() {
         let row_idx = idx as i32 + 1;
 
-        let desc = styled(row(), "sliders-row-desc");
-        desc.set_spacing(8);
+        let desc = column(1);
         desc.set_valign(gtk::Align::Center);
         let heading = label(name, "kanso-body-medium");
-        heading.set_valign(gtk::Align::Center);
-        heading.set_width_chars(21);
         heading.set_line_wrap(true);
         let caption = label(note, "kanso-caption ku-muted");
-        caption.set_valign(gtk::Align::Center);
         caption.set_line_wrap(true);
-        caption.set_hexpand(false);
         desc.add(&heading);
         desc.add(&caption);
         matrix.attach(&desc, 0, row_idx, 1, 1);
@@ -135,7 +100,7 @@ pub fn page() -> gtk::Box {
     }
     page.add(&matrix);
 
-    let preview = styled(column(8), "ku-panel sliders-preview");
+    let preview = styled(column(10), "ku-panel sliders-preview");
     let top = row();
     let title = label("In context", "kanso-heading");
     title.set_valign(gtk::Align::Center);
@@ -151,7 +116,7 @@ pub fn page() -> gtk::Box {
     top.add(selector.widget());
     preview.add(&top);
 
-    let surface = styled(column(6), "sliders-surface");
+    let surface = styled(column(8), "sliders-surface");
     let default_class = VARIANTS[DEFAULT_VARIANT].3;
 
     // Output volume row with live mute toggle to inspect muted-rail and muted-mark states.

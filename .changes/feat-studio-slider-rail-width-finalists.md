@@ -1,0 +1,1 @@
+- Narrowed the `Sliders` (`--page sliders`) experiment in `kanso-studio` to four finalists: `A · Current` (`ku-scale`, `8 px` rail) and the `10 × 18` accented keycap handle across `6 px` (`B`), `8 px` (`C`, matching `A`'s rail height), and `10 px` (`D`) intruded wells.
