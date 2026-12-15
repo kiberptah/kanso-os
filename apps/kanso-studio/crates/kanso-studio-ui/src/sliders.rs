@@ -1,45 +1,63 @@
-//! Local slider handle and rail experiments comparing lighter, glassy and acrylic treatments.
+//! Local slider experiments: shared ku-scale (A) alongside eight Slim blade studies (B–I).
 use gtk::prelude::*;
 use kanso_ui::*;
 
-const DEFAULT_VARIANT: usize = 2;
+const DEFAULT_VARIANT: usize = 3;
 
-const VARIANTS: [(&str, &str, &str, &str); 6] = [
+const VARIANTS: [(&str, &str, &str, &str); 9] = [
     (
         "A",
-        "A · Grooved knob · Current",
-        "24 px grooved knob on 8 px recessed rail (shared ku-scale)",
+        "A · Current",
+        "24 px grooved knob on 8 px rail (shared ku-scale)",
         "slider-current",
     ),
     (
         "B",
-        "B · Slim dot",
-        "14 px satin dot on a 4 px hairline rail — minimal, zero ornament",
-        "slider-minimal",
+        "B · Base blade",
+        "8 × 16 bordered pill on 6 px rail (prior F)",
+        "slider-blade-base",
     ),
     (
         "C",
-        "C · Frosted glass",
-        "16 px translucent glass disc with specular rim on 6 px channel",
-        "slider-glass",
+        "C · Flat crisp",
+        "6 × 16 flat borderless blade on 4 px hairline rail",
+        "slider-blade-flat",
     ),
     (
         "D",
-        "D · Acrylic pill",
-        "18 × 12 px low-profile acrylic capsule with bevel on 4 px rail",
-        "slider-acrylic",
+        "D · Soft pill",
+        "8 × 16 borderless full-round satin pill on 6 px rail",
+        "slider-blade-pill",
     ),
     (
         "E",
-        "E · Clear lens",
-        "16 px crisp ring with a translucent glass core on 4 px rail",
-        "slider-ring",
+        "E · Top-lit keycap",
+        "8 × 16 raised blade with top highlight and bottom lip",
+        "slider-blade-bevel",
     ),
     (
         "F",
-        "F · Slim blade",
-        "8 × 16 px vertical satin pill on a 6 px frosted recessed rail",
-        "slider-blade",
+        "F · Crowned fader",
+        "8 × 18 left-to-right cylindrical highlight ridge",
+        "slider-blade-cylinder",
+    ),
+    (
+        "G",
+        "G · Concave fader",
+        "10 × 16 sculpted side shoulders with shaded center flute",
+        "slider-blade-concave",
+    ),
+    (
+        "H",
+        "H · Frosted glass",
+        "8 × 16 translucent glass blade with diagonal sheen",
+        "slider-blade-glass",
+    ),
+    (
+        "I",
+        "I · Smoked acrylic",
+        "8 × 16 quiet tone-on-tone acrylic blade on 4 px rail",
+        "slider-blade-smoked",
     ),
 ];
 
@@ -62,14 +80,14 @@ fn format_balance(value: f64) -> String {
 }
 
 pub fn page() -> gtk::Box {
-    let page = column(12);
+    let page = column(10);
     page.add(&supporting(
-        "Shared ku-scale uses A · Grooved knob. Compare smaller minimalist, glassy and acrylic handles across active, muted, marked and disabled sliders.",
+        "Shared ku-scale (A) compared with eight Slim blade variations (B–I) across flatness, anti-aliased silhouettes, directional shading and glass.",
     ));
 
     let matrix = gtk::Grid::new();
-    matrix.set_column_spacing(14);
-    matrix.set_row_spacing(6);
+    matrix.set_column_spacing(12);
+    matrix.set_row_spacing(3);
 
     for (col, heading, align) in [
         (0, "Treatment", 0.),
@@ -87,12 +105,17 @@ pub fn page() -> gtk::Box {
     for (idx, (_, name, note, class)) in VARIANTS.iter().enumerate() {
         let row_idx = idx as i32 + 1;
 
-        let desc = column(1);
+        let desc = styled(row(), "sliders-row-desc");
+        desc.set_spacing(8);
         desc.set_valign(gtk::Align::Center);
         let heading = label(name, "kanso-body-medium");
+        heading.set_valign(gtk::Align::Center);
+        heading.set_width_chars(18);
         heading.set_line_wrap(true);
         let caption = label(note, "kanso-caption ku-muted");
+        caption.set_valign(gtk::Align::Center);
         caption.set_line_wrap(true);
+        caption.set_hexpand(false);
         desc.add(&heading);
         desc.add(&caption);
         matrix.attach(&desc, 0, row_idx, 1, 1);
@@ -111,13 +134,14 @@ pub fn page() -> gtk::Box {
     }
     page.add(&matrix);
 
-    let preview = styled(column(10), "ku-panel sliders-preview");
+    let preview = styled(column(8), "ku-panel sliders-preview");
     let top = row();
     let title = label("In context", "kanso-heading");
     title.set_valign(gtk::Align::Center);
     top.pack_start(&title, true, true, 0);
 
-    let selector = Segmented::new(&["A", "B", "C", "D", "E", "F"], DEFAULT_VARIANT).compact();
+    let codes: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
+    let selector = Segmented::new(&codes, DEFAULT_VARIANT).compact();
     selector
         .widget()
         .style_context()
@@ -126,7 +150,7 @@ pub fn page() -> gtk::Box {
     top.add(selector.widget());
     preview.add(&top);
 
-    let surface = styled(column(8), "sliders-surface");
+    let surface = styled(column(6), "sliders-surface");
     let default_class = VARIANTS[DEFAULT_VARIANT].3;
 
     // Output volume row with live mute toggle to inspect muted-rail treatment.
@@ -266,7 +290,9 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(live_volume.is_sensitive());
     assert!(live_balance.is_sensitive());
     assert!(!live_disabled.is_sensitive());
-    assert!(live_volume.style_context().has_class("slider-glass"));
+    assert!(live_volume
+        .style_context()
+        .has_class(VARIANTS[DEFAULT_VARIANT].3));
 
     let mute = crate::find::<gtk::Button>(view.upcast_ref())
         .into_iter()

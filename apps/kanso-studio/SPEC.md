@@ -488,10 +488,11 @@ disabled checked toggle.
 ## Sliders experiment
 
 Open `kanso-studio --page sliders` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. `A · Grooved knob · Current` renders the shared `ku-scale`
-baseline alongside five smaller, lighter local treatments: `B · Slim dot`,
-`C · Frosted glass`, `D · Acrylic pill`, `E · Clear lens`, and `F · Slim blade`.
-Switch the `A`–`F` segmented selector in the **In context** preview panel
-(defaulting to `C`) to evaluate each treatment across an interactive volume row
-with a live Mute toggle (`.ku-muted`), a center-marked Balance slider, and an
-unavailable disabled slider.
+and 150% text size. `A · Current` renders the shared `ku-scale` baseline
+alongside eight local Slim blade variations (`B`–`I`): `B · Base blade` (prior
+bordered pill), `C · Flat crisp`, `D · Soft pill`, `E · Top-lit keycap`,
+`F · Crowned fader`, `G · Concave fader`, `H · Frosted glass`, and
+`I · Smoked acrylic`. Switch the `A`–`I` segmented selector in the
+**In context** preview panel (defaulting to `D`) to evaluate each treatment
+across an interactive volume row with a live Mute toggle (`.ku-muted`), a
+center-marked Balance slider, and an unavailable disabled slider.

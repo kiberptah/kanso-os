@@ -589,277 +589,379 @@ button.ku-button.toggle-solid:checked:disabled image {
     color: @kanso_fg_disabled;
 }
 
-/* Slider experiments (A: shared ku-scale baseline, B–F: lighter local comparisons) */
-.ku-panel.sliders-preview { padding: 12px 16px; }
+/* Slider experiments (A: shared ku-scale baseline, B–I: eight Slim blade studies) */
+.ku-panel.sliders-preview { padding: 10px 14px; }
 .ku-segmented.ku-compact.sliders-picker .ku-segmented-strip button.ku-button.ku-compact {
-    min-width: 32px;
-    padding: 4px 6px;
+    min-width: 28px;
+    padding: 4px 5px;
 }
 .sliders-surface {
-    padding: 10px 14px;
+    padding: 8px 14px;
     border-radius: 10px;
     background-color: @kanso_bg;
     box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
 }
 scale.ku-scale.horizontal.sliders-matrix-scale { min-width: 140px; }
 
-/* Light-mode slider experiment palette tokens (refined for Dark in studio-dark.css) */
-@define-color studio_slider_rail alpha(@kanso_fg, 0.14);
-@define-color studio_slider_min_face white;
-@define-color studio_slider_min_hover white;
-@define-color studio_slider_min_edge alpha(black, 0.22);
-@define-color studio_slider_glass_rail @kanso_control_bg;
-@define-color studio_slider_glass_bg alpha(white, 0.62);
-@define-color studio_slider_glass_hover alpha(white, 0.78);
-@define-color studio_slider_glass_edge alpha(black, 0.28);
-@define-color studio_slider_glass_rim alpha(white, 0.96);
-@define-color studio_slider_acrylic_rail @kanso_bg_recessed;
-@define-color studio_slider_acrylic_bg alpha(white, 0.68);
-@define-color studio_slider_acrylic_hover alpha(white, 0.84);
-@define-color studio_slider_acrylic_edge alpha(black, 0.24);
-@define-color studio_slider_acrylic_bevel alpha(white, 0.92);
-@define-color studio_slider_ring_rim @kanso_accent;
-@define-color studio_slider_ring_core alpha(white, 0.42);
-@define-color studio_slider_ring_hover alpha(white, 0.65);
-@define-color studio_slider_blade_rail @kanso_bg_recessed;
-@define-color studio_slider_blade_bg alpha(white, 0.94);
-@define-color studio_slider_blade_hover white;
-@define-color studio_slider_blade_edge alpha(black, 0.24);
+/* Light-mode Slim blade palette tokens (refined for Dark in studio-dark.css) */
+@define-color studio_blade_rail @kanso_bg_recessed;
+@define-color studio_blade_hairline alpha(@kanso_fg, 0.14);
+@define-color studio_blade_face alpha(white, 0.96);
+@define-color studio_blade_hover white;
+@define-color studio_blade_edge alpha(black, 0.24);
+@define-color studio_blade_lip alpha(black, 0.20);
+@define-color studio_blade_key_face white;
+@define-color studio_blade_metal_face mix(@window_bg_color, white, 0.90);
+@define-color studio_blade_glass_rail @kanso_control_bg;
+@define-color studio_blade_glass_bg alpha(white, 0.62);
+@define-color studio_blade_glass_hover alpha(white, 0.80);
+@define-color studio_blade_glass_rim alpha(black, 0.20);
+@define-color studio_blade_glass_top alpha(white, 0.96);
+@define-color studio_blade_smoked_bg alpha(mix(@window_bg_color, @kanso_fg, 0.24), 0.74);
+@define-color studio_blade_smoked_hover alpha(mix(@window_bg_color, @kanso_fg, 0.30), 0.84);
+@define-color studio_blade_smoked_edge alpha(black, 0.26);
+@define-color studio_blade_smoked_bevel alpha(white, 0.78);
 
-/* B · Slim dot: 14 px satin circle on a 4 px minimal hairline rail */
-scale.ku-scale.horizontal.slider-minimal { padding: 12px 10px; }
-scale.ku-scale.horizontal.slider-minimal trough,
-scale.ku-scale.horizontal.slider-minimal highlight {
-    min-height: 4px;
-    border-radius: 4px;
-    background-image: none;
-}
-scale.ku-scale.horizontal.slider-minimal trough {
-    background-color: @studio_slider_rail;
-    box-shadow: inset 0 1px 1px alpha(black, 0.14);
-}
-scale.ku-scale.horizontal.slider-minimal highlight {
-    background-color: @kanso_accent;
-    box-shadow: none;
-}
-scale.ku-scale.horizontal.slider-minimal.ku-muted highlight {
-    background-color: @kanso_border_hi;
-}
-scale.ku-scale.horizontal.slider-minimal slider {
-    min-width: 12px;
-    min-height: 12px;
-    margin: -5px;
-    border-radius: 50%;
-    border: 1px solid @studio_slider_min_edge;
-    background-color: @studio_slider_min_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.28), transparent 55%, alpha(black, 0.06));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px alpha(white, 0.65), 0 1px 3px alpha(black, 0.24);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-minimal slider:hover {
-    background-color: @studio_slider_min_hover;
-    box-shadow: inset 0 1px alpha(white, 0.78), 0 2px 5px alpha(black, 0.28);
-}
-scale.ku-scale.horizontal.slider-minimal slider:active {
-    background-color: mix(@studio_slider_min_face, @kanso_fg, 0.05);
-    box-shadow: inset 0 1px 2px alpha(black, 0.18), 0 1px 2px alpha(black, 0.24);
-}
-scale.ku-scale.horizontal.slider-minimal.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-minimal:focus slider {
-    box-shadow: inset 0 1px alpha(white, 0.65), 0 1px 3px alpha(black, 0.24),
-                0 0 8px 2px @ku_control_focus;
+/* Shared Slim blade scale padding and reset of ku-scale grooved background */
+scale.ku-scale.horizontal.slider-blade-base,
+scale.ku-scale.horizontal.slider-blade-flat,
+scale.ku-scale.horizontal.slider-blade-pill,
+scale.ku-scale.horizontal.slider-blade-bevel,
+scale.ku-scale.horizontal.slider-blade-cylinder,
+scale.ku-scale.horizontal.slider-blade-concave,
+scale.ku-scale.horizontal.slider-blade-glass,
+scale.ku-scale.horizontal.slider-blade-smoked {
+    padding: 9px 10px;
 }
 
-/* C · Frosted glass: 16 px translucent glass disc with specular highlight on a 6 px etched channel */
-scale.ku-scale.horizontal.slider-glass { padding: 12px 10px; }
-scale.ku-scale.horizontal.slider-glass trough,
-scale.ku-scale.horizontal.slider-glass highlight {
-    min-height: 6px;
-    border-radius: 6px;
-}
-scale.ku-scale.horizontal.slider-glass trough {
-    background-color: @studio_slider_glass_rail;
-    background-image: none;
-    box-shadow: inset 0 0 0 1px @kanso_border, inset 0 1px 2px alpha(black, 0.14);
-}
-scale.ku-scale.horizontal.slider-glass highlight {
-    background-color: alpha(@kanso_accent, 0.82);
-    background-image: linear-gradient(to bottom, alpha(white, 0.26), transparent 65%);
-    box-shadow: inset 0 1px alpha(white, 0.34);
-}
-scale.ku-scale.horizontal.slider-glass.ku-muted highlight {
-    background-color: alpha(@kanso_border_hi, 0.72);
-    background-image: none;
-    box-shadow: none;
-}
-scale.ku-scale.horizontal.slider-glass slider {
-    min-width: 14px;
-    min-height: 14px;
-    margin: -5px;
-    border-radius: 50%;
-    border: 1px solid @studio_slider_glass_edge;
-    background-color: @studio_slider_glass_bg;
-    background-image:
-        radial-gradient(circle at 36% 26%, alpha(white, 0.62), alpha(white, 0.12) 48%, transparent 74%),
-        linear-gradient(to bottom, alpha(white, 0.20), transparent 55%, alpha(black, 0.12));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px 1px @studio_slider_glass_rim,
-                inset 0 -1px 1px alpha(black, 0.14),
-                0 2px 5px alpha(black, 0.22);
-    transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-glass slider:hover {
-    background-color: @studio_slider_glass_hover;
-    box-shadow: inset 0 1px 1px @studio_slider_glass_rim,
-                inset 0 -1px 1px alpha(black, 0.14),
-                0 3px 6px alpha(black, 0.28);
-}
-scale.ku-scale.horizontal.slider-glass slider:active {
-    background-color: @studio_slider_glass_bg;
-    box-shadow: inset 0 1px 2px alpha(black, 0.20),
-                inset 0 -1px 1px @studio_slider_glass_rim,
-                0 1px 3px alpha(black, 0.22);
-}
-scale.ku-scale.horizontal.slider-glass.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-glass:focus slider {
-    box-shadow: inset 0 1px 1px @studio_slider_glass_rim,
-                inset 0 -1px 1px alpha(black, 0.14),
-                0 2px 5px alpha(black, 0.22),
-                0 0 8px 2px @ku_control_focus;
-}
-
-/* D · Acrylic pill: 18 × 12 px low-profile translucent acrylic capsule on a 4 px rail */
-scale.ku-scale.horizontal.slider-acrylic { padding: 12px 12px; }
-scale.ku-scale.horizontal.slider-acrylic trough,
-scale.ku-scale.horizontal.slider-acrylic highlight {
-    min-height: 4px;
-    border-radius: 4px;
-    background-image: none;
-}
-scale.ku-scale.horizontal.slider-acrylic trough {
-    background-color: @studio_slider_acrylic_rail;
-    box-shadow: inset 0 0 0 1px @kanso_border;
-}
-scale.ku-scale.horizontal.slider-acrylic highlight {
-    background-color: @kanso_accent;
-    box-shadow: none;
-}
-scale.ku-scale.horizontal.slider-acrylic.ku-muted highlight {
-    background-color: @kanso_border_hi;
-}
-scale.ku-scale.horizontal.slider-acrylic slider {
-    min-width: 16px;
-    min-height: 10px;
-    margin: -4px -7px;
-    border-radius: 6px;
-    border: 1px solid @studio_slider_acrylic_edge;
-    background-color: @studio_slider_acrylic_bg;
-    background-image: linear-gradient(to bottom, alpha(white, 0.24), transparent 55%, alpha(black, 0.08));
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px @studio_slider_acrylic_bevel, 0 2px 4px alpha(black, 0.22);
-    transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-acrylic slider:hover {
-    background-color: @studio_slider_acrylic_hover;
-    box-shadow: inset 0 1px @studio_slider_acrylic_bevel, 0 2px 6px alpha(black, 0.28);
-}
-scale.ku-scale.horizontal.slider-acrylic slider:active {
-    background-color: @studio_slider_acrylic_bg;
-    box-shadow: inset 0 1px 2px alpha(black, 0.22), 0 1px 2px alpha(black, 0.20);
-}
-scale.ku-scale.horizontal.slider-acrylic.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-acrylic:focus slider {
-    box-shadow: inset 0 1px @studio_slider_acrylic_bevel, 0 2px 4px alpha(black, 0.22),
-                0 0 8px 2px @ku_control_focus;
-}
-
-/* E · Clear lens: 16 px crisp ring with a translucent glass center on a 4 px rail */
-scale.ku-scale.horizontal.slider-ring { padding: 12px 10px; }
-scale.ku-scale.horizontal.slider-ring trough,
-scale.ku-scale.horizontal.slider-ring highlight {
-    min-height: 4px;
-    border-radius: 4px;
-    background-image: none;
-    box-shadow: none;
-}
-scale.ku-scale.horizontal.slider-ring trough {
-    background-color: @studio_slider_rail;
-}
-scale.ku-scale.horizontal.slider-ring highlight {
-    background-color: @kanso_accent;
-}
-scale.ku-scale.horizontal.slider-ring.ku-muted highlight {
-    background-color: @kanso_border_hi;
-}
-scale.ku-scale.horizontal.slider-ring slider {
-    min-width: 12px;
-    min-height: 12px;
-    margin: -6px;
-    border-radius: 50%;
-    border: 2px solid @studio_slider_ring_rim;
-    background-color: @studio_slider_ring_core;
-    background-image: radial-gradient(circle at 35% 28%, alpha(white, 0.44), transparent 70%);
-    background-size: 100% 100%;
-    box-shadow: inset 0 1px 1px alpha(white, 0.36), 0 1px 3px alpha(black, 0.22);
-    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
-}
-scale.ku-scale.horizontal.slider-ring slider:hover {
-    background-color: @studio_slider_ring_hover;
-    box-shadow: inset 0 1px 1px alpha(white, 0.48), 0 2px 5px alpha(black, 0.26);
-}
-scale.ku-scale.horizontal.slider-ring slider:active {
-    background-color: @kanso_accent_hover;
-    box-shadow: inset 0 1px 2px alpha(black, 0.22), 0 1px 2px alpha(black, 0.22);
-}
-scale.ku-scale.horizontal.slider-ring.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-ring:focus slider {
-    box-shadow: inset 0 1px 1px alpha(white, 0.36), 0 1px 3px alpha(black, 0.22),
-                0 0 8px 2px @ku_control_focus;
-}
-
-/* F · Slim blade: 8 × 16 px slender vertical pill on a 6 px recessed frosted channel */
-scale.ku-scale.horizontal.slider-blade { padding: 12px 10px; }
-scale.ku-scale.horizontal.slider-blade trough,
-scale.ku-scale.horizontal.slider-blade highlight {
+/* Shared 6 px frosted recessed channel (B, D, E, F, G) */
+scale.ku-scale.horizontal.slider-blade-base trough,
+scale.ku-scale.horizontal.slider-blade-base highlight,
+scale.ku-scale.horizontal.slider-blade-pill trough,
+scale.ku-scale.horizontal.slider-blade-pill highlight,
+scale.ku-scale.horizontal.slider-blade-bevel trough,
+scale.ku-scale.horizontal.slider-blade-bevel highlight,
+scale.ku-scale.horizontal.slider-blade-cylinder trough,
+scale.ku-scale.horizontal.slider-blade-cylinder highlight,
+scale.ku-scale.horizontal.slider-blade-concave trough,
+scale.ku-scale.horizontal.slider-blade-concave highlight {
     min-height: 6px;
     border-radius: 6px;
     background-image: none;
 }
-scale.ku-scale.horizontal.slider-blade trough {
-    background-color: @studio_slider_blade_rail;
+scale.ku-scale.horizontal.slider-blade-base trough,
+scale.ku-scale.horizontal.slider-blade-pill trough,
+scale.ku-scale.horizontal.slider-blade-bevel trough,
+scale.ku-scale.horizontal.slider-blade-cylinder trough,
+scale.ku-scale.horizontal.slider-blade-concave trough {
+    background-color: @studio_blade_rail;
     box-shadow: inset 0 1px 2px alpha(black, 0.22), inset 0 0 0 1px @kanso_subtle_border;
 }
-scale.ku-scale.horizontal.slider-blade highlight {
+scale.ku-scale.horizontal.slider-blade-base highlight,
+scale.ku-scale.horizontal.slider-blade-pill highlight,
+scale.ku-scale.horizontal.slider-blade-bevel highlight,
+scale.ku-scale.horizontal.slider-blade-cylinder highlight,
+scale.ku-scale.horizontal.slider-blade-concave highlight {
     background-color: @kanso_accent;
     box-shadow: inset 0 1px alpha(white, 0.22);
 }
-scale.ku-scale.horizontal.slider-blade.ku-muted highlight {
-    background-color: @kanso_border_hi;
+
+/* Shared 4 px minimal hairline rail (C, I) */
+scale.ku-scale.horizontal.slider-blade-flat trough,
+scale.ku-scale.horizontal.slider-blade-flat highlight,
+scale.ku-scale.horizontal.slider-blade-smoked trough,
+scale.ku-scale.horizontal.slider-blade-smoked highlight {
+    min-height: 4px;
+    border-radius: 4px;
+    background-image: none;
     box-shadow: none;
 }
-scale.ku-scale.horizontal.slider-blade slider {
+scale.ku-scale.horizontal.slider-blade-flat trough,
+scale.ku-scale.horizontal.slider-blade-smoked trough {
+    background-color: @studio_blade_hairline;
+}
+scale.ku-scale.horizontal.slider-blade-flat highlight,
+scale.ku-scale.horizontal.slider-blade-smoked highlight {
+    background-color: @kanso_accent;
+}
+
+/* Shared muted highlight state across B–I */
+scale.ku-scale.horizontal.slider-blade-base.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-flat.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-pill.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-bevel.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-cylinder.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-concave.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-glass.ku-muted highlight,
+scale.ku-scale.horizontal.slider-blade-smoked.ku-muted highlight {
+    background-color: @kanso_border_hi;
+    background-image: none;
+    box-shadow: none;
+}
+
+/* B · Base blade (prior F): 8 × 16 bordered pill kept as visual baseline */
+scale.ku-scale.horizontal.slider-blade-base slider {
     min-width: 6px;
     min-height: 14px;
     margin: -5px -1px;
     border-radius: 4px;
-    border: 1px solid @studio_slider_blade_edge;
-    background-color: @studio_slider_blade_bg;
+    border: 1px solid @studio_blade_edge;
+    background-color: @studio_blade_face;
     background-image: linear-gradient(to bottom, alpha(white, 0.30), transparent 55%, alpha(black, 0.10));
     background-size: 100% 100%;
     box-shadow: inset 0 1px alpha(white, 0.72), 0 1px 3px alpha(black, 0.26);
     transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
 }
-scale.ku-scale.horizontal.slider-blade slider:hover {
-    background-color: @studio_slider_blade_hover;
+scale.ku-scale.horizontal.slider-blade-base slider:hover {
+    background-color: @studio_blade_hover;
     box-shadow: inset 0 1px alpha(white, 0.85), 0 2px 5px alpha(black, 0.30);
 }
-scale.ku-scale.horizontal.slider-blade slider:active {
-    background-color: mix(@studio_slider_blade_bg, @kanso_fg, 0.06);
+scale.ku-scale.horizontal.slider-blade-base slider:active {
+    background-color: mix(@studio_blade_face, @kanso_fg, 0.06);
     box-shadow: inset 0 1px 2px alpha(black, 0.20), 0 1px 2px alpha(black, 0.24);
 }
-scale.ku-scale.horizontal.slider-blade.ku-key-target:focus slider,
-window.keyboard-focus scale.ku-scale.horizontal.slider-blade:focus slider {
+scale.ku-scale.horizontal.slider-blade-base.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-base:focus slider {
     box-shadow: inset 0 1px alpha(white, 0.72), 0 1px 3px alpha(black, 0.26),
-                0 0 8px 2px @ku_control_focus;
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* C · Flat crisp: 6 × 16 ultra-flat borderless squircle on a 4 px hairline rail */
+scale.ku-scale.horizontal.slider-blade-flat slider {
+    min-width: 6px;
+    min-height: 16px;
+    margin: -6px -1px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_face;
+    background-image: none;
+    background-size: 100% 100%;
+    box-shadow: 0 0 0 1px alpha(black, 0.14), 0 1px 2px alpha(black, 0.20);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-flat slider:hover {
+    background-color: @studio_blade_hover;
+    box-shadow: 0 0 0 1px alpha(black, 0.18), 0 2px 4px alpha(black, 0.24);
+}
+scale.ku-scale.horizontal.slider-blade-flat slider:active {
+    background-color: mix(@studio_blade_face, @kanso_fg, 0.08);
+    box-shadow: 0 0 0 1px alpha(black, 0.22);
+}
+scale.ku-scale.horizontal.slider-blade-flat.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-flat:focus slider {
+    box-shadow: 0 0 0 1px alpha(black, 0.14), 0 1px 2px alpha(black, 0.20),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* D · Soft pill: 8 × 16 borderless full-round satin pill (anti-aliased without border seam) */
+scale.ku-scale.horizontal.slider-blade-pill slider {
+    min-width: 8px;
+    min-height: 16px;
+    margin: -5px -1px;
+    border: none;
+    border-radius: 999px;
+    background-color: @studio_blade_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.24), transparent 52%, alpha(black, 0.08));
+    background-size: 100% 100%;
+    box-shadow: inset 0 1px alpha(white, 0.55), 0 1px 3px alpha(black, 0.28);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-pill slider:hover {
+    background-color: @studio_blade_hover;
+    box-shadow: inset 0 1px alpha(white, 0.72), 0 2px 5px alpha(black, 0.34);
+}
+scale.ku-scale.horizontal.slider-blade-pill slider:active {
+    background-color: mix(@studio_blade_face, @kanso_fg, 0.06);
+    box-shadow: inset 0 1px 2px alpha(black, 0.18), 0 1px 2px alpha(black, 0.24);
+}
+scale.ku-scale.horizontal.slider-blade-pill.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-pill:focus slider {
+    box-shadow: inset 0 1px alpha(white, 0.55), 0 1px 3px alpha(black, 0.28),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* E · Top-lit keycap: 8 × 16 raised blade matching Kanso's Toggle/Segmented lighting */
+scale.ku-scale.horizontal.slider-blade-bevel slider {
+    min-width: 8px;
+    min-height: 16px;
+    margin: -5px -1px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.36), transparent 46%, alpha(black, 0.16));
+    background-size: 100% 100%;
+    box-shadow: inset 0 1px alpha(white, 0.78),
+                inset 0 -1px alpha(black, 0.14),
+                0 1px @studio_blade_lip,
+                0 2px 4px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-bevel slider:hover {
+    background-color: @studio_blade_hover;
+    box-shadow: inset 0 1px alpha(white, 0.88),
+                inset 0 -1px alpha(black, 0.12),
+                0 1px @studio_blade_lip,
+                0 3px 6px alpha(black, 0.36);
+}
+scale.ku-scale.horizontal.slider-blade-bevel slider:active {
+    background-color: mix(@studio_blade_key_face, @kanso_fg, 0.05);
+    box-shadow: inset 0 1px 2px alpha(black, 0.24), 0 1px 2px alpha(black, 0.24);
+}
+scale.ku-scale.horizontal.slider-blade-bevel.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-bevel:focus slider {
+    box-shadow: inset 0 1px alpha(white, 0.78),
+                inset 0 -1px alpha(black, 0.14),
+                0 1px @studio_blade_lip,
+                0 2px 4px alpha(black, 0.32),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* F · Crowned fader: 8 × 18 left-to-right cylindrical highlight ridge */
+scale.ku-scale.horizontal.slider-blade-cylinder slider {
+    min-width: 8px;
+    min-height: 18px;
+    margin: -6px -1px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_metal_face;
+    background-image:
+        linear-gradient(to right, alpha(black, 0.20), alpha(white, 0.36) 36%, alpha(white, 0.14) 64%, alpha(black, 0.24)),
+        linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
+    background-size: 100% 100%;
+    box-shadow: inset 0 1px alpha(white, 0.56), 0 1px 4px alpha(black, 0.34);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-cylinder slider:hover {
+    background-color: @studio_blade_hover;
+    box-shadow: inset 0 1px alpha(white, 0.72), 0 2px 5px alpha(black, 0.38);
+}
+scale.ku-scale.horizontal.slider-blade-cylinder slider:active {
+    background-color: mix(@studio_blade_metal_face, @kanso_fg, 0.08);
+    box-shadow: inset 0 1px 2px alpha(black, 0.22), 0 1px 2px alpha(black, 0.28);
+}
+scale.ku-scale.horizontal.slider-blade-cylinder.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-cylinder:focus slider {
+    box-shadow: inset 0 1px alpha(white, 0.56), 0 1px 4px alpha(black, 0.34),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* G · Concave fader: 10 × 16 sculpted console fader with bright outer shoulders and shaded flute */
+scale.ku-scale.horizontal.slider-blade-concave slider {
+    min-width: 10px;
+    min-height: 16px;
+    margin: -5px -2px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_metal_face;
+    background-image:
+        linear-gradient(to right, alpha(white, 0.34), alpha(black, 0.22) 44%, alpha(black, 0.14) 58%, alpha(white, 0.28)),
+        linear-gradient(to bottom, alpha(white, 0.14), transparent 60%, alpha(black, 0.10));
+    background-size: 100% 100%;
+    box-shadow: inset 0 1px alpha(white, 0.52),
+                inset 0 -1px alpha(black, 0.16),
+                0 1px 4px alpha(black, 0.32);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-concave slider:hover {
+    background-color: @studio_blade_hover;
+    box-shadow: inset 0 1px alpha(white, 0.68),
+                inset 0 -1px alpha(black, 0.14),
+                0 2px 5px alpha(black, 0.36);
+}
+scale.ku-scale.horizontal.slider-blade-concave slider:active {
+    background-color: mix(@studio_blade_metal_face, @kanso_fg, 0.08);
+    box-shadow: inset 0 1px 2px alpha(black, 0.24), 0 1px 2px alpha(black, 0.24);
+}
+scale.ku-scale.horizontal.slider-blade-concave.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-concave:focus slider {
+    box-shadow: inset 0 1px alpha(white, 0.52),
+                inset 0 -1px alpha(black, 0.16),
+                0 1px 4px alpha(black, 0.32),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* H · Frosted glass: 8 × 16 translucent glass blade on a 6 px etched channel */
+scale.ku-scale.horizontal.slider-blade-glass trough,
+scale.ku-scale.horizontal.slider-blade-glass highlight {
+    min-height: 6px;
+    border-radius: 6px;
+}
+scale.ku-scale.horizontal.slider-blade-glass trough {
+    background-color: @studio_blade_glass_rail;
+    background-image: none;
+    box-shadow: inset 0 0 0 1px @kanso_border, inset 0 1px 2px alpha(black, 0.14);
+}
+scale.ku-scale.horizontal.slider-blade-glass highlight {
+    background-color: alpha(@kanso_accent, 0.82);
+    background-image: linear-gradient(to bottom, alpha(white, 0.26), transparent 65%);
+    box-shadow: inset 0 1px alpha(white, 0.34);
+}
+scale.ku-scale.horizontal.slider-blade-glass slider {
+    min-width: 8px;
+    min-height: 16px;
+    margin: -5px -1px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_glass_bg;
+    background-image: linear-gradient(155deg, alpha(white, 0.52), alpha(white, 0.10) 48%, alpha(black, 0.12));
+    background-size: 100% 100%;
+    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
+                inset 0 1px @studio_blade_glass_top,
+                0 2px 5px alpha(black, 0.24);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-glass slider:hover {
+    background-color: @studio_blade_glass_hover;
+    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
+                inset 0 1px @studio_blade_glass_top,
+                0 3px 6px alpha(black, 0.30);
+}
+scale.ku-scale.horizontal.slider-blade-glass slider:active {
+    background-color: @studio_blade_glass_bg;
+    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
+                inset 0 1px 2px alpha(black, 0.22),
+                0 1px 3px alpha(black, 0.22);
+}
+scale.ku-scale.horizontal.slider-blade-glass.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-glass:focus slider {
+    box-shadow: inset 0 0 0 1px @studio_blade_glass_rim,
+                inset 0 1px @studio_blade_glass_top,
+                0 2px 5px alpha(black, 0.24),
+                0 0 7px 1px @ku_control_focus;
+}
+
+/* I · Smoked acrylic: 8 × 16 quiet tone-on-tone acrylic blade on a 4 px rail */
+scale.ku-scale.horizontal.slider-blade-smoked slider {
+    min-width: 8px;
+    min-height: 16px;
+    margin: -6px -2px;
+    border: none;
+    border-radius: 3px;
+    background-color: @studio_blade_smoked_bg;
+    background-image:
+        linear-gradient(to right, transparent 32%, alpha(white, 0.28) 50%, transparent 68%),
+        linear-gradient(to bottom, alpha(white, 0.18), transparent 55%, alpha(black, 0.12));
+    background-size: 100% 100%;
+    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
+                inset 0 1px @studio_blade_smoked_bevel,
+                0 2px 4px alpha(black, 0.26);
+    transition: background-color 120ms ease-out, box-shadow 100ms ease-out;
+}
+scale.ku-scale.horizontal.slider-blade-smoked slider:hover {
+    background-color: @studio_blade_smoked_hover;
+    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
+                inset 0 1px @studio_blade_smoked_bevel,
+                0 2px 6px alpha(black, 0.32);
+}
+scale.ku-scale.horizontal.slider-blade-smoked slider:active {
+    background-color: @studio_blade_smoked_bg;
+    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
+                inset 0 1px 2px alpha(black, 0.26);
+}
+scale.ku-scale.horizontal.slider-blade-smoked.ku-key-target:focus slider,
+window.keyboard-focus scale.ku-scale.horizontal.slider-blade-smoked:focus slider {
+    box-shadow: inset 0 0 0 1px @studio_blade_smoked_edge,
+                inset 0 1px @studio_blade_smoked_bevel,
+                0 2px 4px alpha(black, 0.26),
+                0 0 7px 1px @ku_control_focus;
 }
