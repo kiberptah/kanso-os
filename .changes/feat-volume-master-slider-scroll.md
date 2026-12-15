@@ -1,0 +1,1 @@
+- Enabled mouse wheel and touchpad scroll adjustment (`±5%` per detent, honoring over-amplification ceiling and RTL horizontal mirroring) on the pinned Master volume slider in `kanso-volume` while keeping per-app sliders scroll-immune so the per-app list scrolls smoothly.

@@ -3,7 +3,7 @@ use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pulse::PulseClient;
 use crate::style::{create_provider, reload_provider};
 use gtk::cairo::{Operator, RectangleInt, Region};
-use gtk::gdk::{Display, EventMask, Monitor};
+use gtk::gdk::{Display, EventMask, EventScroll, Monitor, ScrollDirection};
 use gtk::gio::{Cancellable, File, FileMonitor, FileMonitorFlags};
 use gtk::glib;
 use gtk::pango::EllipsizeMode;
@@ -16,8 +16,9 @@ use gtk::{
 use kanso_ui as ui;
 use kanso_volume_core::ipc::{IpcRequest, IpcResponse, MicMuteAction};
 use kanso_volume_core::model::{
-    max_volume_for, mic_icon_name, resolve_output_icon_name, resolve_output_target,
-    visible_output_devices, volume_icon_name, AppStream, AudioSnapshot, OutputDevice,
+    apply_scroll_steps, max_volume_for, mic_icon_name, resolve_output_icon_name,
+    resolve_output_target, visible_output_devices, volume_icon_name, AppStream, AudioSnapshot,
+    OutputDevice, VolumeScrollAccumulator,
 };
 use kanso_volume_core::paths::{
     read_hide_split_parent_nodes, read_over_amplification, KansoVolumePaths,
@@ -59,6 +60,12 @@ fn animations_enabled(window: &Window) -> bool {
     window
         .settings()
         .is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+/// Returns true if GDK marked `ev` as an emulated legacy discrete scroll event
+/// paired with a `ScrollDirection::Smooth` event from the same Wayland pointer frame.
+fn is_emulated_scroll_event(ev: &EventScroll) -> bool {
+    unsafe { gtk::gdk::ffi::gdk_event_get_pointer_emulated(ev.as_ptr()) != 0 }
 }
 
 fn app_mute_label(name: &str, muted: bool) -> String {
@@ -233,6 +240,7 @@ struct DaemonState {
     master_programmatic: Rc<Cell<bool>>,
     master_muted_cell: Rc<Cell<bool>>,
     master_max_vol_cell: Rc<Cell<u32>>,
+    master_scroll_accum: Rc<RefCell<VolumeScrollAccumulator>>,
     over_amplification: bool,
     hide_split_parent_nodes: bool,
     app_rows: HashMap<u32, AppRowWidgets>,
@@ -1086,6 +1094,7 @@ impl DaemonState {
     fn show(&mut self, output: Option<&str>) {
         let was_closing = self.extrude_anim.is_closing();
         self.stop_apps_height_anim();
+        self.master_scroll_accum.borrow_mut().reset();
         self.taskbar_hints = load_taskbar_hints(&self.paths);
         self.widget_hint = load_widget_anchor_hint(&self.paths);
         self.sync_preferences();
@@ -1155,6 +1164,7 @@ impl DaemonState {
 
     fn finish_hide(&mut self) {
         self.extrude_anim.cancel();
+        self.master_scroll_accum.borrow_mut().reset();
         self.collapse_output_immediately();
         self.publish_popup_state(false, None);
         self.window.hide();
@@ -1819,18 +1829,13 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
     master_scale.set_digits(0);
     master_scale.set_round_digits(0);
     master_scale.set_sensitive(false);
+    master_scale.add_events(EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK);
     master_scale
         .style_context()
         .add_class("kanso-volume-slider");
     if initial_over_amp {
         master_scale.add_mark(100.0, PositionType::Bottom, None);
     }
-
-    // Disable mouse wheel on Master slider as well for consistent popup behavior.
-    master_scale.connect_scroll_event(|w, _| {
-        w.stop_signal_emission_by_name("scroll-event");
-        glib::Propagation::Stop
-    });
 
     let master_pct_label = Label::new(Some("0%"));
     master_pct_label.set_halign(Align::End);
@@ -1858,7 +1863,9 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
     output_scrim.set_above_child(true);
     output_scrim.set_halign(Align::Fill);
     output_scrim.set_valign(Align::Fill);
-    output_scrim.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK);
+    output_scrim.add_events(
+        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+    );
     root_overlay.add_overlay(&output_scrim);
 
     // Separate layer-shell surface for the opaque extruded audio output menu so it can
@@ -1934,6 +1941,7 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
     let master_programmatic = Rc::new(Cell::new(false));
     let master_muted_cell = Rc::new(Cell::new(false));
     let master_max_vol_cell = Rc::new(Cell::new(initial_max_vol));
+    let master_scroll_accum = Rc::new(RefCell::new(VolumeScrollAccumulator::default()));
 
     let state = Rc::new(RefCell::new(DaemonState {
         paths: paths.clone(),
@@ -1983,6 +1991,7 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
         master_programmatic: master_programmatic.clone(),
         master_muted_cell: master_muted_cell.clone(),
         master_max_vol_cell: master_max_vol_cell.clone(),
+        master_scroll_accum: master_scroll_accum.clone(),
         over_amplification: initial_over_amp,
         hide_split_parent_nodes: initial_hide_parents,
         app_rows: HashMap::new(),
@@ -2058,9 +2067,66 @@ fn build_daemon_state(paths: KansoVolumePaths, live: bool) -> Rc<RefCell<DaemonS
     // Master slider & mute wiring
     {
         let dragging = master_dragging.clone();
+        let scroll_accum = master_scroll_accum.clone();
         master_scale.connect_button_press_event(move |_, _| {
             dragging.set(true);
+            scroll_accum.borrow_mut().reset();
             glib::Propagation::Proceed
+        });
+    }
+    {
+        let dragging = master_dragging.clone();
+        let scroll_accum = master_scroll_accum.clone();
+        let state_weak = Rc::downgrade(&state);
+        master_scale.connect_scroll_event(move |scale, ev| {
+            // Stop GtkRange's default scroll-event handler (which maps wheel-up to
+            // lower values on horizontal scales and double-steps Wayland emulated events).
+            scale.stop_signal_emission_by_name("scroll-event");
+            if !scale.is_sensitive() || dragging.get() {
+                return glib::Propagation::Stop;
+            }
+            let (output_expanded, over_amp) = match state_weak.upgrade() {
+                Some(rc) => {
+                    let st = rc.borrow();
+                    (st.output_expanded, st.over_amplification)
+                }
+                None => return glib::Propagation::Stop,
+            };
+            if output_expanded {
+                return glib::Propagation::Stop;
+            }
+
+            let rtl = scale.direction() == gtk::TextDirection::Rtl || scale.is_inverted();
+            let steps = {
+                let mut acc = scroll_accum.borrow_mut();
+                match ev.direction() {
+                    ScrollDirection::Up => acc.push_discrete(1, is_emulated_scroll_event(ev)),
+                    ScrollDirection::Down => acc.push_discrete(-1, is_emulated_scroll_event(ev)),
+                    ScrollDirection::Right => {
+                        let sign = if rtl { -1 } else { 1 };
+                        acc.push_discrete(sign, is_emulated_scroll_event(ev))
+                    }
+                    ScrollDirection::Left => {
+                        let sign = if rtl { 1 } else { -1 };
+                        acc.push_discrete(sign, is_emulated_scroll_event(ev))
+                    }
+                    ScrollDirection::Smooth => {
+                        let (dx, dy) = ev.delta();
+                        acc.push_smooth(dx, dy, rtl, ev.is_scroll_stop_event())
+                    }
+                    _ => 0,
+                }
+            };
+
+            if steps != 0 {
+                let max_vol = max_volume_for(over_amp);
+                let current = scale.value().round().clamp(0.0, f64::from(max_vol)) as u32;
+                let next = apply_scroll_steps(current, steps, over_amp);
+                if next != current {
+                    scale.set_value(f64::from(next));
+                }
+            }
+            glib::Propagation::Stop
         });
     }
     {
@@ -2308,7 +2374,7 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk::gdk::{self, keys::constants as key, EventType, ModifierType, ScrollDirection};
+    use gtk::gdk::{self, keys::constants as key, EventType, ModifierType};
     use gtk::glib::translate::{IntoGlib, ToGlibPtr};
     use kanso_volume_core::model::{DefaultMicState, MasterState};
 
@@ -3041,6 +3107,192 @@ mod tests {
                 );
                 assert_eq!(pct_label.text(), "45%");
             }
+        });
+    }
+
+    fn send_scroll(
+        scale: &Scale,
+        win: &Window,
+        dir: ScrollDirection,
+        dx: f64,
+        dy: f64,
+        is_stop: bool,
+    ) {
+        let target = scale
+            .window()
+            .or_else(|| win.window())
+            .expect("realized window");
+        let pointer = target.display().default_seat().and_then(|s| s.pointer());
+        let mut event = gdk::Event::new(EventType::Scroll);
+        event.set_device(pointer.as_ref());
+        let s = event.downcast_mut::<gdk::EventScroll>().unwrap().as_mut();
+        s.window = target.to_glib_full();
+        s.direction = dir.into_glib();
+        s.delta_x = dx;
+        s.delta_y = dy;
+        s.is_stop = u32::from(is_stop);
+        scale.event(&event);
+        flush_events();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn master_slider_wheel_scroll_adjusts_volume_and_respects_guards() {
+        kanso_ui::foundation::assert_isolated_session();
+        run_on_gtk_thread(|| {
+            let guard = TestStateGuard::new(KansoVolumePaths::new(None));
+            let state = &guard.0;
+            state.borrow_mut().apply_over_amplification(false);
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: true,
+                master: MasterState {
+                    sink_index: Some(1),
+                    sink_name: "sink.0".into(),
+                    description: "Speakers".into(),
+                    volume_percent: 65,
+                    muted: false,
+                },
+                outputs: vec![
+                    make_output(1, "sink.0", "Speakers", true),
+                    make_output(2, "sink.1", "Headphones", false),
+                ],
+                default_mic: DefaultMicState::default(),
+                apps: Vec::new(),
+            });
+            state.borrow_mut().show(None);
+            flush_events();
+
+            let (scale, pct_label, mute_icon, win, last_write, dragging) = {
+                let st = state.borrow();
+                (
+                    st.master_scale.clone(),
+                    st.master_pct_label.clone(),
+                    st.master_mute_icon.clone(),
+                    st.window.clone(),
+                    st.master_last_write.clone(),
+                    st.master_dragging.clone(),
+                )
+            };
+            assert_eq!(scale.value(), 65.0);
+            assert_eq!(pct_label.text(), "65%");
+            assert_eq!(
+                mute_icon.icon_name().as_deref(),
+                Some("audio-volume-medium-symbolic")
+            );
+            assert!(last_write.get().is_none());
+
+            // Discrete Up / Down step by ±5%, update label/icon/echo-guard, and keep keyboard focus hidden.
+            send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 70.0);
+            assert_eq!(pct_label.text(), "70%");
+            assert_eq!(
+                mute_icon.icon_name().as_deref(),
+                Some("audio-volume-high-symbolic")
+            );
+            assert!(last_write.get().is_some());
+            assert!(!win.gets_focus_visible());
+
+            send_scroll(&scale, &win, ScrollDirection::Down, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 65.0);
+            assert_eq!(pct_label.text(), "65%");
+
+            // Horizontal Left / Right follows slider direction in LTR and mirrors in RTL.
+            scale.set_direction(gtk::TextDirection::Ltr);
+            send_scroll(&scale, &win, ScrollDirection::Right, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 70.0);
+            send_scroll(&scale, &win, ScrollDirection::Left, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 65.0);
+
+            scale.set_direction(gtk::TextDirection::Rtl);
+            send_scroll(&scale, &win, ScrollDirection::Left, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 70.0);
+            send_scroll(&scale, &win, ScrollDirection::Right, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 65.0);
+            scale.set_direction(gtk::TextDirection::Ltr);
+
+            // Wayland smooth wheel detents (±1.5) step by exactly ±5% without cumulative drift.
+            for expected in [70.0, 75.0, 80.0] {
+                send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -1.5, false);
+                assert_eq!(scale.value(), expected);
+            }
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, 1.5, false);
+            assert_eq!(scale.value(), 75.0);
+
+            // Fractional smooth deltas accumulate across events and clear on scroll stop.
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -0.4, false);
+            assert_eq!(scale.value(), 75.0);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -0.4, false);
+            assert_eq!(scale.value(), 75.0);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -0.4, false);
+            assert_eq!(scale.value(), 80.0);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, 0.0, true);
+            // Residual 0.2 was cleared by scroll stop, so -0.85 stays below 1.0.
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -0.85, false);
+            assert_eq!(scale.value(), 80.0);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, 0.0, true);
+
+            // Clamps at 100% when over-amplification is disabled, and allows up to 150% when enabled.
+            for _ in 0..6 {
+                send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            }
+            assert_eq!(scale.value(), 100.0);
+            assert_eq!(pct_label.text(), "100%");
+
+            {
+                let mut st = state.borrow_mut();
+                st.snapshot.master.volume_percent = 100;
+                st.apply_over_amplification(true);
+            }
+            send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 105.0);
+            assert_eq!(pct_label.text(), "105%");
+            for _ in 0..12 {
+                send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            }
+            assert_eq!(scale.value(), 150.0);
+            assert_eq!(pct_label.text(), "150%");
+
+            // Clamps cleanly at 0% and updates icon to muted-symbolic.
+            state.borrow_mut().apply_over_amplification(false);
+            scale.set_value(5.0);
+            flush_events();
+            send_scroll(&scale, &win, ScrollDirection::Down, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 0.0);
+            assert_eq!(pct_label.text(), "0%");
+            assert_eq!(
+                mute_icon.icon_name().as_deref(),
+                Some("audio-volume-muted-symbolic")
+            );
+            send_scroll(&scale, &win, ScrollDirection::Down, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 0.0);
+
+            // Scrolling is ignored while the output drawer is open or during an active drag.
+            scale.set_value(50.0);
+            flush_events();
+            state.borrow_mut().set_output_expanded(true, false);
+            flush_events();
+            send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -1.5, false);
+            assert_eq!(scale.value(), 50.0);
+            state.borrow_mut().set_output_expanded(false, false);
+            flush_events();
+
+            dragging.set(true);
+            send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            assert_eq!(scale.value(), 50.0);
+            dragging.set(false);
+
+            // Disconnected audio server leaves displayed volume untouched on scroll.
+            state.borrow_mut().apply_snapshot(AudioSnapshot {
+                connected: false,
+                ..AudioSnapshot::default()
+            });
+            flush_events();
+            assert!(!scale.is_sensitive());
+            send_scroll(&scale, &win, ScrollDirection::Up, 0.0, 0.0, false);
+            send_scroll(&scale, &win, ScrollDirection::Smooth, 0.0, -1.5, false);
+            assert_eq!(scale.value(), 50.0);
+            assert_eq!(pct_label.text(), "50%");
         });
     }
 

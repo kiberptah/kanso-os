@@ -7,8 +7,99 @@ pub const MAX_VOLUME_PERCENT: u32 = 100;
 /// Boosted ceiling for master volume when `[sound] over_amplification = true` in `sound.ini`.
 pub const BOOST_MAX_VOLUME_PERCENT: u32 = 150;
 
-/// Step size for taskbar scroll wheel volume adjustment.
+/// Step size for taskbar and master slider scroll wheel volume adjustment.
 pub const SCROLL_STEP_PERCENT: i32 = 5;
+
+/// Nominal Wayland GTK3 smooth-scroll delta for a single 15° mouse wheel detent (`15.0 / 10.0`).
+const DETENT_SMOOTH_DELTA: f64 = 1.5;
+
+/// Accumulates discrete and smooth pointer scroll events into signed volume step
+/// counts (`+N` = louder, `-N` = quieter) for the master slider.
+#[derive(Debug, Default, Clone)]
+pub struct VolumeScrollAccumulator {
+    accum: f64,
+}
+
+impl VolumeScrollAccumulator {
+    pub fn reset(&mut self) {
+        self.accum = 0.0;
+    }
+
+    /// Handles a discrete scroll event (`sign > 0` = louder, `sign < 0` = quieter).
+    ///
+    /// Ignores events marked `is_emulated` because GTK3's Wayland backend emits an
+    /// emulated discrete event alongside the real `Smooth` event from the same
+    /// pointer frame on widgets with `SMOOTH_SCROLL_MASK`.
+    pub fn push_discrete(&mut self, sign: i32, is_emulated: bool) -> i32 {
+        if is_emulated || sign == 0 {
+            return 0;
+        }
+        self.accum = 0.0;
+        sign.signum()
+    }
+
+    /// Handles a smooth scroll delta `(dx, dy)` and optional `is_stop` flag.
+    ///
+    /// Vertical scroll maps wheel-up (`dy < 0`) to louder and wheel-down (`dy > 0`)
+    /// to quieter. Horizontal scroll maps right (`dx > 0`) to louder in LTR and
+    /// mirrors when `rtl` is true.
+    ///
+    /// - A full mouse wheel detent (`|axis| >= 0.999`, e.g. Wayland's `±1.5` or `±1.0`)
+    ///   steps immediately and clears any fractional remainder so consecutive wheel
+    ///   clicks never drift into double steps.
+    /// - Smaller continuous deltas (touchpad / high-res wheel) accumulate until
+    ///   crossing `1.0` per step, resetting on direction reversal or scroll stop.
+    pub fn push_smooth(&mut self, dx: f64, dy: f64, rtl: bool, is_stop: bool) -> i32 {
+        let axis = if dy.abs() >= dx.abs() {
+            if dy.abs() > 0.001 {
+                -dy
+            } else {
+                0.0
+            }
+        } else if dx.abs() > 0.001 {
+            if rtl {
+                -dx
+            } else {
+                dx
+            }
+        } else {
+            0.0
+        };
+
+        if !axis.is_finite() || axis == 0.0 {
+            if is_stop {
+                self.accum = 0.0;
+            }
+            return 0;
+        }
+
+        if self.accum != 0.0 && self.accum.signum() != axis.signum() {
+            self.accum = 0.0;
+        }
+
+        if axis.abs() >= 0.999 {
+            self.accum = 0.0;
+            let count = (axis.abs() / DETENT_SMOOTH_DELTA).round().clamp(1.0, 100.0) as i32;
+            return if axis > 0.0 { count } else { -count };
+        }
+
+        self.accum += axis;
+        let steps = (self.accum.abs().floor() as i32).min(100);
+        if steps == 0 {
+            if is_stop {
+                self.accum = 0.0;
+            }
+            return 0;
+        }
+
+        let dir = if self.accum > 0.0 { 1 } else { -1 };
+        self.accum -= f64::from(steps) * f64::from(dir);
+        if is_stop {
+            self.accum = 0.0;
+        }
+        steps * dir
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MasterState {
@@ -110,6 +201,13 @@ pub fn step_volume_percent(current: u32, delta: i32) -> u32 {
 /// Applies a signed step honoring over-amplification cap (`100%` or `150%`).
 pub fn step_volume_percent_with_boost(current: u32, delta: i32, over_amplification: bool) -> u32 {
     clamp_volume_percent_with_boost(current as i32 + delta, over_amplification)
+}
+
+/// Applies a signed count of scroll wheel steps (`SCROLL_STEP_PERCENT` each) while
+/// honoring the active over-amplification cap (`100%` or `150%`).
+pub fn apply_scroll_steps(current: u32, steps: i32, over_amplification: bool) -> u32 {
+    let delta = steps.saturating_mul(SCROLL_STEP_PERCENT);
+    step_volume_percent_with_boost(current, delta, over_amplification)
 }
 
 /// Maps a volume percentage and mute flag to Kanso's Fluent symbolic speaker icons.
@@ -541,6 +639,63 @@ mod tests {
         assert_eq!(step_volume_percent_with_boost(100, 5, false), 100);
         assert_eq!(step_volume_percent_with_boost(100, 5, true), 105);
         assert_eq!(step_volume_percent_with_boost(148, 5, true), 150);
+
+        assert_eq!(apply_scroll_steps(50, 1, false), 55);
+        assert_eq!(apply_scroll_steps(50, -1, false), 45);
+        assert_eq!(apply_scroll_steps(98, 1, false), 100);
+        assert_eq!(apply_scroll_steps(100, 1, true), 105);
+        assert_eq!(apply_scroll_steps(148, 2, true), 150);
+        assert_eq!(apply_scroll_steps(3, -1, false), 0);
+        assert_eq!(apply_scroll_steps(50, 0, false), 50);
+    }
+
+    #[test]
+    fn volume_scroll_accumulator_handles_wayland_detents_emulated_and_smooth_events() {
+        let mut acc = VolumeScrollAccumulator::default();
+
+        // Standard Wayland 15° mouse wheel notch produces dy = ±1.5 smooth + emulated discrete.
+        // Consecutive clicks must never drift into double steps.
+        for _ in 0..4 {
+            assert_eq!(acc.push_smooth(0.0, -1.5, false, false), 1);
+            assert_eq!(acc.push_discrete(1, true), 0);
+        }
+        for _ in 0..4 {
+            assert_eq!(acc.push_smooth(0.0, 1.5, false, false), -1);
+            assert_eq!(acc.push_discrete(-1, true), 0);
+        }
+
+        // Standard 1.0 unit smooth detent and coalesced multi-detent events.
+        assert_eq!(acc.push_smooth(0.0, -1.0, false, false), 1);
+        assert_eq!(acc.push_smooth(0.0, 1.0, false, false), -1);
+        assert_eq!(acc.push_smooth(0.0, -3.0, false, false), 2);
+        assert_eq!(acc.push_smooth(0.0, 3.0, false, false), -2);
+
+        // Non-emulated discrete events step cleanly once.
+        assert_eq!(acc.push_discrete(1, false), 1);
+        assert_eq!(acc.push_discrete(-1, false), -1);
+        assert_eq!(acc.push_discrete(0, false), 0);
+
+        // Touchpad / hi-res fractional deltas accumulate to 1.0 and reset on stop or reversal.
+        assert_eq!(acc.push_smooth(0.0, -0.4, false, false), 0);
+        assert_eq!(acc.push_smooth(0.0, -0.4, false, false), 0);
+        assert_eq!(acc.push_smooth(0.0, -0.4, false, false), 1);
+        // Stop clears 0.2 residual.
+        assert_eq!(acc.push_smooth(0.0, 0.0, false, true), 0);
+        assert_eq!(acc.push_smooth(0.0, -0.85, false, false), 0);
+        // Reversal discards positive accumulator before accumulating downward.
+        assert_eq!(acc.push_smooth(0.0, 0.6, false, false), 0);
+        assert_eq!(acc.push_smooth(0.0, 0.5, false, false), -1);
+
+        // Horizontal scroll follows slider direction and mirrors in RTL.
+        acc.reset();
+        assert_eq!(acc.push_smooth(1.0, 0.0, false, false), 1);
+        assert_eq!(acc.push_smooth(-1.0, 0.0, false, false), -1);
+        assert_eq!(acc.push_smooth(1.0, 0.0, true, false), -1);
+        assert_eq!(acc.push_smooth(-1.0, 0.0, true, false), 1);
+
+        // Non-finite deltas are safely ignored.
+        assert_eq!(acc.push_smooth(f64::NAN, 0.0, false, false), 0);
+        assert_eq!(acc.push_smooth(0.0, f64::INFINITY, false, true), 0);
     }
 
     #[test]
