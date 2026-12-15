@@ -342,7 +342,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `sliders` | Experiment | Shared `ku-scale` (A) compared with eight accented keycap, nested-well and small-circle studies B–I. |
+| `sliders` | Experiment | Shared `ku-scale` (A) and B compared with flush-matched wells (C, H, I) and wider/narrower accented keycaps on 10 px and 14 px wells (D–G). |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

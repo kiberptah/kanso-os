@@ -1,0 +1,1 @@
+- Updated the `Sliders` (`--page sliders`) experiment in `kanso-studio` to replace prior `C`/`D`/`E`/`G` with flush-matched well studies (`C · Flush circle · 14`, `H · Flush tab · 18`, `I · Flush dot · 16`) and wider/narrower accented keycap handles over `10 px` and `14 px` wells (`D`–`G`) alongside `A · Current` and `B · Keycap + line`.

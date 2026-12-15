@@ -1,5 +1,5 @@
-//! Local slider experiments: current ku-scale (A) alongside eight accented keycap,
-//! nested-well and small-circle studies (B–I).
+//! Local slider experiments: current ku-scale (A), base accented keycap (B) and seven
+//! matched-well and proportional-well keycap studies (C–I).
 use gtk::prelude::*;
 use kanso_ui::*;
 
@@ -15,50 +15,50 @@ const VARIANTS: [(&str, &str, &str, &str); 9] = [
     (
         "B",
         "B · Keycap + line",
-        "10 × 18 Segmented keycap + 2 × 8 accent line on 6 px well",
+        "10 × 18 keycap + 2 × 8 accent line on 6 px well",
         "slider-mark-rail",
     ),
     (
         "C",
-        "C · Deep well + line",
-        "10 × 16 keycap + accent line rising 3 px from 10 px well",
-        "slider-mark-well",
+        "C · Flush circle · 14",
+        "14 px round keycap + accent dot flush in 14 px pill well",
+        "slider-circle-14",
     ),
     (
         "D",
-        "D · Nested 14 + line",
-        "14 × 10 keycap + accent line seated in 14 px well (H + I)",
-        "slider-mark-nested",
+        "D · Wide tab · 10 well",
+        "14 × 18 wide tab keycap + accent line on 10 px well",
+        "slider-wide-10",
     ),
     (
         "E",
-        "E · Nested 12 + line",
-        "14 × 10 keycap + accent line tight inside slimmer 12 px well",
-        "slider-mark-slim",
+        "E · Wide tab · 14 well",
+        "14 × 18 wide tab keycap + accent line on 14 px well",
+        "slider-wide-14",
     ),
     (
         "F",
-        "F · Well + circle",
-        "14 px round keycap + accent dot riding 2 px over 10 px well",
-        "slider-well-circle",
+        "F · Slim keycap · 10 well",
+        "10 × 18 narrower B handle + accent line on 10 px well",
+        "slider-slim-10",
     ),
     (
         "G",
-        "G · Seated circle",
-        "10 px small circle keycap + accent dot inside 12 px pill well",
-        "slider-nested-circle",
+        "G · Slim keycap · 14 well",
+        "10 × 18 narrower B handle + accent line on 14 px well",
+        "slider-slim-14",
     ),
     (
         "H",
-        "H · Wide tab + line",
-        "14 × 18 wide tab keycap (6 px corners) + line on 8 px well",
-        "slider-mark-wide",
+        "H · Flush tab · 18",
+        "14 × 18 wide tab keycap + accent line flush in 18 px well",
+        "slider-wide-18",
     ),
     (
         "I",
-        "I · Deep well + dot",
-        "10 × 16 keycap with centered accent dot on 10 px well",
-        "slider-mark-dot",
+        "I · Flush dot · 16",
+        "10 × 16 keycap + accent dot flush in 16 px well",
+        "slider-dot-16",
     ),
 ];
 
@@ -83,7 +83,7 @@ fn format_balance(value: f64) -> String {
 pub fn page() -> gtk::Box {
     let page = column(10);
     page.add(&supporting(
-        "Shared ku-scale (A) compared with eight accented keycap, nested-well and small-circle studies (B–I).",
+        "Shared ku-scale (A) and B compared with flush-matched wells (C, H, I) and wider/narrower accented keycaps on 10 px and 14 px wells (D–G).",
     ));
 
     let matrix = gtk::Grid::new();
@@ -111,7 +111,7 @@ pub fn page() -> gtk::Box {
         desc.set_valign(gtk::Align::Center);
         let heading = label(name, "kanso-body-medium");
         heading.set_valign(gtk::Align::Center);
-        heading.set_width_chars(19);
+        heading.set_width_chars(21);
         heading.set_line_wrap(true);
         let caption = label(note, "kanso-caption ku-muted");
         caption.set_valign(gtk::Align::Center);
