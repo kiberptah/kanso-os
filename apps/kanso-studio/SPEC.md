@@ -478,10 +478,9 @@ month boundaries. Home returns to today.
 ## Toggle buttons experiment
 
 Open `kanso-studio --page toggles` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. Compare all six toolbar toggle treatments (`A · Current`,
-`B · Tab underline`, `C · Recessed latch`, `D · Raised keycap`,
-`E · Solid accent`, and `F · Keycap in well`) across active, inactive,
-icon-only, and text-only buttons. Switch the `A`–`F` segmented selector in the
-pane header preview to inspect each treatment beside the shared `All apps`
-icon-only segmented control and a disabled checked toggle. All six treatments
-stay local to Studio until one is approved for shared `kanso-ui`.
+and 150% text size. `F · Keycap in well` renders the approved shared
+`kanso_ui::Toggle` (`.ku-toggle`), while `A`–`E` remain local comparisons
+across active, inactive, icon-only, and text-only buttons. Switch the `A`–`F`
+segmented selector in the pane header preview (defaulting to `F`) to inspect
+each treatment beside the shared `All apps` icon-only segmented control and a
+disabled checked toggle.

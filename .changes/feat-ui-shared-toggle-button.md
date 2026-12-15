@@ -1,0 +1,1 @@
+- Promoted the raised-keycap-in-intruded-well toolbar toggle treatment to a global shared `kanso_ui::Toggle` widget (`.ku-toggle`, matching `Segmented`) and adopted it in `kanso-launcher` (Pinned `Grid` toggle) and `kanso-studio` (`Toggle buttons` default preview), with isolated GTK tests in `apps/kanso-ui/tests/toggle.rs` and updated `docs/design-system.md`.

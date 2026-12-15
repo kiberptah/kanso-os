@@ -23,7 +23,7 @@ timers, item counts and comparison variants stay local to the gallery.
 | Appearance, per-mode material and accent values | [Settings core](../apps/kanso-settings/crates/kanso-settings-core/src/acrylic.rs) and the [Dark](../configs/skel/.config/kanso/tokens-dark.css) and [Light](../configs/skel/.config/kanso/tokens-light.css) defaults |
 | Type scale and icon theme | [typography.css](../configs/skel/.config/kanso/typography.css) and [theme.toml](../configs/icons/theme.toml) |
 | Attached surfaces and shell corners | [extruded.css](../configs/skel/.config/kanso/extruded.css) and Settings-generated [geometry.css](../configs/skel/.config/kanso/geometry.css) |
-| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-ui/src/lib.rs), [segmented](../apps/kanso-ui/src/segmented.rs), [settings layout](../apps/kanso-ui/src/settings.rs), [focus](../apps/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-ui/src/dialog.rs) |
+| Reusable GTK3 widgets, spacing and interaction | [kanso-ui](../apps/kanso-ui/src/lib.rs), [segmented](../apps/kanso-ui/src/segmented.rs), [toggle](../apps/kanso-ui/src/toggle.rs), [settings layout](../apps/kanso-ui/src/settings.rs), [focus](../apps/kanso-ui/src/focus.rs), [sidebar](../apps/kanso-ui/src/sidebar.rs), [dropdown](../apps/kanso-ui/src/dropdown.rs) and [dialogs](../apps/kanso-ui/src/dialog.rs) |
 | Native control geometry, lighting and states | [components.css](../apps/kanso-ui/src/components.css) with [Dark adjustments](../apps/kanso-ui/src/components-dark.css) |
 | Toolkit equivalents | [GTK3](../configs/skel/.config/kanso/gtk-3.0.css), [GTK4](../configs/skel/.config/kanso/gtk-4.0.css) and [Kvantum](../configs/kvantum/) |
 | Examples and experiments | [Studio pages](../apps/kanso-studio/crates/kanso-studio-ui/src/pages.rs) and [gallery styles](../apps/kanso-studio/crates/kanso-studio-ui/src/studio.css) |
@@ -178,6 +178,12 @@ and counts visible. Selection and focus leave the type unchanged.
   sliding face inside a recessed track (`.ku-segmented`), supporting Left/Right
   arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
   and immediate snapping when GTK animations are off.
+- Use `kanso_ui::Toggle` (`Toggle::new`, `Toggle::with_icon`, or
+  `Toggle::icon_only`, with `.compact()` for toolbar and pane headers) for
+  latched toolbar toggles: a raised top-lit keycap seated inside an intruded
+  recessed well (`.ku-toggle`), matching `Segmented` — resting muted inside the
+  well when off, lifting to a lit keycap with `@kanso_accent_text` icon when on,
+  and staying flat and muted when disabled.
 - Use **B · Extruded** for checkboxes and radio buttons. Pressing collapses
   the 1 px lip and moves the face 1 px without moving the label. Keep the
   whole label clickable. Show a dash for mixed state and a solid accent dot
@@ -335,7 +341,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `overlays` | Example | [Nested dismissal and focus recovery](#keyboard-and-pointer) |
 | `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
-| `toggles` | Experiment | Six toolbar toggle button treatments (current, tab-inspired and four alternatives) for review. |
+| `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

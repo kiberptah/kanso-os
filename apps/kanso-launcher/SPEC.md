@@ -39,7 +39,7 @@
     * Non-Metro, Kanso Acrylic frosted rounded tiles pre-seeded on first run with installed Kanso OS starter apps (`firefox.desktop`, `thunar.desktop`, `foot.desktop`, `kanso-settings.desktop`).
     * While dragging a pinned tile, a semi-transparent origin copy remains visible at its original position so the user can see where it is being moved from. Dragging a pinned tile back into the left All Apps list highlights the unpin zone with an explicit **Release to unpin** indicator and unpins it on release.
     * Right-clicking (or pressing `Escape`) while dragging either a pinned tile or an All Apps list item cancels the drag immediately without opening a context menu or launching the item.
-    * Top shared compact **`Grid`** toggle enables/disables grid snapping:
+    * Top shared compact **`Grid`** toggle (`kanso_ui::Toggle`, raised keycap seated in an intruded well matching the grouping switcher) enables/disables grid snapping:
       * **Grid ON *(default)*:** Drag icons anywhere on the grid, freely leaving skipped empty cells between icons, with subtle live grid guides, drop-target preview, and same-size tile swap.
       * **Grid OFF:** Icons can be dragged and placed completely freely at arbitrary pixel coordinates; re-enabling the grid snaps icons to their nearest unoccupied cells without overlapping.
     * **Two Pinned Tile Sizes** (switchable via tile right-click context menu):

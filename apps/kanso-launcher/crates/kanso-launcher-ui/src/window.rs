@@ -51,7 +51,7 @@ use kanso_launcher_core::provider::LauncherIndex;
 use kanso_launcher_core::taskbar::{
     load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
-use kanso_ui::{self as ui, category, focus, Action, Segmented};
+use kanso_ui::{self as ui, category, focus, Action, Segmented, Toggle};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -158,7 +158,7 @@ struct LauncherDaemon {
     empty_clear_btn: Option<Button>,
     app_list_cursor: Cell<Option<&'static str>>,
     pinned_pane: GtkBox,
-    btn_grid_toggle: ToggleButton,
+    grid_toggle: Toggle,
     suppress_grid_toggle: Cell<bool>,
     pinned_scroll: ScrolledWindow,
     pinned_event_box: EventBox,
@@ -377,9 +377,9 @@ impl LauncherDaemon {
         pinned_title.set_valign(Align::Center);
         pinned_title.set_hexpand(true);
 
-        let btn_grid_toggle = build_grid_toggle_button(config.pinned_grid_enabled);
+        let grid_toggle = build_grid_toggle(config.pinned_grid_enabled);
         pinned_header.pack_start(&pinned_title, true, true, 0);
-        pinned_header.pack_end(&btn_grid_toggle, false, false, 0);
+        pinned_header.pack_end(grid_toggle.widget(), false, false, 0);
         pinned_pane.pack_start(&pinned_header, false, false, 0);
 
         let pinned_scroll = launcher_scroll(true);
@@ -528,7 +528,7 @@ impl LauncherDaemon {
             empty_clear_btn: None,
             app_list_cursor: Cell::new(None),
             pinned_pane,
-            btn_grid_toggle,
+            grid_toggle,
             suppress_grid_toggle: Cell::new(false),
             pinned_scroll,
             pinned_event_box,
@@ -1169,7 +1169,7 @@ impl LauncherDaemon {
         // Pinned pane top toggle: enable / disable grid snapping.
         {
             let daemon_ref = Rc::clone(daemon);
-            d.btn_grid_toggle.connect_toggled(move |_| {
+            d.grid_toggle.connect_toggled(move |_| {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if state.suppress_grid_toggle.get() {
                         return;
@@ -1582,7 +1582,7 @@ impl LauncherDaemon {
         for seg_btn in d.grouping_seg.buttons() {
             Self::wire_button_tooltip_guards(daemon, seg_btn.upcast_ref::<Button>());
         }
-        Self::wire_button_tooltip_guards(daemon, d.btn_grid_toggle.upcast_ref::<Button>());
+        Self::wire_button_tooltip_guards(daemon, d.grid_toggle.button().upcast_ref::<Button>());
 
         // Scroll wheel / touchpad scroll while dragging a pinned tile scrolls the board
         // and keeps the dragged tile anchored under the cursor.
@@ -2518,7 +2518,7 @@ impl LauncherDaemon {
                 .buttons()
                 .get(1)
                 .map(|b| b.upcast_ref::<Button>()),
-            Some(self.btn_grid_toggle.upcast_ref::<Button>()),
+            Some(self.grid_toggle.button().upcast_ref::<Button>()),
         ];
         for btn in buttons.into_iter().flatten() {
             if btn.has_tooltip() {
@@ -2560,13 +2560,13 @@ impl LauncherDaemon {
 
     fn sync_grid_toggle_button(&self) {
         let enabled = self.config.pinned_grid_enabled;
-        if self.btn_grid_toggle.is_active() != enabled {
+        if self.grid_toggle.is_active() != enabled {
             let prev = self.suppress_grid_toggle.replace(true);
-            self.btn_grid_toggle.set_active(enabled);
+            self.grid_toggle.set_active(enabled);
             self.suppress_grid_toggle.set(prev);
         }
         update_button_tooltip_text(
-            self.btn_grid_toggle.upcast_ref::<Button>(),
+            self.grid_toggle.button().upcast_ref::<Button>(),
             if enabled {
                 "Grid snap on — click to disable for free placement"
             } else {
@@ -4574,7 +4574,7 @@ impl LauncherDaemon {
                 stops.push(clear_btn.clone().upcast());
             }
         }
-        stops.push(self.btn_grid_toggle.clone().upcast());
+        stops.push(self.grid_toggle.button().clone().upcast());
         if !self.pinned_tiles.is_empty() && self.pinned_event_box.can_focus() {
             stops.push(self.pinned_event_box.clone().upcast());
         }
@@ -5178,25 +5178,12 @@ fn build_power_rail_button() -> ToggleButton {
     btn
 }
 
-fn build_grid_toggle_button(initial_enabled: bool) -> ToggleButton {
-    let btn = ui::action_button(ToggleButton::new(), Action::Quiet);
-    btn.style_context().add_class("ku-compact");
-    btn.set_relief(ReliefStyle::None);
-    btn.set_active(initial_enabled);
-    if let Some(a) = btn.accessible() {
+fn build_grid_toggle(initial_enabled: bool) -> Toggle {
+    let toggle = Toggle::with_icon("view-grid-symbolic", "Grid", initial_enabled).compact();
+    if let Some(a) = toggle.button().accessible() {
         a.set_name("Snap to grid");
     }
-
-    let hbox = GtkBox::new(Orientation::Horizontal, 6);
-    hbox.set_halign(Align::Center);
-    hbox.set_valign(Align::Center);
-    let icon = ui::icon("view-grid-symbolic");
-    icon.set_pixel_size(14);
-    let label = Label::new(Some("Grid"));
-    hbox.pack_start(&icon, false, false, 0);
-    hbox.pack_start(&label, false, false, 0);
-    btn.add(&hbox);
-    btn
+    toggle
 }
 
 fn build_power_menu_item(action: &PowerActionDescriptor) -> MenuItem {
@@ -5488,9 +5475,27 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
             .widget()
             .style_context()
             .has_class("ku-compact"));
-        assert!(st.btn_grid_toggle.style_context().has_class("ku-button"));
-        assert!(st.btn_grid_toggle.style_context().has_class("ku-compact"));
-        assert!(st.btn_grid_toggle.is_active());
+        assert!(st
+            .grid_toggle
+            .widget()
+            .style_context()
+            .has_class("ku-toggle"));
+        assert!(st
+            .grid_toggle
+            .widget()
+            .style_context()
+            .has_class("ku-compact"));
+        assert!(st
+            .grid_toggle
+            .button()
+            .style_context()
+            .has_class("ku-button"));
+        assert!(st
+            .grid_toggle
+            .button()
+            .style_context()
+            .has_class("ku-compact"));
+        assert!(st.grid_toggle.is_active());
         assert!(st.app_list.style_context().has_class("ku-choices"));
         assert_eq!(
             st.search_entry
@@ -5540,7 +5545,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
 
     // Grid toggle flips pinned_grid_enabled cleanly.
     {
-        let grid_btn = daemon.borrow().btn_grid_toggle.clone();
+        let grid_btn = daemon.borrow().grid_toggle.button().clone();
         grid_btn.set_active(false);
         flush();
         assert!(!daemon.borrow().config.pinned_grid_enabled);

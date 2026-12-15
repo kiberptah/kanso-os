@@ -2,7 +2,7 @@
 
 pkgname=kanso-window-menu
 pkgver=0.1.0
-pkgrel=14
+pkgrel=15
 pkgdesc='Kanso OS Acrylic Window Header Context Menu (GTK3 / gtk-layer-shell / Wayfire IPC / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -23,7 +23,7 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-window-menu-src.tar.gz')
-sha256sums=('7e5ea201cab294bc7081c31fbfc6ae381981a3e00de81c5dc6c6f55295dc9c7a')
+sha256sums=('c1e15076fbc08b79caba7655be2111f430104e18b7892b38cccecd22993726e6')
 
 prepare() {
   cd "${srcdir}/apps/kanso-window-menu"

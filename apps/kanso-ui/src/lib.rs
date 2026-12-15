@@ -13,6 +13,8 @@ pub use segmented::{segmented, Segmented};
 pub mod settings;
 mod sidebar;
 pub use sidebar::{sidebar, sidebar_fade, sidebar_headers};
+mod toggle;
+pub use toggle::Toggle;
 
 /// Load after the palette and type roles, before application overrides.
 pub fn stylesheet(dark: bool) -> &'static str {

@@ -568,59 +568,16 @@ button.ku-button.toggle-solid:checked:active {
     box-shadow: inset 0 2px 4px alpha(@kanso_shadow, 0.65);
 }
 
-/* F · Keycap in well: Option D raised keycap seated inside an intruded Segmented well */
-.toggle-well-host {
-    padding: 3px;
-    border-radius: 11px;
-    background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
-}
-button.ku-button.ku-compact.toggle-well {
-    min-height: 24px;
-    padding: 0 7px;
-    border-radius: 8px;
-    color: @kanso_fg_muted;
-    background-color: transparent;
-    box-shadow: none;
-    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 100ms ease-out;
-}
-button.ku-button.ku-icon.ku-compact.toggle-well {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 0;
-}
-button.ku-button.toggle-well:hover {
-    color: @kanso_fg;
-    background-color: @kanso_hover;
-}
-button.ku-button.toggle-well:checked {
-    color: @kanso_fg;
-    background-color: @ku_key_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip,
-                0 2px 3px alpha(black, 0.32);
-}
-button.ku-button.toggle-well:checked image { color: @kanso_accent_text; }
-button.ku-button.toggle-well:checked:hover {
-    background-color: mix(@ku_key_face, @kanso_fg, 0.06);
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip,
-                0 3px 5px alpha(black, 0.35);
-}
-button.ku-button.toggle-well:checked:active {
-    background-color: @ku_key_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 0 0 1px @kanso_border;
-}
-
-/* Keep disabled toggle states flat and muted across all experiments */
+/* Keep disabled toggle states flat and muted across local comparison variants (A–E);
+   F uses the shared .ku-toggle styles from kanso-ui/components.css. */
 button.ku-button.toggle-tab:disabled,
 button.ku-button.toggle-recessed:disabled,
 button.ku-button.toggle-extruded:disabled,
 button.ku-button.toggle-solid:disabled,
-button.ku-button.toggle-well:disabled,
 button.ku-button.toggle-tab:checked:disabled,
 button.ku-button.toggle-recessed:checked:disabled,
 button.ku-button.toggle-extruded:checked:disabled,
-button.ku-button.toggle-solid:checked:disabled,
-button.ku-button.toggle-well:checked:disabled {
+button.ku-button.toggle-solid:checked:disabled {
     color: @kanso_fg_disabled;
     background-color: @kanso_control_bg;
     box-shadow: inset 0 0 0 1px @kanso_border;
@@ -628,7 +585,6 @@ button.ku-button.toggle-well:checked:disabled {
 button.ku-button.toggle-tab:checked:disabled image,
 button.ku-button.toggle-recessed:checked:disabled image,
 button.ku-button.toggle-extruded:checked:disabled image,
-button.ku-button.toggle-solid:checked:disabled image,
-button.ku-button.toggle-well:checked:disabled image {
+button.ku-button.toggle-solid:checked:disabled image {
     color: @kanso_fg_disabled;
 }

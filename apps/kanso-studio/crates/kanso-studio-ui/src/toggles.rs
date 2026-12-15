@@ -1,12 +1,14 @@
-//! Toolbar toggle button treatments compared side by side for global review.
+//! Shared `kanso_ui::Toggle` (keycap in intruded well) compared with earlier alternatives.
 use gtk::prelude::*;
 use kanso_ui::{Action::Quiet, *};
+
+const DEFAULT_VARIANT: usize = 5;
 
 const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
-        "A · Current",
-        "Flat @kanso_active fill (shared Quiet ToggleButton)",
+        "A · Flat fill",
+        "Earlier Quiet ToggleButton with flat @kanso_active fill",
         "toggle-current",
     ),
     (
@@ -24,7 +26,7 @@ const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "D",
         "D · Raised keycap",
-        "Lifts to a top-lit keycap face matching Segmented",
+        "Lifts to a top-lit keycap face without an outer well",
         "toggle-extruded",
     ),
     (
@@ -35,8 +37,8 @@ const VARIANTS: [(&str, &str, &str, &str); 6] = [
     ),
     (
         "F",
-        "F · Keycap in well",
-        "Option D keycap seated inside an intruded Segmented well",
+        "F · Keycap in well · Default",
+        "Shared kanso_ui::Toggle (raised keycap inside an intruded well)",
         "toggle-well",
     ),
 ];
@@ -46,13 +48,24 @@ fn wrap_toggle(btn: &gtk::ToggleButton, variant: &str) -> gtk::Box {
     host.set_halign(gtk::Align::Center);
     host.set_valign(gtk::Align::Center);
     if variant == "toggle-well" {
-        host.style_context().add_class("toggle-well-host");
+        host.style_context().add_class("ku-toggle");
+        host.style_context().add_class("ku-compact");
     }
     host.add(btn);
     host
 }
 
-fn icon_label_toggle(symbol: &str, text: &str, active: bool, variant: &str) -> gtk::ToggleButton {
+fn icon_label_sample(
+    symbol: &str,
+    text: &str,
+    active: bool,
+    variant: &str,
+) -> (gtk::Box, gtk::ToggleButton) {
+    if variant == "toggle-well" {
+        let toggle = Toggle::with_icon(symbol, text, active).compact();
+        toggle.button().style_context().add_class(variant);
+        return (toggle.widget().clone(), toggle.button().clone());
+    }
     let btn = action_button(gtk::ToggleButton::new(), Quiet);
     let style = btn.style_context();
     style.add_class("ku-compact");
@@ -62,7 +75,7 @@ fn icon_label_toggle(symbol: &str, text: &str, active: bool, variant: &str) -> g
     inner.set_valign(gtk::Align::Center);
     let glyph = icon(symbol);
     glyph.set_pixel_size(14);
-    let caption = label(text, "kanso-caption");
+    let caption = gtk::Label::new(Some(text));
     inner.pack_start(&glyph, false, false, 0);
     inner.pack_start(&caption, false, false, 0);
     btn.add(&inner);
@@ -72,10 +85,21 @@ fn icon_label_toggle(symbol: &str, text: &str, active: bool, variant: &str) -> g
     if let Some(a) = btn.accessible() {
         a.set_name(text);
     }
-    btn
+    let host = wrap_toggle(&btn, variant);
+    (host, btn)
 }
 
-fn icon_only_toggle(symbol: &str, name: &str, active: bool, variant: &str) -> gtk::ToggleButton {
+fn icon_only_sample(
+    symbol: &str,
+    name: &str,
+    active: bool,
+    variant: &str,
+) -> (gtk::Box, gtk::ToggleButton) {
+    if variant == "toggle-well" {
+        let toggle = Toggle::icon_only(symbol, name, active).compact();
+        toggle.button().style_context().add_class(variant);
+        return (toggle.widget().clone(), toggle.button().clone());
+    }
     let btn = action_button(gtk::ToggleButton::new(), Quiet);
     let style = btn.style_context();
     style.add_class("ku-icon");
@@ -92,15 +116,21 @@ fn icon_only_toggle(symbol: &str, name: &str, active: bool, variant: &str) -> gt
     if let Some(a) = btn.accessible() {
         a.set_name(name);
     }
-    btn
+    let host = wrap_toggle(&btn, variant);
+    (host, btn)
 }
 
-fn text_only_toggle(text: &str, active: bool, variant: &str) -> gtk::ToggleButton {
+fn text_only_sample(text: &str, active: bool, variant: &str) -> (gtk::Box, gtk::ToggleButton) {
+    if variant == "toggle-well" {
+        let toggle = Toggle::new(text, active).compact();
+        toggle.button().style_context().add_class(variant);
+        return (toggle.widget().clone(), toggle.button().clone());
+    }
     let btn = action_button(gtk::ToggleButton::new(), Quiet);
     let style = btn.style_context();
     style.add_class("ku-compact");
     style.add_class(variant);
-    let caption = label(text, "kanso-caption");
+    let caption = gtk::Label::new(Some(text));
     btn.add(&caption);
     btn.set_active(active);
     btn.set_valign(gtk::Align::Center);
@@ -108,13 +138,14 @@ fn text_only_toggle(text: &str, active: bool, variant: &str) -> gtk::ToggleButto
     if let Some(a) = btn.accessible() {
         a.set_name(text);
     }
-    btn
+    let host = wrap_toggle(&btn, variant);
+    (host, btn)
 }
 
 pub fn page() -> gtk::Box {
     let page = column(14);
     page.add(&supporting(
-        "Compare six compact toolbar toggle treatments across active, inactive, icon-only, and text controls. Click or press Space to toggle.",
+        "Shared kanso_ui::Toggle uses F · Keycap in well. Compare it side by side with earlier alternatives across active, inactive, icon-only, and text controls.",
     ));
 
     let matrix = gtk::Grid::new();
@@ -147,20 +178,20 @@ pub fn page() -> gtk::Box {
         desc.add(&caption);
         matrix.attach(&desc, 0, row_idx, 1, 1);
 
-        let on = icon_label_toggle("view-grid-symbolic", "Grid", true, class);
+        let (on_host, on) = icon_label_sample("view-grid-symbolic", "Grid", true, class);
         on.set_tooltip_text(Some("Grid snapping enabled"));
-        matrix.attach(&wrap_toggle(&on, class), 1, row_idx, 1, 1);
+        matrix.attach(&on_host, 1, row_idx, 1, 1);
 
-        let off = icon_label_toggle("view-grid-symbolic", "Grid", false, class);
+        let (off_host, off) = icon_label_sample("view-grid-symbolic", "Grid", false, class);
         off.set_tooltip_text(Some("Grid snapping disabled"));
-        matrix.attach(&wrap_toggle(&off, class), 2, row_idx, 1, 1);
+        matrix.attach(&off_host, 2, row_idx, 1, 1);
 
-        let pin = icon_only_toggle("view-pin-symbolic", "Pin", true, class);
-        matrix.attach(&wrap_toggle(&pin, class), 3, row_idx, 1, 1);
+        let (pin_host, _) = icon_only_sample("view-pin-symbolic", "Pin", true, class);
+        matrix.attach(&pin_host, 3, row_idx, 1, 1);
 
-        let snap = text_only_toggle("Snap", true, class);
+        let (snap_host, snap) = text_only_sample("Snap", true, class);
         snap.set_tooltip_text(Some("Snap items"));
-        matrix.attach(&wrap_toggle(&snap, class), 4, row_idx, 1, 1);
+        matrix.attach(&snap_host, 4, row_idx, 1, 1);
     }
     page.add(&matrix);
 
@@ -171,7 +202,7 @@ pub fn page() -> gtk::Box {
     title.set_valign(gtk::Align::Center);
     top.pack_start(&title, true, true, 0);
 
-    let selector = Segmented::new(&["A", "B", "C", "D", "E", "F"], 0).compact();
+    let selector = Segmented::new(&["A", "B", "C", "D", "E", "F"], DEFAULT_VARIANT).compact();
     selector
         .widget()
         .style_context()
@@ -212,21 +243,22 @@ pub fn page() -> gtk::Box {
     let pinned_title = category::group("Pinned");
     pinned_title.set_valign(gtk::Align::Center);
 
-    let live_grid = icon_label_toggle("view-grid-symbolic", "Grid", true, VARIANTS[0].3);
+    let default_class = VARIANTS[DEFAULT_VARIANT].3;
+    let (live_grid_host, live_grid) =
+        icon_label_sample("view-grid-symbolic", "Grid", true, default_class);
     live_grid.style_context().add_class("toggles-live-grid");
     live_grid.set_tooltip_text(Some("Snap pinned tiles to grid"));
-    let live_grid_host = wrap_toggle(&live_grid, VARIANTS[0].3);
 
-    let live_pin = icon_only_toggle("view-pin-symbolic", "Keep pinned", false, VARIANTS[0].3);
+    let (live_pin_host, live_pin) =
+        icon_only_sample("view-pin-symbolic", "Keep pinned", false, default_class);
     live_pin.style_context().add_class("toggles-live-pin");
-    let live_pin_host = wrap_toggle(&live_pin, VARIANTS[0].3);
 
-    let live_disabled = icon_label_toggle("view-grid-symbolic", "Locked", true, VARIANTS[0].3);
+    let (live_disabled_host, live_disabled) =
+        icon_label_sample("view-grid-symbolic", "Locked", true, default_class);
     live_disabled
         .style_context()
         .add_class("toggles-live-disabled");
     live_disabled.set_sensitive(false);
-    let live_disabled_host = wrap_toggle(&live_disabled, VARIANTS[0].3);
 
     right.pack_start(&pinned_title, true, true, 0);
     right.pack_end(&live_disabled_host, false, false, 0);
@@ -243,7 +275,7 @@ pub fn page() -> gtk::Box {
     ];
     selector.connect_changed(move |index| {
         let next = VARIANTS[index].3;
-        let is_well = next == "toggle-well";
+        let is_shared = next == "toggle-well";
         for (btn, host) in &targets {
             let style = btn.style_context();
             for &(_, _, _, class) in &VARIANTS {
@@ -251,10 +283,12 @@ pub fn page() -> gtk::Box {
             }
             style.add_class(next);
             let host_style = host.style_context();
-            if is_well {
-                host_style.add_class("toggle-well-host");
+            if is_shared {
+                host_style.add_class("ku-toggle");
+                host_style.add_class("ku-compact");
             } else {
-                host_style.remove_class("toggle-well-host");
+                host_style.remove_class("ku-toggle");
+                host_style.remove_class("ku-compact");
             }
         }
     });
@@ -290,8 +324,9 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     let live_host = live
         .parent()
         .expect("live preview Grid toggle must sit inside a host box");
-    assert!(live.style_context().has_class("toggle-current"));
-    assert!(!live_host.style_context().has_class("toggle-well-host"));
+    assert!(live.style_context().has_class("toggle-well"));
+    assert!(live_host.style_context().has_class("ku-toggle"));
+    assert!(live_host.style_context().has_class("ku-compact"));
 
     let radios = crate::find::<gtk::RadioButton>(view.upcast_ref());
     let pick = |label: &str| {
@@ -304,13 +339,13 @@ pub fn verify(view: &gtk::ScrolledWindow) {
 
     pick("B");
     assert!(live.style_context().has_class("toggle-tab"));
-    assert!(!live_host.style_context().has_class("toggle-well-host"));
-
-    pick("F");
-    assert!(live.style_context().has_class("toggle-well"));
-    assert!(live_host.style_context().has_class("toggle-well-host"));
+    assert!(!live_host.style_context().has_class("ku-toggle"));
 
     pick("A");
     assert!(live.style_context().has_class("toggle-current"));
-    assert!(!live_host.style_context().has_class("toggle-well-host"));
+    assert!(!live_host.style_context().has_class("ku-toggle"));
+
+    pick("F");
+    assert!(live.style_context().has_class("toggle-well"));
+    assert!(live_host.style_context().has_class("ku-toggle"));
 }
