@@ -325,6 +325,7 @@ fn run_check(paths: &KansoCalendarPaths, json: bool) -> ExitCode {
         "local_time": now.format_hm(),
         "taskbar_edge": hints.edge.as_str(),
         "extruded": anchor.is_extruded(),
+        "rail_placement": anchor.rail_placement().as_str(),
         "rail_on_left": anchor.rail_on_left(),
         "week_starts_on_sunday": hints.week_starts_on_sunday,
         "clock_24h": hints.clock_24h,
@@ -354,10 +355,10 @@ fn run_check(paths: &KansoCalendarPaths, json: bool) -> ExitCode {
             now.format_hm()
         );
         println!(
-            "  taskbar      : edge={} extruded={} rail_on_left={} week_starts_sunday={}",
+            "  taskbar      : edge={} extruded={} rail={} week_starts_sunday={}",
             hints.edge.as_str(),
             anchor.is_extruded(),
-            anchor.rail_on_left(),
+            anchor.rail_placement().as_str(),
             hints.week_starts_on_sunday
         );
         println!(

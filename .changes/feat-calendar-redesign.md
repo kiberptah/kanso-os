@@ -1,0 +1,1 @@
+Redesign `kanso-calendar` from first principles with sculptural circular date geometry, adaptive screen-edge rail placement, horizontal Timer presets with inline custom duration inputs, strictly column-aligned World Clocks, and single-click Plans scheduling without a tab switch.

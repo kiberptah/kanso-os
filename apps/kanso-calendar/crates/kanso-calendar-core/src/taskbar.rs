@@ -62,6 +62,32 @@ impl BevelSide {
     }
 }
 
+/// Adaptive placement for the Plans/Timer/Zones toggle rail so it sits along
+/// a screen edge perpendicular to the taskbar rather than beside a vertical bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RailPlacement {
+    Right,
+    Left,
+    Bottom,
+    Top,
+}
+
+impl RailPlacement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+        }
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Bottom | Self::Top)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskbarHints {
     pub edge: TaskbarEdge,
@@ -149,8 +175,35 @@ impl AnchorGeometry {
         self.border_widths.contains(&0)
     }
 
-    /// True when the icon rail should sit on the left side (left-anchored bar or left half)
-    /// so the calendar slides cleanly away from the anchored rail into open desktop space.
+    /// Adaptive placement for the Plans/Timer/Zones toggle rail:
+    /// - On horizontal taskbars (Bottom/Top), sits vertically along the Right (or Left) screen edge.
+    /// - On vertical taskbars (Right/Left), sits horizontally along the Bottom (or Top) screen edge
+    ///   so buttons stay cleanly readable away from the vertical taskbar column.
+    pub fn rail_placement(&self) -> RailPlacement {
+        match self.edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => {
+                if self.anchor_left && !self.anchor_right {
+                    RailPlacement::Left
+                } else {
+                    RailPlacement::Right
+                }
+            }
+            TaskbarEdge::Right | TaskbarEdge::Left => {
+                if self.anchor_top && !self.anchor_bottom {
+                    RailPlacement::Top
+                } else {
+                    RailPlacement::Bottom
+                }
+            }
+        }
+    }
+
+    /// True when expanding the slide-over panel grows rightward (left-anchored popup).
+    pub fn expands_right(&self) -> bool {
+        self.anchor_left && !self.anchor_right
+    }
+
+    /// True when the icon rail sits on the left side (left-anchored horizontal bar).
     pub fn rail_on_left(&self) -> bool {
         self.anchor_left && !self.anchor_right
     }
@@ -807,5 +860,84 @@ bar {
         let geo = resolve_aligned_anchor_geometry(&hints, Some(&stale_widget), 340, 360);
         assert_eq!(geo.edge, TaskbarEdge::Top);
         assert!(geo.anchor_top && !geo.anchor_bottom);
+    }
+
+    #[test]
+    fn rail_placement_adapts_away_from_taskbar_on_all_edges() {
+        // Horizontal bottom/top bars keep a vertical rail on the screen side edge.
+        let bottom_right = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Bottom,
+            ..TaskbarHints::default()
+        });
+        assert_eq!(bottom_right.rail_placement(), RailPlacement::Right);
+        assert!(!bottom_right.rail_placement().is_horizontal());
+        assert!(!bottom_right.expands_right());
+
+        let bottom_left = resolve_aligned_anchor_geometry(
+            &TaskbarHints::default(),
+            Some(&WidgetAnchorHint {
+                edge: TaskbarEdge::Bottom,
+                output: None,
+                margin_px: 0,
+                bar_width: 1920,
+                bar_height: 53,
+                widget_x: 32,
+                widget_y: 4,
+                widget_width: 120,
+                widget_height: 45,
+            }),
+            384,
+            400,
+        );
+        assert_eq!(bottom_left.rail_placement(), RailPlacement::Left);
+        assert!(!bottom_left.rail_placement().is_horizontal());
+        assert!(bottom_left.expands_right());
+
+        let top_right = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Top,
+            ..TaskbarHints::default()
+        });
+        assert_eq!(top_right.rail_placement(), RailPlacement::Right);
+        assert!(!top_right.expands_right());
+
+        // Vertical right/left bars move the rail horizontally onto the bottom/top screen edge.
+        let right_bottom = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Right,
+            ..TaskbarHints::default()
+        });
+        assert_eq!(right_bottom.rail_placement(), RailPlacement::Bottom);
+        assert!(right_bottom.rail_placement().is_horizontal());
+        assert!(!right_bottom.expands_right());
+
+        let right_top = resolve_aligned_anchor_geometry(
+            &TaskbarHints {
+                edge: TaskbarEdge::Right,
+                ..TaskbarHints::default()
+            },
+            Some(&WidgetAnchorHint {
+                edge: TaskbarEdge::Right,
+                output: None,
+                margin_px: 0,
+                bar_width: 53,
+                bar_height: 1080,
+                widget_x: 2,
+                widget_y: 40,
+                widget_width: 49,
+                widget_height: 70,
+            }),
+            332,
+            420,
+        );
+        assert_eq!(right_top.rail_placement(), RailPlacement::Top);
+        assert!(right_top.rail_placement().is_horizontal());
+        assert!(!right_top.expands_right());
+
+        let left_bottom = resolve_anchor_geometry(&TaskbarHints {
+            edge: TaskbarEdge::Left,
+            ..TaskbarHints::default()
+        });
+        assert_eq!(left_bottom.rail_placement(), RailPlacement::Bottom);
+        assert!(left_bottom.rail_placement().is_horizontal());
+        assert!(left_bottom.expands_right());
     }
 }

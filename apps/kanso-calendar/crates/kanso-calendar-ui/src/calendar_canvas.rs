@@ -4,8 +4,9 @@
 //! - Zero widget allocation/teardown on scroll or day selection
 //! - Buttery 1-notch-per-month eased vertical glide on mouse wheel (chaining rapid ticks)
 //! - 1:1 native-framerate touchpad scrolling with directional magnetic month snap on release
-//! - Smooth month-prominence crossfading, sticky weekday headers, micro month tags on the 1st,
-//!   soft top/bottom feather masking while scrolling, and subtle Fluent cursor spotlight
+//! - Borderless circular day geometry with solid accent Today disc, circular accent-ring selection,
+//!   smooth month-prominence crossfading, architectural month-boundary contours, and soft edge
+//!   feathering while scrolling
 //! - Smooth scale + crossfade transitions between Days, Months, and Years pickers
 //! - Zero steady-state CPU: the frame-clock tick callback runs strictly while animating.
 
@@ -31,7 +32,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Fixed logical height of the unified calendar canvas across Days, Months, and Years.
-pub const CALENDAR_CANVAS_HEIGHT_PX: i32 = 218;
+pub const CALENDAR_CANVAS_HEIGHT_PX: i32 = 264;
 
 const GLIDE_DURATION_MS: u64 = 205;
 const GLIDE_CHAIN_DURATION_MS: u64 = 235;
@@ -85,7 +86,6 @@ struct CanvasPalette {
     hover_bg: RGBA,
     control_bg: RGBA,
     border: RGBA,
-    subtle_border: RGBA,
     is_light: bool,
 }
 
@@ -1092,13 +1092,6 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
             RGBA::new(1.0, 1.0, 1.0, 0.045)
         }
     });
-    let subtle_border = ctx.lookup_color("kanso_subtle_border").unwrap_or_else(|| {
-        if is_light {
-            RGBA::new(0.0, 0.0, 0.0, 0.09)
-        } else {
-            RGBA::new(1.0, 1.0, 1.0, 0.05)
-        }
-    });
 
     CanvasPalette {
         fg,
@@ -1111,7 +1104,6 @@ fn resolve_palette(area: &DrawingArea) -> CanvasPalette {
         hover_bg,
         control_bg,
         border,
-        subtle_border,
         is_light,
     }
 }
@@ -1273,7 +1265,7 @@ fn draw_days_view(
     let today_in_dom = dom_y == st.today.year && dom_m == st.today.month;
     let today_col = week_col_of(st.today, st.week_starts_on_sunday);
 
-    // 1. Sticky Weekday Header Bar
+    // 1. Borderless Sticky Weekday Header Bar
     if metrics.show_week_numbers {
         draw_centered_text(
             area,
@@ -1286,20 +1278,12 @@ fn draw_days_view(
                 h: metrics.header_h,
             },
             base_font,
-            0.70,
-            Weight::Bold,
+            0.68,
+            Weight::Semibold,
             palette.fg_muted,
-            0.52,
+            0.42,
             false,
         );
-
-        // Subtle vertical rail divider separating ISO week numbers from day grid
-        cr.set_line_width(1.0);
-        set_rgba(cr, palette.border, palette.border.alpha().max(0.10) * 0.75);
-        let div_x = (metrics.wk_col_w + 2.0).round() + 0.5;
-        cr.move_to(div_x, 3.0);
-        cr.line_to(div_x, metrics.height - 3.0);
-        let _ = cr.stroke();
     }
 
     let wd_headers = st.locale_names.weekday_headers(st.week_starts_on_sunday);
@@ -1312,11 +1296,11 @@ fn draw_days_view(
         };
         let is_today_col = today_in_dom && col == today_col;
         let (color, alpha, weight) = if is_today_col {
-            (palette.accent_text, 0.92, Weight::Bold)
+            (palette.accent_text, 0.96, Weight::Bold)
         } else if is_weekend_col {
-            (palette.fg_muted, 0.62, Weight::Semibold)
+            (palette.fg_muted, 0.50, Weight::Semibold)
         } else {
-            (palette.fg_muted, 0.88, Weight::Semibold)
+            (palette.fg_muted, 0.80, Weight::Semibold)
         };
         draw_centered_text(
             area,
@@ -1329,21 +1313,13 @@ fn draw_days_view(
                 h: metrics.header_h,
             },
             base_font,
-            0.78,
+            0.76,
             weight,
             color,
             alpha,
             false,
         );
     }
-
-    // Crisp hairline under the sticky weekday header
-    cr.set_line_width(1.0);
-    set_rgba(cr, palette.border, palette.border.alpha().max(0.10) * 0.65);
-    let line_y = (metrics.header_h + 0.5).floor() + 0.5;
-    cr.move_to(metrics.grid_x + 2.0, line_y);
-    cr.line_to(metrics.width - 2.0, line_y);
-    let _ = cr.stroke();
 
     // 2. Clipped Continuous Week Rows
     let is_moving = (scroll_row - scroll_row.round()).abs() > 0.008 || st.scroll_anim.is_some();
@@ -1362,22 +1338,33 @@ fn draw_days_view(
     let first_week = scroll_row.floor() as i64 - 1;
     let last_week = (scroll_row + CalendarCanvasMetrics::VISIBLE_ROWS as f64).ceil() as i64 + 1;
 
+    // Subtle architectural contour separating adjacent months without micro-text clutter
+    draw_month_boundary_contours(
+        cr,
+        metrics,
+        palette,
+        scroll_row,
+        first_week,
+        last_week,
+        st.week_starts_on_sunday,
+    );
+
     for w in first_week..=last_week {
         let row_top = metrics.grid_y + ((w as f64) - scroll_row) * metrics.row_h;
         if row_top + metrics.row_h < metrics.grid_y - 2.0 || row_top > metrics.height + 2.0 {
             continue;
         }
 
-        // ISO week number on the left rail
+        // ISO week number on the quiet left column
         if metrics.show_week_numbers {
             let iso_wk = row_iso_week_for_index(w, st.week_starts_on_sunday);
             // Match the exact ISO week shown in the footer (even when week_starts_on_sunday
             // places Sunday in a different visual row from Mon-Sat of its ISO week).
             let is_sel_wk = iso_wk == selected_iso_week && (w - selected_week).abs() <= 1;
             let (wk_color, wk_alpha, wk_weight) = if is_sel_wk {
-                (palette.fg, 0.72, Weight::Semibold)
+                (palette.fg, 0.78, Weight::Semibold)
             } else {
-                (palette.fg_muted, 0.45, Weight::Normal)
+                (palette.fg_muted, 0.40, Weight::Normal)
             };
             draw_centered_text(
                 area,
@@ -1390,7 +1377,7 @@ fn draw_days_view(
                     h: metrics.row_h,
                 },
                 base_font,
-                0.70,
+                0.68,
                 wk_weight,
                 wk_color,
                 wk_alpha,
@@ -1400,7 +1387,11 @@ fn draw_days_view(
 
         for col in 0..7u8 {
             let date = date_for_week_col(w, col, st.week_starts_on_sunday);
+            let slot = metrics.day_slot_rect(w, col, scroll_row);
             let pill = metrics.day_pill_rect(w, col, scroll_row);
+            let cx = pill.x + pill.w * 0.5;
+            let cy = pill.y + pill.h * 0.5;
+            let circle_r = (pill.w.min(pill.h) * 0.5).max(1.0);
             let prom = bracket.prominence_for(date.year, date.month);
             let is_today = date == st.today;
             let is_selected = date == st.selected_date;
@@ -1408,142 +1399,68 @@ fn draw_days_view(
             let is_weekend = date.is_weekend();
             let plan_dots = st.day_plan_counts.get(&date).copied().unwrap_or(0).min(3);
 
-            // Subtle Acrylic cursor spotlight on nearby cells
-            if interactive && !is_today && !is_selected {
-                if let Some((hx, hy)) = st.hover_pos {
-                    let cx = pill.x + pill.w * 0.5;
-                    let cy = pill.y + pill.h * 0.5;
-                    let dist = ((hx - cx).powi(2) + (hy - cy).powi(2)).sqrt();
-                    if dist < 64.0 {
-                        let glow = (1.0 - dist / 64.0).powi(2);
-                        rounded_rect(
-                            cr,
-                            pill.x + 0.5,
-                            pill.y + 0.5,
-                            pill.w - 1.0,
-                            pill.h - 1.0,
-                            8.0,
-                        );
-                        cr.set_line_width(1.0);
-                        let rim_a = if palette.is_light { 0.14 } else { 0.18 };
-                        set_rgba(cr, palette.fg, rim_a * glow);
-                        let _ = cr.stroke();
-                    }
-                }
-            }
-
-            // Cell background & outline
+            // Sculptural circular geometry: solid accent Today disc, circular accent-ring
+            // selection for browsed dates, flat circular hover, zero boxy wireframes.
             if is_today {
-                let today_fill_alpha = 0.72 + 0.28 * prom;
-                rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
+                let today_fill_alpha = 0.78 + 0.22 * prom;
+                cr.new_sub_path();
+                cr.arc(cx, cy, circle_r, 0.0, 2.0 * PI);
                 set_rgba(cr, palette.accent, today_fill_alpha);
                 let _ = cr.fill();
 
-                if is_selected {
-                    rounded_rect(
-                        cr,
-                        pill.x + 2.0,
-                        pill.y + 2.0,
-                        (pill.w - 4.0).max(1.0),
-                        (pill.h - 4.0).max(1.0),
-                        6.0,
-                    );
-                    cr.set_line_width(1.3);
-                    set_rgba(cr, palette.accent_fg, 0.42);
-                    let _ = cr.stroke();
-                }
+                // Soft top specular glass sheen on the solid accent disc
+                let sheen = LinearGradient::new(cx, cy - circle_r, cx, cy + circle_r * 0.35);
+                let sheen_a = if palette.is_light { 0.20 } else { 0.16 };
+                sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, sheen_a * today_fill_alpha);
+                sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+                cr.new_sub_path();
+                cr.arc(cx, cy, circle_r, 0.0, 2.0 * PI);
+                let _ = cr.set_source(&sheen);
+                let _ = cr.fill();
+
                 if is_hovered {
-                    rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
-                    set_rgba(cr, palette.accent_fg, 0.14);
+                    cr.new_sub_path();
+                    cr.arc(cx, cy, circle_r, 0.0, 2.0 * PI);
+                    set_rgba(cr, palette.accent_fg, 0.10);
                     let _ = cr.fill();
                 }
             } else if is_selected {
-                rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
-                let base_a = palette.active_bg.alpha().max(0.20) * (0.68 + 0.32 * prom);
+                let base_a = palette.active_bg.alpha().max(0.18) * (0.72 + 0.28 * prom);
+                cr.new_sub_path();
+                cr.arc(cx, cy, circle_r, 0.0, 2.0 * PI);
                 set_rgba(
                     cr,
                     palette.active_bg,
                     if is_hovered {
-                        (base_a + 0.08).min(0.42)
+                        (base_a + 0.07).min(0.40)
                     } else {
                         base_a
                     },
                 );
                 let _ = cr.fill();
 
-                rounded_rect(
-                    cr,
-                    pill.x + 0.7,
-                    pill.y + 0.7,
-                    pill.w - 1.4,
-                    pill.h - 1.4,
-                    7.5,
-                );
-                cr.set_line_width(1.35);
-                set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.90 });
+                cr.new_sub_path();
+                cr.arc(cx, cy, (circle_r - 0.9).max(1.0), 0.0, 2.0 * PI);
+                cr.set_line_width(1.75);
+                set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.92 });
                 let _ = cr.stroke();
             } else if is_hovered {
-                rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, 8.0);
+                cr.new_sub_path();
+                cr.arc(cx, cy, circle_r, 0.0, 2.0 * PI);
                 set_rgba(cr, palette.hover_bg, palette.hover_bg.alpha().max(0.09));
                 let _ = cr.fill();
-
-                rounded_rect(
-                    cr,
-                    pill.x + 0.5,
-                    pill.y + 0.5,
-                    pill.w - 1.0,
-                    pill.h - 1.0,
-                    7.5,
-                );
-                cr.set_line_width(1.0);
-                set_rgba(cr, palette.border, palette.border.alpha().max(0.12));
-                let _ = cr.stroke();
             }
 
-            // Micro month tag on day 1 of adjacent/entering months, smoothly fading out as it
-            // becomes the focal month so the numeral never pops vertically mid-glide.
-            let tag_fade = if date.day == 1 && !is_today {
-                (1.0 - prom * 1.45).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            if tag_fade > 0.02 {
-                let tag = st.locale_names.month_short(date.month);
-                let tag_color = if is_moving {
-                    palette.accent_text
-                } else {
-                    palette.fg_muted
-                };
-                let tag_alpha = (if is_moving { 0.84 } else { 0.64 }) * tag_fade;
-                draw_centered_text(
-                    area,
-                    cr,
-                    tag,
-                    CanvasRect {
-                        x: pill.x,
-                        y: pill.y,
-                        w: pill.w,
-                        h: 9.0,
-                    },
-                    base_font,
-                    0.56,
-                    Weight::Bold,
-                    tag_color,
-                    tag_alpha,
-                    false,
-                );
-            }
-
-            // Day numeral
+            // Crisp full-size tabular day numeral
             let (text_color, text_alpha, weight) = if is_today {
                 (palette.accent_fg, 1.0, Weight::Bold)
             } else if is_selected {
                 (palette.fg, 0.98, Weight::Bold)
             } else {
                 let a = if is_weekend {
-                    0.30 + 0.44 * prom
+                    0.22 + 0.48 * prom
                 } else {
-                    0.35 + 0.65 * prom
+                    0.26 + 0.72 * prom
                 };
                 let wgt = if prom >= 0.55 && !is_weekend {
                     Weight::Medium
@@ -1553,50 +1470,47 @@ fn draw_days_view(
                 (palette.fg, a, wgt)
             };
 
-            let num_scale = 1.0 - 0.16 * tag_fade;
+            let num_y_shift = if plan_dots > 0 { -2.0 } else { 0.0 };
             draw_centered_text(
                 area,
                 cr,
                 &date.day.to_string(),
-                pill,
+                CanvasRect {
+                    x: pill.x,
+                    y: pill.y + num_y_shift,
+                    w: pill.w,
+                    h: pill.h,
+                },
                 base_font,
-                num_scale,
+                0.98,
                 weight,
                 text_color,
                 text_alpha,
                 true,
             );
 
-            // Up to 3 active plan dots nestled cleanly at the bottom of the cell
+            // Up to 3 active plan dots nestled inside the lower arc of the day circle
             if plan_dots > 0 {
-                let dot_r = if tag_fade > 0.02 { 1.35 } else { 1.6 };
-                let spacing = 5.0;
+                let dot_r = 1.5;
+                let spacing = 4.6;
                 let total_w = (plan_dots.saturating_sub(1) as f64) * spacing;
-                let start_x = pill.x + (pill.w - total_w) * 0.5;
-                let dot_y = if is_selected && show_focus_mark {
-                    pill.y + pill.h - 5.5
-                } else {
-                    pill.y + pill.h - 3.5
-                };
+                let start_x = cx - total_w * 0.5;
+                let dot_y = cy + circle_r - 5.2;
                 let (dot_col, dot_a) = if is_today {
-                    (palette.accent_fg, 0.85)
+                    (palette.accent_fg, 0.88)
                 } else {
-                    (palette.accent, 0.52 + 0.48 * prom)
+                    (palette.accent, 0.42 + 0.58 * prom)
                 };
                 set_rgba(cr, dot_col, dot_a);
                 for i in 0..plan_dots {
+                    cr.new_sub_path();
                     cr.arc(start_x + (i as f64) * spacing, dot_y, dot_r, 0.0, 2.0 * PI);
                     let _ = cr.fill();
                 }
             }
 
             if is_selected && show_focus_mark {
-                let focus_col = if is_today {
-                    palette.accent_fg
-                } else {
-                    palette.focus_ring
-                };
-                draw_focus_underbar(cr, pill, focus_col);
+                draw_focus_underbar(cr, slot, palette.focus_ring);
             }
         }
     }
@@ -1619,6 +1533,69 @@ fn draw_days_view(
         let _ = cr.pop_group_to_source();
         cr.set_operator(Operator::Over);
         let _ = cr.paint();
+    }
+
+    let _ = cr.restore();
+}
+
+/// Draws a delicate continuous contour separating consecutive calendar months in the
+/// week strip (horizontal hairline with smooth rounded elbow when day 1 starts mid-week).
+fn draw_month_boundary_contours(
+    cr: &Context,
+    metrics: &CalendarCanvasMetrics,
+    palette: &CanvasPalette,
+    scroll_row: f64,
+    first_week: i64,
+    last_week: i64,
+    week_starts_on_sunday: bool,
+) {
+    let _ = cr.save();
+    cr.set_line_width(1.0);
+    cr.set_line_cap(gtk::cairo::LineCap::Round);
+    cr.set_line_join(gtk::cairo::LineJoin::Round);
+    let line_alpha = if palette.is_light {
+        palette.border.alpha().clamp(0.10, 0.22) * 0.72
+    } else {
+        palette.border.alpha().clamp(0.10, 0.22) * 0.85
+    };
+    set_rgba(cr, palette.border, line_alpha);
+
+    let x_left = metrics.grid_x + 4.0;
+    let x_right = metrics.grid_x + metrics.grid_w - 4.0;
+    let elbow = 6.0_f64.min(metrics.col_w * 0.28).min(metrics.row_h * 0.28);
+
+    for w in first_week..=last_week {
+        let mut first_col: Option<u8> = None;
+        for col in 0..7u8 {
+            if date_for_week_col(w, col, week_starts_on_sunday).day == 1 {
+                first_col = Some(col);
+                break;
+            }
+        }
+        let Some(col) = first_col else {
+            continue;
+        };
+
+        let y_top = (metrics.grid_y + ((w as f64) - scroll_row) * metrics.row_h).round() + 0.5;
+        let y_bot =
+            (metrics.grid_y + (((w + 1) as f64) - scroll_row) * metrics.row_h).round() + 0.5;
+
+        if col == 0 {
+            if y_top > metrics.grid_y + 2.0 && y_top < metrics.grid_y + metrics.grid_h - 2.0 {
+                cr.move_to(x_left, y_top);
+                cr.line_to(x_right, y_top);
+                let _ = cr.stroke();
+            }
+        } else {
+            let step_x = (metrics.grid_x + f64::from(col) * metrics.col_w).round() + 0.5;
+            cr.move_to(x_left, y_bot);
+            cr.line_to(step_x - elbow, y_bot);
+            cr.curve_to(step_x, y_bot, step_x, y_bot, step_x, y_bot - elbow);
+            cr.line_to(step_x, y_top + elbow);
+            cr.curve_to(step_x, y_top, step_x, y_top, step_x + elbow, y_top);
+            cr.line_to(x_right, y_top);
+            let _ = cr.stroke();
+        }
     }
 
     let _ = cr.restore();
@@ -1751,55 +1728,27 @@ fn draw_picker_grid(
             CalendarZoom::Days => continue,
         };
 
-        // Subtle cursor spotlight on neighboring tiles
-        if interactive && !is_current && !is_viewed {
-            if let Some((hx, hy)) = st.hover_pos {
-                let cx = rect.x + rect.w * 0.5;
-                let cy = rect.y + rect.h * 0.5;
-                let dist = ((hx - cx).powi(2) + (hy - cy).powi(2)).sqrt();
-                if dist < 96.0 {
-                    let glow = (1.0 - dist / 96.0).powi(2);
-                    rounded_rect(
-                        cr,
-                        rect.x + 0.5,
-                        rect.y + 0.5,
-                        rect.w - 1.0,
-                        rect.h - 1.0,
-                        9.0,
-                    );
-                    cr.set_line_width(1.1);
-                    let rim_a = if palette.is_light { 0.14 } else { 0.20 };
-                    set_rgba(cr, palette.fg, rim_a * glow);
-                    let _ = cr.stroke();
-                }
-            }
-        }
-
         if is_current {
-            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
+            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
             set_rgba(cr, palette.accent, 1.0);
             let _ = cr.fill();
-            if is_viewed {
-                rounded_rect(
-                    cr,
-                    rect.x + 2.0,
-                    rect.y + 2.0,
-                    (rect.w - 4.0).max(1.0),
-                    (rect.h - 4.0).max(1.0),
-                    7.0,
-                );
-                cr.set_line_width(1.3);
-                set_rgba(cr, palette.accent_fg, 0.40);
-                let _ = cr.stroke();
-            }
+
+            let sheen = LinearGradient::new(rect.x, rect.y, rect.x, rect.y + rect.h * 0.55);
+            let sheen_a = if palette.is_light { 0.18 } else { 0.14 };
+            sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, sheen_a);
+            sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
+            let _ = cr.set_source(&sheen);
+            let _ = cr.fill();
+
             if is_hovered {
-                rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-                set_rgba(cr, palette.accent_fg, 0.14);
+                rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
+                set_rgba(cr, palette.accent_fg, 0.10);
                 let _ = cr.fill();
             }
         } else if is_viewed {
-            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
-            let base_a = palette.active_bg.alpha().max(0.22);
+            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
+            let base_a = palette.active_bg.alpha().max(0.20);
             set_rgba(
                 cr,
                 palette.active_bg,
@@ -1812,45 +1761,23 @@ fn draw_picker_grid(
             let _ = cr.fill();
             rounded_rect(
                 cr,
-                rect.x + 0.7,
-                rect.y + 0.7,
-                rect.w - 1.4,
-                rect.h - 1.4,
-                8.5,
+                rect.x + 0.9,
+                rect.y + 0.9,
+                rect.w - 1.8,
+                rect.h - 1.8,
+                11.2,
             );
-            cr.set_line_width(1.35);
-            set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.90 });
+            cr.set_line_width(1.75);
+            set_rgba(cr, palette.accent, if is_hovered { 1.0 } else { 0.92 });
             let _ = cr.stroke();
         } else if is_hovered {
-            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
+            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
             set_rgba(cr, palette.hover_bg, palette.hover_bg.alpha().max(0.10));
             let _ = cr.fill();
-            rounded_rect(
-                cr,
-                rect.x + 0.5,
-                rect.y + 0.5,
-                rect.w - 1.0,
-                rect.h - 1.0,
-                8.5,
-            );
-            cr.set_line_width(1.0);
-            set_rgba(cr, palette.border, palette.border.alpha().max(0.14));
-            let _ = cr.stroke();
         } else {
-            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 9.0);
+            rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, 12.0);
             set_rgba(cr, palette.control_bg, palette.control_bg.alpha());
             let _ = cr.fill();
-            rounded_rect(
-                cr,
-                rect.x + 0.5,
-                rect.y + 0.5,
-                rect.w - 1.0,
-                rect.h - 1.0,
-                8.5,
-            );
-            cr.set_line_width(1.0);
-            set_rgba(cr, palette.subtle_border, palette.subtle_border.alpha());
-            let _ = cr.stroke();
         }
 
         let (text_col, weight) = if is_current {

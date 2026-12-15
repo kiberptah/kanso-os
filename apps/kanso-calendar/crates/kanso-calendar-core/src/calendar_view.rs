@@ -245,9 +245,9 @@ pub struct CalendarCanvasMetrics {
 
 impl CalendarCanvasMetrics {
     pub const VISIBLE_ROWS: usize = 6;
-    pub const HEADER_HEIGHT: f64 = 24.0;
-    pub const WEEK_COL_WIDTH: f64 = 26.0;
-    pub const WEEK_COL_GAP: f64 = 5.0;
+    pub const HEADER_HEIGHT: f64 = 26.0;
+    pub const WEEK_COL_WIDTH: f64 = 24.0;
+    pub const WEEK_COL_GAP: f64 = 6.0;
 
     pub fn new(width: f64, height: f64, show_week_numbers: bool) -> Self {
         let w = width.max(1.0);
@@ -263,7 +263,7 @@ impl CalendarCanvasMetrics {
         } else {
             0.0
         };
-        let grid_y = header_h + 2.0;
+        let grid_y = header_h + 4.0;
         let grid_w = (w - grid_x).max(7.0);
         let grid_h = (h - grid_y).max(6.0);
         let col_w = grid_w / 7.0;
@@ -298,8 +298,8 @@ impl CalendarCanvasMetrics {
     /// Returns the inset pill rectangle for drawing a day cell nicely spaced inside its slot.
     pub fn day_pill_rect(&self, week_idx: i64, col: u8, scroll_row: f64) -> CanvasRect {
         let slot = self.day_slot_rect(week_idx, col, scroll_row);
-        let pad_x = 1.5;
-        let pad_y = 1.5;
+        let pad_x = 2.0;
+        let pad_y = 2.0;
         CanvasRect {
             x: slot.x + pad_x,
             y: slot.y + pad_y,
@@ -312,9 +312,9 @@ impl CalendarCanvasMetrics {
     pub fn zoom_tile_rect(&self, idx: usize) -> CanvasRect {
         let col = (idx % 4) as f64;
         let row = (idx / 4) as f64;
-        let gap = 7.0;
-        let top_pad = 6.0;
-        let bot_pad = 4.0;
+        let gap = 8.0;
+        let top_pad = 8.0;
+        let bot_pad = 6.0;
         let usable_h = (self.height - top_pad - bot_pad).max(12.0);
         let tile_w = (self.width - gap * 3.0).max(4.0) / 4.0;
         let tile_h = (usable_h - gap * 2.0).max(3.0) / 3.0;
