@@ -19,19 +19,12 @@ window.menu decoration {
 
 .kanso-search-bar {
     padding: 12px 12px;
-    border-bottom: 1px solid @kanso_border;
     background-color: transparent;
 }
 
 .kanso-action-rail {
     background-color: transparent;
-    border-right: 1px solid @kanso_border;
     padding: 8px 6px;
-}
-
-.kanso-action-rail:dir(rtl) {
-    border-right: none;
-    border-left: 1px solid @kanso_border;
 }
 
 .kanso-apps-pane {
@@ -467,6 +460,26 @@ mod tests {
     fn launcher_keeps_shared_group_labels_and_scrollbars() {
         assert!(!STATIC_LAUNCHER_CSS.contains(".ku-muted"));
         assert!(!STATIC_LAUNCHER_CSS.contains("scrollbar"));
+
+        let search_block = STATIC_LAUNCHER_CSS
+            .split(".kanso-search-bar {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-search-bar rule must exist");
+        assert!(
+            !search_block.contains("border-bottom"),
+            "search bar must not render a bottom divider line"
+        );
+
+        let rail_block = STATIC_LAUNCHER_CSS
+            .split(".kanso-action-rail {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .expect(".kanso-action-rail rule must exist");
+        assert!(
+            !rail_block.contains("border-right") && !rail_block.contains("border-left"),
+            "action rail must not render a vertical divider to the left of the apps list"
+        );
     }
 
     #[test]

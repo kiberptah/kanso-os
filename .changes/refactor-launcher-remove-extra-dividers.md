@@ -1,0 +1,1 @@
+- Removed the bottom border under the `kanso-launcher` search bar and the vertical divider between the left utility rail and the All Apps list.
