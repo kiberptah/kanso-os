@@ -1,0 +1,1 @@
+- **Thunar** Open and Save dialogs now match the folder's open Thunar tab or saved view and respect Thunar's default view when browsing other folders.

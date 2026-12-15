@@ -63,7 +63,7 @@
 #     below the last row in Details view, including the file chooser.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.35
+pkgrel=1.36
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -128,11 +128,11 @@ sha256sums=(
   '40e05d07a17f72a1139368eb9b8982d3778b489954c21ca13ec42696d9ed4e0e'
   'e9002a9208b8dd9a1367fe345f15c6913ff1d0d114cc90c2649017f8d3c98ae7'
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
-  '21465c0f0cfef94928e20a2ffae8401854246a77f137c331e56a22d6e095180d'
+  '9fba05a8c0905e28cc6066a15aec1c78ef92ccf82ed269585e88c78d7133a793'
   '47560ab349ee1cf247a68637f2316a20c87b9f0add6b7b59b50d0f1af5f3baa2'
-  'bfde3cdb95c73d8e3ef10b46383b2fa7b51dc2f4ba5b7888fe1fbf154d26e223'
+  'fb75c2e6451609dde800586e731f62eb93d68658d016edcaf4144c46efd5a031'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
-  'f19039a5dde1b46f858be038acdc1ce4d3fb0a182f612e2eba9819a2d66f7329'
+  '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
   'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'
   'b027ebbd378970c8390466e714a47682d9fab84d2e46470b69f376ff655378a4'
   'd088c7fe1b7a77f67c8cbeca3493aa7ed84eb08ecf67044e23b9612af0fc60ee'
@@ -155,6 +155,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/kanso-chooser.patch"
   patch -Np1 -i "${srcdir}/details-view-bottom-space.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
+  # Release tarballs ship generated bindings with the rebuild rule disabled.
+  (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)
 }
 
 build() {

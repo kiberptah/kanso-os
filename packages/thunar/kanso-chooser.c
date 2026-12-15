@@ -485,6 +485,28 @@ selection_changed (GtkWidget *view, GParamSpec *pspec, GtkWidget *window)
     gtk_widget_set_sensitive (c->accept, files != NULL);
 }
 
+/* Use a short timeout to pick the view before GTK draws the folder. Leave
+ * the file manager asleep and fall back to preferences if it cannot reply. */
+GType
+kanso_chooser_open_view (GtkWidget *window, ThunarFile *directory)
+{
+  Chooser *c = g_object_get_data (G_OBJECT (window), "kanso-chooser");
+  if (!c || !c->bus)
+    return G_TYPE_INVALID;
+
+  g_autofree char *uri = thunar_file_dup_uri (directory);
+  g_autoptr (GVariant) reply = g_dbus_connection_call_sync (
+      c->bus, "org.xfce.Thunar", "/org/xfce/FileManager", "org.xfce.Thunar", "GetFolderView",
+      g_variant_new ("(s)", uri), G_VARIANT_TYPE ("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
+      50, NULL, NULL);
+  if (!reply)
+    return G_TYPE_INVALID;
+
+  const char *name;
+  g_variant_get (reply, "(&s)", &name);
+  return g_type_from_name (name);
+}
+
 void
 kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view)
 {
@@ -820,8 +842,8 @@ kanso_chooser_new (const char *method, const char *title, GVariant *options,
   gtk_window_set_default (GTK_WINDOW (c->window), c->accept);
   g_signal_connect (c->window, "key-press-event", G_CALLBACK (key_pressed), c);
   g_signal_connect_swapped (c->window, "destroy", G_CALLBACK (chooser_destroyed), c);
-  initial_location (c);
   c->bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
+  initial_location (c);
   if (c->bus)
     c->metadata_subscription = g_dbus_connection_signal_subscribe (c->bus, "org.gtk.vfs.Metadata",
         "org.gtk.vfs.Metadata", "AttributeChanged", "/org/gtk/vfs/metadata", NULL,

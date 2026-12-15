@@ -12,6 +12,8 @@ typedef struct _ThunarFile ThunarFile;
  * constrains the files its views offer for selection. */
 void       kanso_window_setup         (GtkWidget *window, GtkWidget *footer);
 GtkWidget *kanso_window_view          (GtkWidget *window);
+const char *kanso_window_folder_view  (const char *uri);
+GType      kanso_chooser_open_view    (GtkWidget *window, ThunarFile *directory);
 void       kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view);
 void       kanso_chooser_switch_view  (GtkWidget *window, GtkWidget *view);
 void       kanso_chooser_append_save_here (GtkWidget *origin, GtkMenuShell *menu, ThunarFile *folder);

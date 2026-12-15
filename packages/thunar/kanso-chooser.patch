@@ -126,6 +126,58 @@
    if (application->dbus_service) /* WTF? */
      return TRUE;
  
+--- a/thunar/thunar-dbus-service-infos.xml
++++ b/thunar/thunar-dbus-service-infos.xml
+@@ -445,6 +445,12 @@
+   <interface name="org.xfce.Thunar">
+     <annotation name="org.gtk.GDBus.C.Name" value="DBusThunar" />
+
++    <!-- The chooser can match an open tab without starting the file manager. -->
++    <method name="GetFolderView">
++      <arg direction="in" name="uri" type="s"/>
++      <arg direction="out" name="view" type="s"/>
++    </method>
++
+     <!--
+       BulkRename (working_directory : STRING, filenames : ARRAY OF STRING, standalone : BOOLEAN, display : STRING, startup_id : STRING) : VOID
+
+--- a/thunar/thunar-dbus-service.c
++++ b/thunar/thunar-dbus-service.c
+@@ -30,6 +30,7 @@
+ #include <string.h>
+ #endif
+
++#include "thunar/kanso-portal.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-chooser-dialog.h"
+ #include "thunar/thunar-dbus-service.h"
+@@ -327,6 +328,18 @@
+
+
+
++static gboolean
++thunar_dbus_service_get_folder_view (ThunarDBusThunar      *object,
++                                     GDBusMethodInvocation *invocation,
++                                     const gchar           *uri,
++                                     ThunarDBusService     *dbus_service)
++{
++  thunar_dbus_thunar_complete_get_folder_view (object, invocation, kanso_window_folder_view (uri));
++  return TRUE;
++}
++
++
++
+ static void
+ thunar_dbus_service_init (ThunarDBusService *dbus_service)
+ {
+@@ -362,6 +375,7 @@
+                             NULL);
+
+   connect_signals_multiple (dbus_service->thunar, dbus_service,
++                            "handle-get-folder-view", thunar_dbus_service_get_folder_view,
+                             "handle-bulk-rename", thunar_dbus_service_bulk_rename,
+                             "handle-terminate", thunar_dbus_service_terminate,
+                             NULL);
 --- a/thunar/thunar-window.c
 +++ b/thunar/thunar-window.c
 @@ -30,6 +30,7 @@
@@ -136,17 +188,18 @@
  #include "thunar/thunar-action-manager.h"
  #include "thunar/thunar-application.h"
  #include "thunar/thunar-browser.h"
-@@ -579,6 +580,9 @@
+@@ -579,6 +580,10 @@
  {
    GtkWindow __parent__;
  
 +  gboolean chooser;
++  GType chooser_fallback_view;
 +  GtkMenu *chooser_menu; /* weak */
 +
    /* support for custom preferences actions */
    ThunarxProviderFactory *provider_factory;
    GList                  *thunarx_preferences_providers;
-@@ -1078,6 +1082,13 @@
+@@ -1078,6 +1083,13 @@
    g_signal_connect_swapped (G_OBJECT (window->action_mgr), "new-files-created", G_CALLBACK (thunar_window_show_and_select_files), window);
    thunar_action_manager_append_accelerators (window->action_mgr, window->accel_group);
  
@@ -160,7 +213,7 @@
    /* determine the default window size from the preferences */
    gtk_window_set_default_size (GTK_WINDOW (window), last_window_width, last_window_height);
  
-@@ -1471,6 +1482,29 @@
+@@ -1471,6 +1483,76 @@
  }
  
  
@@ -187,10 +240,57 @@
 +
 +
 +
++/* Prefer the active tab of the most recently used matching window, then
++ * background tabs in either pane. Search only temporarily uses Details. */
++const char *
++kanso_window_folder_view (const char *uri)
++{
++  GtkApplication *app = GTK_APPLICATION (g_application_get_default ());
++  g_autoptr (GFile) folder = g_file_new_for_uri (uri);
++  const char *fallback = NULL;
++
++  for (GList *lp = gtk_application_get_windows (app); lp != NULL; lp = lp->next)
++    {
++      if (!THUNAR_IS_WINDOW (lp->data))
++        continue;
++
++      ThunarWindow *window = THUNAR_WINDOW (lp->data);
++      GtkWidget *panes[] = { window->notebook_left, window->notebook_right };
++      for (guint i = 0; i < G_N_ELEMENTS (panes); ++i)
++        {
++          if (panes[i] == NULL)
++            continue;
++
++          g_autoptr (GList) tabs = gtk_container_get_children (GTK_CONTAINER (panes[i]));
++          for (GList *tab = tabs; tab != NULL; tab = tab->next)
++            {
++              GtkWidget *view = tab->data;
++              if (!THUNAR_IS_STANDARD_VIEW (view))
++                continue;
++
++              ThunarFile *dir = thunar_navigator_get_current_directory (THUNAR_NAVIGATOR (view));
++              if (dir == NULL || !g_file_equal (thunar_file_get_file (dir), folder))
++                continue;
++
++              GType saved = thunar_standard_view_get_saved_view_type (THUNAR_STANDARD_VIEW (view));
++              const char *name = saved ? g_type_name (saved) : G_OBJECT_TYPE_NAME (view);
++              if (view == window->view)
++                return name;
++              if (fallback == NULL)
++                fallback = name;
++            }
++        }
++    }
++
++  return fallback != NULL ? fallback : "";
++}
++
++
++
  static void
  thunar_window_screen_changed (GtkWidget *widget,
                                GdkScreen *old_screen,
-@@ -1955,6 +1989,12 @@
+@@ -1955,6 +2037,12 @@
  {
    ThunarWindow *window = THUNAR_WINDOW (object);
  
@@ -203,7 +303,7 @@
    /* indicate that history items are out of use */
    window->location_toolbar_item_back = NULL;
    window->location_toolbar_item_forward = NULL;
-@@ -2078,6 +2118,9 @@
+@@ -2078,6 +2166,9 @@
      n_tabsr = gtk_notebook_get_n_pages (GTK_NOTEBOOK (window->notebook_right));
    n_tabs = n_tabsl + n_tabsr;
  
@@ -213,7 +313,7 @@
    /* save open tabs */
    g_object_get (G_OBJECT (window->preferences), "last-restore-tabs", &restore_tabs, NULL);
    if (restore_tabs)
-@@ -2543,7 +2586,7 @@
+@@ -2543,7 +2634,7 @@
    gtk_widget_get_allocation (widget, &widget_allocation);
  
    /* check if we have a new dimension here */
@@ -222,7 +322,7 @@
      {
        /* drop any previous timer source */
        if (window->save_geometry_timer_id != 0)
-@@ -2582,7 +2625,9 @@
+@@ -2582,7 +2673,9 @@
        g_object_get (G_OBJECT (window->preferences),
                      "misc-image-preview-auto-switch", &auto_switch,
                      NULL);
@@ -233,7 +333,7 @@
          {
            ThunarImagePreviewMode target_mode = is_maximized ? THUNAR_IMAGE_PREVIEW_MODE_STANDALONE
                                                              : THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED;
-@@ -2740,7 +2785,9 @@
+@@ -2740,7 +2833,9 @@
                              G_CALLBACK (thunar_window_selection_changed), window);
  
    /* remember the last view type if directory specific settings are not enabled */
@@ -244,7 +344,7 @@
      g_object_set (G_OBJECT (window->preferences), "last-view", g_type_name (window->view_type), NULL);
  
    /* connect to the new history */
-@@ -3157,9 +3204,18 @@
+@@ -3157,9 +3252,18 @@
      }
  
    /* allocate and setup a new view */
@@ -266,7 +366,7 @@
    thunar_view_set_show_hidden (THUNAR_VIEW (view), window->show_hidden);
  
    /* set the history of the view if a history is provided */
-@@ -4729,7 +4785,7 @@
+@@ -4729,7 +4833,7 @@
  
    n_pages = gtk_notebook_get_n_pages (GTK_NOTEBOOK (notebook));
    g_object_get (G_OBJECT (bar->window->preferences), "misc-always-show-tabs", &always_show_tabs, NULL);
@@ -275,7 +375,7 @@
  
    /* Remove widgets for pages no longer in notebook */
    children = gtk_container_get_children (GTK_CONTAINER (bar->strip));
-@@ -5839,6 +5895,13 @@
+@@ -5839,6 +5943,13 @@
    ThunarApplication *application;
    GList             *windows;
  
@@ -289,7 +389,7 @@
    /* query the list of currently open windows */
    application = thunar_application_get ();
    windows = thunar_application_get_windows (application);
-@@ -6164,7 +6227,7 @@
+@@ -6164,7 +6275,7 @@
                  "misc-image-preview-auto-switch", &auto_switch,
                  NULL);
  
@@ -298,7 +398,17 @@
      {
        if (window->has_image_preview_mode_override)
          return window->image_preview_mode_override;
-@@ -6509,7 +6572,7 @@
+@@ -6504,12 +6615,17 @@
+ thunar_window_action_view_changed (ThunarWindow *window,
+                                    GType         view_type)
+ {
++  /* Keep manual switches local and ignore the temporary search view and its restoration. */
++  if (window->chooser && window->view != NULL && !window->is_searching
++      && !thunar_standard_view_get_saved_view_type (THUNAR_STANDARD_VIEW (window->view)))
++    window->chooser_fallback_view = view_type;
++
+   thunar_window_replace_view (window, window->view, view_type);
+
    thunar_window_view_switcher_update (window);
  
    /* if directory specific settings are enabled, save the view type for this directory */
@@ -307,7 +417,7 @@
      thunar_file_set_metadata_setting (window->current_directory, "thunar-view-type", g_type_name (view_type), TRUE);
  }
  
-@@ -7427,6 +7490,10 @@
+@@ -7427,6 +7543,10 @@
  
    _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
  
@@ -318,16 +428,27 @@
    /* get name of directory or full path */
    g_object_get (G_OBJECT (window->preferences), "misc-window-title-style", &window_title_style, NULL);
    if (G_UNLIKELY (window_title_style == THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITH_THUNAR_SUFFIX || window_title_style == THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITHOUT_THUNAR_SUFFIX))
-@@ -7793,7 +7860,7 @@
+@@ -7691,7 +7811,7 @@
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
  
-   /* if the window is new, get the default-view type and set it as the last-view type (if it is a valid type)
-    * so that it will be used as the initial view type for directories with no saved directory specific view type */
--  if (num_pages == 0)
-+  if (!window->chooser && num_pages == 0)
+   /* reset to the default view type if we are turning directory specific settings off */
+-  if (!directory_specific_settings && window->directory_specific_settings)
++  if (!window->chooser && !directory_specific_settings && window->directory_specific_settings)
      {
        /* determine the default view type */
        g_object_get (G_OBJECT (window->preferences), "default-view", &type_name, NULL);
-@@ -8036,6 +8103,10 @@
+@@ -7801,7 +7921,9 @@
+       g_free (type_name);
+
+       /* set the last view type to the default view type if there is a default view type */
+-      if (!g_type_is_a (type, G_TYPE_NONE) && !g_type_is_a (type, G_TYPE_INVALID) && !window->is_searching)
++      if (window->chooser)
++        window->chooser_fallback_view = type;
++      else if (!g_type_is_a (type, G_TYPE_NONE) && !g_type_is_a (type, G_TYPE_INVALID) && !window->is_searching)
+         g_object_set (G_OBJECT (window->preferences), "last-view", g_type_name (type), NULL);
+     }
+
+@@ -8036,6 +8158,10 @@
    _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
    _thunar_return_if_fail (GTK_IS_MENU (menu));
  
@@ -338,17 +459,45 @@
    gtk_container_foreach (GTK_CONTAINER (menu), (GtkCallback) (void (*) (void)) thunar_window_redirect_menu_tooltips_to_statusbar_recursive, window);
  }
  
-@@ -8256,6 +8327,9 @@
+@@ -8245,17 +8371,36 @@
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), G_TYPE_NONE);
+   _thunar_return_val_if_fail (THUNAR_IS_FILE (directory), G_TYPE_NONE);
+
++  if (window->chooser)
++    {
++      GType open_view = kanso_chooser_open_view (GTK_WIDGET (window), directory);
++      if (open_view == THUNAR_TYPE_ICON_VIEW || open_view == THUNAR_TYPE_DETAILS_VIEW || open_view == THUNAR_TYPE_COMPACT_VIEW)
++        return open_view;
++    }
++
+   /* if the  directory has a saved view type and directory specific view types are enabled, we use it */
+   if (window->directory_specific_settings)
+     {
+       gchar *dir_spec_type_name;
++      GFile *file = thunar_file_get_file (directory);
++      g_autoptr (GFileInfo) info = NULL;
+
+-      dir_spec_type_name = thunar_file_get_metadata_setting (directory, "thunar-view-type");
++      /* A cached bookmark can predate a change made between requests in
++       * another process. Refresh just the local view setting before display. */
++      if (window->chooser && g_file_is_native (file))
++        info = g_file_query_info (file, "metadata::thunar-view-type", G_FILE_QUERY_INFO_NONE, NULL, NULL);
++      if (info != NULL)
++        dir_spec_type_name = thunar_g_file_get_metadata_setting (file, info, THUNAR_GTYPE_STRING, "thunar-view-type");
++      else
++        dir_spec_type_name = thunar_file_get_metadata_setting (directory, "thunar-view-type");
+       if (dir_spec_type_name != NULL)
+         type = g_type_from_name (dir_spec_type_name);
        g_free (dir_spec_type_name);
      }
  
-+  if (window->chooser && window->view_type != G_TYPE_NONE)
-+    return window->view_type;
++  if (window->chooser && (type == G_TYPE_NONE || type == G_TYPE_INVALID))
++    type = window->chooser_fallback_view;
 +
    /* if there is no saved view type for the directory or directory specific view types are not enabled,
     * we use the last view type */
    if (g_type_is_a (type, G_TYPE_NONE) || g_type_is_a (type, G_TYPE_INVALID))
-@@ -11026,6 +11100,11 @@
+@@ -11026,6 +11171,11 @@
    /* add remaining toolbar items */
    thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_RELOAD, item_order++);
    window->location_toolbar_item_search = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_SEARCH, window->is_searching, item_order++);
@@ -360,7 +509,7 @@
    window->location_toolbar_item_image_preview = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_IMAGE_PREVIEW_MENU, FALSE, item_order++);
  
    /* add custom actions to the toolbar */
-@@ -11222,7 +11301,7 @@
+@@ -11222,7 +11372,7 @@
    /* read and migrate old settings */
    // TODO: drop this code block and the called functions
    //       after the 4.20 release, or later if desired
@@ -369,7 +518,7 @@
        && thunar_preferences_has_property (window->preferences, "/last-toolbar-item-order"))
      {
        /* load the correct order of items in the toolbar */
-@@ -11243,8 +11322,11 @@
+@@ -11243,8 +11393,11 @@
    /* get all toolbar items */
    toolbar_items = gtk_container_get_children (GTK_CONTAINER (window->location_toolbar));
  
@@ -383,7 +532,7 @@
    items = g_strsplit (tmp, ",", -1);
    items_length = g_strv_length (items);
    g_free (tmp);
-@@ -11281,7 +11363,9 @@
+@@ -11281,7 +11434,9 @@
  
                /* set its visibility */
                hidden = (g_strcmp0 (item_data[1], "0") == 0);

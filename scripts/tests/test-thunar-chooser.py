@@ -233,9 +233,69 @@ def test_properties(window, name):
     wait_for("Properties closed", lambda: title not in views())
 
 
-def enter(key="KEY_ENTER"):
-    for state in (True, False):
-        wayfire("stipc/feed_key", key=key, state=state)
+def press(*keys):
+    for key in keys:
+        wayfire("stipc/feed_key", key=key, state=True)
+    for key in reversed(keys):
+        wayfire("stipc/feed_key", key=key, state=False)
+
+
+def expect_view(window, name):
+    wait_for(name, lambda: find(window, name, Atspi.Role.DIRECTORY_PANE))
+
+
+def last_view():
+    return subprocess.check_output(["xfconf-query", "-c", "thunar", "-p", "/last-view"], text=True).strip()
+
+
+def test_saved_views(ask, confirm, child):
+    # No file manager is running. An explicit default wins over Last Active
+    # View, and entering a folder with its own view takes precedence over both.
+    def set_pref(key, value, kind="string"):
+        subprocess.run(["xfconf-query", "-c", "thunar", "-p", key, "-n", "-t", kind, "-s", value], check=True)
+
+    set_pref("/last-view", "ThunarIconView")
+    handle, window = ask("SaveFile", "LastActive", current_name=V("s", "draft.txt"))
+    expect_view(window, "Icon view")
+    confirm(handle, window)
+
+    set_pref("/default-view", "ThunarDetailsView")
+    set_pref("/misc-directory-specific-settings", "true", "bool")
+    subprocess.run(["gio", "set", child, "metadata::thunar-view-type", "ThunarCompactView"], check=True)
+    handle, window = ask("SaveFile", "FolderView", current_name=V("s", "draft.txt"))
+    expect_view(window, "Details view")
+    left_click(window, find(window, "Renamed samples", Atspi.Role.TABLE_CELL))
+    expect_view(window, "Compact view")
+    press("KEY_LEFTCTRL", "KEY_1")
+    expect_view(window, "Icon view")
+    assert confirm(handle, window)["uris"] == [(child / "draft.txt").as_uri()]
+    attr = "metadata::thunar-view-type"
+    info = Gio.File.new_for_path(str(child)).query_info(attr, Gio.FileQueryInfoFlags.NONE)
+    assert info.get_attribute_string(attr) == "ThunarCompactView", "Save changed the folder's view"
+    assert last_view() == "ThunarIconView", "Save changed Thunar's last view"
+    set_pref("/misc-directory-specific-settings", "false", "bool")
+    set_pref("/default-view", "void")
+    set_pref("/last-view", "ThunarDetailsView")
+
+
+def test_open_tabs(ask, confirm, thunar_window, child):
+    # Leave Projects in Details while the active Samples tab sets Last Active
+    # View to Icons. Save must match the right tab in each directory.
+    tabs = find(thunar_window, None, Atspi.Role.PAGE_TAB_LIST)
+    press("KEY_LEFTCTRL", "KEY_T")
+    wait_for("second Thunar tab", lambda: tabs.get_child_count() == 2)
+    left_click(thunar_window, find(thunar_window, "Renamed samples", Atspi.Role.TABLE_CELL))
+    wait_for("Samples in Thunar", lambda: views().get("Samples - Thunar"))
+    press("KEY_LEFTCTRL", "KEY_1")
+    wait_for("icons in the second tab", lambda: last_view() == "ThunarIconView")
+    handle, window = ask("SaveFile", "OpenTabs", current_name=V("s", "draft.txt"))
+    expect_view(window, "Details view")
+    left_click(window, find(window, "Renamed samples", Atspi.Role.TABLE_CELL))
+    expect_view(window, "Icon view")
+    press("KEY_LEFTCTRL", "KEY_3")
+    expect_view(window, "Compact view")
+    assert confirm(handle, window)["uris"] == [(child / "draft.txt").as_uri()]
+    assert last_view() == "ThunarIconView", "A view switch in Save leaked into Thunar"
 
 
 def test_list_bottom(window, last):
@@ -367,7 +427,7 @@ def run():
     test_context_and_preview(window, child)
     assert handle not in responses, "A right-click must not approve or cancel a portal request"
     # Keyboard focus follows the file menu even if Places had focus earlier.
-    enter()
+    press("KEY_ENTER")
     code, result = wait_for("Enter after a context menu", lambda: responses.get(handle))
     assert code == 0 and result["uris"] == [(folder / "notes.txt").as_uri()], result
 
@@ -385,13 +445,13 @@ def run():
         row = "Project samples" if route == "Places" else child.name
         left_click(window, wait_for(row, lambda: find(window, row, Atspi.Role.TABLE_CELL)))
         if route != "Places":
-            enter()
+            press("KEY_ENTER")
         wait_for("entered folder", lambda: find(window, child.name, Atspi.Role.TOGGLE_BUTTON))
         if route == "Parent":
             click(window, folder.name, Atspi.Role.TOGGLE_BUTTON)
             wait_for("parent listing", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL))
         assert handle not in responses
-        enter("KEY_KPENTER" if route == "Places" else "KEY_ENTER")
+        press("KEY_KPENTER" if route == "Places" else "KEY_ENTER")
         code, result = wait_for("save after " + route, lambda: responses.get(handle))
         target = folder if route == "Parent" else child
         assert code == 0 and result["uris"] == [(target / "draft.txt").as_uri()], result
@@ -527,13 +587,15 @@ def run():
     assert handle not in responses
     click(window, "Cancel")
     assert wait_for("close Save", lambda: responses.get(handle))[0] == 1
+    test_saved_views(ask, confirm, child)
     launch(thunar, folder, NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
     last = wait_for("last row in Thunar", lambda: find(desktop, "sample-39.txt", Atspi.Role.TABLE_CELL))
     window = last
     while window.get_parent().get_role() != Atspi.Role.APPLICATION:
         window = window.get_parent()
     test_list_bottom(window, last)
-    print("PASS: Thunar portal, Wayland parent, menus in full lists, preview, live bookmarks and highlights, save, open, batch and cancel.")
+    test_open_tabs(ask, confirm, window, child)
+    print("PASS: Thunar portal, folder views, Wayland parent, menus in full lists, preview, live bookmarks and highlights, save, open, batch and cancel.")
 
 
 if __name__ == "__main__":

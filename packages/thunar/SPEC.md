@@ -15,6 +15,15 @@ current path. Switch views from the background context menu or with
 Thunar's shortcuts. The toolbar omits the view selector. The bottom row
 groups New Folder, Cancel and the caller's primary action in that order.
 
+On opening or changing folders, the chooser matches a Thunar tab showing
+that folder. Active tabs take priority over background tabs, and a search
+uses the view from before the search. The chooser asks the running file
+manager via `org.xfce.Thunar.GetFolderView` without starting it. If there
+is no match or no reply within 50 ms, the chooser uses the folder's saved
+view when directory-specific settings are enabled, then Thunar's default
+or Last Active View. A manual view change replaces the fallback for that
+dialog only. It leaves Thunar's preferences and folder metadata intact.
+
 With previews enabled, maximizing the chooser opens Thunar's right pane
 with file details, image previews and text snippets. Restoring the window
 returns to the embedded preview. The chooser keeps its geometry, view
@@ -96,6 +105,9 @@ It also clicks the Highlight tab and Close button in file and folder
 Properties and checks that the Save dialog accepts clicks afterward.
 For Save Here, it checks menu order, invalid names, the selected filter
 and the exact replacement destination for a bookmark.
+View checks cover Last Active View, an explicit default, a bookmarked
+folder with its own view and two open tabs using different views. Switching
+views in Save must preserve the filename and Thunar's last view.
 
 For visual checks, use an isolated session in both Kanso themes. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the
