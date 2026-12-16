@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -391,6 +392,27 @@ def test_highlight(folder):
     wait_for("live folder highlight reset", lambda: magenta() < before + 500)
 
 
+def trashed_for(original_path):
+    """Return list of (files_entry, info_entry) in XDG Trash matching original_path."""
+    trash_dir = Path(os.environ["XDG_DATA_HOME"]) / "Trash"
+    info_dir = trash_dir / "info"
+    files_dir = trash_dir / "files"
+    if not info_dir.is_dir():
+        return []
+    matches = []
+    target = str(original_path)
+    for info in sorted(info_dir.glob("*.trashinfo")):
+        for line in info.read_text(encoding="utf-8").splitlines():
+            if line.startswith("Path="):
+                recorded = unquote(line.split("=", 1)[1])
+                if recorded == target:
+                    data_file = files_dir / info.name[: -len(".trashinfo")]
+                    if data_file.exists():
+                        matches.append((data_file, info))
+                break
+    return matches
+
+
 def run():
     thunar = Path(sys.argv[1]).absolute() if len(sys.argv) == 2 else "thunar"
     bus = start_session(thunar)
@@ -522,15 +544,34 @@ def run():
     assert result["current_filter"] == filters[1], result
     assert not (child / "Résumé 1.txt").exists()
 
-    # Both folders contain report.txt. The prompt must name the clicked one.
+    # Both folders contain report.txt. The prompt must name the clicked one,
+    # default to Save as New on Enter, and move the replaced file to Trash on Replace.
+    handle, window = ask("SaveFile", "SaveHereDefaultNew", current_name=V("s", "report.txt"))
+    save_here(window, "Project samples")
+    wait_for("Save Here conflict prompt", lambda: find(desktop,
+             f"Save as “report 2.txt”, or replace “{child / 'report.txt'}” (the existing file will be moved to the Trash)."))
+    save_new_btn = wait_for("Save as New focused", lambda: find(desktop, "Save as New", Atspi.Role.PUSH_BUTTON))
+    wait_for("Save as New has focus", lambda: save_new_btn.get_state_set().contains(Atspi.StateType.FOCUSED))
+    assert handle not in responses
+    press("KEY_ENTER")
+    code, result = wait_for("Save Here Enter saves as new", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(child / "report 2.txt").as_uri()], result
+    assert (child / "report.txt").is_file(), "Save as New must not touch existing file"
+    assert not trashed_for(child / "report.txt"), "Save as New must not trash existing file"
+
+    (child / "report.txt").write_text("Old Child Report")
     handle, window = ask("SaveFile", "SaveHereReplace", current_name=V("s", "report.txt"))
     save_here(window, "Project samples")
     wait_for("Save Here overwrite destination", lambda: find(desktop,
-             f"Replacing “{child / 'report.txt'}” will overwrite its contents."))
+             f"Save as “report 2.txt”, or replace “{child / 'report.txt'}” (the existing file will be moved to the Trash)."))
     assert handle not in responses
     click(desktop, "Replace")
     code, result = wait_for("Save Here replacement", lambda: responses.get(handle))
     assert code == 0 and result["uris"] == [(child / "report.txt").as_uri()], result
+    assert not (child / "report.txt").exists(), "Replace must move existing file out before caller writes"
+    trashed = trashed_for(child / "report.txt")
+    assert trashed and trashed[-1][0].read_text() == "Old Child Report", trashed
+    assert (folder / "report.txt").is_file(), "Other folder's report.txt must stay untouched"
 
     handle, window = ask("SaveFile", "Report", current_name=V("s", "Example.txt"),
                          filters=V("a(sa(us))", filters), current_filter=V("(sa(us))", filters[1]),
@@ -605,11 +646,36 @@ def run():
     ))
     click(window, "Confirm")
     wait_for("overwrite destination", lambda: find(desktop,
-             f"Replacing “{folder / 'notes.txt'}” will overwrite its contents."))
+             f"Save as “notes 2.txt”, or replace “{folder / 'notes.txt'}” (the existing file will be moved to the Trash)."))
+    save_new_btn = wait_for("Save as New button", lambda: find(desktop, "Save as New", Atspi.Role.PUSH_BUTTON))
+    wait_for("Save as New focused by default", lambda: save_new_btn.get_state_set().contains(Atspi.StateType.FOCUSED))
     click(desktop, "Replace")
     code, result = wait_for("overwrite confirmation", lambda: responses.get(handle))
     assert code == 0 and result["uris"] == [(folder / "notes.txt").as_uri()], result
-    assert (folder / "notes.txt").read_text() == "Test"
+    assert not (folder / "notes.txt").exists(), "Replace must move existing notes.txt to Trash"
+    trashed_notes = trashed_for(folder / "notes.txt")
+    assert trashed_notes and trashed_notes[-1][0].read_text() == "Test", trashed_notes
+    # Simulate the calling application writing the replacement file.
+    (folder / "notes.txt").write_text("Test")
+
+    # Pressing Enter on a Save As collision saves safely as an incremented new file
+    # ("notes 2.txt", then "notes 3.txt" once "notes 2.txt" exists) without overwriting.
+    handle, window = ask("SaveFile", "SaveNewEnter1", current_name=V("s", "notes.txt"))
+    click(window, "Confirm")
+    wait_for("conflict prompt for notes 2", lambda: find(desktop,
+             f"Save as “notes 2.txt”, or replace “{folder / 'notes.txt'}” (the existing file will be moved to the Trash)."))
+    press("KEY_ENTER")
+    code, result = wait_for("Enter saves notes 2.txt", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(folder / "notes 2.txt").as_uri()], result
+    (folder / "notes 2.txt").write_text("Second")
+    handle, window = ask("SaveFile", "SaveNewEnter2", current_name=V("s", "notes.txt"))
+    click(window, "Confirm")
+    wait_for("conflict prompt for notes 3", lambda: find(desktop,
+             f"Save as “notes 3.txt”, or replace “{folder / 'notes.txt'}” (the existing file will be moved to the Trash)."))
+    press("KEY_ENTER")
+    code, result = wait_for("Enter saves notes 3.txt", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(folder / "notes 3.txt").as_uri()], result
+    (folder / "notes 2.txt").unlink()
 
     handle, window = ask("SaveFile", "CreateFolder", current_name=V("s", "draft.txt"))
     entry = wait_for("name entry", lambda: find(window, "draft.txt", Atspi.Role.TEXT))

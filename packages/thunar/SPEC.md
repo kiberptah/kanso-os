@@ -72,7 +72,20 @@ when resizing at the bottom. Short lists use the space they already have.
   sandboxed apps, opening is read-only unless the user allows editing.
   The desktop portal handles document export and permissions.
 * `SaveFile` accepts a suggested name or file, selects the stem for
-  editing and asks before replacement. Clicking the Save button (or
+  editing and handles name collisions safely. When the destination file
+  already exists, the conflict dialog offers **Save as New** (with an
+  incremented filename such as `untitled 2.png`, continuing small trailing
+  counters while preserving compound extensions, 4-digit years and
+  zero-padded suffixes), **Replace**, and **Cancel**. **Save as New** is
+  focused and selected as the default action so pressing Enter saves safely
+  as a new file without overwriting. Choosing **Replace** in portal mode
+  moves the existing file to the Trash before returning the destination URI
+  (warning explicitly if Trash is unavailable on that location, and keeping
+  standalone `--kanso-chooser` read-only). Thunar's own file conflict
+  dialogs and overwrite jobs follow the same rule: **Save as New** is the
+  focused default action, and replacing an existing file moves it to the
+  Trash instead of deleting it permanently (while folder-onto-folder
+  replacement continues to merge). Clicking the Save button (or
   activating the filename entry) saves in the currently open folder even
   when a folder is selected in the listing instead of opening that
   folder; only a single selected file redirects replacement to its own
@@ -106,7 +119,10 @@ starts a private session with headless Wayfire, AT-SPI and the real desktop
 portal. It verifies parenting, live Places and highlight updates, filename
 preservation, unfocused typing to rename without invoking type-ahead search
 in Details and Icon views, filters and choices, `Ctrl+F` and toolbar-button
-recursive search, replacement, directory creation, multi-selection, batch
+recursive search, safe Save as New collision defaults (Enter saves as a
+numbered new file without modifying the original), Trash-on-Replace in both
+the portal Save As dialog and Thunar copy/move operations (plus folder-merge
+preservation), directory creation, multi-selection, batch
 collisions and independent cancellation. It also
 checks saving in the currently open folder when clicking Save with a
 selected folder, saving with Enter after folder, Places and breadcrumb

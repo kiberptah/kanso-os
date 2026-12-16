@@ -1,0 +1,733 @@
+--- a/thunar/thunar-util.h
++++ b/thunar/thunar-util.h
+@@ -95,6 +95,14 @@
+                                     const gchar           *file_name,
+                                     ThunarNextFileNameMode name_mode,
+                                     gboolean               is_directory);
++gchar *
++thunar_util_format_numbered_name (const gchar *filename,
++                                  guint        step,
++                                  gboolean     is_directory) G_GNUC_MALLOC G_GNUC_WARN_UNUSED_RESULT;
++gchar *
++thunar_util_next_available_numbered_name (const gchar *directory,
++                                          const gchar *filename,
++                                          gboolean     is_directory) G_GNUC_MALLOC G_GNUC_WARN_UNUSED_RESULT;
+ 
+ const char *
+ thunar_util_get_search_prefix (void);
+--- a/thunar/thunar-util.c
++++ b/thunar/thunar-util.c
+@@ -65,6 +65,7 @@
+ #include "thunar/thunar-util.h"
+ #include "thunar/thunar-window.h"
+ 
++#include <errno.h>
+ #include <glib.h>
+ #include <glib/gstdio.h>
+ 
+@@ -824,6 +825,117 @@
+ }
+ 
+ 
++
++/**
++ * thunar_util_format_numbered_name:
++ * @filename     : base filename (single path component without slashes).
++ * @step         : 1-based increment step (1 yields the first next number, e.g. "untitled 2.png").
++ * @is_directory : TRUE when @filename refers to a directory (do not split extensions).
++ *
++ * Formats the @step-th incremented filename for safe conflict resolution.
++ * Continues an existing trailing " <1..999>" counter (without leading zeros)
++ * so "untitled.png" -> "untitled 2.png" and "untitled 2.png" -> "untitled 3.png",
++ * while keeping 4-digit years ("Vacation 2026.jpg" -> "Vacation 2026 2.jpg") and
++ * zero-padded indices ("photo 02.png" -> "photo 02 2.png") intact.
++ *
++ * Return value: (transfer full): newly allocated filename string.
++ **/
++gchar *
++thunar_util_format_numbered_name (const gchar *filename,
++                                  guint        step,
++                                  gboolean     is_directory)
++{
++  const gchar *ext = NULL;
++  gsize        stem_len;
++  gsize        base_len;
++  guint        base_num = 1;
++
++  _thunar_return_val_if_fail (filename != NULL && *filename != '\0', NULL);
++  _thunar_return_val_if_fail (step > 0, NULL);
++
++  if (!is_directory)
++    ext = thunar_util_str_get_extension (filename);
++
++  stem_len = (ext != NULL) ? (gsize) (ext - filename) : strlen (filename);
++  base_len = stem_len;
++
++  if (stem_len >= 3)
++    {
++      gsize idx = stem_len;
++      while (idx > 0 && g_ascii_isdigit (filename[idx - 1]))
++        idx--;
++      if (idx > 1 && idx < stem_len && filename[idx - 1] == ' ' && filename[idx] != '0')
++        {
++          gsize    prefix_len = idx - 1;
++          gboolean has_non_space = FALSE;
++          for (gsize i = 0; i < prefix_len; i++)
++            {
++              if (filename[i] != ' ')
++                {
++                  has_non_space = TRUE;
++                  break;
++                }
++            }
++          if (has_non_space)
++            {
++              guint64 parsed = 0;
++              for (gsize i = idx; i < stem_len && parsed < 1000; i++)
++                parsed = parsed * 10 + (guint64) (filename[i] - '0');
++              if (parsed >= 1 && parsed < 1000)
++                {
++                  base_len = prefix_len;
++                  base_num = (guint) parsed;
++                }
++            }
++        }
++    }
++
++  return g_strdup_printf ("%.*s %u%s",
++                          (int) base_len, filename,
++                          base_num + step,
++                          ext != NULL ? ext : "");
++}
++
++
++
++/**
++ * thunar_util_next_available_numbered_name:
++ * @directory    : absolute local directory path to check for collisions.
++ * @filename     : conflicting filename (single path component without slashes).
++ * @is_directory : TRUE when @filename refers to a directory.
++ *
++ * Returns the first available numbered filename in @directory using
++ * thunar_util_format_numbered_name(), checking with g_lstat() so symlinks
++ * are never clobbered.
++ *
++ * Return value: (transfer full) (nullable): newly allocated filename, or %NULL.
++ **/
++gchar *
++thunar_util_next_available_numbered_name (const gchar *directory,
++                                          const gchar *filename,
++                                          gboolean     is_directory)
++{
++  GStatBuf st;
++
++  _thunar_return_val_if_fail (directory != NULL && *directory != '\0', NULL);
++  _thunar_return_val_if_fail (filename != NULL && *filename != '\0', NULL);
++
++  for (guint step = 1; step <= 10000; step++)
++    {
++      g_autofree gchar *candidate = thunar_util_format_numbered_name (filename, step, is_directory);
++      g_autofree gchar *path = g_build_filename (directory, candidate, NULL);
++
++      if (g_lstat (path, &st) == 0)
++        continue;
++      if (errno == ENOENT)
++        return g_steal_pointer (&candidate);
++      return NULL;
++    }
++
++  return NULL;
++}
++
++
+ 
+ /**
+  * thunar_util_get_search_prefix
+--- a/thunar/thunar-gio-extensions.h
++++ b/thunar/thunar-gio-extensions.h
+@@ -114,6 +114,12 @@
+                     GError              **error);
+ 
+ gboolean
++thunar_g_file_trash_for_replace (GFile        *source_file,
++                                 GFile        *target_file,
++                                 GCancellable *cancellable,
++                                 GError      **error);
++
++gboolean
+ thunar_g_file_compare_contents (GFile        *file_a,
+                                 GFile        *file_b,
+                                 GCancellable *cancellable,
+--- a/thunar/thunar-gio-extensions.c
++++ b/thunar/thunar-gio-extensions.c
+@@ -35,6 +35,7 @@
+ #endif
+ 
+ #include <gio/gio.h>
++#include <glib/gstdio.h>
+ 
+ #ifdef HAVE_GIO_UNIX
+ 
+@@ -319,6 +320,86 @@
+ }
+ 
+ 
++
++/**
++ * thunar_g_file_trash_for_replace:
++ * @source_file : optional source #GFile being copied/moved, or %NULL.
++ * @target_file : destination #GFile about to be replaced.
++ * @cancellable : optional #GCancellable.
++ * @error       : return location for errors or %NULL.
++ *
++ * Moves an existing non-directory @target_file to the Trash before it is
++ * overwritten by a replace operation.
++ *
++ * Returns %TRUE if @target_file was moved to the Trash, did not exist,
++ * was a directory (directory merges must not trash the folder), referred to
++ * the same underlying file as @source_file, was already inside trash://, or
++ * resided on a filesystem without Trash support (%G_IO_ERROR_NOT_SUPPORTED).
++ * Returns %FALSE with @error set on real Trash failures or cancellation.
++ **/
++gboolean
++thunar_g_file_trash_for_replace (GFile        *source_file,
++                                 GFile        *target_file,
++                                 GCancellable *cancellable,
++                                 GError      **error)
++{
++  GFileType target_type;
++  GError   *err = NULL;
++
++  _thunar_return_val_if_fail (source_file == NULL || G_IS_FILE (source_file), FALSE);
++  _thunar_return_val_if_fail (G_IS_FILE (target_file), FALSE);
++  _thunar_return_val_if_fail (cancellable == NULL || G_IS_CANCELLABLE (cancellable), FALSE);
++  _thunar_return_val_if_fail (error == NULL || *error == NULL, FALSE);
++
++  if (g_cancellable_set_error_if_cancelled (cancellable, error))
++    return FALSE;
++
++  if (thunar_g_file_is_trashed (target_file))
++    return TRUE;
++
++  if (source_file != NULL)
++    {
++      if (g_file_equal (source_file, target_file))
++        return TRUE;
++
++      if (g_file_is_native (source_file) && g_file_is_native (target_file))
++        {
++          g_autofree gchar *src_path = g_file_get_path (source_file);
++          g_autofree gchar *dst_path = g_file_get_path (target_file);
++          GStatBuf          src_st;
++          GStatBuf          dst_st;
++
++          if (src_path != NULL && dst_path != NULL
++              && g_lstat (src_path, &src_st) == 0
++              && g_lstat (dst_path, &dst_st) == 0
++              && src_st.st_dev == dst_st.st_dev
++              && src_st.st_ino == dst_st.st_ino)
++            return TRUE;
++        }
++    }
++
++  target_type = g_file_query_file_type (target_file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancellable);
++  if (g_cancellable_set_error_if_cancelled (cancellable, error))
++    return FALSE;
++
++  if (target_type == G_FILE_TYPE_UNKNOWN || target_type == G_FILE_TYPE_DIRECTORY)
++    return TRUE;
++
++  if (g_file_trash (target_file, cancellable, &err))
++    return TRUE;
++
++  if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
++      || g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
++    {
++      g_clear_error (&err);
++      return TRUE;
++    }
++
++  g_propagate_error (error, err);
++  return FALSE;
++}
++
++
+ 
+ gboolean
+ thunar_g_file_is_in_recent (GFile *file)
+--- a/thunar/thunar-io-jobs-util.c
++++ b/thunar/thunar-io-jobs-util.c
+@@ -138,8 +138,6 @@
+   GFile     *parent_file = NULL;
+   gchar     *old_filename;
+   gchar     *filename;
+-  gchar     *file_basename;
+-  gchar     *extension = NULL;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_JOB (job), NULL);
+   _thunar_return_val_if_fail (G_IS_FILE (src_file), NULL);
+@@ -166,22 +164,9 @@
+     }
+ 
+   old_filename = g_file_get_basename (src_file);
+-  /* get file extension if file is not a directory */
+-  if (g_file_info_get_file_type (info) != G_FILE_TYPE_DIRECTORY)
+-    extension = thunar_util_str_get_extension (old_filename);
+-
+-  if (extension != NULL)
+-    {
+-      file_basename = g_strndup (old_filename, extension - old_filename);
+-      /* I18N: put " (copy #)" between basename and extension */
+-      filename = g_strdup_printf (_("%s (copy %u)%s"), file_basename, n, extension);
+-      g_free (file_basename);
+-    }
+-  else
+-    {
+-      /* I18N: put " (copy #)" after filename (for files without extension) */
+-      filename = g_strdup_printf (_("%s (copy %u)"), old_filename, n);
+-    }
++  filename = thunar_util_format_numbered_name (old_filename,
++                                               n,
++                                               g_file_info_get_file_type (info) == G_FILE_TYPE_DIRECTORY);
+ 
+   /* create the GFile for the copy/move */
+   parent_file = g_file_get_parent (tgt_file);
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -777,15 +777,21 @@
+   GtkWidget         *content_area;
+   GtkWidget         *action_area;
+   GtkWidget         *check_button;
++  GtkWidget         *replace_button;
++  GtkWidget         *save_new_button;
+   GdkPixbuf         *icon;
+   cairo_surface_t   *surface;
+   const gchar       *parent_string = "";
++  const gchar       *src_basename;
+   gchar             *date_custom_style;
+   gchar             *date_string;
+   gchar             *size_string;
++  gchar             *preview_name = NULL;
+   gchar             *text;
+   gint               response;
+   gboolean           file_size_binary;
++  gboolean           is_dir;
++  gboolean           can_trash;
+   gint               row = 0;
+   gint               scale_factor;
+   gint               width;
+@@ -801,16 +807,46 @@
+   g_object_get (G_OBJECT (preferences), "misc-file-size-binary", &file_size_binary, NULL);
+   g_object_unref (G_OBJECT (preferences));
+ 
+-  /* setup the confirmation dialog */
+-  dialog = gtk_dialog_new_with_buttons (_("Confirm to replace files"),
++  is_dir = thunar_file_is_directory (dst_file);
++  can_trash = !is_dir && thunar_file_can_be_trashed (dst_file);
++  parent_file = thunar_file_get_parent (dst_file, NULL);
++  if (parent_file != NULL)
++    parent_string = thunar_file_get_basename (parent_file);
++
++  src_basename = thunar_file_get_basename (src_file);
++  if (src_basename != NULL && *src_basename != '\0')
++    {
++      if (parent_file != NULL && g_file_is_native (thunar_file_get_file (parent_file)))
++        {
++          g_autofree gchar *parent_path = g_file_get_path (thunar_file_get_file (parent_file));
++          if (parent_path != NULL)
++            preview_name = thunar_util_next_available_numbered_name (parent_path, src_basename,
++                                                                     thunar_file_is_directory (src_file));
++        }
++      if (preview_name == NULL)
++        preview_name = thunar_util_format_numbered_name (src_basename, 1,
++                                                         thunar_file_is_directory (src_file));
++    }
++
++  /* setup the confirmation dialog with Save as New as the safe default */
++  dialog = gtk_dialog_new_with_buttons (is_dir ? _("Folder already exists") : _("File already exists"),
+                                         parent,
+                                         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+-                                          _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL,
+-                                            _("_Skip"), THUNAR_JOB_RESPONSE_SKIP,
+-                                              _("Re_name"), THUNAR_JOB_RESPONSE_RENAME,
+-                                                _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE,
++                                        _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL,
++                                        _("_Skip"), THUNAR_JOB_RESPONSE_SKIP,
+                                         NULL);
+-  gtk_dialog_set_default_response (GTK_DIALOG (dialog), THUNAR_JOB_RESPONSE_REPLACE);
++  replace_button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE);
++  if (!is_dir && !can_trash)
++    gtk_style_context_add_class (gtk_widget_get_style_context (replace_button), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
++  save_new_button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("Save as _New"), THUNAR_JOB_RESPONSE_RENAME);
++  gtk_style_context_add_class (gtk_widget_get_style_context (save_new_button), GTK_STYLE_CLASS_SUGGESTED_ACTION);
++  gtk_widget_set_can_default (save_new_button, TRUE);
++  if (preview_name != NULL)
++    {
++      g_autofree gchar *tip = g_strdup_printf (_("Save safely as “%s”"), preview_name);
++      gtk_widget_set_tooltip_text (save_new_button, tip);
++    }
++  gtk_dialog_set_default_response (GTK_DIALOG (dialog), THUNAR_JOB_RESPONSE_RENAME);
+ 
+   content_area = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
+ 
+@@ -852,7 +888,7 @@
+       text = g_strdup_printf (_("This folder already contains a symbolic link \"%s\"."),
+                               thunar_file_get_display_name (dst_file));
+     }
+-  else if (thunar_file_is_directory (dst_file))
++  else if (is_dir)
+     {
+       text = g_strdup_printf (_("This folder already contains a folder \"%s\"."),
+                               thunar_file_get_display_name (dst_file));
+@@ -880,19 +916,37 @@
+   gtk_widget_show (label);
+   g_free (text);
+ 
+-  parent_file = thunar_file_get_parent (dst_file, NULL);
+-  if (parent_file != NULL)
+-    parent_string = thunar_file_get_basename (parent_file);
+-
+   if (thunar_file_is_symlink (dst_file))
+-    /* TRANSLATORS: First part of replace dialog sentence */
+-    text = g_strdup_printf (_("Replace the link in \"%s\""), parent_string);
+-  else if (thunar_file_is_directory (dst_file))
+-    /* TRANSLATORS: First part of replace dialog sentence */
+-    text = g_strdup_printf (_("Replace the existing folder in \"%s\""), parent_string);
++    {
++      if (preview_name != NULL && can_trash)
++        text = g_strdup_printf (_("Save as “%s”, or replace the link in “%s” (the existing link will be moved to the Trash)"), preview_name, parent_string);
++      else if (preview_name != NULL)
++        text = g_strdup_printf (_("Save as “%s”, or replace the link in “%s” (Trash is unavailable here; replacing will overwrite it permanently)"), preview_name, parent_string);
++      else if (can_trash)
++        text = g_strdup_printf (_("Replace the link in “%s” (the existing link will be moved to the Trash)"), parent_string);
++      else
++        text = g_strdup_printf (_("Replace the link in \"%s\""), parent_string);
++    }
++  else if (is_dir)
++    {
++      if (preview_name != NULL && thunar_file_is_directory (src_file))
++        text = g_strdup_printf (_("Save as “%s”, or merge with the existing folder in “%s”"), preview_name, parent_string);
++      else if (preview_name != NULL)
++        text = g_strdup_printf (_("Save as “%s”, or replace the existing folder in “%s”"), preview_name, parent_string);
++      else
++        text = g_strdup_printf (_("Replace the existing folder in \"%s\""), parent_string);
++    }
+   else
+-    /* TRANSLATORS: First part of replace dialog sentence */
+-    text = g_strdup_printf (_("Replace the existing file in \"%s\""), parent_string);
++    {
++      if (preview_name != NULL && can_trash)
++        text = g_strdup_printf (_("Save as “%s”, or replace the existing file in “%s” (it will be moved to the Trash)"), preview_name, parent_string);
++      else if (preview_name != NULL)
++        text = g_strdup_printf (_("Save as “%s”, or replace the existing file in “%s” (Trash is unavailable here; replacing will overwrite it permanently)"), preview_name, parent_string);
++      else if (can_trash)
++        text = g_strdup_printf (_("Replace the existing file in “%s” (it will be moved to the Trash)"), parent_string);
++      else
++        text = g_strdup_printf (_("Replace the existing file in “%s” (Trash is unavailable here; replacing will overwrite it permanently)"), parent_string);
++    }
+ 
+   if (parent_file != NULL)
+     g_object_unref (parent_file);
+@@ -902,11 +956,12 @@
+ 
+   label = gtk_label_new (text);
+   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+-  gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_MIDDLE);
++  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+   gtk_widget_set_hexpand (label, TRUE);
+   gtk_grid_attach (GTK_GRID (grid), label, 1, row, 2, 1);
+   gtk_widget_show (label);
+   g_free (text);
++  g_free (preview_name);
+ 
+   /* next row */
+   row++;
+@@ -1005,6 +1060,9 @@
+   if (width > 600)
+     gtk_window_resize (GTK_WINDOW (dialog), 600, 1);
+ 
++  /* focus Save as New so Enter saves safely as a new numbered file */
++  gtk_widget_grab_focus (save_new_button);
++
+   /* run the dialog */
+   response = gtk_dialog_run (GTK_DIALOG (dialog));
+ 
+--- a/thunar/thunar-transfer-job.c
++++ b/thunar/thunar-transfer-job.c
+@@ -504,15 +504,30 @@
+     return FALSE;
+   thunar_transfer_job_check_pause (job);
+ 
+-  /* check if the target is a symlink and we are in overwrite mode */
+-  if (target_type == G_FILE_TYPE_SYMBOLIC_LINK && (copy_flags & G_FILE_COPY_OVERWRITE) != 0)
++  /* When overwriting an existing non-directory target, move it to the Trash
++   * first so replaced files remain recoverable instead of being destroyed. */
++  if ((copy_flags & G_FILE_COPY_OVERWRITE) != 0
++      && target_type != G_FILE_TYPE_UNKNOWN
++      && target_type != G_FILE_TYPE_DIRECTORY)
+     {
+-      /* try to delete the symlink */
+-      if (!g_file_delete (target_file, exo_job_get_cancellable (EXO_JOB (job)), &err))
++      if (!thunar_g_file_trash_for_replace (source_file, target_file,
++                                            exo_job_get_cancellable (EXO_JOB (job)), &err))
+         {
+           g_propagate_error (error, err);
+           return FALSE;
+         }
++
++      /* On filesystems without Trash support, still delete symlinks before copy */
++      if (target_type == G_FILE_TYPE_SYMBOLIC_LINK
++          && g_file_query_file_type (target_file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
++                                     exo_job_get_cancellable (EXO_JOB (job))) == G_FILE_TYPE_SYMBOLIC_LINK)
++        {
++          if (!g_file_delete (target_file, exo_job_get_cancellable (EXO_JOB (job)), &err))
++            {
++              g_propagate_error (error, err);
++              return FALSE;
++            }
++        }
+     }
+ 
+   switch (job->transfer_use_partial)
+@@ -717,7 +732,7 @@
+                                GError            **error)
+ {
+   ThunarJobResponse response;
+-  GFile            *dest_file = target_file;
++  GFile            *dest_file = g_object_ref (target_file);
+   GFileCopyFlags    copy_flags = G_FILE_COPY_NOFOLLOW_SYMLINKS;
+   GError           *err = NULL;
+   gint              n_rename = 0;
+@@ -729,7 +744,10 @@
+ 
+   /* abort on cancellation */
+   if (exo_job_set_error_if_cancelled (EXO_JOB (job), error))
+-    return NULL;
++    {
++      g_object_unref (dest_file);
++      return NULL;
++    }
+ 
+   /* various attempts to copy the file */
+   while (err == NULL)
+@@ -747,7 +765,10 @@
+         {
+           /* try to copy the file from source file to the duplicate file */
+           if (ttj_copy_file (job, operation, source_file, target, copy_flags, &err))
+-            return target;
++            {
++              g_object_unref (dest_file);
++              return target;
++            }
+           else /* go to error case */
+             g_object_unref (target);
+         }
+@@ -790,6 +811,7 @@
+                     g_object_unref (renamed_file);
+                   else
+                     {
++                      g_object_unref (dest_file);
+                       dest_file = renamed_file;
+                       rename_confirmed = TRUE;
+                     }
+@@ -799,12 +821,16 @@
+           /* tell the caller we skipped the file if the user
+            * doesn't want to retry/overwrite */
+           if (response == THUNAR_JOB_RESPONSE_SKIP)
+-            return g_object_ref (source_file);
++            {
++              g_object_unref (dest_file);
++              return g_object_ref (source_file);
++            }
+         }
+     }
+ 
+   _thunar_assert (err != NULL);
+ 
++  g_object_unref (dest_file);
+   g_propagate_error (error, err);
+   return NULL;
+ }
+@@ -1333,15 +1359,21 @@
+       g_clear_error (error);
+       response = thunar_job_ask_replace (THUNAR_JOB (job), node->source_file, tp->data, NULL);
+ 
+-      /* if the user chose to overwrite then try to do so */
++      /* if the user chose to overwrite then move the replaced file to Trash first */
+       if (response == THUNAR_JOB_RESPONSE_REPLACE)
+         {
+           node->replace_confirmed = TRUE;
+-          move_successful = g_file_move (node->source_file,
+-                                         tp->data,
+-                                         move_flags | G_FILE_COPY_OVERWRITE,
+-                                         exo_job_get_cancellable (job),
+-                                         NULL, NULL, error);
++          if (thunar_g_file_trash_for_replace (node->source_file,
++                                               tp->data,
++                                               exo_job_get_cancellable (job),
++                                               error))
++            {
++              move_successful = g_file_move (node->source_file,
++                                             tp->data,
++                                             move_flags | G_FILE_COPY_OVERWRITE,
++                                             exo_job_get_cancellable (job),
++                                             NULL, NULL, error);
++            }
+ 
+           if (operation != NULL && move_successful)
+             {
+--- a/thunar/thunar-io-jobs.c
++++ b/thunar/thunar-io-jobs.c
+@@ -120,6 +120,38 @@
+ 
+ 
+ static gboolean
++_tij_trash_or_delete_file (GFile        *file,
++                           GCancellable *cancellable,
++                           GError      **error)
++{
++  GError *err = NULL;
++
++  if (!thunar_g_file_is_trashed (file))
++    {
++      if (g_file_trash (file, cancellable, &err))
++        return TRUE;
++
++      if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
++        {
++          g_clear_error (&err);
++          return TRUE;
++        }
++
++      if (!g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
++        {
++          g_propagate_error (error, err);
++          return FALSE;
++        }
++
++      g_clear_error (&err);
++    }
++
++  return _tij_delete_file (file, cancellable, error);
++}
++
++
++
++static gboolean
+ _thunar_io_jobs_create (ThunarJob *job,
+                         GArray    *param_values,
+                         GError   **error)
+@@ -227,8 +259,8 @@
+               /* check if we should overwrite */
+               if (response == THUNAR_JOB_RESPONSE_REPLACE)
+                 {
+-                  /* try to remove the file. fail if not possible */
+-                  if (_tij_delete_file (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err))
++                  /* move the replaced file to the Trash when possible */
++                  if (_tij_trash_or_delete_file (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err))
+                     goto again;
+                 }
+ 
+@@ -405,8 +437,8 @@
+               /* check if we should overwrite it */
+               if (response == THUNAR_JOB_RESPONSE_REPLACE)
+                 {
+-                  /* try to remove the file, fail if not possible */
+-                  if (_tij_delete_file (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err))
++                  /* move the replaced file to the Trash when possible */
++                  if (_tij_trash_or_delete_file (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err))
+                     goto again;
+                 }
+ 
+@@ -720,12 +752,12 @@
+           if (exo_job_set_error_if_cancelled (EXO_JOB (job), &err))
+             break;
+ 
+-          /* try to delete the file */
++          /* try to move the replaced target to the Trash */
+           if (response == THUNAR_JOB_RESPONSE_REPLACE)
+             {
+-              /* try to remove the target file. if not possible, err will be set and
+-               * the while loop will be aborted */
+-              _tij_delete_file (target_file, exo_job_get_cancellable (EXO_JOB (job)), &err);
++              /* move the target file to the Trash (or remove on trash-less mounts).
++               * if not possible, err will be set and the while loop will be aborted */
++              _tij_trash_or_delete_file (target_file, exo_job_get_cancellable (EXO_JOB (job)), &err);
+             }
+ 
+           /* tell the caller that we skipped this file if the user doesn't want to
+--- a/thunar/thunar-tree-view-model.c
++++ b/thunar/thunar-tree-view-model.c
+@@ -2697,6 +2697,32 @@
+ 
+ 
+ static void
++thunar_tree_view_model_disconnect_file_watches (Node *node)
++{
++  if (node == NULL)
++    return;
++
++  if (node->file != NULL && node->file_watch_active)
++    {
++      g_signal_handlers_disconnect_by_data (node->file, node);
++      thunar_file_unwatch (node->file);
++      node->file_watch_active = FALSE;
++    }
++
++  if (node->children != NULL)
++    {
++      for (GSequenceIter *iter = g_sequence_get_begin_iter (node->children);
++           !g_sequence_iter_is_end (iter);
++           iter = g_sequence_iter_next (iter))
++        {
++          thunar_tree_view_model_disconnect_file_watches (g_sequence_get (iter));
++        }
++    }
++}
++
++
++
++static void
+ thunar_tree_view_model_cleanup_model (ThunarTreeViewModel *model)
+ {
+   Node  *_node;
+@@ -2723,6 +2749,11 @@
+     }
+   g_list_free (values);
+ 
++  /* Also disconnect watched search-result files synchronously so pending
++   * monitor events (e.g. a file trashed on replace right before teardown)
++   * cannot fire after model->root is cleared or the model is finalized. */
++  thunar_tree_view_model_disconnect_file_watches (model->root);
++
+   /* clean up the nodes in the background*/
+   g_idle_add ((GSourceFunc) _thunar_tree_view_model_cleanup_idle, model->root);
+   model->root = NULL;
+@@ -3105,7 +3136,12 @@
+ static void
+ _thunar_tree_view_model_search_file_destroyed (Node *node, ThunarFile *file)
+ {
+-  GHashTable *files = g_hash_table_new (g_direct_hash, NULL);
++  GHashTable *files;
++
++  if (node == NULL || node->model == NULL || node->model->root == NULL)
++    return;
++
++  files = g_hash_table_new (g_direct_hash, NULL);
+ 
+   g_hash_table_add (files, file);
+   _thunar_tree_view_model_dir_files_removed (node->model->root, files);
+@@ -3117,7 +3153,12 @@
+ static void
+ _thunar_tree_view_model_search_file_changed (Node *node, ThunarFile *file)
+ {
+-  GHashTable *files = g_hash_table_new (g_direct_hash, NULL);
++  GHashTable *files;
++
++  if (node == NULL || node->model == NULL || node->model->root == NULL)
++    return;
++
++  files = g_hash_table_new (g_direct_hash, NULL);
+ 
+   g_hash_table_add (files, file);
+ 

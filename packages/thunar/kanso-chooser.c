@@ -287,15 +287,109 @@ batch_uris (Chooser *c, const char *directory, GPtrArray *uris)
   return TRUE;
 }
 
+enum
+{
+  RESPONSE_SAVE_AS_NEW = 1,
+  RESPONSE_REPLACE = 2,
+};
+
+typedef struct
+{
+  char     *directory;
+  char     *name;
+  char     *existing_path;
+  char     *new_path;
+  gboolean  can_trash;
+} ConflictData;
+
+static void
+conflict_data_free (gpointer ptr)
+{
+  ConflictData *data = ptr;
+  if (data == NULL)
+    return;
+  g_free (data->directory);
+  g_free (data->name);
+  g_free (data->existing_path);
+  g_free (data->new_path);
+  g_free (data);
+}
+
+static gboolean
+file_can_trash (GFile *file)
+{
+  g_autoptr (GFileInfo) info = g_file_query_info (file,
+      G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+      NULL, NULL);
+  return info != NULL
+         && g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH);
+}
+
 static void
 replace_response (GtkDialog *dialog, int response, Chooser *c)
 {
-  /* Confirm exactly the target shown, even if the directory contents or
-   * selection changed while the question was open. */
-  g_autoptr (GPtrArray) uris = g_object_steal_data (G_OBJECT (dialog), "uris");
+  /* Confirm the exact target folder and name shown when the prompt opened,
+   * even if the directory contents or selection changed while it was open. */
+  ConflictData *data = g_object_steal_data (G_OBJECT (dialog), "conflict");
   gtk_widget_destroy (GTK_WIDGET (dialog));
-  if (response == GTK_RESPONSE_ACCEPT && uris != NULL)
-    finish (c, uris);
+  if (data == NULL)
+    return;
+
+  if (response == RESPONSE_SAVE_AS_NEW)
+    {
+      g_autofree char *chosen_path = NULL;
+      GStatBuf st;
+      if (data->new_path != NULL && g_lstat (data->new_path, &st) != 0 && errno == ENOENT)
+        chosen_path = g_strdup (data->new_path);
+      else
+        {
+          g_autofree char *next_name = thunar_util_next_available_numbered_name (data->directory, data->name, FALSE);
+          if (next_name != NULL)
+            chosen_path = g_build_filename (data->directory, next_name, NULL);
+        }
+      if (chosen_path == NULL)
+        {
+          message (c, _("Could not create a unique file name in this folder."));
+          conflict_data_free (data);
+          return;
+        }
+      g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
+      g_ptr_array_add (uris, g_filename_to_uri (chosen_path, NULL, NULL));
+      conflict_data_free (data);
+      finish (c, uris);
+      return;
+    }
+
+  if (response == RESPONSE_REPLACE)
+    {
+      /* In real portal requests, move the existing file to the Trash before
+       * returning its URI so the calling app never permanently destroys it.
+       * Keep standalone --kanso-chooser dev mode read-only. */
+      if (c->invocation != NULL)
+        {
+          g_autoptr (GFile) existing = g_file_new_for_path (data->existing_path);
+          g_autoptr (GError) err = NULL;
+          if (!g_file_trash (existing, NULL, &err))
+            {
+              if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
+                  || (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED) && !data->can_trash))
+                g_clear_error (&err);
+              else
+                {
+                  message (c, err ? err->message : _("Could not move the existing file to the Trash."));
+                  conflict_data_free (data);
+                  return;
+                }
+            }
+        }
+      g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
+      g_ptr_array_add (uris, g_filename_to_uri (data->existing_path, NULL, NULL));
+      conflict_data_free (data);
+      finish (c, uris);
+      return;
+    }
+
+  conflict_data_free (data);
 }
 
 static void
@@ -340,18 +434,61 @@ save_to_folder (Chooser *c, const char *directory)
               message (c, _("Choose a regular file."));
               return;
             }
+          g_autofree char *new_name = thunar_util_next_available_numbered_name (directory, name, FALSE);
+          g_autoptr (GFile) existing = g_file_new_for_path (path);
+          gboolean can_trash = file_can_trash (existing);
+          g_autofree char *display = g_filename_display_name (path);
+
           GtkWidget *dialog = gtk_message_dialog_new (GTK_WINDOW (c->window),
                GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
-               GTK_BUTTONS_NONE, _("Replace “%s”?"), name);
-          g_autofree char *display = g_filename_display_name (path);
-          gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-               _("Replacing “%s” will overwrite its contents."), display);
-          gtk_dialog_add_buttons (GTK_DIALOG (dialog), _("_Cancel"), GTK_RESPONSE_CANCEL,
-                                  _("_Replace"), GTK_RESPONSE_ACCEPT, NULL);
-          gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
-          g_object_set_data_full (G_OBJECT (dialog), "uris", g_steal_pointer (&uris), (GDestroyNotify) g_ptr_array_unref);
+               GTK_BUTTONS_NONE, _("“%s” already exists."), name);
+          if (new_name != NULL && can_trash)
+            gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                 _("Save as “%s”, or replace “%s” (the existing file will be moved to the Trash)."),
+                 new_name, display);
+          else if (new_name != NULL)
+            gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                 _("Save as “%s”, or replace “%s” (Trash is unavailable here; replacing will overwrite it permanently)."),
+                 new_name, display);
+          else if (can_trash)
+            gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                 _("Replacing “%s” will move the existing file to the Trash."), display);
+          else
+            gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                 _("Replacing “%s” will overwrite its contents permanently (Trash is unavailable here)."), display);
+
+          GtkWidget *cancel_btn = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Cancel"), GTK_RESPONSE_CANCEL);
+          GtkWidget *replace_btn = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), RESPONSE_REPLACE);
+          if (!can_trash)
+            gtk_style_context_add_class (gtk_widget_get_style_context (replace_btn), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
+
+          GtkWidget *default_btn = cancel_btn;
+          int default_response = GTK_RESPONSE_CANCEL;
+          if (new_name != NULL)
+            {
+              GtkWidget *save_new_btn = gtk_dialog_add_button (GTK_DIALOG (dialog), _("Save as _New"), RESPONSE_SAVE_AS_NEW);
+              g_autofree char *tip = g_strdup_printf (_("Save safely as “%s”"), new_name);
+              gtk_widget_set_tooltip_text (save_new_btn, tip);
+              gtk_style_context_add_class (gtk_widget_get_style_context (save_new_btn), GTK_STYLE_CLASS_SUGGESTED_ACTION);
+              default_btn = save_new_btn;
+              default_response = RESPONSE_SAVE_AS_NEW;
+            }
+
+          gtk_widget_set_can_default (default_btn, TRUE);
+          gtk_dialog_set_default_response (GTK_DIALOG (dialog), default_response);
+
+          ConflictData *data = g_new0 (ConflictData, 1);
+          data->directory = g_strdup (directory);
+          data->name = g_strdup (name);
+          data->existing_path = g_strdup (path);
+          data->new_path = new_name != NULL ? g_build_filename (directory, new_name, NULL) : NULL;
+          data->can_trash = can_trash;
+
+          g_object_set_data_full (G_OBJECT (dialog), "conflict", data, conflict_data_free);
           g_signal_connect (dialog, "response", G_CALLBACK (replace_response), c);
+          gtk_widget_grab_focus (default_btn);
           gtk_widget_show (dialog);
+          gtk_widget_grab_focus (default_btn);
           return;
         }
       if (errno != ENOENT)

@@ -117,9 +117,18 @@
 #     up-to-2048px hi-res decode when needed), let text previews expand to the
 #     dragged height, support double-click reset, and persist the split
 #     position via last-preview-separator-position (isolated in chooser mode).
+#   - safe-replace-trash.patch: make file/folder name conflicts in both the
+#     portal Save As chooser and Thunar copy/move dialogs default to and focus
+#     "Save as New" with numbered iteration (e.g. "untitled 2.png", preserving
+#     compound extensions, years, and zero-padded suffixes) so pressing Enter
+#     saves safely as a new file, and move replaced files to the Trash instead
+#     of permanently deleting or overwriting them across Save As, copy, move,
+#     create-file, create-folder, and create-link replace flows (while keeping
+#     directory-onto-directory merges intact and warning clearly on Trash-less
+#     locations).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.48
+pkgrel=1.49
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -175,6 +184,7 @@ source=(
   'details-name-column-separator.patch'
   'reorderable-list-dialogs.patch'
   'standalone-preview-resizable-split.patch'
+  'safe-replace-trash.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -212,7 +222,8 @@ sha256sums=(
   '68c07030c192d3acd0e049dadd646bde102b225596f4fec803e0b86e1f77c694'
   'e32a84f6ead039e6617312cb9c0231f633795240ca648b605ea02e49e39cbb1f'
   'ae9847d1948cd14f51e62c850efb2035fbf7dc8f21c9f664b445c95a8724b6ba'
-  'cad4149b9504bfb4f1121a6a0aa9467d1a84d496d75672bb8df31db6ca93c94e'
+  '6dc00bbcd3ca39f9f3a90c7fd0ea26838afba7447735a4176ecd1ea3a40a252f'
+  '6636449084427be8668072e75ff6eba8a6ddba391a7c79c20eef20b64f54dafe'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
   '7085bbc23d58eefeeb5bc864e26f4471b5a8105002f24697554eef2ba8bcea67'
@@ -250,6 +261,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-name-column-separator.patch"
   patch -Np1 -i "${srcdir}/reorderable-list-dialogs.patch"
   patch -Np1 -i "${srcdir}/standalone-preview-resizable-split.patch"
+  patch -Np1 -i "${srcdir}/safe-replace-trash.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c
