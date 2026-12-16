@@ -235,7 +235,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-top-color: transparent;
 }
 
-/* Match the file view top border to @kanso_border and omit it when the visible tab bar already supplies the baseline */
+/* Match the file view top border to @kanso_border and omit it when the tab bar is shown above the view */
 .thunar .standard-view:not(:drop(active)) {
     border-top-color: @kanso_border;
 }
@@ -436,9 +436,9 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 /* Kanso soft satin segmented tabs inside a shallow recessed track for Thunar panes (matches kanso-ui Segmented) */
 
 .thunar notebook > header.top {
-    padding: 4px 6px 5px 6px;
+    padding: 4px 6px;
     border-bottom: none;
-    box-shadow: inset 0 -1px @kanso_border;
+    box-shadow: none;
 }
 
 .thunar notebook > header.top > tabs {
@@ -532,9 +532,9 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 
 /* Kanso smooth-scrolling per-pane tab bar (zero arrow/tab overlap, soft satin tabs inside shallow recessed track) */
 .thunar .kanso-pane-tab-bar {
-    padding: 4px 6px 5px 6px;
+    padding: 4px 6px;
     border-bottom: none;
-    box-shadow: inset 0 -1px @kanso_border;
+    box-shadow: none;
     background-color: transparent;
 }
 
@@ -760,7 +760,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_fg;
 }
 
-/* Thunar Details view sortable column headers: Kanso UI recessed band, 30 px target, 0.9 rem medium type, and active sort state */
+/* Thunar Details view sortable column headers: Kanso UI recessed band, 24 px height, 0.9 rem medium type, and active sort state */
 .thunar .standard-view treeview.view header {
     background-color: @kanso_bg_recessed;
     border: none;
@@ -768,7 +768,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 
 .thunar .standard-view treeview.view header button,
 .thunar .standard-view treeview.view header button:backdrop {
-    min-height: 30px;
+    min-height: 24px;
     padding: 0 10px;
     border: none;
     border-bottom: 1px solid @kanso_border;

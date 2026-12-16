@@ -174,11 +174,13 @@ class TestDesignSystem(unittest.TestCase):
             overlay[".thunar .path-bar.linked > button.location-button:checked"]["background-image"],
             "none",
         )
+        self.assertEqual(overlay[".thunar .kanso-pane-tab-bar"]["box-shadow"], "none")
+        self.assertEqual(overlay[".thunar notebook > header.top"]["box-shadow"], "none")
         self.assertEqual(overlay[".thunar scrolledwindow.kanso-pane-tab-scroll"]["border-radius"], "9px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab"]["border-radius"], "6px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], "none")
         header_btn = overlay[".thunar .standard-view treeview.view header button"]
-        self.assertEqual(header_btn["min-height"], "30px")
+        self.assertEqual(header_btn["min-height"], "24px")
         self.assertEqual(header_btn["font-size"], "0.9rem")
         self.assertEqual(header_btn["font-weight"], "500")
         self.assertEqual(header_btn["background-color"], "@kanso_bg_recessed")

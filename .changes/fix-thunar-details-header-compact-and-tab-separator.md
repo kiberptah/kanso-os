@@ -1,0 +1,1 @@
+Tightened Thunar's Details view sortable column header height from `30px` to `24px` (`~6 px` top / `~5 px` bottom breathing room around `0.9rem` labels) and removed the horizontal bottom separator between the Thunar tab bar and the Details header / file view.
