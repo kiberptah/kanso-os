@@ -1,0 +1,1 @@
+Reset built-in Thunar default Places (Computer, Home, Desktop, Recent, Trash) back to their canonical top default slot whenever they are disabled or restored, while keeping explicit drag-and-drop placement intact.

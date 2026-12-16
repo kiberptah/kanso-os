@@ -44,6 +44,8 @@ class TestThunarPlacesUnified(unittest.TestCase):
             "thunar_shortcuts_model_save_places_order",
             "thunar_shortcuts_model_save_places_custom_names",
             "thunar_shortcuts_model_find_place_by_location",
+            "thunar_shortcuts_model_builtin_reset_index",
+            "thunar_shortcuts_model_reset_builtin_position",
             "thunar_shortcuts_view_adjust_drop_highlight",
             "if (mutable)",
         ):
