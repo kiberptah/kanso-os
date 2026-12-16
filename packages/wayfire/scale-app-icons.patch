@@ -1,0 +1,3370 @@
+diff --git a/metadata/scale.xml b/metadata/scale.xml
+index 10d4e53b..517a065d 100644
+--- a/metadata/scale.xml
++++ b/metadata/scale.xml
+@@ -85,6 +85,11 @@
+ 				<_long>Whether to display a flush right-side close button in the Kanso hover header.</_long>
+ 				<default>true</default>
+ 			</option>
++			<option name="show_app_icon" type="bool">
++				<_short>Show app icon in top-left corner</_short>
++				<_long>Display each window's application icon in the top-left corner in overview, both when unhovered and inside the hover header.</_long>
++				<default>true</default>
++			</option>
+ 			<option name="show_workspace_selector" type="bool">
+ 				<_short>Show workspace schematic selector</_short>
+ 				<_long>Display an interactive workspace schematic dock in overview when multiple workspaces exist.</_long>
+diff --git a/plugins/scale/meson.build b/plugins/scale/meson.build
+index e3459579..59011add 100644
+--- a/plugins/scale/meson.build
++++ b/plugins/scale/meson.build
+@@ -1,9 +1,13 @@
++librsvg = dependency('librsvg-2.0')
++gdk_pixbuf = dependency('gdk-pixbuf-2.0')
++
+ all_include_dirs = [wayfire_api_inc, wayfire_conf_inc, plugins_common_inc, vswitch_inc, wobbly_inc, ipc_include_dirs, include_directories('.')]
+ all_deps = [wlroots, pixman, wfconfig, wftouch, cairo, pango, pangocairo, json, plugin_pch_dep]
++scale_deps = all_deps + [librsvg, gdk_pixbuf]
+ 
+-scale = shared_module('scale', ['scale.cpp', 'scale-title-overlay.cpp', 'scale-workspace-selector.cpp'],
++scale = shared_module('scale', ['scale.cpp', 'scale-title-overlay.cpp', 'scale-app-icon.cpp', 'scale-workspace-selector.cpp'],
+         include_directories: all_include_dirs,
+-        dependencies: all_deps,
++        dependencies: scale_deps,
+         link_with: [move_drag_interface],
+         install: true,
+         install_dir: conf_data.get('PLUGIN_PATH'))
+diff --git a/plugins/scale/scale-app-icon.cpp b/plugins/scale/scale-app-icon.cpp
+new file mode 100644
+index 00000000..8da4909f
+--- /dev/null
++++ b/plugins/scale/scale-app-icon.cpp
+@@ -0,0 +1,1652 @@
++#include "scale-app-icon.hpp"
++
++#include <gdk-pixbuf/gdk-pixbuf.h>
++#include <librsvg/rsvg.h>
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <cctype>
++#include <cmath>
++#include <cstdlib>
++#include <fstream>
++#include <queue>
++#include <sstream>
++#include <unordered_set>
++
++namespace wf
++{
++namespace scale_ext
++{
++namespace
++{
++constexpr std::size_t MAX_CACHED_SURFACES = 128;
++
++std::string trim_ws(std::string s)
++{
++    auto is_space = [] (unsigned char ch) { return std::isspace(ch) != 0; };
++    s.erase(s.begin(), std::find_if(s.begin(), s.end(),
++        [&] (unsigned char ch) { return !is_space(ch); }));
++    s.erase(std::find_if(s.rbegin(), s.rend(),
++        [&] (unsigned char ch) { return !is_space(ch); }).base(), s.end());
++    return s;
++}
++
++std::string to_lower_ascii(std::string s)
++{
++    for (char& ch : s)
++    {
++        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++    }
++
++    return s;
++}
++
++bool ends_with_ci(const std::string& s, const std::string& suffix)
++{
++    if (s.size() < suffix.size())
++    {
++        return false;
++    }
++
++    const std::size_t offset = s.size() - suffix.size();
++    for (std::size_t i = 0; i < suffix.size(); ++i)
++    {
++        if (std::tolower(static_cast<unsigned char>(s[offset + i])) !=
++            std::tolower(static_cast<unsigned char>(suffix[i])))
++        {
++            return false;
++        }
++    }
++
++    return true;
++}
++
++bool is_regular_file_stat(const std::string& path)
++{
++    struct stat st;
++    return (stat(path.c_str(), &st) == 0) && S_ISREG(st.st_mode);
++}
++
++bool is_dir_stat(const std::string& path)
++{
++    struct stat st;
++    return (stat(path.c_str(), &st) == 0) && S_ISDIR(st.st_mode);
++}
++
++void hash_mix(uint64_t& h, uint64_t v)
++{
++    h ^= v;
++    h *= 0x00000100000001b3ULL;
++}
++
++void hash_stat_path(uint64_t& h, const std::string& path)
++{
++    struct stat st;
++    if (stat(path.c_str(), &st) != 0)
++    {
++        hash_mix(h, 0ULL);
++        return;
++    }
++
++    hash_mix(h, static_cast<uint64_t>(st.st_size));
++    hash_mix(h, static_cast<uint64_t>(st.st_mtim.tv_sec));
++    hash_mix(h, static_cast<uint64_t>(st.st_mtim.tv_nsec));
++}
++
++bool is_generic_segment(const std::string& seg)
++{
++    return seg.empty() ||
++           seg == "desktop" ||
++           seg == "app" ||
++           seg == "org" ||
++           seg == "com" ||
++           seg == "io" ||
++           seg == "net" ||
++           seg == "freedesktop" ||
++           seg == "gtk" ||
++           seg == "gnome" ||
++           seg == "kde" ||
++           seg == "xfce";
++}
++
++bool is_generic_runner(const std::string& bin_lower)
++{
++    return bin_lower.empty() ||
++           bin_lower == "env" ||
++           bin_lower == "flatpak" ||
++           bin_lower == "sh" ||
++           bin_lower == "bash" ||
++           bin_lower == "dash" ||
++           bin_lower == "zsh" ||
++           bin_lower == "python" ||
++           bin_lower == "python3" ||
++           bin_lower == "java" ||
++           bin_lower == "electron" ||
++           bin_lower == "xdg-open" ||
++           bin_lower == "dbus-launch";
++}
++
++std::vector<std::string> split_exec_tokens(const std::string& exec_line)
++{
++    std::vector<std::string> tokens;
++    std::string cur;
++    bool in_single = false;
++    bool in_double = false;
++    bool escape    = false;
++
++    for (char ch : exec_line)
++    {
++        if (escape)
++        {
++            cur.push_back(ch);
++            escape = false;
++            continue;
++        }
++
++        if (ch == '\\' && !in_single)
++        {
++            escape = true;
++            continue;
++        }
++
++        if (ch == '\'' && !in_double)
++        {
++            in_single = !in_single;
++            continue;
++        }
++
++        if (ch == '"' && !in_single)
++        {
++            in_double = !in_double;
++            continue;
++        }
++
++        if (!in_single && !in_double && std::isspace(static_cast<unsigned char>(ch)))
++        {
++            if (!cur.empty())
++            {
++                tokens.push_back(cur);
++                cur.clear();
++            }
++
++            continue;
++        }
++
++        cur.push_back(ch);
++    }
++
++    if (!cur.empty())
++    {
++        tokens.push_back(cur);
++    }
++
++    return tokens;
++}
++
++std::string extract_exec_binary(const std::string& exec_line)
++{
++    const auto tokens = split_exec_tokens(exec_line);
++    bool is_flatpak = false;
++    std::string first_bin;
++
++    for (const auto& tok : tokens)
++    {
++        if (tok.empty())
++        {
++            continue;
++        }
++
++        if (first_bin.empty())
++        {
++            if (tok == "env" || tok.find('=') != std::string::npos)
++            {
++                continue;
++            }
++
++            std::string base = std::filesystem::path(tok).filename().string();
++            if (base.empty())
++            {
++                continue;
++            }
++
++            first_bin = base;
++            if (to_lower_ascii(base) == "flatpak")
++            {
++                is_flatpak = true;
++                continue;
++            }
++
++            break;
++        }
++
++        if (is_flatpak)
++        {
++            constexpr const char *cmd_prefix = "--command=";
++            if (tok.rfind(cmd_prefix, 0) == 0)
++            {
++                std::string cmd = tok.substr(10);
++                std::string base = std::filesystem::path(cmd).filename().string();
++                if (!base.empty())
++                {
++                    return base;
++                }
++            }
++        }
++    }
++
++    if (is_generic_runner(to_lower_ascii(first_bin)))
++    {
++        return {};
++    }
++
++    return first_bin;
++}
++
++std::string strip_instance_hash_suffix(const std::string& stem_lower)
++{
++    const auto pos = stem_lower.find("._");
++    if (pos != std::string::npos && pos > 0)
++    {
++        return stem_lower.substr(0, pos);
++    }
++
++    return stem_lower;
++}
++
++std::string read_gtk_ini_icon_theme(const std::string& ini_path)
++{
++    std::ifstream in(ini_path);
++    if (!in.is_open())
++    {
++        return {};
++    }
++
++    bool in_settings = true;
++    std::string line;
++    while (std::getline(in, line))
++    {
++        std::string trimmed = trim_ws(line);
++        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';')
++        {
++            continue;
++        }
++
++        if (trimmed.front() == '[' && trimmed.back() == ']')
++        {
++            in_settings = (to_lower_ascii(trim_ws(trimmed.substr(1, trimmed.size() - 2))) == "settings");
++            continue;
++        }
++
++        if (!in_settings)
++        {
++            continue;
++        }
++
++        const auto eq = trimmed.find('=');
++        if (eq == std::string::npos)
++        {
++            continue;
++        }
++
++        const std::string key = to_lower_ascii(trim_ws(trimmed.substr(0, eq)));
++        if (key == "gtk-icon-theme-name")
++        {
++            std::string val = trim_ws(trimmed.substr(eq + 1));
++            if (val.size() >= 2 &&
++                ((val.front() == '"' && val.back() == '"') ||
++                 (val.front() == '\'' && val.back() == '\'')))
++            {
++                val = val.substr(1, val.size() - 2);
++            }
++
++            return trim_ws(val);
++        }
++    }
++
++    return {};
++}
++
++std::string resolve_live_icon_theme(uint64_t& out_fingerprint)
++{
++    std::string config_home;
++    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
++    {
++        config_home = xdg;
++    } else if (const char *home = std::getenv("HOME"); home && *home)
++    {
++        config_home = std::string(home) + "/.config";
++    }
++
++    const std::string gtk3_ini = config_home.empty() ? std::string{} : config_home + "/gtk-3.0/settings.ini";
++    const std::string gtk4_ini = config_home.empty() ? std::string{} : config_home + "/gtk-4.0/settings.ini";
++
++    uint64_t h = 0xcbf29ce484222325ULL;
++    if (!gtk3_ini.empty())
++    {
++        hash_stat_path(h, gtk3_ini);
++    }
++
++    if (!gtk4_ini.empty())
++    {
++        hash_stat_path(h, gtk4_ini);
++    }
++
++    out_fingerprint = h;
++
++    if (!gtk3_ini.empty() && is_regular_file_stat(gtk3_ini))
++    {
++        std::string theme = read_gtk_ini_icon_theme(gtk3_ini);
++        if (!theme.empty())
++        {
++            return theme;
++        }
++    }
++
++    if (!gtk4_ini.empty() && is_regular_file_stat(gtk4_ini))
++    {
++        std::string theme = read_gtk_ini_icon_theme(gtk4_ini);
++        if (!theme.empty())
++        {
++            return theme;
++        }
++    }
++
++    return "Kanso-Dark";
++}
++
++void push_unique_path(std::vector<std::filesystem::path>& out, const std::filesystem::path& p)
++{
++    if (p.empty())
++    {
++        return;
++    }
++
++    if (std::find(out.begin(), out.end(), p) == out.end())
++    {
++        out.push_back(p);
++    }
++}
++
++std::vector<std::filesystem::path> get_xdg_data_roots()
++{
++    std::vector<std::filesystem::path> roots;
++    const char *home = std::getenv("HOME");
++
++    if (const char *xdg_home = std::getenv("XDG_DATA_HOME"); xdg_home && *xdg_home)
++    {
++        push_unique_path(roots, std::filesystem::path(xdg_home));
++    } else if (home && *home)
++    {
++        push_unique_path(roots, std::filesystem::path(home) / ".local/share");
++    }
++
++    const char *xdg_dirs = std::getenv("XDG_DATA_DIRS");
++    const std::string raw_dirs = (xdg_dirs && *xdg_dirs) ? xdg_dirs : "/usr/local/share:/usr/share";
++    std::stringstream ss(raw_dirs);
++    std::string entry;
++    while (std::getline(ss, entry, ':'))
++    {
++        if (!entry.empty())
++        {
++            push_unique_path(roots, std::filesystem::path(entry));
++        }
++    }
++
++    push_unique_path(roots, "/usr/local/share");
++    push_unique_path(roots, "/usr/share");
++    return roots;
++}
++
++std::vector<std::filesystem::path> get_live_application_dirs()
++{
++    std::vector<std::filesystem::path> dirs;
++    for (const auto& root : get_xdg_data_roots())
++    {
++        push_unique_path(dirs, root / "applications");
++    }
++
++    return dirs;
++}
++
++std::vector<std::filesystem::path> get_live_icon_base_dirs()
++{
++    std::vector<std::filesystem::path> dirs;
++    const char *home = std::getenv("HOME");
++    const auto roots = get_xdg_data_roots();
++
++    if (!roots.empty())
++    {
++        push_unique_path(dirs, roots.front() / "icons");
++    }
++
++    if (home && *home)
++    {
++        push_unique_path(dirs, std::filesystem::path(home) / ".icons");
++    }
++
++    for (std::size_t i = 1; i < roots.size(); ++i)
++    {
++        push_unique_path(dirs, roots[i] / "icons");
++    }
++
++    return dirs;
++}
++
++std::vector<std::filesystem::path> get_live_pixmap_dirs()
++{
++    std::vector<std::filesystem::path> dirs;
++    for (const auto& root : get_xdg_data_roots())
++    {
++        push_unique_path(dirs, root / "icons");
++        push_unique_path(dirs, root / "pixmaps");
++    }
++
++    return dirs;
++}
++
++uint64_t compute_dirs_fingerprint(const std::vector<std::filesystem::path>& dirs)
++{
++    uint64_t h = 0xcbf29ce484222325ULL;
++    for (const auto& dir : dirs)
++    {
++        hash_stat_path(h, dir.string());
++    }
++
++    return h;
++}
++
++struct parsed_index_theme_t
++{
++    std::vector<std::string> inherits;
++    std::vector<std::string> extra_dirs;
++};
++
++parsed_index_theme_t parse_index_theme_file(const std::filesystem::path& index_path)
++{
++    parsed_index_theme_t res;
++    std::ifstream in(index_path);
++    if (!in.is_open())
++    {
++        return res;
++    }
++
++    bool in_main = false;
++    std::string line;
++    while (std::getline(in, line))
++    {
++        std::string trimmed = trim_ws(line);
++        if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';')
++        {
++            continue;
++        }
++
++        if (trimmed.front() == '[' && trimmed.back() == ']')
++        {
++            in_main = (trim_ws(trimmed.substr(1, trimmed.size() - 2)) == "Icon Theme");
++            continue;
++        }
++
++        if (!in_main)
++        {
++            continue;
++        }
++
++        const auto eq = trimmed.find('=');
++        if (eq == std::string::npos)
++        {
++            continue;
++        }
++
++        const std::string key = trim_ws(trimmed.substr(0, eq));
++        const std::string val = trim_ws(trimmed.substr(eq + 1));
++        if (key == "Inherits" || key == "Directories")
++        {
++            std::stringstream ss(val);
++            std::string item;
++            while (std::getline(ss, item, ','))
++            {
++                std::string clean = trim_ws(item);
++                if (clean.empty())
++                {
++                    continue;
++                }
++
++                if (key == "Inherits")
++                {
++                    res.inherits.push_back(clean);
++                } else
++                {
++                    res.extra_dirs.push_back(clean);
++                }
++            }
++        }
++    }
++
++    return res;
++}
++
++std::vector<int> ordered_icon_sizes(int target_px)
++{
++    static const int standard_sizes[] = {16, 22, 24, 32, 42, 48, 64, 84, 96, 128, 192, 256, 512};
++    std::vector<int> ge_sizes;
++    std::vector<int> lt_sizes;
++    for (int sz : standard_sizes)
++    {
++        if (sz >= target_px)
++        {
++            ge_sizes.push_back(sz);
++        } else
++        {
++            lt_sizes.push_back(sz);
++        }
++    }
++
++    std::reverse(lt_sizes.begin(), lt_sizes.end());
++    ge_sizes.insert(ge_sizes.end(), lt_sizes.begin(), lt_sizes.end());
++    return ge_sizes;
++}
++
++std::string strip_icon_extension(const std::string& name)
++{
++    if (ends_with_ci(name, ".svgz"))
++    {
++        return name.substr(0, name.size() - 5);
++    }
++
++    if (ends_with_ci(name, ".svg") || ends_with_ci(name, ".png") || ends_with_ci(name, ".xpm"))
++    {
++        return name.substr(0, name.size() - 4);
++    }
++
++    return name;
++}
++
++bool path_is_symbolic_icon(const std::string& path)
++{
++    std::string stem = std::filesystem::path(path).stem().string();
++    return ends_with_ci(stem, "-symbolic");
++}
++
++bool subdir_is_symbolic(const std::string& subdir)
++{
++    const std::string low = to_lower_ascii(subdir);
++    return low.find("symbolic") != std::string::npos;
++}
++
++std::string probe_dir_with_extensions(const std::filesystem::path& dir,
++    const std::string& icon_name, const std::vector<std::string>& exts)
++{
++    if (!is_dir_stat(dir.string()))
++    {
++        return {};
++    }
++
++    for (const auto& ext : exts)
++    {
++        const std::string candidate = (dir / (icon_name + ext)).string();
++        if (is_regular_file_stat(candidate))
++        {
++            return candidate;
++        }
++    }
++
++    return {};
++}
++
++cairo_surface_t *render_svg_to_surface(const std::string& path, int phys_px)
++{
++    GError *err = nullptr;
++    RsvgHandle *handle = rsvg_handle_new_from_file(path.c_str(), &err);
++    if (err)
++    {
++        g_error_free(err);
++        err = nullptr;
++    }
++
++    if (!handle)
++    {
++        return nullptr;
++    }
++
++    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_px, phys_px);
++    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS)
++    {
++        cairo_surface_destroy(surface);
++        g_object_unref(handle);
++        return nullptr;
++    }
++
++    cairo_t *cr = cairo_create(surface);
++    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++    cairo_paint(cr);
++    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++    double out_w = 0.0;
++    double out_h = 0.0;
++    RsvgRectangle viewport{0.0, 0.0, static_cast<double>(phys_px), static_cast<double>(phys_px)};
++    if (rsvg_handle_get_intrinsic_size_in_pixels(handle, &out_w, &out_h) &&
++        out_w > 0.0 && out_h > 0.0 && std::fabs(out_w - out_h) > 1e-2)
++    {
++        const double s  = std::min(static_cast<double>(phys_px) / out_w,
++            static_cast<double>(phys_px) / out_h);
++        const double dw = out_w * s;
++        const double dh = out_h * s;
++        viewport = {
++            (static_cast<double>(phys_px) - dw) * 0.5,
++            (static_cast<double>(phys_px) - dh) * 0.5,
++            dw,
++            dh,
++        };
++    }
++
++    const bool ok = rsvg_handle_render_document(handle, cr, &viewport, &err) != FALSE;
++    if (err)
++    {
++        g_error_free(err);
++    }
++
++    cairo_destroy(cr);
++    g_object_unref(handle);
++
++    if (!ok)
++    {
++        cairo_surface_destroy(surface);
++        return nullptr;
++    }
++
++    cairo_surface_flush(surface);
++    return surface;
++}
++
++cairo_surface_t *render_png_to_surface(const std::string& path, int phys_px)
++{
++    cairo_surface_t *src = cairo_image_surface_create_from_png(path.c_str());
++    if (!src || cairo_surface_status(src) != CAIRO_STATUS_SUCCESS)
++    {
++        if (src)
++        {
++            cairo_surface_destroy(src);
++        }
++
++        return nullptr;
++    }
++
++    const int src_w = cairo_image_surface_get_width(src);
++    const int src_h = cairo_image_surface_get_height(src);
++    if (src_w <= 0 || src_h <= 0)
++    {
++        cairo_surface_destroy(src);
++        return nullptr;
++    }
++
++    cairo_surface_t *dst = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_px, phys_px);
++    if (cairo_surface_status(dst) != CAIRO_STATUS_SUCCESS)
++    {
++        cairo_surface_destroy(src);
++        cairo_surface_destroy(dst);
++        return nullptr;
++    }
++
++    cairo_t *cr = cairo_create(dst);
++    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++    cairo_paint(cr);
++    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++    const double s  = std::min(static_cast<double>(phys_px) / static_cast<double>(src_w),
++        static_cast<double>(phys_px) / static_cast<double>(src_h));
++    const double dw = static_cast<double>(src_w) * s;
++    const double dh = static_cast<double>(src_h) * s;
++    const double ox = (static_cast<double>(phys_px) - dw) * 0.5;
++    const double oy = (static_cast<double>(phys_px) - dh) * 0.5;
++
++    cairo_translate(cr, ox, oy);
++    cairo_scale(cr, s, s);
++    cairo_set_source_surface(cr, src, 0.0, 0.0);
++    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
++    cairo_paint(cr);
++
++    cairo_destroy(cr);
++    cairo_surface_destroy(src);
++    cairo_surface_flush(dst);
++    return dst;
++}
++
++cairo_surface_t *render_pixbuf_to_surface(const std::string& path, int phys_px)
++{
++    GError *err = nullptr;
++    GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(
++        path.c_str(), phys_px, phys_px, TRUE, &err);
++    if (err)
++    {
++        g_error_free(err);
++    }
++
++    if (!pb)
++    {
++        return nullptr;
++    }
++
++    const int pb_w       = gdk_pixbuf_get_width(pb);
++    const int pb_h       = gdk_pixbuf_get_height(pb);
++    const int n_channels = gdk_pixbuf_get_n_channels(pb);
++    const int rowstride  = gdk_pixbuf_get_rowstride(pb);
++    const guchar *pixels = gdk_pixbuf_get_pixels(pb);
++
++    if (pb_w <= 0 || pb_h <= 0 || n_channels < 3 || !pixels)
++    {
++        g_object_unref(pb);
++        return nullptr;
++    }
++
++    cairo_surface_t *dst = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, phys_px, phys_px);
++    if (cairo_surface_status(dst) != CAIRO_STATUS_SUCCESS)
++    {
++        cairo_surface_destroy(dst);
++        g_object_unref(pb);
++        return nullptr;
++    }
++
++    cairo_surface_flush(dst);
++    unsigned char *dst_data = cairo_image_surface_get_data(dst);
++    const int dst_stride    = cairo_image_surface_get_stride(dst);
++
++    const int ox = std::max(0, (phys_px - pb_w) / 2);
++    const int oy = std::max(0, (phys_px - pb_h) / 2);
++    const int copy_w = std::min(pb_w, phys_px - ox);
++    const int copy_h = std::min(pb_h, phys_px - oy);
++
++    for (int y = 0; y < copy_h; ++y)
++    {
++        const guchar *src_row = pixels + y * rowstride;
++        auto *dst_row = reinterpret_cast<uint32_t*>(dst_data + (oy + y) * dst_stride);
++        for (int x = 0; x < copy_w; ++x)
++        {
++            const guchar *px = src_row + x * n_channels;
++            const uint32_t r = px[0];
++            const uint32_t g = px[1];
++            const uint32_t b = px[2];
++            const uint32_t a = (n_channels >= 4) ? px[3] : 255u;
++            const uint32_t pr = (r * a + 127u) / 255u;
++            const uint32_t pg = (g * a + 127u) / 255u;
++            const uint32_t pb_c = (b * a + 127u) / 255u;
++            dst_row[ox + x] = (a << 24) | (pr << 16) | (pg << 8) | pb_c;
++        }
++    }
++
++    cairo_surface_mark_dirty(dst);
++    g_object_unref(pb);
++    return dst;
++}
++} // namespace
++
++std::optional<parsed_desktop_icon_t> parse_desktop_icon_entry(
++    const std::filesystem::path& desktop_path)
++{
++    std::ifstream in(desktop_path);
++    if (!in.is_open())
++    {
++        return std::nullopt;
++    }
++
++    parsed_desktop_icon_t out;
++    bool in_entry = false;
++    std::string line;
++
++    while (std::getline(in, line))
++    {
++        std::string trimmed = trim_ws(line);
++        if (trimmed.empty() || trimmed[0] == '#')
++        {
++            continue;
++        }
++
++        if (trimmed.front() == '[' && trimmed.back() == ']')
++        {
++            in_entry = (trimmed == "[Desktop Entry]");
++            continue;
++        }
++
++        if (!in_entry)
++        {
++            continue;
++        }
++
++        const auto eq = trimmed.find('=');
++        if (eq == std::string::npos)
++        {
++            continue;
++        }
++
++        const std::string key = trim_ws(trimmed.substr(0, eq));
++        const std::string val = trim_ws(trimmed.substr(eq + 1));
++        if (val.empty())
++        {
++            continue;
++        }
++
++        if (key == "Icon")
++        {
++            out.icon = val;
++        } else if (key == "StartupWMClass")
++        {
++            out.startup_wm_class = val;
++        } else if (key == "Name")
++        {
++            out.name = val;
++        } else if (key == "Exec")
++        {
++            out.exec_bin = extract_exec_binary(val);
++        } else if (key == "Hidden")
++        {
++            out.hidden = (to_lower_ascii(val) == "true");
++        } else if (key == "NoDisplay")
++        {
++            out.no_display = (to_lower_ascii(val) == "true");
++        }
++    }
++
++    if (out.hidden || out.icon.empty())
++    {
++        return std::nullopt;
++    }
++
++    return out;
++}
++
++void desktop_icon_index_t::clear()
++{
++    by_desktop_id.clear();
++    by_wm_class.clear();
++    by_exec.clear();
++    by_name.clear();
++    count = 0;
++}
++
++void desktop_icon_index_t::insert_preferred(
++    std::unordered_map<std::string, entry_t>& map,
++    const std::string& key, const std::string& icon, bool no_display,
++    bool overwrite_existing)
++{
++    if (key.empty() || icon.empty())
++    {
++        return;
++    }
++
++    auto it = map.find(key);
++    if (it == map.end())
++    {
++        map.emplace(key, entry_t{icon, no_display});
++        return;
++    }
++
++    if (overwrite_existing)
++    {
++        // Prefer visible entries over NoDisplay helpers unless both share the flag.
++        if (!no_display || it->second.no_display)
++        {
++            it->second = entry_t{icon, no_display};
++        }
++    } else if (it->second.no_display && !no_display)
++    {
++        it->second = entry_t{icon, no_display};
++    }
++}
++
++void desktop_icon_index_t::build(const std::vector<std::filesystem::path>& app_dirs)
++{
++    clear();
++
++    // Scan lowest-priority directories first so higher-priority user overrides win.
++    for (auto dir_it = app_dirs.rbegin(); dir_it != app_dirs.rend(); ++dir_it)
++    {
++        const auto& dir = *dir_it;
++        if (!is_dir_stat(dir.string()))
++        {
++            continue;
++        }
++
++        std::vector<std::filesystem::path> desktop_files;
++        std::error_code ec;
++        for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
++        {
++            if (ec)
++            {
++                break;
++            }
++
++            const auto& p = entry.path();
++            if (ends_with_ci(p.filename().string(), ".desktop") && is_regular_file_stat(p.string()))
++            {
++                desktop_files.push_back(p);
++            }
++        }
++
++        std::sort(desktop_files.begin(), desktop_files.end());
++
++        for (const auto& path : desktop_files)
++        {
++            auto parsed = parse_desktop_icon_entry(path);
++            if (!parsed)
++            {
++                continue;
++            }
++
++            ++count;
++            const std::string& icon = parsed->icon;
++            const bool nd = parsed->no_display;
++
++            const std::string stem_lower = to_lower_ascii(path.stem().string());
++            if (!stem_lower.empty())
++            {
++                insert_preferred(by_desktop_id, stem_lower, icon, nd, true);
++
++                const std::string stripped_inst = strip_instance_hash_suffix(stem_lower);
++                if (stripped_inst != stem_lower)
++                {
++                    insert_preferred(by_desktop_id, stripped_inst, icon, nd, false);
++                }
++
++                const auto dot = stripped_inst.rfind('.');
++                if (dot != std::string::npos && dot + 1 < stripped_inst.size())
++                {
++                    const std::string last = stripped_inst.substr(dot + 1);
++                    if (!is_generic_segment(last))
++                    {
++                        insert_preferred(by_desktop_id, last, icon, nd, false);
++                    }
++                }
++            }
++
++            if (!parsed->startup_wm_class.empty())
++            {
++                insert_preferred(by_wm_class, to_lower_ascii(parsed->startup_wm_class), icon, nd, true);
++            }
++
++            if (!parsed->exec_bin.empty())
++            {
++                insert_preferred(by_exec, to_lower_ascii(parsed->exec_bin), icon, nd, false);
++            }
++
++            if (!parsed->name.empty())
++            {
++                insert_preferred(by_name, to_lower_ascii(parsed->name), icon, nd, false);
++            }
++        }
++    }
++}
++
++std::optional<std::string> desktop_icon_index_t::lookup_key(const std::string& lower_key) const
++{
++    if (lower_key.empty())
++    {
++        return std::nullopt;
++    }
++
++    if (auto it = by_desktop_id.find(lower_key); it != by_desktop_id.end())
++    {
++        return it->second.icon;
++    }
++
++    if (auto it = by_wm_class.find(lower_key); it != by_wm_class.end())
++    {
++        return it->second.icon;
++    }
++
++    if (auto it = by_exec.find(lower_key); it != by_exec.end())
++    {
++        return it->second.icon;
++    }
++
++    if (auto it = by_name.find(lower_key); it != by_name.end())
++    {
++        return it->second.icon;
++    }
++
++    return std::nullopt;
++}
++
++std::optional<std::string> desktop_icon_index_t::resolve_icon(const std::string& app_id) const
++{
++    std::string raw = trim_ws(app_id);
++    if (raw.empty() || raw == "nil")
++    {
++        return std::nullopt;
++    }
++
++    if (ends_with_ci(raw, ".desktop"))
++    {
++        raw = raw.substr(0, raw.size() - 8);
++    }
++
++    const std::string lower = to_lower_ascii(raw);
++    if (auto hit = lookup_key(lower))
++    {
++        return hit;
++    }
++
++    const std::string inst_stripped = strip_instance_hash_suffix(lower);
++    if (inst_stripped != lower)
++    {
++        if (auto hit = lookup_key(inst_stripped))
++        {
++            return hit;
++        }
++    }
++
++    // Reverse-DNS segment walk (e.g. "org.telegram.desktop" -> "telegram")
++    std::vector<std::string> parts;
++    {
++        std::stringstream ss(inst_stripped);
++        std::string seg;
++        while (std::getline(ss, seg, '.'))
++        {
++            if (!seg.empty())
++            {
++                parts.push_back(seg);
++            }
++        }
++    }
++
++    if (parts.size() >= 2)
++    {
++        for (auto it = parts.rbegin(); it != parts.rend(); ++it)
++        {
++            if (is_generic_segment(*it))
++            {
++                continue;
++            }
++
++            if (auto hit = lookup_key(*it))
++            {
++                return hit;
++            }
++        }
++    }
++
++    // Space/hyphen normalized variant (e.g. "Google Chrome" <-> "google-chrome")
++    if (lower.find(' ') != std::string::npos)
++    {
++        std::string hyphenated = lower;
++        std::replace(hyphenated.begin(), hyphenated.end(), ' ', '-');
++        if (auto hit = lookup_key(hyphenated))
++        {
++            return hit;
++        }
++    }
++
++    return raw;
++}
++
++std::vector<std::string> desktop_icon_index_t::icon_candidates(const std::string& app_id) const
++{
++    std::vector<std::string> out;
++    auto push_unique = [&] (const std::string& val)
++    {
++        std::string t = trim_ws(val);
++        if (!t.empty() && std::find(out.begin(), out.end(), t) == out.end())
++        {
++            out.push_back(std::move(t));
++        }
++    };
++
++    if (auto resolved = resolve_icon(app_id))
++    {
++        push_unique(*resolved);
++    }
++
++    std::string raw = trim_ws(app_id);
++    if (ends_with_ci(raw, ".desktop"))
++    {
++        raw = raw.substr(0, raw.size() - 8);
++    }
++
++    if (!raw.empty() && raw != "nil")
++    {
++        push_unique(raw);
++        const std::string lower = to_lower_ascii(raw);
++        push_unique(lower);
++
++        const std::string inst_stripped = strip_instance_hash_suffix(lower);
++        if (inst_stripped != lower)
++        {
++            push_unique(inst_stripped);
++        }
++
++        std::vector<std::string> parts;
++        std::stringstream ss(inst_stripped);
++        std::string seg;
++        while (std::getline(ss, seg, '.'))
++        {
++            if (!seg.empty())
++            {
++                parts.push_back(seg);
++            }
++        }
++
++        for (auto it = parts.rbegin(); it != parts.rend(); ++it)
++        {
++            if (!is_generic_segment(*it))
++            {
++                push_unique(*it);
++            }
++        }
++
++        if (const auto dash = lower.find('-'); dash != std::string::npos && dash >= 2)
++        {
++            const std::string prefix = lower.substr(0, dash);
++            if (!is_generic_segment(prefix))
++            {
++                push_unique(prefix);
++            }
++        }
++    }
++
++    return out;
++}
++
++std::string resolve_icon_file_in_themes(
++    const std::string& name_or_path,
++    const std::string& root_theme,
++    const std::vector<std::filesystem::path>& icon_base_dirs,
++    const std::vector<std::filesystem::path>& pixmap_dirs,
++    int target_px)
++{
++    const std::string trimmed = trim_ws(name_or_path);
++    if (trimmed.empty())
++    {
++        return {};
++    }
++
++    // 1. Absolute file path (e.g. AppImage or custom .desktop Icon=/path/to/icon.png)
++    if (trimmed[0] == '/')
++    {
++        if (is_regular_file_stat(trimmed))
++        {
++            return trimmed;
++        }
++
++        for (const char *ext : {".svg", ".png", ".xpm"})
++        {
++            const std::string with_ext = trimmed + ext;
++            if (is_regular_file_stat(with_ext))
++            {
++                return with_ext;
++            }
++        }
++
++        return {};
++    }
++
++    const std::string clean_name = strip_icon_extension(trimmed);
++    if (clean_name.empty())
++    {
++        return {};
++    }
++
++    const bool want_symbolic = ends_with_ci(clean_name, "-symbolic");
++    const int clamped_px     = std::clamp(target_px, 16, 256);
++    const auto sizes         = ordered_icon_sizes(clamped_px);
++
++    static const std::vector<std::string> svg_exts = {".svg", ".svgz"};
++    static const std::vector<std::string> raster_exts = {".png", ".xpm"};
++    static const std::vector<std::string> all_exts = {".svg", ".svgz", ".png", ".xpm"};
++
++    static const std::vector<std::string> secondary_contexts = {
++        "categories",
++        "places",
++        "devices",
++        "mimetypes",
++        "preferences",
++        "status",
++        "actions",
++    };
++
++    auto build_context_subdirs = [&] (const std::string& ctx) -> std::vector<std::string>
++    {
++        std::vector<std::string> subdirs;
++        if (want_symbolic)
++        {
++            subdirs.push_back("symbolic/" + ctx);
++            subdirs.push_back(ctx + "/symbolic");
++            for (int sz : {24, 32, 22, 16})
++            {
++                const std::string s = std::to_string(sz);
++                subdirs.push_back(s + "x" + s + "/symbolic/" + ctx);
++            }
++        }
++
++        for (int sz : sizes)
++        {
++            const std::string s = std::to_string(sz);
++            subdirs.push_back(s + "x" + s + "/" + ctx);
++            subdirs.push_back(ctx + "/" + s);
++        }
++
++        subdirs.push_back("scalable/" + ctx);
++        subdirs.push_back(ctx + "/scalable");
++        return subdirs;
++    };
++
++    const auto apps_subdirs = build_context_subdirs("apps");
++
++    std::queue<std::string> queue;
++    std::unordered_set<std::string> visited;
++    const std::string start_theme = root_theme.empty() ? std::string("hicolor") : root_theme;
++    queue.push(start_theme);
++    visited.insert(start_theme);
++    bool queued_hicolor = (start_theme == "hicolor");
++
++    while (!queue.empty())
++    {
++        const std::string theme = queue.front();
++        queue.pop();
++
++        std::vector<std::filesystem::path> theme_dirs;
++        std::vector<std::string> inherits;
++        std::vector<std::string> extra_dirs;
++
++        for (const auto& base : icon_base_dirs)
++        {
++            const auto tdir = base / theme;
++            if (!is_dir_stat(tdir.string()))
++            {
++                continue;
++            }
++
++            theme_dirs.push_back(tdir);
++            const auto idx_path = tdir / "index.theme";
++            if (is_regular_file_stat(idx_path.string()))
++            {
++                auto parsed = parse_index_theme_file(idx_path);
++                for (auto& inh : parsed.inherits)
++                {
++                    inherits.push_back(std::move(inh));
++                }
++
++                for (auto& d : parsed.extra_dirs)
++                {
++                    extra_dirs.push_back(std::move(d));
++                }
++            }
++        }
++
++        if (!theme_dirs.empty())
++        {
++            // Pass A: Preferred 'apps' context — SVGs first for crisp vector rendering, then PNG/XPM
++            for (const auto& exts : {svg_exts, raster_exts})
++            {
++                for (const auto& tdir : theme_dirs)
++                {
++                    for (const auto& sub : apps_subdirs)
++                    {
++                        if (auto hit = probe_dir_with_extensions(tdir / sub, clean_name, exts);
++                            !hit.empty())
++                        {
++                            return hit;
++                        }
++                    }
++                }
++            }
++
++            // Pass B: Secondary non-symbolic contexts (e.g. categories / devices / places)
++            for (const auto& ctx : secondary_contexts)
++            {
++                const auto ctx_subdirs = build_context_subdirs(ctx);
++                for (const auto& exts : {svg_exts, raster_exts})
++                {
++                    for (const auto& tdir : theme_dirs)
++                    {
++                        for (const auto& sub : ctx_subdirs)
++                        {
++                            if (auto hit = probe_dir_with_extensions(tdir / sub, clean_name, exts);
++                                !hit.empty())
++                            {
++                                return hit;
++                            }
++                        }
++                    }
++                }
++            }
++
++            // Pass C: Any extra theme-declared Directories from index.theme
++            for (const auto& tdir : theme_dirs)
++            {
++                for (const auto& sub : extra_dirs)
++                {
++                    if (!want_symbolic && subdir_is_symbolic(sub))
++                    {
++                        continue;
++                    }
++
++                    if (auto hit = probe_dir_with_extensions(tdir / sub, clean_name, all_exts);
++                        !hit.empty())
++                    {
++                        return hit;
++                    }
++                }
++            }
++        }
++
++        for (const auto& parent : inherits)
++        {
++            if (visited.insert(parent).second)
++            {
++                queue.push(parent);
++            }
++        }
++
++        if (queue.empty() && !queued_hicolor)
++        {
++            queued_hicolor = true;
++            if (visited.insert("hicolor").second)
++            {
++                queue.push("hicolor");
++            }
++        }
++    }
++
++    // 3. Top-level pixmap / loose icon directories
++    for (const auto& dir : pixmap_dirs)
++    {
++        if (!is_dir_stat(dir.string()))
++        {
++            continue;
++        }
++
++        const std::string exact = (dir / trimmed).string();
++        if (is_regular_file_stat(exact))
++        {
++            return exact;
++        }
++
++        if (auto hit = probe_dir_with_extensions(dir, clean_name, all_exts); !hit.empty())
++        {
++            return hit;
++        }
++    }
++
++    return {};
++}
++
++cairo_surface_t *render_icon_file_to_surface(const std::string& path, int phys_px)
++{
++    if (path.empty() || phys_px <= 0)
++    {
++        return nullptr;
++    }
++
++    if (ends_with_ci(path, ".svg") || ends_with_ci(path, ".svgz"))
++    {
++        return render_svg_to_surface(path, phys_px);
++    }
++
++    if (ends_with_ci(path, ".png"))
++    {
++        if (cairo_surface_t *surf = render_png_to_surface(path, phys_px))
++        {
++            return surf;
++        }
++    }
++
++    return render_pixbuf_to_surface(path, phys_px);
++}
++
++void draw_fallback_app_icon(cairo_t *cr, double x, double y, double size,
++    const wf::color_t& text_color)
++{
++    if (!cr || size < 6.0)
++    {
++        return;
++    }
++
++    const double pad = std::max(1.5, size * 0.12);
++    const double wx  = x + pad;
++    const double wy  = y + pad;
++    const double ww  = std::max(4.0, size - 2.0 * pad);
++    const double wh  = std::max(4.0, size - 2.0 * pad);
++    const double r   = std::clamp(size * 0.16, 2.0, 4.5);
++
++    auto rounded_box = [&] (double rx, double ry, double rw, double rh, double rad)
++    {
++        const double cr_r = std::clamp(rad, 0.0, std::min(rw, rh) * 0.5);
++        cairo_new_sub_path(cr);
++        cairo_arc(cr, rx + rw - cr_r, ry + cr_r, cr_r, -M_PI * 0.5, 0.0);
++        cairo_arc(cr, rx + rw - cr_r, ry + rh - cr_r, cr_r, 0.0, M_PI * 0.5);
++        cairo_arc(cr, rx + cr_r, ry + rh - cr_r, cr_r, M_PI * 0.5, M_PI);
++        cairo_arc(cr, rx + cr_r, ry + cr_r, cr_r, M_PI, M_PI * 1.5);
++        cairo_close_path(cr);
++    };
++
++    cairo_save(cr);
++
++    // Subtle tinted window body
++    rounded_box(wx, wy, ww, wh, r);
++    cairo_set_source_rgba(cr, text_color.r, text_color.g, text_color.b, text_color.a * 0.16);
++    cairo_fill_preserve(cr);
++
++    // Crisp outer frame
++    cairo_set_source_rgba(cr, text_color.r, text_color.g, text_color.b, text_color.a * 0.82);
++    cairo_set_line_width(cr, std::clamp(size * 0.075, 1.1, 1.8));
++    cairo_stroke(cr);
++
++    // Top header band divider
++    const double hdr_y = wy + std::max(3.5, wh * 0.30);
++    cairo_move_to(cr, wx + 1.0, hdr_y);
++    cairo_line_to(cr, wx + ww - 1.0, hdr_y);
++    cairo_set_line_width(cr, std::clamp(size * 0.06, 1.0, 1.5));
++    cairo_stroke(cr);
++
++    cairo_restore(cr);
++}
++
++scale_app_icon_cache_t::~scale_app_icon_cache_t()
++{
++    clear();
++}
++
++void scale_app_icon_cache_t::set_custom_search_paths(
++    std::string custom_theme,
++    std::vector<std::filesystem::path> custom_apps,
++    std::vector<std::filesystem::path> custom_icons,
++    std::vector<std::filesystem::path> custom_pixmaps)
++{
++    clear();
++    use_custom_paths   = true;
++    custom_root_theme  = std::move(custom_theme);
++    custom_app_dirs    = std::move(custom_apps);
++    custom_icon_dirs   = std::move(custom_icons);
++    custom_pixmap_dirs = std::move(custom_pixmaps);
++    ++cache_generation;
++}
++
++void scale_app_icon_cache_t::clear_surfaces()
++{
++    for (auto& [k, entry] : surfaces)
++    {
++        if (entry.surface)
++        {
++            cairo_surface_destroy(entry.surface);
++        }
++    }
++
++    surfaces.clear();
++}
++
++void scale_app_icon_cache_t::clear()
++{
++    clear_surfaces();
++    resolved_paths.clear();
++    desktop_index.clear();
++    initialized          = false;
++    settings_fingerprint = 0;
++    app_dirs_fingerprint = 0;
++}
++
++void scale_app_icon_cache_t::refresh_if_changed()
++{
++    if (use_custom_paths)
++    {
++        if (!initialized)
++        {
++            active_theme   = custom_root_theme;
++            app_dirs       = custom_app_dirs;
++            icon_base_dirs = custom_icon_dirs;
++            pixmap_dirs    = custom_pixmap_dirs;
++            desktop_index.build(app_dirs);
++            initialized = true;
++            ++cache_generation;
++        }
++
++        return;
++    }
++
++    uint64_t next_settings_fp = 0;
++    const std::string next_theme = resolve_live_icon_theme(next_settings_fp);
++    auto next_app_dirs  = get_live_application_dirs();
++    auto next_icon_dirs = get_live_icon_base_dirs();
++    auto next_pix_dirs  = get_live_pixmap_dirs();
++    const uint64_t next_apps_fp = compute_dirs_fingerprint(next_app_dirs);
++
++    const bool theme_changed = !initialized ||
++        (next_theme != active_theme) ||
++        (next_settings_fp != settings_fingerprint) ||
++        (next_icon_dirs != icon_base_dirs);
++    const bool apps_changed = !initialized ||
++        (next_apps_fp != app_dirs_fingerprint) ||
++        (next_app_dirs != app_dirs);
++
++    if (!theme_changed && !apps_changed)
++    {
++        return;
++    }
++
++    active_theme         = next_theme;
++    settings_fingerprint = next_settings_fp;
++    app_dirs_fingerprint = next_apps_fp;
++    app_dirs             = std::move(next_app_dirs);
++    icon_base_dirs       = std::move(next_icon_dirs);
++    pixmap_dirs          = std::move(next_pix_dirs);
++
++    if (apps_changed)
++    {
++        desktop_index.build(app_dirs);
++    }
++
++    resolved_paths.clear();
++    clear_surfaces();
++    initialized = true;
++    ++cache_generation;
++}
++
++std::string scale_app_icon_cache_t::resolve_path_cached(const std::string& app_id, int phys_px)
++{
++    if (!initialized)
++    {
++        refresh_if_changed();
++    }
++
++    const std::string key = to_lower_ascii(trim_ws(app_id)) + "|" + std::to_string(phys_px);
++    if (auto it = resolved_paths.find(key); it != resolved_paths.end())
++    {
++        return it->second;
++    }
++
++    std::string found;
++    for (const auto& candidate : desktop_index.icon_candidates(app_id))
++    {
++        found = resolve_icon_file_in_themes(
++            candidate, active_theme, icon_base_dirs, pixmap_dirs, phys_px);
++        if (!found.empty())
++        {
++            break;
++        }
++    }
++
++    if (found.empty())
++    {
++        for (const char *fallback_name : {"application-x-executable", "application-default-icon"})
++        {
++            found = resolve_icon_file_in_themes(
++                fallback_name, active_theme, icon_base_dirs, pixmap_dirs, phys_px);
++            if (!found.empty())
++            {
++                break;
++            }
++        }
++    }
++
++    resolved_paths.emplace(key, found);
++    return found;
++}
++
++const scale_app_icon_cache_t::cached_surface_t *scale_app_icon_cache_t::get_surface_cached(
++    const std::string& app_id, int phys_px)
++{
++    if (!initialized)
++    {
++        refresh_if_changed();
++    }
++
++    const std::string key = to_lower_ascii(trim_ws(app_id)) + "|" + std::to_string(phys_px);
++    if (auto it = surfaces.find(key); it != surfaces.end())
++    {
++        return &it->second;
++    }
++
++    if (surfaces.size() >= MAX_CACHED_SURFACES)
++    {
++        clear_surfaces();
++    }
++
++    const std::string path = resolve_path_cached(app_id, phys_px);
++    cached_surface_t entry;
++    if (!path.empty())
++    {
++        entry.surface     = render_icon_file_to_surface(path, phys_px);
++        entry.is_symbolic = path_is_symbolic_icon(path);
++    }
++
++    auto [it, inserted] = surfaces.emplace(key, entry);
++    return &it->second;
++}
++
++void scale_app_icon_cache_t::draw_app_icon(cairo_t *cr, const std::string& app_id,
++    double x, double y, double size, float output_scale,
++    const wf::color_t& text_color)
++{
++    if (!cr || size <= 0.0)
++    {
++        return;
++    }
++
++    const float clamped_scale = std::max(1.0f, output_scale);
++    const int phys_px = std::max(8, static_cast<int>(std::lround(size * clamped_scale)));
++    const auto *cached = get_surface_cached(app_id, phys_px);
++    if (!cached || !cached->surface)
++    {
++        draw_fallback_app_icon(cr, x, y, size, text_color);
++        return;
++    }
++
++    cairo_save(cr);
++    cairo_translate(cr, x, y);
++    const double draw_scale = size / static_cast<double>(phys_px);
++    cairo_scale(cr, draw_scale, draw_scale);
++
++    if (cached->is_symbolic)
++    {
++        cairo_set_source_rgba(cr, text_color.r, text_color.g, text_color.b, text_color.a);
++        cairo_mask_surface(cr, cached->surface, 0.0, 0.0);
++    } else
++    {
++        cairo_set_source_surface(cr, cached->surface, 0.0, 0.0);
++        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
++        cairo_paint(cr);
++    }
++
++    cairo_restore(cr);
++}
++} // namespace scale_ext
++} // namespace wf
+diff --git a/plugins/scale/scale-app-icon.hpp b/plugins/scale/scale-app-icon.hpp
+new file mode 100644
+index 00000000..feb7fac1
+--- /dev/null
++++ b/plugins/scale/scale-app-icon.hpp
+@@ -0,0 +1,232 @@
++#pragma once
++
++#include <algorithm>
++#include <cairo.h>
++#include <cmath>
++#include <cstdint>
++#include <filesystem>
++#include <optional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include <wayfire/config/types.hpp>
++
++namespace wf
++{
++namespace scale_ext
++{
++struct icon_badge_metrics_t
++{
++    int badge_w = 0;
++    int badge_h = 0;
++    int icon_size = 0;
++    double icon_x = 0.0;
++    double icon_y = 0.0;
++    double r_tl = 0.0;
++    double r_br = 0.0;
++    bool valid = false;
++};
++
++/**
++ * Compute shared top-left app-icon badge geometry and icon placement so the
++ * unhovered corner badge and the hovered top header render the app icon at the
++ * exact same pixel coordinates and size (zero shift or resize on hover).
++ */
++inline icon_badge_metrics_t compute_icon_badge_metrics(
++    int bbox_w, int bbox_h, int header_h, double corner_r)
++{
++    icon_badge_metrics_t m;
++    if (bbox_w < 20 || bbox_h < 20 || header_h <= 0)
++    {
++        return m;
++    }
++
++    const int clamped_h = std::min(header_h, bbox_h);
++    const int desired_w = std::clamp(clamped_h + 6, 30, 52);
++    const int clamped_w = std::min(desired_w, bbox_w);
++    const int raw_icon  = std::clamp(static_cast<int>(std::round(clamped_h * 0.62)), 14, 26);
++    const int max_icon  = std::max(8, std::min(clamped_w, clamped_h) - 6);
++    const int icon_sz   = std::min(raw_icon, max_icon);
++    if (icon_sz < 8)
++    {
++        return m;
++    }
++
++    const double min_dim = static_cast<double>(std::min(clamped_w, clamped_h));
++    const double r_tl    = std::clamp(corner_r, 0.0, min_dim * 0.5);
++    const double r_br    = (corner_r > 0.0)
++        ? std::clamp(std::max(corner_r * 0.9, 8.0), 8.0, std::min(12.0, min_dim * 0.36))
++        : 0.0;
++
++    const double corner_nudge = std::min(2.5, corner_r * 0.12);
++    const double max_x  = std::max(3.0, static_cast<double>(clamped_w - icon_sz) - 3.0);
++    const double icon_x = std::clamp(
++        static_cast<double>(clamped_w - icon_sz) * 0.5 + corner_nudge * 0.5,
++        3.0, max_x);
++    const double icon_y = static_cast<double>(clamped_h - icon_sz) * 0.5;
++
++    m.badge_w   = clamped_w;
++    m.badge_h   = clamped_h;
++    m.icon_size = icon_sz;
++    m.icon_x    = std::round(icon_x * 2.0) * 0.5;
++    m.icon_y    = std::round(icon_y * 2.0) * 0.5;
++    m.r_tl      = r_tl;
++    m.r_br      = r_br;
++    m.valid     = true;
++    return m;
++}
++
++struct parsed_desktop_icon_t
++{
++    std::string icon;
++    std::string startup_wm_class;
++    std::string exec_bin;
++    std::string name;
++    bool hidden = false;
++    bool no_display = false;
++};
++
++/**
++ * Parse the [Desktop Entry] section of a Freedesktop .desktop file to extract
++ * its Icon, StartupWMClass, Exec binary basename, and Name.
++ */
++std::optional<parsed_desktop_icon_t> parse_desktop_icon_entry(
++    const std::filesystem::path& desktop_path);
++
++/**
++ * Pure XDG .desktop index mapping Wayland app_id / desktop stem / StartupWMClass
++ * / Exec basename / Name to candidate Freedesktop icon names or absolute paths.
++ */
++class desktop_icon_index_t
++{
++  public:
++    void clear();
++    void build(const std::vector<std::filesystem::path>& app_dirs);
++    std::size_t desktop_count() const { return count; }
++
++    std::optional<std::string> resolve_icon(const std::string& app_id) const;
++    std::vector<std::string> icon_candidates(const std::string& app_id) const;
++
++  private:
++    struct entry_t
++    {
++        std::string icon;
++        bool no_display = false;
++    };
++
++    std::unordered_map<std::string, entry_t> by_desktop_id;
++    std::unordered_map<std::string, entry_t> by_wm_class;
++    std::unordered_map<std::string, entry_t> by_exec;
++    std::unordered_map<std::string, entry_t> by_name;
++    std::size_t count = 0;
++
++    static void insert_preferred(std::unordered_map<std::string, entry_t>& map,
++        const std::string& key, const std::string& icon, bool no_display,
++        bool overwrite_existing);
++    std::optional<std::string> lookup_key(const std::string& lower_key) const;
++};
++
++/**
++ * Resolve an icon name or absolute path against Freedesktop icon themes
++ * (following Inherits= in BFS order, falling back to hicolor and pixmaps).
++ */
++std::string resolve_icon_file_in_themes(
++    const std::string& name_or_path,
++    const std::string& root_theme,
++    const std::vector<std::filesystem::path>& icon_base_dirs,
++    const std::vector<std::filesystem::path>& pixmap_dirs,
++    int target_px);
++
++/**
++ * Render an icon file (SVG via librsvg, PNG via Cairo, or raster fallback via
++ * GdkPixbuf) into a premultiplied CAIRO_FORMAT_ARGB32 surface of phys_px x phys_px.
++ * Caller owns the returned surface (nullptr on failure).
++ */
++cairo_surface_t *render_icon_file_to_surface(const std::string& path, int phys_px);
++
++/**
++ * Draw a clean geometric fallback window glyph in text_color when no XDG icon
++ * could be resolved for an application.
++ */
++void draw_fallback_app_icon(cairo_t *cr, double x, double y, double size,
++    const wf::color_t& text_color);
++
++/**
++ * Per-output cached app-icon resolver and renderer for the scale overview.
++ * Tracks GTK icon theme settings and XDG application directory mtimes so live
++ * Dark/Light theme switches and newly installed apps refresh automatically.
++ */
++class scale_app_icon_cache_t
++{
++  public:
++    scale_app_icon_cache_t() = default;
++    ~scale_app_icon_cache_t();
++
++    scale_app_icon_cache_t(const scale_app_icon_cache_t&) = delete;
++    scale_app_icon_cache_t& operator =(const scale_app_icon_cache_t&) = delete;
++
++    /**
++     * Configure explicit overrides for deterministic unit tests (bypasses live
++     * XDG/GTK env lookups when non-empty).
++     */
++    void set_custom_search_paths(
++        std::string custom_theme,
++        std::vector<std::filesystem::path> custom_app_dirs,
++        std::vector<std::filesystem::path> custom_icon_dirs,
++        std::vector<std::filesystem::path> custom_pixmap_dirs = {});
++
++    /**
++     * Refresh the .desktop index and icon cache if GTK icon theme settings or
++     * XDG application directories changed since the last check.
++     */
++    void refresh_if_changed();
++
++    /**
++     * Current cache generation (incremented whenever theme or desktop entries reload).
++     */
++    uint64_t generation() const { return cache_generation; }
++
++    /**
++     * Draw the resolved app icon for @app_id into @cr at logical rect
++     * (x, y, size, size) with HiDPI pixel precision @output_scale.
++     */
++    void draw_app_icon(cairo_t *cr, const std::string& app_id,
++        double x, double y, double size, float output_scale,
++        const wf::color_t& text_color);
++
++    void clear();
++
++  private:
++    struct cached_surface_t
++    {
++        cairo_surface_t *surface = nullptr;
++        bool is_symbolic = false;
++    };
++
++    bool initialized = false;
++    bool use_custom_paths = false;
++    std::string custom_root_theme;
++    std::vector<std::filesystem::path> custom_app_dirs;
++    std::vector<std::filesystem::path> custom_icon_dirs;
++    std::vector<std::filesystem::path> custom_pixmap_dirs;
++
++    std::string active_theme;
++    uint64_t settings_fingerprint = 0;
++    uint64_t app_dirs_fingerprint = 0;
++    uint64_t cache_generation = 1;
++
++    std::vector<std::filesystem::path> app_dirs;
++    std::vector<std::filesystem::path> icon_base_dirs;
++    std::vector<std::filesystem::path> pixmap_dirs;
++    desktop_icon_index_t desktop_index;
++
++    std::unordered_map<std::string, std::string> resolved_paths;
++    std::unordered_map<std::string, cached_surface_t> surfaces;
++
++    void clear_surfaces();
++    std::string resolve_path_cached(const std::string& app_id, int phys_px);
++    const cached_surface_t *get_surface_cached(const std::string& app_id, int phys_px);
++};
++} // namespace scale_ext
++} // namespace wf
+diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
+index 091d1838..e2c8a9e7 100644
+--- a/plugins/scale/scale-title-overlay.cpp
++++ b/plugins/scale/scale-title-overlay.cpp
+@@ -25,6 +25,7 @@
+ namespace
+ {
+ constexpr int HEADER_SHADOW_DEPTH = 6;
++constexpr int BADGE_SHADOW_DEPTH  = 6;
+ constexpr int RING_PAD            = 6;
+ 
+ template<typename T>
+@@ -138,6 +139,42 @@ wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
+     double y2 = std::max(a.y + a.height, b.y + b.height);
+     return {x1, y1, x2 - x1, y2 - y1};
+ }
++
++int compute_header_height(int bbox_h, int font_size)
++{
++    int base_header_h = 38;
++    if (auto th = read_pixdecor_option<int>("title_height"))
++    {
++        if (*th > 0)
++        {
++            base_header_h = std::clamp(*th, 28, 48);
++        }
++    }
++
++    int header_h = std::max(base_header_h, font_size + 21);
++    if (bbox_h > 0 && bbox_h < 120)
++    {
++        header_h = std::max(26, std::min(header_h, static_cast<int>(std::round(bbox_h * 0.34))));
++    }
++
++    return header_h;
++}
++
++void resolve_header_bevel(const wf::color_t& bg, double& out_bevel_w, wf::color_t& out_bevel_color)
++{
++    const double lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
++    out_bevel_w = 2.0;
++    if (auto bw_opt = read_pixdecor_option<double>("top_bevel_width"))
++    {
++        out_bevel_w = std::clamp(*bw_opt, 0.0, 4.0);
++    }
++
++    out_bevel_color = {1.0, 1.0, 1.0, (lum < 0.5) ? 0.36 : 0.78};
++    if (auto bc_opt = read_pixdecor_option<wf::color_t>("top_bevel_color"))
++    {
++        out_bevel_color = *bc_opt;
++    }
++}
+ }
+ 
+ wayfire_toplevel_view scale_show_title_t::lock_live_toplevel(
+@@ -198,15 +235,18 @@ class title_overlay_node_t : public node_t
+     /* Current cached draw geometries in output-local coordinates */
+     wf::geometry_t ring_geometry{0, 0, 0, 0};
+     wf::geometry_t pill_draw_geometry{0, 0, 0, 0};
++    wf::geometry_t badge_draw_geometry{0, 0, 0, 0};
+     wf::geometry_t pill_box{0, 0, 0, 0};
+     wf::geometry_t close_box{0, 0, 0, 0};
+     wf::geometry_t total_geometry{0, 0, 0, 0};
+ 
+     bool show_ring = false;
+     bool show_pill = false;
++    bool show_badge = false;
+ 
+     wf::owned_texture_t ring_texture;
+     wf::owned_texture_t pill_texture;
++    wf::owned_texture_t badge_texture;
+ 
+     /* Cache keys for avoiding redundant Cairo rasterization */
+     int cached_ring_w = 0;
+@@ -216,6 +256,9 @@ class title_overlay_node_t : public node_t
+     wf::color_t cached_ring_color{0, 0, 0, 0};
+ 
+     std::string cached_title;
++    std::string cached_header_app_id;
++    uint64_t cached_header_icon_gen = 0;
++    bool cached_header_has_icon = false;
+     std::string cached_font;
+     int cached_font_size = 0;
+     int cached_header_w = 0;
+@@ -233,6 +276,21 @@ class title_overlay_node_t : public node_t
+     wf::color_t cached_bevel_color{0, 0, 0, 0};
+     int cached_btn_w = 0;
+ 
++    std::string cached_badge_app_id;
++    uint64_t cached_badge_icon_gen = 0;
++    int cached_badge_w = 0;
++    int cached_badge_h = 0;
++    int cached_badge_shadow_r = 0;
++    int cached_badge_shadow_b = 0;
++    int cached_badge_icon_sz = 0;
++    double cached_badge_radius = 0.0;
++    float cached_badge_scale = 0.0f;
++    wf::color_t cached_badge_bg_color{0, 0, 0, 0};
++    wf::color_t cached_badge_text_color{0, 0, 0, 0};
++    wf::color_t cached_badge_border_color{0, 0, 0, 0};
++    double cached_badge_bevel_w = 0.0;
++    wf::color_t cached_badge_bevel_color{0, 0, 0, 0};
++
+     wf::wl_idle_call idle_update_title;
+     wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
+         [this] (wf::view_title_changed_signal*)
+@@ -246,6 +304,21 @@ class title_overlay_node_t : public node_t
+         update_overlay();
+     };
+ 
++    wf::signal::connection_t<wf::view_app_id_changed_signal> on_app_id_changed =
++        [this] (wf::view_app_id_changed_signal*)
++    {
++        if (detached)
++        {
++            return;
++        }
++
++        cached_header_app_id.clear();
++        cached_badge_app_id.clear();
++        cached_header_icon_gen = 0;
++        cached_badge_icon_gen  = 0;
++        update_overlay();
++    };
++
+     wayfire_toplevel_view lock_view() const
+     {
+         if (detached)
+@@ -266,18 +339,22 @@ class title_overlay_node_t : public node_t
+         detached = true;
+         idle_update_title.disconnect();
+         on_title_changed.disconnect();
++        on_app_id_changed.disconnect();
+         parent.unregister_node(this);
+ 
+         auto old_bbox = total_geometry;
+-        show_ring          = false;
+-        show_pill          = false;
+-        ring_geometry      = {0, 0, 0, 0};
+-        pill_draw_geometry = {0, 0, 0, 0};
+-        pill_box           = {0, 0, 0, 0};
+-        close_box          = {0, 0, 0, 0};
+-        total_geometry     = {0, 0, 0, 0};
+-        ring_texture       = wf::owned_texture_t{};
+-        pill_texture       = wf::owned_texture_t{};
++        show_ring           = false;
++        show_pill           = false;
++        show_badge          = false;
++        ring_geometry       = {0, 0, 0, 0};
++        pill_draw_geometry  = {0, 0, 0, 0};
++        badge_draw_geometry = {0, 0, 0, 0};
++        pill_box            = {0, 0, 0, 0};
++        close_box           = {0, 0, 0, 0};
++        total_geometry      = {0, 0, 0, 0};
++        ring_texture        = wf::owned_texture_t{};
++        pill_texture        = wf::owned_texture_t{};
++        badge_texture       = wf::owned_texture_t{};
+         view_weak.reset();
+ 
+         if (old_bbox.width > 0 && old_bbox.height > 0)
+@@ -435,8 +512,189 @@ class title_overlay_node_t : public node_t
+         cairo_surface_destroy(surface);
+     }
+ 
+-    /* Render a Kanso window-header-style bar (centered bold title + flush right close button,
+-     * top rounded corners matching the window, top light bevel, and bottom hairline divider). */
++    /* Render a flush top-left corner app-icon badge matching the exact geometry,
++     * material, bevel, border, and icon placement of the Kanso hover header so
++     * every window displays its app icon even when not hovered (and never shifts
++     * when hovering expands the header bar). */
++    bool ensure_badge_texture(wayfire_toplevel_view top, int bbox_w, int bbox_h,
++        double corner_r, float output_scale)
++    {
++        const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
++        const int header_h  = compute_header_height(bbox_h, font_size);
++        const auto metrics  = wf::scale_ext::compute_icon_badge_metrics(
++            bbox_w, bbox_h, header_h, corner_r);
++        if (!metrics.valid)
++        {
++            return false;
++        }
++
++        const std::string app_id = top->get_app_id();
++        const uint64_t icon_gen  = parent.app_icons.generation();
++        const wf::color_t bg     = parent.bg_color;
++        const wf::color_t tc     = parent.text_color;
++        const wf::color_t bc     = parent.border_color;
++        double bevel_w           = 2.0;
++        wf::color_t bevel_color{1.0, 1.0, 1.0, 0.36};
++        resolve_header_bevel(bg, bevel_w, bevel_color);
++
++        const int shadow_r = std::min(BADGE_SHADOW_DEPTH, std::max(0, bbox_w - metrics.badge_w));
++        const int shadow_b = std::min(BADGE_SHADOW_DEPTH, std::max(0, bbox_h - metrics.badge_h));
++
++        if (badge_texture.get_texture() &&
++            cached_badge_app_id == app_id &&
++            cached_badge_icon_gen == icon_gen &&
++            cached_badge_w == metrics.badge_w &&
++            cached_badge_h == metrics.badge_h &&
++            cached_badge_shadow_r == shadow_r &&
++            cached_badge_shadow_b == shadow_b &&
++            cached_badge_icon_sz == metrics.icon_size &&
++            std::fabs(cached_badge_radius - corner_r) < 1e-3 &&
++            std::fabs(cached_badge_scale - output_scale) < 1e-3f &&
++            colors_equal(cached_badge_bg_color, bg) &&
++            colors_equal(cached_badge_text_color, tc) &&
++            colors_equal(cached_badge_border_color, bc) &&
++            std::fabs(cached_badge_bevel_w - bevel_w) < 1e-3 &&
++            colors_equal(cached_badge_bevel_color, bevel_color))
++        {
++            return true;
++        }
++
++        cached_badge_app_id       = app_id;
++        cached_badge_icon_gen     = icon_gen;
++        cached_badge_w            = metrics.badge_w;
++        cached_badge_h            = metrics.badge_h;
++        cached_badge_shadow_r     = shadow_r;
++        cached_badge_shadow_b     = shadow_b;
++        cached_badge_icon_sz      = metrics.icon_size;
++        cached_badge_radius       = corner_r;
++        cached_badge_scale        = output_scale;
++        cached_badge_bg_color     = bg;
++        cached_badge_text_color   = tc;
++        cached_badge_border_color = bc;
++        cached_badge_bevel_w      = bevel_w;
++        cached_badge_bevel_color  = bevel_color;
++
++        const int logical_surf_w = metrics.badge_w + shadow_r;
++        const int logical_surf_h = metrics.badge_h + shadow_b;
++        const int surf_w = std::max(1, (int)std::ceil(logical_surf_w * output_scale));
++        const int surf_h = std::max(1, (int)std::ceil(logical_surf_h * output_scale));
++
++        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
++        cairo_t *cr = cairo_create(surface);
++        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++        cairo_scale(cr, output_scale, output_scale);
++        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++        cairo_paint(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++        const double bw   = (double)metrics.badge_w;
++        const double bh   = (double)metrics.badge_h;
++        const double r_tl = metrics.r_tl;
++        const double r_br = metrics.r_br;
++
++        // Soft separation shadow cast onto the window preview beneath and right of the badge,
++        // strictly clipped inside the window's top-left corner so it never bleeds outside.
++        if (shadow_r > 0 || shadow_b > 0)
++        {
++            cairo_save(cr);
++            cairo_rounded_rect_corners(cr, 0.0, 0.0,
++                (double)logical_surf_w, (double)logical_surf_h,
++                r_tl, 0.0, 0.0, 0.0);
++            cairo_clip(cr);
++
++            struct shadow_layer_t
++            {
++                double spread;
++                double dy;
++                double alpha;
++            };
++            static constexpr shadow_layer_t layers[] = {
++                {4.5, 1.5, 0.05},
++                {2.5, 1.0, 0.09},
++                {1.0, 0.5, 0.14},
++            };
++            for (const auto& layer : layers)
++            {
++                const double sr_br = (r_br > 0.0) ? (r_br + layer.spread * 0.55) : 0.0;
++                cairo_rounded_rect_corners(cr, -2.0, -2.0,
++                    bw + 2.0 + layer.spread, bh + 2.0 + layer.spread + layer.dy,
++                    0.0, 0.0, sr_br, 0.0);
++                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, layer.alpha);
++                cairo_fill(cr);
++            }
++
++            cairo_restore(cr);
++        }
++
++        // Clip everything inside the badge's flush top-left corner geometry
++        cairo_save(cr);
++        cairo_rounded_rect_corners(cr, 0.0, 0.0, bw, bh, r_tl, 0.0, r_br, 0.0);
++        cairo_clip(cr);
++
++        // 1. Background fill using SOURCE so shadow underneath never muddies translucency
++        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, bg.a);
++        cairo_rectangle(cr, 0.0, 0.0, bw, bh);
++        cairo_fill(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++
++        // 2. Signature Kanso top light bevel matching pixdecor/top_bevel_*
++        if (bevel_w > 0.05 && bevel_color.a > 0.001)
++        {
++            const double bevel_r = std::clamp(r_tl, 0.0, std::min(bw * 0.5, bh));
++            const double inset   = bevel_w * 0.5;
++            cairo_new_path(cr);
++            if (bevel_r > inset)
++            {
++                cairo_arc(cr, bevel_r, bevel_r, bevel_r - inset, M_PI, M_PI * 1.5);
++                cairo_line_to(cr, bw, inset);
++            } else
++            {
++                cairo_move_to(cr, 0.0, inset);
++                cairo_line_to(cr, bw, inset);
++            }
++
++            cairo_set_source_rgba(cr, bevel_color.r, bevel_color.g, bevel_color.b,
++                bevel_color.a * 0.85);
++            cairo_set_line_width(cr, bevel_w);
++            cairo_stroke(cr);
++        }
++
++        // 3. Crisp 1px inner separator hairline wrapping right edge, r_br curve, and bottom edge
++        cairo_set_source_rgba(cr, bc.r, bc.g, bc.b, bc.a);
++        cairo_set_line_width(cr, 1.0);
++        cairo_new_path(cr);
++        cairo_move_to(cr, bw - 0.5, 0.0);
++        if (r_br > 0.5)
++        {
++            cairo_line_to(cr, bw - 0.5, bh - r_br);
++            cairo_arc(cr, bw - r_br, bh - r_br, r_br - 0.5, 0.0, M_PI * 0.5);
++            cairo_line_to(cr, 0.0, bh - 0.5);
++        } else
++        {
++            cairo_line_to(cr, bw - 0.5, bh - 0.5);
++            cairo_line_to(cr, 0.0, bh - 0.5);
++        }
++
++        cairo_stroke(cr);
++
++        // 4. Crisp resolved app icon (or geometric fallback) at shared top-left coordinates
++        parent.app_icons.draw_app_icon(cr, app_id,
++            metrics.icon_x, metrics.icon_y, (double)metrics.icon_size, output_scale, tc);
++
++        cairo_restore(cr);
++
++        cairo_surface_flush(surface);
++        badge_texture = wf::owned_texture_t{surface};
++
++        cairo_destroy(cr);
++        cairo_surface_destroy(surface);
++        return true;
++    }
++
++    /* Render a Kanso window-header-style bar (top-left app icon + centered bold title +
++     * flush right close button, top rounded corners matching the window, top light bevel,
++     * and bottom hairline divider). */
+     void ensure_header_texture(wayfire_toplevel_view top, int bbox_w, int bbox_h,
+         double corner_r, position header_pos, float output_scale, bool close_hov)
+     {
+@@ -451,6 +709,8 @@ class title_overlay_node_t : public node_t
+             title = "Window";
+         }
+ 
++        const std::string app_id    = top->get_app_id();
++        const uint64_t icon_gen     = parent.app_icons.generation();
+         const std::string font_name = parent.title_font;
+         const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
+         const bool has_close = parent.show_close_button;
+@@ -463,20 +723,14 @@ class title_overlay_node_t : public node_t
+             ? std::clamp(bbox_w - 24, 96, 440)
+             : std::max(64, bbox_w);
+ 
+-        int base_header_h = 38;
+-        if (auto th = read_pixdecor_option<int>("title_height"))
+-        {
+-            if (*th > 0)
+-            {
+-                base_header_h = std::clamp(*th, 28, 48);
+-            }
+-        }
++        const int header_h = compute_header_height(bbox_h, font_size);
+ 
+-        int header_h = std::max(base_header_h, font_size + 21);
+-        if (bbox_h > 0 && bbox_h < 120)
+-        {
+-            header_h = std::max(26, std::min(header_h, (int)std::round(bbox_h * 0.34)));
+-        }
++        const bool want_header_icon = parent.show_app_icon && (header_pos == position::TOP);
++        const auto icon_metrics     = want_header_icon
++            ? wf::scale_ext::compute_icon_badge_metrics(
++                std::max(bbox_w, header_w), bbox_h, header_h, corner_r)
++            : wf::scale_ext::icon_badge_metrics_t{};
++        const bool has_icon = want_header_icon && icon_metrics.valid;
+ 
+         int base_btn_w = 46;
+         if (auto bw = read_pixdecor_option<int>("button_width"))
+@@ -491,21 +745,14 @@ class title_overlay_node_t : public node_t
+             ? std::clamp(base_btn_w, 32, std::max(32, (int)std::round(header_w * 0.30)))
+             : 0;
+ 
+-        const double lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+         double bevel_w = 2.0;
+-        if (auto bw_opt = read_pixdecor_option<double>("top_bevel_width"))
+-        {
+-            bevel_w = std::clamp(*bw_opt, 0.0, 4.0);
+-        }
+-
+-        wf::color_t bevel_color{1.0, 1.0, 1.0, (lum < 0.5) ? 0.36 : 0.78};
+-        if (auto bc_opt = read_pixdecor_option<wf::color_t>("top_bevel_color"))
+-        {
+-            bevel_color = *bc_opt;
+-        }
++        wf::color_t bevel_color{1.0, 1.0, 1.0, 0.36};
++        resolve_header_bevel(bg, bevel_w, bevel_color);
+ 
+         if (pill_texture.get_texture() &&
+             cached_title == title &&
++            cached_header_has_icon == has_icon &&
++            (!has_icon || (cached_header_app_id == app_id && cached_header_icon_gen == icon_gen)) &&
+             cached_font == font_name &&
+             cached_font_size == font_size &&
+             cached_header_w == header_w &&
+@@ -526,6 +773,9 @@ class title_overlay_node_t : public node_t
+         }
+ 
+         cached_title             = title;
++        cached_header_has_icon   = has_icon;
++        cached_header_app_id     = has_icon ? app_id : std::string{};
++        cached_header_icon_gen   = has_icon ? icon_gen : 0;
+         cached_font              = font_name;
+         cached_font_size         = font_size;
+         cached_header_w          = header_w;
+@@ -649,47 +899,59 @@ class title_overlay_node_t : public node_t
+             cairo_stroke(cr);
+         }
+ 
+-        // 5. Centered window title matching pixdecor (title_text_align = 1, Google Sans Bold)
+-        double left_pad  = 14.0;
++        // 5. Top-left app icon at exact shared badge coordinates (zero jump on hover)
++        if (has_icon)
++        {
++            parent.app_icons.draw_app_icon(cr, app_id,
++                bar_x + icon_metrics.icon_x, bar_y + icon_metrics.icon_y,
++                (double)icon_metrics.icon_size, output_scale, tc);
++        }
++
++        // 6. Centered window title matching pixdecor (title_text_align = 1, Google Sans Bold)
++        const double icon_right = has_icon ? (icon_metrics.icon_x + (double)icon_metrics.icon_size + 8.0) : 0.0;
++        double left_pad  = std::max(14.0, icon_right);
+         double right_pad = has_close ? (double)btn_w + 6.0 : 14.0;
+-        if (has_close && bar_w >= (double)(2 * btn_w + 72))
++        const double sym_pad = std::max(left_pad, right_pad);
++        if ((has_close || has_icon) && bar_w >= (2.0 * sym_pad + 72.0))
+         {
+             // Symmetric padding keeps the title dead-center inside the window header
+-            left_pad  = (double)btn_w + 6.0;
+-            right_pad = (double)btn_w + 6.0;
++            left_pad  = sym_pad;
++            right_pad = sym_pad;
+         }
+ 
+-        const double max_text_w = std::max(24.0, bar_w - left_pad - right_pad);
+-
+-        PangoLayout *layout = pango_cairo_create_layout(cr);
+-        PangoFontDescription *font_desc = pango_font_description_from_string(
+-            font_name.empty() ? "Google Sans Bold" : font_name.c_str());
+-        pango_font_description_set_absolute_size(font_desc, font_size * PANGO_SCALE);
+-        pango_layout_set_font_description(layout, font_desc);
+-        pango_layout_set_text(layout, title.c_str(), -1);
+-        pango_layout_set_single_paragraph_mode(layout, TRUE);
+-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+-        pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+-        pango_layout_set_width(layout, (int)std::floor(max_text_w * PANGO_SCALE));
+-
+-        PangoRectangle ink_rect, logical_rect;
+-        pango_layout_get_pixel_extents(layout, &ink_rect, &logical_rect);
+-
+-        cairo_save(cr);
+-        cairo_rectangle(cr, bar_x + left_pad, bar_y, max_text_w, bar_h);
+-        cairo_clip(cr);
+-
+-        const double text_x = bar_x + left_pad;
+-        const double text_y = bar_y + (bar_h - logical_rect.height) * 0.5 - logical_rect.y;
+-        cairo_move_to(cr, text_x, text_y);
+-        cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a);
+-        pango_cairo_show_layout(cr, layout);
+-        cairo_restore(cr);
+-
+-        g_object_unref(layout);
+-        pango_font_description_free(font_desc);
++        const double avail_text_w = bar_w - left_pad - right_pad;
++        if (avail_text_w >= 12.0)
++        {
++            PangoLayout *layout = pango_cairo_create_layout(cr);
++            PangoFontDescription *font_desc = pango_font_description_from_string(
++                font_name.empty() ? "Google Sans Bold" : font_name.c_str());
++            pango_font_description_set_absolute_size(font_desc, font_size * PANGO_SCALE);
++            pango_layout_set_font_description(layout, font_desc);
++            pango_layout_set_text(layout, title.c_str(), -1);
++            pango_layout_set_single_paragraph_mode(layout, TRUE);
++            pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
++            pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
++            pango_layout_set_width(layout, (int)std::floor(avail_text_w * PANGO_SCALE));
++
++            PangoRectangle ink_rect, logical_rect;
++            pango_layout_get_pixel_extents(layout, &ink_rect, &logical_rect);
++
++            cairo_save(cr);
++            cairo_rectangle(cr, bar_x + left_pad, bar_y, avail_text_w, bar_h);
++            cairo_clip(cr);
++
++            const double text_x = bar_x + left_pad;
++            const double text_y = bar_y + (bar_h - logical_rect.height) * 0.5 - logical_rect.y;
++            cairo_move_to(cr, text_x, text_y);
++            cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a);
++            pango_cairo_show_layout(cr, layout);
++            cairo_restore(cr);
++
++            g_object_unref(layout);
++            pango_font_description_free(font_desc);
++        }
+ 
+-        // 6. Flush right-side close button 'x' glyph (matches pixdecor flush-corner-buttons)
++        // 7. Flush right-side close button 'x' glyph (matches pixdecor flush-corner-buttons)
+         if (has_close && btn_w > 0)
+         {
+             const double corner_nudge = (header_pos != position::CENTER)
+@@ -734,16 +996,23 @@ class title_overlay_node_t : public node_t
+         }
+ 
+         auto old_bbox = total_geometry;
++        auto clear_overlay_state = [&] ()
++        {
++            show_ring           = false;
++            show_pill           = false;
++            show_badge          = false;
++            ring_geometry       = {0, 0, 0, 0};
++            pill_draw_geometry  = {0, 0, 0, 0};
++            badge_draw_geometry = {0, 0, 0, 0};
++            pill_box            = {0, 0, 0, 0};
++            close_box           = {0, 0, 0, 0};
++            total_geometry      = {0, 0, 0, 0};
++        };
++
+         auto view = lock_view();
+         if (!view)
+         {
+-            show_ring          = false;
+-            show_pill          = false;
+-            ring_geometry      = {0, 0, 0, 0};
+-            pill_draw_geometry = {0, 0, 0, 0};
+-            pill_box           = {0, 0, 0, 0};
+-            close_box          = {0, 0, 0, 0};
+-            total_geometry     = {0, 0, 0, 0};
++            clear_overlay_state();
+             if (old_bbox.width > 0 && old_bbox.height > 0)
+             {
+                 this->do_push_damage(old_bbox);
+@@ -753,16 +1022,16 @@ class title_overlay_node_t : public node_t
+         }
+ 
+         auto top = find_topmost_parent(view);
++        auto tr  = top
++            ? top->get_transformed_node()->get_transformer<wf::scene::view_2d_transformer_t>("scale")
++            : nullptr;
++        const bool view_hidden = !top || !tr || !top->get_transformed_node()->is_enabled() ||
++            (tr->alpha <= 0.001);
++
+         if (!parent.overview_active || parent.animations_running || parent.dragging ||
+-            !top || !is_topmost_target(view))
++            view_hidden || !is_topmost_target(view))
+         {
+-            show_ring          = false;
+-            show_pill          = false;
+-            ring_geometry      = {0, 0, 0, 0};
+-            pill_draw_geometry = {0, 0, 0, 0};
+-            pill_box           = {0, 0, 0, 0};
+-            close_box          = {0, 0, 0, 0};
+-            total_geometry     = {0, 0, 0, 0};
++            clear_overlay_state();
+ 
+             auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
+             if (!box_view || box_view == top)
+@@ -782,6 +1051,7 @@ class title_overlay_node_t : public node_t
+ 
+         const bool hovered = is_hovered_view(top);
+         const wf::color_t hc = parent.highlight_color;
++        pos = resolve_position();
+ 
+         show_ring = hovered && (hc.a > 0.001);
+         switch (parent.show_view_title_overlay)
+@@ -799,13 +1069,13 @@ class title_overlay_node_t : public node_t
+             break;
+         }
+ 
+-        if (!show_ring && !show_pill)
++        const bool want_app_icon = parent.show_app_icon;
++        const bool icon_in_pill  = want_app_icon && show_pill && (pos == position::TOP);
++        show_badge = want_app_icon && !icon_in_pill;
++
++        if (!show_ring && !show_pill && !show_badge)
+         {
+-            ring_geometry      = {0, 0, 0, 0};
+-            pill_draw_geometry = {0, 0, 0, 0};
+-            pill_box           = {0, 0, 0, 0};
+-            close_box          = {0, 0, 0, 0};
+-            total_geometry     = {0, 0, 0, 0};
++            clear_overlay_state();
+ 
+             auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
+             if (!box_view || box_view == top)
+@@ -827,13 +1097,7 @@ class title_overlay_node_t : public node_t
+         auto out_rect = parent.output ? parent.output->get_relative_geometry() : wf::geometry_t{0, 0, 0, 0};
+         if (bbox.width <= 0 || bbox.height <= 0 || (!hovered && !(out_rect & bbox)))
+         {
+-            show_ring          = false;
+-            show_pill          = false;
+-            ring_geometry      = {0, 0, 0, 0};
+-            pill_draw_geometry = {0, 0, 0, 0};
+-            pill_box           = {0, 0, 0, 0};
+-            close_box          = {0, 0, 0, 0};
+-            total_geometry     = {0, 0, 0, 0};
++            clear_overlay_state();
+             if (old_bbox.width > 0 && old_bbox.height > 0)
+             {
+                 this->do_push_damage(old_bbox);
+@@ -843,10 +1107,29 @@ class title_overlay_node_t : public node_t
+         }
+ 
+         const float output_scale = parent.output->handle->scale;
+-        auto tr = top->get_transformed_node()->
+-            get_transformer<wf::scene::view_2d_transformer_t>("scale");
+-        const double view_scale = tr ? std::clamp((double)tr->scale_x, 0.1, 1.0) : 1.0;
+-        const double corner_r   = resolve_corner_radius(top, view_scale);
++        const double view_scale  = std::clamp((double)tr->scale_x, 0.1, 1.0);
++        const double corner_r    = resolve_corner_radius(top, view_scale);
++
++        if (show_badge)
++        {
++            if (ensure_badge_texture(top, (int)std::round(bbox.width), (int)std::round(bbox.height),
++                corner_r, output_scale))
++            {
++                badge_draw_geometry = {
++                    std::round(bbox.x),
++                    std::round(bbox.y),
++                    (double)(cached_badge_w + cached_badge_shadow_r),
++                    (double)(cached_badge_h + cached_badge_shadow_b),
++                };
++            } else
++            {
++                show_badge          = false;
++                badge_draw_geometry = {0, 0, 0, 0};
++            }
++        } else
++        {
++            badge_draw_geometry = {0, 0, 0, 0};
++        }
+ 
+         if (show_ring)
+         {
+@@ -943,7 +1226,9 @@ class title_overlay_node_t : public node_t
+             }
+         }
+ 
+-        total_geometry = union_geometry(ring_geometry, pill_draw_geometry);
++        total_geometry = union_geometry(
++            union_geometry(ring_geometry, pill_draw_geometry),
++            badge_draw_geometry);
+ 
+         if (old_bbox.width > 0 && old_bbox.height > 0)
+         {
+@@ -962,6 +1247,7 @@ class title_overlay_node_t : public node_t
+     {
+         auto top = find_topmost_parent(view_);
+         top->connect(&on_title_changed);
++        top->connect(&on_app_id_changed);
+         parent.register_node(this);
+ 
+         idle_update_title.set_callback([this] () { update_overlay(); });
+@@ -1018,7 +1304,7 @@ class title_overlay_render_instance_t : public render_instance_t
+     void schedule_instructions(std::vector<render_instruction_t>& instructions,
+         const wf::render_target_t& target, wf::regionf_t& damage) override
+     {
+-        if (self->detached || (!self->show_ring && !self->show_pill))
++        if (self->detached || (!self->show_ring && !self->show_pill && !self->show_badge))
+         {
+             return;
+         }
+@@ -1059,7 +1345,13 @@ class title_overlay_render_instance_t : public render_instance_t
+             ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
+         const float alpha = tr ? (float)tr->alpha : 1.0f;
+ 
+-        // Draw the flush Kanso header bar first so the system-accent focus ring
++        if (self->show_badge && self->badge_texture.get_texture())
++        {
++            data.pass->add_texture(self->badge_texture.get_texture(), data.target,
++                self->badge_draw_geometry, data.damage, std::clamp(alpha, 0.85f, 1.0f));
++        }
++
++        // Draw the flush Kanso header bar before the ring so the system-accent focus ring
+         // cleanly wraps the outer perimeter of both the header and the window.
+         if (self->show_pill && self->pill_texture.get_texture())
+         {
+@@ -1206,6 +1498,22 @@ void scale_show_title_t::init(wf::output_t *output)
+     output->connect(&add_title_overlay);
+     output->connect(&rem_title_overlay);
+     output->connect(&scale_end);
++
++    show_app_icon.set_callback([this] ()
++    {
++        if (overview_active)
++        {
++            update_all_nodes();
++        }
++    });
++
++    title_position.set_callback([this] ()
++    {
++        if (overview_active)
++        {
++            update_all_nodes();
++        }
++    });
+ }
+ 
+ void scale_show_title_t::ensure_overlay_root()
+@@ -1235,6 +1543,8 @@ void scale_show_title_t::ensure_overlay_root()
+ 
+ void scale_show_title_t::fini()
+ {
++    show_app_icon.set_callback(nullptr);
++    title_position.set_callback(nullptr);
+     post_motion.disconnect();
+     post_absolute_motion.disconnect();
+     auto nodes_copy = overlay_nodes;
+@@ -1255,6 +1565,7 @@ void scale_show_title_t::fini()
+         overlay_root.reset();
+     }
+ 
++    app_icons.clear();
+     last_title_overlay.reset();
+     active_box_view.reset();
+ }
+@@ -1264,6 +1575,7 @@ void scale_show_title_t::set_overview_active(bool active)
+     overview_active = active;
+     if (active)
+     {
++        app_icons.refresh_if_changed();
+         ensure_overlay_root();
+         update_title_overlay_opt();
+     }
+diff --git a/plugins/scale/scale-title-overlay.hpp b/plugins/scale/scale-title-overlay.hpp
+index e94a85a8..aa4127b0 100644
+--- a/plugins/scale/scale-title-overlay.hpp
++++ b/plugins/scale/scale-title-overlay.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "scale-app-icon.hpp"
+ #include "wayfire/signal-definitions.hpp"
+ #include "wayfire/signal-provider.hpp"
+ #include <functional>
+@@ -36,6 +37,7 @@ class scale_show_title_t
+     wf::option_wrapper_t<int> title_font_size{"scale/title_font_size"};
+     wf::option_wrapper_t<std::string> title_position{"scale/title_position"};
+     wf::option_wrapper_t<bool> show_close_button{"scale/show_close_button"};
++    wf::option_wrapper_t<bool> show_app_icon{"scale/show_app_icon"};
+     wf::option_wrapper_t<int> corner_radius{"scale/corner_radius"};
+     wf::output_t *output = nullptr;
+ 
+@@ -126,6 +128,9 @@ class scale_show_title_t
+     /* Live overlay nodes (unregistered synchronously on detach / removal) */
+     std::vector<wf::scene::title_overlay_node_t*> overlay_nodes;
+ 
++    /* Cached Freedesktop .desktop + icon-theme resolver/renderer */
++    wf::scale_ext::scale_app_icon_cache_t app_icons;
++
+     static wayfire_toplevel_view lock_live_toplevel(
+         const std::weak_ptr<wf::view_interface_t>& wp);
+ 
+diff --git a/test/plugins/scale/meson.build b/test/plugins/scale/meson.build
+index dcacca37..15ae400e 100644
+--- a/test/plugins/scale/meson.build
++++ b/test/plugins/scale/meson.build
+@@ -48,3 +48,31 @@ switcher_mutual_cancel_test = executable(
+ 
+ test('Scale, expo, and switcher command mutual cancellation test', switcher_mutual_cancel_test,
+     depends: [ipc, vswitch, scale, expo_plugin, command_plugin])
++
++scale_app_icon_test = executable(
++    'scale-app-icon-test',
++    'scale-app-icon-test.cpp',
++    '../../../plugins/scale/scale-app-icon.cpp',
++    '../../support/headless-core-harness.cpp',
++    '../../support/ipc-client.cpp',
++    '../../support/wayland-client-utils.cpp',
++    '../../support/wayland-xdg-client.cpp',
++    fractional_scale_client_header,
++    fractional_scale_client_code,
++    viewporter_client_header,
++    viewporter_client_code,
++    xdg_shell_client_header,
++    include_directories: [
++        include_directories('../../../plugins/scale'),
++    ],
++    dependencies: [doctest, libwayfire, wayland_client, cairo, librsvg, gdk_pixbuf],
++    cpp_args: [
++        '-DTEST_METADATA_DIR="' + meson.project_source_root() + '/metadata"',
++        '-DTEST_DEFAULTS_INI="' + meson.project_source_root() + '/wayfire.ini"',
++        '-DTEST_PLUGIN_PATH="' + meson.project_build_root() + '/plugins/ipc:' +
++            meson.project_build_root() + '/plugins/scale"',
++    ],
++    install: false)
++
++test('Scale overview top-left app icon badge and hover header test', scale_app_icon_test,
++    depends: [ipc, scale])
+diff --git a/test/plugins/scale/scale-app-icon-test.cpp b/test/plugins/scale/scale-app-icon-test.cpp
+new file mode 100644
+index 00000000..f434b106
+--- /dev/null
++++ b/test/plugins/scale/scale-app-icon-test.cpp
+@@ -0,0 +1,623 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "scale-app-icon.hpp"
++
++#include <cairo.h>
++#include <wayfire/config/config-manager.hpp>
++#include <wayfire/core.hpp>
++#include <wayfire/nonstd/json.hpp>
++#include <wayfire/output.hpp>
++#include <wayfire/plugin.hpp>
++#include <wayfire/signal-definitions.hpp>
++#include <wayfire/toplevel-view.hpp>
++#include <wayfire/view-transform.hpp>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <unistd.h>
++#include <vector>
++#include <wayfire/nonstd/wlroots-full.hpp>
++
++#include "../../support/headless-core-harness.hpp"
++#include "../../support/ipc-client.hpp"
++#include "../../support/wayland-xdg-client.hpp"
++
++namespace
++{
++class scoped_env_t
++{
++    std::string name;
++    std::string old_value;
++    bool had_old_value = false;
++
++  public:
++    scoped_env_t(std::string name, std::string value) : name(std::move(name))
++    {
++        if (const char *old = std::getenv(this->name.c_str()))
++        {
++            had_old_value = true;
++            old_value     = old;
++        }
++
++        setenv(this->name.c_str(), value.c_str(), 1);
++    }
++
++    ~scoped_env_t()
++    {
++        if (had_old_value)
++        {
++            setenv(name.c_str(), old_value.c_str(), 1);
++        } else
++        {
++            unsetenv(name.c_str());
++        }
++    }
++};
++
++struct temp_dir_t
++{
++    std::filesystem::path path;
++
++    explicit temp_dir_t(const std::string& prefix)
++    {
++        static int seq = 0;
++        path = std::filesystem::temp_directory_path() /
++            (prefix + "-" + std::to_string(getpid()) + "-" + std::to_string(++seq));
++        std::filesystem::remove_all(path);
++        std::filesystem::create_directories(path);
++    }
++
++    ~temp_dir_t()
++    {
++        std::error_code ec;
++        std::filesystem::remove_all(path, ec);
++    }
++};
++
++void write_text_file(const std::filesystem::path& path, const std::string& content)
++{
++    std::filesystem::create_directories(path.parent_path());
++    std::ofstream out(path);
++    REQUIRE(out.is_open());
++    out << content;
++}
++
++void write_solid_png(const std::filesystem::path& path, int w, int h,
++    double r, double g, double b, double a = 1.0)
++{
++    std::filesystem::create_directories(path.parent_path());
++    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++    REQUIRE(cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS);
++    cairo_t *cr = cairo_create(surf);
++    cairo_set_source_rgba(cr, r, g, b, a);
++    cairo_paint(cr);
++    cairo_destroy(cr);
++    cairo_surface_flush(surf);
++    REQUIRE(cairo_surface_write_to_png(surf, path.c_str()) == CAIRO_STATUS_SUCCESS);
++    cairo_surface_destroy(surf);
++}
++
++void dump_rgba_png_if_requested(const char *env_var,
++    const std::vector<uint32_t>& pixels, int w, int h)
++{
++    const char *out_path = std::getenv(env_var);
++    if (!out_path || !*out_path || w <= 0 || h <= 0 ||
++        static_cast<int>(pixels.size()) < w * h)
++    {
++        return;
++    }
++
++    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS)
++    {
++        cairo_surface_destroy(surf);
++        return;
++    }
++
++    cairo_surface_flush(surf);
++    unsigned char *dst = cairo_image_surface_get_data(surf);
++    const int stride   = cairo_image_surface_get_stride(surf);
++    for (int y = 0; y < h; ++y)
++    {
++        auto *row = reinterpret_cast<uint32_t*>(dst + y * stride);
++        for (int x = 0; x < w; ++x)
++        {
++            const uint32_t p = pixels[y * w + x];
++            // headless_core_harness_t packs RGBA as (R << 24) | (G << 16) | (B << 8) | A
++            const uint32_t r = (p >> 24) & 0xffu;
++            const uint32_t g = (p >> 16) & 0xffu;
++            const uint32_t b = (p >> 8) & 0xffu;
++            row[x] = (0xffu << 24) | (r << 16) | (g << 8) | b;
++        }
++    }
++
++    cairo_surface_mark_dirty(surf);
++    cairo_surface_write_to_png(surf, out_path);
++    cairo_surface_destroy(surf);
++}
++
++int count_matching_pixels(const std::vector<uint32_t>& pixels, int out_w, int out_h,
++    int rx, int ry, int rw, int rh,
++    const std::function<bool(uint8_t r, uint8_t g, uint8_t b)>& pred)
++{
++    const int x0 = std::clamp(rx, 0, out_w);
++    const int y0 = std::clamp(ry, 0, out_h);
++    const int x1 = std::clamp(rx + rw, 0, out_w);
++    const int y1 = std::clamp(ry + rh, 0, out_h);
++    int hits = 0;
++    for (int y = y0; y < y1; ++y)
++    {
++        for (int x = x0; x < x1; ++x)
++        {
++            const uint32_t p = pixels[y * out_w + x];
++            const uint8_t r = static_cast<uint8_t>((p >> 24) & 0xffu);
++            const uint8_t g = static_cast<uint8_t>((p >> 16) & 0xffu);
++            const uint8_t b = static_cast<uint8_t>((p >> 8) & 0xffu);
++            if (pred(r, g, b))
++            {
++                ++hits;
++            }
++        }
++    }
++
++    return hits;
++}
++
++wf::geometry_t get_scaled_view_bbox(wayfire_toplevel_view view)
++{
++    auto tr = view->get_transformed_node()
++        ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
++    REQUIRE(tr != nullptr);
++    return get_bbox_for_node(tr, view->get_geometry());
++}
++
++void move_pointer_and_notify(wf::test::headless_core_harness_t& harness, double x, double y)
++{
++    harness.pointer_motion(x, y);
++    wlr_pointer_motion_event ev{};
++    wf::post_input_event_signal<wlr_pointer_motion_event> sig;
++    sig.event = &ev;
++    wf::get_core().emit(&sig);
++    harness.roundtrip();
++}
++} // namespace
++
++TEST_CASE("compute_icon_badge_metrics keeps unhovered badge and hovered header coordinates identical")
++{
++    using wf::scale_ext::compute_icon_badge_metrics;
++
++    const auto std_m = compute_icon_badge_metrics(600, 400, 38, 10.0);
++    REQUIRE(std_m.valid);
++    CHECK(std_m.badge_w == 44);
++    CHECK(std_m.badge_h == 38);
++    CHECK(std_m.icon_size == 24);
++    CHECK(std_m.icon_x >= 3.0);
++    CHECK(std_m.icon_x + std_m.icon_size <= std_m.badge_w - 3.0);
++    CHECK(std_m.icon_y >= 3.0);
++    CHECK(std_m.icon_y + std_m.icon_size <= std_m.badge_h - 3.0);
++    CHECK(std_m.r_tl == doctest::Approx(10.0));
++    CHECK(std_m.r_br >= 8.0);
++    CHECK(std_m.r_br <= 12.0);
++
++    // Narrow preview clamps badge inside bbox without overflowing
++    const auto narrow = compute_icon_badge_metrics(34, 28, 38, 6.0);
++    REQUIRE(narrow.valid);
++    CHECK(narrow.badge_w <= 34);
++    CHECK(narrow.badge_h <= 28);
++    CHECK(narrow.icon_x + narrow.icon_size <= narrow.badge_w);
++    CHECK(narrow.icon_y + narrow.icon_size <= narrow.badge_h);
++
++    // Square corners preserve zero radii
++    const auto square = compute_icon_badge_metrics(500, 300, 38, 0.0);
++    REQUIRE(square.valid);
++    CHECK(square.r_tl == doctest::Approx(0.0));
++    CHECK(square.r_br == doctest::Approx(0.0));
++
++    // Too-tiny boxes are gracefully skipped
++    CHECK_FALSE(compute_icon_badge_metrics(16, 16, 38, 4.0).valid);
++}
++
++TEST_CASE("desktop_icon_index_t resolves desktop ids, StartupWMClass, Flatpak --command, and priority overrides")
++{
++    temp_dir_t root{"kanso-scale-icon-index"};
++    const auto user_apps = root.path / "user-apps";
++    const auto sys_apps  = root.path / "sys-apps";
++
++    write_text_file(sys_apps / "firefox.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Name=Firefox\n"
++        "Exec=/usr/lib/firefox/firefox %u\n"
++        "Icon=firefox-sys\n"
++        "StartupWMClass=firefox\n"
++        "\n"
++        "[Desktop Action new-window]\n"
++        "Name=New Window\n"
++        "Icon=wrong-action-icon\n");
++
++    // User override must win over system entry
++    write_text_file(user_apps / "firefox.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Name=Firefox\n"
++        "Exec=/usr/lib/firefox/firefox %u\n"
++        "Icon=firefox-user\n");
++
++    write_text_file(sys_apps / "com.discordapp.Discord.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Name=Discord\n"
++        "Exec=/usr/bin/flatpak run --branch=stable --command=discord-bin com.discordapp.Discord\n"
++        "Icon=com.discordapp.Discord\n"
++        "StartupWMClass=discord\n");
++
++    write_text_file(sys_apps / "hidden-app.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Hidden=true\n"
++        "Icon=should-not-resolve\n");
++
++    wf::scale_ext::desktop_icon_index_t index;
++    index.build({user_apps, sys_apps});
++
++    CHECK(index.desktop_count() == 3);
++    CHECK(index.resolve_icon("firefox").value_or("") == "firefox-user");
++    CHECK(index.resolve_icon("firefox.desktop").value_or("") == "firefox-user");
++    CHECK(index.resolve_icon("discord").value_or("") == "com.discordapp.Discord");
++    CHECK(index.resolve_icon("discord-bin").value_or("") == "com.discordapp.Discord");
++    CHECK(index.resolve_icon("com.discordapp.Discord").value_or("") == "com.discordapp.Discord");
++    CHECK(index.resolve_icon("hidden-app").value_or("") == "hidden-app");
++}
++
++TEST_CASE("resolve_icon_file_in_themes follows Inherits, prefers color apps over symbolic, and renders SVG/PNG")
++{
++    temp_dir_t root{"kanso-scale-icon-theme"};
++    const auto icons_dir  = root.path / "icons";
++    const auto pixmap_dir = root.path / "pixmaps";
++
++    write_text_file(icons_dir / "Kanso-Test/index.theme",
++        "[Icon Theme]\n"
++        "Name=Kanso-Test\n"
++        "Inherits=Parent-Test,hicolor\n"
++        "Directories=symbolic/apps,24x24/apps\n");
++
++    // Symbolic icon in child theme must NOT shadow color icon in inherited parent theme
++    write_text_file(icons_dir / "Kanso-Test/symbolic/apps/demo-app.svg",
++        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
++        "<rect width='16' height='16' fill='#000000'/></svg>\n");
++
++    write_text_file(icons_dir / "Parent-Test/index.theme",
++        "[Icon Theme]\n"
++        "Name=Parent-Test\n"
++        "Inherits=hicolor\n"
++        "Directories=24x24/apps,48x48/apps\n");
++
++    write_text_file(icons_dir / "Parent-Test/24x24/apps/demo-app.svg",
++        "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>"
++        "<rect width='24' height='24' fill='#ff1010'/></svg>\n");
++
++    const auto abs_png = root.path / "custom-app.png";
++    write_solid_png(abs_png, 32, 32, 0.1, 0.9, 0.2, 1.0);
++
++    const std::string resolved_svg = wf::scale_ext::resolve_icon_file_in_themes(
++        "demo-app", "Kanso-Test", {icons_dir}, {pixmap_dir}, 24);
++    CHECK(resolved_svg == (icons_dir / "Parent-Test/24x24/apps/demo-app.svg").string());
++
++    const std::string resolved_abs = wf::scale_ext::resolve_icon_file_in_themes(
++        abs_png.string(), "Kanso-Test", {icons_dir}, {pixmap_dir}, 24);
++    CHECK(resolved_abs == abs_png.string());
++
++    cairo_surface_t *svg_surf = wf::scale_ext::render_icon_file_to_surface(resolved_svg, 24);
++    REQUIRE(svg_surf != nullptr);
++    CHECK(cairo_image_surface_get_width(svg_surf) == 24);
++    CHECK(cairo_image_surface_get_height(svg_surf) == 24);
++    {
++        const auto *px = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(svg_surf));
++        const uint32_t center = px[12 * 24 + 12];
++        CHECK(((center >> 24) & 0xffu) == 0xffu);
++        CHECK(((center >> 16) & 0xffu) > 220u);
++        CHECK(((center >> 8) & 0xffu) < 40u);
++    }
++    cairo_surface_destroy(svg_surf);
++
++    cairo_surface_t *png_surf = wf::scale_ext::render_icon_file_to_surface(resolved_abs, 24);
++    REQUIRE(png_surf != nullptr);
++    CHECK(cairo_image_surface_get_width(png_surf) == 24);
++    CHECK(cairo_image_surface_get_height(png_surf) == 24);
++    {
++        const auto *px = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(png_surf));
++        const uint32_t center = px[12 * 24 + 12];
++        CHECK(((center >> 24) & 0xffu) == 0xffu);
++        CHECK(((center >> 8) & 0xffu) > 200u);
++    }
++    cairo_surface_destroy(png_surf);
++
++    // Unknown app_id with empty theme directories must draw a visible geometric fallback glyph
++    wf::scale_ext::scale_app_icon_cache_t empty_cache;
++    empty_cache.set_custom_search_paths("NoSuchTheme", {}, {}, {});
++    cairo_surface_t *fb_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 32, 32);
++    REQUIRE(cairo_surface_status(fb_surf) == CAIRO_STATUS_SUCCESS);
++    cairo_t *fb_cr = cairo_create(fb_surf);
++    cairo_set_operator(fb_cr, CAIRO_OPERATOR_CLEAR);
++    cairo_paint(fb_cr);
++    cairo_set_operator(fb_cr, CAIRO_OPERATOR_OVER);
++    empty_cache.draw_app_icon(fb_cr, "org.example.UnknownWindow",
++        4.0, 4.0, 24.0, 1.0f, wf::color_t{0.95, 0.95, 0.95, 0.92});
++    cairo_destroy(fb_cr);
++    cairo_surface_flush(fb_surf);
++    const auto *fb_px = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(fb_surf));
++    int non_empty_fb = 0;
++    for (int i = 0; i < 32 * 32; ++i)
++    {
++        if (((fb_px[i] >> 24) & 0xffu) > 20u)
++        {
++            ++non_empty_fb;
++        }
++    }
++    CHECK(non_empty_fb >= 100);
++    cairo_surface_destroy(fb_surf);
++}
++
++TEST_CASE("Scale overview draws top-left app icons on unhovered windows and keeps them steady on hover")
++{
++    temp_dir_t env_root{"kanso-scale-icon-headless"};
++    const auto cfg_home  = env_root.path / "config";
++    const auto data_home = env_root.path / "data";
++    const auto ipc_path  = (env_root.path / "wayfire.socket").string();
++
++    write_text_file(cfg_home / "gtk-3.0/settings.ini",
++        "[Settings]\n"
++        "gtk-icon-theme-name=TestOverviewTheme\n");
++
++    write_text_file(data_home / "icons/TestOverviewTheme/index.theme",
++        "[Icon Theme]\n"
++        "Name=TestOverviewTheme\n"
++        "Inherits=hicolor\n"
++        "Directories=24x24/apps,48x48/apps\n");
++
++    write_text_file(data_home / "icons/TestOverviewTheme/24x24/apps/red-app.svg",
++        "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'>"
++        "<rect x='1' y='1' width='22' height='22' rx='5' fill='#f02020'/></svg>\n");
++
++    const auto green_png = data_home / "icons/green-app.png";
++    write_solid_png(green_png, 32, 32, 0.12, 0.92, 0.22, 1.0);
++
++    write_text_file(data_home / "applications/org.kanso.RedApp.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Name=Red App\n"
++        "Exec=/usr/bin/red-app\n"
++        "Icon=red-app\n");
++
++    write_text_file(data_home / "applications/org.kanso.GreenApp.desktop",
++        "[Desktop Entry]\n"
++        "Type=Application\n"
++        "Name=Green App\n"
++        "Exec=/usr/bin/green-app\n"
++        "Icon=" + green_png.string() + "\n");
++
++    scoped_env_t xdg_cfg{"XDG_CONFIG_HOME", cfg_home.string()};
++    scoped_env_t xdg_data{"XDG_DATA_HOME", data_home.string()};
++    scoped_env_t xdg_dirs{"XDG_DATA_DIRS", data_home.string()};
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "plugins = ipc scale\n"
++        "vwidth = 1\n"
++        "vheight = 1\n"
++        "\n"
++        "[scale]\n"
++        "duration = 0\n"
++        "layout_mode = mosaic\n"
++        "title_overlay = mouse\n"
++        "title_position = top\n"
++        "show_close_button = true\n"
++        "show_app_icon = true\n"
++        "show_workspace_selector = false\n"
++        "corner_radius = 20\n"
++        "inactive_alpha = 1.0\n"
++        "bg_color = 0.086 0.086 0.086 0.900\n"
++        "text_color = 0.950 0.950 0.950 0.920\n"
++        "border_color = 1.000 1.000 1.000 0.160\n"
++        "highlight_color = 0.231 0.510 0.965 0.900\n"
++        "backdrop_color = 0.050 0.050 0.070 1.000\n",
++        true};
++
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++    harness.enable_pointer_input();
++
++    auto *output = harness.output();
++    REQUIRE(output != nullptr);
++
++    std::vector<wayfire_view> mapped;
++    wf::signal::connection_t<wf::view_mapped_signal> on_map = [&] (wf::view_mapped_signal *ev)
++    {
++        mapped.push_back(ev->view);
++    };
++    wf::get_core().connect(&on_map);
++
++    wf::test::wayland_xdg_client_t client_a{harness.socket_name()};
++    wf::test::wayland_xdg_client_t client_b{harness.socket_name()};
++    REQUIRE(harness.run_until([&]
++    {
++        client_a.dispatch_once();
++        client_b.dispatch_once();
++        return client_a.has_required_globals() && client_b.has_required_globals();
++    }));
++
++    client_a.create_toplevel("Red Window", "org.kanso.RedApp");
++    client_b.create_toplevel("Green Window", "org.kanso.GreenApp");
++    REQUIRE(harness.run_until([&]
++    {
++        client_a.dispatch_once();
++        client_b.dispatch_once();
++        return client_a.has_pending_configure() && client_b.has_pending_configure();
++    }));
++
++    // Neutral bright-gray solid client buffers so dark badge/header & colored icons stand out cleanly
++    const int win_w = 480;
++    const int win_h = 340;
++    const std::vector<uint32_t> gray_pixels(win_w * win_h, 0xc8c8c8ffu);
++    client_a.attach_and_commit(win_w, win_h, gray_pixels);
++    client_b.attach_and_commit(win_w, win_h, gray_pixels);
++    REQUIRE(harness.run_until([&]
++    {
++        client_a.dispatch_once();
++        client_b.dispatch_once();
++        return mapped.size() == 2;
++    }));
++
++    wayfire_toplevel_view view_a = nullptr;
++    wayfire_toplevel_view view_b = nullptr;
++    for (auto v : mapped)
++    {
++        auto top = wf::toplevel_cast(v);
++        REQUIRE(top != nullptr);
++        if (top->get_app_id() == "org.kanso.RedApp")
++        {
++            view_a = top;
++        } else if (top->get_app_id() == "org.kanso.GreenApp")
++        {
++            view_b = top;
++        }
++    }
++    REQUIRE(view_a != nullptr);
++    REQUIRE(view_b != nullptr);
++
++    wf::test::ipc_client_t ipc{ipc_path};
++    wf::json_t toggle_req;
++    toggle_req["output_id"] = output->get_id();
++    auto toggle_resp = wf::test::call_method(harness, ipc, "scale/toggle", toggle_req);
++    REQUIRE(toggle_resp.has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++
++    // Pump two render frames so the zero-duration scale transition completes
++    // (tick 1 reaches progress 1.0; tick 2 marks animations finished and shows overlays).
++    (void)harness.capture_output_pixels();
++    (void)harness.capture_output_pixels();
++    harness.roundtrip();
++
++    // Move pointer into empty corner so NEITHER window is hovered
++    move_pointer_and_notify(harness, 2.0, 2.0);
++    move_pointer_and_notify(harness, 12.0, 12.0);
++
++    const auto bbox_a = get_scaled_view_bbox(view_a);
++    const auto bbox_b = get_scaled_view_bbox(view_b);
++    REQUIRE(bbox_a.width > 80);
++    REQUIRE(bbox_b.width > 80);
++
++    const int out_w = output->handle->width;
++    const int out_h = output->handle->height;
++
++    const auto is_red = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return r > 180 && g < 80 && b < 80;
++    };
++    const auto is_green = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return g > 170 && r < 90 && b < 100;
++    };
++    const auto is_dark_chrome = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return r < 60 && g < 60 && b < 60;
++    };
++
++    // 1. Unhovered state: BOTH windows must render their app icon in the top-left corner
++    auto unhovered_px = harness.capture_output_pixels();
++    dump_rgba_png_if_requested("KANSO_SCALE_DUMP_UNHOVERED", unhovered_px, out_w, out_h);
++
++    const int red_tl_unhovered = count_matching_pixels(unhovered_px, out_w, out_h,
++        static_cast<int>(bbox_a.x), static_cast<int>(bbox_a.y), 46, 40, is_red);
++    const int green_tl_unhovered = count_matching_pixels(unhovered_px, out_w, out_h,
++        static_cast<int>(bbox_b.x), static_cast<int>(bbox_b.y), 46, 40, is_green);
++    CHECK(red_tl_unhovered >= 120);
++    CHECK(green_tl_unhovered >= 120);
++
++    // Top-right of unhovered windows must remain unpainted window content (not full header bar)
++    const int dark_tr_unhovered = count_matching_pixels(unhovered_px, out_w, out_h,
++        static_cast<int>(bbox_a.x + bbox_a.width - 36), static_cast<int>(bbox_a.y + 8),
++        24, 16, is_dark_chrome);
++    CHECK(dark_tr_unhovered == 0);
++
++    // 2. Hover App A: App A expands full top header while keeping its red icon in the exact
++    //    same top-left corner, and unhovered App B keeps its green top-left icon badge.
++    move_pointer_and_notify(harness, bbox_a.x + bbox_a.width * 0.5, bbox_a.y + bbox_a.height * 0.5);
++
++    auto hovered_px = harness.capture_output_pixels();
++    dump_rgba_png_if_requested("KANSO_SCALE_DUMP_HOVERED", hovered_px, out_w, out_h);
++
++    const int red_tl_hovered = count_matching_pixels(hovered_px, out_w, out_h,
++        static_cast<int>(bbox_a.x), static_cast<int>(bbox_a.y), 46, 40, is_red);
++    const int green_tl_still_unhovered = count_matching_pixels(hovered_px, out_w, out_h,
++        static_cast<int>(bbox_b.x), static_cast<int>(bbox_b.y), 46, 40, is_green);
++    const int dark_tr_hovered = count_matching_pixels(hovered_px, out_w, out_h,
++        static_cast<int>(bbox_a.x + bbox_a.width - 36), static_cast<int>(bbox_a.y + 8),
++        24, 16, is_dark_chrome);
++    CHECK(red_tl_hovered >= 120);
++    CHECK(std::abs(red_tl_hovered - red_tl_unhovered) <= 10);
++    CHECK(green_tl_still_unhovered >= 120);
++    CHECK(dark_tr_hovered > 100);
++
++    // 3. Hover App B: App A collapses cleanly back to its red top-left badge while App B expands
++    move_pointer_and_notify(harness, bbox_b.x + bbox_b.width * 0.5, bbox_b.y + bbox_b.height * 0.5);
++    auto hovered_b_px = harness.capture_output_pixels();
++    const int red_tl_after_unhover = count_matching_pixels(hovered_b_px, out_w, out_h,
++        static_cast<int>(bbox_a.x), static_cast<int>(bbox_a.y), 46, 40, is_red);
++    const int dark_tr_a_after_unhover = count_matching_pixels(hovered_b_px, out_w, out_h,
++        static_cast<int>(bbox_a.x + bbox_a.width - 36), static_cast<int>(bbox_a.y + 8),
++        24, 16, is_dark_chrome);
++    const int green_tl_hovered = count_matching_pixels(hovered_b_px, out_w, out_h,
++        static_cast<int>(bbox_b.x), static_cast<int>(bbox_b.y), 46, 40, is_green);
++    CHECK(red_tl_after_unhover >= 120);
++    CHECK(dark_tr_a_after_unhover == 0);
++    CHECK(std::abs(green_tl_hovered - green_tl_unhovered) <= 10);
++
++    // 4. Disabling scale/show_app_icon live hides unhovered top-left corner badges
++    auto show_icon_opt = wf::get_core().config->get_section("scale")->get_option("show_app_icon");
++    REQUIRE(show_icon_opt != nullptr);
++    show_icon_opt->set_value_str("false");
++    harness.roundtrip();
++
++    auto disabled_px = harness.capture_output_pixels();
++    const int red_tl_disabled = count_matching_pixels(disabled_px, out_w, out_h,
++        static_cast<int>(bbox_a.x), static_cast<int>(bbox_a.y), 46, 40, is_red);
++    CHECK(red_tl_disabled == 0);
++
++    // Re-enabling scale/show_app_icon restores the badge cleanly
++    show_icon_opt->set_value_str("true");
++    harness.roundtrip();
++
++    auto reenabled_px = harness.capture_output_pixels();
++    const int red_tl_reenabled = count_matching_pixels(reenabled_px, out_w, out_h,
++        static_cast<int>(bbox_a.x), static_cast<int>(bbox_a.y), 46, 40, is_red);
++    CHECK(red_tl_reenabled >= 120);
++
++    // 5. With title_position = bottom, hovered App B STILL keeps its green icon in top-left corner
++    auto title_pos_opt = wf::get_core().config->get_section("scale")->get_option("title_position");
++    REQUIRE(title_pos_opt != nullptr);
++    title_pos_opt->set_value_str("bottom");
++    harness.roundtrip();
++
++    auto bottom_pos_px = harness.capture_output_pixels();
++    const int green_tl_bottom_pos = count_matching_pixels(bottom_pos_px, out_w, out_h,
++        static_cast<int>(bbox_b.x), static_cast<int>(bbox_b.y), 46, 40, is_green);
++    const int dark_br_bottom_pos = count_matching_pixels(bottom_pos_px, out_w, out_h,
++        static_cast<int>(bbox_b.x + bbox_b.width - 36), static_cast<int>(bbox_b.y + bbox_b.height - 24),
++        24, 16, is_dark_chrome);
++    CHECK(green_tl_bottom_pos >= 120);
++    CHECK(dark_br_bottom_pos > 100);
++    title_pos_opt->set_value_str("top");
++    harness.roundtrip();
++
++    auto exit_resp = wf::test::call_method(harness, ipc, "scale/toggle", toggle_req);
++    REQUIRE(exit_resp.has_member("result"));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++}

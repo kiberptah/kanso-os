@@ -51,6 +51,7 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertEqual(scale_keys.get("allow_zoom"), "false")
         self.assertEqual(scale_keys.get("click_empty_close"), "true")
         self.assertEqual(scale_keys.get("show_close_button"), "true")
+        self.assertEqual(scale_keys.get("show_app_icon"), "true")
         self.assertEqual(scale_keys.get("show_workspace_selector"), "true")
         self.assertEqual(scale_keys.get("workspace_selector_position"), "bottom_right")
         self.assertEqual(scale_keys.get("title_overlay"), "mouse")
@@ -130,6 +131,29 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn('wo->is_plugin_active("scale")', patch_text)
         self.assertIn("scale-vswitch-ipc-test", patch_text)
         self.assertIn("layout_all_workspaces(false);", patch_text)
+
+    def test_wayfire_pkgbuild_wires_scale_app_icons_patch_with_valid_b2sum(self) -> None:
+        patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-app-icons.patch"
+        pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(
+            encoding="utf-8"
+        )
+        self.assertTrue(
+            patch_path.is_file(), "packages/wayfire/scale-app-icons.patch is missing"
+        )
+        digest = hashlib.blake2b(patch_path.read_bytes()).hexdigest()
+        self.assertIn("'scale-app-icons.patch'", pkgbuild_text)
+        self.assertIn(f"'{digest}'", pkgbuild_text)
+        self.assertIn('patch -Np1 -i "${srcdir}/scale-app-icons.patch"', pkgbuild_text)
+        self.assertIn("'librsvg'", pkgbuild_text)
+        self.assertIn("'gdk-pixbuf2'", pkgbuild_text)
+
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn('name="show_app_icon"', patch_text)
+        self.assertIn("compute_icon_badge_metrics", patch_text)
+        self.assertIn("ensure_badge_texture", patch_text)
+        self.assertIn("scale_app_icon_cache_t", patch_text)
+        self.assertIn("view_app_id_changed_signal", patch_text)
+        self.assertIn("scale-app-icon-test", patch_text)
 
     def test_wayfire_pkgbuild_wires_scale_mosaic_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-mosaic.patch"

@@ -3,13 +3,14 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.82
+pkgrel=1.83
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
 license=('MIT')
 depends=(
   'cairo'
+  'gdk-pixbuf2'
   'glib2'
   'glibc'
   'libevdev'
@@ -19,6 +20,7 @@ depends=(
   'libinput'
   'libjpeg-turbo'
   'libpng'
+  'librsvg'
   'libstdc++'
   'libxcb'
   'libxkbcommon'
@@ -81,6 +83,7 @@ source=(
   'vswitch-ipc-during-scale.patch'
   'ipc-buffered-write.patch'
   'switcher-mutual-cancel.patch'
+  'scale-app-icons.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -119,6 +122,7 @@ b2sums=(
   'a0c9fbaad8a5d7022c9d9c810af351b5fcc62abd830b778a56eb9f8b2fa4ba3d56b93fb189c2430f5092635141052eedddab87495364917e02167feb36fe9adf'
   'c08e1779e63225123ef91210d39828880109cb2fea9e27e264ba0be04bc48d6d03cd46b97cac32baf94570e758dc7eb18c799f9bbeb163de63b06c68752dd348'
   '21ea782e22a152692d84de33530fb3b46a2f0f7b4e999e5a6ce5838b48716eb7f51ca2f954bbc8f56ec406d2e31f0cb937b28ec65a4714819599043ca08dc125'
+  'd85a9030299c884ff5a38ffeecf51369d4ce895b2fe7693e8c4d567644f368a89626ce90fa1e7ea75a6356ed67a5d5d3171d705cfb0b4ab023eaffac8a74bc4a'
 )
 
 prepare() {
@@ -224,6 +228,9 @@ prepare() {
 
   # Allow scale (Super+Tab), expo (Super+Esc), and configured switcher commands (Alt+Tab) to cancel each other cleanly
   patch -Np1 -i "${srcdir}/switcher-mutual-cancel.patch"
+
+  # Show resolved Freedesktop app icons in the top-left corner of every window in scale overview (both unhovered and hovered)
+  patch -Np1 -i "${srcdir}/scale-app-icons.patch"
 }
 
 build() {
