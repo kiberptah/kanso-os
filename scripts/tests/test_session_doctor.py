@@ -134,6 +134,104 @@ class DoctorTests(unittest.TestCase):
         fixture.write_text("32 1 0:96 / /tmp/a\\040b rw - fuse.portal portal rw\n")
         self.assertEqual(doctor.mount_table(fixture), {"/tmp/a b": ("fuse.portal", "0:96")})
 
+    def test_desktop_entry_name_and_stale_notification_formatting(self):
+        apps_dir = self.runtime / "apps"
+        apps_dir.mkdir()
+        (apps_dir / "org.telegram.desktop.desktop").write_text(
+            "[Desktop Entry]\nName[ru]=Телеграм\nName=Telegram\n\n"
+            "[Desktop Action quit]\nName=Quit Telegram\n",
+            encoding="utf-8",
+        )
+        (apps_dir / "com.google.Chrome.desktop").write_text(
+            "[Desktop Entry]\nName=Google Chrome\n",
+            encoding="utf-8",
+        )
+        (apps_dir / "org.example.Control.desktop").write_text(
+            "[Desktop Entry]\nName=Bad\x07Name\n",
+            encoding="utf-8",
+        )
+
+        self.assertEqual(doctor.desktop_entry_name("org.telegram.desktop", [apps_dir]), "Telegram")
+        self.assertEqual(doctor.desktop_entry_name("com.google.Chrome", [apps_dir]), "Google Chrome")
+        self.assertEqual(doctor.desktop_entry_name("org.example.Control", [apps_dir]), "org.example.Control")
+        self.assertEqual(doctor.desktop_entry_name("org.missing.App", [apps_dir]), "org.missing.App")
+        self.assertEqual(doctor.desktop_entry_name("../etc/passwd", [apps_dir]), "../etc/passwd")
+
+        summary_one, body_one = doctor.format_stale_flatpak_notification(["org.telegram.desktop"], [apps_dir])
+        self.assertEqual(summary_one, "Reopen Telegram for file access")
+        self.assertIn("Telegram", body_one)
+        self.assertIn("Quit and reopen", body_one)
+
+        summary_two, body_two = doctor.format_stale_flatpak_notification(
+            ["com.google.Chrome", "org.telegram.desktop"], [apps_dir]
+        )
+        self.assertEqual(summary_two, "Reopen apps for file access")
+        self.assertIn("Google Chrome, Telegram", body_two)
+
+        _, body_many = doctor.format_stale_flatpak_notification(
+            ["a.App", "b.App", "c.App", "d.App", "e.App"], [apps_dir]
+        )
+        self.assertIn("a.App, b.App, c.App, and 2 more", body_many)
+
+    def test_notify_stale_flatpaks_skips_when_no_flatpaks_or_mounts_match(self):
+        with patch.object(doctor, "flatpak_instances", return_value=[]), \
+             patch.object(doctor, "mount_table") as mounts, \
+             patch.object(doctor, "send_notification") as notify:
+            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), [])
+            mounts.assert_not_called()
+            notify.assert_not_called()
+
+        with patch.object(doctor, "flatpak_instances", return_value=[("org.telegram.desktop", "100")]), \
+             patch.object(doctor, "mount_table", side_effect=[
+                 {str(self.doc): ("fuse.portal", "0:67")},
+                 {"/run/flatpak/doc": ("fuse.portal", "0:67")},
+             ]), \
+             patch.object(doctor, "directory_device", return_value="0:67"), \
+             patch.object(doctor, "send_notification") as notify:
+            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), [])
+            notify.assert_not_called()
+
+    def test_notify_stale_flatpaks_waits_for_portal_mount_and_notifies_once(self):
+        with patch.object(doctor, "flatpak_instances", return_value=[
+                ("org.telegram.desktop", "101"),
+                ("com.google.Chrome", "102"),
+                ("com.discordapp.Discord", "103"),
+             ]), \
+             patch.object(doctor, "mount_table", side_effect=[
+                 {},  # First poll before xdg-document-portal finishes mounting FUSE
+                 {str(self.doc): ("fuse.portal", "0:67")},
+                 {"/run/flatpak/doc": ("fuse.portal", "0:96")},
+                 {"/run/flatpak/doc": ("fuse.portal", "0:96")},
+                 {"/run/flatpak/doc": ("fuse.portal", "0:67")},
+             ]), \
+             patch.object(doctor, "directory_device", return_value="0:67"), \
+             patch.object(doctor, "desktop_entry_name", side_effect=lambda app, *_: {
+                 "org.telegram.desktop": "Telegram",
+                 "com.google.Chrome": "Google Chrome",
+             }.get(app, app)), \
+             patch.object(doctor, "send_notification", return_value=True) as notify, \
+             patch.object(doctor.time, "sleep"):
+            stale = doctor.notify_stale_flatpaks(self.runtime, wait_seconds=1.0)
+            self.assertEqual(stale, ["com.google.Chrome", "org.telegram.desktop"])
+            notify.assert_called_once()
+            summary, body = notify.call_args.args
+            self.assertEqual(summary, "Reopen apps for file access")
+            self.assertIn("Google Chrome, Telegram", body)
+
+    def test_send_notification_never_autostarts_daemon(self):
+        with patch.object(doctor, "command", return_value="u 1\n") as call:
+            self.assertTrue(doctor.send_notification("Title", "Body"))
+            self.assertIn("--auto-start=no", call.call_args.args)
+            self.assertIn("org.freedesktop.Notifications", call.call_args.args)
+
+    def test_document_portal_dropin_wires_stale_flatpak_notification(self):
+        dropin = ROOT / "configs/etc/systemd/user/xdg-document-portal.service.d/kanso-notify-stale-flatpaks.conf"
+        self.assertTrue(dropin.is_file())
+        text = dropin.read_text(encoding="utf-8")
+        self.assertIn("ExecStartPost=-/usr/bin/kanso-doctor --notify-stale-flatpaks", text)
+        pkgbuild = (ROOT / "packages/kanso-desktop-config/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("xdg-document-portal.service.d/kanso-notify-stale-flatpaks.conf", pkgbuild)
+
 
 if __name__ == "__main__":
     unittest.main()

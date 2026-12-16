@@ -197,6 +197,136 @@ def flatpak_instances() -> list[tuple[str, str]]:
     return result
 
 
+def stale_flatpak_apps(runtime: Path, table: dict[str, tuple[str, str]] | None = None) -> list[str]:
+    if table is None:
+        table = mount_table()
+    current = table.get(str(runtime / "doc"))
+    older = set()
+    for app, pid in flatpak_instances():
+        try:
+            bound = mount_table(Path("/proc") / pid / "mountinfo").get("/run/flatpak/doc")
+        except OSError:
+            continue
+        if bound and bound[0] == "fuse.portal" and bound != current:
+            older.add(app)
+    return sorted(older)
+
+
+def desktop_entry_name(app_id: str, search_dirs: list[Path] | None = None) -> str:
+    if not app_id or "/" in app_id or "\\" in app_id or ".." in app_id:
+        return app_id
+    if search_dirs is None:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+        search_dirs = [
+            data_home / "flatpak/exports/share/applications",
+            Path("/var/lib/flatpak/exports/share/applications"),
+            Path("/usr/share/applications"),
+        ]
+    filename = f"{app_id}.desktop"
+    for directory in search_dirs:
+        candidate = directory / filename
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        in_entry = False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_entry = line == "[Desktop Entry]"
+                continue
+            if not in_entry or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() != "Name":
+                continue
+            name = value.strip()
+            if name and len(name) <= 80 and all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in name):
+                return name
+            break
+    return app_id
+
+
+def format_stale_flatpak_notification(apps: list[str], search_dirs: list[Path] | None = None) -> tuple[str, str]:
+    labels = []
+    seen = set()
+    for app in apps:
+        label = desktop_entry_name(app, search_dirs)
+        if label not in seen:
+            seen.add(label)
+            labels.append(label)
+    if len(labels) == 1:
+        name = labels[0]
+        return (
+            f"Reopen {name} for file access",
+            f"The document portal restarted while {name} was running. "
+            "Quit and reopen it so drag-and-drop and file dialogs work.",
+        )
+    if len(labels) <= 4:
+        joined = ", ".join(labels)
+    else:
+        joined = f"{', '.join(labels[:3])}, and {len(labels) - 3} more"
+    return (
+        "Reopen apps for file access",
+        f"The document portal restarted while {joined} were running. "
+        "Quit and reopen them so drag-and-drop and file dialogs work.",
+    )
+
+
+def send_notification(summary: str, body: str) -> bool:
+    try:
+        command(
+            "busctl", "--user", "--timeout=2s", "--auto-start=no", "call",
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications", "Notify",
+            "susssasa{sv}i",
+            "Kanso OS", "0", "dialog-warning", summary, body,
+            "0",
+            "2", "urgency", "y", "1", "category", "s", "transfer.error",
+            "10000",
+            timeout=2.5,
+        )
+        return True
+    except ERRORS:
+        return False
+
+
+def notify_stale_flatpaks(runtime: Path, *, wait_seconds: float = 2.0) -> list[str]:
+    try:
+        instances = flatpak_instances()
+    except ERRORS:
+        return []
+    if not instances:
+        return []
+    # xdg-document-portal acquires its D-Bus name before finishing FUSE mount setup.
+    # Wait briefly for the live fuse.portal mount to settle before comparing devices.
+    doc_path = runtime / "doc"
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    table: dict[str, tuple[str, str]] = {}
+    while True:
+        try:
+            table = mount_table()
+            current = table.get(str(doc_path))
+            if current and current[0] == "fuse.portal" and directory_device(doc_path / "by-app") == current[1]:
+                break
+        except ERRORS:
+            pass
+        if time.monotonic() >= deadline:
+            return []
+        time.sleep(0.05)
+    try:
+        stale = stale_flatpak_apps(runtime, table)
+    except ERRORS:
+        return []
+    if not stale:
+        return []
+    summary, body = format_stale_flatpak_notification(stale)
+    send_notification(summary, body)
+    return stale
+
+
 def other_mounts(runtime: Path, table: dict) -> list[Check]:
     results = []
     for name, (kind, device) in table.items():
@@ -211,16 +341,7 @@ def other_mounts(runtime: Path, table: dict) -> list[Check]:
     # Old sandboxes retain references across a portal restart. Report app IDs
     # only, never restart an app or inspect documents in the sandbox.
     try:
-        current = table.get(str(runtime / "doc"))
-        older = set()
-        for app, pid in flatpak_instances():
-            try:
-                bound = mount_table(Path("/proc") / pid / "mountinfo").get("/run/flatpak/doc")
-            except OSError:
-                continue
-            if bound and bound[0] == "fuse.portal" and bound != current:
-                older.add(app)
-        for app in sorted(older):
+        for app in stale_flatpak_apps(runtime, table):
             results.append(Check(app, "warning", "Older document mount. Reopen when convenient."))
     except ERRORS:
         results.append(Check("flatpak", "warning", "Cannot inspect running sandboxes"))
@@ -306,8 +427,17 @@ def main() -> int:
     mode.add_argument("--fix", action="store_true", help="retry confirmed safe repairs once")
     mode.add_argument("--check-portal", action="store_true",
                       help="activate and verify only the document portal without restarting it")
+    mode.add_argument("--notify-stale-flatpaks", action="store_true",
+                      help="notify when running Flatpaks still hold an older document portal mount")
     args = parser.parse_args()
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    if args.notify_stale_flatpaks:
+        stale = notify_stale_flatpaks(runtime)
+        if args.json:
+            print(json.dumps({"ok": True, "notified": stale}))
+        elif stale:
+            print("Notified stale document mounts: " + ", ".join(stale))
+        return 0
     actions = []
     try:
         checks = [portal_check(runtime, activate=True)] if args.check_portal else inspect(runtime)

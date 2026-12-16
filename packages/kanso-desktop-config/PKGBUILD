@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=204
+pkgrel=205
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -195,6 +195,8 @@ EOF
     "${pkgdir}/etc/systemd/user/oo7-portal.service"
   install -Dm644 "${src}/etc/systemd/user/oo7-daemon.service.d/kanso.conf" \
     "${pkgdir}/usr/lib/systemd/user/oo7-daemon.service.d/kanso.conf"
+  install -Dm644 "${src}/etc/systemd/user/xdg-document-portal.service.d/kanso-notify-stale-flatpaks.conf" \
+    "${pkgdir}/usr/lib/systemd/user/xdg-document-portal.service.d/kanso-notify-stale-flatpaks.conf"
   install -Dm644 "${src}/etc/systemd/user/kanso-desktop-activation-sync.path" \
     "${pkgdir}/usr/lib/systemd/user/kanso-desktop-activation-sync.path"
   install -Dm644 "${src}/etc/systemd/user/kanso-desktop-activation-sync.service" \

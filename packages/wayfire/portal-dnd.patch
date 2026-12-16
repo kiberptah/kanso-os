@@ -15,10 +15,10 @@ index 26547b84..99a0e810 100644
  wlroots_base_version = '0.20'
 diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
 new file mode 100644
-index 00000000..ae2f0dec
+index 00000000..b8514a45
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -0,0 +1,1968 @@
+@@ -0,0 +1,2345 @@
 +#include "portal-dnd.hpp"
 +
 +#include <atomic>
@@ -34,6 +34,7 @@ index 00000000..ae2f0dec
 +#include <signal.h>
 +#include <string>
 +#include <sys/stat.h>
++#include <sys/sysmacros.h>
 +#include <thread>
 +#include <type_traits>
 +#include <unistd.h>
@@ -55,18 +56,22 @@ index 00000000..ae2f0dec
 +{
 +namespace
 +{
-+constexpr std::size_t MAX_INFO_FILE_BYTES   = 64 * 1024;
-+constexpr std::size_t MAX_REWRITE_BYTES     = 1024 * 1024;
-+constexpr std::size_t MAX_FDS_PER_BATCH     = 64;
-+constexpr int MAX_CONCURRENT_RELAYS         = 8;
-+constexpr int PIPE_IO_TIMEOUT_MS            = 5000;
-+constexpr uint64_t PORTAL_DBUS_TIMEOUT_USEC = 5ULL * 1000ULL * 1000ULL;
++constexpr std::size_t MAX_INFO_FILE_BYTES       = 64 * 1024;
++constexpr std::size_t MAX_MOUNTINFO_BYTES       = 512 * 1024;
++constexpr std::size_t MAX_REWRITE_BYTES         = 1024 * 1024;
++constexpr std::size_t MAX_FDS_PER_BATCH         = 64;
++constexpr int MAX_CONCURRENT_RELAYS             = 8;
++constexpr int PIPE_IO_TIMEOUT_MS                = 5000;
++constexpr uint64_t PORTAL_DBUS_TIMEOUT_USEC     = 5ULL * 1000ULL * 1000ULL;
++constexpr uint64_t NOTIFY_DBUS_TIMEOUT_USEC     = 2ULL * 1000ULL * 1000ULL;
++constexpr uint64_t STALE_NOTIFY_COOLDOWN_MS     = 60000ULL;
 +
 +constexpr uint32_t DOC_PORTAL_FLAG_REUSE_EXISTING   = 1u;
 +constexpr uint32_t DOC_PORTAL_FLAG_AS_NEEDED_BY_APP = 4u;
 +constexpr uint32_t DOC_PORTAL_FLAG_EXPORT_DIRECTORY = 8u;
 +
 +std::atomic<int> g_active_relays{0};
++stale_mount_notify_limiter_t g_stale_notify_limiter;
 +
 +struct receive_logger_state_t
 +{
@@ -223,11 +228,11 @@ index 00000000..ae2f0dec
 +    return {};
 +}
 +
-+std::string resolve_flatpak_app_id_impl(struct wl_client *client)
++pid_t get_wl_client_pid(struct wl_client *client)
 +{
 +    if (!client)
 +    {
-+        return {};
++        return 0;
 +    }
 +
 +    pid_t pid = 0;
@@ -235,6 +240,17 @@ index 00000000..ae2f0dec
 +    gid_t gid = 0;
 +    wl_client_get_credentials(client, &pid, &uid, &gid);
 +    if ((pid <= 0) || (uid != geteuid()))
++    {
++        return 0;
++    }
++
++    return pid;
++}
++
++std::string resolve_flatpak_app_id_impl(struct wl_client *client)
++{
++    const pid_t pid = get_wl_client_pid(client);
++    if (pid <= 0)
 +    {
 +        return {};
 +    }
@@ -805,6 +821,331 @@ index 00000000..ae2f0dec
 +    {}
 +}
 +
++#ifdef HAVE_LIBSYSTEMD
++uint64_t monotonic_now_ms()
++{
++    const auto now = std::chrono::steady_clock::now().time_since_epoch();
++    return static_cast<uint64_t>(
++        std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
++}
++
++std::string resolve_flatpak_display_name(const std::string& app_id)
++{
++    if (!is_valid_flatpak_app_id(app_id))
++    {
++        return {};
++    }
++
++    std::vector<std::string> search_dirs;
++    if (const char *xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && (xdg_data[0] == '/'))
++    {
++        search_dirs.push_back(std::string(xdg_data) + "/flatpak/exports/share/applications");
++    } else if (const char *home = std::getenv("HOME"); home && (home[0] == '/'))
++    {
++        search_dirs.push_back(
++            std::string(home) + "/.local/share/flatpak/exports/share/applications");
++    }
++
++    search_dirs.emplace_back("/var/lib/flatpak/exports/share/applications");
++    search_dirs.emplace_back("/usr/share/applications");
++
++    const std::string filename = app_id + ".desktop";
++    for (const auto& dir : search_dirs)
++    {
++        const std::string text = read_small_file(dir + "/" + filename, MAX_INFO_FILE_BYTES);
++        if (text.empty())
++        {
++            continue;
++        }
++
++        if (std::string name = parse_desktop_entry_name(text); !name.empty())
++        {
++            return name;
++        }
++    }
++
++    return {};
++}
++
++std::string query_live_host_doc_device(sd_bus *bus)
++{
++    std::string mountpoint;
++    if (const char *rt = std::getenv("XDG_RUNTIME_DIR"); rt && (rt[0] == '/'))
++    {
++        mountpoint = normalize_canonical_path(std::string(rt) + "/doc");
++    }
++
++    const std::string host_mountinfo = read_small_file("/proc/self/mountinfo", MAX_MOUNTINFO_BYTES);
++    if (host_mountinfo.empty())
++    {
++        return {};
++    }
++
++    std::optional<std::string> host_dev;
++    if (!mountpoint.empty())
++    {
++        host_dev = parse_mountinfo_device_for_target(host_mountinfo, mountpoint, "fuse.portal");
++    }
++
++    if (!host_dev && bus)
++    {
++        mountpoint = normalize_canonical_path(query_document_portal_mountpoint(bus));
++        if (!mountpoint.empty())
++        {
++            host_dev = parse_mountinfo_device_for_target(host_mountinfo, mountpoint, "fuse.portal");
++        }
++    }
++
++    if (!host_dev || mountpoint.empty())
++    {
++        return {};
++    }
++
++    struct stat st{};
++    if (stat(mountpoint.c_str(), &st) != 0)
++    {
++        return {};
++    }
++
++    const std::string stat_dev =
++        std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev));
++    if (stat_dev != *host_dev)
++    {
++        return {};
++    }
++
++    return *host_dev;
++}
++
++void send_stale_mount_notification_sync(
++    sd_bus *bus,
++    const stale_mount_notification_spec_t& spec)
++{
++    if (!bus)
++    {
++        return;
++    }
++
++    sd_bus_message *call  = nullptr;
++    sd_bus_message *reply = nullptr;
++    sd_bus_error error    = SD_BUS_ERROR_NULL;
++
++    int r = sd_bus_message_new_method_call(
++        bus, &call,
++        "org.freedesktop.Notifications",
++        "/org/freedesktop/Notifications",
++        "org.freedesktop.Notifications",
++        "Notify");
++
++    if (r >= 0)
++    {
++        sd_bus_message_set_auto_start(call, 0);
++        const char *app_name       = "Kanso OS";
++        const uint32_t replaces_id = 0;
++        const char *app_icon       = "dialog-warning";
++        r = sd_bus_message_append(
++            call, "susss",
++            app_name,
++            replaces_id,
++            app_icon,
++            spec.summary.c_str(),
++            spec.body.c_str());
++    }
++
++    if (r >= 0)
++    {
++        r = sd_bus_message_open_container(call, 'a', "s");
++        if (r >= 0)
++        {
++            r = sd_bus_message_close_container(call);
++        }
++    }
++
++    if (r >= 0)
++    {
++        r = sd_bus_message_open_container(call, 'a', "{sv}");
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'e', "sv");
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "urgency");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_open_container(call, 'v', "y");
++            }
++
++            const uint8_t urgency = 1;
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 'y', &urgency);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_open_container(call, 'e', "sv");
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "category");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_open_container(call, 'v', "s");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_append_basic(call, 's', "transfer.error");
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++
++            if (r >= 0)
++            {
++                r = sd_bus_message_close_container(call);
++            }
++        }
++
++        if (r >= 0)
++        {
++            r = sd_bus_message_close_container(call);
++        }
++    }
++
++    if (r >= 0)
++    {
++        const int32_t expire_timeout_ms = 10000;
++        r = sd_bus_message_append_basic(call, 'i', &expire_timeout_ms);
++    }
++
++    if (r >= 0)
++    {
++        sd_bus_call(bus, call, NOTIFY_DBUS_TIMEOUT_USEC, &error, &reply);
++    }
++
++    sd_bus_error_free(&error);
++    sd_bus_message_unref(call);
++    sd_bus_message_unref(reply);
++}
++#endif
++
++void notify_if_stale_document_mount(const std::string& target_app_id, pid_t target_pid)
++{
++#ifndef HAVE_LIBSYSTEMD
++    (void)target_app_id;
++    (void)target_pid;
++#else
++    if (target_app_id.empty() || (target_pid <= 0))
++    {
++        return;
++    }
++
++    const std::string proc_mountinfo_path =
++        "/proc/" + std::to_string(target_pid) + "/mountinfo";
++    const std::string sandbox_mountinfo = read_small_file(proc_mountinfo_path, MAX_MOUNTINFO_BYTES);
++    if (sandbox_mountinfo.empty())
++    {
++        return;
++    }
++
++    const auto sandbox_dev = parse_mountinfo_device_for_target(
++        sandbox_mountinfo, "/run/flatpak/doc", "fuse.portal");
++    if (!sandbox_dev)
++    {
++        return;
++    }
++
++    sd_bus *bus = nullptr;
++    std::string host_dev = query_live_host_doc_device(nullptr);
++    if (host_dev.empty())
++    {
++        if ((sd_bus_open_user(&bus) < 0) || !bus)
++        {
++            return;
++        }
++
++        sd_bus_set_method_call_timeout(bus, NOTIFY_DBUS_TIMEOUT_USEC);
++        host_dev = query_live_host_doc_device(bus);
++    }
++
++    if (!is_sandbox_document_mount_stale(sandbox_mountinfo, host_dev))
++    {
++        if (bus)
++        {
++            sd_bus_unref(bus);
++        }
++
++        return;
++    }
++
++    LOGW("portal-dnd: target ", target_app_id, " (pid ", target_pid,
++        ") has an outdated /run/flatpak/doc mount (", *sandbox_dev, " != ", host_dev,
++        "); quit and reopen the app to restore file transfers");
++
++    if (!g_stale_notify_limiter.should_notify(
++        static_cast<int64_t>(target_pid), target_app_id, monotonic_now_ms(),
++        STALE_NOTIFY_COOLDOWN_MS))
++    {
++        if (bus)
++        {
++            sd_bus_unref(bus);
++        }
++
++        return;
++    }
++
++    if (!bus)
++    {
++        if ((sd_bus_open_user(&bus) < 0) || !bus)
++        {
++            return;
++        }
++
++        sd_bus_set_method_call_timeout(bus, NOTIFY_DBUS_TIMEOUT_USEC);
++    }
++
++    const std::string display_name = resolve_flatpak_display_name(target_app_id);
++    const auto spec = build_stale_mount_notification(display_name, target_app_id);
++    send_stale_mount_notification_sync(bus, spec);
++    sd_bus_unref(bus);
++#endif
++}
++
++void spawn_notify_if_stale_document_mount(std::string app_id, pid_t pid)
++{
++    if (app_id.empty() || (pid <= 0))
++    {
++        return;
++    }
++
++    try
++    {
++        std::thread([app = std::move(app_id), pid] ()
++        {
++            notify_if_stale_document_mount(app, pid);
++        }).detach();
++    } catch (...)
++    {}
++}
++
 +bool write_all_with_timeout(int fd, const char *data, std::size_t len, int timeout_ms)
 +{
 +    const auto deadline = std::chrono::steady_clock::now() +
@@ -867,6 +1208,7 @@ index 00000000..ae2f0dec
 +    int dst_write_fd,
 +    std::string mime_type,
 +    std::string target_app_id,
++    pid_t target_pid,
 +    std::string source_app_id,
 +    portal_export_mode_t mode,
 +    std::shared_ptr<hover_grant_session_t> hover_session)
@@ -999,8 +1341,9 @@ index 00000000..ae2f0dec
 +            return;
 +        }
 +
-+        const std::string hostname = get_local_hostname();
-+        bool revoked_in_flight     = false;
++        const std::string hostname    = get_local_hostname();
++        bool revoked_in_flight        = false;
++        bool should_check_stale_mount = false;
 +
 +        const std::string rewritten = rewrite_uri_payload(
 +            mime_type,
@@ -1023,7 +1366,12 @@ index 00000000..ae2f0dec
 +                {
 +                    grant_write_permissions_via_document_portal(
 +                        target_app_id, upgradable_doc_ids(exported.created_docs));
++                    should_check_stale_mount = true;
 +                }
++            } else if ((mode == portal_export_mode_t::COMMITTED_RW) &&
++                       !exported.created_docs.empty())
++            {
++                should_check_stale_mount = true;
 +            }
 +
 +            return std::move(exported.rewritten_paths);
@@ -1032,6 +1380,13 @@ index 00000000..ae2f0dec
 +        const std::string& to_send = revoked_in_flight ? payload : rewritten;
 +        write_all_with_timeout(dst_write_fd, to_send.data(), to_send.size(),
 +            PIPE_IO_TIMEOUT_MS);
++        close(dst_write_fd);
++        if (should_check_stale_mount && (target_pid > 0))
++        {
++            notify_if_stale_document_mount(target_app_id, target_pid);
++        }
++
++        return;
 +    }
 +
 +    close(dst_write_fd);
@@ -1047,7 +1402,9 @@ index 00000000..ae2f0dec
 +    bool dropped = false;
 +    std::string source_app_id;
 +    std::string focus_app_id;
++    pid_t focus_pid = 0;
 +    std::string drop_app_id;
++    pid_t drop_pid = 0;
 +    std::shared_ptr<hover_grant_session_t> hover_session;
 +
 +    wf::wl_listener_wrapper orig_destroy;
@@ -1151,15 +1508,18 @@ index 00000000..ae2f0dec
 +    }
 +
 +    std::string target_app_id;
++    pid_t target_pid = 0;
 +    std::shared_ptr<hover_grant_session_t> hover_session;
 +    if (state->is_drag)
 +    {
 +        if (state->dropped)
 +        {
 +            target_app_id = state->drop_app_id;
++            target_pid    = state->drop_pid;
 +        } else
 +        {
 +            target_app_id = state->focus_app_id;
++            target_pid    = state->focus_pid;
 +            hover_session = state->hover_session;
 +        }
 +    } else if (receive_client)
@@ -1169,6 +1529,7 @@ index 00000000..ae2f0dec
 +        // wlr-data-control / ext-data-control / XWayland transfers do not
 +        // populate the slot and bypass portal rewriting cleanly.
 +        target_app_id = resolve_flatpak_app_id_impl(receive_client);
++        target_pid    = get_wl_client_pid(receive_client);
 +    }
 +
 +    const auto mode = decide_portal_export_mode(
@@ -1214,6 +1575,7 @@ index 00000000..ae2f0dec
 +            dst_fd,
 +            std::string(mime_type),
 +            std::move(target_app_id),
++            target_pid,
 +            std::move(source_app_id),
 +            mode,
 +            std::move(hover_session)).detach();
@@ -1831,9 +2193,11 @@ index 00000000..ae2f0dec
 +
 +        auto *d = static_cast<struct wlr_drag*>(data);
 +        std::string new_app_id;
++        pid_t new_pid = 0;
 +        if (d && d->focus_client)
 +        {
 +            new_app_id = resolve_flatpak_app_id_impl(d->focus_client->client);
++            new_pid    = get_wl_client_pid(d->focus_client->client);
 +        }
 +
 +        // Moving across subsurfaces / drop overlays of the same Flatpak app
@@ -1841,11 +2205,13 @@ index 00000000..ae2f0dec
 +        if (st->hover_session && (st->hover_session->app_id == new_app_id))
 +        {
 +            st->focus_app_id = std::move(new_app_id);
++            st->focus_pid    = new_pid;
 +            return;
 +        }
 +
 +        revoke_active_hover_session(st);
 +        st->focus_app_id = new_app_id;
++        st->focus_pid    = new_pid;
 +
 +        if (decide_portal_export_mode(true, false, st->source_app_id, new_app_id) ==
 +            portal_export_mode_t::HOVER_PROVISIONAL_RO)
@@ -1862,18 +2228,23 @@ index 00000000..ae2f0dec
 +        st->dropped = true;
 +
 +        std::string drop_app;
++        pid_t drop_pid = 0;
 +        if (ev && ev->drag && ev->drag->focus_client)
 +        {
 +            drop_app = resolve_flatpak_app_id_impl(ev->drag->focus_client->client);
++            drop_pid = get_wl_client_pid(ev->drag->focus_client->client);
 +        } else
 +        {
 +            drop_app = st->focus_app_id;
++            drop_pid = st->focus_pid;
 +        }
 +
++        bool notify_stale = false;
 +        if (st->hover_session)
 +        {
 +            if (st->hover_session->app_id == drop_app)
 +            {
++                notify_stale = st->hover_session->has_exported_docs();
 +                auto to_upgrade = st->hover_session->commit_on_drop();
 +                spawn_grant_write(drop_app, std::move(to_upgrade));
 +            } else
@@ -1885,7 +2256,13 @@ index 00000000..ae2f0dec
 +            st->hover_session.reset();
 +        }
 +
++        if (notify_stale && !drop_app.empty() && (drop_pid > 0))
++        {
++            spawn_notify_if_stale_document_mount(drop_app, drop_pid);
++        }
++
 +        st->drop_app_id = std::move(drop_app);
++        st->drop_pid    = drop_pid;
 +    });
 +    state->drag_drop.connect(&drag->events.drop);
 +
@@ -1989,10 +2366,10 @@ index 00000000..ae2f0dec
 +} // namespace wf
 diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
 new file mode 100644
-index 00000000..04576a14
+index 00000000..0e79e2fb
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -0,0 +1,1293 @@
+@@ -0,0 +1,1649 @@
 +#ifndef WF_SEAT_PORTAL_DND_HPP
 +#define WF_SEAT_PORTAL_DND_HPP
 +
@@ -2161,8 +2538,9 @@ index 00000000..04576a14
 +{
 +    std::string app_id;
 +    std::mutex mutex;
-+    bool active    = true;
-+    bool committed = false;
++    bool active       = true;
++    bool committed    = false;
++    bool exported_any = false;
 +    std::vector<portal_created_doc_t> pending_docs;
 +
 +    explicit hover_grant_session_t(std::string target_app_id) :
@@ -2172,8 +2550,15 @@ index 00000000..04576a14
 +    hover_record_action_t record_exported_docs(const std::vector<portal_created_doc_t>& docs)
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
++        const bool has_doc = std::any_of(docs.begin(), docs.end(),
++            [] (const portal_created_doc_t& doc) { return !doc.doc_id.empty(); });
 +        if (committed)
 +        {
++            if (has_doc)
++            {
++                exported_any = true;
++            }
++
 +            return hover_record_action_t::UPGRADE_NOW;
 +        }
 +
@@ -2186,11 +2571,22 @@ index 00000000..04576a14
 +        {
 +            if (!doc.doc_id.empty())
 +            {
++                exported_any = true;
 +                pending_docs.push_back(doc);
 +            }
 +        }
 +
 +        return hover_record_action_t::KEEP_PENDING;
++    }
++
++    /**
++     * Return true if at least one document-portal entry was recorded during
++     * this hover session.
++     */
++    bool has_exported_docs()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return exported_any;
 +    }
 +
 +    /**
@@ -3206,6 +3602,343 @@ index 00000000..04576a14
 +}
 +
 +/**
++ * Decode Linux `/proc/<pid>/mountinfo` octal path escapes (e.g. `\040` -> space).
++ */
++inline std::string decode_mountinfo_path(std::string_view raw)
++{
++    std::string out;
++    out.reserve(raw.size());
++
++    for (std::size_t i = 0; i < raw.size(); ++i)
++    {
++        if ((raw[i] == '\\') && (i + 3 < raw.size()) &&
++            (raw[i + 1] >= '0') && (raw[i + 1] <= '7') &&
++            (raw[i + 2] >= '0') && (raw[i + 2] <= '7') &&
++            (raw[i + 3] >= '0') && (raw[i + 3] <= '7'))
++        {
++            const unsigned int val =
++                static_cast<unsigned int>((raw[i + 1] - '0') * 64 +
++                    (raw[i + 2] - '0') * 8 +
++                    (raw[i + 3] - '0'));
++            out.push_back(static_cast<char>(val & 0xFFu));
++            i += 3;
++        } else
++        {
++            out.push_back(raw[i]);
++        }
++    }
++
++    return out;
++}
++
++/**
++ * Parse `/proc/<pid>/mountinfo` text and return the `<major>:<minor>` device ID
++ * of the topmost mount at `target_path` if its filesystem type equals
++ * `expected_fs_type` (default `"fuse.portal"`).
++ */
++inline std::optional<std::string> parse_mountinfo_device_for_target(
++    std::string_view mountinfo_text,
++    std::string_view target_path,
++    std::string_view expected_fs_type = "fuse.portal")
++{
++    const std::string want_target = normalize_canonical_path(target_path);
++    if (want_target.empty() || expected_fs_type.empty())
++    {
++        return std::nullopt;
++    }
++
++    bool found = false;
++    std::string last_dev;
++    std::string last_fs_type;
++
++    std::size_t pos = 0;
++    while (pos < mountinfo_text.size())
++    {
++        std::size_t end = mountinfo_text.find('\n', pos);
++        if (end == std::string_view::npos)
++        {
++            end = mountinfo_text.size();
++        }
++
++        std::string_view line = mountinfo_text.substr(pos, end - pos);
++        pos = (end < mountinfo_text.size()) ? (end + 1) : end;
++
++        while (!line.empty() && (line.back() == '\r'))
++        {
++            line.remove_suffix(1);
++        }
++
++        const std::size_t sep = line.find(" - ");
++        if (sep == std::string_view::npos)
++        {
++            continue;
++        }
++
++        std::string_view left  = line.substr(0, sep);
++        std::string_view right = line.substr(sep + 3);
++
++        std::string_view fields[5];
++        std::size_t field_count = 0;
++        std::size_t cur = 0;
++        while ((cur < left.size()) && (field_count < 5))
++        {
++            while ((cur < left.size()) && (left[cur] == ' '))
++            {
++                ++cur;
++            }
++
++            if (cur >= left.size())
++            {
++                break;
++            }
++
++            std::size_t next = left.find(' ', cur);
++            if (next == std::string_view::npos)
++            {
++                next = left.size();
++            }
++
++            fields[field_count++] = left.substr(cur, next - cur);
++            cur = next;
++        }
++
++        if (field_count < 5)
++        {
++            continue;
++        }
++
++        const std::string mount_point = normalize_canonical_path(decode_mountinfo_path(fields[4]));
++        if (mount_point != want_target)
++        {
++            continue;
++        }
++
++        std::size_t rpos = 0;
++        while ((rpos < right.size()) && (right[rpos] == ' '))
++        {
++            ++rpos;
++        }
++
++        std::size_t rend = right.find(' ', rpos);
++        if (rend == std::string_view::npos)
++        {
++            rend = right.size();
++        }
++
++        found        = true;
++        last_dev     = std::string(fields[2]);
++        last_fs_type = std::string(right.substr(rpos, rend - rpos));
++    }
++
++    if (found && (last_fs_type == expected_fs_type) && !last_dev.empty())
++    {
++        return last_dev;
++    }
++
++    return std::nullopt;
++}
++
++/**
++ * Return true if a Flatpak sandbox's `/run/flatpak/doc` `fuse.portal` mount
++ * points at a different FUSE superblock than the live host document portal
++ * (`host_doc_device`).
++ */
++inline bool is_sandbox_document_mount_stale(
++    std::string_view sandbox_mountinfo,
++    std::string_view host_doc_device)
++{
++    if (host_doc_device.empty())
++    {
++        return false;
++    }
++
++    const auto sandbox_dev = parse_mountinfo_device_for_target(
++        sandbox_mountinfo, "/run/flatpak/doc", "fuse.portal");
++    return sandbox_dev.has_value() && (*sandbox_dev != host_doc_device);
++}
++
++/**
++ * Parse the non-localized `[Desktop Entry]` `Name=` field from a `.desktop`
++ * file, returning an empty string if absent or unsafe.
++ */
++inline std::string parse_desktop_entry_name(std::string_view desktop_text)
++{
++    bool in_desktop_entry = false;
++    std::size_t pos = 0;
++
++    while (pos < desktop_text.size())
++    {
++        std::size_t end = desktop_text.find('\n', pos);
++        if (end == std::string_view::npos)
++        {
++            end = desktop_text.size();
++        }
++
++        std::string_view line = desktop_text.substr(pos, end - pos);
++        pos = (end < desktop_text.size()) ? (end + 1) : end;
++
++        while (!line.empty() &&
++               ((line.back() == '\r') || (line.back() == ' ') || (line.back() == '\t')))
++        {
++            line.remove_suffix(1);
++        }
++
++        while (!line.empty() && ((line.front() == ' ') || (line.front() == '\t')))
++        {
++            line.remove_prefix(1);
++        }
++
++        if (line.empty() || (line.front() == '#'))
++        {
++            continue;
++        }
++
++        if ((line.front() == '[') && (line.back() == ']'))
++        {
++            in_desktop_entry = (line == "[Desktop Entry]");
++            continue;
++        }
++
++        if (!in_desktop_entry)
++        {
++            continue;
++        }
++
++        const std::size_t eq = line.find('=');
++        if (eq == std::string_view::npos)
++        {
++            continue;
++        }
++
++        std::string_view key = line.substr(0, eq);
++        while (!key.empty() && ((key.back() == ' ') || (key.back() == '\t')))
++        {
++            key.remove_suffix(1);
++        }
++
++        if (key != "Name")
++        {
++            continue;
++        }
++
++        std::string_view val = line.substr(eq + 1);
++        while (!val.empty() && ((val.front() == ' ') || (val.front() == '\t')))
++        {
++            val.remove_prefix(1);
++        }
++
++        if (val.empty() || (val.size() > 80))
++        {
++            return {};
++        }
++
++        for (unsigned char ch : val)
++        {
++            if ((ch < 0x20) || (ch == 0x7F))
++            {
++                return {};
++            }
++        }
++
++        return std::string(val);
++    }
++
++    return {};
++}
++
++struct stale_mount_notification_spec_t
++{
++    std::string summary;
++    std::string body;
++};
++
++/**
++ * Format the user notification shown when a file drop or paste targets a
++ * Flatpak sandbox pinned to an older document-portal FUSE mount.
++ */
++inline stale_mount_notification_spec_t build_stale_mount_notification(
++    std::string_view display_name,
++    std::string_view app_id)
++{
++    const std::string label = !display_name.empty() ? std::string(display_name) :
++        (!app_id.empty() ? std::string(app_id) : std::string("this app"));
++    return {
++        "Reopen " + label + " to receive files",
++        label + " is using an older document portal mount. "
++                "Quit and reopen it so drag-and-drop and file paste work."
++    };
++}
++
++/**
++ * Thread-safe, bounded per-(pid, app_id) cooldown limiter so repeated file
++ * drops or pastes into a stale Flatpak sandbox do not spam notifications.
++ */
++struct stale_mount_notify_limiter_t
++{
++    static constexpr std::size_t MAX_ENTRIES = 64;
++
++    std::mutex mutex;
++    std::unordered_map<std::string, uint64_t> last_notified_ms;
++
++    bool should_notify(
++        int64_t pid,
++        std::string_view app_id,
++        uint64_t now_ms,
++        uint64_t cooldown_ms = 60000)
++    {
++        if ((pid <= 0) || app_id.empty())
++        {
++            return false;
++        }
++
++        const std::string key = std::to_string(pid) + ":" + std::string(app_id);
++        std::lock_guard<std::mutex> lock(mutex);
++
++        auto it = last_notified_ms.find(key);
++        if ((it != last_notified_ms.end()) &&
++            (now_ms >= it->second) &&
++            ((now_ms - it->second) < cooldown_ms))
++        {
++            return false;
++        }
++
++        if (last_notified_ms.size() >= MAX_ENTRIES)
++        {
++            for (auto cur = last_notified_ms.begin(); cur != last_notified_ms.end();)
++            {
++                if ((now_ms >= cur->second) && ((now_ms - cur->second) >= cooldown_ms))
++                {
++                    cur = last_notified_ms.erase(cur);
++                } else
++                {
++                    ++cur;
++                }
++            }
++
++            if (last_notified_ms.size() >= MAX_ENTRIES)
++            {
++                auto oldest = last_notified_ms.begin();
++                for (auto cur = last_notified_ms.begin(); cur != last_notified_ms.end(); ++cur)
++                {
++                    if (cur->second < oldest->second)
++                    {
++                        oldest = cur;
++                    }
++                }
++
++                if (oldest != last_notified_ms.end())
++                {
++                    last_notified_ms.erase(oldest);
++                }
++            }
++        }
++
++        last_notified_ms[key] = now_ms;
++        return true;
++    }
++};
++
++/**
 + * Export host paths (or incoming document-portal paths) to `target_app_id` via
 + * `org.freedesktop.portal.Documents.AddFull`.
 + *
@@ -3364,10 +4097,10 @@ index 2884e440..96329683 100644
 +test('Portal DnD test', portal_dnd)
 diff --git a/test/misc/portal-dnd-test.cpp b/test/misc/portal-dnd-test.cpp
 new file mode 100644
-index 00000000..68cd1f4c
+index 00000000..96f92c0b
 --- /dev/null
 +++ b/test/misc/portal-dnd-test.cpp
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,676 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -3924,4 +4657,123 @@ index 00000000..68cd1f4c
 +    // Missing fstat identity fails closed
 +    tracker.record_request("wl_data_offer", "receive", client_a, 42, false, 0, 0);
 +    CHECK(tracker.consume_matching(42, false, 0, 0) == nullptr);
++}
++
++TEST_CASE("Mountinfo parsing and stale Flatpak document mount detection")
++{
++    const std::string host_mountinfo =
++        "170 53 0:56 / /run/user/1001 rw,nosuid,nodev - tmpfs tmpfs rw\n"
++        "174 170 0:67 / /run/user/1001/doc rw,nosuid,nodev shared:600 - fuse.portal portal rw\n"
++        "276 170 0:95 / /run/user/1001/my\\040mount rw - fuse.gvfsd-fuse gvfsd-fuse rw\n";
++
++    auto host_dev = parse_mountinfo_device_for_target(host_mountinfo, "/run/user/1001/doc");
++    REQUIRE(host_dev.has_value());
++    CHECK(*host_dev == "0:67");
++
++    auto escaped_dev = parse_mountinfo_device_for_target(
++        host_mountinfo, "/run/user/1001/my mount", "fuse.gvfsd-fuse");
++    REQUIRE(escaped_dev.has_value());
++    CHECK(*escaped_dev == "0:95");
++
++    // Stale Telegram sandbox pinned to old 0:96 superblock
++    const std::string stale_sandbox =
++        "813 687 0:56 /.flatpak/org.telegram.desktop/xdg-run /run/user/1001 rw - tmpfs tmpfs rw\n"
++        "814 687 0:96 /by-app/org.telegram.desktop /run/flatpak/doc rw - fuse.portal portal rw\n";
++    CHECK(is_sandbox_document_mount_stale(stale_sandbox, "0:67"));
++    CHECK_FALSE(is_sandbox_document_mount_stale(stale_sandbox, "0:96"));
++    CHECK_FALSE(is_sandbox_document_mount_stale(stale_sandbox, ""));
++
++    // Healthy sandbox matching live 0:67 mount
++    const std::string healthy_sandbox =
++        "1419 1305 0:67 /by-app/com.discordapp.Discord /run/flatpak/doc rw master:600 - fuse.portal portal rw\n";
++    CHECK_FALSE(is_sandbox_document_mount_stale(healthy_sandbox, "0:67"));
++
++    // Sandbox without /run/flatpak/doc is not flagged
++    const std::string no_doc_sandbox =
++        "813 687 0:56 /.flatpak/app/xdg-run /run/user/1001 rw - tmpfs tmpfs rw\n";
++    CHECK_FALSE(is_sandbox_document_mount_stale(no_doc_sandbox, "0:67"));
++
++    // Stacked mounts: topmost mount wins
++    const std::string stacked_covered =
++        "10 1 0:96 /by-app/a /run/flatpak/doc rw - fuse.portal portal rw\n"
++        "11 10 0:56 / /run/flatpak/doc rw - tmpfs tmpfs rw\n";
++    CHECK_FALSE(parse_mountinfo_device_for_target(stacked_covered, "/run/flatpak/doc").has_value());
++    CHECK_FALSE(is_sandbox_document_mount_stale(stacked_covered, "0:67"));
++
++    const std::string stacked_updated =
++        "10 1 0:96 /by-app/a /run/flatpak/doc rw - fuse.portal portal rw\n"
++        "11 10 0:67 /by-app/a /run/flatpak/doc rw - fuse.portal portal rw\n";
++    CHECK_FALSE(is_sandbox_document_mount_stale(stacked_updated, "0:67"));
++}
++
++TEST_CASE("Desktop entry display name parsing and stale mount notification formatting")
++{
++    const std::string telegram_desktop =
++        "# comment\n"
++        "[Desktop Entry]\n"
++        "Name[ru]=Телеграм\n"
++        "Name=Telegram\n"
++        "\n"
++        "[Desktop Action quit]\n"
++        "Name=Quit Telegram\n";
++    CHECK(parse_desktop_entry_name(telegram_desktop) == "Telegram");
++
++    // Ignores [Desktop Action] when [Desktop Entry] has no Name=
++    const std::string action_only =
++        "[Desktop Action new-window]\n"
++        "Name=New Window\n";
++    CHECK(parse_desktop_entry_name(action_only).empty());
++
++    // Rejects control characters
++    CHECK(parse_desktop_entry_name("[Desktop Entry]\nName=Bad\x07Name\n").empty());
++
++    auto spec = build_stale_mount_notification("Telegram", "org.telegram.desktop");
++    CHECK(spec.summary == "Reopen Telegram to receive files");
++    CHECK(spec.body.find("Telegram") != std::string::npos);
++    CHECK(spec.body.find("Quit and reopen") != std::string::npos);
++
++    auto fallback = build_stale_mount_notification("", "org.telegram.desktop");
++    CHECK(fallback.summary == "Reopen org.telegram.desktop to receive files");
++}
++
++TEST_CASE("Stale mount notification cooldown limiter deduplicates and bounds memory")
++{
++    stale_mount_notify_limiter_t limiter;
++
++    CHECK_FALSE(limiter.should_notify(0, "org.telegram.desktop", 1000));
++    CHECK_FALSE(limiter.should_notify(8316, "", 1000));
++
++    CHECK(limiter.should_notify(8316, "org.telegram.desktop", 1000, 60000));
++    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 30000, 60000));
++    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 60999, 60000));
++    CHECK(limiter.should_notify(8316, "org.telegram.desktop", 61000, 60000));
++
++    // Different PID or app ID notifies independently
++    CHECK(limiter.should_notify(9001, "org.telegram.desktop", 62000, 60000));
++    CHECK(limiter.should_notify(8316, "com.google.Chrome", 62000, 60000));
++
++    // Bounded capacity never grows beyond MAX_ENTRIES
++    for (int i = 0; i < 100; ++i)
++    {
++        CHECK(limiter.should_notify(20000 + i, "org.example.App", 100000 + static_cast<uint64_t>(i),
++            60000));
++    }
++
++    CHECK(limiter.last_notified_ms.size() <= stale_mount_notify_limiter_t::MAX_ENTRIES);
++}
++
++TEST_CASE("Hover grant session tracks whether documents were actually exported")
++{
++    hover_grant_session_t empty_session("org.telegram.desktop");
++    CHECK_FALSE(empty_session.has_exported_docs());
++    CHECK(empty_session.record_exported_docs({{"", true}}) == hover_record_action_t::KEEP_PENDING);
++    CHECK_FALSE(empty_session.has_exported_docs());
++    CHECK(empty_session.commit_on_drop().empty());
++    CHECK_FALSE(empty_session.has_exported_docs());
++
++    hover_grant_session_t ro_session("org.telegram.desktop");
++    CHECK(ro_session.record_exported_docs({{"docRO", false}}) == hover_record_action_t::KEEP_PENDING);
++    CHECK(ro_session.has_exported_docs());
++    CHECK(ro_session.commit_on_drop().empty());
++    CHECK(ro_session.has_exported_docs());
 +}

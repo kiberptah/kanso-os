@@ -50,6 +50,14 @@ an active desktop, leave a healthy portal running until the next session to
 preserve existing file access. New activations immediately use the installed
 binary, including the protection for an older owner without a lock.
 
+If `xdg-document-portal.service` does start or restart while Flatpaks are
+already open, a systemd drop-in runs `kanso-doctor --notify-stale-flatpaks`
+to warn the user which open apps still hold an older document mount and need
+to be quit and reopened. Wayfire's `portal-dnd` bridge also checks the target
+Flatpak's `/run/flatpak/doc` mount device on file drop and paste, sending a
+rate-limited desktop notification instead of letting the app fail silently or
+report an empty file.
+
 ## Exercise changes in isolation
 
 Start the entire desktop test inside the helper. It sets up a temporary
