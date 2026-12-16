@@ -1,0 +1,1 @@
+Aligned Thunar Save dialog search and unfocused typing with Thunar itself: disabled GTK/Exo type-ahead search in Save dialogs and redirected unfocused printable typing to the filename entry (preserving its extension), kept `Ctrl+F` and the toolbar Search toggle for Thunar's native recursive search, and moved the chooser Search button to the right of the path bar beside Preview.

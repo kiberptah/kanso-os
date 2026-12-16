@@ -524,9 +524,9 @@
  
 -  /* determine the order from the preferences */
 -  g_object_get (G_OBJECT (window->preferences), "last-toolbar-items", &tmp, NULL);
-+  /* Keep the chooser toolbar independent of the file manager layout. */
++  /* Keep the chooser toolbar independent, with Search right of the path bar. */
 +  if (window->chooser)
-+    tmp = g_strdup ("open-home:1,back:1,forward:1,search:1,location-bar:1,reload:1,image-preview:1");
++    tmp = g_strdup ("open-home:1,back:1,forward:1,location-bar:1,reload:1,search:1,image-preview:1");
 +  else
 +    g_object_get (G_OBJECT (window->preferences), "last-toolbar-items", &tmp, NULL);
    items = g_strsplit (tmp, ",", -1);
@@ -885,17 +885,3 @@
        /* two cases - file is hidden or not
         * 1. if it is in hidden list but not hidden anymore then add the new file
         * 2. if it is not hidden but has turned hidden hide it */
---- a/thunar/thunar-io-jobs.c
-+++ b/thunar/thunar-io-jobs.c
-@@ -1675,7 +1675,10 @@
-   preferences = thunar_preferences_get ();
- 
-   /* grab a reference of preferences determine the current recursive search mode */
--  g_object_get (G_OBJECT (preferences), "misc-recursive-search", &mode, NULL);
-+  if (g_object_get_data (G_OBJECT (model), "kanso-save") != NULL)
-+    mode = THUNAR_RECURSIVE_SEARCH_NEVER;
-+  else
-+    g_object_get (G_OBJECT (preferences), "misc-recursive-search", &mode, NULL);
-   g_object_get (G_OBJECT (preferences), "last-show-hidden", &show_hidden, NULL);
- 
-   g_object_unref (preferences);

@@ -148,7 +148,7 @@ def check_action_layout(window, search_entry):
     # within the window so compositor placement and scaling do not matter.
     search = bounds(find(window, "Search", Atspi.Role.TOGGLE_BUTTON))
     location = bounds(search_entry)
-    assert search.x + search.width <= location.x, "Search should precede the path"
+    assert location.x + location.width <= search.x, "Search should follow the path"
     create, cancel, confirm = (bounds(find(window, name, Atspi.Role.BUTTON))
                                for name in ("New Folder", "Cancel", "Confirm"))
     assert search.y < create.y == cancel.y == confirm.y, "New Folder belongs in the footer"
@@ -501,17 +501,57 @@ def run():
     assert result["current_filter"] == filters[1], result
     assert not (folder / "Résumé 1.txt").exists()
 
-    # Save names are relative to the displayed folder. A nested result should
-    # never silently turn into a different destination on confirmation.
+    # In Save As, typing outside editable controls edits the filename instead of
+    # opening GTK/Exo type-ahead search, while Ctrl+F and the Search button use
+    # Thunar's own recursive search.
     (child / "other-notes.txt").write_text("Nested")
     handle, window = ask("SaveFile", "Overwrite", current_file=V("ay", os.fsencode(folder / "notes.txt") + b"\0"))
     wait_for("unfiltered view", lambda: find(window, "report.txt"))
-    click(window, "Search", Atspi.Role.TOGGLE_BUTTON)
-    search = wait_for("search entry", lambda: find(window, "Search: ", Atspi.Role.TEXT))
+
+    # Clicking a file row focuses the listing and copies its name; typing
+    # without clicking Name must replace its stem without a type-ahead popup.
+    left_click(window, find(window, "report.txt", Atspi.Role.TABLE_CELL))
+    wait_for("selected file name", lambda: find(window, "report.txt", Atspi.Role.TEXT))
+    for key in ("KEY_D", "KEY_R", "KEY_A", "KEY_F", "KEY_T"):
+        press(key)
+    wait_for("unfocused typing in Details renames file", lambda: find(window, "draft.txt", Atspi.Role.TEXT))
+    assert not popup(window), "Typing without focus must not open type-ahead search"
+
+    # Unfocused typing also renames in Icon view without ExoIconView type-ahead.
+    press("KEY_LEFTCTRL", "KEY_1")
+    icon_pane = wait_for("Icon view", lambda: find(window, "Icon view", Atspi.Role.DIRECTORY_PANE))
+    left_click(window, icon_pane)
+    for key in ("KEY_N", "KEY_O", "KEY_T", "KEY_E", "KEY_S"):
+        press(key)
+    wait_for("unfocused typing in Icon view renames file", lambda: find(window, "notes.txt", Atspi.Role.TEXT))
+    assert not popup(window), "Typing without focus in Icon view must not open type-ahead search"
+    press("KEY_LEFTCTRL", "KEY_2")
+    wait_for("Details view restored", lambda: find(window, "Details view", Atspi.Role.DIRECTORY_PANE))
+
+    # Ctrl+F invokes Thunar's recursive search even while Name has focus, lets
+    # typed characters enter the search bar, and toggles off on a second Ctrl+F.
+    press("KEY_LEFTCTRL", "KEY_F")
+    search = wait_for("Ctrl+F search entry", lambda: find(window, "Search: ", Atspi.Role.TEXT))
     check_action_layout(window, search)
+    for key in ("KEY_N", "KEY_O", "KEY_T", "KEY_E", "KEY_S"):
+        press(key)
+    wait_for("Ctrl+F recursive save search", lambda: (
+        find(window, "notes.txt", Atspi.Role.TABLE_CELL)
+        and find(window, "other-notes.txt", Atspi.Role.TABLE_CELL)
+        and not find(window, "report.txt")
+    ))
+    press("KEY_LEFTCTRL", "KEY_F")
+    wait_for("Ctrl+F closes search", lambda: find(window, "report.txt", Atspi.Role.TABLE_CELL))
+
+    # The toolbar Search toggle button invokes the same recursive search.
+    click(window, "Search", Atspi.Role.TOGGLE_BUTTON)
+    search = wait_for("button search entry", lambda: find(window, "Search: ", Atspi.Role.TEXT))
     assert Atspi.EditableText.set_text_contents(search, "Search: NOTES")
-    wait_for("save search", lambda: find(window, "notes.txt", Atspi.Role.TABLE_CELL) and not find(window, "report.txt"))
-    assert not find(window, "other-notes.txt")
+    wait_for("button recursive save search", lambda: (
+        find(window, "notes.txt", Atspi.Role.TABLE_CELL)
+        and find(window, "other-notes.txt", Atspi.Role.TABLE_CELL)
+        and not find(window, "report.txt")
+    ))
     click(window, "Confirm")
     wait_for("overwrite destination", lambda: find(desktop,
              f"Replacing “{folder / 'notes.txt'}” will overwrite its contents."))

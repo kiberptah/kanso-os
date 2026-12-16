@@ -10,10 +10,11 @@ Bookmark edits and folder color changes in the displayed directory should
 appear while the dialog is open, preserving the typed filename.
 
 The dialog starts with Thunar's view, sort order, hidden-file setting,
-preview visibility and sidebar width. Search sits between Forward and the
-current path. Switch views from the background context menu or with
-Thunar's shortcuts. The toolbar omits the view selector. The bottom row
-groups New Folder, Cancel and the caller's primary action in that order.
+preview visibility and sidebar width. Search sits to the right of the
+current path, next to the preview toggle, matching Thunar's toolbar. Switch
+views from the background context menu or with Thunar's shortcuts. The
+toolbar omits the view selector. The bottom row groups New Folder, Cancel
+and the caller's primary action in that order.
 
 On opening or changing folders, the chooser matches a Thunar tab showing
 that folder. Active tabs take priority over background tabs, and a search
@@ -74,8 +75,13 @@ when resizing at the bottom. Short lists use the space they already have.
   editing and asks before replacement. After navigation, Enter or keypad
   Enter in the listing saves in the displayed folder when nothing is
   selected. Enter opens an explicitly selected folder. Going up a level
-  leaves the previous folder unselected. Search is limited to the displayed
-  folder so that a match always refers to the shown save destination.
+  leaves the previous folder unselected. Typing printable characters while
+  focus is outside editable controls focuses the filename entry, selects
+  its stem to preserve the extension, and edits the filename instead of
+  starting GTK/Exo type-ahead search. Search is invoked via `Ctrl+F` or
+  the toolbar Search button and follows Thunar's own recursive search
+  behavior (opening a matched folder enters it, and overwriting a matched
+  file confirms its full path).
 * `SaveFiles` selects a directory and generates distinct names in request
   order, including for collisions within one batch.
 * In both save modes, a single folder's context menu starts with
@@ -94,8 +100,10 @@ Run `scripts/tests/test-thunar-chooser.py` on Kanso with the installed
 package or pass a built Thunar binary as its only argument. The script
 starts a private session with headless Wayfire, AT-SPI and the real desktop
 portal. It verifies parenting, live Places and highlight updates, filename
-preservation, filters and choices, search, replacement, directory creation,
-multi-selection, batch collisions and independent cancellation. It also
+preservation, unfocused typing to rename without invoking type-ahead search
+in Details and Icon views, filters and choices, `Ctrl+F` and toolbar-button
+recursive search, replacement, directory creation, multi-selection, batch
+collisions and independent cancellation. It also
 checks saving with Enter after folder, Places and breadcrumb navigation,
 exercises the native menus, copies a file into a folder, verifies preview
 placement on maximize and restore, and closes a request during a menu.

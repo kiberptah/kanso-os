@@ -9,6 +9,7 @@
 #include "thunar/thunar-util.h"
 #include "thunar/thunar-window.h"
 
+#include <exo/exo.h>
 #include <libxfce4ui/libxfce4ui.h>
 #include <libxfce4util/libxfce4util.h>
 #include <glib/gstdio.h>
@@ -507,6 +508,22 @@ kanso_chooser_open_view (GtkWidget *window, ThunarFile *directory)
   return g_type_from_name (name);
 }
 
+static void
+disable_typeahead (GtkWidget *widget)
+{
+  if (GTK_IS_TREE_VIEW (widget))
+    gtk_tree_view_set_enable_search (GTK_TREE_VIEW (widget), FALSE);
+  else if (EXO_IS_ICON_VIEW (widget))
+    exo_icon_view_set_enable_search (EXO_ICON_VIEW (widget), FALSE);
+}
+
+static void
+focus_changed (GtkWindow *window, GtkWidget *focus, Chooser *c)
+{
+  if (c->save && focus != NULL)
+    disable_typeahead (focus);
+}
+
 void
 kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view)
 {
@@ -514,6 +531,8 @@ kanso_chooser_prepare_view (GtkWidget *window, GtkWidget *view)
   GObject *model = G_OBJECT (THUNAR_STANDARD_VIEW (view)->model);
   g_object_set_data (model, "kanso-directory", GINT_TO_POINTER (c->directory));
   g_object_set_data (model, "kanso-save", GINT_TO_POINTER (c->save));
+  if (c->save)
+    disable_typeahead (gtk_bin_get_child (GTK_BIN (view)));
   apply_filter (c, THUNAR_STANDARD_VIEW (view));
   g_signal_connect_object (view, "notify::selected-files", G_CALLBACK (selection_changed), window, 0);
 }
@@ -633,6 +652,24 @@ new_folder (Chooser *c)
   gtk_widget_show (dialog);
 }
 
+static void
+select_name_stem (Chooser *c)
+{
+  const char *name = gtk_entry_get_text (GTK_ENTRY (c->name));
+  const char *ext = thunar_util_str_get_extension (name);
+  gtk_editable_select_region (GTK_EDITABLE (c->name), 0,
+                              ext ? g_utf8_pointer_to_offset (name, ext) : -1);
+}
+
+static gboolean
+is_filename_typing_key (const GdkEventKey *event)
+{
+  guint32 ch = gdk_keyval_to_unicode (event->keyval);
+  if (ch != 0)
+    return !g_unichar_iscntrl (ch) && !g_unichar_isspace (ch) && ch != '/';
+  return event->keyval >= GDK_KEY_dead_grave && event->keyval <= GDK_KEY_dead_greek;
+}
+
 static gboolean
 key_pressed (GtkWidget *window, GdkEventKey *event, Chooser *c)
 {
@@ -662,6 +699,20 @@ key_pressed (GtkWidget *window, GdkEventKey *event, Chooser *c)
     {
       new_folder (c);
       return TRUE;
+    }
+  if (c->save && (mods & ~GDK_SHIFT_MASK) == 0 && is_filename_typing_key (event))
+    {
+      /* In Save dialogs, typing outside editable controls edits the filename
+       * instead of starting GTK/Exo type-ahead search; Search uses Ctrl+F or
+       * the toolbar toggle just like Thunar itself. */
+      GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (window));
+      if (focus == NULL || (!GTK_IS_EDITABLE (focus) && !GTK_IS_TEXT_VIEW (focus)))
+        {
+          gtk_widget_grab_focus (c->name);
+          select_name_stem (c);
+          gtk_window_propagate_key_event (GTK_WINDOW (window), event);
+          return TRUE;
+        }
     }
   return FALSE;
 }
@@ -771,10 +822,7 @@ initial_location (Chooser *c)
   if (c->save)
     gtk_widget_grab_focus (c->name);
   if (c->save && name)
-    {
-      const char *ext = thunar_util_str_get_extension (name);
-      gtk_editable_select_region (GTK_EDITABLE (c->name), 0, ext ? g_utf8_pointer_to_offset (name, ext) : -1);
-    }
+    select_name_stem (c);
 }
 
 static void
@@ -841,6 +889,8 @@ kanso_chooser_new (const char *method, const char *title, GVariant *options,
   gtk_window_set_default_size (GTK_WINDOW (c->window), 920, 660);
   gtk_window_set_default (GTK_WINDOW (c->window), c->accept);
   g_signal_connect (c->window, "key-press-event", G_CALLBACK (key_pressed), c);
+  if (c->save)
+    g_signal_connect (c->window, "set-focus", G_CALLBACK (focus_changed), c);
   g_signal_connect_swapped (c->window, "destroy", G_CALLBACK (chooser_destroyed), c);
   c->bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
   initial_location (c);
