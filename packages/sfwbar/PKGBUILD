@@ -184,12 +184,16 @@
 #     single- and multi-icon workspaces without cancellation
 #   - taskbar-launch.patch: share application launch handling and failure
 #     notifications with kanso-launcher for pins and new-window actions
+#   - wayfire-ipc-reconnect.patch: enlarge the Wayfire IPC event socket buffer,
+#     automatically reconnect and resync outputs/wsets/views/keyboard state on
+#     IPC channel disconnect, and refresh live keyboard state on language click,
+#     menu open, and wayfire.ini reload so label#language never drifts stale
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.116
+pkgrel=1.117
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -273,6 +277,7 @@ source=(
   'volume-osd-hover-leave.patch'
   'taskbar-drag-workspace-move.patch'
   'taskbar-launch.patch'
+  'wayfire-ipc-reconnect.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -324,6 +329,7 @@ sha256sums=(
   'a9ab7737301a371f48109d4c7c1735df32ed6727fe9b65ba074bca025431278b'
   '402362f96c6fc659207205a64716b3df27b1f05ab8b474dfc29ced910373b6e2'
   'e568cc757c845ed731b77813e181001906bbb3cbac09ecdfa65f42ab6b3f6623'
+  '1aeb03156cac625a8845635a2d02aaf5f91a90d5621f363976cabcbb81767013'
 )
 
 prepare() {
@@ -377,6 +383,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/volume-osd-hover-leave.patch"
   patch -Np1 -i "${srcdir}/taskbar-drag-workspace-move.patch"
   patch -Np1 -i "${srcdir}/taskbar-launch.patch"
+  patch -Np1 -i "${srcdir}/wayfire-ipc-reconnect.patch"
 }
 
 build() {

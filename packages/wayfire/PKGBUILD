@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.78
+pkgrel=1.79
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -79,6 +79,7 @@ source=(
   'xwayland-embedded-focus.patch'
   'scale-dnd-hover-switch.patch'
   'vswitch-ipc-during-scale.patch'
+  'ipc-buffered-write.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -115,6 +116,7 @@ b2sums=(
   '5499ef5a81be5edbd77140da36132308dbe7b3431bd44128ea9938dd3dca09021bac87d59335b45c934bb0108504238c252095d2bcca88aa73b5273728544981'
   '4591e3adb7fc4ae2b11280064aad7b32add05b6bcbe06384c0350a9afad2a17c47fee09ce392221d0570205f562e3cdcafd96fc1aae4d75353068243cfdee312'
   'a0c9fbaad8a5d7022c9d9c810af351b5fcc62abd830b778a56eb9f8b2fa4ba3d56b93fb189c2430f5092635141052eedddab87495364917e02167feb36fe9adf'
+  'c08e1779e63225123ef91210d39828880109cb2fea9e27e264ba0be04bc48d6d03cd46b97cac32baf94570e758dc7eb18c799f9bbeb163de63b06c68752dd348'
 )
 
 prepare() {
@@ -214,6 +216,9 @@ prepare() {
 
   # Allow viewless vswitch/set-workspace IPC calls (e.g. sfwbar workspaces.widget) while scale overview is active
   patch -Np1 -i "${srcdir}/vswitch-ipc-during-scale.patch"
+
+  # Buffer outbound IPC frames on EAGAIN/EWOULDBLOCK and drain via WL_EVENT_WRITABLE so event bursts never drop healthy IPC subscribers
+  patch -Np1 -i "${srcdir}/ipc-buffered-write.patch"
 }
 
 build() {

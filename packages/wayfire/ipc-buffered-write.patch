@@ -1,0 +1,285 @@
+--- a/plugins/ipc/ipc.hpp
++++ b/plugins/ipc/ipc.hpp
+@@ -30,6 +30,13 @@
+     std::vector<char> buffer;
+     int read_up_to(int n, int *available);
+ 
++    std::vector<char> write_buffer;
++    size_t write_offset = 0;
++    bool write_failed = false;
++    void update_event_mask();
++    bool flush_write_buffer();
++    void fail_write(const char *reason);
++
+     /** Handle incoming data on the socket */
+     std::function<void(uint32_t)> handle_fd_activity;
+     void handle_fd_incoming(uint32_t);
+--- a/plugins/ipc/ipc.cpp
++++ b/plugins/ipc/ipc.cpp
+@@ -5,9 +5,11 @@
+ #include <wayfire/core.hpp>
+ #include <wayfire/plugin.hpp>
+ 
++#include <cerrno>
+ #include <fcntl.h>
+ #include <sys/socket.h>
+ #include <sys/ioctl.h>
++#include <sys/uio.h>
+ #include <unistd.h>
+ #include <cstring>
+ 
+@@ -38,7 +40,7 @@
+         return;
+     }
+ 
+-    listen(fd, 3);
++    listen(fd, 64);
+     source = wl_event_loop_add_fd(wl_display_get_event_loop(wf::get_core().display),
+         fd, WL_EVENT_READABLE, wl_loop_handle_ipc_fd_connection, &accept_new_client);
+ }
+@@ -147,6 +149,7 @@
+ 
+ static constexpr int MAX_MESSAGE_LEN = (1 << 20);
+ static constexpr int HEADER_LEN = 4;
++static constexpr size_t MAX_WRITE_QUEUE_BYTES = (16u << 20);
+ 
+ wf::ipc::client_t::client_t(server_t *ipc, int fd)
+ {
+@@ -205,6 +208,20 @@
+         return;
+     }
+ 
++    if (event_mask & WL_EVENT_WRITABLE)
++    {
++        if (!flush_write_buffer())
++        {
++            ipc->client_disappeared(this);
++            return;
++        }
++    }
++
++    if (!(event_mask & WL_EVENT_READABLE))
++    {
++        return;
++    }
++
+     int available = 0;
+     if (ioctl(this->fd, FIONREAD, &available) != 0)
+     {
+@@ -279,6 +296,12 @@
+         }
+ 
+         ipc->handle_incoming_message(this, std::move(message));
++        if (write_failed)
++        {
++            ipc->client_disappeared(this);
++            return;
++        }
++
+         // Reset for next message
+         current_buffer_valid = 0;
+     }
+@@ -287,48 +310,189 @@
+ wf::ipc::client_t::~client_t()
+ {
+     wl_event_source_remove(source);
++    source = nullptr;
+     shutdown(fd, SHUT_RDWR);
+     close(this->fd);
+ }
+ 
+-static bool write_exact(int fd, const char *buf, ssize_t n)
++void wf::ipc::client_t::update_event_mask()
+ {
+-    while (n > 0)
++    if (!source)
+     {
+-        ssize_t w = write(fd, buf, n);
+-        if (w <= 0)
++        return;
++    }
++
++    uint32_t mask = WL_EVENT_READABLE;
++    if (!write_failed && write_offset < write_buffer.size())
++    {
++        mask |= WL_EVENT_WRITABLE;
++    }
++
++    wl_event_source_fd_update(source, mask);
++}
++
++void wf::ipc::client_t::fail_write(const char *reason)
++{
++    if (write_failed)
++    {
++        return;
++    }
++
++    write_failed = true;
++    write_buffer.clear();
++    write_offset = 0;
++    LOGE("Error sending json to client: ", reason);
++    shutdown(fd, SHUT_RDWR);
++    update_event_mask();
++}
++
++bool wf::ipc::client_t::flush_write_buffer()
++{
++    if (write_failed)
++    {
++        return false;
++    }
++
++    while (write_offset < write_buffer.size())
++    {
++        ssize_t w = send(fd, write_buffer.data() + write_offset,
++            write_buffer.size() - write_offset, MSG_NOSIGNAL);
++        if (w > 0)
++        {
++            write_offset += (size_t)w;
++            continue;
++        }
++
++        if (w < 0 && errno == EINTR)
++        {
++            continue;
++        }
++
++        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+         {
+-            return false;
++            break;
+         }
+ 
+-        n   -= w;
+-        buf += w;
++        fail_write(w < 0 ? strerror(errno) : "short write");
++        return false;
+     }
+ 
++    if (write_offset >= write_buffer.size())
++    {
++        write_buffer.clear();
++        write_offset = 0;
++        if (write_buffer.capacity() > (256u << 10))
++        {
++            write_buffer.shrink_to_fit();
++        }
++    } else if (write_offset >= (64u << 10) && write_offset * 2 >= write_buffer.size())
++    {
++        write_buffer.erase(write_buffer.begin(), write_buffer.begin() + write_offset);
++        write_offset = 0;
++    }
++
++    update_event_mask();
+     return true;
+ }
+ 
+ bool wf::ipc::client_t::send_json(wf::json_t json)
+ {
++    if (write_failed)
++    {
++        return false;
++    }
++
+     bool status = false;
+-    json.map_serialized([&] (const char *buffer, size_t size)
++    json.map_serialized([&] (const char *buf, size_t size)
+     {
+         if (size > MAX_MESSAGE_LEN)
+         {
+-            LOGE("Error sending json to client: message too long!");
+-            shutdown(fd, SHUT_RDWR);
++            fail_write("message too long");
+             return;
+         }
+ 
+         uint32_t len = size;
+-        if (!write_exact(fd, (char*)&len, 4) || !write_exact(fd, buffer, len))
++        const size_t frame_len = HEADER_LEN + size;
++        const size_t pending = write_buffer.size() - write_offset;
++        if (pending + frame_len > MAX_WRITE_QUEUE_BYTES)
+         {
+-            LOGE("Error sending json to client!");
+-            shutdown(fd, SHUT_RDWR);
++            fail_write("outbound write queue full");
++            return;
++        }
++
++        if (pending == 0)
++        {
++            size_t sent = 0;
++            while (sent < frame_len)
++            {
++                struct iovec iov[2];
++                int iovcnt = 0;
++                if (sent < HEADER_LEN)
++                {
++                    iov[iovcnt].iov_base = ((char*)&len) + sent;
++                    iov[iovcnt].iov_len = HEADER_LEN - sent;
++                    iovcnt++;
++                    if (size > 0)
++                    {
++                        iov[iovcnt].iov_base = const_cast<char*>(buf);
++                        iov[iovcnt].iov_len = size;
++                        iovcnt++;
++                    }
++                } else
++                {
++                    size_t body_off = sent - HEADER_LEN;
++                    iov[iovcnt].iov_base = const_cast<char*>(buf + body_off);
++                    iov[iovcnt].iov_len = size - body_off;
++                    iovcnt++;
++                }
++
++                struct msghdr msg{};
++                msg.msg_iov = iov;
++                msg.msg_iovlen = iovcnt;
++                ssize_t w = sendmsg(fd, &msg, MSG_NOSIGNAL);
++                if (w > 0)
++                {
++                    sent += (size_t)w;
++                    continue;
++                }
++
++                if (w < 0 && errno == EINTR)
++                {
++                    continue;
++                }
++
++                if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++                {
++                    write_buffer.clear();
++                    write_offset = 0;
++                    write_buffer.reserve(frame_len - sent);
++                    if (sent < HEADER_LEN)
++                    {
++                        const char *hdr = reinterpret_cast<const char*>(&len);
++                        write_buffer.insert(write_buffer.end(), hdr + sent, hdr + HEADER_LEN);
++                        write_buffer.insert(write_buffer.end(), buf, buf + size);
++                    } else
++                    {
++                        size_t body_off = sent - HEADER_LEN;
++                        write_buffer.insert(write_buffer.end(), buf + body_off, buf + size);
++                    }
++                    update_event_mask();
++                    status = true;
++                    return;
++                }
++
++                fail_write(w < 0 ? strerror(errno) : "short write");
++                return;
++            }
++
++            status = true;
+             return;
+         }
+ 
+-        status = true;
++        const char *hdr = reinterpret_cast<const char*>(&len);
++        write_buffer.insert(write_buffer.end(), hdr, hdr + HEADER_LEN);
++        write_buffer.insert(write_buffer.end(), buf, buf + size);
++        status = flush_write_buffer();
+     });
+ 
+     return status;
