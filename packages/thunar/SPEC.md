@@ -80,8 +80,9 @@ when resizing at the bottom. Short lists use the space they already have.
   focused and selected as the default action so pressing Enter saves safely
   as a new file without overwriting. Choosing **Replace** in portal mode
   moves the existing file to the Trash before returning the destination URI
-  (warning explicitly if Trash is unavailable on that location, and keeping
-  standalone `--kanso-chooser` read-only). Thunar's own file conflict
+  and keeps the chooser open if the target changed or Trash failed. Omit
+  **Replace** when Trash is unavailable. Standalone `--kanso-chooser`
+  remains read-only. Thunar's own file conflict
   dialogs and overwrite jobs follow the same rule: **Save as New** is the
   focused default action, and replacing an existing file moves it to the
   Trash instead of deleting it permanently (while folder-onto-folder
@@ -110,7 +111,34 @@ when resizing at the bottom. Short lists use the space they already have.
   caller. Accepted destinations must resolve to local file URIs, including
   accessible GVfs mounts. The calling application writes the files.
 
+## File operations
+
+Follow the [user file safety policy](../../docs/design-system.md#user-file-safety).
+Apply it to native Thunar windows and to file operations inside the chooser.
+
+* **Delete** preflights the whole selection. In a mixed selection, show
+  how many items can be trashed and how many will remain. Cancel is the
+  default. If none can be trashed, leave them in place. A later Trash error
+  stops the job and reports the failure without offering permanent deletion.
+* **Shift+Delete**, deletion within Trash and **Empty Trash** require
+  affirmative confirmation. Enter and Escape initially cancel.
+* **Undo** of copy, create and link operations moves the created targets to
+  Trash. Cancelling leaves Undo available. Redo repeats the operation.
+  Recover edited copies or added folder contents from Trash.
+* Create Document, Create Folder and Create Link share **Save as New**.
+  Record only the actual successful destinations. Never replace a directory
+  during creation. Folder merges handle conflicts on individual children.
+  Partial copies must leave unrelated `.partial~` files untouched.
+
 ## Verification
+
+Run `scripts/tests/test-thunar-safe-replace.py` against an installed or
+specified binary. In an isolated Wayfire session verify conflict focus and
+numbering, stale confirmations, Trash failure, partial transfers, folder
+merges, file and link creation, mixed selections, cancellation of permanent
+actions, edited-folder recovery and Redo. Check the original path and file
+contents in Trash. Run `python3 -m unittest discover -s scripts/tests -p
+'test_thunar_*.py'` for patch and packaging checks.
 
 Run `make lint-strict` for packaging, configuration and migration checks.
 Run `scripts/tests/test-thunar-chooser.py` on Kanso with the installed
@@ -120,9 +148,8 @@ portal. It verifies parenting, live Places and highlight updates, filename
 preservation, unfocused typing to rename without invoking type-ahead search
 in Details and Icon views, filters and choices, `Ctrl+F` and toolbar-button
 recursive search, safe Save as New collision defaults (Enter saves as a
-numbered new file without modifying the original), Trash-on-Replace in both
-the portal Save As dialog and Thunar copy/move operations (plus folder-merge
-preservation), directory creation, multi-selection, batch
+numbered new file without modifying the original), Trash-on-Replace in
+the portal Save As dialog, directory creation, multi-selection, batch
 collisions and independent cancellation. It also
 checks saving in the currently open folder when clicking Save with a
 selected folder, saving with Enter after folder, Places and breadcrumb

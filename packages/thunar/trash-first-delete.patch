@@ -1,0 +1,1134 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -278,7 +278,7 @@
+   gint     n_files_to_process;
+   gint     n_directories_to_process;
+   gint     n_regulars_to_process;
+-  gboolean files_to_process_trashable;
++  gboolean files_all_in_trash;
+   gboolean files_are_selected;
+   gboolean files_are_all_executable;
+   gboolean single_directory_to_process;
+@@ -349,7 +349,7 @@
+     {THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH,      "<Actions>/ThunarActionManager/move-to-trash",         "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("Mo_ve to Trash"),      NULL,                                                                                            "user-trash",                                  G_CALLBACK (thunar_action_manager_action_trash_delete),        },
+     {THUNAR_ACTION_MANAGER_ACTION_TRASH_DELETE,       "<Actions>/ThunarActionManager/trash-delete",          "Delete",            XFCE_GTK_IMAGE_MENU_ITEM, NULL,                       NULL,                                             NULL,                                                                                         G_CALLBACK (thunar_action_manager_action_trash_delete),        },
+     {THUNAR_ACTION_MANAGER_ACTION_TRASH_DELETE_ALT,   "<Actions>/ThunarActionManager/trash-delete-2",        "KP_Delete",         XFCE_GTK_IMAGE_MENU_ITEM, NULL,                       NULL,                                             NULL,                                                                                         G_CALLBACK (thunar_action_manager_action_trash_delete),        },
+-    {THUNAR_ACTION_MANAGER_ACTION_DELETE,             "<Actions>/ThunarActionManager/delete",                "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("_Delete"),             NULL,                                                                                            "edit-delete",                                 G_CALLBACK (thunar_action_manager_action_delete),              },
++    {THUNAR_ACTION_MANAGER_ACTION_DELETE,             "<Actions>/ThunarActionManager/delete",                "",                  XFCE_GTK_IMAGE_MENU_ITEM, N_ ("_Delete Permanently"), NULL,                                                                                            "edit-delete",                                 G_CALLBACK (thunar_action_manager_action_delete),              },
+     {THUNAR_ACTION_MANAGER_ACTION_DELETE_ALT_1,       "<Actions>/ThunarActionManager/delete-2",              "<Shift>Delete",     XFCE_GTK_IMAGE_MENU_ITEM, NULL,                       NULL,                                             NULL,                                                                                         G_CALLBACK (thunar_action_manager_action_delete),              },
+     {THUNAR_ACTION_MANAGER_ACTION_DELETE_ALT_2,       "<Actions>/ThunarActionManager/delete-3",              "<Shift>KP_Delete",  XFCE_GTK_IMAGE_MENU_ITEM, NULL,                       NULL,                                             NULL,                                                                                         G_CALLBACK (thunar_action_manager_action_delete),              },
+     { THUNAR_ACTION_MANAGER_ACTION_PASTE,             "<Actions>/ThunarActionManager/paste",                 "<Primary>V",        XFCE_GTK_IMAGE_MENU_ITEM, N_ ("_Paste"),                          N_ ("Move or copy files previously selected by a Cut or Copy command"),                          "edit-paste",           G_CALLBACK (thunar_action_manager_action_paste),               },
+@@ -705,7 +705,7 @@
+   if (selected_files == NULL || g_list_length (selected_files) == 0)
+     action_mgr->files_are_selected = FALSE;
+
+-  action_mgr->files_to_process_trashable = TRUE;
++  action_mgr->files_all_in_trash = action_mgr->files_are_selected;
+   action_mgr->n_files_to_process = 0;
+   action_mgr->n_directories_to_process = 0;
+   action_mgr->n_regulars_to_process = 0;
+@@ -736,8 +736,8 @@
+           ++action_mgr->n_regulars_to_process;
+         }
+
+-      if (!thunar_file_can_be_trashed (lp->data))
+-        action_mgr->files_to_process_trashable = FALSE;
++      if (!thunar_file_is_trashed (lp->data) || thunar_file_is_trash (lp->data))
++        action_mgr->files_all_in_trash = FALSE;
+     }
+
+   action_mgr->single_directory_to_process = (action_mgr->n_directories_to_process == 1 && action_mgr->n_files_to_process == 1);
+@@ -1615,9 +1615,9 @@
+   if (action_mgr->parent_folder == NULL)
+     return FALSE;
+
+-  /* If the folder is read only, always show trash insensitive */
+-  /* If we are outside waste basket, the selection is trashable and we support trash, show trash */
+-  return !thunar_file_is_writable (action_mgr->parent_folder) || (!thunar_file_is_trashed (action_mgr->parent_folder) && action_mgr->files_to_process_trashable && thunar_g_vfs_is_uri_scheme_supported ("trash"));
++  /* A search selection can span several parents and filesystems. Only a
++   * selection entirely inside the Trash offers permanent deletion by default. */
++  return !action_mgr->files_all_in_trash;
+ }
+
+
+@@ -2701,13 +2701,11 @@
+
+   _thunar_return_val_if_fail (THUNAR_IS_ACTION_MANAGER (action_mgr), FALSE);
+
+-  /* when shift modifier is pressed, we delete (as well via context menu) */
+-  if (gtk_get_current_event_state (&event_state) && (event_state & GDK_SHIFT_MASK) != 0)
++  if ((gtk_get_current_event_state (&event_state) && (event_state & GDK_SHIFT_MASK) != 0)
++      || action_mgr->files_all_in_trash)
+     thunar_action_manager_action_delete (action_mgr);
+-  else if (thunar_action_manager_show_trash (action_mgr))
++  else
+     thunar_action_manager_action_move_to_trash (action_mgr);
+-  else
+-    thunar_action_manager_action_delete (action_mgr);
+
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+--- a/thunar/thunar-application.c
++++ b/thunar/thunar-application.c
+@@ -1016,6 +1016,14 @@
+   if (update_target_folders)
+     parent_folder_list = g_list_concat (parent_folder_list, thunar_g_file_list_get_parents (target_file_list));
+
++  /* Logging an inverse as a new operation would discard Redo. During
++   * replay, track the worker's actual output paths before advancing history. */
++  if (log_mode == THUNAR_OPERATION_LOG_TRASH_UNDO || log_mode == THUNAR_OPERATION_LOG_REDO)
++    {
++      thunar_job_operation_history_watch_replay (EXO_JOB (job));
++      if (log_mode == THUNAR_OPERATION_LOG_TRASH_UNDO)
++        log_mode = THUNAR_OPERATION_LOG_NO_OPERATIONS;
++    }
+   thunar_job_set_log_mode (job, log_mode);
+
+   /* connect a callback to instantly refresh the parent folders after the operation finished */
+@@ -2294,6 +2302,19 @@
+
+
+
++/* Replay the exact link names, including numbered alternatives. */
++void
++thunar_application_redo_links (ThunarApplication *application,
++                               GList             *sources,
++                               GList             *targets)
++{
++  thunar_application_launch (application, NULL, "insert-link",
++                             _("Creating symbolic links..."), thunar_io_jobs_link_files,
++                             sources, targets, FALSE, TRUE, THUNAR_OPERATION_LOG_REDO, NULL);
++}
++
++
++
+ /**
+  * thunar_application_link_into:
+  * @application       : a #ThunarApplication.
+@@ -2460,6 +2481,20 @@
+
+
+
++/* Every permanent removal requires an explicit affirmative response. */
++static void
++thunar_application_confirm_permanent (GtkDialog *dialog)
++{
++  GtkWidget *cancel = gtk_dialog_get_widget_for_response (dialog, GTK_RESPONSE_CANCEL);
++  GtkWidget *remove = gtk_dialog_get_widget_for_response (dialog, GTK_RESPONSE_YES);
++
++  gtk_style_context_add_class (gtk_widget_get_style_context (remove), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
++  gtk_dialog_set_default_response (dialog, GTK_RESPONSE_CANCEL);
++  gtk_widget_grab_focus (cancel);
++}
++
++
++
+ /**
+  * thunar_application_unlink_files:
+  * @application : a #ThunarApplication.
+@@ -2475,7 +2510,7 @@
+  * the files will be deleted permanently (after confirming the action),
+  * otherwise the files will be moved to the trash.
+  *
+- * Return value: TRUE if the trash/delete operation was canceled, FALSE otehrwise
++ * Return value: TRUE if the trash/delete operation was canceled, FALSE otherwise
+  **/
+ gboolean
+ thunar_application_unlink_files (ThunarApplication           *application,
+@@ -2494,25 +2529,48 @@
+   GList     *children;
+   gchar     *message;
+   guint      n_path_list = 0;
++  guint      n_skipped = 0;
+   gint       response;
+   gboolean   operation_canceled = FALSE;
+
+   _thunar_return_val_if_fail (parent == NULL || GDK_IS_SCREEN (parent) || GTK_IS_WIDGET (parent), TRUE);
+   _thunar_return_val_if_fail (THUNAR_IS_APPLICATION (application), TRUE);
+
+-  /* determine the paths for the files */
+-  for (lp = g_list_last (file_list); lp != NULL; lp = lp->prev, ++n_path_list)
+-    {
+-      /* prepend the path to the path list */
++  /* Preflight the complete selection. Only explicit permanent requests may
++   * reach unlink_stub. Never escalate an entire batch due to one item. */
++  for (lp = g_list_last (file_list); lp != NULL; lp = lp->prev)
++    {
++      /* Recursively unlinking a root would delete its contents before the
++       * worker skipped the root itself. Empty Trash has its own entry point. */
++      if (thunar_file_is_root (lp->data) || thunar_file_is_home (lp->data)
++          || thunar_file_is_mountpoint (lp->data))
++        {
++          thunar_dialogs_show_error (parent, NULL, "%s",
++                                     _("Cannot remove a filesystem root, home folder or mounted volume."));
++          thunar_g_list_free_full (path_list);
++          return TRUE;
++        }
++
++      if (!permanently && !thunar_file_can_be_trashed (lp->data))
++        {
++          ++n_skipped;
++          continue;
++        }
+       path_list = thunar_g_list_prepend_deep (path_list, thunar_file_get_file (lp->data));
+-
+-      /* permanently delete if at least one of the file is not a local
+-       * file (e.g. resides in the trash) or cannot be trashed */
+-      if (!thunar_file_is_local (lp->data) || !thunar_file_can_be_trashed (lp->data))
+-        permanently = TRUE;
+-    }
+-
+-  /* nothing to do if we don't have any paths */
++      ++n_path_list;
++    }
++
++  /* A partial Undo would leave Redo pointing at untouched originals. */
++  if (n_skipped > 0 && (n_path_list == 0 || log_mode == THUNAR_OPERATION_LOG_TRASH_UNDO))
++    {
++      thunar_dialogs_show_error (parent, NULL, "%s",
++                                 log_mode == THUNAR_OPERATION_LOG_TRASH_UNDO
++                                   ? _("Cannot undo because Trash is unavailable for one or more items. Nothing was removed.")
++                                   : _("Trash is unavailable for the selected items. Nothing was removed."));
++      thunar_g_list_free_full (path_list);
++      return TRUE;
++    }
++
+   if (G_UNLIKELY (n_path_list == 0))
+     return FALSE;
+
+@@ -2554,7 +2612,7 @@
+                               _("_Cancel"), GTK_RESPONSE_CANCEL,
+                                 _("_Delete"), GTK_RESPONSE_YES,
+                               NULL);
+-      gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_YES);
++      thunar_application_confirm_permanent (GTK_DIALOG (dialog));
+       gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                                                 _("If you delete a file, it is permanently lost."));
+
+@@ -2583,13 +2641,16 @@
+       else
+         operation_canceled = TRUE;
+     }
+-  else if (G_LIKELY (!permanently) && warn)
++  else if (warn || n_skipped > 0)
+     {
+       /* parse the parent pointer */
+       screen = thunar_util_parse_parent (parent, &window);
+
+-      /* generate the question to confirm the move to trash operation */
+-      if (G_LIKELY (n_path_list == 1))
++      if (n_skipped > 0)
++        message = g_strdup_printf (ngettext ("Move %u item to the Trash?",
++                                             "Move %u items to the Trash?", n_path_list),
++                                   n_path_list);
++      else if (G_LIKELY (n_path_list == 1))
+         {
+           if (g_strcmp0 (thunar_file_get_display_name (file_list->data), thunar_file_get_basename (file_list->data)) != 0)
+             message = g_strdup_printf (_("Are you sure that you want to\nmove \"%s\" (%s) to trash ?"),
+@@ -2619,7 +2680,17 @@
+       gtk_dialog_add_buttons (GTK_DIALOG (dialog),
+                               _("_Cancel"), GTK_RESPONSE_CANCEL,
+                                 _("Move to Trash"), GTK_RESPONSE_YES, NULL);
+-      gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_YES);
++      if (n_skipped > 0)
++        {
++          gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
++                                                    ngettext ("Trash is unavailable for %u other item. It will stay in place.",
++                                                              "Trash is unavailable for %u other items. They will stay in place.", n_skipped),
++                                                    n_skipped);
++          gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
++          gtk_widget_grab_focus (gtk_dialog_get_widget_for_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL));
++        }
++      else
++        gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_YES);
+       response = gtk_dialog_run (GTK_DIALOG (dialog));
+       gtk_widget_destroy (dialog);
+       g_free (message);
+@@ -2808,7 +2879,7 @@
+                           _("_Cancel"), GTK_RESPONSE_CANCEL,
+                             _("_Empty Trash"), GTK_RESPONSE_YES,
+                           NULL);
+-  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_YES);
++  thunar_application_confirm_permanent (GTK_DIALOG (dialog));
+   gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                                             _("If you choose to empty the Trash, all items in it will be permanently lost. "
+                                               "Please note that you can also delete them separately."));
+--- a/thunar/thunar-application.h
++++ b/thunar/thunar-application.h
+@@ -136,6 +136,11 @@
+                               GClosure              *new_files_closure);
+
+ void
++thunar_application_redo_links (ThunarApplication *application,
++                               GList             *sources,
++                               GList             *targets);
++
++void
+ thunar_application_link_into (ThunarApplication     *application,
+                               gpointer               parent,
+                               GList                 *source_file_list,
+--- a/thunar/thunar-enum-types.c
++++ b/thunar/thunar-enum-types.c
+@@ -814,7 +814,8 @@
+       {
+         { THUNAR_OPERATION_LOG_OPERATIONS,      "THUNAR_OPERATION_LOG_OPERATIONS",      N_("Log operations") },
+         { THUNAR_OPERATION_LOG_NO_OPERATIONS,   "THUNAR_OPERATION_LOG_NO_OPERATIONS",   N_("Log no operations") },
+-        { THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS, "THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS", N_("Log only timestamps") },
++        { THUNAR_OPERATION_LOG_TRASH_UNDO,      "THUNAR_OPERATION_LOG_TRASH_UNDO",      N_("Undo using Trash") },
++        { THUNAR_OPERATION_LOG_REDO,            "THUNAR_OPERATION_LOG_REDO",            N_("Replay operation") },
+         { 0,                                    NULL,                                   NULL }
+       };
+       /* clang-format on */
+--- a/thunar/thunar-enum-types.h
++++ b/thunar/thunar-enum-types.h
+@@ -504,7 +504,8 @@
+ {
+   THUNAR_OPERATION_LOG_NO_OPERATIONS,
+   THUNAR_OPERATION_LOG_OPERATIONS,
+-  THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS,
++  THUNAR_OPERATION_LOG_TRASH_UNDO,
++  THUNAR_OPERATION_LOG_REDO,
+ } ThunarOperationLogMode;
+
+ GType
+--- a/thunar/thunar-file.c
++++ b/thunar/thunar-file.c
+@@ -3605,7 +3605,8 @@
+ {
+   _thunar_return_val_if_fail (THUNAR_IS_FILE (file), FALSE);
+
+-  if (file->info == NULL)
++  if (file->info == NULL || thunar_file_is_trashed (file)
++      || !thunar_g_vfs_is_uri_scheme_supported ("trash"))
+     return FALSE;
+
+   return g_file_info_get_attribute_boolean (file->info,
+--- a/thunar/thunar-io-jobs.c
++++ b/thunar/thunar-io-jobs.c
+@@ -291,7 +291,8 @@
+   guint n_processed = 0;
+
+   thunar_job_set_total_files (job, file_list);
+-  if (thunar_job_get_log_mode (job) == THUNAR_OPERATION_LOG_OPERATIONS)
++  if (thunar_job_get_log_mode (job) == THUNAR_OPERATION_LOG_OPERATIONS
++      || thunar_job_get_log_mode (job) == THUNAR_OPERATION_LOG_REDO)
+     operation = thunar_job_operation_new (kind);
+
+   for (GList *lp = file_list; lp != NULL && !exo_job_is_cancelled (EXO_JOB (job)); lp = lp->next)
+@@ -312,7 +313,7 @@
+   if (created != NULL)
+     {
+       if (operation != NULL)
+-        thunar_job_operation_history_commit (operation);
++        thunar_job_operation_history_record (EXO_JOB (job), operation);
+       created = g_list_reverse (created);
+       thunar_job_new_files (job, created);
+     }
+@@ -559,7 +560,7 @@
+
+   log_mode = thunar_job_get_log_mode (job);
+
+-  if (log_mode == THUNAR_OPERATION_LOG_OPERATIONS)
++  if (log_mode == THUNAR_OPERATION_LOG_OPERATIONS || log_mode == THUNAR_OPERATION_LOG_REDO)
+     operation = thunar_job_operation_new (THUNAR_JOB_OPERATION_KIND_LINK);
+
+   /* process all files */
+@@ -596,7 +597,7 @@
+   if (operation != NULL)
+     {
+       if (new_files_list != NULL)
+-        thunar_job_operation_history_commit (operation);
++        thunar_job_operation_history_record (EXO_JOB (job), operation);
+       g_object_unref (operation);
+     }
+
+@@ -635,7 +636,6 @@
+   ThunarThumbnailCache  *thumbnail_cache;
+   ThunarApplication     *application;
+   ThunarJobOperation    *operation = NULL;
+-  ThunarJobResponse      response;
+   ThunarOperationLogMode log_mode;
+   GError                *err = NULL;
+   GList                 *file_list;
+@@ -665,23 +665,16 @@
+     {
+       _thunar_assert (G_IS_FILE (lp->data));
+
+-      /* trash the file or folder */
+-      g_file_trash (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err);
+-
+-      if (err != NULL)
+-        {
+-          response = thunar_job_ask_delete (job, "%s", err->message);
+-
+-          g_clear_error (&err);
+-
+-          if (response == THUNAR_JOB_RESPONSE_CANCEL)
+-            break;
+-
+-          if (response == THUNAR_JOB_RESPONSE_YES)
+-            _tij_delete_file (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err);
+-        }
+-
+-      if (err == NULL && log_mode != THUNAR_OPERATION_LOG_NO_OPERATIONS)
++      /* Stop on a runtime failure, even if a preflight reported support.
++       * Only files actually moved belong in history. */
++      if (!g_file_trash (lp->data, exo_job_get_cancellable (EXO_JOB (job)), &err))
++        {
++          g_autofree gchar *name = g_file_get_parse_name (lp->data);
++          g_prefix_error (&err, _("Could not move “%s” to the Trash. "), name);
++          break;
++        }
++
++      if (operation != NULL)
+         thunar_job_operation_add (operation, lp->data, NULL);
+
+       /* update the thumbnail cache */
+@@ -691,15 +684,9 @@
+   /* release the thumbnail cache */
+   g_object_unref (thumbnail_cache);
+
+-  if (log_mode == THUNAR_OPERATION_LOG_OPERATIONS)
+-    {
+-      thunar_job_operation_history_commit (operation);
+-      g_object_unref (operation);
+-    }
+-  else if (log_mode == THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS)
+-    {
+-      /* only required for 'redo' operation, in order to update the timestamps of the original trash operation */
+-      thunar_job_operation_history_update_trash_timestamps (operation);
++  if (operation != NULL)
++    {
++      thunar_job_operation_history_record (EXO_JOB (job), operation);
+       g_object_unref (operation);
+     }
+
+--- a/thunar/thunar-job-operation-history.c
++++ b/thunar/thunar-job-operation-history.c
+@@ -20,6 +20,7 @@
+
+ #include "thunar/thunar-dialogs.h"
+ #include "thunar/thunar-enum-types.h"
++#include "thunar/thunar-job.h"
+ #include "thunar/thunar-notify.h"
+ #include "thunar/thunar-preferences.h"
+ #include "thunar/thunar-private.h"
+@@ -70,6 +71,12 @@
+
+   /* List pointer to the operation which can be redone */
+   GList *lp_redo;
++
++  /* The list can change while confirming an action or waiting for a job. */
++  ThunarJobOperation *pending;
++  gboolean            redoing;
++  gboolean            waiting_for_job;
++  gboolean            job_failed;
+ };
+
+ static ThunarJobOperationHistory *job_operation_history;
+@@ -131,6 +138,7 @@
+
+   _thunar_return_if_fail (THUNAR_IS_JOB_OPERATION_HISTORY (history));
+
++  g_clear_object (&history->pending);
+   g_list_free_full (history->job_operation_list, g_object_unref);
+
+   g_mutex_clear (&history->job_operation_list_mutex);
+@@ -254,237 +262,195 @@
+
+
+
+-/**
+- * thunar_job_operation_history_update_trash_timestamps:
+- * @job_operation: a #ThunarJobOperation
+- *
+- * Only updates the timestamps of the latest trash operation
+- * That is needed after 'redo' of a 'trash' operation,
+- * since it requires to set new timestamps (otherwise 'undo' of that operation wont work afterwards)
+- **/
++/* A Redo may create a different filename after a conflict. Return the
++ * actual operation to the main loop without discarding later Redo entries. */
+ void
+-thunar_job_operation_history_update_trash_timestamps (ThunarJobOperation *job_operation)
+-{
+-  _thunar_return_if_fail (THUNAR_IS_JOB_OPERATION (job_operation));
+-
+-  if (thunar_job_operation_get_kind (job_operation) != THUNAR_JOB_OPERATION_KIND_TRASH)
++thunar_job_operation_history_record (ExoJob             *job,
++                                     ThunarJobOperation *operation)
++{
++  if (thunar_job_operation_empty (operation))
+     return;
+
+-  g_mutex_lock (&job_operation_history->job_operation_list_mutex);
+-
+-  if (job_operation_history->lp_undo == NULL)
+-    {
+-      g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
++  if (thunar_job_get_log_mode (THUNAR_JOB (job)) == THUNAR_OPERATION_LOG_REDO)
++    {
++      if (thunar_job_operation_get_kind (operation) == THUNAR_JOB_OPERATION_KIND_TRASH)
++        thunar_job_operation_set_end_timestamp (operation, g_get_real_time () / G_USEC_PER_SEC);
++      g_object_set_data_full (G_OBJECT (job), "thunar-redo-result", g_object_ref (operation), g_object_unref);
++    }
++  else
++    thunar_job_operation_history_commit (operation);
++}
++
++
++
++static void
++thunar_job_operation_history_finish_replay (ThunarJobOperationHistory *history,
++                                            gboolean                   success,
++                                            ThunarJobOperation        *result)
++{
++  ThunarJobOperation *operation;
++  gboolean            redo;
++
++  g_mutex_lock (&history->job_operation_list_mutex);
++  operation = g_steal_pointer (&history->pending);
++  redo = history->redoing;
++  history->waiting_for_job = FALSE;
++  if (redo)
++    {
++      if (success && history->lp_redo != NULL && history->lp_redo->data == operation)
++        {
++          if (result != NULL)
++            {
++              g_object_unref (history->lp_redo->data);
++              history->lp_redo->data = g_object_ref (result);
++            }
++          history->lp_undo = history->lp_redo;
++          history->lp_redo = history->lp_undo->next;
++        }
++    }
++  else if (success && history->lp_undo != NULL && history->lp_undo->data == operation)
++    {
++      history->lp_redo = history->lp_undo;
++      history->lp_undo = history->lp_undo->prev;
++    }
++  else if (success)
++    {
++      /* A newer operation has superseded Redo. Do not undo this entry again. */
++      GList *entry = g_list_find (history->job_operation_list, operation);
++      if (entry != NULL)
++        {
++          g_object_unref (entry->data);
++          history->job_operation_list = g_list_delete_link (history->job_operation_list, entry);
++        }
++    }
++  g_mutex_unlock (&history->job_operation_list_mutex);
++
++  if (success && redo)
++    thunar_notify_redo (operation);
++  else if (success)
++    thunar_notify_undo (operation);
++  g_object_unref (operation);
++  g_object_notify (G_OBJECT (history), "can-undo");
++  g_object_notify (G_OBJECT (history), "can-redo");
++}
++
++
++
++static void
++thunar_job_operation_history_replay_error (ExoJob                    *job,
++                                           GError                    *error,
++                                           ThunarJobOperationHistory *history)
++{
++  history->job_failed = TRUE;
++}
++
++
++
++static void
++thunar_job_operation_history_replay_finished (ExoJob                    *job,
++                                              ThunarJobOperationHistory *history)
++{
++  ThunarJobOperation *result = g_object_get_data (G_OBJECT (job), "thunar-redo-result");
++  gboolean success = !history->job_failed && !exo_job_is_cancelled (job);
++
++  /* Skipping all targets created nothing. Do not arm Undo on existing paths. */
++  if (history->redoing && result == NULL)
++    success = FALSE;
++  thunar_job_operation_history_finish_replay (history, success, result);
++}
++
++
++
++void
++thunar_job_operation_history_watch_replay (ExoJob *job)
++{
++  ThunarJobOperationHistory *history = job_operation_history;
++
++  history->waiting_for_job = TRUE;
++  history->job_failed = FALSE;
++  g_signal_connect_object (job, "error", G_CALLBACK (thunar_job_operation_history_replay_error), history, 0);
++  g_signal_connect_object (job, "finished", G_CALLBACK (thunar_job_operation_history_replay_finished), history, 0);
++}
++
++
++
++/* Advance the history cursor only after acceptance. The Trash job and the
++ * matching copy, create and link jobs also have to complete successfully. */
++static void
++thunar_job_operation_history_replay (GtkWindow *parent,
++                                     gboolean   redo)
++{
++  ThunarJobOperationHistory *history = job_operation_history;
++  ThunarJobOperation        *operation;
++  GList                     *entry;
++  const GList               *overwritten;
++  g_autoptr (GError)         error = NULL;
++  gboolean                   canceled;
++
++  g_mutex_lock (&history->job_operation_list_mutex);
++  if (history->pending != NULL)
++    {
++      g_mutex_unlock (&history->job_operation_list_mutex);
+       return;
+     }
+-
+-  if (thunar_job_operation_compare (THUNAR_JOB_OPERATION (job_operation_history->lp_undo->data), job_operation) == 0)
+-    {
+-      gint64 start_timestamp, end_timestamp;
+-
+-      thunar_job_operation_get_timestamps (job_operation, &start_timestamp, &end_timestamp);
+-
+-      /* set the timestamp for the operation, in seconds. g_get_real_time gives
+-       * us the time in microseconds, so we need to divide by 1e6. */
+-      end_timestamp = g_get_real_time () / (gint64) 1e6;
+-
+-      thunar_job_operation_set_start_timestamp (THUNAR_JOB_OPERATION (job_operation_history->lp_undo->data), start_timestamp);
+-      thunar_job_operation_set_end_timestamp (THUNAR_JOB_OPERATION (job_operation_history->lp_undo->data), end_timestamp);
+-    }
+-
+-  g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-}
+-
+-
+-
+-/**
+- * thunar_job_operation_history_undo:
+- * @parent: the parent #GtkWindow
+- *
+- * Undoes the latest job operation, by executing its inverse
+- **/
++  entry = redo ? history->lp_redo : history->lp_undo;
++  if (entry == NULL || thunar_job_operation_empty (entry->data))
++    {
++      g_mutex_unlock (&history->job_operation_list_mutex);
++      xfce_dialog_show_warning (parent, NULL, "%s",
++                                redo ? _("There is no operation to redo") : _("There is no operation to undo"));
++      return;
++    }
++
++  /* Modal dialogs iterate the main loop, so release the list lock first. */
++  history->pending = g_object_ref (entry->data);
++  history->redoing = redo;
++  g_mutex_unlock (&history->job_operation_list_mutex);
++
++  overwritten = thunar_job_operation_get_overwritten_files (history->pending);
++  if (overwritten != NULL)
++    {
++      GString *body = g_string_new (_("Check the Trash to recover previous versions of these files.\n"));
++      for (const GList *lp = overwritten; lp != NULL; lp = lp->next)
++        {
++          g_autofree gchar *name = g_file_get_parse_name (lp->data);
++          g_string_append_printf (body, "\n%s", name);
++        }
++      xfce_dialog_show_warning (parent, body->str, "%s", _("Replaced files are not restored automatically"));
++      g_string_free (body, TRUE);
++    }
++
++  operation = redo ? g_object_ref (history->pending) : thunar_job_operation_new_invert (history->pending);
++  canceled = thunar_job_operation_execute (operation, &error);
++  g_object_unref (operation);
++
++  if (history->waiting_for_job)
++    {
++      g_object_notify (G_OBJECT (history), "can-undo");
++      g_object_notify (G_OBJECT (history), "can-redo");
++      return;
++    }
++
++  if (error != NULL)
++    xfce_dialog_show_warning (parent, error->message, "%s",
++                              redo ? _("Failed to redo operation") : _("Failed to undo operation"));
++  thunar_job_operation_history_finish_replay (history, error == NULL && !canceled, NULL);
++}
++
++
++
+ void
+ thunar_job_operation_history_undo (GtkWindow *parent)
+ {
+-  ThunarJobOperation *operation_marker;
+-  ThunarJobOperation *inverted_operation;
+-  GString            *warning_body;
+-  gchar              *file_uri;
+-  GError             *err = NULL;
+-  const GList        *overwritten_files;
+-  gboolean            operation_canceled;
+-
+-  g_mutex_lock (&job_operation_history->job_operation_list_mutex);
+-
+-  /* Show a warning in case there is no operation to undo */
+-  if (job_operation_history->lp_undo == NULL)
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                _("No operation which can be undone has been performed yet.\n"
+-                                  "(For some operations undo is not supported)"),
+-                                  _("There is no operation to undo"));
+-      g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-      return;
+-    }
+-
+-  /* the 'marked' operation */
+-  operation_marker = job_operation_history->lp_undo->data;
+-
+-  /* fix position undo/redo pointers */
+-  job_operation_history->lp_redo = job_operation_history->lp_undo;
+-  job_operation_history->lp_undo = g_list_previous (job_operation_history->lp_undo);
+-
+-  /* warn the user if the previous operation is empty, since then there is nothing to undo */
+-  if (thunar_job_operation_empty (operation_marker))
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                _("The operation you are trying to undo does not have any files "
+-                                  "associated with it, and thus cannot be undone."),
+-                                  _("%s operation cannot be undone"), thunar_job_operation_get_kind_nick (operation_marker));
+-      g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-      return;
+-    }
+-
+-  /* if there were files overwritten in the operation, warn about them */
+-  overwritten_files = thunar_job_operation_get_overwritten_files (operation_marker);
+-  if (overwritten_files != NULL)
+-    {
+-      gint index;
+-
+-      index = 1; /* one indexed for the dialog */
+-      warning_body = g_string_new (_("The following files were overwritten in the operation "
+-                                       "you are trying to undo and cannot be restored:\n"));
+-
+-      for (const GList *lp = overwritten_files; lp != NULL; lp = lp->next, index++)
+-        {
+-          file_uri = g_file_get_uri (lp->data);
+-          g_string_append_printf (warning_body, "%d. %s\n", index, file_uri);
+-          g_free (file_uri);
+-        }
+-
+-      xfce_dialog_show_warning (parent,
+-                                warning_body->str,
+-                                _("%s operation can only be partially undone"),
+-                                thunar_job_operation_get_kind_nick (operation_marker));
+-
+-      g_string_free (warning_body, TRUE);
+-    }
+-
+-  inverted_operation = thunar_job_operation_new_invert (operation_marker);
+-  operation_canceled = thunar_job_operation_execute (inverted_operation, &err);
+-  g_object_unref (inverted_operation);
+-
+-  if (err == NULL && !operation_canceled)
+-    thunar_notify_undo (operation_marker);
+-
+-  if (err != NULL)
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                err->message,
+-                                _("Failed to undo operation '%s'"),
+-                                thunar_job_operation_get_kind_nick (operation_marker));
+-      g_clear_error (&err);
+-    }
+-
+-  g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-
+-  /* Notify all subscribers of our properties */
+-  g_object_notify (G_OBJECT (job_operation_history), "can-undo");
+-  g_object_notify (G_OBJECT (job_operation_history), "can-redo");
+-}
+-
+-
+-
+-/**
+- * thunar_job_operation_history_redo:
+- * @parent: the parent #GtkWindow
+- *
+- * Redoes the last job operation which had been undone (if any)
+- **/
++  thunar_job_operation_history_replay (parent, FALSE);
++}
++
++
++
+ void
+ thunar_job_operation_history_redo (GtkWindow *parent)
+ {
+-  ThunarJobOperation *operation_marker;
+-  GString            *warning_body;
+-  gchar              *file_uri;
+-  GError             *err = NULL;
+-  const GList        *overwritten_files;
+-  gboolean            operation_canceled;
+-
+-  g_mutex_lock (&job_operation_history->job_operation_list_mutex);
+-
+-  /* Show a warning in case there is no operation to undo */
+-  if (job_operation_history->lp_redo == NULL)
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                _("No operation which can be redone available.\n"),
+-                                  _("There is no operation to redo"));
+-      g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-      return;
+-    }
+-
+-  /* the 'marked' operation */
+-  operation_marker = job_operation_history->lp_redo->data;
+-
+-  /* fix position undo/redo pointers */
+-  job_operation_history->lp_undo = job_operation_history->lp_redo;
+-  job_operation_history->lp_redo = g_list_next (job_operation_history->lp_redo);
+-
+-  /* warn the user if the previous operation is empty, since then there is nothing to undo */
+-  if (thunar_job_operation_empty (operation_marker))
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                _("The operation you are trying to redo does not have any files "
+-                                  "associated with it, and thus cannot be redone."),
+-                                  _("%s operation cannot be redone"), thunar_job_operation_get_kind_nick (operation_marker));
+-      g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-      return;
+-    }
+-
+-  /* if there were files overwritten in the operation, warn about them */
+-  overwritten_files = thunar_job_operation_get_overwritten_files (operation_marker);
+-  if (overwritten_files != NULL)
+-    {
+-      gint index;
+-
+-      index = 1; /* one indexed for the dialog */
+-      warning_body = g_string_new (_("The following files were overwritten in the operation "
+-                                       "you are trying to redo and cannot be restored:\n"));
+-
+-      for (const GList *lp = overwritten_files; lp != NULL; lp = lp->next, index++)
+-        {
+-          file_uri = g_file_get_uri (lp->data);
+-          g_string_append_printf (warning_body, "%d. %s\n", index, file_uri);
+-          g_free (file_uri);
+-        }
+-
+-      xfce_dialog_show_warning (parent,
+-                                warning_body->str,
+-                                _("%s operation can only be partially redone"),
+-                                thunar_job_operation_get_kind_nick (operation_marker));
+-
+-      g_string_free (warning_body, TRUE);
+-    }
+-
+-  operation_canceled = thunar_job_operation_execute (operation_marker, &err);
+-
+-  if (err == NULL && !operation_canceled)
+-    thunar_notify_undo (operation_marker);
+-
+-  if (err != NULL)
+-    {
+-      xfce_dialog_show_warning (parent,
+-                                err->message,
+-                                _("Failed to redo operation '%s'"),
+-                                thunar_job_operation_get_kind_nick (operation_marker));
+-      g_clear_error (&err);
+-    }
+-
+-  g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+-
+-  /* Notify all subscribers of our properties */
+-  g_object_notify (G_OBJECT (job_operation_history), "can-undo");
+-  g_object_notify (G_OBJECT (job_operation_history), "can-redo");
++  thunar_job_operation_history_replay (parent, TRUE);
+ }
+
+
+@@ -500,7 +466,7 @@
+ {
+   g_mutex_lock (&job_operation_history->job_operation_list_mutex);
+
+-  if (job_operation_history->lp_undo == NULL)
++  if (job_operation_history->pending != NULL || job_operation_history->lp_undo == NULL)
+     {
+       g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+       return FALSE;
+@@ -529,7 +495,7 @@
+ {
+   g_mutex_lock (&job_operation_history->job_operation_list_mutex);
+
+-  if (job_operation_history->lp_redo == NULL)
++  if (job_operation_history->pending != NULL || job_operation_history->lp_redo == NULL)
+     {
+       g_mutex_unlock (&job_operation_history->job_operation_list_mutex);
+       return FALSE;
+--- a/thunar/thunar-job-operation-history.h
++++ b/thunar/thunar-job-operation-history.h
+@@ -33,7 +33,10 @@
+ void
+ thunar_job_operation_history_commit (ThunarJobOperation *job_operation);
+ void
+-thunar_job_operation_history_update_trash_timestamps (ThunarJobOperation *job_operation);
++thunar_job_operation_history_watch_replay (ExoJob *job);
++void
++thunar_job_operation_history_record (ExoJob             *job,
++                                     ThunarJobOperation *operation);
+ void
+ thunar_job_operation_history_undo (GtkWindow *parent);
+ void
+--- a/thunar/thunar-job-operation.c
++++ b/thunar/thunar-job-operation.c
+@@ -408,40 +408,24 @@
+     case THUNAR_JOB_OPERATION_KIND_UNLINK:
+       for (GList *lp = job_operation->source_file_list; lp != NULL; lp = lp->next)
+         {
+-          if (!G_IS_FILE (lp->data))
+-            {
+-              g_warning ("One of the files in the job operation list was not a valid GFile");
+-              continue;
+-            }
+-
+           thunar_file = thunar_file_get (lp->data, &err);
+-
+-          if (err != NULL)
+-            {
+-              g_warning ("Failed to convert GFile to ThunarFile: %s", err->message);
+-              g_clear_error (&err);
+-            }
+-
+-          if (!THUNAR_IS_FILE (thunar_file))
+-            {
+-              g_warning ("One of the files in the job operation list did not convert to a valid ThunarFile");
+-              continue;
+-            }
+-
+-          thunar_file_list = g_list_append (thunar_file_list, thunar_file);
++          if (thunar_file == NULL)
++            break;
++
++          thunar_file_list = g_list_prepend (thunar_file_list, thunar_file);
+         }
+
+-      if (thunar_file_list == NULL)
+-        {
+-          *error = g_error_new (G_FILE_ERROR,
+-                                G_FILE_ERROR_NOENT,
+-                                "No files for deletion found.");
+-        }
++      if (err != NULL)
++        g_propagate_error (error, err);
++      else if (thunar_file_list == NULL)
++        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, _("No files to move to the Trash."));
+       else
+         {
+-          operation_canceled = thunar_application_unlink_files (application, NULL, thunar_file_list, TRUE, TRUE, THUNAR_OPERATION_LOG_OPERATIONS);
+-          g_list_free_full (thunar_file_list, g_object_unref);
++          thunar_file_list = g_list_reverse (thunar_file_list);
++          operation_canceled = thunar_application_unlink_files (application, NULL, thunar_file_list,
++                                                               FALSE, TRUE, THUNAR_OPERATION_LOG_TRASH_UNDO);
+         }
++      g_list_free_full (thunar_file_list, g_object_unref);
+
+       break;
+
+@@ -521,7 +505,7 @@
+     case THUNAR_JOB_OPERATION_KIND_COPY:
+       thunar_application_copy_to (application, NULL,
+                                   job_operation->source_file_list, job_operation->target_file_list,
+-                                  THUNAR_OPERATION_LOG_NO_OPERATIONS, NULL);
++                                  THUNAR_OPERATION_LOG_REDO, NULL);
+       break;
+
+     case THUNAR_JOB_OPERATION_KIND_CREATE_FILE:
+@@ -531,33 +515,21 @@
+       thunar_application_creat (application, NULL,
+                                 job_operation->target_file_list,
+                                 template_file,
+-                                NULL, THUNAR_OPERATION_LOG_NO_OPERATIONS);
++                                NULL, THUNAR_OPERATION_LOG_REDO);
+       break;
+
+     case THUNAR_JOB_OPERATION_KIND_CREATE_FOLDER:
+       thunar_application_mkdir (application, NULL,
+                                 job_operation->target_file_list,
+-                                NULL, THUNAR_OPERATION_LOG_NO_OPERATIONS);
++                                NULL, THUNAR_OPERATION_LOG_REDO);
+       break;
+
+     case THUNAR_JOB_OPERATION_KIND_TRASH:
+-      /* Special case: 'THUNAR_JOB_OPERATION_KIND_TRASH' only can be triggered by redo */
+-      /* Since we as well need to update the timestamps, we have to use THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS */
+-      /* 'thunar_job_operation_history_update_trash_timestamps' will then take care on update the existing job operation instead of adding a new one */
+-      thunar_application_trash (application, NULL,
+-                                job_operation->source_file_list,
+-                                THUNAR_OPERATION_LOG_ONLY_TIMESTAMPS);
++      thunar_application_trash (application, NULL, job_operation->source_file_list, THUNAR_OPERATION_LOG_REDO);
+       break;
+
+     case THUNAR_JOB_OPERATION_KIND_LINK:
+-      for (GList *target_file = job_operation->target_file_list; target_file != NULL; target_file = target_file->next)
+-        {
+-          GFile *target_folder = g_file_get_parent (target_file->data);
+-          thunar_application_link_into (application, NULL,
+-                                        job_operation->source_file_list, target_folder,
+-                                        THUNAR_OPERATION_LOG_NO_OPERATIONS, NULL);
+-          g_object_unref (target_folder);
+-        }
++      thunar_application_redo_links (application, job_operation->source_file_list, job_operation->target_file_list);
+       break;
+
+     default:
+--- a/thunar/thunar-job.c
++++ b/thunar/thunar-job.c
+@@ -70,7 +70,6 @@
+ {
+   ThunarJobResponse      earlier_ask_create_response;
+   ThunarJobResponse      earlier_ask_overwrite_response;
+-  ThunarJobResponse      earlier_ask_delete_response;
+   ThunarJobResponse      earlier_ask_skip_response;
+   GList                 *total_files;
+   guint                  n_total_files;
+@@ -245,7 +244,6 @@
+   job->priv = thunar_job_get_instance_private (job);
+   job->priv->earlier_ask_create_response = 0;
+   job->priv->earlier_ask_overwrite_response = 0;
+-  job->priv->earlier_ask_delete_response = 0;
+   job->priv->earlier_ask_skip_response = 0;
+   job->priv->n_total_files = 0;
+   job->priv->pausable = FALSE;
+@@ -385,63 +383,6 @@
+     return THUNAR_JOB_RESPONSE_REPLACE;
+   if (response == THUNAR_JOB_RESPONSE_SKIP_ALL)
+     return THUNAR_JOB_RESPONSE_SKIP;
+-  return response;
+-}
+-
+-
+-
+-ThunarJobResponse
+-thunar_job_ask_delete (ThunarJob   *job,
+-                       const gchar *format,
+-                       ...)
+-{
+-  ThunarJobResponse response;
+-  va_list           var_args;
+-
+-  _thunar_return_val_if_fail (THUNAR_IS_JOB (job), THUNAR_JOB_RESPONSE_CANCEL);
+-  _thunar_return_val_if_fail (format != NULL, THUNAR_JOB_RESPONSE_CANCEL);
+-
+-  /* check if the user already cancelled the job */
+-  if (G_UNLIKELY (exo_job_is_cancelled (EXO_JOB (job))))
+-    return THUNAR_JOB_RESPONSE_CANCEL;
+-
+-  /* check if the user said "Delete All" earlier */
+-  if (G_UNLIKELY (job->priv->earlier_ask_delete_response == THUNAR_JOB_RESPONSE_YES_ALL))
+-    return THUNAR_JOB_RESPONSE_YES;
+-
+-  /* check if the user said "Delete None" earlier */
+-  if (G_UNLIKELY (job->priv->earlier_ask_delete_response == THUNAR_JOB_RESPONSE_NO_ALL))
+-    return THUNAR_JOB_RESPONSE_NO;
+-
+-  /* ask the user what he wants to do */
+-  va_start (var_args, format);
+-  response = _thunar_job_ask_valist (job, format, var_args,
+-                                     _("Do you want to permanently delete it?"),
+-                                     THUNAR_JOB_RESPONSE_YES
+-                                     | THUNAR_JOB_RESPONSE_YES_ALL
+-                                     | THUNAR_JOB_RESPONSE_NO
+-                                     | THUNAR_JOB_RESPONSE_NO_ALL
+-                                     | THUNAR_JOB_RESPONSE_CANCEL);
+-  va_end (var_args);
+-
+-  /* remember response for later */
+-  job->priv->earlier_ask_delete_response = response;
+-
+-  /* translate response */
+-  switch (response)
+-    {
+-    case THUNAR_JOB_RESPONSE_YES_ALL:
+-      response = THUNAR_JOB_RESPONSE_YES;
+-      break;
+-
+-    case THUNAR_JOB_RESPONSE_NO_ALL:
+-      response = THUNAR_JOB_RESPONSE_NO;
+-      break;
+-
+-    default:
+-      break;
+-    }
+-
+   return response;
+ }
+
+--- a/thunar/thunar-job.h
++++ b/thunar/thunar-job.h
+@@ -103,10 +103,6 @@
+                                 const gchar *message,
+                                 gboolean     can_replace);
+ ThunarJobResponse
+-thunar_job_ask_delete (ThunarJob   *job,
+-                       const gchar *format,
+-                       ...);
+-ThunarJobResponse
+ thunar_job_ask_replace (ThunarJob *job,
+                         GFile     *source_path,
+                         GFile     *target_path,
+--- a/thunar/thunar-transfer-job.c
++++ b/thunar/thunar-transfer-job.c
+@@ -1648,7 +1648,8 @@
+   g_object_unref (application);
+
+   /* whether or not we want to log operations to the undo list */
+-  if (thunar_job_get_log_mode (THUNAR_JOB (transfer_job)) == THUNAR_OPERATION_LOG_OPERATIONS)
++  if (thunar_job_get_log_mode (THUNAR_JOB (transfer_job)) == THUNAR_OPERATION_LOG_OPERATIONS
++      || thunar_job_get_log_mode (THUNAR_JOB (transfer_job)) == THUNAR_OPERATION_LOG_REDO)
+     {
+       if (transfer_job->type == THUNAR_TRANSFER_JOB_MOVE)
+         operation = thunar_job_operation_new (THUNAR_JOB_OPERATION_KIND_MOVE);
+@@ -1762,7 +1763,7 @@
+        * in a mutually exclusive way, so we know that only one operation was created. */
+       if (operation != NULL)
+         {
+-          thunar_job_operation_history_commit (operation);
++          thunar_job_operation_history_record (EXO_JOB (job), operation);
+           g_object_unref (operation);
+         }
+
+--- a/thunar/thunar-tree-view.c
++++ b/thunar/thunar-tree-view.c
+@@ -1267,8 +1267,8 @@
+       && (key.accel_key != 0 || key.accel_mods != 0))
+     return FALSE;
+
+-  /* check if we should permanently delete the files (user holds shift or no gvfs available) */
+-  if ((gtk_get_current_event_state (&state) && (state & GDK_SHIFT_MASK) != 0) || (gtk_get_current_event_state (&state) && !thunar_g_vfs_is_uri_scheme_supported ("trash")))
++  /* Missing Trash support must never turn Delete into Shift+Delete. */
++  if (gtk_get_current_event_state (&state) && (state & GDK_SHIFT_MASK) != 0)
+     thunar_tree_view_action_delete (view);
+   else
+     thunar_tree_view_action_move_to_trash (view);
+@@ -1506,14 +1506,16 @@
+   file = thunar_tree_view_get_selected_file (view);
+   if (G_LIKELY (file != NULL))
+     {
+-      if (thunar_file_can_be_trashed (file))
++      if (!thunar_file_is_root (file) && !thunar_file_is_home (file) && !thunar_file_is_mountpoint (file))
+         {
+           /* fake a file list */
+           file_list.data = file;
+           file_list.next = NULL;
+           file_list.prev = NULL;
+
+-          /* delete the file */
++          /* Items already in the Trash require permanent-delete confirmation. */
++          if (thunar_file_is_trashed (file))
++            permanently = TRUE;
+           if (permanently)
+             warn = TRUE;
+           else

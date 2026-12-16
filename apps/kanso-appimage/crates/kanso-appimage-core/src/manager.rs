@@ -5,17 +5,23 @@ use crate::desktop::{
     parse_managed_desktop, render_integrated_desktop, ManagedDesktopRecord, RenderDesktopParams,
 };
 use crate::format::{sanitize_storage_filename, short_hash_hex};
-use crate::inspect::{binary_on_path, inspect_appimage, shared_lib_installed, AppImageMetadata};
+use crate::inspect::{
+    binary_on_path, detect_appimage_header, inspect_appimage, shared_lib_installed,
+    AppImageMetadata,
+};
 use crate::paths::{
     KansoAppImagePaths, DESKTOP_HANDLER_PATH, PRUNE_PATH_UNIT, PRUNE_SERVICE_UNIT,
     SYSTEM_MIMEAPPS_PATH, THUMBNAILER_PATH,
 };
+use kanso_files::{move_to_new_name, move_to_trash};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use tempfile::NamedTempFile;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntegratedAppSummary {
@@ -69,6 +75,9 @@ pub struct InstallReport {
     pub icon_path: Option<PathBuf>,
     pub updated_existing: bool,
     pub removed_previous_binary: Option<PathBuf>,
+    /// The new launcher is live, but one or more old files were left in place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanup_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,21 +239,18 @@ pub fn install_inspected_appimage(
     fs::create_dir_all(&icons_dir)
         .map_err(|e| format!("failed to create '{}': {e}", icons_dir.display()))?;
 
+    let _lock = lock_integrations(paths)?;
     let existing = find_existing_for_metadata(paths, meta);
 
     // 1. Place the binary inside ~/Applications/ FIRST (race-free against systemd PathChanged prune).
-    let canon_src =
-        fs::canonicalize(&meta.source_path).unwrap_or_else(|_| meta.source_path.clone());
-    let canon_apps_dir = fs::canonicalize(&apps_dir).unwrap_or_else(|_| apps_dir.clone());
-
-    let dest_path = if canon_src.starts_with(&canon_apps_dir) {
-        // Already inside ~/Applications — keep in place cleanly.
-        canon_src.clone()
+    let canon_src = fs::canonicalize(&meta.source_path).map_err(|e| e.to_string())?;
+    let canon_apps_dir = fs::canonicalize(&apps_dir).map_err(|e| e.to_string())?;
+    let (dest_path, copied_source) = if canon_src.starts_with(&canon_apps_dir) {
+        (canon_src, None)
     } else {
-        let dest_name = sanitize_storage_filename(&meta.file_name);
-        let candidate = apps_dir.join(dest_name);
-        place_binary(&meta.source_path, &candidate, opts.move_source)?;
-        candidate
+        let candidate = canon_apps_dir.join(sanitize_storage_filename(&meta.file_name));
+        place_binary(&meta.source_path, &candidate, opts.move_source)
+            .map_err(|e| format!("Could not install “{}”. {e}", meta.source_path.display()))?
     };
     ensure_executable(&dest_path)?;
 
@@ -276,19 +282,23 @@ pub fn install_inspected_appimage(
 
     // 4. Post-commit cleanup of any superseded binary & old icon from an earlier version.
     let mut removed_previous_binary = None;
+    let mut cleanup_warnings = Vec::new();
     if let Some(ref prev) = existing {
         if let Some(ref old_icon) = prev.icon_path {
             if new_icon_path.as_deref() != Some(old_icon.as_path()) {
                 let _ = remove_if_inside_dir(old_icon, &icons_dir);
             }
         }
-        let canon_dest = fs::canonicalize(&dest_path).unwrap_or_else(|_| dest_path.clone());
-        let canon_prev =
-            fs::canonicalize(&prev.appimage_path).unwrap_or_else(|_| prev.appimage_path.clone());
-        if canon_prev != canon_dest
-            && remove_if_inside_dir(&prev.appimage_path, &apps_dir).unwrap_or(false)
-        {
-            removed_previous_binary = Some(prev.appimage_path.clone());
+        if fs::canonicalize(&prev.appimage_path).as_ref().ok() != Some(&dest_path) {
+            match trash_managed_binary(&prev.appimage_path, &apps_dir) {
+                Ok(path) => removed_previous_binary = path,
+                Err(message) => cleanup_warnings.push(message),
+            }
+        }
+    }
+    if let Some(original) = copied_source {
+        if let Err(message) = trash_copied_source(&meta.source_path, &original) {
+            cleanup_warnings.push(message);
         }
     }
 
@@ -301,6 +311,7 @@ pub fn install_inspected_appimage(
         icon_path: new_icon_path,
         updated_existing: existing.is_some(),
         removed_previous_binary,
+        cleanup_warnings,
     })
 }
 
@@ -319,17 +330,58 @@ pub fn uninstall_record(
     paths: &KansoAppImagePaths,
     record: &IntegratedAppSummary,
 ) -> Result<UninstallReport, String> {
-    let apps_dir = paths.applications_storage_dir();
+    let _lock = lock_integrations(paths)?;
+    // An update may have replaced the launcher while the prompt was open.
+    if !find_integrated_by_query(paths, &record.id).is_some_and(|current| {
+        current.appimage_path == record.appimage_path && current.desktop_path == record.desktop_path
+    }) {
+        return Err("This installation changed. Reopen the uninstall prompt.".into());
+    }
+    // Keep the launcher and icon usable if Trash is unavailable.
+    let removed_appimage =
+        trash_managed_binary(&record.appimage_path, &paths.applications_storage_dir())?;
+    let mut report = remove_registration(paths, record)?;
+    report.removed_appimage = removed_appimage;
+    Ok(report)
+}
+
+/// Serialize updates, uninstalls, and the PathChanged pruner. A stale scan
+/// must never remove the launcher just published by a different process.
+fn lock_integrations(paths: &KansoAppImagePaths) -> Result<fs::File, String> {
+    let dir = fs::File::open(paths.desktop_entries_dir()).map_err(|e| e.to_string())?;
+    dir.lock()
+        .map_err(|e| format!("Could not lock AppImage integrations. {e}"))?;
+    Ok(dir)
+}
+
+fn trash_managed_binary(path: &Path, apps_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not check “{}”. {e}", path.display())),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() || !inside_dir(path, apps_dir) || detect_appimage_header(path).is_err() {
+        return Err(format!(
+            "“{}” is not a managed AppImage. It was left in place.",
+            path.display()
+        ));
+    }
+    move_to_trash(path)?;
+    Ok(Some(path.to_owned()))
+}
+
+fn remove_registration(
+    paths: &KansoAppImagePaths,
+    record: &IntegratedAppSummary,
+) -> Result<UninstallReport, String> {
     let desktop_dir = paths.desktop_entries_dir();
     let icons_dir = paths.managed_icons_dir();
 
-    // Remove .desktop first so launcher disappears immediately.
-    let removed_desktop =
-        if remove_if_inside_dir(&record.desktop_path, &desktop_dir).unwrap_or(false) {
-            Some(record.desktop_path.clone())
-        } else {
-            None
-        };
+    let removed_desktop = if remove_if_inside_dir(&record.desktop_path, &desktop_dir)? {
+        Some(record.desktop_path.clone())
+    } else {
+        None
+    };
 
     let removed_icon = record
         .icon_path
@@ -347,29 +399,26 @@ pub fn uninstall_record(
         }
     }
 
-    // Safety guard: only delete the .AppImage binary if it resides inside ~/Applications/.
-    let removed_appimage =
-        if remove_if_inside_dir(&record.appimage_path, &apps_dir).unwrap_or(false) {
-            Some(record.appimage_path.clone())
-        } else {
-            None
-        };
-
     Ok(UninstallReport {
         id: record.id.clone(),
         name: record.name.clone(),
         removed_desktop,
         removed_icon,
-        removed_appimage,
+        removed_appimage: None,
     })
 }
 
 /// Removes orphaned `.desktop` entries and extracted icons whose `.AppImage` binary no longer exists.
 pub fn prune_orphans(paths: &KansoAppImagePaths) -> PruneReport {
     let mut pruned = Vec::new();
+    let Ok(_lock) = lock_integrations(paths) else {
+        return PruneReport { pruned };
+    };
     for item in list_integrated(paths) {
-        if !item.binary_exists {
-            if let Ok(report) = uninstall_record(paths, &item) {
+        if fs::symlink_metadata(&item.appimage_path)
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            if let Ok(report) = remove_registration(paths, &item) {
                 pruned.push(report);
             }
         }
@@ -490,103 +539,91 @@ pub fn run_health_check(paths: &KansoAppImagePaths) -> HealthCheckReport {
     }
 }
 
-fn place_binary(src: &Path, dest: &Path, move_source: bool) -> Result<(), String> {
-    if let (Ok(cs), Ok(cd)) = (fs::canonicalize(src), fs::canonicalize(dest)) {
-        if cs == cd {
-            return Ok(());
-        }
-    }
-
+/// For a cross-device move, return the original identity for deferred
+/// cleanup. A failed copy or launcher write must leave the original intact.
+fn place_binary(
+    src: &Path,
+    dest: &Path,
+    move_source: bool,
+) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
     if move_source {
-        if fs::rename(src, dest).is_ok() {
-            return Ok(());
+        if src.is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose Copy to integrate a symbolic link, or select the original AppImage.",
+            ));
         }
-        // Cross-filesystem move fallback: copy to staging file in dest dir, atomic rename, remove src.
-        copy_atomic(src, dest)?;
-        fs::remove_file(src).map_err(|e| {
-            format!(
-                "copied to '{}' but failed to remove original '{}': {e}",
-                dest.display(),
-                src.display()
-            )
-        })?;
-        Ok(())
-    } else {
-        copy_atomic(src, dest)
+        match move_to_new_name(src, dest) {
+            Ok(path) => return Ok((path, None)),
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => (),
+            Err(e) => return Err(e),
+        }
     }
+
+    let mut source = fs::File::open(src)?;
+    let original = source.metadata()?;
+    let mut staged = NamedTempFile::new_in(dest.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    if io::copy(&mut source, &mut staged)? != original.len()
+        || !unchanged(&original, &source.metadata()?)
+    {
+        return Err(io::Error::other("The source changed during copying."));
+    }
+    staged.as_file().sync_all()?;
+    let path = move_to_new_name(staged.path(), dest)?;
+    staged.disable_cleanup(true);
+    Ok((path, move_source.then_some(original)))
 }
 
-fn copy_atomic(src: &Path, dest: &Path) -> Result<(), String> {
-    let parent = dest
-        .parent()
-        .ok_or_else(|| format!("destination '{}' has no parent directory", dest.display()))?;
-    let file_name = dest
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "app.AppImage".to_string());
-    let tmp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    if let Err(e) = fs::copy(src, &tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "failed to copy '{}' to '{}': {e}",
-            src.display(),
-            tmp.display()
-        ));
-    }
-    if let Err(e) = fs::rename(&tmp, dest) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "failed to finalize '{}' -> '{}': {e}",
-            tmp.display(),
-            dest.display()
-        ));
-    }
-    Ok(())
+fn unchanged(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    first.dev() == second.dev()
+        && first.ino() == second.ino()
+        && first.len() == second.len()
+        && first.ctime() == second.ctime()
+        && first.ctime_nsec() == second.ctime_nsec()
 }
 
+fn trash_copied_source(src: &Path, original: &fs::Metadata) -> Result<(), String> {
+    if !fs::symlink_metadata(src).is_ok_and(|current| unchanged(original, &current)) {
+        return Err(format!(
+            "The source at “{}” changed and was left alone.",
+            src.display()
+        ));
+    }
+    move_to_trash(src)
+}
+
+/// Only for generated icons and launchers.
 fn write_file_atomic(dest: &Path, data: &[u8]) -> Result<(), String> {
     let parent = dest
         .parent()
-        .ok_or_else(|| format!("destination '{}' has no parent directory", dest.display()))?;
-    let file_name = dest
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".to_string());
-    let tmp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    if let Err(e) = fs::write(&tmp, data) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "failed to write temporary file '{}': {e}",
-            tmp.display()
-        ));
-    }
-    if let Err(e) = fs::rename(&tmp, dest) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "failed to commit '{}' -> '{}': {e}",
-            tmp.display(),
-            dest.display()
-        ));
-    }
+        .ok_or_else(|| format!("Missing parent for “{}”.", dest.display()))?;
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.write_all(data).map_err(|e| e.to_string())?;
+    tmp.persist(dest)
+        .map_err(|e| format!("Could not write “{}”. {e}", dest.display()))?;
     Ok(())
 }
 
+fn inside_dir(target: &Path, allowed_root: &Path) -> bool {
+    let Ok(root) = fs::canonicalize(allowed_root) else {
+        return false;
+    };
+    target
+        .parent()
+        .and_then(|dir| fs::canonicalize(dir).ok())
+        .is_some_and(|parent| parent.starts_with(root))
+}
+
+/// Permanent removal is limited to generated metadata.
 fn remove_if_inside_dir(target: &Path, allowed_root: &Path) -> Result<bool, String> {
-    if !target.exists() && !target.is_symlink() {
+    if !inside_dir(target, allowed_root) {
         return Ok(false);
     }
-    let Ok(canon_root) = fs::canonicalize(allowed_root) else {
-        return Ok(false);
-    };
-    let parent = target.parent().unwrap_or(target);
-    let Ok(canon_parent) = fs::canonicalize(parent) else {
-        return Ok(false);
-    };
-    if !canon_parent.starts_with(&canon_root) {
-        return Ok(false);
+    match fs::remove_file(target) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Failed to remove “{}”. {e}", target.display())),
     }
-    fs::remove_file(target).map_err(|e| format!("failed to remove '{}': {e}", target.display()))?;
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -594,8 +631,41 @@ mod tests {
     use super::*;
     use crate::inspect::binary_on_path;
     use std::fs::File;
-    use std::io::Write;
     use tempfile::TempDir;
+
+    // GIO caches the home and Trash paths process-wide. Start a fresh process
+    // for each real Trash test, even under a plain `cargo test` or makepkg.
+    fn private_home() -> Option<KansoAppImagePaths> {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap();
+        if std::env::var("KANSO_APPIMAGE_TEST").as_deref() == Ok(name) {
+            return Some(KansoAppImagePaths::from_env());
+        }
+        let home = TempDir::new().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("GIO_USE_VFS", "local")
+            .env("KANSO_APPIMAGE_TEST", name)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        None
+    }
+
+    fn assert_in_trash(paths: &KansoAppImagePaths, original: &Path, expected: &[u8]) {
+        let trash = paths.data_home().join("Trash");
+        let name = original.file_name().unwrap().to_str().unwrap();
+        assert_eq!(fs::read(trash.join("files").join(name)).unwrap(), expected);
+        let info =
+            fs::read_to_string(trash.join("info").join(format!("{name}.trashinfo"))).unwrap();
+        let path = format!("Path={}", original.display()).replace(' ', "%20");
+        assert!(info.lines().any(|line| line == path), "{info}");
+        assert!(info.contains("DeletionDate="));
+    }
 
     fn create_test_appimage(dir: &Path, filename: &str, name: &str, version: &str) -> PathBuf {
         let appdir = dir.join(format!("appdir-{version}"));
@@ -649,12 +719,9 @@ mod tests {
         if !binary_on_path("mksquashfs") || !binary_on_path("unsquashfs") {
             return;
         }
-        let tmp = TempDir::new().unwrap();
-        let home = tmp.path().join("home");
-        let downloads = tmp.path().join("downloads");
-        fs::create_dir_all(&home).unwrap();
+        let Some(paths) = private_home() else { return };
+        let downloads = paths.home_dir().join("downloads");
         fs::create_dir_all(&downloads).unwrap();
-        let paths = KansoAppImagePaths::from_home(home);
 
         // 1. Install v1.0 (move from downloads)
         let v1_dl = create_test_appimage(&downloads, "Notes-1.0.AppImage", "Notes", "1.0");
@@ -678,7 +745,8 @@ mod tests {
         assert_eq!(listed[0].id, rep1.id);
         assert!(listed[0].binary_exists);
 
-        // 2. Upgrade to v2.0 (copy mode) — must keep same deterministic ID and remove old v1.0 binary!
+        // 2. Copy v2.0, preserve the pinned ID and make v1.0 recoverable.
+        let old_bytes = fs::read(&rep1.appimage_path).unwrap();
         let v2_dl = create_test_appimage(&downloads, "Notes-2.0.AppImage", "Notes", "2.0");
         let rep2 = install_appimage(&paths, &v2_dl, InstallOptions { move_source: false }).unwrap();
         assert!(v2_dl.exists(), "copy mode preserves download");
@@ -689,11 +757,14 @@ mod tests {
             "superseded v1.0 binary removed"
         );
         assert!(rep2.appimage_path.is_file());
+        assert!(rep2.cleanup_warnings.is_empty());
+        assert_in_trash(&paths, &rep1.appimage_path, &old_bytes);
 
         // 3. Simulate manual delete from ~/Applications in Thunar -> prune cleans up desktop + icon
         fs::remove_file(&rep2.appimage_path).unwrap();
         let pruned = prune_orphans(&paths);
         assert_eq!(pruned.pruned.len(), 1);
+        assert!(pruned.pruned[0].removed_appimage.is_none());
         assert!(!rep2.desktop_path.exists());
         assert!(!rep2.icon_path.as_ref().unwrap().exists());
         assert!(list_integrated(&paths).is_empty());
@@ -705,12 +776,111 @@ mod tests {
         assert!(!rep3.appimage_path.exists());
         assert!(!rep3.desktop_path.exists());
         assert!(!rep3.icon_path.as_ref().unwrap().exists());
+        assert_in_trash(&paths, &rep3.appimage_path, &fs::read(v2_dl).unwrap());
+    }
+
+    #[test]
+    fn same_name_install_and_update_keep_unrelated_files_and_trash_only_previous_version() {
+        if !binary_on_path("mksquashfs") || !binary_on_path("unsquashfs") {
+            return;
+        }
+        let Some(paths) = private_home() else { return };
+        let apps = paths.applications_storage_dir();
+        fs::create_dir_all(&apps).unwrap();
+        let unrelated = apps.join("Notes.AppImage");
+        fs::write(&unrelated, b"unrelated").unwrap();
+        let src = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "1");
+        let bytes = fs::read(&src).unwrap();
+        let first = install_appimage(&paths, &src, InstallOptions::default()).unwrap();
+        assert_eq!(first.appimage_path, apps.join("Notes 2.AppImage"));
+        let stale = find_integrated_by_query(&paths, &first.id).unwrap();
+        let next = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "2");
+        let second =
+            install_appimage(&paths, &next, InstallOptions { move_source: false }).unwrap();
+        assert_eq!(second.appimage_path, apps.join("Notes 3.AppImage"));
+        assert_eq!(
+            second.removed_previous_binary.as_ref(),
+            Some(&first.appimage_path)
+        );
+        assert_in_trash(&paths, &first.appimage_path, &bytes);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+        assert!(uninstall_record(&paths, &stale).is_err());
+        assert_eq!(
+            list_integrated(&paths)[0].appimage_path,
+            second.appimage_path
+        );
+        assert_eq!(
+            fs::read(&second.appimage_path).unwrap(),
+            fs::read(&next).unwrap()
+        );
+        let same =
+            install_appimage(&paths, &second.appimage_path, InstallOptions::default()).unwrap();
+        assert!(same.removed_previous_binary.is_none());
+        assert!(same.appimage_path.is_file());
+    }
+
+    #[test]
+    fn unavailable_trash_keeps_old_binary_and_aborts_uninstall_before_metadata_removal() {
+        if !binary_on_path("mksquashfs") || !binary_on_path("unsquashfs") {
+            return;
+        }
+        let Some(paths) = private_home() else { return };
+        let old = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "1");
+        let bytes = fs::read(&old).unwrap();
+        let first = install_appimage(&paths, &old, InstallOptions::default()).unwrap();
+        fs::write(paths.data_home().join("Trash"), b"unavailable").unwrap();
+        let next = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "2");
+        let second = install_appimage(&paths, &next, InstallOptions::default()).unwrap();
+        assert!(second.cleanup_warnings[0].contains("Trash"));
+        assert!(second.removed_previous_binary.is_none());
+        assert_eq!(fs::read(&first.appimage_path).unwrap(), bytes);
+        assert!(uninstall_appimage(&paths, &second.id)
+            .unwrap_err()
+            .contains("Trash"));
+        assert!(second.appimage_path.is_file());
+        assert!(second.desktop_path.is_file());
+        assert!(second.icon_path.unwrap().is_file());
+        assert_eq!(
+            list_integrated(&paths)[0].appimage_path,
+            second.appimage_path
+        );
+    }
+
+    #[test]
+    fn changed_download_is_left_in_place_after_copy() {
+        let Some(paths) = private_home() else { return };
+        let src = paths.home_dir().join("download");
+        fs::write(&src, b"old").unwrap();
+        let original = fs::metadata(&src).unwrap();
+        fs::write(&src, b"changed").unwrap();
+        assert!(trash_copied_source(&src, &original).is_err());
+        assert_eq!(fs::read(src).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn prune_and_uninstall_leave_replacement_symlink_and_its_target_alone() {
+        if !binary_on_path("mksquashfs") || !binary_on_path("unsquashfs") {
+            return;
+        }
+        let Some(paths) = private_home() else { return };
+        let src = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "1");
+        let installed = install_appimage(&paths, &src, InstallOptions::default()).unwrap();
+        fs::rename(&installed.appimage_path, &src).unwrap();
+        std::os::unix::fs::symlink(&src, &installed.appimage_path).unwrap();
+        assert!(trash_managed_binary(&src, &paths.applications_storage_dir()).is_err());
+        assert!(uninstall_appimage(&paths, &installed.id).is_err());
+        assert!(src.is_file());
+        fs::rename(&src, paths.home_dir().join("moved")).unwrap();
+        assert!(prune_orphans(&paths).pruned.is_empty());
+        assert!(installed.appimage_path.is_symlink());
+        assert!(installed.desktop_path.is_file());
     }
 
     #[test]
     fn run_once_executes_and_restores_non_executable_permissions() {
-        let tmp = TempDir::new().unwrap();
-        let bin_copy = tmp.path().join("OneShot.AppImage");
+        // Avoid inheriting an open writer in concurrent subprocess tests (ETXTBSY).
+        let Some(paths) = private_home() else { return };
+        let bin_copy = paths.home_dir().join("OneShot.AppImage");
         fs::copy("/usr/bin/true", &bin_copy).unwrap();
         fs::set_permissions(&bin_copy, fs::Permissions::from_mode(0o644)).unwrap();
 

@@ -17,6 +17,9 @@
 3. **Seamless Desktop & Launcher Integration:**
    * Integrates AppImages into `~/Applications/`, writes content-hashed extracted icons to `~/.local/share/icons/kanso-appimage/`, and atomically writes `.desktop` entries with `TryExec=`, `X-Kanso-AppImage-Id=`, `X-Kanso-AppImage-Path=`, and `[Desktop Action Uninstall]` to `~/.local/share/applications/`.
    * Deterministic app IDs allow newer AppImage versions to update existing integrations in place while preserving pinned tiles in `kanso-launcher` and `sfwbar`.
+   * Use [Kanso Files](../kanso-files/SPEC.md) to place incoming bundles under unused names. If `Notes.AppImage` exists, try `Notes 2.AppImage` and continue numbering. A bundle already in `~/Applications` stays in place.
+   * Publish the new launcher before moving the previous managed binary to Trash. If cleanup fails, report the retained file in the dialog, stderr or JSON `cleanup_warnings`. Keep the new launcher usable. For a move across filesystems, keep the source until the staged copy and launcher are ready, then move the unchanged source to Trash. Copy mode always retains the download.
+   * Uninstall moves the managed AppImage to Trash before removing generated metadata. A Trash error leaves the installation intact. Restoring a bundle from Trash recovers the file. Integrate it again to recreate the launcher.
    * `kanso-launcher` detects `X-Kanso-AppImage-Id` to offer **Uninstall AppImage** directly in the Start menu right-click context menu.
 4. **Thunar Thumbnails & Zero-RAM Auto-Prune:**
    * Ships `/usr/share/thumbnailers/kanso-appimage.thumbnailer` so `tumbler` renders real app icons on `.AppImage` files in Thunar.
@@ -34,7 +37,7 @@
 | `kanso-appimage inspect <file> [--json]` | Headless inspection of an AppImage (type, SquashFS offset, parsed `.desktop` metadata, icon detection, and matching existing integration) with zero execution. |
 | `kanso-appimage install <file> [--copy] [--no-launch] [--json]` | Headless CLI integration into `~/Applications/`, `~/.local/share/applications/`, and `~/.local/share/icons/kanso-appimage/`. |
 | `kanso-appimage run <file>` | Temporarily grants owner execute permission across `execve()`, launches `<file>` detached, and restores the original file mode without integrating. |
-| `kanso-appimage uninstall <id-or-path> [--gui] [--yes] [--json]` | Removes the integrated `.AppImage` (inside `~/Applications/`), its `.desktop` entry, and its extracted icon. `--gui` shows an Acrylic GTK3 confirmation dialog. |
+| `kanso-appimage uninstall <id-or-path> [--gui] [--json]` | Moves the managed bundle to Trash and removes the launcher and extracted icon. `--gui` shows a confirmation dialog with Cancel focused. |
 | `kanso-appimage list [--json]` | Lists all Kanso-integrated AppImages and reports whether each target binary still exists. |
 | `kanso-appimage prune [--quiet] [--json]` | Removes orphaned `.desktop` entries and icons whose target AppImage no longer exists on disk. |
 | `kanso-appimage thumbnail --input <file> --output <png> --size <px>` | Headless `tumbler` thumbnailer helper rendering the embedded AppImage icon to a scaled PNG. |
@@ -49,7 +52,7 @@
 * Never depend on GNOME (`gnome-shell`, `libadwaita`, `gnome-desktop`, `nautilus`) or KDE (`kf5-*`, `kf6-*`, `plasma-*`, `kio`) packages.
 * Never register global `binfmt_misc` execution hooks that interfere with CLI/scripted AppImages.
 * Never execute an untrusted AppImage binary merely to read its name, icon, or thumbnail.
-* Never delete files outside `~/Applications/`, `~/.local/share/applications/`, or `~/.local/share/icons/kanso-appimage/`.
+* Never permanently delete user bundles. Only remove generated launchers, cached icons and temporary files directly. Automatic pruning must never remove a bundle.
 
 ---
 
@@ -57,6 +60,7 @@
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-appimage`.
 * Headless unit & integration tests build real ELF + SquashFS Type 2 test bundles via `mksquashfs` and verify safe offset detection, `.desktop`/icon extraction (including symlinked `.DirIcon`), install/update/uninstall/prune lifecycles, and PNG thumbnail rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.
+* Run tests in an [isolated session](../../docs/session-reliability.md#exercise-changes-in-isolation). Verify exact file bytes and original paths in Trash after same-name and versioned updates and uninstall. Exercise unavailable Trash, changed downloads, unrelated files, symbolic links, stale uninstall confirmations and metadata-only pruning. The lifecycle tests use disposable subprocess homes so GIO never sees the caller's Trash.
 * Headless CLI checks (`kanso-appimage check`, `kanso-appimage check --json`, `kanso-appimage --dry-run`, `kanso-appimage list --json`) succeed without a display server.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 

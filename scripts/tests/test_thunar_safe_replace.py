@@ -39,10 +39,13 @@ class TestThunarSafeReplace(unittest.TestCase):
             "GTK_STYLE_CLASS_SUGGESTED_ACTION",
             "gtk_dialog_set_default_response (GTK_DIALOG (dialog), default_response);",
             "gtk_widget_grab_focus (default_btn);",
-            "g_file_trash (existing, NULL, &err)",
+            "if (!thunar_g_file_trash_for_replace (NULL, existing, NULL, &err))",
+            "data->original.st_ino != st.st_ino",
             "if (c->invocation != NULL)",
         ):
             self.assertIn(snippet, src)
+        self.assertNotIn("G_IO_ERROR_NOT_SUPPORTED", src)
+        self.assertNotIn("overwrite it permanently", src)
 
     def test_patch_covers_numbering_dialog_default_trash_and_search_watch_fix(self) -> None:
         patch = SAFE_REPLACE_PATCH.read_text(encoding="utf-8")
@@ -55,10 +58,25 @@ class TestThunarSafeReplace(unittest.TestCase):
             'gtk_dialog_add_button (GTK_DIALOG (dialog), _("Save as _New"), THUNAR_JOB_RESPONSE_RENAME)',
             "gtk_dialog_set_default_response (GTK_DIALOG (dialog), THUNAR_JOB_RESPONSE_RENAME);",
             "gtk_widget_grab_focus (save_new_button);",
-            "_tij_trash_or_delete_file",
+            "g_file_trash (target_file, cancellable, &err)",
             "thunar_tree_view_model_disconnect_file_watches",
         ):
             self.assertIn(snippet, patch)
+
+    def test_replacements_cannot_fall_back_to_delete_or_overwrite(self) -> None:
+        patch = SAFE_REPLACE_PATCH.read_text(encoding="utf-8")
+        additions = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+        self.assertNotIn("G_FILE_COPY_OVERWRITE", additions)
+        self.assertNotIn("g_file_delete (target_file", additions)
+        self.assertNotIn("g_file_delete (destination", additions)
+        self.assertIn("g_uuid_string_random ()", additions)
+        helper = additions.split("g_file_trash (target_file", 1)[1].split("same_file:", 1)[0]
+        self.assertIn("G_IO_ERROR_NOT_FOUND", helper)
+        self.assertNotIn("G_IO_ERROR_NOT_SUPPORTED", helper)
+        self.assertIn("g_propagate_prefixed_error", helper)
+        create = (THUNAR_DIR / "create-as-new.patch").read_text(encoding="utf-8")
+        self.assertIn("thunar_g_file_trash_for_replace", create)
+        self.assertNotIn("_tij_trash_or_delete_file", patch + create)
 
     def test_spec_documents_safe_save_as_new_and_trash_on_replace(self) -> None:
         spec = THUNAR_SPEC.read_text(encoding="utf-8")

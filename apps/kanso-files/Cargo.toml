@@ -1,0 +1,13 @@
+[package]
+name = "kanso-files"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Recoverable removal and collision-safe file placement for Kanso apps"
+
+[dependencies]
+gio = "0.18"
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"

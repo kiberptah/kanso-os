@@ -5,6 +5,7 @@
 #include "config.h"
 #include "kanso-portal.h"
 #include "thunar/thunar-application.h"
+#include "thunar/thunar-gio-extensions.h"
 #include "thunar/thunar-standard-view.h"
 #include "thunar/thunar-util.h"
 #include "thunar/thunar-window.h"
@@ -299,7 +300,7 @@ typedef struct
   char     *name;
   char     *existing_path;
   char     *new_path;
-  gboolean  can_trash;
+  GStatBuf  original;
 } ConflictData;
 
 static void
@@ -362,24 +363,27 @@ replace_response (GtkDialog *dialog, int response, Chooser *c)
 
   if (response == RESPONSE_REPLACE)
     {
-      /* In real portal requests, move the existing file to the Trash before
-       * returning its URI so the calling app never permanently destroys it.
-       * Keep standalone --kanso-chooser dev mode read-only. */
+      /* The caller writes after we return. Refuse a stale confirmation
+       * and never return the old URI after a failed Trash operation. */
       if (c->invocation != NULL)
         {
           g_autoptr (GFile) existing = g_file_new_for_path (data->existing_path);
           g_autoptr (GError) err = NULL;
-          if (!g_file_trash (existing, NULL, &err))
+          GStatBuf st;
+          if (g_lstat (data->existing_path, &st) != 0
+              || data->original.st_dev != st.st_dev || data->original.st_ino != st.st_ino
+              || data->original.st_ctim.tv_sec != st.st_ctim.tv_sec
+              || data->original.st_ctim.tv_nsec != st.st_ctim.tv_nsec)
             {
-              if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)
-                  || (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED) && !data->can_trash))
-                g_clear_error (&err);
-              else
-                {
-                  message (c, err ? err->message : _("Could not move the existing file to the Trash."));
-                  conflict_data_free (data);
-                  return;
-                }
+              message (c, _("The file changed. Check the destination and try again."));
+              conflict_data_free (data);
+              return;
+            }
+          if (!thunar_g_file_trash_for_replace (NULL, existing, NULL, &err))
+            {
+              message (c, err->message);
+              conflict_data_free (data);
+              return;
             }
         }
       g_autoptr (GPtrArray) uris = g_ptr_array_new_with_free_func (g_free);
@@ -448,19 +452,17 @@ save_to_folder (Chooser *c, const char *directory)
                  new_name, display);
           else if (new_name != NULL)
             gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-                 _("Save as “%s”, or replace “%s” (Trash is unavailable here; replacing will overwrite it permanently)."),
-                 new_name, display);
+                 _("Trash is unavailable here. Save as “%s” to keep both files."), new_name);
           else if (can_trash)
             gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
                  _("Replacing “%s” will move the existing file to the Trash."), display);
           else
             gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
-                 _("Replacing “%s” will overwrite its contents permanently (Trash is unavailable here)."), display);
+                 _("Trash is unavailable here. Choose a different name for “%s”."), display);
 
           GtkWidget *cancel_btn = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Cancel"), GTK_RESPONSE_CANCEL);
-          GtkWidget *replace_btn = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), RESPONSE_REPLACE);
-          if (!can_trash)
-            gtk_style_context_add_class (gtk_widget_get_style_context (replace_btn), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
+          if (can_trash)
+            gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), RESPONSE_REPLACE);
 
           GtkWidget *default_btn = cancel_btn;
           int default_response = GTK_RESPONSE_CANCEL;
@@ -482,7 +484,7 @@ save_to_folder (Chooser *c, const char *directory)
           data->name = g_strdup (name);
           data->existing_path = g_strdup (path);
           data->new_path = new_name != NULL ? g_build_filename (directory, new_name, NULL) : NULL;
-          data->can_trash = can_trash;
+          data->original = st;
 
           g_object_set_data_full (G_OBJECT (dialog), "conflict", data, conflict_data_free);
           g_signal_connect (dialog, "response", G_CALLBACK (replace_response), c);

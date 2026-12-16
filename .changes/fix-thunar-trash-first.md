@@ -1,0 +1,1 @@
+Thunar and the Kanso file chooser keep replaced files recoverable, offer numbered names for creation conflicts, and stop when Trash fails. Delete handles mixed selections safely, Undo preserves edited copies and folders in Trash, and permanent removal defaults to Cancel.

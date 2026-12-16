@@ -162,7 +162,7 @@ pub fn show_open_dialog(
             .map(|v| format!(" (v{})", v.trim_start_matches('v')))
             .unwrap_or_default();
         let info_text = format!(
-            "Already integrated as “{}”{ver_note}. Updating replaces the existing version in ~/Applications while keeping launcher pins.",
+            "Already integrated as “{}”{ver_note}. Updating keeps your launcher pins and moves the previous AppImage to Trash if replaced.",
             existing.name
         );
         let info_lbl = Label::new(Some(&info_text));
@@ -196,6 +196,9 @@ pub fn show_open_dialog(
 
     // Move-to-~/Applications checkbox
     let move_check = ui::checkbox("Move file to ~/Applications");
+    move_check.set_tooltip_text(Some(
+        "For moves across drives, the original goes to Trash after integration. Clear this option to keep the original.",
+    ));
     move_check.set_active(true);
     move_check.set_halign(Align::Start);
     if !input.already_in_applications {
@@ -324,9 +327,11 @@ pub fn show_uninstall_dialog(
     title.set_max_width_chars(34);
     title.style_context().add_class("kanso-title-4");
 
-    let subtitle = Label::new(Some(
-        "This removes the AppImage bundle, launcher entry, and cached icon.",
-    ));
+    let subtitle = Label::new(Some(if record.binary_exists {
+        "Kanso will move the AppImage to Trash and remove its launcher entry and cached icon."
+    } else {
+        "The AppImage is missing. Kanso will remove its launcher entry and cached icon."
+    }));
     subtitle.set_halign(Align::Start);
     subtitle.set_xalign(0.0);
     subtitle.set_line_wrap(true);

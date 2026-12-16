@@ -72,7 +72,7 @@ enum Command {
         #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
-    /// Uninstall a Kanso-integrated AppImage by ID, desktop ID, or path
+    /// Move a managed AppImage to Trash and remove its launcher entry and icon
     Uninstall {
         target: String,
         /// Show an Acrylic GTK3 confirmation dialog before uninstalling
@@ -298,14 +298,23 @@ fn cmd_open(
         },
         OpenDialogChoice::IntegrateAndRun { move_source } => {
             match install_inspected_appimage(paths, &meta, InstallOptions { move_source }) {
-                Ok(report) => match spawn_appimage_detached(&report.appimage_path, args) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(err) => {
-                        eprintln!("kanso-appimage: {err}");
-                        show_error_dialog(paths, "Integrated, but launch failed", &err);
-                        ExitCode::FAILURE
+                Ok(report) => {
+                    if !report.cleanup_warnings.is_empty() {
+                        show_error_dialog(
+                            paths,
+                            "Integrated with files left in place",
+                            &report.cleanup_warnings.join("\n"),
+                        );
                     }
-                },
+                    match spawn_appimage_detached(&report.appimage_path, args) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(err) => {
+                            eprintln!("kanso-appimage: {err}");
+                            show_error_dialog(paths, "Integrated, but launch failed", &err);
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
                 Err(err) => {
                     eprintln!("kanso-appimage: {err}");
                     show_error_dialog(paths, "Failed to integrate AppImage", &err);
@@ -402,6 +411,9 @@ fn cmd_install(
         }
     };
 
+    for warning in &report.cleanup_warnings {
+        eprintln!("kanso-appimage: {warning}");
+    }
     if !no_launch {
         if let Err(err) = spawn_appimage_detached(&report.appimage_path, &[]) {
             eprintln!("kanso-appimage: integrated but failed to launch: {err}");
@@ -429,6 +441,9 @@ fn cmd_install(
         println!("  Desktop  : {}", report.desktop_path.display());
         if let Some(ref icon) = report.icon_path {
             println!("  Icon     : {}", icon.display());
+        }
+        if let Some(path) = &report.removed_previous_binary {
+            println!("  Moved to Trash: {}", path.display());
         }
     }
 
@@ -486,6 +501,9 @@ fn cmd_uninstall(paths: &KansoAppImagePaths, target: &str, gui: bool, json: bool
                     );
                 } else {
                     println!("Uninstalled '{}' ({})", rep.name, rep.id);
+                    if let Some(path) = &rep.removed_appimage {
+                        println!("Moved to Trash: {}", path.display());
+                    }
                 }
                 ExitCode::SUCCESS
             }

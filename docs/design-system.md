@@ -242,6 +242,33 @@ and counts visible. Selection and focus leave the type unchanged.
   Cancel and make it the default. Escape or Cancel restores the opener.
   Release the dim layer even when the parent hides.
 
+### User file safety
+
+Apply these rules to user files managed by Kanso apps, Thunar and the
+FileChooser portal. They cover keyboard shortcuts, menus, background jobs
+and equivalent command-line actions.
+
+- Move removed and explicitly replaced items to Trash so the user can
+  restore them. If Trash is unavailable or fails, leave the item in place
+  and explain what happened. Offer to move only the supported items in a
+  mixed selection. Show both counts before acting. Cancel leaves all items
+  untouched.
+- For a name conflict, show the proposed numbered name and focus **Save as
+  New** as the default. Enter keeps both files. If the name becomes occupied,
+  choose the next available number. If there is no safe option, focus
+  **Cancel**. **Replace** applies only to the confirmed item. Merging folders
+  preserves unrelated children.
+- Undo of a copy or creation moves the new item to Trash, including later
+  edits. Cancellations must preserve the user's ability to retry.
+- Reserve permanent removal for explicit commands such as Shift+Delete,
+  Delete inside Trash and Empty Trash. Explain the loss, style the
+  destructive action, and focus **Cancel** as the default. A Trash failure
+  must never turn into permanent removal.
+
+Keep routine in-place document saves and cleanup of owned temporary files,
+locks, caches and generated metadata separate. Apps that write directly
+without using Kanso file operations remain responsible for their own saves.
+
 ### Keyboard and pointer
 
 Use `foundation::bind_window` to keep the focus gesture alive on each
