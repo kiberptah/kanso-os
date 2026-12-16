@@ -100,8 +100,31 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             "border-radius: 7px;",
             ".thunar .path-bar.linked > button.location-button:checked:backdrop {",
             ".thunar .path-bar.linked > button.location-button:drop(active) {",
+            ".thunar .standard-view treeview.view header {",
+            ".thunar .standard-view treeview.view header button,",
+            "min-height: 30px;",
+            "font-size: 0.9rem;",
+            "font-weight: 500;",
+            ".thunar .standard-view treeview.view header button.kanso-sorted,",
+            ".thunar .standard-view treeview.view header button:active {",
+            "background-color: @kanso_pressed;",
+            ".thunar .standard-view treeview.view header button image {",
+            "color: @kanso_accent_text;",
         ):
             self.assertIn(snippet, css)
+
+    def test_thunar_pkgbuild_includes_pathbar_truncate_and_details_header_patches(self) -> None:
+        pkgbuild = (REPO_ROOT / "packages/thunar/PKGBUILD").read_text(encoding="utf-8")
+        for patch_name in ("details-view-header-kanso.patch", "pathbar-truncate-current.patch"):
+            self.assertIn(f"'{patch_name}'", pkgbuild)
+            self.assertIn(f'patch -Np1 -i "${{srcdir}}/{patch_name}"', pkgbuild)
+            self.assertTrue((REPO_ROOT / "packages/thunar" / patch_name).is_file())
+        header_patch = (REPO_ROOT / "packages/thunar/details-view-header-kanso.patch").read_text(encoding="utf-8")
+        self.assertIn("kanso-sorted", header_patch)
+        self.assertIn("gtk_box_set_child_packing", header_patch)
+        pathbar_patch = (REPO_ROOT / "packages/thunar/pathbar-truncate-current.patch").read_text(encoding="utf-8")
+        self.assertIn("g_list_find (buttons->list, button)", pathbar_patch)
+        self.assertIn("buttons->fake_root_button = NULL", pathbar_patch)
 
 
 if __name__ == "__main__":

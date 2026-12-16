@@ -64,9 +64,16 @@
 #   - details-view-header-hover.patch: ignore unpressed motion outside
 #     GtkTreeView's bin_window so hovering column headers (Name/Size/Type) does
 #     not spuriously prelight the first row.
+#   - details-view-header-kanso.patch: place Details view sort indicators
+#     directly beside column titles (6 px gap) and expose .kanso-sorted on the
+#     actively sorted header button to match Kanso UI sortable headers.
+#   - pathbar-truncate-current.patch: always rebuild/truncate Thunar's
+#     breadcrumb pathbar so the currently opened directory is always the
+#     rightmost active segment (fixing stale descendant trails across tab
+#     switches and ancestor clicks).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.37
+pkgrel=1.38
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -111,6 +118,8 @@ source=(
   'kanso-chooser.patch'
   'details-view-bottom-space.patch'
   'details-view-header-hover.patch'
+  'details-view-header-kanso.patch'
+  'pathbar-truncate-current.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -135,6 +144,8 @@ sha256sums=(
   '9fba05a8c0905e28cc6066a15aec1c78ef92ccf82ed269585e88c78d7133a793'
   '47560ab349ee1cf247a68637f2316a20c87b9f0add6b7b59b50d0f1af5f3baa2'
   '0aac4c581e0d2e8e5ddec6e3d7d72e6429cdb3b668a855591290b067633859fa'
+  '3124706401540591e7ae58e92bb6f52a6161d5f1bef3ea97a0968d72701f1caf'
+  'a776e29b736924816fa19b5416dc75783cc2d83c81b1d1955965e1fd7f5a8d04'
   'fb75c2e6451609dde800586e731f62eb93d68658d016edcaf4144c46efd5a031'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -160,6 +171,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/kanso-chooser.patch"
   patch -Np1 -i "${srcdir}/details-view-bottom-space.patch"
   patch -Np1 -i "${srcdir}/details-view-header-hover.patch"
+  patch -Np1 -i "${srcdir}/details-view-header-kanso.patch"
+  patch -Np1 -i "${srcdir}/pathbar-truncate-current.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)

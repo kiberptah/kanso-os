@@ -760,17 +760,51 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_fg;
 }
 
+/* Thunar Details view sortable column headers: Kanso UI recessed band, 30 px target, 0.9 rem medium type, and active sort state */
+.thunar .standard-view treeview.view header {
+    background-color: @kanso_bg_recessed;
+    border: none;
+}
+
 .thunar .standard-view treeview.view header button,
-.thunar .standard-view treeview.view header button:active,
 .thunar .standard-view treeview.view header button:backdrop {
-    background-color: transparent;
-    color: @kanso_fg_muted;
+    min-height: 30px;
+    padding: 0 10px;
+    border: none;
     border-bottom: 1px solid @kanso_border;
+    border-radius: 0;
+    background-color: @kanso_bg_recessed;
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    color: @kanso_fg_muted;
+    font-size: 0.9rem;
+    font-weight: 500;
+    outline: none;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.thunar .standard-view treeview.view header button.kanso-sorted,
+.thunar .standard-view treeview.view header button.kanso-sorted:backdrop {
+    color: @kanso_fg;
 }
 
 .thunar .standard-view treeview.view header button:hover {
     background-color: @kanso_hover;
     color: @kanso_fg;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.thunar .standard-view treeview.view header button:active {
+    background-color: @kanso_pressed;
+    color: @kanso_fg;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.thunar .standard-view treeview.view header button image {
+    color: @kanso_accent_text;
+    -gtk-icon-shadow: none;
 }
 
 /* Per-mode translucent Thunar selection, hover & highlight alpha tokens are defined in

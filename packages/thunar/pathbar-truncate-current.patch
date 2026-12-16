@@ -1,0 +1,50 @@
+--- a/thunar/thunar-location-buttons.c
++++ b/thunar/thunar-location-buttons.c
+@@ -432,7 +432,6 @@
+   ThunarFile            *file_parent;
+   ThunarFile            *file;
+   GtkWidget             *button;
+-  GList                 *lp;
+ 
+   _thunar_return_if_fail (current_directory == NULL || THUNAR_IS_FILE (current_directory));
+ 
+@@ -440,17 +439,6 @@
+   if (G_UNLIKELY (buttons->current_directory == current_directory))
+     return;
+ 
+-  /* check if we already have a visible button for that directory */
+-  for (lp = buttons->list; lp != NULL; lp = lp->next)
+-    {
+-      if (thunar_location_button_get_file (lp->data) == current_directory && gtk_widget_get_child_visible (GTK_WIDGET (lp->data)))
+-        {
+-          /* fake a "clicked" event for that button */
+-          gtk_button_clicked (GTK_BUTTON (lp->data));
+-          return;
+-        }
+-    }
+-
+   if (G_LIKELY (buttons->current_directory != NULL))
+     {
+       /* remove all buttons */
+@@ -1223,6 +1211,21 @@
+   if (G_LIKELY (directory != NULL))
+     g_object_ref (G_OBJECT (directory));
+ 
++  /* drop any descendant buttons to the right of the clicked button so the
++   * currently opened folder is always the rightmost segment */
++  if (g_list_find (buttons->list, button) != NULL && buttons->list->data != button)
++    {
++      while (buttons->list != NULL && buttons->list->data != button)
++        {
++          if (buttons->list == buttons->fake_root_button)
++            buttons->fake_root_button = NULL;
++          gtk_container_remove (GTK_CONTAINER (buttons), buttons->list->data);
++        }
++      buttons->first_visible_button = NULL;
++      buttons->last_visible_button = NULL;
++      thunar_location_buttons_child_ordering_changed (buttons);
++    }
++
+   /* check if the button is visible on the button bar */
+   if (!gtk_widget_get_child_visible (GTK_WIDGET (button)))
+     {

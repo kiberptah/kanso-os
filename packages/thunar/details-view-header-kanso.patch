@@ -1,0 +1,79 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -238,6 +238,68 @@
+ 
+ 
+ 
++static void
++thunar_details_view_sync_column_sort_class (GtkTreeViewColumn *column)
++{
++  GtkWidget       *button;
++  GtkStyleContext *ctx;
++
++  button = gtk_tree_view_column_get_button (column);
++  if (button == NULL)
++    return;
++
++  ctx = gtk_widget_get_style_context (button);
++  if (gtk_tree_view_column_get_sort_indicator (column))
++    gtk_style_context_add_class (ctx, "kanso-sorted");
++  else
++    gtk_style_context_remove_class (ctx, "kanso-sorted");
++}
++
++
++
++static void
++thunar_details_view_on_sort_indicator_changed (GObject    *object,
++                                               GParamSpec *pspec,
++                                               gpointer    user_data)
++{
++  thunar_details_view_sync_column_sort_class (GTK_TREE_VIEW_COLUMN (object));
++}
++
++
++
++/* Keep the sort arrow directly beside each column title (matching Kanso UI
++ * sortable headers) and expose .kanso-sorted on the active sort column. */
++static void
++thunar_details_view_configure_column_header (GtkTreeViewColumn *column)
++{
++  GtkWidget *button;
++  GtkWidget *box;
++  GList     *children;
++
++  button = gtk_tree_view_column_get_button (column);
++  if (button == NULL)
++    return;
++
++  box = gtk_bin_get_child (GTK_BIN (button));
++  if (GTK_IS_BOX (box))
++    {
++      gtk_box_set_spacing (GTK_BOX (box), 6);
++      children = gtk_container_get_children (GTK_CONTAINER (box));
++      if (children != NULL)
++        {
++          gtk_box_set_child_packing (GTK_BOX (box), GTK_WIDGET (children->data),
++                                     FALSE, FALSE, 0, GTK_PACK_START);
++          g_list_free (children);
++        }
++    }
++
++  g_signal_connect (G_OBJECT (column), "notify::sort-indicator",
++                    G_CALLBACK (thunar_details_view_on_sort_indicator_changed), NULL);
++  thunar_details_view_sync_column_sort_class (column);
++}
++
++
++
+ /* Give the native empty-space menu a target below the final row. Update
+  * the range after GtkTreeView measures its rows, before GtkScrolledWindow
+  * decides whether the list needs a scrollbar. */
+@@ -469,6 +531,7 @@
+ 
+       /* append the tree view column to the tree view */
+       gtk_tree_view_append_column (GTK_TREE_VIEW (details_view->tree_view), details_view->columns[column]);
++      thunar_details_view_configure_column_header (details_view->columns[column]);
+     }
+ 
+   /* configure the tree selection */
