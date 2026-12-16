@@ -1,46 +1,45 @@
-//! Local segmented control experiments exploring flatter elevation and tighter corners
-//! aligned with Kanso action buttons, dropdowns and flat selection fills.
+//! Shared `kanso_ui::Segmented` (A · Soft satin) compared with flatter, tighter and legacy references.
 use gtk::prelude::*;
 use kanso_ui::{Action::*, *};
 
-const DEFAULT_VARIANT: usize = 2;
+const DEFAULT_VARIANT: usize = 0;
 
 const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
-        "A · Current",
-        "13 px / 9 px · deep inset well, gloss gradient, 1 px lip, dark shadow",
+        "A · Soft satin · Current",
+        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no lip (shared)",
         "seg-current",
     ),
     (
         "B",
-        "B · Soft satin",
-        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no lip",
-        "seg-soft",
-    ),
-    (
-        "C",
-        "C · Button matched",
+        "B · Button matched",
         "9 px / 6 px · quiet tray, Cancel-style top-lit face, no drop shadow",
         "seg-button",
     ),
     (
-        "D",
-        "D · Crisp outline",
+        "C",
+        "C · Crisp outline",
         "9 px / 7 px · 2 px slim tray, Dropdown-style bordered face, 1 px shadow",
         "seg-outline",
     ),
     (
-        "E",
-        "E · Flat surface",
+        "D",
+        "D · Flat surface",
         "9 px / 6 px · borderless flat tray and tonal fill, zero bevel or shadow",
         "seg-flat",
     ),
     (
-        "F",
-        "F · Accent tint",
+        "E",
+        "E · Accent tint",
         "9 px / 6 px · flat @kanso_active selection with subtle accent hairline",
         "seg-accent",
+    ),
+    (
+        "F",
+        "F · Legacy keycap",
+        "13 px / 9 px · earlier deep inset well, gloss gradient, 1 px lip, dark shadow",
+        "seg-legacy",
     ),
 ];
 
@@ -54,7 +53,7 @@ fn styled_segment(seg: Segmented, variant: &str) -> Segmented {
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Compare shared kanso_ui::Segmented (A · Current) against flatter, tighter treatments sized to match 36 px action buttons.",
+        "Shared kanso_ui::Segmented uses A · Soft satin (10 px / 7 px, 36 px tall). Compare it with flatter references (B–E) and the legacy keycap (F).",
     ));
 
     let matrix = gtk::Grid::new();

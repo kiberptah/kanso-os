@@ -2,7 +2,7 @@
 
 pkgname=kanso-prompter
 pkgver=0.1.0
-pkgrel=20
+pkgrel=21
 pkgdesc='Kanso OS Standalone D-Bus-Activated Secret Service Prompter (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -21,7 +21,7 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-prompter-src.tar.gz')
-sha256sums=('170330752c90b31a7e388396ccc13c883ebeb3c02588337166e483a624f834da')
+sha256sums=('cf9d63aa01721a9c82d2f17cca3a5d768d535838bafc974dcbc55797ac5e6a0c')
 
 prepare() {
   cd "${srcdir}/apps/kanso-prompter"

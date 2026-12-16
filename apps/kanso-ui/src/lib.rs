@@ -345,10 +345,16 @@ pub fn scrollbar_drag(bar: &gtk::Range) {
         }
         if let Some(offset) = anchor.get() {
             let next_origin = (pos - offset).clamp(0., travel);
-            let next_frac = if inverted {
-                1. - next_origin / travel
+            // Guard exact integer pixel origins against IEEE-754 round-down before GTK's integer truncation.
+            let target = if next_origin > 0. {
+                (next_origin + 1e-9).min(travel)
             } else {
-                next_origin / travel
+                0.
+            };
+            let next_frac = if inverted {
+                1. - target / travel
+            } else {
+                target / travel
             };
             adj.set_value(adj.lower() + next_frac * span);
         }

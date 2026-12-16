@@ -333,10 +333,8 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-color: @kanso_border;
 }
 
-/* Kanso volumetric raised-keycap tabs inside a recessed track for Thunar panes (matches kanso-ui Segmented) */
-@define-color kanso_tab_key_surface mix(@window_bg_color, @kanso_fg, 0.09);
-@define-color kanso_tab_key_face mix(@kanso_tab_key_surface, @kanso_fg, 0.075);
-@define-color kanso_tab_key_lip shade(@kanso_tab_key_face, 0.78);
+/* Kanso soft satin segmented tabs inside a shallow recessed track for Thunar panes (matches kanso-ui Segmented) */
+@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);
 
 .thunar notebook > header.top {
     padding: 4px 6px 5px 6px;
@@ -346,10 +344,10 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 
 .thunar notebook > header.top > tabs {
     margin: 0;
-    padding: 3px 3px 4px 3px;
-    border-radius: 12px;
+    padding: 3px;
+    border-radius: 9px;
     background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border, inset 0 1px 2px alpha(@kanso_shadow, 0.45);
 }
 
 .thunar notebook > header > tabs > tab,
@@ -359,7 +357,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     padding: 0 6px 0 12px;
     margin: 0 2px;
     border: none;
-    border-radius: 9px;
+    border-radius: 6px;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
@@ -383,18 +381,18 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 .thunar notebook > header > tabs > tab.reorderable-page:checked,
 .thunar notebook > header > tabs > tab:not(.reorderable-page):checked:hover,
 .thunar notebook > header > tabs > tab.reorderable-page:checked:hover {
-    background-color: @kanso_tab_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_tab_key_lip, 0 2px 3px alpha(black, 0.32);
+    background-color: @kanso_tab_satin_face;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
     color: @kanso_fg;
     font-weight: 500;
 }
 
 .thunar notebook > header > tabs > tab:not(.reorderable-page):checked:backdrop,
 .thunar notebook > header > tabs > tab.reorderable-page:checked:backdrop {
-    background-color: @kanso_tab_key_surface;
-    background-image: linear-gradient(to bottom, alpha(white, 0.08), transparent 50%, alpha(black, 0.06));
-    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px @kanso_tab_key_lip, 0 1px 2px alpha(black, 0.20);
+    background-color: @kanso_tab_selected_inactive;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px 1px alpha(@kanso_shadow, 0.30);
     color: @kanso_fg_muted;
 }
 
@@ -433,7 +431,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     padding-bottom: 0;
 }
 
-/* Kanso smooth-scrolling per-pane tab bar (zero arrow/tab overlap, volumetric keycap tabs inside recessed track) */
+/* Kanso smooth-scrolling per-pane tab bar (zero arrow/tab overlap, soft satin tabs inside shallow recessed track) */
 .thunar .kanso-pane-tab-bar {
     padding: 4px 6px 5px 6px;
     border-bottom: none;
@@ -445,8 +443,8 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     background-color: @kanso_bg_recessed;
     background-image: none;
     border: none;
-    border-radius: 12px;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border, inset 0 1px 2px alpha(@kanso_shadow, 0.45);
     padding: 0;
     margin: 0;
 }
@@ -463,7 +461,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 }
 
 .thunar .kanso-pane-tab-strip {
-    padding: 3px 3px 4px 3px;
+    padding: 3px;
     margin: 0;
 }
 
@@ -473,7 +471,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     padding: 0 6px 0 12px;
     margin: 0;
     border: none;
-    border-radius: 9px;
+    border-radius: 6px;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
@@ -487,25 +485,25 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 }
 
 .thunar .kanso-pane-tab.active {
-    background-color: @kanso_tab_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_tab_key_lip, 0 2px 3px alpha(black, 0.32);
+    background-color: @kanso_tab_satin_face;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
     color: @kanso_fg;
     font-weight: 500;
 }
 
 .thunar .kanso-pane-tab.active:backdrop {
-    background-color: @kanso_tab_key_surface;
-    background-image: linear-gradient(to bottom, alpha(white, 0.08), transparent 50%, alpha(black, 0.06));
-    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px @kanso_tab_key_lip, 0 1px 2px alpha(black, 0.20);
+    background-color: @kanso_tab_selected_inactive;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px 1px alpha(@kanso_shadow, 0.30);
     color: @kanso_fg_muted;
 }
 
 .thunar .kanso-pane-tab.dragging,
 .thunar .kanso-pane-tab.active.dragging {
-    background-color: mix(@kanso_tab_key_face, @kanso_fg, 0.06);
-    background-image: linear-gradient(to bottom, alpha(white, 0.20), transparent 50%, alpha(black, 0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_tab_key_lip, 0 4px 10px alpha(black, 0.42);
+    background-color: alpha(@kanso_tab_selected, 1.40);
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 3px 8px alpha(@kanso_shadow, 0.70);
     color: @kanso_fg;
     font-weight: 500;
 }

@@ -121,52 +121,60 @@ button.ku-choice.ku-destructive:disabled {
 button.ku-choice:disabled image,
 button.ku-choice.ku-destructive:disabled image { color: @kanso_fg_disabled; }
 
-/* Segmented controls: raised sliding face inside a recessed track. */
+/* Segmented controls: soft satin sliding face inside a shallow recessed track. */
+@define-color ku_segment_face mix(@kanso_tab_selected, white, 0.42);
 .ku-segmented {
-    padding: 4px;
-    border-radius: 13px;
+    padding: 3px;
+    border-radius: 10px;
     background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.38);
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border,
+                inset 0 1px 2px alpha(@kanso_shadow, 0.45);
 }
 .ku-segmented.ku-compact {
-    border-radius: 12px;
+    border-radius: 9px;
 }
 .ku-segmented.ku-compact.ku-icon-only {
-    padding: 3px;
-    border-radius: 11px;
+    padding: 2px;
+    border-radius: 9px;
 }
 .ku-segmented-strip.ku-segment-face {
-    border-radius: 9px;
-    background-color: @ku_key_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.10));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.32);
+    border-radius: 7px;
+    background-color: @ku_segment_face;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
+}
+.ku-segmented.ku-compact .ku-segmented-strip.ku-segment-face {
+    border-radius: 6px;
 }
 .ku-segmented.ku-compact.ku-icon-only .ku-segmented-strip.ku-segment-face {
-    border-radius: 8px;
+    border-radius: 7px;
 }
 .ku-segmented-strip button.ku-button {
     min-width: 52px;
-    min-height: 24px;
-    padding: 6px 12px;
+    min-height: 26px;
+    padding: 2px 12px;
+    border-radius: 7px;
     color: @kanso_fg_muted;
     background-color: transparent;
     box-shadow: none;
 }
 .ku-segmented.ku-compact .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 48px;
-    min-height: 20px;
-    padding: 5px 10px;
+    min-height: 22px;
+    padding: 1px 10px;
+    border-radius: 6px;
 }
 .ku-segmented.ku-icon-only .ku-segmented-strip button.ku-button {
-    min-width: 36px;
-    min-height: 28px;
+    min-width: 34px;
+    min-height: 30px;
     padding: 0;
+    border-radius: 7px;
 }
 .ku-segmented.ku-compact.ku-icon-only .ku-segmented-strip button.ku-button.ku-compact {
-    min-width: 30px;
-    min-height: 24px;
+    min-width: 28px;
+    min-height: 26px;
     padding: 0;
-    border-radius: 8px;
+    border-radius: 7px;
 }
 .ku-segmented-strip button.ku-button image { color: @kanso_fg_muted; }
 .ku-segmented-strip button.ku-button:hover {

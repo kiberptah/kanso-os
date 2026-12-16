@@ -371,14 +371,14 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-radius: 10px 10px 0 0;", gtk3_css)
         self.assertIn("background-color: @kanso_accent_subtle;", gtk3_css)
         self.assertIn("box-shadow: inset 0 -2px @kanso_accent;", gtk3_css)
-        # Thunar pane tabs use Kanso UI volumetric raised-keycap-in-recessed-well segmented style
+        # Thunar pane tabs use Kanso UI soft satin segmented style inside a shallow recessed track
         self.assertIn(".thunar scrolledwindow.kanso-pane-tab-scroll {", gtk3_css)
         self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
         self.assertIn("min-height: 26px;", gtk3_css)
-        self.assertIn("border-radius: 9px;", gtk3_css)
-        self.assertIn("background-color: @kanso_tab_key_face;", gtk3_css)
+        self.assertIn("border-radius: 6px;", gtk3_css)
+        self.assertIn("background-color: @kanso_tab_satin_face;", gtk3_css)
         self.assertIn(
-            "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_tab_key_lip, 0 2px 3px alpha(black, 0.32);",
+            "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);",
             gtk3_css,
         )
         self.assertIn(".thunar notebook > header > tabs > tab button.flat {", gtk3_css)

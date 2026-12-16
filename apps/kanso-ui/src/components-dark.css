@@ -6,6 +6,7 @@
 @define-color ku_key_glow alpha(@kanso_focus_ring, 0.3);
 @define-color ku_pressed_light alpha(white, 0.055);
 @define-color ku_key_lip shade(@ku_key_face, 0.62);
+@define-color ku_segment_face alpha(white, 0.125);
 .ku-extruded.ku-indicator check, .ku-extruded.ku-indicator radio {
     background-color: mix(@ku_key_face, @kanso_fg, 0.24);
     border-color: alpha(black, 0.60);

@@ -174,8 +174,12 @@ and counts visible. Selection and focus leave the type unchanged.
 - In tabbed content, show the active tab with a flat tint and underline.
   Keep the view choice when switching collections. Use `kanso_ui::Segmented`
   (`segmented`, `with_icons`, or `icon_only` with tooltips and accessible names
-  for narrow headers) for mutually exclusive mode and view switches: a raised
-  sliding face inside a recessed track (`.ku-segmented`), supporting Left/Right
+  for narrow headers) for mutually exclusive mode and view switches: a soft
+  satin top-lit sliding face (`7 px` corners, `6 px` compact, `7 px` compact
+  icon-only; `@ku_segment_face` with a soft `@kanso_shadow` lift and no bottom
+  lip or gloss gradient) inside a shallow recessed `10 px` track (`9 px`
+  compact, `3 px` padding, `2 px` compact icon-only) sized to match `36 px`
+  standard and `30 px` compact actions (`.ku-segmented`), supporting Left/Right
   arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
   and immediate snapping when GTK animations are off.
 - Use `kanso_ui::Toggle` (`Toggle::new`, `Toggle::with_icon`, or
@@ -334,7 +338,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `specialized` | Example | [Editors, steppers, swatches and capture](#fields-and-values), inline calendar |
 | `selection` | Shared | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
 | `progress` | Shared | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
-| `navigation` | Shared | Flat active tabs, persistent view choice and [raised sliding segmented control](#actions-and-choices) |
+| `navigation` | Shared | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
 | `scrolling` | Shared | [Minimal thumb, hit area and drag](#scrolling) |
 | `content` | Example | [Sort, loading, empty results and tag removal](#feedback-and-motion) |
 | `windows` | Example | [History](#actions-and-choices), split panes, drop targets and inactive chrome |
@@ -346,7 +350,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
-| `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Current) compared with flatter, tighter treatments (B–F) sized beside action buttons. |
+| `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

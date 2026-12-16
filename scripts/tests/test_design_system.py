@@ -143,3 +143,27 @@ class TestDesignSystem(unittest.TestCase):
                 self.assertEqual(overlay[trough_sel]["min-height"], "6px")
                 for prop in ("min-width", "min-height", "margin", "border-radius", "border"):
                     self.assertEqual(overlay[slider_sel][prop], shared["scale.ku-scale.horizontal slider"][prop])
+
+    def test_shared_segmented_geometry_and_soft_satin_defaults(self):
+        shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
+        self.assertEqual(shared[".ku-segmented"]["padding"], "3px")
+        self.assertEqual(shared[".ku-segmented"]["border-radius"], "10px")
+        self.assertEqual(shared[".ku-segmented.ku-compact"]["border-radius"], "9px")
+        self.assertEqual(shared[".ku-segmented.ku-compact.ku-icon-only"]["padding"], "2px")
+        self.assertEqual(shared[".ku-segmented.ku-compact.ku-icon-only"]["border-radius"], "9px")
+        face = shared[".ku-segmented-strip.ku-segment-face"]
+        self.assertEqual(face["border-radius"], "7px")
+        self.assertEqual(face["background-color"], "@ku_segment_face")
+        self.assertEqual(face["background-image"], "none")
+        self.assertEqual(
+            shared[".ku-segmented.ku-compact .ku-segmented-strip.ku-segment-face"]["border-radius"],
+            "6px",
+        )
+        self.assertEqual(
+            shared[".ku-segmented.ku-compact.ku-icon-only .ku-segmented-strip.ku-segment-face"]["border-radius"],
+            "7px",
+        )
+        overlay = lint.parse_css_rules((THEME / "gtk-3.0.css").read_text(encoding="utf-8"))
+        self.assertEqual(overlay[".thunar scrolledwindow.kanso-pane-tab-scroll"]["border-radius"], "9px")
+        self.assertEqual(overlay[".thunar .kanso-pane-tab"]["border-radius"], "6px")
+        self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], "none")

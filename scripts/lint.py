@@ -1144,7 +1144,7 @@ def parse_css_rules(text: str) -> dict[str, dict[str, str]]:
     """Parse top-level CSS selector blocks into {selector -> {prop: value}}."""
     cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
     rules: dict[str, dict[str, str]] = {}
-    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", cleaned):
+    for m in re.finditer(r"([^{};]+)\{([^{}]*)\}", cleaned):
         selectors = [re.sub(r"\s+", " ", s.strip()) for s in m.group(1).split(",") if s.strip()]
         decls: dict[str, str] = {}
         for item in m.group(2).split(";"):

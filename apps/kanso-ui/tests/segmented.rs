@@ -140,6 +140,16 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
         "compact icon-only segmented should stay compact: {}",
         icon_only_seg.widget().preferred_width().1
     );
+    assert_eq!(
+        seg.widget().preferred_height().0,
+        36,
+        "standard segmented control should match 36 px action buttons"
+    );
+    assert_eq!(
+        icon_only_seg.widget().preferred_height().0,
+        30,
+        "compact icon-only segmented control should match 30 px toolbar buttons"
+    );
     icon_only_seg.buttons()[0].grab_focus();
     flush();
     send_key(&window, key::Right);
