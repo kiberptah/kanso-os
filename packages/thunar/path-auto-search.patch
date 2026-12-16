@@ -1,0 +1,226 @@
+--- a/thunar/thunar-location-bar.h
++++ b/thunar/thunar-location-bar.h
+@@ -43,6 +43,8 @@
+                                    const gchar       *initial_text,
+                                    gboolean           temporary_till_focus_lost);
+ void
++thunar_location_bar_disable_edit_done (ThunarLocationBar *bar);
++void
+ thunar_location_bar_cancel_search (ThunarLocationBar *bar);
+ gchar *
+ thunar_location_bar_get_search_query (ThunarLocationBar *entry);
+--- a/thunar/thunar-location-bar.c
++++ b/thunar/thunar-location-bar.c
+@@ -365,6 +365,7 @@
+       thunar_location_entry_accept_focus (THUNAR_LOCATION_ENTRY (child), initial_text);
+     }
+ 
++  thunar_location_bar_disable_edit_done (bar);
+   if (temporary_till_focus_lost)
+     {
+       thunar_location_entry_enable_edit_done_once (THUNAR_LOCATION_ENTRY (child));
+@@ -372,6 +373,20 @@
+     }
+ }
+ 
++
++
++void
++thunar_location_bar_disable_edit_done (ThunarLocationBar *bar)
++{
++  _thunar_return_if_fail (THUNAR_IS_LOCATION_BAR (bar));
++
++  if (bar->locationEntry != NULL)
++    {
++      thunar_location_entry_disable_edit_done (THUNAR_LOCATION_ENTRY (bar->locationEntry));
++      g_signal_handlers_disconnect_by_func (bar->locationEntry, G_CALLBACK (thunar_location_bar_on_enry_edit_done), bar);
++    }
++}
++
+ 
+ 
+ static void
+--- a/thunar/thunar-location-entry.h
++++ b/thunar/thunar-location-entry.h
+@@ -46,6 +46,8 @@
+ thunar_location_entry_get_search_query (ThunarLocationEntry *entry);
+ void
+ thunar_location_entry_enable_edit_done_once (ThunarLocationEntry *location_entry);
++void
++thunar_location_entry_disable_edit_done (ThunarLocationEntry *location_entry);
+ 
+ G_END_DECLS;
+ 
+--- a/thunar/thunar-location-entry.c
++++ b/thunar/thunar-location-entry.c
+@@ -457,10 +457,21 @@
+ void
+ thunar_location_entry_enable_edit_done_once (ThunarLocationEntry *location_entry)
+ {
++  thunar_location_entry_disable_edit_done (location_entry);
+   g_signal_connect_swapped (location_entry->path_entry, "focus-out-event", G_CALLBACK (thunar_location_entry_emit_edit_done), location_entry);
+ }
+ 
+ 
++
++void
++thunar_location_entry_disable_edit_done (ThunarLocationEntry *location_entry)
++{
++  _thunar_return_if_fail (THUNAR_IS_LOCATION_ENTRY (location_entry));
++
++  g_signal_handlers_disconnect_by_func (location_entry->path_entry, G_CALLBACK (thunar_location_entry_emit_edit_done), location_entry);
++}
++
++
+ 
+ static void
+ thunar_location_entry_emit_edit_done (ThunarLocationEntry *entry)
+--- a/thunar/thunar-path-entry.c
++++ b/thunar/thunar-path-entry.c
+@@ -163,6 +163,8 @@
+   /* auto completion support */
+   guint in_change : 1;
+   guint has_completion : 1;
++  guint setting_current_file : 1;
++  guint switching_to_search : 1;
+   guint check_completion_idle_id;
+ 
+   gboolean search_mode;
+@@ -815,6 +817,28 @@
+ 
+ 
+ 
++static gboolean
++kanso_path_entry_should_auto_search (const gchar *text)
++{
++  if (text == NULL || text[0] == '\0')
++    return FALSE;
++
++  /* Explicit paths (/...), home paths (~...), existing search queries, and
++   * URI schemes (trash://, sftp://, smb://, file://, recent://) stay in path mode. */
++  if (text[0] == '/' || text[0] == '~')
++    return FALSE;
++
++  if (thunar_util_is_a_search_query (text))
++    return FALSE;
++
++  if (strstr (text, "://") != NULL)
++    return FALSE;
++
++  return TRUE;
++}
++
++
++
+ static void
+ thunar_path_entry_do_insert_text (GtkEditable *editable,
+                                   const gchar *new_text,
+@@ -826,6 +850,41 @@
+   /* let the GtkEntry class handle the insert */
+   (*thunar_path_entry_editable_parent_iface->do_insert_text) (editable, new_text, new_text_length, position);
+ 
++  /* Automatically switch to Search (preserving typed text) when the user types
++   * into the path bar without a leading '/' (or '~' / URI scheme). */
++  if (!path_entry->in_change
++      && !path_entry->setting_current_file
++      && !path_entry->switching_to_search
++      && !path_entry->search_mode
++      && gtk_widget_has_focus (GTK_WIDGET (path_entry)))
++    {
++      const gchar *text = gtk_entry_get_text (GTK_ENTRY (path_entry));
++      if (kanso_path_entry_should_auto_search (text))
++        {
++          GtkWidget *window = gtk_widget_get_toplevel (GTK_WIDGET (path_entry));
++          if (THUNAR_IS_WINDOW (window))
++            {
++              gchar *query = g_strdup (text);
++
++              if (path_entry->check_completion_idle_id != 0)
++                {
++                  g_source_remove (path_entry->check_completion_idle_id);
++                  path_entry->check_completion_idle_id = 0;
++                }
++
++              path_entry->switching_to_search = TRUE;
++              thunar_window_start_search_with_query (THUNAR_WINDOW (window), query);
++              path_entry->switching_to_search = FALSE;
++              g_free (query);
++
++              /* Keep the caller's cursor at the end of "Search: <query>" */
++              if (position != NULL)
++                *position = (gint) gtk_entry_get_text_length (GTK_ENTRY (path_entry));
++              return;
++            }
++        }
++    }
++
+   /* queue a completion check if this insert operation was triggered by the user */
+   if (G_LIKELY (!path_entry->in_change))
+     thunar_path_entry_queue_check_completion (path_entry);
+@@ -1356,7 +1415,9 @@
+   g_free (text);
+ 
+   /* setup the entry text */
++  path_entry->setting_current_file = TRUE;
+   gtk_entry_set_text (GTK_ENTRY (path_entry), unescaped);
++  path_entry->setting_current_file = FALSE;
+   g_free (unescaped);
+ 
+   /* update the icon */
+--- a/thunar/thunar-window.h
++++ b/thunar/thunar-window.h
+@@ -182,6 +182,9 @@
+ gboolean
+ thunar_window_action_search (ThunarWindow *window);
+ void
++thunar_window_start_search_with_query (ThunarWindow *window,
++                                       const gchar  *query);
++void
+ thunar_window_update_statusbar (ThunarWindow *window);
+ void
+ thunar_window_toolbar_toggle_item_visibility (ThunarWindow *window,
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -6093,6 +6093,10 @@
+     {
+       GType view_type;
+ 
++      /* Disconnect any temporary path-edit focus-out handler before switching views */
++      if (window->location_bar != NULL)
++        thunar_location_bar_disable_edit_done (THUNAR_LOCATION_BAR (window->location_bar));
++
+       window->is_searching = TRUE;
+ 
+       /* workaround the slowness of ExoIconView */
+@@ -7752,6 +7756,31 @@
+ }
+ 
+ 
++
++void
++thunar_window_start_search_with_query (ThunarWindow *window,
++                                       const gchar  *query)
++{
++  gchar *search_text;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  if (window->is_searching)
++    return;
++
++  search_text = g_strconcat (thunar_util_get_search_prefix (), query != NULL ? query : "", NULL);
++  thunar_window_start_open_location (window, search_text);
++  g_free (search_text);
++
++  if (window->location_toolbar_item_search != NULL)
++    {
++      g_signal_handlers_block_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
++      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_search), TRUE);
++      g_signal_handlers_unblock_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
++    }
++}
++
++
+ 
+ gboolean
+ thunar_window_action_search (ThunarWindow *window)

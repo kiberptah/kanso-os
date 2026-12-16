@@ -74,9 +74,15 @@
 #   - tab-drag-occlude-siblings.patch: clip out the dragged/settling tab's
 #     rounded rectangle before painting underlying sibling tabs so sibling
 #     labels and close ("x") icons never show through its translucent pill.
+#   - location-outside-click-cancel.patch: dismiss active path/search input
+#     like Escape when clicking empty space outside interactive controls (and
+#     on file rows when Search is empty), while keeping controls/results intact.
+#   - path-auto-search.patch: typing into the path entry without a leading '/'
+#     (or '~' / URI scheme) automatically switches into Search mode while
+#     preserving the typed text and cursor position.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.40
+pkgrel=1.41
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -124,6 +130,8 @@ source=(
   'details-view-header-kanso.patch'
   'pathbar-truncate-current.patch'
   'tab-drag-occlude-siblings.patch'
+  'location-outside-click-cancel.patch'
+  'path-auto-search.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -151,6 +159,8 @@ sha256sums=(
   '3124706401540591e7ae58e92bb6f52a6161d5f1bef3ea97a0968d72701f1caf'
   'a776e29b736924816fa19b5416dc75783cc2d83c81b1d1955965e1fd7f5a8d04'
   '3047754fa3a9ffd53284125879d48eb8613136f91b3da8804cf129d9656e4475'
+  'bde5c716cf85b7d68e188cc087f01630d9dd85a1d0e8097aaf1b60ff1d242cee'
+  'f064d16be93debfd75d31c46daad92dce321aab47f2b90ddf3733606f404828e'
   '3be679212d5c842d3fb92709ae872841f2985c593c71db7fe23d11562f00ca81'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -179,6 +189,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-view-header-kanso.patch"
   patch -Np1 -i "${srcdir}/pathbar-truncate-current.patch"
   patch -Np1 -i "${srcdir}/tab-drag-occlude-siblings.patch"
+  patch -Np1 -i "${srcdir}/location-outside-click-cancel.patch"
+  patch -Np1 -i "${srcdir}/path-auto-search.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)

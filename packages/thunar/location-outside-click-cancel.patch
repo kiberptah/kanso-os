@@ -1,0 +1,424 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -62,6 +62,7 @@
+ #include "thunar/thunar-util.h"
+ #include "thunar/thunar-window.h"
+ 
++#include <exo/exo.h>
+ #include <gdk/gdkkeysyms.h>
+ #include <glib.h>
+ #include <libxfce4util/libxfce4util.h>
+@@ -232,6 +233,8 @@
+ static void
+ thunar_window_update_location_bar_visible (ThunarWindow *window);
+ static void
++kanso_window_install_outside_click_cancel (ThunarWindow *window);
++static void
+ thunar_window_install_sidepane (ThunarWindow      *window,
+                                 ThunarSidepaneType type);
+ static void
+@@ -642,6 +645,14 @@
+   gboolean   is_searching;
+   gboolean   ignore_next_search_update;
+ 
++  /* Dismiss active path/search input on clicks in empty space (same as Escape) */
++  GtkGesture *outside_click_gesture;
++  guint       outside_click_idle_id;
++  gboolean    outside_click_pending_release;
++  gboolean    outside_click_preserve_selection;
++  gdouble     outside_click_press_x;
++  gdouble     outside_click_press_y;
++
+   GType   view_type;
+   GSList *view_bindings;
+   guint   reset_view_type_idle_id;
+@@ -1411,6 +1422,9 @@
+   g_signal_connect (window, "button-press-event", G_CALLBACK (thunar_window_button_press_event), window);
+   window->signal_handler_id_history_changed = 0;
+ 
++  /* dismiss active path/search input when clicking empty space outside controls */
++  kanso_window_install_outside_click_cancel (window);
++
+   /* set the selected side pane */
+   thunar_window_install_sidepane (window, last_side_pane);
+ 
+@@ -2060,6 +2074,14 @@
+   g_clear_object (&window->right_pane_fallback_pixbuf);
+   g_clear_pointer (&window->right_pane_probe_uri, g_free);
+ 
++  /* cancel any pending outside-click dismiss and release gesture */
++  if (window->outside_click_idle_id != 0)
++    {
++      g_source_remove (window->outside_click_idle_id);
++      window->outside_click_idle_id = 0;
++    }
++  g_clear_object (&window->outside_click_gesture);
++
+   /* destroy the save geometry timer source */
+   if (G_UNLIKELY (window->save_geometry_timer_id != 0))
+     g_source_remove (window->save_geometry_timer_id);
+@@ -5712,6 +5734,353 @@
+ }
+ 
+ 
++
++typedef enum
++{
++  KANSO_CLICK_IGNORE,
++  KANSO_CLICK_VIEW_ITEM,
++  KANSO_CLICK_VIEW_EMPTY,
++  KANSO_CLICK_CHROME_EMPTY,
++} KansoOutsideClickKind;
++
++
++
++static gboolean
++kanso_window_point_in_widget (GtkWidget *window,
++                              GtkWidget *widget,
++                              gdouble    x,
++                              gdouble    y)
++{
++  gint wx = 0, wy = 0;
++  gint ww, wh;
++
++  if (widget == NULL || !gtk_widget_get_visible (widget) || !gtk_widget_get_mapped (widget))
++    return FALSE;
++
++  if (!gtk_widget_translate_coordinates (widget, window, 0, 0, &wx, &wy))
++    return FALSE;
++
++  ww = gtk_widget_get_allocated_width (widget);
++  wh = gtk_widget_get_allocated_height (widget);
++  return (x >= (gdouble) wx && x < (gdouble) (wx + ww)
++          && y >= (gdouble) wy && y < (gdouble) (wy + wh));
++}
++
++
++
++static gboolean
++kanso_window_location_entry_is_active (ThunarWindow  *window,
++                                       GtkWidget    **out_entry)
++{
++  GtkWidget *child;
++  GtkWidget *focus;
++  gchar     *last_location_bar = NULL;
++  gboolean   is_permanent_entry;
++
++  if (out_entry != NULL)
++    *out_entry = NULL;
++
++  if (window->location_bar == NULL || !gtk_widget_get_visible (window->location_bar))
++    return FALSE;
++
++  child = gtk_bin_get_child (GTK_BIN (window->location_bar));
++  if (child == NULL || !THUNAR_IS_LOCATION_ENTRY (child))
++    return FALSE;
++
++  if (out_entry != NULL)
++    *out_entry = child;
++
++  if (window->is_searching)
++    return TRUE;
++
++  focus = gtk_window_get_focus (GTK_WINDOW (window));
++  if (focus != NULL && (focus == window->location_bar || gtk_widget_is_ancestor (focus, window->location_bar)))
++    return TRUE;
++
++  g_object_get (window->preferences, "last-location-bar", &last_location_bar, NULL);
++  is_permanent_entry = (g_strcmp0 (last_location_bar, g_type_name (THUNAR_TYPE_LOCATION_ENTRY)) == 0);
++  g_free (last_location_bar);
++
++  /* In breadcrumb/hidden mode, an installed ThunarLocationEntry is temporary and active */
++  return !is_permanent_entry;
++}
++
++
++
++static KansoOutsideClickKind
++kanso_window_classify_click (ThunarWindow   *window,
++                             const GdkEvent *event,
++                             gdouble         x,
++                             gdouble         y)
++{
++  GtkWidget *target;
++  GtkWidget *w;
++
++  /* Never dismiss when clicking inside the path/search input field itself */
++  target = gtk_get_event_widget ((GdkEvent *) event);
++  if (window->location_bar != NULL
++      && ((target != NULL && (target == window->location_bar || gtk_widget_is_ancestor (target, window->location_bar)))
++          || kanso_window_point_in_widget (GTK_WIDGET (window), window->location_bar, x, y)))
++    return KANSO_CLICK_IGNORE;
++
++  /* Never intercept the Search toggle or Catfish button; they manage their own state */
++  if (window->location_toolbar_item_search != NULL
++      && ((target != NULL && (target == window->location_toolbar_item_search || gtk_widget_is_ancestor (target, window->location_toolbar_item_search)))
++          || kanso_window_point_in_widget (GTK_WIDGET (window), window->location_toolbar_item_search, x, y)))
++    return KANSO_CLICK_IGNORE;
++
++  if (window->catfish_search_button != NULL
++      && ((target != NULL && (target == window->catfish_search_button || gtk_widget_is_ancestor (target, window->catfish_search_button)))
++          || kanso_window_point_in_widget (GTK_WIDGET (window), window->catfish_search_button, x, y)))
++    return KANSO_CLICK_IGNORE;
++
++  if (target == NULL)
++    return KANSO_CLICK_CHROME_EMPTY;
++
++  /* Keep interactive controls from cancelling search/path input */
++  for (w = target; w != NULL && w != GTK_WIDGET (window); w = gtk_widget_get_parent (w))
++    {
++      if (GTK_IS_BUTTON (w)
++          || GTK_IS_TOOL_BUTTON (w)
++          || GTK_IS_MENU_ITEM (w)
++          || GTK_IS_MENU_BAR (w)
++          || GTK_IS_EDITABLE (w)
++          || GTK_IS_TEXT_VIEW (w)
++          || GTK_IS_COMBO_BOX (w)
++          || GTK_IS_RANGE (w)
++          || GTK_IS_SWITCH (w)
++          || GTK_IS_SPIN_BUTTON (w)
++          || g_object_get_data (G_OBJECT (w), "kanso-page") != NULL)
++        return KANSO_CLICK_IGNORE;
++
++      if (GTK_IS_PANED (w)
++          && event->type == GDK_BUTTON_PRESS
++          && event->button.window == gtk_paned_get_handle_window (GTK_PANED (w)))
++        return KANSO_CLICK_IGNORE;
++    }
++
++  /* TreeView hit-test (Details view or Places/Tree sidebar) */
++  if (GTK_IS_TREE_VIEW (target))
++    {
++      GtkTreeView *tv = GTK_TREE_VIEW (target);
++      GtkTreePath *path = NULL;
++      gboolean     in_active_view = (window->view != NULL
++                                     && (target == window->view || gtk_widget_is_ancestor (target, window->view)));
++
++      /* Column header buttons and resize handles sit outside bin_window */
++      if (event->type == GDK_BUTTON_PRESS
++          && event->button.window != gtk_tree_view_get_bin_window (tv))
++        return KANSO_CLICK_IGNORE;
++
++      if (event->type == GDK_BUTTON_PRESS
++          && gtk_tree_view_get_path_at_pos (tv, (gint) event->button.x, (gint) event->button.y, &path, NULL, NULL, NULL))
++        {
++          gtk_tree_path_free (path);
++          return in_active_view ? KANSO_CLICK_VIEW_ITEM : KANSO_CLICK_IGNORE;
++        }
++
++      return in_active_view ? KANSO_CLICK_VIEW_EMPTY : KANSO_CLICK_CHROME_EMPTY;
++    }
++
++  /* ExoIconView hit-test (Icon View or Compact View) */
++  if (EXO_IS_ICON_VIEW (target))
++    {
++      GtkTreePath *path = NULL;
++      gboolean     in_active_view = (window->view != NULL
++                                     && (target == window->view || gtk_widget_is_ancestor (target, window->view)));
++
++      if (event->type == GDK_BUTTON_PRESS
++          && exo_icon_view_get_item_at_pos (EXO_ICON_VIEW (target), (gint) event->button.x, (gint) event->button.y, &path, NULL))
++        {
++          gtk_tree_path_free (path);
++          return in_active_view ? KANSO_CLICK_VIEW_ITEM : KANSO_CLICK_IGNORE;
++        }
++
++      return in_active_view ? KANSO_CLICK_VIEW_EMPTY : KANSO_CLICK_CHROME_EMPTY;
++    }
++
++  return KANSO_CLICK_CHROME_EMPTY;
++}
++
++
++
++static void
++kanso_window_cancel_active_location_input (ThunarWindow *window,
++                                           gboolean      preserve_selection)
++{
++  GtkWidget *entry = NULL;
++
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if (window->is_searching)
++    {
++      GList *selected = NULL;
++
++      if (preserve_selection && window->view != NULL && THUNAR_IS_VIEW (window->view))
++        selected = thunar_g_list_copy_deep (thunar_view_get_selected_files (THUNAR_VIEW (window->view)));
++
++      thunar_window_action_cancel_search (window);
++
++      if (selected != NULL)
++        {
++          if (window->view != NULL && THUNAR_IS_VIEW (window->view))
++            thunar_view_set_selected_files (THUNAR_VIEW (window->view), selected);
++          thunar_g_list_free_full (selected);
++        }
++    }
++  else if (kanso_window_location_entry_is_active (window, &entry) && entry != NULL)
++    {
++      gboolean handled = FALSE;
++      g_signal_emit_by_name (entry, "reset", &handled);
++    }
++  else
++    {
++      return;
++    }
++
++  /* Keep keyboard focus out of the location bar once dismissed, just like Escape */
++  if (window->view != NULL && gtk_widget_get_visible (window->view))
++    {
++      GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (window));
++      if (focus == NULL
++          || (window->location_bar != NULL
++              && (focus == window->location_bar || gtk_widget_is_ancestor (focus, window->location_bar))))
++        {
++          gtk_widget_grab_focus (window->view);
++        }
++    }
++}
++
++
++
++static gboolean
++kanso_window_outside_click_cancel_idle (gpointer user_data)
++{
++  ThunarWindow *window = THUNAR_WINDOW (user_data);
++  gboolean      preserve_selection = window->outside_click_preserve_selection;
++
++  window->outside_click_idle_id = 0;
++  window->outside_click_preserve_selection = FALSE;
++  kanso_window_cancel_active_location_input (window, preserve_selection);
++  return G_SOURCE_REMOVE;
++}
++
++
++
++static void
++kanso_window_schedule_outside_click_cancel (ThunarWindow *window,
++                                            gboolean      preserve_selection)
++{
++  window->outside_click_preserve_selection = preserve_selection;
++  if (window->outside_click_idle_id == 0)
++    {
++      window->outside_click_idle_id = g_idle_add_full (G_PRIORITY_HIGH_IDLE,
++                                                       kanso_window_outside_click_cancel_idle,
++                                                       window,
++                                                       NULL);
++    }
++}
++
++
++
++static void
++kanso_window_outside_click_pressed (GtkGestureMultiPress *gesture,
++                                    gint                  n_press,
++                                    gdouble               x,
++                                    gdouble               y,
++                                    ThunarWindow         *window)
++{
++  const GdkEvent       *event;
++  KansoOutsideClickKind kind;
++  gboolean              has_search_query;
++
++  window->outside_click_pending_release = FALSE;
++
++  if (n_press != 1 || !kanso_window_location_entry_is_active (window, NULL))
++    return;
++
++  event = gtk_gesture_get_last_event (GTK_GESTURE (gesture),
++                                      gtk_gesture_get_last_updated_sequence (GTK_GESTURE (gesture)));
++  if (event == NULL || event->type != GDK_BUTTON_PRESS || event->button.button != 1)
++    return;
++
++  kind = kanso_window_classify_click (window, event, x, y);
++  if (kind == KANSO_CLICK_IGNORE)
++    return;
++
++  has_search_query = (window->is_searching
++                      && window->search_query != NULL
++                      && window->search_query[0] != '\0');
++
++  if (kind == KANSO_CLICK_VIEW_ITEM)
++    {
++      /* Clicking a file item when Search is empty dismisses empty Search after the
++       * view selects the row; non-empty Search keeps results open so you can open them. */
++      if (window->is_searching && !has_search_query)
++        kanso_window_schedule_outside_click_cancel (window, TRUE);
++      return;
++    }
++
++  if (kind == KANSO_CLICK_VIEW_EMPTY && has_search_query)
++    {
++      /* Wait for release within drag threshold so rubber-band selection in
++       * active search results still works, while a plain click cancels search. */
++      window->outside_click_pending_release = TRUE;
++      window->outside_click_press_x = x;
++      window->outside_click_press_y = y;
++      return;
++    }
++
++  /* Empty space outside controls (or empty view in Path edit / empty Search):
++   * dismiss cleanly right after this button-press finishes dispatching. */
++  kanso_window_schedule_outside_click_cancel (window, FALSE);
++}
++
++
++
++static void
++kanso_window_outside_click_released (GtkGestureMultiPress *gesture,
++                                     gint                  n_press,
++                                     gdouble               x,
++                                     gdouble               y,
++                                     ThunarWindow         *window)
++{
++  if (!window->outside_click_pending_release)
++    return;
++
++  window->outside_click_pending_release = FALSE;
++  if (ABS (x - window->outside_click_press_x) <= 6.0
++      && ABS (y - window->outside_click_press_y) <= 6.0)
++    {
++      kanso_window_schedule_outside_click_cancel (window, FALSE);
++    }
++}
++
++
++
++static void
++kanso_window_outside_click_cancel (GtkGesture       *gesture,
++                                   GdkEventSequence *sequence,
++                                   ThunarWindow     *window)
++{
++  window->outside_click_pending_release = FALSE;
++}
++
++
++
++static void
++kanso_window_install_outside_click_cancel (ThunarWindow *window)
++{
++  window->outside_click_gesture = gtk_gesture_multi_press_new (GTK_WIDGET (window));
++  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (window->outside_click_gesture), GTK_PHASE_CAPTURE);
++  gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (window->outside_click_gesture), 1);
++  g_signal_connect (window->outside_click_gesture, "pressed", G_CALLBACK (kanso_window_outside_click_pressed), window);
++  g_signal_connect (window->outside_click_gesture, "released", G_CALLBACK (kanso_window_outside_click_released), window);
++  g_signal_connect (window->outside_click_gesture, "cancel", G_CALLBACK (kanso_window_outside_click_cancel), window);
++}
++
++
+ 
+ static void
+ thunar_window_start_open_location (ThunarWindow *window,
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -280,6 +280,8 @@
+   if (button == NULL)
+     return;
+ 
++  gtk_widget_set_focus_on_click (button, FALSE);
++
+   box = gtk_bin_get_child (GTK_BIN (button));
+   if (GTK_IS_BOX (box))
+     {

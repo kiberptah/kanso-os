@@ -118,6 +118,8 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             "details-view-header-kanso.patch",
             "pathbar-truncate-current.patch",
             "tab-drag-occlude-siblings.patch",
+            "location-outside-click-cancel.patch",
+            "path-auto-search.patch",
         ):
             patch_path = REPO_ROOT / "packages/thunar" / patch_name
             self.assertIn(f"'{patch_name}'", pkgbuild)
@@ -133,6 +135,14 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
         occlude_patch = (REPO_ROOT / "packages/thunar/tab-drag-occlude-siblings.patch").read_text(encoding="utf-8")
         self.assertIn("kanso_pane_tab_bar_clip_out_top_tab", occlude_patch)
         self.assertIn("CAIRO_FILL_RULE_EVEN_ODD", occlude_patch)
+        outside_patch = (REPO_ROOT / "packages/thunar/location-outside-click-cancel.patch").read_text(encoding="utf-8")
+        self.assertIn("kanso_window_install_outside_click_cancel", outside_patch)
+        self.assertIn("kanso_window_classify_click", outside_patch)
+        self.assertIn("gtk_widget_set_focus_on_click (button, FALSE)", outside_patch)
+        autosearch_patch = (REPO_ROOT / "packages/thunar/path-auto-search.patch").read_text(encoding="utf-8")
+        self.assertIn("kanso_path_entry_should_auto_search", autosearch_patch)
+        self.assertIn("thunar_window_start_search_with_query", autosearch_patch)
+        self.assertIn("thunar_location_bar_disable_edit_done", autosearch_patch)
 
 
 if __name__ == "__main__":

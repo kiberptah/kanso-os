@@ -1,0 +1,1 @@
+Automatically switch Thunar's path input bar into Search mode (preserving the typed text and keeping the cursor at the end) when typing or pasting text that does not begin with `/` (or `~` / a URI scheme), in both Thunar windows and the Thunar-based file chooser.
