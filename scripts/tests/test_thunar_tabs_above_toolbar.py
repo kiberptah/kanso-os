@@ -114,16 +114,25 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
 
     def test_thunar_pkgbuild_includes_pathbar_truncate_and_details_header_patches(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/thunar/PKGBUILD").read_text(encoding="utf-8")
-        for patch_name in ("details-view-header-kanso.patch", "pathbar-truncate-current.patch"):
+        for patch_name in (
+            "details-view-header-kanso.patch",
+            "pathbar-truncate-current.patch",
+            "tab-drag-occlude-siblings.patch",
+        ):
+            patch_path = REPO_ROOT / "packages/thunar" / patch_name
             self.assertIn(f"'{patch_name}'", pkgbuild)
             self.assertIn(f'patch -Np1 -i "${{srcdir}}/{patch_name}"', pkgbuild)
-            self.assertTrue((REPO_ROOT / "packages/thunar" / patch_name).is_file())
+            self.assertTrue(patch_path.is_file())
+            self.assertIn(f"'{hashlib.sha256(patch_path.read_bytes()).hexdigest()}'", pkgbuild)
         header_patch = (REPO_ROOT / "packages/thunar/details-view-header-kanso.patch").read_text(encoding="utf-8")
         self.assertIn("kanso-sorted", header_patch)
         self.assertIn("gtk_box_set_child_packing", header_patch)
         pathbar_patch = (REPO_ROOT / "packages/thunar/pathbar-truncate-current.patch").read_text(encoding="utf-8")
         self.assertIn("g_list_find (buttons->list, button)", pathbar_patch)
         self.assertIn("buttons->fake_root_button = NULL", pathbar_patch)
+        occlude_patch = (REPO_ROOT / "packages/thunar/tab-drag-occlude-siblings.patch").read_text(encoding="utf-8")
+        self.assertIn("kanso_pane_tab_bar_clip_out_top_tab", occlude_patch)
+        self.assertIn("CAIRO_FILL_RULE_EVEN_ODD", occlude_patch)
 
 
 if __name__ == "__main__":

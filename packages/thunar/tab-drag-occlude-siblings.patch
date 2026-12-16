@@ -1,0 +1,185 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -4412,16 +4412,12 @@
+ 
+ 
+ 
+-static void
+-kanso_pane_tab_bar_draw_tab (KansoPaneTabBar *bar,
+-                             GtkWidget       *child,
+-                             cairo_t         *cr)
++static gdouble
++kanso_pane_tab_bar_tab_dx (KansoPaneTabBar *bar,
++                           GtkWidget       *child)
+ {
+   gdouble dx = 0.0;
+ 
+-  if (!gtk_widget_get_visible (child))
+-    return;
+-
+   if (bar->drag_active && child == bar->drag_eb)
+     {
+       dx = bar->drag_visual_x - (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
+@@ -4433,7 +4429,114 @@
+         dx = item->cur_x - (gdouble) kanso_pane_tab_bar_child_strip_x (bar, child);
+     }
+ 
+-  if (ABS (dx) > 0.01)
++  return (ABS (dx) > 0.01) ? dx : 0.0;
++}
++
++
++
++static void
++kanso_pane_tab_bar_append_rounded_rect (cairo_t *cr,
++                                        gdouble  x,
++                                        gdouble  y,
++                                        gdouble  w,
++                                        gdouble  h,
++                                        gdouble  r)
++{
++  r = CLAMP (r, 0.0, MIN (w, h) * 0.5);
++  if (r <= 0.01)
++    {
++      cairo_rectangle (cr, x, y, w, h);
++      return;
++    }
++
++  cairo_new_sub_path (cr);
++  cairo_arc (cr, x + w - r, y + r, r, -G_PI_2, 0.0);
++  cairo_arc (cr, x + w - r, y + h - r, r, 0.0, G_PI_2);
++  cairo_arc (cr, x + r, y + h - r, r, G_PI_2, G_PI);
++  cairo_arc (cr, x + r, y + r, r, G_PI, 3.0 * G_PI_2);
++  cairo_close_path (cr);
++}
++
++
++
++static void
++kanso_pane_tab_bar_clip_out_top_tab (KansoPaneTabBar *bar,
++                                     GtkWidget       *strip,
++                                     cairo_t         *cr)
++{
++  GtkWidget     *top = bar->top_eb;
++  GtkWidget     *inner;
++  GtkAllocation  strip_alloc;
++  GtkAllocation  inner_alloc;
++  gdouble        dx;
++  gdouble        rx, ry, rw, rh;
++  gdouble        radius = 6.0;
++  gdouble        cx1 = 0.0, cy1 = 0.0, cx2 = 0.0, cy2 = 0.0;
++
++  if (top == NULL || !gtk_widget_get_visible (top))
++    return;
++
++  inner = g_object_get_data (G_OBJECT (top), "kanso-tab-inner");
++  if (inner == NULL)
++    inner = top;
++
++  gtk_widget_get_allocation (strip, &strip_alloc);
++  gtk_widget_get_allocation (inner, &inner_alloc);
++
++  dx = kanso_pane_tab_bar_tab_dx (bar, top);
++  rx = (gdouble) (inner_alloc.x - strip_alloc.x) + dx;
++  ry = (gdouble) (inner_alloc.y - strip_alloc.y);
++  rw = (gdouble) inner_alloc.width;
++  rh = (gdouble) inner_alloc.height;
++
++  {
++    GtkStyleContext *inner_ctx = gtk_widget_get_style_context (inner);
++    GtkStateFlags    state = gtk_style_context_get_state (inner_ctx);
++    GtkBorder        margin;
++    gint             css_radius = -1;
++
++    gtk_style_context_get_margin (inner_ctx, state, &margin);
++    rx += (gdouble) margin.left;
++    ry += (gdouble) margin.top;
++    rw -= (gdouble) (margin.left + margin.right);
++    rh -= (gdouble) (margin.top + margin.bottom);
++
++    gtk_style_context_get (inner_ctx, state,
++                           GTK_STYLE_PROPERTY_BORDER_RADIUS, &css_radius,
++                           NULL);
++    if (css_radius >= 0)
++      radius = (gdouble) css_radius;
++  }
++
++  if (rw <= 0.0 || rh <= 0.0)
++    return;
++
++  cairo_clip_extents (cr, &cx1, &cy1, &cx2, &cy2);
++  if (cx2 <= cx1 || cy2 <= cy1)
++    return;
++
++  cairo_new_path (cr);
++  cairo_rectangle (cr, cx1 - 2.0, cy1 - 2.0, (cx2 - cx1) + 4.0, (cy2 - cy1) + 4.0);
++  kanso_pane_tab_bar_append_rounded_rect (cr, rx, ry, rw, rh, radius);
++  cairo_set_fill_rule (cr, CAIRO_FILL_RULE_EVEN_ODD);
++  cairo_clip (cr);
++  cairo_set_fill_rule (cr, CAIRO_FILL_RULE_WINDING);
++}
++
++
++
++static void
++kanso_pane_tab_bar_draw_tab (KansoPaneTabBar *bar,
++                             GtkWidget       *child,
++                             cairo_t         *cr)
++{
++  gdouble dx;
++
++  if (!gtk_widget_get_visible (child))
++    return;
++
++  dx = kanso_pane_tab_bar_tab_dx (bar, child);
++  if (dx != 0.0)
+     {
+       cairo_save (cr);
+       cairo_translate (cr, dx, 0.0);
+@@ -4456,7 +4559,7 @@
+   GtkStyleContext *ctx;
+   GList           *children;
+   GList           *lp;
+-  gboolean         draw_top = FALSE;
++  gboolean         draw_top;
+ 
+   if (bar->destroyed)
+     return FALSE;
+@@ -4474,19 +4577,31 @@
+                     gtk_widget_get_allocated_height (strip));
+ 
+   children = gtk_container_get_children (GTK_CONTAINER (strip));
++  draw_top = (bar->top_eb != NULL
++              && gtk_widget_get_visible (bar->top_eb)
++              && g_list_find (children, bar->top_eb) != NULL);
++
++  /* Occlude underlying sibling tabs behind the translucent dragged/settling tab
++   * so sibling labels and close icons never bleed through its Acrylic pill face. */
++  if (draw_top)
++    {
++      cairo_save (cr);
++      kanso_pane_tab_bar_clip_out_top_tab (bar, strip, cr);
++    }
++
+   for (lp = children; lp != NULL; lp = lp->next)
+     {
+       GtkWidget *child = GTK_WIDGET (lp->data);
+       if (child == bar->top_eb)
+-        {
+-          draw_top = TRUE;
+-          continue;
+-        }
++        continue;
+       kanso_pane_tab_bar_draw_tab (bar, child, cr);
+     }
+ 
+-  if (draw_top && bar->top_eb != NULL)
+-    kanso_pane_tab_bar_draw_tab (bar, bar->top_eb, cr);
++  if (draw_top)
++    {
++      cairo_restore (cr);
++      kanso_pane_tab_bar_draw_tab (bar, bar->top_eb, cr);
++    }
+ 
+   g_list_free (children);
+   return TRUE;

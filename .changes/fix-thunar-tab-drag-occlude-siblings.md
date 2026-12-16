@@ -1,0 +1,1 @@
+Mask out the dragged or settling Thunar pane tab's rounded rectangle in `kanso_pane_tab_bar_strip_draw` before painting underlying sibling tabs so sibling labels and close (`×`) buttons never show through the translucent dragged tab pill.

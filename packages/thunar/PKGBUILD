@@ -71,9 +71,12 @@
 #     breadcrumb pathbar so the currently opened directory is always the
 #     rightmost active segment (fixing stale descendant trails across tab
 #     switches and ancestor clicks).
+#   - tab-drag-occlude-siblings.patch: clip out the dragged/settling tab's
+#     rounded rectangle before painting underlying sibling tabs so sibling
+#     labels and close ("x") icons never show through its translucent pill.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.39
+pkgrel=1.40
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -120,6 +123,7 @@ source=(
   'details-view-header-hover.patch'
   'details-view-header-kanso.patch'
   'pathbar-truncate-current.patch'
+  'tab-drag-occlude-siblings.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -146,6 +150,7 @@ sha256sums=(
   '0aac4c581e0d2e8e5ddec6e3d7d72e6429cdb3b668a855591290b067633859fa'
   '3124706401540591e7ae58e92bb6f52a6161d5f1bef3ea97a0968d72701f1caf'
   'a776e29b736924816fa19b5416dc75783cc2d83c81b1d1955965e1fd7f5a8d04'
+  '3047754fa3a9ffd53284125879d48eb8613136f91b3da8804cf129d9656e4475'
   '3be679212d5c842d3fb92709ae872841f2985c593c71db7fe23d11562f00ca81'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -173,6 +178,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-view-header-hover.patch"
   patch -Np1 -i "${srcdir}/details-view-header-kanso.patch"
   patch -Np1 -i "${srcdir}/pathbar-truncate-current.patch"
+  patch -Np1 -i "${srcdir}/tab-drag-occlude-siblings.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)
