@@ -328,13 +328,112 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_accent_fg;
 }
 
+/* Shared Soft satin active face for Thunar segmented pathbar breadcrumbs and pane tabs */
+@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);
+
+/* Thunar breadcrumb pathbar (button mode): Kanso soft satin segmented track matching kanso-ui Segmented */
+.thunar .path-bar,
+.thunar .path-bar.linked {
+    border: none;
+    border-radius: 10px;
+    background-color: @kanso_bg_recessed;
+    background-image: none;
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border, inset 0 1px 2px alpha(@kanso_shadow, 0.45);
+}
+
+.thunar .path-bar.linked > button.location-button,
+.thunar .path-bar.linked > button.location-button:first-child,
+.thunar .path-bar.linked > button.location-button:last-child,
+.thunar .path-bar.linked > button.location-button:only-child,
+.thunar .path-bar.linked > button.location-button:backdrop {
+    min-height: 26px;
+    margin: 3px 1px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 7px;
+    -gtk-outline-radius: 7px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    color: @kanso_fg_muted;
+    outline: none;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.thunar .path-bar.linked > button.location-button:first-child {
+    min-width: 0;
+    margin-left: 3px;
+    padding: 0;
+}
+
+.thunar .path-bar.linked > button.location-button:last-child {
+    min-width: 0;
+    margin-right: 3px;
+    padding: 0;
+}
+
+.thunar .path-bar.linked > button.location-button image {
+    color: inherit;
+    -gtk-icon-shadow: none;
+}
+
+.thunar .path-bar.linked > button.location-button:hover:not(:checked):not(:disabled) {
+    background-color: @kanso_hover;
+    box-shadow: none;
+    color: @kanso_fg;
+}
+
+.thunar .path-bar.linked > button.location-button:dir(ltr):nth-last-child(2):hover:not(:checked):not(:disabled),
+.thunar .path-bar.linked > button.location-button:dir(rtl):nth-child(2):hover:not(:checked):not(:disabled) {
+    background-color: @kanso_subtle_hover;
+    color: @kanso_fg;
+}
+
+.thunar .path-bar.linked > button.location-button:active:not(:checked):not(:disabled) {
+    background-color: @kanso_pressed;
+    box-shadow: none;
+    color: @kanso_fg;
+}
+
+.thunar .path-bar.linked > button.location-button:checked,
+.thunar .path-bar.linked > button.location-button:checked:hover,
+.thunar .path-bar.linked > button.location-button:checked:active {
+    background-color: @kanso_tab_satin_face;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
+    color: @kanso_fg;
+}
+
+.thunar .path-bar.linked > button.location-button:checked:backdrop {
+    background-color: @kanso_tab_selected_inactive;
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px 1px alpha(@kanso_shadow, 0.30);
+    color: @kanso_fg_muted;
+}
+
+.thunar .path-bar.linked > button.location-button:drop(active) {
+    background-color: @kanso_accent_subtle;
+    box-shadow: inset 0 0 0 1px @kanso_accent;
+    color: @kanso_fg;
+}
+
+.thunar .path-bar.linked > button.location-button:disabled,
+.thunar .path-bar.linked > button.location-button:disabled:backdrop {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_disabled;
+    opacity: 0.45;
+}
+
 .thunar notebook > header {
     background-color: transparent;
     border-color: @kanso_border;
 }
 
 /* Kanso soft satin segmented tabs inside a shallow recessed track for Thunar panes (matches kanso-ui Segmented) */
-@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);
 
 .thunar notebook > header.top {
     padding: 4px 6px 5px 6px;

@@ -1,0 +1,1 @@
+- Styled Thunar's button-mode breadcrumb pathbar (`.thunar .path-bar` / `button.location-button`) in `configs/skel/.config/kanso/gtk-3.0.css` with Kanso UI's Soft satin segmented look (`10 px` shallow recessed track, `7 px` pills, `32 px` total height matching the edited entry, and `@kanso_tab_satin_face` raised active pill on the currently opened `:checked` destination).

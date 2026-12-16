@@ -164,6 +164,16 @@ class TestDesignSystem(unittest.TestCase):
             "7px",
         )
         overlay = lint.parse_css_rules((THEME / "gtk-3.0.css").read_text(encoding="utf-8"))
+        self.assertEqual(overlay[".thunar .path-bar"]["border-radius"], "10px")
+        self.assertEqual(overlay[".thunar .path-bar.linked > button.location-button"]["border-radius"], "7px")
+        self.assertEqual(
+            overlay[".thunar .path-bar.linked > button.location-button:checked"]["background-color"],
+            "@kanso_tab_satin_face",
+        )
+        self.assertEqual(
+            overlay[".thunar .path-bar.linked > button.location-button:checked"]["background-image"],
+            "none",
+        )
         self.assertEqual(overlay[".thunar scrolledwindow.kanso-pane-tab-scroll"]["border-radius"], "9px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab"]["border-radius"], "6px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], "none")

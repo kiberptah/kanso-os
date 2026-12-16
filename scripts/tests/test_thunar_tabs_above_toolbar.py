@@ -94,6 +94,12 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             ".thunar toolbar entry,",
             "background-color: @kanso_bg_recessed;",
             "box-shadow: inset 0 2px 3px @kanso_field_shadow, inset 0 -1px @kanso_top_bevel;",
+            ".thunar .path-bar,\n.thunar .path-bar.linked {",
+            "border-radius: 10px;",
+            ".thunar .path-bar.linked > button.location-button:checked,",
+            "border-radius: 7px;",
+            ".thunar .path-bar.linked > button.location-button:checked:backdrop {",
+            ".thunar .path-bar.linked > button.location-button:drop(active) {",
         ):
             self.assertIn(snippet, css)
 

@@ -388,6 +388,10 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("background-color: @kanso_bg_recessed;", gtk3_css)
         self.assertIn("box-shadow: inset 0 2px 3px @kanso_field_shadow, inset 0 -1px @kanso_top_bevel;", gtk3_css)
         self.assertIn(".thunar toolbar entry selection,", gtk3_css)
+        # Thunar breadcrumb pathbar (button mode) matches Kanso UI Soft satin segmented style
+        self.assertIn(".thunar .path-bar,\n.thunar .path-bar.linked {", gtk3_css)
+        self.assertIn(".thunar .path-bar.linked > button.location-button:checked,", gtk3_css)
+        self.assertIn(".thunar .path-bar.linked > button.location-button:drop(active) {", gtk3_css)
 
         # Patched Thunar keeps per-folder highlight colors enabled while obeying the 1px CSS gap and translucent selection
         thunar_xml = (SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml").read_text(
