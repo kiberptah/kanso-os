@@ -83,6 +83,9 @@ def burst(control, path):
 
 
 def exercise(binary, runtime, display, control, path):
+    import fcntl
+    import termios
+
     health = runtime / "kanso-sfwbar-wayfire.json"
     endpoint = runtime / f"wayfire-{display}-.socket"
     log = runtime / "sfwbar.log"
@@ -123,7 +126,7 @@ label#language { min-width: 100px; min-height: 48px; }
         assert req["method"] == WATCH and CHANGE in req["data"]["events"]
         return conn
 
-    def click_language(*, first=False):
+    def click_language(*, first=False, button="BTN_LEFT"):
         panel = next(v for v in call(control, "window-rules/list-views") if v["app-id"] == "sfwbar")
         rect = panel["geometry"]
         assert call(control, "stipc/move_cursor", x=rect["x"] + 30, y=rect["y"] + 24) == OK
@@ -131,7 +134,50 @@ label#language { min-width: 100px; min-height: 48px; }
             # The expression can be evaluated before GTK has made the
             # previously hidden label a pointer target. Wait for its tooltip.
             wait_for(lambda: "Keyboard Layout: English (US)" in log.read_text(), "language hover")
-        assert call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full") == OK
+        assert call(control, "stipc/feed_button", combo=button, mode="full") == OK
+
+    def send_keyboard(conn, keyboard):
+        conn.sendall(frame({"event": CHANGE, "state": keyboard}))
+        # Wait until GTK has read the event before releasing a competing
+        # command reply. A modifier alone does not change the label.
+        wait_for(lambda: fcntl.ioctl(conn, termios.TIOCOUTQ, bytes(4)) == bytes(4),
+                 "keyboard event delivery")
+
+    def read_only(listener, keyboard):
+        query, _ = listener.accept()
+        with query:
+            query.settimeout(4)
+            assert receive(query)["method"] == KEYBOARD
+            query.sendall(frame(keyboard))
+            assert query.recv(1) == b"", "a read-only refresh replayed the switch"
+
+    def check_popup(listener, conn, us, ru, start):
+        click_language(button="BTN_RIGHT")
+        # The menu opened with US and Russian. Refresh the list, lose the
+        # keyboard, then get a different list while the popup stays open.
+        read_only(listener, {**ru, "possible-layouts": [*us["possible-layouts"], "German"]})
+        start = label("RU", start)
+        send_keyboard(conn, {"layout": "unknown", "possible-layouts": []})
+        changed = {**us, "layout-index": 1, "possible-layouts": ["German", us["layout"]]}
+        send_keyboard(conn, changed)
+        start = label("US", start)
+        for key in ("KEY_HOME", "KEY_ENTER"):
+            for pressed in (True, False):
+                assert call(control, "stipc/feed_key", key=key, state=pressed) == OK
+        select, _ = listener.accept()
+        with select:
+            select.settimeout(4)
+            assert receive(select)["method"] == KEYBOARD
+            select.sendall(frame(changed))
+            assert receive(select) == {"method": "wayfire/set-keyboard-state",
+                                       "data": {"layout-index": 0}}
+            select.sendall(frame(OK))
+            assert receive(select)["method"] == KEYBOARD
+            select.sendall(frame({**changed, "layout-index": 0, "layout": "German"}))
+        start = label("DE", start)
+        send_keyboard(conn, us)
+        print("PASS open language menu followed layout changes and keyboard removal")
+        return label("US", start)
 
     try:
         # Start without a socket. Reject one watch, stall another, and send
@@ -189,6 +235,34 @@ label#language { min-width: 100px; min-height: 48px; }
                     assert receive(command)["method"] == KEYBOARD
                     command.sendall(frame(event["state"]))
                 start = label("RU", start)
+                send_keyboard(conn, reply)
+                start = label("US", start)
+                # Settle a conflicting modifier event by reading again.
+                click_language()
+                command, _ = listener.accept()
+                with command:
+                    command.settimeout(4)
+                    assert receive(command)["method"] == KEYBOARD
+                    command.sendall(frame(reply))
+                    assert receive(command) == {"method": "wayfire/set-keyboard-state",
+                                                "data": {"layout-index": 1}}
+                    # Forward a real Shift event, then withhold Wayfire's
+                    # layout echo while allowing the command to succeed.
+                    with connect(path) as observer:
+                        assert call(observer, WATCH, events=[CHANGE]) == OK
+                        assert call(control, "stipc/feed_key", key="KEY_LEFTSHIFT", state=True) == OK
+                        shift = receive(observer)
+                        assert shift["event"] == CHANGE and shift["state"] == reply
+                        send_keyboard(conn, shift["state"])
+                        change(control, 1)
+                        assert receive(observer)["state"]["layout-index"] == 1
+                    command.sendall(frame(OK))
+                    assert receive(command)["method"] == KEYBOARD
+                    command.sendall(frame(call(control, KEYBOARD)))
+                read_only(listener, call(control, KEYBOARD))
+                start = label("RU", start)
+                assert call(control, "stipc/feed_key", key="KEY_LEFTSHIFT", state=False) == OK
+                change(control, 0)
                 # GTK must keep processing events while the command worker
                 # waits for a response. Close without acknowledging a write.
                 click_language()
@@ -200,6 +274,12 @@ label#language { min-width: 100px; min-height: 48px; }
                     start = label("US", start)
                     command.sendall(frame(event["state"]))
                     assert receive(command)["method"] == "wayfire/set-keyboard-state"
+                # The newer US event wins over the old RU query. A failed
+                # write must not be replayed, even if its reply was lost.
+                read_only(listener, reply)
+                assert " = 'RU', vstate:" not in log.read_text()[start:]
+                print("PASS modifier and newer layout events reconciled without replay")
+                start = check_popup(listener, conn, reply, event["state"], start)
                 data = frame(event)
                 conn.sendall(data[:2])
                 time.sleep(0.03)

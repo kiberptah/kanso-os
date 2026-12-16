@@ -1,0 +1,1 @@
+- Fixed the taskbar language indicator and open layout menu during overlapping keyboard updates. Wayfire clients now back off after slow failures and report separate outages. The opacity watcher stays connected when the alpha plugin is unavailable.

@@ -23,6 +23,11 @@ finished restoring state. A disconnected subscription, missing state or
 stale owner produces an error. Subscribers retry automatically. These
 diagnostics never trigger a service restart, even with `--fix`.
 
+The opacity watcher reports `alpha-unavailable` if Wayfire has no alpha
+method. This warning leaves the subscription active. The watcher retries
+when a window is mapped, changes focus or enters or leaves fullscreen.
+A successful opacity update clears the warning.
+
 The doctor reads `state.wayfire_state` from the notifications status reply
 and `status.wayfire_state` from the window menu. The taskbar and opacity
 watcher publish `kanso-sfwbar-wayfire.json` and
@@ -106,5 +111,9 @@ The target runs the [headless client tests](../apps/kanso-wayfire-ipc/SPEC.md),
 then tests the four Rust subscribers against a controlled endpoint. It also
 runs the real taskbar under headless Wayfire, switches layouts, interrupts
 the event stream and verifies ordered delivery to a paused subscriber.
+The keyboard test delivers a Shift event during a switch and withholds the
+layout event. The taskbar must settle conflicting replies with a fresh read
+without repeating the switch. An open language menu must track the available
+layouts even when the keyboard disappears and returns.
 Each desktop test uses a disposable session. Run these checks when changing
 the shared protocol, a subscriber or the compositor's IPC handling.

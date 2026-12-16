@@ -69,6 +69,74 @@ fn expect_request(stream: &mut UnixStream, method: &str) {
 }
 
 #[test]
+fn only_sustained_readiness_resets_backoff() {
+    let mut recovery = Recovery::default();
+    let start = Instant::now();
+    // Two full setup timeouts, then an accepted watch that drops quickly.
+    assert_eq!(recovery.retry_delay(start + HANDSHAKE), MIN_RETRY);
+    assert_eq!(recovery.retry_delay(start + HANDSHAKE * 2), MIN_RETRY * 2);
+    let ready = start + HANDSHAKE * 3;
+    recovery.ready(ready);
+    assert_eq!(recovery.retry_delay(ready + MIN_RETRY), MIN_RETRY * 4);
+    assert_eq!(recovery.retry_delay(ready + HANDSHAKE), MAX_RETRY);
+    assert_eq!(recovery.retry_delay(ready + HANDSHAKE * 2), MAX_RETRY);
+    let stable = ready + HANDSHAKE * 3;
+    recovery.ready(stable);
+    assert_eq!(recovery.retry_delay(stable + MAX_RETRY), MIN_RETRY);
+    assert_eq!(recovery.retry_delay(stable + MAX_RETRY * 2), MIN_RETRY * 2);
+}
+
+#[test]
+fn rejected_snapshot_delivery_does_not_end_an_outage() {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    write_frame(&mut server, &json!({"result":"ok"})).unwrap();
+    let mut recovery = Recovery {
+        last_error: Some("offline".into()),
+        ..Recovery::default()
+    };
+    let result = session(
+        &mut client,
+        Path::new("mock"),
+        &["changed"],
+        &|_| Ok(()),
+        &mut |update| match update {
+            Update::Ready(()) => Err(io::Error::other("offline")),
+            _ => Ok(()),
+        },
+        &mut recovery,
+    );
+    assert_eq!(result.unwrap_err().to_string(), "offline");
+    assert_eq!(recovery.last_error.as_deref(), Some("offline"));
+    assert!(recovery.ready_since.is_none());
+}
+
+#[test]
+fn watch_stops_subscription_before_dropping_queued_updates() {
+    struct Queued(Arc<Mutex<Control>>, mpsc::Sender<bool>);
+    impl Drop for Queued {
+        fn drop(&mut self) {
+            self.1.send(self.0.lock().unwrap().stopped).unwrap();
+        }
+    }
+
+    let control = Arc::new(Mutex::new(Control::default()));
+    let (sender, updates) = async_channel::bounded(1);
+    let (tx, rx) = mpsc::channel();
+    sender
+        .try_send(Update::Ready(Queued(control.clone(), tx)))
+        .unwrap();
+    drop(sender);
+    drop(Watch {
+        _subscription: Subscription {
+            control,
+            worker: thread::current(),
+        },
+        updates,
+    });
+    assert!(rx.try_recv().unwrap());
+}
+
+#[test]
 fn inconsistent_snapshot_is_retried_before_exposing_state() {
     let (mut client, mut server) = UnixStream::pair().unwrap();
     let writer = thread::spawn(move || {
@@ -88,6 +156,10 @@ fn inconsistent_snapshot_is_retried_before_exposing_state() {
         write_frame(&mut server, &json!({"event":"changed","id":3})).unwrap();
     });
     let mut updates = Vec::new();
+    let mut recovery = Recovery {
+        last_error: Some("unexpected end of file".into()),
+        ..Recovery::default()
+    };
     let result = session(
         &mut client,
         Path::new("mock"),
@@ -97,8 +169,11 @@ fn inconsistent_snapshot_is_retried_before_exposing_state() {
             updates.push(u);
             Ok(())
         },
+        &mut recovery,
     );
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    assert!(recovery.ready_since.is_some());
+    assert!(recovery.last_error.is_none(), "a new outage must be logged");
     writer.join().unwrap();
     assert_eq!(
         updates,

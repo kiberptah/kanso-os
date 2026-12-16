@@ -140,6 +140,8 @@ def wayfire_check(name: str, state: object) -> Check:
         return Check(name, "ok", "Wayfire subscription ready")
     if state in ("connecting", "syncing"):
         return Check(name, "warning", f"Wayfire subscription {state}")
+    if name == "kanso-opacity-watcher.service" and state == "alpha-unavailable":
+        return Check(name, "warning", "Wayfire subscription active, alpha plugin unavailable")
     if state == "disconnected":
         return Check(name, "error", "Wayfire subscription disconnected")
     return Check(name, "error", "Missing or invalid Wayfire subscription state")

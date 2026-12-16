@@ -128,6 +128,16 @@ class DoctorTests(unittest.TestCase):
                 check = doctor.daemon_check(self.runtime, self.unit)
                 self.assertEqual((check.status, check.repair), ("error", None))
 
+    def test_unavailable_alpha_is_only_a_warning_for_the_managed_opacity_watcher(self):
+        for key, expected in [("opacity-watcher", "warning"), ("sfwbar", "error")]:
+            self.unit["Id"] = f"kanso-{key}.service"
+            path = self.runtime / f"kanso-{key}-wayfire.json"
+            path.write_text(json.dumps({"pid": os.getpid(), "state": "alpha-unavailable"}))
+            check = doctor.daemon_check(self.runtime, self.unit)
+            self.assertEqual((check.status, check.repair), (expected, None))
+            if expected == "warning":
+                self.assertIn("alpha plugin", check.detail)
+
     def test_wayfire_probe_rejects_bad_files_without_repair(self):
         self.unit["Id"] = "kanso-sfwbar.service"
         path = self.runtime / "kanso-sfwbar-wayfire.json"

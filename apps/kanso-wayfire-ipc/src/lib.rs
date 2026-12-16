@@ -228,8 +228,10 @@ impl Drop for Subscription {
 }
 
 pub struct Watch<T> {
-    updates: async_channel::Receiver<Update<T>>,
+    // Drop in this order so a blocked sender sees cancellation before the
+    // receiver closes and wakes it with a delivery error.
     _subscription: Subscription,
+    updates: async_channel::Receiver<Update<T>>,
 }
 
 impl<T> Watch<T> {
@@ -250,8 +252,8 @@ pub fn watch<T: Send + 'static>(
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     });
     Watch {
-        updates,
         _subscription: subscription,
+        updates,
     }
 }
 
@@ -288,6 +290,30 @@ pub fn run<T>(
     )
 }
 
+#[derive(Default)]
+struct Recovery {
+    ready_since: Option<Instant>,
+    delay: Duration,
+    last_error: Option<String>,
+}
+
+impl Recovery {
+    fn ready(&mut self, now: Instant) {
+        self.ready_since = Some(now);
+        self.last_error = None;
+    }
+
+    fn retry_delay(&mut self, now: Instant) -> Duration {
+        // A slow handshake or a stream that immediately closes after
+        // synchronization must not reset the backoff.
+        self.delay = match self.ready_since.take() {
+            Some(start) if now.duration_since(start) >= MAX_RETRY => MIN_RETRY,
+            _ => (self.delay * 2).clamp(MIN_RETRY, MAX_RETRY),
+        };
+        self.delay
+    }
+}
+
 fn drive<T>(
     events: &[&str],
     snapshot: impl Fn(&mut Snapshot<'_>) -> io::Result<T>,
@@ -295,11 +321,9 @@ fn drive<T>(
     control: &Mutex<Control>,
     discover: impl Fn() -> Option<PathBuf>,
 ) -> io::Result<()> {
-    let mut delay = MIN_RETRY;
-    let mut last_error = String::new();
+    let mut recovery = Recovery::default();
     while !control.lock().unwrap().stopped {
         deliver(Update::State(State::Connecting))?;
-        let started = Instant::now();
         let result = (|| {
             let path = discover()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Wayfire socket"))?;
@@ -311,7 +335,14 @@ fn drive<T>(
                 }
                 guard.stream = Some(stream.try_clone()?);
             }
-            session(&mut stream, &path, events, &snapshot, deliver)
+            session(
+                &mut stream,
+                &path,
+                events,
+                &snapshot,
+                deliver,
+                &mut recovery,
+            )
         })();
         {
             let mut guard = control.lock().unwrap();
@@ -320,19 +351,16 @@ fn drive<T>(
                 break;
             }
         }
+        let delay = recovery.retry_delay(Instant::now());
         if let Err(error) = result {
             let reason = error.to_string();
-            if reason != last_error {
+            if recovery.last_error.as_ref() != Some(&reason) {
                 eprintln!("Wayfire subscription lost ({reason}), retrying");
-                last_error = reason;
+                recovery.last_error = Some(reason);
             }
         }
         deliver(Update::State(State::Disconnected))?;
-        if started.elapsed() >= MAX_RETRY {
-            delay = MIN_RETRY;
-        }
         thread::park_timeout(delay);
-        delay = (delay * 2).min(MAX_RETRY);
     }
     Ok(())
 }
@@ -343,6 +371,7 @@ fn session<T>(
     events: &[&str],
     snapshot: &impl Fn(&mut Snapshot<'_>) -> io::Result<T>,
     deliver: &mut impl FnMut(Update<T>) -> io::Result<()>,
+    recovery: &mut Recovery,
 ) -> io::Result<()> {
     write_frame(
         stream,
@@ -368,6 +397,7 @@ fn session<T>(
         }
     };
     deliver(Update::Ready(value))?;
+    recovery.ready(Instant::now());
     loop {
         deliver(Update::Event(read_event(stream, HANDSHAKE)?))?;
     }

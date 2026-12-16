@@ -143,34 +143,72 @@ def opacity_case(server, runtime, pid):
             time.sleep(0.01)
         raise AssertionError(f"Opacity watcher did not reach {state}")
 
-    def check_alpha(view_id, expected):
+    def check_alpha(command, view_id, expected, reply=None):
+        data = request(command, "wf/alpha/set-view-alpha")
+        if data != {"view-id": view_id, "alpha": expected}:
+            raise AssertionError(f"Unexpected opacity command {data}")
+        send(command, reply if reply is not None else {"result": "ok"})
+
+    def refresh(stream, views):
+        send(stream, {"event": "view-focused", "view": views[-1] if views else None})
         command, _ = server.accept()
-        with command:
-            command.settimeout(4)
-            data = request(command, "wf/alpha/set-view-alpha")
-            if data != {"view-id": view_id, "alpha": expected}:
-                raise AssertionError(f"Unexpected opacity command {data}")
-            send(command, {"result": "ok"})
+        command.settimeout(4)
+        request(command, "window-rules/list-views")
+        send(command, views)
+        return command
 
     config = Path.home() / ".config/kanso/appearance.ini"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[opacity]\nunfocused_window_opacity = 0.75\n")
+    toplevel = {"mapped": True, "type": "toplevel", "activated": False}
     for view_id in (5, 6):
         with subscribe(server, "view-focused") as stream:
             send(stream, {"result": "ok"})
             request(stream, "window-rules/list-views")
             wait_state("syncing")
-            view = {"id": view_id, "mapped": True, "type": "toplevel", "activated": False}
+            view = {**toplevel, "id": view_id}
             send(stream, [view])
-            check_alpha(view_id, 0.75)
+            with server.accept()[0] as command:
+                command.settimeout(4)
+                check_alpha(command, view_id, 0.75)
             wait_state("ready")
-            send(stream, {"event": "view-focused", "view": view})
-            query, _ = server.accept()
-            with query:
-                query.settimeout(4)
-                request(query, "window-rules/list-views")
-                send(query, [{**view, "activated": True}])
-            check_alpha(view_id, 1.0)
+            with refresh(stream, [{**view, "activated": True}]) as command:
+                check_alpha(command, view_id, 1.0)
+        wait_state("disconnected")
+
+    # A missing alpha method is a capability change. Recover on the same
+    # subscription and share each event's list connection with every write.
+    missing = {"error": "No such method found!", "method": "wf/alpha/set-view-alpha"}
+    closed = {"error": 'Error during execution of the handler for method "wf/alpha/set-view-alpha": '
+                       'No view with id=7'}
+    views = [{**toplevel, "id": 7}, {**toplevel, "id": 8, "activated": True}]
+    with subscribe(server, "view-focused") as stream:
+        send(stream, {"result": "ok"})
+        request(stream, "window-rules/list-views")
+        send(stream, views)
+        with server.accept()[0] as command:
+            command.settimeout(4)
+            check_alpha(command, 7, 0.75, missing)
+            if command.recv(1):
+                raise AssertionError("Retried unavailable alpha in the same batch")
+        wait_state("alpha-unavailable")
+        with refresh(stream, []) as command:
+            if command.recv(1):
+                raise AssertionError("Unexpected update for an empty view list")
+        wait_state("alpha-unavailable")
+        with refresh(stream, views) as command:
+            check_alpha(command, 7, 0.75, closed)
+            check_alpha(command, 8, 1.0)
+        wait_state("ready")
+        with refresh(stream, views) as command:
+            check_alpha(command, 7, 0.75, missing)
+        wait_state("alpha-unavailable")
+        with refresh(stream, views) as command:
+            check_alpha(command, 7, 0.75)
+            check_alpha(command, 8, 1.0)
+        wait_state("ready")
+        with refresh(stream, views) as command:
+            check_alpha(command, 7, 0.75, {"error": "Unexpected handler failure"})
         wait_state("disconnected")
 
 

@@ -103,5 +103,11 @@ After every acknowledged subscription it reapplies current policy to a fresh
 view list before publishing `ready` and its PID atomically in
 `$XDG_RUNTIME_DIR/kanso-opacity-watcher-wayfire.json`. A missing socket,
 lost stream or failed refresh triggers bounded retries within the same process.
+When Wayfire lacks the alpha method, publish `alpha-unavailable` and keep
+the subscription. Retry on the next focus, map or fullscreen change with
+one command socket for the view list and all writes. An empty list cannot
+confirm recovery. Publish `ready` again after a successful update.
 In isolation, disconnect the watcher, change the mapped views and reconnect.
 Check that opacity is restored without another focus event or process restart.
+Disable and restore alpha during a watch. Verify that updates resume on the
+same subscription and that a window closing mid-batch leaves later writes intact.

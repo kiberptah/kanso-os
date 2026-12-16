@@ -3147,17 +3147,70 @@ pub fn apply_live_window_opacity_ipc(cfg: &AcrylicConfig) -> io::Result<()> {
     let Some(sock) = discover_wayfire_socket() else {
         return Ok(());
     };
-    let views_val = wayfire_ipc_call(&sock, "window-rules/list-views", None)?;
-    apply_view_opacity(&sock, cfg, &views_val)
+    match apply_view_opacity(&sock, cfg, None)? {
+        OpacityUpdate::AlphaUnavailable => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Wayfire alpha plugin unavailable",
+        )),
+        _ => Ok(()),
+    }
 }
 
-fn apply_view_opacity(sock: &Path, cfg: &AcrylicConfig, views: &Value) -> io::Result<()> {
+const SET_ALPHA: &str = "wf/alpha/set-view-alpha";
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpacityUpdate {
+    NoTargets,
+    Applied,
+    AlphaUnavailable,
+}
+
+fn alpha_reply(reply: &Value, id: u64) -> io::Result<OpacityUpdate> {
+    if reply["result"] == "ok" && reply.get("error").is_none() {
+        return Ok(OpacityUpdate::Applied);
+    }
+    if reply["error"] == "No such method found!" && reply["method"] == SET_ALPHA {
+        return Ok(OpacityUpdate::AlphaUnavailable);
+    }
+    // Wayfire wraps handler exceptions. Ignore only the requested view
+    // disappearing between list-views and this write.
+    if let Some(error) = reply["error"].as_str() {
+        let missing = format!("No view with id={id}");
+        if error == missing
+            || error
+                == format!(
+                    "Error during execution of the handler for method \"{SET_ALPHA}\": {missing}"
+                )
+        {
+            return Ok(OpacityUpdate::NoTargets);
+        }
+    }
+    Err(io::Error::other(format!(
+        "Wayfire opacity update failed: {reply}"
+    )))
+}
+
+fn apply_view_opacity(
+    sock: &Path,
+    cfg: &AcrylicConfig,
+    snapshot: Option<Value>,
+) -> io::Result<OpacityUpdate> {
+    // Initial snapshots come from the watch. For later events, share one
+    // short-lived command connection between the query and all writes.
+    let connect = || kanso_wayfire_ipc::connect(sock, Duration::from_millis(250));
+    let mut commands = None;
+    let views = match snapshot {
+        Some(views) => views,
+        None => kanso_wayfire_ipc::request(
+            commands.insert(connect()?),
+            "window-rules/list-views",
+            json!({}),
+        )?,
+    };
     let views = views
         .as_array()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected Wayfire view list"))?;
-    // Reuse a single command connection for the batch. The watch socket is
-    // reserved for ordered events and snapshots.
-    let mut commands = None;
+    let mut outcome = OpacityUpdate::NoTargets;
     for v in views {
         let (Some(mapped), Some(view_type), Some(id)) =
             (v["mapped"].as_bool(), v["type"].as_str(), v["id"].as_u64())
@@ -3180,29 +3233,20 @@ fn apply_view_opacity(sock: &Path, cfg: &AcrylicConfig, views: &Value) -> io::Re
         let target = compute_view_target_alpha(cfg, activated, fullscreen, app_id);
         let stream = match &mut commands {
             Some(stream) => stream,
-            None => commands.insert(kanso_wayfire_ipc::connect(
-                sock,
-                Duration::from_millis(250),
-            )?),
+            None => commands.insert(connect()?),
         };
         let reply = kanso_wayfire_ipc::request(
             stream,
-            "wf/alpha/set-view-alpha",
+            SET_ALPHA,
             json!({ "view-id": id, "alpha": target }),
         )?;
-        // Closing a window between the list and the write is harmless.
-        if reply["result"] != "ok"
-            && !reply["error"]
-                .as_str()
-                .is_some_and(|e| e.starts_with("No view with id="))
-        {
-            return Err(io::Error::other(format!(
-                "Wayfire opacity update failed: {reply}"
-            )));
+        match alpha_reply(&reply, id)? {
+            OpacityUpdate::AlphaUnavailable => return Ok(OpacityUpdate::AlphaUnavailable),
+            OpacityUpdate::Applied => outcome = OpacityUpdate::Applied,
+            OpacityUpdate::NoTargets => continue,
         }
     }
-
-    Ok(())
+    Ok(outcome)
 }
 
 /// Pure helper that locates the Wayfire view ID of the currently activated toplevel window
@@ -3689,9 +3733,14 @@ pub fn run_opacity_watcher(paths: &KansoPaths) -> io::Result<()> {
     let status_file = pid_file.with_file_name("kanso-opacity-watcher-wayfire.json");
     let pid = std::process::id();
     crate::fs_util::write_atomic(&pid_file, &format!("{pid}\n"))?;
-    let report = |state: State| {
-        let status = json!({"pid": pid, "state": state.as_str()});
-        crate::fs_util::write_atomic(&status_file, &status.to_string())
+    let mut last_state = None;
+    let mut report = |state: &'static str| {
+        if last_state != Some(state) {
+            let status = json!({"pid": pid, "state": state});
+            crate::fs_util::write_atomic(&status_file, &status.to_string())?;
+            last_state = Some(state);
+        }
+        Ok(())
     };
     let mut active_socket = None;
     let result = kanso_wayfire_ipc::run(
@@ -3700,22 +3749,29 @@ pub fn run_opacity_watcher(paths: &KansoPaths) -> io::Result<()> {
             let views = snapshot.query("window-rules/list-views", json!({}))?;
             Ok((snapshot.path().to_owned(), views))
         },
-        |update| match update {
-            Update::State(state) => {
-                active_socket = None;
-                report(state)
-            }
-            Update::Ready((sock, views)) => {
-                apply_view_opacity(&sock, &load_acrylic_config(paths), &views)?;
-                active_socket = Some(sock);
-                report(State::Ready)
-            }
-            Update::Event(_) => {
-                let sock = active_socket
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("missing Wayfire snapshot"))?;
-                let views = wayfire_ipc_call(sock, "window-rules/list-views", None)?;
-                apply_view_opacity(sock, &load_acrylic_config(paths), &views)
+        |update| {
+            let snapshot = match update {
+                Update::State(state) => {
+                    active_socket = None;
+                    return report(state.as_str());
+                }
+                Update::Ready((sock, views)) => {
+                    active_socket = Some(sock);
+                    Some(views)
+                }
+                Update::Event(_) => None,
+            };
+            let sock = active_socket
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing Wayfire snapshot"))?;
+            let initial = snapshot.is_some();
+            match apply_view_opacity(sock, &load_acrylic_config(paths), snapshot)? {
+                // A missing method doesn't invalidate the subscription.
+                // Retry on the next view event, without polling while idle.
+                OpacityUpdate::AlphaUnavailable => report("alpha-unavailable"),
+                // An empty event batch cannot establish that alpha recovered.
+                OpacityUpdate::NoTargets if !initial => Ok(()),
+                _ => report(State::Ready.as_str()),
             }
         },
     );
@@ -4936,6 +4992,31 @@ mod tests {
             RgbaColor::from_hsv(-60.0, 1.0, 1.0).to_rgb_u8(),
             (255, 0, 255)
         );
+    }
+
+    #[test]
+    fn opacity_distinguishes_unavailable_alpha_and_closed_views_from_errors() {
+        let missing = json!({"error": "No such method found!", "method": SET_ALPHA});
+        assert_eq!(
+            alpha_reply(&missing, 4).unwrap(),
+            OpacityUpdate::AlphaUnavailable
+        );
+        for error in [
+            "No view with id=4",
+            r#"Error during execution of the handler for method "wf/alpha/set-view-alpha": No view with id=4"#,
+        ] {
+            let reply = json!({"error": error});
+            assert_eq!(alpha_reply(&reply, 4).unwrap(), OpacityUpdate::NoTargets);
+            assert!(alpha_reply(&reply, 5).is_err());
+        }
+        for reply in [
+            json!({"error": "No such method found!", "method": "other"}),
+            json!({"error": "invalid alpha", "result": "ok"}),
+            json!({"error": "No view with id=40"}),
+            json!({}),
+        ] {
+            assert!(alpha_reply(&reply, 4).is_err());
+        }
     }
 
     #[test]
