@@ -8,10 +8,11 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ("kanso-notifications", "kanso-window-menu", "kanso-settings", "kanso-flatpak")
+APPS = ("kanso-notifications", "kanso-window-menu", "kanso-switcher", "kanso-settings", "kanso-flatpak")
 
 
 def build(app):
@@ -47,7 +48,7 @@ def request(stream, method):
     return payload["data"]
 
 
-def wait_status(control, **expected):
+def wait_status(control, payload=b'{"cmd":"status"}\n', **expected):
     """Also check the main loop still answers while the server withholds its reply."""
     deadline = time.monotonic() + 4
     last = None
@@ -59,10 +60,10 @@ def wait_status(control, **expected):
             except (FileNotFoundError, ConnectionRefusedError):
                 time.sleep(0.02)
                 continue
-            client.sendall(b'{"cmd":"status"}\n')
+            client.sendall(payload)
             with client.makefile("rb") as reader:
                 reply = json.loads(reader.readline())
-            last = reply.get("state", reply.get("status"))
+            last = reply.get("state", reply.get("status", reply))
             if reply["ok"] and expected.items() <= last.items():
                 return
         time.sleep(0.02)
@@ -130,6 +131,97 @@ def menu_case(server, control):
         wait_status(control, visible=True)
         send(stream, {"event": "view-unmapped", "view": {"id": 7}})
         wait_status(control, visible=False, target_view_id=None)
+
+
+def switcher_case(server, control):
+    status_req = b'{"op":"status"}\n'
+    output = {
+        "id": 1, "name": "HEADLESS-1", "wset-index": 1,
+        "geometry": {"x": 0, "y": 0, "width": 1280, "height": 720},
+    }
+    views = [
+        {
+            "id": 11, "app-id": "foot", "title": "Terminal", "type": "toplevel",
+            "role": "toplevel", "mapped": True, "focusable": True, "minimized": False,
+            "activated": True, "sticky": False, "output-id": 1, "output-name": "HEADLESS-1",
+            "wset-index": 1, "last-focus-timestamp": 200, "parent": -1,
+            "geometry": {"x": 10, "y": 10, "width": 600, "height": 400},
+        },
+        {
+            "id": 12, "app-id": "firefox", "title": "Browser", "type": "toplevel",
+            "role": "toplevel", "mapped": True, "focusable": True, "minimized": False,
+            "activated": False, "sticky": False, "output-id": 1, "output-name": "HEADLESS-1",
+            "wset-index": 1, "last-focus-timestamp": 100, "parent": -1,
+            "geometry": {"x": 40, "y": 40, "width": 800, "height": 500},
+        },
+    ]
+
+    def open_switcher(expected_cancel=None):
+        result = {}
+
+        def send_show():
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(4)
+                client.connect(str(control))
+                client.sendall(b'{"op":"show"}\n')
+                with client.makefile("rb") as reader:
+                    result["reply"] = json.loads(reader.readline())
+
+        worker = threading.Thread(target=send_show)
+        worker.start()
+        with server.accept()[0] as cmd:
+            cmd.settimeout(4)
+            if expected_cancel is not None:
+                cancel_method, expected_out = expected_cancel
+                cancel_data = request(cmd, cancel_method)
+                if cancel_data != {"output_id": expected_out}:
+                    raise AssertionError(f"Expected {cancel_method} output_id={expected_out}, got {cancel_data}")
+                send(cmd, {"result": "ok"})
+            request(cmd, "window-rules/get-focused-output")
+            send(cmd, {"info": output})
+            request(cmd, "window-rules/list-outputs")
+            send(cmd, [output])
+            request(cmd, "window-rules/list-views")
+            send(cmd, views)
+        worker.join(timeout=4)
+        if not result.get("reply", {}).get("visible"):
+            raise AssertionError(f"Expected switcher visible, got {result}")
+
+    with subscribe(server, "plugin-activation-state-changed") as stream:
+        wait_status(control, status_req, wayfire_state="connecting")
+        send(stream, {"error": "event unavailable"})
+        wait_status(control, status_req, wayfire_state="disconnected")
+
+    with subscribe(server, "plugin-activation-state-changed") as stream:
+        send(stream, {"result": "ok"})
+        wait_status(control, status_req, wayfire_state="ready", visible=False)
+        # Scale active -> opening switcher cancels scale first, then activates.
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "scale", "state": True, "output": 1})
+        time.sleep(0.05)
+        open_switcher(expected_cancel=("scale/cancel", 1))
+        # Activating scale while switcher is open cancels & hides switcher immediately.
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "scale", "state": True, "output": 1})
+        wait_status(control, status_req, visible=False)
+        # Switching from scale -> expo -> opening switcher cancels expo first.
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "scale", "state": False, "output": 1})
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "expo", "state": True, "output": 1})
+        time.sleep(0.05)
+        open_switcher(expected_cancel=("expo/cancel", 1))
+        # Activating expo while switcher is open cancels & hides switcher immediately.
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "expo", "state": True, "output": 1})
+        wait_status(control, status_req, visible=False)
+        # Open again cleanly, then drop Wayfire connection: switcher must hide and drop stale state.
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "expo", "state": False, "output": 1})
+        time.sleep(0.05)
+        open_switcher()
+    wait_status(control, status_req, wayfire_state="disconnected", visible=False)
+
+    with subscribe(server, "plugin-activation-state-changed") as stream:
+        send(stream, {"result": "ok"})
+        wait_status(control, status_req, wayfire_state="ready", visible=False)
+        open_switcher()
+        send(stream, {"event": "plugin-activation-state-changed", "plugin": "scale", "state": True, "output": 1})
+        wait_status(control, status_req, visible=False)
 
 
 def opacity_case(server, runtime, pid):
@@ -251,7 +343,8 @@ def run_isolated(binaries):
         ) as daemon:
             try:
                 if not args:
-                    wait_status(control, wayfire_state="disconnected")
+                    payload = b'{"op":"status"}\n' if app == "kanso-switcher" else b'{"cmd":"status"}\n'
+                    wait_status(control, payload, wayfire_state="disconnected")
                 server.bind(str(endpoint))
                 server.listen()
                 server.settimeout(5)
@@ -259,6 +352,8 @@ def run_isolated(binaries):
                     opacity_case(server, runtime, daemon.pid)
                 elif app == "kanso-flatpak":
                     flatpak_case(server, daemon.pid)
+                elif app == "kanso-switcher":
+                    switcher_case(server, control)
                 else:
                     case = notification_case if app == "kanso-notifications" else menu_case
                     case(server, control)

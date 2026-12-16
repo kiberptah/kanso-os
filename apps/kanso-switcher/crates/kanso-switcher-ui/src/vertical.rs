@@ -66,9 +66,33 @@ enum VerticalKeyAction {
     Step(StepDirection),
     SelectFirst,
     SelectLast,
+    SwitchToScale { all_workspaces: bool },
+    SwitchToExpo,
 }
 
-fn map_vertical_key(key: Key, shift: bool) -> Option<VerticalKeyAction> {
+fn is_super_overview_combo(mods: ModifierType) -> bool {
+    (mods.contains(ModifierType::SUPER_MASK) || mods.contains(ModifierType::MOD4_MASK))
+        && !mods.contains(ModifierType::CONTROL_MASK)
+}
+
+fn map_vertical_key(key: Key, mods: ModifierType) -> Option<VerticalKeyAction> {
+    let shift = mods.contains(ModifierType::SHIFT_MASK);
+    if is_super_overview_combo(mods) {
+        match key {
+            keys::Tab | keys::KP_Tab => {
+                return Some(VerticalKeyAction::SwitchToScale {
+                    all_workspaces: shift,
+                });
+            }
+            keys::ISO_Left_Tab => {
+                return Some(VerticalKeyAction::SwitchToScale {
+                    all_workspaces: true,
+                });
+            }
+            keys::Escape => return Some(VerticalKeyAction::SwitchToExpo),
+            _ => {}
+        }
+    }
     match key {
         keys::Escape => Some(VerticalKeyAction::Cancel),
         keys::Return | keys::KP_Enter | keys::space | keys::KP_Space => {
@@ -524,10 +548,10 @@ impl VerticalSwitcher {
             let d = Rc::clone(ui);
             window.connect_key_press_event(move |_, ev| {
                 let key = ev.keyval();
-                let shift = ev.state().contains(ModifierType::SHIFT_MASK);
+                let mods = ev.state();
 
                 if let Ok(mut state) = d.try_borrow_mut() {
-                    return state.handle_key_press(key, shift);
+                    return state.handle_key_press(key, mods);
                 }
                 glib::Propagation::Proceed
             });
@@ -580,11 +604,11 @@ impl VerticalSwitcher {
         }
     }
 
-    fn handle_key_press(&mut self, key: Key, shift: bool) -> glib::Propagation {
+    fn handle_key_press(&mut self, key: Key, mods: ModifierType) -> glib::Propagation {
         if !self.visible {
             return glib::Propagation::Proceed;
         }
-        let Some(action) = map_vertical_key(key, shift) else {
+        let Some(action) = map_vertical_key(key, mods) else {
             return glib::Propagation::Proceed;
         };
         match action {
@@ -603,6 +627,10 @@ impl VerticalSwitcher {
                 }
                 self.sync_selection_ui();
             }
+            VerticalKeyAction::SwitchToScale { all_workspaces } => {
+                self.switch_to_scale(all_workspaces);
+            }
+            VerticalKeyAction::SwitchToExpo => self.switch_to_expo(),
         }
         glib::Propagation::Stop
     }
@@ -644,6 +672,10 @@ impl VerticalSwitcher {
                 }
                 self.sync_selection_ui();
             }
+            FallbackKeyAction::SwitchToScale { all_workspaces } => {
+                self.switch_to_scale(all_workspaces);
+            }
+            FallbackKeyAction::SwitchToExpo => self.switch_to_expo(),
         }
     }
 
@@ -1787,6 +1819,30 @@ impl VerticalSwitcher {
         self.hide_surfaces();
     }
 
+    fn switch_to_scale(&mut self, all_workspaces: bool) {
+        self.hide_surfaces();
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+        if let Err(err) = self
+            .wf_ipc
+            .borrow_mut()
+            .activate_scale(&self.paths, all_workspaces)
+        {
+            eprintln!("[kanso-switcher] {err}");
+        }
+    }
+
+    fn switch_to_expo(&mut self) {
+        self.hide_surfaces();
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+        if let Err(err) = self.wf_ipc.borrow_mut().activate_expo(&self.paths) {
+            eprintln!("[kanso-switcher] {err}");
+        }
+    }
+
     fn hide_surfaces(&mut self) {
         self.cancel_collapses(true);
         capture::stop_all_captures();
@@ -1801,6 +1857,9 @@ impl VerticalSwitcher {
         set_window_input_passthrough(&self.window, false);
         self.window.hide();
         self.backdrop.hide();
+        if let Some(disp) = Display::default() {
+            disp.flush();
+        }
     }
 
     pub fn destroy(&mut self) {
@@ -2101,34 +2160,35 @@ pub(crate) fn assert_vertical_switcher_gtk_invariants() {
         s.frame.set_direction(gtk::TextDirection::Ltr);
 
         // Keypad Home / End / Tab / Up / Down navigation works cleanly.
+        let no_mods = ModifierType::empty();
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
-            s.handle_key_press(keys::KP_Down, false),
+            s.handle_key_press(keys::KP_Down, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 2);
         assert_eq!(
-            s.handle_key_press(keys::KP_Up, false),
+            s.handle_key_press(keys::KP_Up, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
-            s.handle_key_press(keys::KP_End, false),
+            s.handle_key_press(keys::KP_End, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 9);
         assert_eq!(
-            s.handle_key_press(keys::KP_Home, false),
+            s.handle_key_press(keys::KP_Home, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 0);
         assert_eq!(
-            s.handle_key_press(keys::KP_Tab, false),
+            s.handle_key_press(keys::KP_Tab, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
-            s.handle_key_press(keys::KP_Tab, true),
+            s.handle_key_press(keys::KP_Tab, ModifierType::SHIFT_MASK),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 0);
@@ -2160,33 +2220,63 @@ mod tests {
 
     #[test]
     fn vertical_key_mapping_supports_keypad_and_shift_tab() {
+        let none = ModifierType::empty();
+        let shift = ModifierType::SHIFT_MASK;
+        let super_alt = ModifierType::SUPER_MASK | ModifierType::MOD1_MASK;
+        let super_alt_shift = super_alt | ModifierType::SHIFT_MASK;
+        let super_ctrl = ModifierType::SUPER_MASK | ModifierType::CONTROL_MASK;
+
         assert_eq!(
-            map_vertical_key(keys::KP_Up, false),
+            map_vertical_key(keys::KP_Up, none),
             Some(VerticalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_vertical_key(keys::KP_Down, false),
+            map_vertical_key(keys::KP_Down, none),
             Some(VerticalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_vertical_key(keys::KP_Home, false),
+            map_vertical_key(keys::KP_Home, none),
             Some(VerticalKeyAction::SelectFirst)
         );
         assert_eq!(
-            map_vertical_key(keys::KP_End, false),
+            map_vertical_key(keys::KP_End, none),
             Some(VerticalKeyAction::SelectLast)
         );
         assert_eq!(
-            map_vertical_key(keys::KP_Tab, false),
+            map_vertical_key(keys::KP_Tab, none),
             Some(VerticalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_vertical_key(keys::KP_Tab, true),
+            map_vertical_key(keys::KP_Tab, shift),
             Some(VerticalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_vertical_key(keys::ISO_Left_Tab, true),
+            map_vertical_key(keys::ISO_Left_Tab, shift),
             Some(VerticalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_vertical_key(keys::Tab, super_alt),
+            Some(VerticalKeyAction::SwitchToScale {
+                all_workspaces: false
+            })
+        );
+        assert_eq!(
+            map_vertical_key(keys::ISO_Left_Tab, super_alt_shift),
+            Some(VerticalKeyAction::SwitchToScale {
+                all_workspaces: true
+            })
+        );
+        assert_eq!(
+            map_vertical_key(keys::Escape, super_alt),
+            Some(VerticalKeyAction::SwitchToExpo)
+        );
+        assert_eq!(
+            map_vertical_key(keys::Escape, ModifierType::MOD4_MASK),
+            Some(VerticalKeyAction::SwitchToExpo)
+        );
+        assert_eq!(
+            map_vertical_key(keys::Tab, super_ctrl),
+            Some(VerticalKeyAction::Step(StepDirection::Next))
         );
     }
 

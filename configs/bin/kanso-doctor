@@ -189,9 +189,13 @@ def daemon_check(runtime: Path, unit: dict) -> Check:
         return Check(name, "error", f"{active}, IPC {type(exc).__name__}", repair)
     if active != "active" or str(pid) != unit.get("MainPID"):
         return Check(name, "warning", "Responding outside its managed service")
-    if key in {"notifications", "window-menu"}:
-        status = reply.get("state" if key == "notifications" else "status")
-        state = status.get("wayfire_state") if isinstance(status, dict) else None
+    if key in {"notifications", "window-menu", "switcher"}:
+        if key == "switcher":
+            state = reply.get("wayfire_state")
+            status = None
+        else:
+            status = reply.get("state" if key == "notifications" else "status")
+            state = status.get("wayfire_state") if isinstance(status, dict) else None
         if key == "window-menu" and state == "ready" and status.get("wayfire_connected") is not True:
             return Check(name, "error", "Inconsistent Wayfire subscription state")
         return wayfire_check(name, state)

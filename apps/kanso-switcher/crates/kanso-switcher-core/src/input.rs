@@ -20,7 +20,10 @@ use crate::model::StepDirection;
 pub const EV_KEY: u16 = 0x01;
 
 pub const KEY_ESC: u16 = 1;
+pub const KEY_TAB: u16 = 15;
 pub const KEY_ENTER: u16 = 28;
+pub const KEY_LEFTSHIFT: u16 = 42;
+pub const KEY_RIGHTSHIFT: u16 = 54;
 pub const KEY_LEFTALT: u16 = 56;
 pub const KEY_SPACE: u16 = 57;
 pub const KEY_KPENTER: u16 = 96;
@@ -31,6 +34,8 @@ pub const KEY_LEFT: u16 = 105;
 pub const KEY_RIGHT: u16 = 106;
 pub const KEY_END: u16 = 107;
 pub const KEY_DOWN: u16 = 108;
+pub const KEY_LEFTMETA: u16 = 125;
+pub const KEY_RIGHTMETA: u16 = 126;
 
 pub const BTN_LEFT: u16 = 0x110;
 pub const BTN_RIGHT: u16 = 0x111;
@@ -51,6 +56,8 @@ pub enum FallbackKeyAction {
     Step(StepDirection),
     SelectFirst,
     SelectLast,
+    SwitchToScale { all_workspaces: bool },
+    SwitchToExpo,
 }
 
 /// Snapshot of physical pointer-button and Alt key state from readable evdev devices.
@@ -108,6 +115,16 @@ pub fn bitmap_has_alt(bitmap: &[u8]) -> bool {
     bit_is_set(bitmap, KEY_LEFTALT) || bit_is_set(bitmap, KEY_RIGHTALT)
 }
 
+/// Returns true if either `KEY_LEFTMETA` or `KEY_RIGHTMETA` (Super) is set in `bitmap`.
+pub fn bitmap_has_super(bitmap: &[u8]) -> bool {
+    bit_is_set(bitmap, KEY_LEFTMETA) || bit_is_set(bitmap, KEY_RIGHTMETA)
+}
+
+/// Returns true if either `KEY_LEFTSHIFT` or `KEY_RIGHTSHIFT` is set in `bitmap`.
+pub fn bitmap_has_shift(bitmap: &[u8]) -> bool {
+    bit_is_set(bitmap, KEY_LEFTSHIFT) || bit_is_set(bitmap, KEY_RIGHTSHIFT)
+}
+
 /// Returns true if any primary mouse/touch drag button is set in `bitmap`.
 pub fn bitmap_has_pointer_button(bitmap: &[u8]) -> bool {
     bit_is_set(bitmap, BTN_LEFT)
@@ -154,9 +171,32 @@ pub fn sysfs_key_has_pointer_button(key_raw: &str, word_bits: u32) -> bool {
 
 /// Map a raw evdev `EV_KEY` `(code, value)` event to a fallback switcher action.
 ///
-/// Intentionally ignores `KEY_TAB` (Wayfire `[command]` bindings remain the single
-/// source of truth for `<alt> KEY_TAB` / `<alt> <shift> KEY_TAB`, preventing any
-/// double-stepping).
+/// Intentionally ignores `KEY_TAB` unless `Alt + Super` are both held (when `Alt`
+/// is not held, Wayfire's own `<super> KEY_TAB` / `<super> KEY_ESC` bindings handle
+/// the transition and cancel the switcher via `plugin-activation-state-changed`;
+/// when only `Alt` is held, Wayfire `[command]` bindings remain the single source
+/// of truth for `<alt> KEY_TAB` / `<alt> <shift> KEY_TAB`).
+pub fn map_evdev_key_event_with_mods(
+    code: u16,
+    value: i32,
+    alt_held: bool,
+    super_held: bool,
+    shift_held: bool,
+) -> Option<FallbackKeyAction> {
+    if alt_held && super_held && value == 1 {
+        match code {
+            KEY_TAB => {
+                return Some(FallbackKeyAction::SwitchToScale {
+                    all_workspaces: shift_held,
+                });
+            }
+            KEY_ESC => return Some(FallbackKeyAction::SwitchToExpo),
+            _ => {}
+        }
+    }
+    map_evdev_key_event(code, value)
+}
+
 pub fn map_evdev_key_event(code: u16, value: i32) -> Option<FallbackKeyAction> {
     match (code, value) {
         (KEY_LEFTALT | KEY_RIGHTALT, 0) => Some(FallbackKeyAction::AltReleased),
@@ -606,11 +646,23 @@ mod linux_evdev {
 
         /// Query live kernel key state across all watched keyboards via `EVIOCGKEY`.
         pub fn is_alt_held(&self) -> Option<bool> {
+            self.any_key_held(bitmap_has_alt)
+        }
+
+        pub fn is_super_held(&self) -> Option<bool> {
+            self.any_key_held(bitmap_has_super)
+        }
+
+        pub fn is_shift_held(&self) -> Option<bool> {
+            self.any_key_held(bitmap_has_shift)
+        }
+
+        fn any_key_held(&self, pred: fn(&[u8]) -> bool) -> Option<bool> {
             let mut queried = false;
             for fd in &self.fds {
                 if let Some(state) = query_key_state(fd.as_raw_fd()) {
                     queried = true;
-                    if bitmap_has_alt(&state) {
+                    if pred(&state) {
                         return Some(true);
                     }
                 }
@@ -656,10 +708,13 @@ mod linux_evdev {
                     if ev.type_ != EV_KEY {
                         continue;
                     }
-                    if let Some(action) = map_evdev_key_event(ev.code, ev.value) {
-                        if action == FallbackKeyAction::AltReleased
-                            && self.is_alt_held() == Some(true)
-                        {
+                    let alt_held = self.is_alt_held() == Some(true);
+                    let super_held = self.is_super_held() == Some(true);
+                    let shift_held = self.is_shift_held() == Some(true);
+                    if let Some(action) = map_evdev_key_event_with_mods(
+                        ev.code, ev.value, alt_held, super_held, shift_held,
+                    ) {
+                        if action == FallbackKeyAction::AltReleased && alt_held {
                             continue;
                         }
                         actions.push(action);
@@ -696,6 +751,14 @@ mod linux_evdev {
         }
 
         pub fn is_alt_held(&self) -> Option<bool> {
+            None
+        }
+
+        pub fn is_super_held(&self) -> Option<bool> {
+            None
+        }
+
+        pub fn is_shift_held(&self) -> Option<bool> {
             None
         }
 
@@ -888,6 +951,55 @@ mod tests {
         // KEY_TAB (15) must be ignored so Wayfire [command] never double-steps.
         assert_eq!(map_evdev_key_event(15, 1), None);
         assert_eq!(map_evdev_key_event(15, 0), None);
+    }
+
+    #[test]
+    fn fallback_key_mapping_switches_to_scale_or_expo_only_when_alt_and_super_held() {
+        let mut bits = [0u8; KEY_BITMAP_BYTES];
+        assert!(!bitmap_has_super(&bits));
+        assert!(!bitmap_has_shift(&bits));
+        set_bit(&mut bits, KEY_LEFTMETA);
+        set_bit(&mut bits, KEY_RIGHTSHIFT);
+        assert!(bitmap_has_super(&bits));
+        assert!(bitmap_has_shift(&bits));
+
+        // Alt+Super+Tab -> scale, Alt+Super+Shift+Tab -> scale all workspaces, Alt+Super+Esc -> expo
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_TAB, 1, true, true, false),
+            Some(FallbackKeyAction::SwitchToScale {
+                all_workspaces: false
+            })
+        );
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_TAB, 1, true, true, true),
+            Some(FallbackKeyAction::SwitchToScale {
+                all_workspaces: true
+            })
+        );
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_ESC, 1, true, true, false),
+            Some(FallbackKeyAction::SwitchToExpo)
+        );
+
+        // Without Alt held, Wayfire's own bindings handle Super+Tab/Super+Esc directly so evdev
+        // must never double-toggle them.
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_TAB, 1, false, true, false),
+            None
+        );
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_ESC, 1, false, true, false),
+            Some(FallbackKeyAction::Cancel)
+        );
+        // Without Super held, Alt+Tab stays ignored by evdev and Esc cancels.
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_TAB, 1, true, false, false),
+            None
+        );
+        assert_eq!(
+            map_evdev_key_event_with_mods(KEY_ESC, 1, true, false, false),
+            Some(FallbackKeyAction::Cancel)
+        );
     }
 
     #[test]

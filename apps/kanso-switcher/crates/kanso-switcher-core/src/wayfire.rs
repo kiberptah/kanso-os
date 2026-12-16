@@ -26,6 +26,53 @@ pub enum CloseWindowOutcome {
     AlreadyGone,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverviewPlugin {
+    Scale,
+    Expo,
+}
+
+impl OverviewPlugin {
+    pub fn from_plugin_name(name: &str) -> Option<Self> {
+        match name {
+            "scale" => Some(Self::Scale),
+            "expo" => Some(Self::Expo),
+            _ => None,
+        }
+    }
+
+    pub fn cancel_method(self) -> &'static str {
+        match self {
+            Self::Scale => "scale/cancel",
+            Self::Expo => "expo/cancel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverviewPluginEvent {
+    pub plugin: OverviewPlugin,
+    pub output_id: Option<i64>,
+    pub activated: bool,
+}
+
+pub fn parse_overview_plugin_event(val: &Value) -> Option<OverviewPluginEvent> {
+    if val.get("event").and_then(Value::as_str)? != "plugin-activation-state-changed" {
+        return None;
+    }
+    let plugin = OverviewPlugin::from_plugin_name(val.get("plugin").and_then(Value::as_str)?)?;
+    let activated = val.get("state").and_then(Value::as_bool)?;
+    let output_id = val
+        .get("output")
+        .and_then(Value::as_i64)
+        .filter(|&id| id >= 0);
+    Some(OverviewPluginEvent {
+        plugin,
+        output_id,
+        activated,
+    })
+}
+
 pub struct WayfireIpc {
     stream: UnixStream,
 }
@@ -85,6 +132,31 @@ impl WayfireIpc {
             .call("window-rules/close-view", json!({ "id": view_id }))
             .map_err(|e| format!("window-rules/close-view({view_id}) unconfirmed: {e}"))?;
         parse_close_view_response(view_id, &resp)
+    }
+
+    pub fn cancel_overview(
+        &mut self,
+        plugin: OverviewPlugin,
+        output_id: Option<i64>,
+    ) -> io::Result<Value> {
+        let data = match output_id {
+            Some(id) => json!({ "output_id": id }),
+            None => json!({}),
+        };
+        self.call(plugin.cancel_method(), data)
+    }
+
+    pub fn activate_scale(&mut self, all_workspaces: bool) -> io::Result<Value> {
+        let method = if all_workspaces {
+            "scale/toggle_all"
+        } else {
+            "scale/toggle"
+        };
+        self.call(method, json!({}))
+    }
+
+    pub fn activate_expo(&mut self) -> io::Result<Value> {
+        self.call("expo/toggle", json!({}))
     }
 }
 
@@ -166,6 +238,51 @@ impl WayfireIpcClient {
             self.conn = None;
         }
         outcome
+    }
+
+    /// Best-effort idempotent cancellation of an active Wayfire overview plugin.
+    pub fn cancel_overview(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        plugin: OverviewPlugin,
+        output_id: Option<i64>,
+    ) -> Result<(), String> {
+        let _ = self.idempotent(paths, |ipc| ipc.cancel_overview(plugin, output_id))?;
+        Ok(())
+    }
+
+    /// Trigger Wayfire `scale` overview once without replaying on an unconfirmed reply.
+    pub fn activate_scale(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        all_workspaces: bool,
+    ) -> Result<(), String> {
+        let resp = self
+            .ensure_connected(paths)?
+            .activate_scale(all_workspaces)
+            .map_err(|err| {
+                self.conn = None;
+                format!("scale toggle failed: {err}")
+            })?;
+        if let Some(err) = resp.get("error").and_then(Value::as_str) {
+            return Err(format!("scale toggle failed: {err}"));
+        }
+        Ok(())
+    }
+
+    /// Trigger Wayfire `expo` overview once without replaying on an unconfirmed reply.
+    pub fn activate_expo(&mut self, paths: &KansoSwitcherPaths) -> Result<(), String> {
+        let resp = self
+            .ensure_connected(paths)?
+            .activate_expo()
+            .map_err(|err| {
+                self.conn = None;
+                format!("expo toggle failed: {err}")
+            })?;
+        if let Some(err) = resp.get("error").and_then(Value::as_str) {
+            return Err(format!("expo toggle failed: {err}"));
+        }
+        Ok(())
     }
 }
 
@@ -634,6 +751,119 @@ mod tests {
             client.close_window(&paths, 14),
             Ok(CloseWindowOutcome::Closed)
         );
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parses_overview_plugin_activation_events() {
+        assert_eq!(
+            parse_overview_plugin_event(&json!({
+                "event": "plugin-activation-state-changed",
+                "plugin": "scale",
+                "state": true,
+                "output": 3
+            })),
+            Some(OverviewPluginEvent {
+                plugin: OverviewPlugin::Scale,
+                output_id: Some(3),
+                activated: true,
+            })
+        );
+        assert_eq!(
+            parse_overview_plugin_event(&json!({
+                "event": "plugin-activation-state-changed",
+                "plugin": "expo",
+                "state": false,
+                "output": -1
+            })),
+            Some(OverviewPluginEvent {
+                plugin: OverviewPlugin::Expo,
+                output_id: None,
+                activated: false,
+            })
+        );
+        assert_eq!(
+            parse_overview_plugin_event(&json!({
+                "event": "plugin-activation-state-changed",
+                "plugin": "move",
+                "state": true,
+                "output": 1
+            })),
+            None
+        );
+        assert_eq!(
+            parse_overview_plugin_event(&json!({
+                "event": "view-focused",
+                "plugin": "scale",
+                "state": true
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn overview_cancel_and_activate_ipc_requests_do_not_replay_toggles() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ks-ov-{:x}", uniq & 0xffff_ffff));
+        let paths = KansoSwitcherPaths::new(Some(home.clone()));
+        let rt_dir = paths.socket_path().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        let sock_path = rt_dir.join("wayfire-ov-1.socket");
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let server = thread::spawn(move || {
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                let c1 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(c1["method"], "scale/cancel");
+                assert_eq!(c1["data"]["output_id"], 2);
+                wayfire::write_frame(&mut stream, &json!({"result": "ok"})).unwrap();
+
+                let c2 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(c2["method"], "expo/cancel");
+                wayfire::write_frame(&mut stream, &json!({"result": "ok"})).unwrap();
+
+                let t1 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(t1["method"], "scale/toggle");
+                wayfire::write_frame(&mut stream, &json!({"result": "ok"})).unwrap();
+
+                let t2 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(t2["method"], "scale/toggle_all");
+                wayfire::write_frame(&mut stream, &json!({"result": "ok"})).unwrap();
+
+                // Drop after reading expo/toggle: client must not replay a toggle.
+                let t3 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(t3["method"], "expo/toggle");
+            }
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                let t4 = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(t4["method"], "expo/toggle");
+                wayfire::write_frame(&mut stream, &json!({"result": "ok"})).unwrap();
+            }
+        });
+
+        let mut client = WayfireIpcClient::new();
+        client
+            .cancel_overview(&paths, OverviewPlugin::Scale, Some(2))
+            .unwrap();
+        client
+            .cancel_overview(&paths, OverviewPlugin::Expo, None)
+            .unwrap();
+        client.activate_scale(&paths, false).unwrap();
+        client.activate_scale(&paths, true).unwrap();
+        assert!(client.activate_expo(&paths).is_err());
+        client.activate_expo(&paths).unwrap();
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);

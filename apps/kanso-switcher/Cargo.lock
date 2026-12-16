@@ -570,6 +570,7 @@ dependencies = [
  "kanso-ipc",
  "kanso-switcher-core",
  "kanso-ui",
+ "kanso-wayfire-ipc",
  "libc",
  "serde_json",
 ]

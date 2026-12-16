@@ -1,0 +1,950 @@
+diff --git a/metadata/command.xml b/metadata/command.xml
+index 0035a35f..884220f1 100644
+--- a/metadata/command.xml
++++ b/metadata/command.xml
+@@ -58,5 +58,11 @@
+ 				<_long>Sets the triggering activator binding.</_long>
+ 			</entry>
+ 		</option>
++
++		<option name="cancel_overview_bindings" type="string">
++			<_short>Bindings that cancel overview plugins</_short>
++			<_long>Space- or comma-separated command binding names or executable names allowed to cancel active scale/expo overviews before running (ignored when output is inhibited, e.g. screen lock).</_long>
++			<default>switcher_next switcher_prev kanso-switcher</default>
++		</option>
+ 	</plugin>
+ </wayfire>
+diff --git a/plugins/common/wayfire/plugins/common/overview-cancel.hpp b/plugins/common/wayfire/plugins/common/overview-cancel.hpp
+new file mode 100644
+index 00000000..6e7c8f63
+--- /dev/null
++++ b/plugins/common/wayfire/plugins/common/overview-cancel.hpp
+@@ -0,0 +1,162 @@
++#pragma once
++
++#include <string_view>
++#include <wayfire/output.hpp>
++
++namespace wf
++{
++namespace overview_cancel
++{
++/**
++ * Extract the executable basename from a shell command string (e.g.
++ * "/usr/bin/kanso-switcher next" -> "kanso-switcher",
++ * "kanso-switcher prev" -> "kanso-switcher").
++ */
++inline std::string_view command_executable_basename(std::string_view command)
++{
++    size_t start = 0;
++    while (start < command.size() &&
++        (command[start] == ' ' || command[start] == '\t' ||
++         command[start] == '\n' || command[start] == '\r'))
++    {
++        ++start;
++    }
++
++    if (start >= command.size())
++    {
++        return {};
++    }
++
++    size_t end = start;
++    if (command[start] == '\'' || command[start] == '"')
++    {
++        const char quote = command[start++];
++        end = command.find(quote, start);
++        if (end == std::string_view::npos)
++        {
++            end = command.size();
++        }
++    } else
++    {
++        while (end < command.size() &&
++            command[end] != ' ' && command[end] != '\t' &&
++            command[end] != '\n' && command[end] != '\r')
++        {
++            ++end;
++        }
++    }
++
++    auto token = command.substr(start, end - start);
++    auto slash = token.rfind('/');
++    if (slash != std::string_view::npos)
++    {
++        token = token.substr(slash + 1);
++    }
++
++    return token;
++}
++
++/**
++ * Determine whether a [command] binding with @binding_name and @command_str is
++ * allowed to cancel an active scale/expo overview according to @configured_list
++ * (space- or comma-separated binding names or executable basenames).
++ */
++inline bool command_matches_cancel_list(std::string_view binding_name,
++    std::string_view command_str, std::string_view configured_list)
++{
++    const auto exe = command_executable_basename(command_str);
++    size_t pos = 0;
++    while (pos < configured_list.size())
++    {
++        while (pos < configured_list.size() &&
++            (configured_list[pos] == ' ' || configured_list[pos] == '\t' ||
++             configured_list[pos] == ',' || configured_list[pos] == ';' ||
++             configured_list[pos] == '\n' || configured_list[pos] == '\r'))
++        {
++            ++pos;
++        }
++
++        if (pos >= configured_list.size())
++        {
++            break;
++        }
++
++        size_t end = pos;
++        while (end < configured_list.size() &&
++            configured_list[end] != ' ' && configured_list[end] != '\t' &&
++            configured_list[end] != ',' && configured_list[end] != ';' &&
++            configured_list[end] != '\n' && configured_list[end] != '\r')
++        {
++            ++end;
++        }
++
++        const auto token = configured_list.substr(pos, end - pos);
++        if (!token.empty() &&
++            ((!binding_name.empty() && token == binding_name) ||
++             (!exe.empty() && token == exe)))
++        {
++            return true;
++        }
++
++        pos = end;
++    }
++
++    return false;
++}
++
++/**
++ * Pure predicate deciding whether @target_plugin ("expo", "scale", or "command")
++ * may cancel the conflicting active overview plugin(s) on the output.
++ * Never permits cancelling when the output is inhibited (e.g. session-lock).
++ */
++inline bool can_cancel_active_overview(bool inhibited, bool scale_active,
++    bool expo_active, std::string_view target_plugin)
++{
++    if (inhibited)
++    {
++        return false;
++    }
++
++    if (target_plugin == "expo")
++    {
++        return scale_active;
++    }
++
++    if (target_plugin == "scale")
++    {
++        return expo_active;
++    }
++
++    if (target_plugin == "command")
++    {
++        return scale_active || expo_active;
++    }
++
++    return false;
++}
++
++/**
++ * Cancel conflicting active overview plugins on @output for @target_plugin.
++ * Returns true if cancellation was requested.
++ */
++inline bool try_cancel_overview_for(wf::output_t *output,
++    std::string_view target_plugin)
++{
++    if (!output)
++    {
++        return false;
++    }
++
++    if (!can_cancel_active_overview(output->is_inhibited(),
++            output->is_plugin_active("scale"),
++            output->is_plugin_active("expo"),
++            target_plugin))
++    {
++        return false;
++    }
++
++    output->cancel_active_plugins();
++    return true;
++}
++}
++}
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index 5bb56cf5..d7d36418 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -24,6 +24,7 @@
+ #include <wayfire/window-manager.hpp>
+ 
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
++#include <wayfire/plugins/common/overview-cancel.hpp>
+ #include "workspace-edge-hint.hpp"
+ #include <wayfire/plugins/common/shared-core-data.hpp>
+ #include <wayfire/plugins/common/input-grab.hpp>
+@@ -349,6 +350,26 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             return workspace_selector.contains_dock_global(global_pos, 4.0);
+         });
+         output->connect(&update_cb);
++        output->connect(&on_plugin_activated);
++    }
++
++    wf::signal::connection_t<wf::output_plugin_activated_changed_signal> on_plugin_activated =
++        [this] (wf::output_plugin_activated_changed_signal *ev)
++    {
++        if (ev->activated && (ev->plugin_name == "expo") && !active &&
++            (hook_set || !scale_data.empty() || backdrop_node))
++        {
++            finalize();
++        }
++    };
++
++    void handle_cancel()
++    {
++        if (active || hook_set || !scale_data.empty() || backdrop_node ||
++            output->is_plugin_active(grab_interface.name))
++        {
++            finalize();
++        }
+     }
+ 
+     void setup_workspace_switching()
+@@ -3328,7 +3349,19 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         if (!output->activate_plugin(&grab_interface))
+         {
+-            return false;
++            const auto grid = output->wset()->get_workspace_grid_size();
++            const bool multi_ws = (grid.width * grid.height > 1);
++            if ((multi_ws || !get_views().empty()) &&
++                wf::overview_cancel::try_cancel_overview_for(output, "scale"))
++            {
++                if (!output->activate_plugin(&grab_interface))
++                {
++                    return false;
++                }
++            } else
++            {
++                return false;
++            }
+         }
+ 
+         auto views = get_views();
+@@ -3594,7 +3627,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         on_dnd_destroy.disconnect();
+         stop_drag_timers();
+ 
+-        if (active)
++        const bool was_active = active;
++        active = false;
++
++        if (was_active)
+         {
+             /* only emit the signal if deactivate() was not called before */
+             scale_end_signal signal;
+@@ -3607,7 +3643,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             }
+         }
+ 
+-        active = false;
++        initial_focus_view.reset();
++        current_focus_view    = nullptr;
+         pending_close_view    = nullptr;
+         pending_empty_click   = false;
+         pending_selector_dock = false;
+@@ -3687,6 +3724,7 @@ class wayfire_scale_global : public wf::plugin_interface_t,
+ {
+     wf::ipc_activator_t toggle_ws{"scale/toggle"};
+     wf::ipc_activator_t toggle_all{"scale/toggle_all"};
++    wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> method_repository;
+ 
+   public:
+     void init() override
+@@ -3694,10 +3732,12 @@ class wayfire_scale_global : public wf::plugin_interface_t,
+         this->init_output_tracking();
+         toggle_ws.set_handler(toggle_cb);
+         toggle_all.set_handler(toggle_all_cb);
++        method_repository->register_method("scale/cancel", cancel_cb);
+     }
+ 
+     void fini() override
+     {
++        method_repository->unregister_method("scale/cancel");
+         this->fini_output_tracking();
+     }
+ 
+@@ -3753,6 +3793,32 @@ class wayfire_scale_global : public wf::plugin_interface_t,
+ 
+         return false;
+     };
++
++    wf::ipc::method_callback cancel_cb = [=] (const wf::json_t& data)
++    {
++        wf::output_t *wo = wf::get_core().seat->get_active_output();
++        auto output_id = wf::ipc::json_get_optional_int64(data, "output_id");
++        if (!output_id.has_value())
++        {
++            output_id = wf::ipc::json_get_optional_int64(data, "output-id");
++        }
++
++        if (output_id.has_value())
++        {
++            wo = wf::ipc::find_output_by_id(output_id.value());
++            if (!wo)
++            {
++                return wf::ipc::json_error("output id not found!");
++            }
++        }
++
++        if (wo && this->output_instance.count(wo))
++        {
++            this->output_instance[wo]->handle_cancel();
++        }
++
++        return wf::ipc::json_ok();
++    };
+ };
+ 
+ DECLARE_WAYFIRE_PLUGIN(wayfire_scale_global);
+diff --git a/plugins/single_plugins/command.cpp b/plugins/single_plugins/command.cpp
+index a803fcb6..e2c79510 100644
+--- a/plugins/single_plugins/command.cpp
++++ b/plugins/single_plugins/command.cpp
+@@ -2,6 +2,7 @@
+ #include "wayfire/plugins/ipc/ipc-method-repository.hpp"
+ #include "wayfire/bindings.hpp"
+ #include "wayfire/plugin.hpp"
++#include "wayfire/plugins/common/overview-cancel.hpp"
+ #include "wayfire/plugins/common/shared-core-data.hpp"
+ #include "wayfire/signal-provider.hpp"
+ #include <cstdint>
+@@ -87,6 +88,7 @@ class wayfire_command : public wf::plugin_interface_t
+     };
+ 
+     bool on_binding(command_callback callback, binding_mode mode, bool exec_always,
++        bool can_cancel_overview,
+         const wf::activator_data_t& data, wf::activator_callback *callback_owner = nullptr)
+     {
+         /* We already have a repeatable command, do not accept further bindings */
+@@ -96,11 +98,21 @@ class wayfire_command : public wf::plugin_interface_t
+         }
+ 
+         auto focused_output = wf::get_core().seat->get_active_output();
+-        if (!exec_always && !focused_output->can_activate_plugin(&grab_interface))
++        if (!focused_output)
+         {
+             return false;
+         }
+ 
++        if (!exec_always && !focused_output->can_activate_plugin(&grab_interface))
++        {
++            if (!can_cancel_overview ||
++                !wf::overview_cancel::try_cancel_overview_for(focused_output, "command") ||
++                !focused_output->can_activate_plugin(&grab_interface))
++            {
++                return false;
++            }
++        }
++
+         if (mode == BINDING_RELEASE)
+         {
+             repeat.callback = callback;
+@@ -256,6 +268,10 @@ class wayfire_command : public wf::plugin_interface_t
+         "command/release_bindings"
+     };
+ 
++    wf::option_wrapper_t<std::string> cancel_overview_bindings{
++        "command/cancel_overview_bindings"
++    };
++
+     std::function<void()> setup_bindings_from_config = [=] ()
+     {
+         clear_bindings();
+@@ -265,6 +281,7 @@ class wayfire_command : public wf::plugin_interface_t
+         auto repeatable = repeat_bindings.value();
+         auto always     = always_bindings.value();
+         auto release    = release_bindings.value();
++        const std::string cancel_list = cancel_overview_bindings.value();
+         bindings.resize(
+             regular.size() + repeatable.size() + always.size() + release.size());
+         size_t i = 0;
+@@ -273,13 +290,15 @@ class wayfire_command : public wf::plugin_interface_t
+             [&] (wf::config::compound_list_t<std::string, wf::activatorbinding_t>& list, binding_mode mode,
+                  bool always_exec = false)
+         {
+-            for (const auto& [_, _cmd, activator] : list)
++            for (const auto& [name, _cmd, activator] : list)
+             {
+-                std::string cmd     = _cmd;
++                std::string cmd = _cmd;
++                const bool can_cancel_overview =
++                    wf::overview_cancel::command_matches_cancel_list(name, cmd, cancel_list);
+                 command_callback cb = [cmd] () -> bool { return wf::get_core().run(cmd); };
+                 bindings[i] =
+-                    std::bind(std::mem_fn(&wayfire_command::on_binding), this, cb, mode, always_exec, _1,
+-                        nullptr);
++                    std::bind(std::mem_fn(&wayfire_command::on_binding), this, cb, mode, always_exec,
++                        can_cancel_overview, _1, nullptr);
+                 wf::get_core().bindings->add_activator(wf::create_option(activator), &bindings[i]);
+                 ++i;
+             }
+@@ -315,6 +334,7 @@ class wayfire_command : public wf::plugin_interface_t
+     {
+         using namespace std::placeholders;
+         setup_bindings_from_config();
++        cancel_overview_bindings.set_callback(setup_bindings_from_config);
+         wf::get_core().connect(&on_reload_config);
+ 
+         method_repository->connect(&on_client_disconnect);
+@@ -337,6 +357,7 @@ class wayfire_command : public wf::plugin_interface_t
+         auto binding_str = wf::ipc::json_get_string(js, "binding");
+         auto mode_str    = wf::ipc::json_get_optional_string(js, "mode");
+         auto exec_always = wf::ipc::json_get_optional_bool(js, "exec-always").value_or(false);
++        auto cancel_overview = wf::ipc::json_get_optional_bool(js, "cancel-overview").value_or(false);
+         auto call_method = wf::ipc::json_get_optional_string(js, "call-method");
+         auto command     = wf::ipc::json_get_optional_string(js, "command");
+ 
+@@ -382,7 +403,7 @@ class wayfire_command : public wf::plugin_interface_t
+                 {
+                     method_repository->call_method(js["call-method"], js["call-data"]);
+                     return true;
+-                }, mode, exec_always, data, stored_callback);
++                }, mode, exec_always, cancel_overview, data, stored_callback);
+             };
+         } else if (command.has_value())
+         {
+@@ -391,7 +412,7 @@ class wayfire_command : public wf::plugin_interface_t
+                 return on_binding([js] () -> bool
+                 {
+                     return wf::get_core().run(js["command"]);
+-                }, mode, exec_always, data, stored_callback);
++                }, mode, exec_always, cancel_overview, data, stored_callback);
+             };
+         } else
+         {
+@@ -404,7 +425,7 @@ class wayfire_command : public wf::plugin_interface_t
+                     event["event"] = "command-binding";
+                     event["binding-id"] = id;
+                     return client->send_json(event);
+-                }, mode, exec_always, data, stored_callback);
++                }, mode, exec_always, cancel_overview, data, stored_callback);
+             };
+         }
+ 
+diff --git a/plugins/single_plugins/expo.cpp b/plugins/single_plugins/expo.cpp
+index c824caa3..33d21a3c 100644
+--- a/plugins/single_plugins/expo.cpp
++++ b/plugins/single_plugins/expo.cpp
+@@ -17,6 +17,7 @@
+ #include <wayfire/plugins/common/workspace-wall.hpp>
+ #include <wayfire/plugins/common/geometry-animation.hpp>
+ #include <wayfire/plugins/common/move-drag-interface.hpp>
++#include <wayfire/plugins/common/overview-cancel.hpp>
+ #include <wayfire/plugins/common/shared-core-data.hpp>
+ #include <wayfire/plugins/common/key-repeat.hpp>
+ 
+@@ -236,7 +237,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+ 
+     bool can_handle_drag()
+     {
+-        return output->is_plugin_active(grab_interface.name);
++        return state.active && output->is_plugin_active(grab_interface.name);
+     }
+ 
+     wf::signal::connection_t<wf::move_drag::drag_focus_output_signal> on_drag_output_focus =
+@@ -350,6 +351,12 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+                 {
+                     return false;
+                 }
++            } else if (wf::overview_cancel::try_cancel_overview_for(output, "expo"))
++            {
++                if (!output->activate_plugin(&grab_interface))
++                {
++                    return false;
++                }
+             } else
+             {
+                 return false;
+@@ -849,6 +856,11 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+ 
+     void finalize_and_exit()
+     {
++        if (!state.active && !output->is_plugin_active(grab_interface.name))
++        {
++            return;
++        }
++
+         state.active = false;
+         state.drop_on_target_ws = false;
+         unregister_workspace_bindings();
+@@ -857,7 +869,6 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+             drag_helper->handle_input_released();
+         }
+ 
+-        output->deactivate_plugin(&grab_interface);
+         input_grab->ungrab_input();
+         wall->stop_output_renderer(true);
+         output->render->rem_effect(&pre_frame);
+@@ -865,6 +876,7 @@ class wayfire_expo : public wf::per_output_plugin_instance_t, public wf::keyboar
+         key_pressed = 0;
+ 
+         on_workspace_grid_changed.disconnect();
++        output->deactivate_plugin(&grab_interface);
+     }
+ 
+     void fini() override
+@@ -880,16 +892,19 @@ class wayfire_expo_global : public wf::plugin_interface_t,
+     public wf::per_output_tracker_mixin_t<wayfire_expo>
+ {
+     wf::ipc_activator_t toggle_binding{"expo/toggle"};
++    wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> method_repository;
+ 
+   public:
+     void init() override
+     {
+         this->init_output_tracking();
+         toggle_binding.set_handler(toggle_cb);
++        method_repository->register_method("expo/cancel", cancel_cb);
+     }
+ 
+     void fini() override
+     {
++        method_repository->unregister_method("expo/cancel");
+         this->fini_output_tracking();
+     }
+ 
+@@ -897,6 +912,32 @@ class wayfire_expo_global : public wf::plugin_interface_t,
+     {
+         return this->output_instance[output]->handle_toggle();
+     };
++
++    wf::ipc::method_callback cancel_cb = [=] (const wf::json_t& data)
++    {
++        wf::output_t *wo = wf::get_core().seat->get_active_output();
++        auto output_id = wf::ipc::json_get_optional_int64(data, "output_id");
++        if (!output_id.has_value())
++        {
++            output_id = wf::ipc::json_get_optional_int64(data, "output-id");
++        }
++
++        if (output_id.has_value())
++        {
++            wo = wf::ipc::find_output_by_id(output_id.value());
++            if (!wo)
++            {
++                return wf::ipc::json_error("output id not found!");
++            }
++        }
++
++        if (wo && this->output_instance.count(wo))
++        {
++            this->output_instance[wo]->finalize_and_exit();
++        }
++
++        return wf::ipc::json_ok();
++    };
+ };
+ 
+ DECLARE_WAYFIRE_PLUGIN(wayfire_expo_global);
+diff --git a/plugins/single_plugins/meson.build b/plugins/single_plugins/meson.build
+index 24e69dff..962f12a5 100644
+--- a/plugins/single_plugins/meson.build
++++ b/plugins/single_plugins/meson.build
+@@ -28,5 +28,7 @@ foreach plugin : plugins
+ 
+   if plugin == 'command'
+     command_plugin = plugin_module
++  elif plugin == 'expo'
++    expo_plugin = plugin_module
+   endif
+ endforeach
+diff --git a/test/plugins/scale/meson.build b/test/plugins/scale/meson.build
+index 3610b85f..dcacca37 100644
+--- a/test/plugins/scale/meson.build
++++ b/test/plugins/scale/meson.build
+@@ -28,3 +28,23 @@ scale_vswitch_ipc_test = executable(
+ 
+ test('Scale vswitch IPC workspace switch test', scale_vswitch_ipc_test,
+     depends: [ipc, vswitch, scale])
++
++switcher_mutual_cancel_test = executable(
++    'switcher-mutual-cancel-test',
++    'switcher-mutual-cancel-test.cpp',
++    '../../support/headless-core-harness.cpp',
++    '../../support/ipc-client.cpp',
++    include_directories: [plugins_common_inc],
++    dependencies: [doctest, libwayfire],
++    cpp_args: [
++        '-DTEST_METADATA_DIR="' + meson.project_source_root() + '/metadata"',
++        '-DTEST_DEFAULTS_INI="' + meson.project_source_root() + '/wayfire.ini"',
++        '-DTEST_PLUGIN_PATH="' + meson.project_build_root() + '/plugins/ipc:' +
++            meson.project_build_root() + '/plugins/vswitch:' +
++            meson.project_build_root() + '/plugins/scale:' +
++            meson.project_build_root() + '/plugins/single_plugins"',
++    ],
++    install: false)
++
++test('Scale, expo, and switcher command mutual cancellation test', switcher_mutual_cancel_test,
++    depends: [ipc, vswitch, scale, expo_plugin, command_plugin])
+diff --git a/test/plugins/scale/switcher-mutual-cancel-test.cpp b/test/plugins/scale/switcher-mutual-cancel-test.cpp
+new file mode 100644
+index 00000000..e4be494b
+--- /dev/null
++++ b/test/plugins/scale/switcher-mutual-cancel-test.cpp
+@@ -0,0 +1,344 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <linux/input-event-codes.h>
++#include <wayfire/bindings-repository.hpp>
++#include <wayfire/core.hpp>
++#include <wayfire/nonstd/json.hpp>
++#include <wayfire/output.hpp>
++#include <wayfire/plugin.hpp>
++#include <wayfire/plugins/common/overview-cancel.hpp>
++#include <wayfire/seat.hpp>
++#include <wayfire/workspace-set.hpp>
++
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <unistd.h>
++
++#include "../../support/headless-core-harness.hpp"
++#include "../../support/ipc-client.hpp"
++
++namespace
++{
++class scoped_env_t
++{
++    std::string name;
++    std::string old_value;
++    bool had_old_value = false;
++
++  public:
++    scoped_env_t(std::string name, std::string value) : name(std::move(name))
++    {
++        if (const char *old = getenv(this->name.c_str()))
++        {
++            had_old_value = true;
++            old_value     = old;
++        }
++
++        setenv(this->name.c_str(), value.c_str(), 1);
++    }
++
++    ~scoped_env_t()
++    {
++        if (had_old_value)
++        {
++            setenv(name.c_str(), old_value.c_str(), 1);
++        } else
++        {
++            unsetenv(name.c_str());
++        }
++    }
++};
++
++std::string read_file_contents(const std::filesystem::path& path)
++{
++    std::ifstream in(path);
++    if (!in)
++    {
++        return {};
++    }
++
++    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
++}
++}
++
++TEST_CASE("overview-cancel pure command matching and predicate rules")
++{
++    using namespace wf::overview_cancel;
++
++    CHECK(command_executable_basename("kanso-switcher next") == "kanso-switcher");
++    CHECK(command_executable_basename("  /usr/bin/kanso-switcher prev ") == "kanso-switcher");
++    CHECK(command_executable_basename("\"/usr/local/bin/kanso-switcher\" show") == "kanso-switcher");
++    CHECK(command_executable_basename("   ") == "");
++
++    const std::string_view defaults = "switcher_next switcher_prev kanso-switcher";
++    CHECK(command_matches_cancel_list("switcher_next", "kanso-switcher next", defaults));
++    CHECK(command_matches_cancel_list("switcher_prev", "true", defaults));
++    CHECK(command_matches_cancel_list("custom_alt_tab", "/usr/bin/kanso-switcher next", defaults));
++    CHECK_FALSE(command_matches_cancel_list("launcher", "kanso-launcher toggle", defaults));
++    CHECK_FALSE(command_matches_cancel_list("terminal", "foot", defaults));
++    CHECK_FALSE(command_matches_cancel_list("switcher_next", "kanso-switcher next", ""));
++
++    // Inhibited (screen locked) never cancels anything
++    CHECK_FALSE(can_cancel_active_overview(true, true, false, "expo"));
++    CHECK_FALSE(can_cancel_active_overview(true, false, true, "scale"));
++    CHECK_FALSE(can_cancel_active_overview(true, true, false, "command"));
++    CHECK_FALSE(can_cancel_active_overview(true, false, true, "command"));
++
++    // Mutual cancellation matrix when uninhibited
++    CHECK(can_cancel_active_overview(false, true, false, "expo"));
++    CHECK_FALSE(can_cancel_active_overview(false, false, true, "expo"));
++    CHECK(can_cancel_active_overview(false, false, true, "scale"));
++    CHECK_FALSE(can_cancel_active_overview(false, true, false, "scale"));
++    CHECK(can_cancel_active_overview(false, true, false, "command"));
++    CHECK(can_cancel_active_overview(false, false, true, "command"));
++    CHECK_FALSE(can_cancel_active_overview(false, false, false, "command"));
++    CHECK_FALSE(can_cancel_active_overview(false, true, true, "move"));
++}
++
++TEST_CASE("scale, expo, and switcher command bindings cancel each other cleanly")
++{
++    const auto stamp = std::to_string(getpid());
++    const auto ipc_path = (std::filesystem::temp_directory_path() /
++        ("wayfire-switcher-cancel-test-" + stamp + ".socket")).string();
++    const auto marker_switcher = std::filesystem::temp_directory_path() /
++        ("wayfire-switcher-cancel-marker-" + stamp + ".txt");
++    const auto marker_launcher = std::filesystem::temp_directory_path() /
++        ("wayfire-launcher-blocked-marker-" + stamp + ".txt");
++    unlink(ipc_path.c_str());
++    std::error_code ec;
++    std::filesystem::remove(marker_switcher, ec);
++    std::filesystem::remove(marker_launcher, ec);
++
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    const std::string config =
++        "[core]\n"
++        "plugins = ipc vswitch scale expo command\n"
++        "vwidth = 2\n"
++        "vheight = 2\n"
++        "\n"
++        "[scale]\n"
++        "toggle = <super> KEY_TAB\n"
++        "toggle_all = <super> <shift> KEY_TAB\n"
++        "duration = 0\n"
++        "layout_mode = mosaic\n"
++        "\n"
++        "[expo]\n"
++        "toggle = <super> KEY_ESC\n"
++        "duration = 0\n"
++        "\n"
++        "[vswitch]\n"
++        "duration = 250ms\n"
++        "\n"
++        "[command]\n"
++        "binding_switcher_next = <alt> KEY_TAB\n"
++        "command_switcher_next = sh -c 'printf next >> \"" + marker_switcher.string() + "\"'\n"
++        "binding_switcher_prev = <alt> <shift> KEY_TAB\n"
++        "command_switcher_prev = sh -c 'printf prev >> \"" + marker_switcher.string() + "\"'\n"
++        "binding_launcher = <super> KEY_SPACE\n"
++        "command_launcher = sh -c 'printf launcher >> \"" + marker_launcher.string() + "\"'\n";
++
++    wf::test::headless_core_harness_t harness{config, true};
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++
++    auto *output = harness.output();
++    REQUIRE(output);
++    auto wset = output->wset();
++    REQUIRE(wset);
++    REQUIRE(wset->get_current_workspace() == wf::point_t{0, 0});
++
++    wf::test::ipc_client_t client{ipc_path};
++    wf::json_t req;
++    req["output_id"] = output->get_id();
++
++    auto wait_marker_size = [&] (const std::filesystem::path& p, size_t expected)
++    {
++        return harness.run_until([&] { return read_file_contents(p).size() >= expected; }, 2000);
++    };
++
++    // 1. Scale (Super+Tab) -> Expo (Super+Esc) cancels scale and opens expo
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    CHECK(output->is_plugin_active("scale"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    CHECK(output->is_plugin_active("expo"));
++
++    // 2. Expo (Super+Esc) -> navigate with arrow key -> Scale (Super+Tab) cancels expo without switching workspace
++    auto *expo_focus = wf::get_core().seat->get_active_node().get();
++    REQUIRE(expo_focus != nullptr);
++    wlr_keyboard_key_event right_press{};
++    right_press.keycode = KEY_RIGHT;
++    right_press.state   = WL_KEYBOARD_KEY_STATE_PRESSED;
++    expo_focus->keyboard_interaction().handle_keyboard_key(wf::get_core().seat.get(), right_press);
++
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    CHECK(output->is_plugin_active("scale"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++    CHECK(wset->get_current_workspace() == wf::point_t{0, 0});
++
++    // 3. Scale + active vswitch animation -> Expo cancels both and opens expo
++    wf::json_t ws_req;
++    ws_req["output-id"] = output->get_id();
++    ws_req["x"] = 1;
++    ws_req["y"] = 0;
++    auto ws_resp = wf::test::call_method(harness, client, "vswitch/set-workspace", ws_req);
++    REQUIRE(ws_resp.has_member("result"));
++    CHECK(output->is_plugin_active("scale"));
++    CHECK(output->is_plugin_active("vswitch"));
++
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    CHECK_FALSE(output->is_plugin_active("vswitch"));
++    CHECK(output->is_plugin_active("expo"));
++
++    // 4. Expo -> Scale all-workspaces (Super+Shift+Tab) cancels expo and opens scale
++    REQUIRE(wf::get_core().bindings->handle_key(
++        {WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT, KEY_TAB}, 0));
++    CHECK(output->is_plugin_active("scale"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++
++    // 5. Non-overview command binding (launcher) must NOT cancel scale
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_SPACE}, 0));
++    CHECK(output->is_plugin_active("scale"));
++    CHECK(read_file_contents(marker_launcher).empty());
++
++    // 6. Alt+Tab during scale cancels scale synchronously and executes command_switcher_next
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    REQUIRE(wait_marker_size(marker_switcher, 4));
++    CHECK(read_file_contents(marker_switcher) == "next");
++
++    // 7. Alt+Shift+Tab during expo cancels expo synchronously and executes command_switcher_prev
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    REQUIRE(output->is_plugin_active("expo"));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_SPACE}, 0));
++    CHECK(output->is_plugin_active("expo"));
++
++    REQUIRE(wf::get_core().bindings->handle_key(
++        {WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT, KEY_TAB}, 0));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++    REQUIRE(wait_marker_size(marker_switcher, 8));
++    CHECK(read_file_contents(marker_switcher) == "nextprev");
++
++    // 8. Idempotent scale/cancel and expo/cancel IPC methods
++    auto s_toggle = wf::test::call_method(harness, client, "scale/toggle", req);
++    REQUIRE(s_toggle.has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++    auto s_cancel = wf::test::call_method(harness, client, "scale/cancel", req);
++    REQUIRE(s_cancel.has_member("result"));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    // Calling scale/cancel again when inactive is a safe no-op
++    auto s_cancel2 = wf::test::call_method(harness, client, "scale/cancel", req);
++    REQUIRE(s_cancel2.has_member("result"));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++
++    auto e_toggle = wf::test::call_method(harness, client, "expo/toggle", req);
++    REQUIRE(e_toggle.has_member("result"));
++    REQUIRE(output->is_plugin_active("expo"));
++    auto e_cancel = wf::test::call_method(harness, client, "expo/cancel", req);
++    REQUIRE(e_cancel.has_member("result"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++    auto e_cancel2 = wf::test::call_method(harness, client, "expo/cancel", req);
++    REQUIRE(e_cancel2.has_member("result"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++
++    // 9. Non-overview blocking plugin (e.g. move) must NOT be cancelled by scale, expo, or Alt+Tab
++    bool blocker_cancelled = false;
++    wf::plugin_activation_data_t blocker{
++        .name = "test-blocker",
++        .capabilities = wf::CAPABILITY_MANAGE_DESKTOP | wf::CAPABILITY_GRAB_INPUT,
++        .cancel = [&] () { blocker_cancelled = true; },
++    };
++    REQUIRE(output->activate_plugin(&blocker));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    CHECK_FALSE(blocker_cancelled);
++    CHECK(output->is_plugin_active("test-blocker"));
++    output->deactivate_plugin(&blocker);
++
++    // 10. Inhibited output (screen lock) blocks scale, expo, and Alt+Tab
++    output->set_inhibited(true);
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++    output->set_inhibited(false);
++
++    // Verify neither launcher nor extra switcher runs leaked
++    CHECK(read_file_contents(marker_launcher).empty());
++    CHECK(read_file_contents(marker_switcher) == "nextprev");
++
++    unlink(ipc_path.c_str());
++    std::filesystem::remove(marker_switcher, ec);
++    std::filesystem::remove(marker_launcher, ec);
++}
++
++TEST_CASE("expo cancels in-flight scale unscale animation and IPC cancel-overview bindings work")
++{
++    const auto ipc_path = (std::filesystem::temp_directory_path() /
++        ("wayfire-switcher-anim-cancel-test-" + std::to_string(getpid()) + ".socket")).string();
++    unlink(ipc_path.c_str());
++
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "plugins = ipc vswitch scale expo command\n"
++        "vwidth = 2\n"
++        "vheight = 2\n"
++        "\n"
++        "[scale]\n"
++        "toggle = <super> KEY_TAB\n"
++        "duration = 250ms\n"
++        "layout_mode = mosaic\n"
++        "\n"
++        "[expo]\n"
++        "toggle = <super> KEY_ESC\n"
++        "duration = 250ms\n",
++        true};
++
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++    auto *output = harness.output();
++    REQUIRE(output);
++    wf::test::ipc_client_t client{ipc_path};
++
++    // Start scale, begin animated unscale, then immediately enter expo
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    REQUIRE(output->is_plugin_active("scale"));
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_ESC}, 0));
++    CHECK(output->is_plugin_active("expo"));
++
++    // Register an IPC command binding with cancel-overview=true calling scale/toggle
++    wf::json_t reg;
++    reg["binding"] = "<alt> KEY_F12";
++    reg["cancel-overview"] = true;
++    reg["call-method"] = "scale/toggle";
++    reg["call-data"] = wf::json_t{};
++    auto reg_resp = wf::test::call_method(harness, client, "command/register-binding", reg);
++    REQUIRE(reg_resp.has_member("binding-id"));
++
++    // Firing it while expo is mid-animation cancels expo and runs scale/toggle
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_F12}, 0));
++    CHECK_FALSE(output->is_plugin_active("expo"));
++    CHECK(output->is_plugin_active("scale"));
++
++    // Clean exit
++    wf::json_t cancel_req;
++    cancel_req["output_id"] = output->get_id();
++    auto cancel_resp = wf::test::call_method(harness, client, "scale/cancel", cancel_req);
++    REQUIRE(cancel_resp.has_member("result"));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++
++    unlink(ipc_path.c_str());
++}

@@ -45,6 +45,10 @@ impl KansoSwitcherPaths {
         &self.home_dir
     }
 
+    pub fn has_home_override(&self) -> bool {
+        self.home_override.is_some()
+    }
+
     pub fn config_dir(&self) -> PathBuf {
         if self.home_override.is_none() {
             if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {

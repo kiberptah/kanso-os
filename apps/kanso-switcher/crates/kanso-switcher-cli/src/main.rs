@@ -342,6 +342,7 @@ fn run_status(paths: &KansoSwitcherPaths, json: bool) -> ExitCode {
                         "layout_mode": layout_mode,
                         "window_count": resp.window_count,
                         "selected_index": resp.selected_index,
+                        "wayfire_state": resp.wayfire_state,
                         "socket": sock,
                     }))
                     .unwrap_or_default()

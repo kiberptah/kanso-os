@@ -51,9 +51,33 @@ enum HorizontalKeyAction {
     Step(StepDirection),
     SelectFirst,
     SelectLast,
+    SwitchToScale { all_workspaces: bool },
+    SwitchToExpo,
 }
 
-fn map_horizontal_key(key: Key, shift: bool, rtl: bool) -> Option<HorizontalKeyAction> {
+fn is_super_overview_combo(mods: ModifierType) -> bool {
+    (mods.contains(ModifierType::SUPER_MASK) || mods.contains(ModifierType::MOD4_MASK))
+        && !mods.contains(ModifierType::CONTROL_MASK)
+}
+
+fn map_horizontal_key(key: Key, mods: ModifierType, rtl: bool) -> Option<HorizontalKeyAction> {
+    let shift = mods.contains(ModifierType::SHIFT_MASK);
+    if is_super_overview_combo(mods) {
+        match key {
+            keys::Tab | keys::KP_Tab => {
+                return Some(HorizontalKeyAction::SwitchToScale {
+                    all_workspaces: shift,
+                });
+            }
+            keys::ISO_Left_Tab => {
+                return Some(HorizontalKeyAction::SwitchToScale {
+                    all_workspaces: true,
+                });
+            }
+            keys::Escape => return Some(HorizontalKeyAction::SwitchToExpo),
+            _ => {}
+        }
+    }
     match key {
         keys::Escape => Some(HorizontalKeyAction::Cancel),
         keys::Return | keys::KP_Enter | keys::space | keys::KP_Space => {
@@ -599,10 +623,10 @@ impl HorizontalSwitcher {
             let d = Rc::clone(ui);
             window.connect_key_press_event(move |_, ev| {
                 let key = ev.keyval();
-                let shift = ev.state().contains(ModifierType::SHIFT_MASK);
+                let mods = ev.state();
 
                 if let Ok(mut state) = d.try_borrow_mut() {
-                    return state.handle_key_press(key, shift);
+                    return state.handle_key_press(key, mods);
                 }
                 glib::Propagation::Proceed
             });
@@ -653,12 +677,12 @@ impl HorizontalSwitcher {
         }
     }
 
-    fn handle_key_press(&mut self, key: Key, shift: bool) -> glib::Propagation {
+    fn handle_key_press(&mut self, key: Key, mods: ModifierType) -> glib::Propagation {
         if !self.visible {
             return glib::Propagation::Proceed;
         }
         let rtl = self.window.direction() == gtk::TextDirection::Rtl;
-        let Some(action) = map_horizontal_key(key, shift, rtl) else {
+        let Some(action) = map_horizontal_key(key, mods, rtl) else {
             return glib::Propagation::Proceed;
         };
         match action {
@@ -679,6 +703,10 @@ impl HorizontalSwitcher {
                 }
                 self.sync_selection_ui();
             }
+            HorizontalKeyAction::SwitchToScale { all_workspaces } => {
+                self.switch_to_scale(all_workspaces);
+            }
+            HorizontalKeyAction::SwitchToExpo => self.switch_to_expo(),
         }
         glib::Propagation::Stop
     }
@@ -714,6 +742,10 @@ impl HorizontalSwitcher {
                 }
                 self.sync_selection_ui();
             }
+            FallbackKeyAction::SwitchToScale { all_workspaces } => {
+                self.switch_to_scale(all_workspaces);
+            }
+            FallbackKeyAction::SwitchToExpo => self.switch_to_expo(),
         }
     }
 
@@ -1819,6 +1851,30 @@ impl HorizontalSwitcher {
         self.hide_surfaces();
     }
 
+    fn switch_to_scale(&mut self, all_workspaces: bool) {
+        self.hide_surfaces();
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+        if let Err(err) = self
+            .wf_ipc
+            .borrow_mut()
+            .activate_scale(&self.paths, all_workspaces)
+        {
+            eprintln!("[kanso-switcher] {err}");
+        }
+    }
+
+    fn switch_to_expo(&mut self) {
+        self.hide_surfaces();
+        if let Some(disp) = Display::default() {
+            disp.sync();
+        }
+        if let Err(err) = self.wf_ipc.borrow_mut().activate_expo(&self.paths) {
+            eprintln!("[kanso-switcher] {err}");
+        }
+    }
+
     fn hide_surfaces(&mut self) {
         self.cancel_collapses(true);
         capture::stop_all_captures();
@@ -1834,6 +1890,9 @@ impl HorizontalSwitcher {
         set_window_input_passthrough(&self.window, false);
         self.window.hide();
         self.backdrop.hide();
+        if let Some(disp) = Display::default() {
+            disp.flush();
+        }
     }
 
     pub fn destroy(&mut self) {
@@ -2000,15 +2059,16 @@ pub(crate) fn assert_horizontal_switcher_gtk_invariants() {
         assert!(s.caption_area.style_context().has_class("kanso-subtitle"));
 
         // LTR: Right advances selection (1 -> 2), Left moves backward (2 -> 1).
+        let no_mods = ModifierType::empty();
         s.window.set_direction(gtk::TextDirection::Ltr);
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
-            s.handle_key_press(keys::Right, false),
+            s.handle_key_press(keys::Right, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 2);
         assert_eq!(
-            s.handle_key_press(keys::Left, false),
+            s.handle_key_press(keys::Left, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
@@ -2016,29 +2076,29 @@ pub(crate) fn assert_horizontal_switcher_gtk_invariants() {
         // RTL: Left advances selection (1 -> 2), Right moves backward (2 -> 1).
         s.window.set_direction(gtk::TextDirection::Rtl);
         assert_eq!(
-            s.handle_key_press(keys::Left, false),
+            s.handle_key_press(keys::Left, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 2);
         assert_eq!(
-            s.handle_key_press(keys::Right, false),
+            s.handle_key_press(keys::Right, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
 
         // Keypad Home / End / Tab work cleanly.
         assert_eq!(
-            s.handle_key_press(keys::KP_Home, false),
+            s.handle_key_press(keys::KP_Home, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 0);
         assert_eq!(
-            s.handle_key_press(keys::KP_End, false),
+            s.handle_key_press(keys::KP_End, no_mods),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 2);
         assert_eq!(
-            s.handle_key_press(keys::KP_Tab, true),
+            s.handle_key_press(keys::KP_Tab, ModifierType::SHIFT_MASK),
             glib::Propagation::Stop
         );
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
@@ -2071,53 +2131,74 @@ mod tests {
 
     #[test]
     fn horizontal_key_mapping_mirrors_arrows_in_rtl_and_supports_keypad() {
+        let none = ModifierType::empty();
+        let shift = ModifierType::SHIFT_MASK;
+        let super_alt = ModifierType::SUPER_MASK | ModifierType::MOD1_MASK;
+        let super_alt_shift = super_alt | ModifierType::SHIFT_MASK;
+
         assert_eq!(
-            map_horizontal_key(keys::Right, false, false),
+            map_horizontal_key(keys::Right, none, false),
             Some(HorizontalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_horizontal_key(keys::Left, false, false),
+            map_horizontal_key(keys::Left, none, false),
             Some(HorizontalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_horizontal_key(keys::Right, false, true),
+            map_horizontal_key(keys::Right, none, true),
             Some(HorizontalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_horizontal_key(keys::Left, false, true),
+            map_horizontal_key(keys::Left, none, true),
             Some(HorizontalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Right, false, true),
+            map_horizontal_key(keys::KP_Right, none, true),
             Some(HorizontalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Left, false, true),
+            map_horizontal_key(keys::KP_Left, none, true),
             Some(HorizontalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Up, false, false),
+            map_horizontal_key(keys::KP_Up, none, false),
             Some(HorizontalKeyAction::Step(StepDirection::Prev))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Down, false, false),
+            map_horizontal_key(keys::KP_Down, none, false),
             Some(HorizontalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Home, false, false),
+            map_horizontal_key(keys::KP_Home, none, false),
             Some(HorizontalKeyAction::SelectFirst)
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_End, false, false),
+            map_horizontal_key(keys::KP_End, none, false),
             Some(HorizontalKeyAction::SelectLast)
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Tab, false, false),
+            map_horizontal_key(keys::KP_Tab, none, false),
             Some(HorizontalKeyAction::Step(StepDirection::Next))
         );
         assert_eq!(
-            map_horizontal_key(keys::KP_Tab, true, false),
+            map_horizontal_key(keys::KP_Tab, shift, false),
             Some(HorizontalKeyAction::Step(StepDirection::Prev))
+        );
+        assert_eq!(
+            map_horizontal_key(keys::Tab, super_alt, false),
+            Some(HorizontalKeyAction::SwitchToScale {
+                all_workspaces: false
+            })
+        );
+        assert_eq!(
+            map_horizontal_key(keys::ISO_Left_Tab, super_alt_shift, false),
+            Some(HorizontalKeyAction::SwitchToScale {
+                all_workspaces: true
+            })
+        );
+        assert_eq!(
+            map_horizontal_key(keys::Escape, super_alt, false),
+            Some(HorizontalKeyAction::SwitchToExpo)
         );
     }
 }

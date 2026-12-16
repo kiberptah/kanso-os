@@ -16,7 +16,7 @@ filesystems. The document check compares the D-Bus reply to the current
 runtime directory, the kernel mount table and the device of the accessible
 `by-app` directory. A successful D-Bus reply alone cannot prove readiness.
 
-For the taskbar, opacity watcher, notifications and window menu, the doctor
+For the taskbar, opacity watcher, notifications, window menu and switcher, the doctor
 also checks the Wayfire subscription. `connecting` and `syncing` produce
 warnings. `ready` means the watch was acknowledged and the subscriber
 finished restoring state. A disconnected subscription, missing state or
@@ -28,8 +28,9 @@ method. This warning leaves the subscription active. The watcher retries
 when a window is mapped, changes focus or enters or leaves fullscreen.
 A successful opacity update clears the warning.
 
-The doctor reads `state.wayfire_state` from the notifications status reply
-and `status.wayfire_state` from the window menu. The taskbar and opacity
+The doctor reads `state.wayfire_state` from the notifications status reply,
+`status.wayfire_state` from the window menu and `wayfire_state` from the switcher.
+The taskbar and opacity
 watcher publish `kanso-sfwbar-wayfire.json` and
 `kanso-opacity-watcher-wayfire.json` in `$XDG_RUNTIME_DIR`. Each file
 contains the process ID (`pid`) and subscription `state`. The process ID
@@ -108,7 +109,7 @@ stderr forwarding and notification content.
 Run `make test-wayfire-ipc` with the patched Wayfire and sfwbar installed.
 To check a staged taskbar before installation, pass `SFWBAR=/path/to/sfwbar`.
 The target runs the [headless client tests](../apps/kanso-wayfire-ipc/SPEC.md),
-then tests the four Rust subscribers against a controlled endpoint. It also
+then tests the five Rust subscribers against a controlled endpoint. It also
 runs the real taskbar under headless Wayfire, switches layouts, interrupts
 the event stream and verifies ordered delivery to a paused subscriber.
 The keyboard test delivers a Shift event during a switch and withholds the

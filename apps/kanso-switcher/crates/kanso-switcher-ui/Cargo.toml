@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 kanso-ui = { path = "../../../kanso-ui" }
 kanso-ipc = { path = "../../../kanso-ipc" }
+kanso-wayfire-ipc = { path = "../../../kanso-wayfire-ipc" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-switcher-core = { path = "../kanso-switcher-core" }

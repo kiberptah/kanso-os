@@ -28,7 +28,8 @@ use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{
     fingerprint_theme_files, read_theme_mode, KansoSwitcherPaths, ThemeMode,
 };
-use kanso_switcher_core::wayfire::WayfireIpcClient;
+use kanso_switcher_core::wayfire::{parse_overview_plugin_event, OverviewPlugin, WayfireIpcClient};
+use kanso_wayfire_ipc::{watch, State as WayfireState, Update as WayfireUpdate};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_int, c_void};
@@ -44,6 +45,7 @@ use std::time::Duration;
 /// Coalesces bursts of filesystem events (e.g., `pacman -S` or `kanso-theme-toggle`)
 /// into a single background refresh while keeping the Alt+Tab open hot-path disk-free.
 const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
+const OVERVIEW_EVENTS: &[&str] = &["plugin-activation-state-changed"];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct WatchFlags {
@@ -281,6 +283,8 @@ struct DaemonHost {
     watch_seq: u64,
     evdev_watch: Option<ActiveEvdevWatch>,
     kb_enter_fallback_timer: Option<glib::SourceId>,
+    wayfire_state: WayfireState,
+    active_overviews: HashSet<(Option<i64>, OverviewPlugin)>,
 }
 
 impl DaemonHost {
@@ -328,6 +332,8 @@ impl DaemonHost {
             watch_seq: 0,
             evdev_watch: None,
             kb_enter_fallback_timer: None,
+            wayfire_state: WayfireState::Connecting,
+            active_overviews: HashSet::new(),
         }));
         host.borrow_mut().self_weak = Rc::downgrade(&host);
         Self::attach_missing_monitors(&host);
@@ -705,6 +711,23 @@ impl DaemonHost {
         self.active_ui.cancel_and_hide();
     }
 
+    fn cancel_active_overviews_before_open(&mut self) {
+        let targets: Vec<(Option<i64>, OverviewPlugin)> = if !self.active_overviews.is_empty() {
+            self.active_overviews.drain().collect()
+        } else if !self.paths.has_home_override() && self.wayfire_state != WayfireState::Ready {
+            vec![(None, OverviewPlugin::Scale), (None, OverviewPlugin::Expo)]
+        } else {
+            return;
+        };
+
+        for (output_id, plugin) in targets {
+            let _ = self
+                .wf_ipc
+                .borrow_mut()
+                .cancel_overview(&self.paths, plugin, output_id);
+        }
+    }
+
     fn ensure_layout_mode(&mut self) {
         if self.active_ui.mode() != self.config.layout_mode {
             self.stop_input_watchers();
@@ -752,6 +775,7 @@ impl DaemonHost {
                 window_count: Some(count),
                 selected_index: Some(sel),
                 layout_mode: Some(self.active_ui.mode().as_str().to_string()),
+                wayfire_state: None,
                 message: None,
             };
         }
@@ -761,6 +785,10 @@ impl DaemonHost {
 
         // Zero disk I/O in the common case where inotify monitors flagged no pending changes.
         self.flush_pending_refreshes();
+
+        // Cancel any active scale/expo overview before querying views and mapping the overlay
+        // (covers direct CLI/IPC invocations in addition to Wayfire [command] cancellation).
+        self.cancel_active_overviews_before_open();
 
         let filter = match all_workspaces_override {
             Some(true) => WorkspaceFilter::All,
@@ -785,6 +813,7 @@ impl DaemonHost {
                 window_count: Some(0),
                 selected_index: None,
                 layout_mode: Some(self.active_ui.mode().as_str().to_string()),
+                wayfire_state: None,
                 message: None,
             };
         }
@@ -829,6 +858,7 @@ impl DaemonHost {
                     window_count: Some(count),
                     selected_index: Some(selected),
                     layout_mode: Some(self.active_ui.mode().as_str().to_string()),
+                    wayfire_state: None,
                     message: None,
                 };
             }
@@ -866,9 +896,53 @@ impl DaemonHost {
             window_count: Some(count),
             selected_index: Some(selected),
             layout_mode: Some(self.active_ui.mode().as_str().to_string()),
+            wayfire_state: None,
             message: None,
         }
     }
+}
+
+fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()> {
+    // Overview plugin activations are transient; an acknowledged watch starts clean
+    // and cancels the switcher immediately whenever scale or expo activates.
+    let watcher = watch(OVERVIEW_EVENTS, |snapshot| Ok(snapshot.path().to_owned()));
+    let weak = Rc::downgrade(host);
+    glib::MainContext::default().spawn_local(async move {
+        while let Some(update) = watcher.recv().await {
+            let Some(host) = weak.upgrade() else { return };
+            let mut state = host.borrow_mut();
+            match update {
+                WayfireUpdate::State(phase) => {
+                    state.wayfire_state = phase;
+                    if phase == WayfireState::Disconnected {
+                        state.active_overviews.clear();
+                        if state.active_ui.is_visible() {
+                            state.handle_hide();
+                        }
+                    }
+                }
+                WayfireUpdate::Ready(_path) => {
+                    state.active_overviews.clear();
+                    state.wayfire_state = WayfireState::Ready;
+                }
+                WayfireUpdate::Event(event) => {
+                    if let Some(ov) = parse_overview_plugin_event(&event) {
+                        if ov.activated {
+                            state.active_overviews.insert((ov.output_id, ov.plugin));
+                            if state.active_ui.is_visible() {
+                                state.handle_hide();
+                            }
+                        } else {
+                            state.active_overviews.retain(|(out, plugin)| {
+                                !(*plugin == ov.plugin
+                                    && (*out == ov.output_id || ov.output_id.is_none()))
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 /* ---------------- C -> Rust Wayland callbacks ---------------- */
@@ -951,7 +1025,13 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
+    let has_home_override = paths.has_home_override();
     let host = DaemonHost::new(paths);
+    let mut wayfire_watcher = if has_home_override {
+        None
+    } else {
+        Some(start_wayfire_watcher(&host))
+    };
 
     // Initialize shared Wayland registry (wl_keyboard + ext-image-copy-capture-v1).
     let cb_ctx = Box::into_raw(Box::new(CallbackCtx {
@@ -1019,6 +1099,7 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
                                 window_count: None,
                                 selected_index: None,
                                 layout_mode: Some(h.active_ui.mode().as_str().to_string()),
+                                wayfire_state: None,
                                 message: None,
                             }
                         }
@@ -1031,6 +1112,7 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
                                 window_count,
                                 selected_index,
                                 layout_mode: Some(h.active_ui.mode().as_str().to_string()),
+                                wayfire_state: Some(h.wayfire_state.as_str().to_string()),
                                 message: None,
                             }
                         }
@@ -1121,6 +1203,9 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
 
     gtk::main();
 
+    if let Some(handle) = wayfire_watcher.take() {
+        handle.abort();
+    }
     capture::shutdown();
     unsafe {
         drop(Box::from_raw(cb_ctx));

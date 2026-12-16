@@ -92,15 +92,18 @@ class DoctorTests(unittest.TestCase):
             self.assertIsNone(doctor.daemon_check(self.runtime, self.unit).repair)
 
     def test_responsive_daemons_must_confirm_their_wayfire_subscription(self):
-        for key, field in [("notifications", "state"), ("window-menu", "status")]:
+        for key, field in [("notifications", "state"), ("window-menu", "status"), ("switcher", None)]:
             self.unit["Id"] = f"kanso-{key}.service"
             for state, expected in [("connecting", "warning"), ("syncing", "warning"),
                                     ("ready", "ok"), ("disconnected", "error"),
                                     ("ready", "ok"), ("invalid", "error"), (None, "error")]:
-                status = {"wayfire_state": state}
-                if key == "window-menu":
-                    status["wayfire_connected"] = state == "ready"
-                reply = {"ok": True, field: status}
+                if field is None:
+                    reply = {"ok": True, "wayfire_state": state}
+                else:
+                    status = {"wayfire_state": state}
+                    if key == "window-menu":
+                        status["wayfire_connected"] = state == "ready"
+                    reply = {"ok": True, field: status}
                 with self.subTest(key=key, state=state), \
                      patch.object(doctor, "ipc_status", return_value=(os.getpid(), reply)):
                     check = doctor.daemon_check(self.runtime, self.unit)
