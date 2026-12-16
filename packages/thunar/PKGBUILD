@@ -80,9 +80,16 @@
 #   - path-auto-search.patch: typing into the path entry without a leading '/'
 #     (or '~' / URI scheme) automatically switches into Search mode while
 #     preserving the typed text and cursor position.
+#   - places-unified-reorder-delete.patch: treat built-in default Places
+#     (Computer, Home, Desktop, Recent, Trash) as equals to user-added
+#     bookmarks — freely reorderable anywhere in Places (persisted via Xfconf
+#     places-order), renameable (places-custom-names), and deletable via their
+#     item context menu ("Remove Shortcut", hiding built-ins so they remain
+#     re-addable from the Places visibility context menu or by dragging/sending
+#     the folder back).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.41
+pkgrel=1.42
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -132,6 +139,7 @@ source=(
   'tab-drag-occlude-siblings.patch'
   'location-outside-click-cancel.patch'
   'path-auto-search.patch'
+  'places-unified-reorder-delete.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -161,6 +169,7 @@ sha256sums=(
   '3047754fa3a9ffd53284125879d48eb8613136f91b3da8804cf129d9656e4475'
   'bde5c716cf85b7d68e188cc087f01630d9dd85a1d0e8097aaf1b60ff1d242cee'
   'f064d16be93debfd75d31c46daad92dce321aab47f2b90ddf3733606f404828e'
+  'ca3d86792290a71b504346921e872bcac49e0b5b30c74d46da6b7962a5212195'
   '3be679212d5c842d3fb92709ae872841f2985c593c71db7fe23d11562f00ca81'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -191,6 +200,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/tab-drag-occlude-siblings.patch"
   patch -Np1 -i "${srcdir}/location-outside-click-cancel.patch"
   patch -Np1 -i "${srcdir}/path-auto-search.patch"
+  patch -Np1 -i "${srcdir}/places-unified-reorder-delete.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)
