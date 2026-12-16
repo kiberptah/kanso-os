@@ -1,0 +1,1179 @@
+--- orig/thunar/thunar-preferences.c	2026-12-16 19:35:59.439320738 +0300
++++ mod/thunar/thunar-preferences.c	2026-12-16 19:44:13.743147208 +0300
+@@ -71,6 +71,7 @@
+   PROP_LAST_MENUBAR_VISIBLE,
+   PROP_LAST_SEPARATOR_POSITION,
+   PROP_LAST_SPLITVIEW_SEPARATOR_POSITION,
++  PROP_LAST_PREVIEW_SEPARATOR_POSITION,
+   PROP_LAST_SHOW_HIDDEN,
+   PROP_LAST_SIDE_PANE,
+   PROP_LAST_SORT_COLUMN,
+@@ -484,6 +485,19 @@
+                     NULL,
+                     -1, G_MAXINT, -1,
+                     EXO_PARAM_READWRITE);
++
++  /**
++   * ThunarPreferences:last-preview-separator-position:
++   *
++   * The last vertical split position in the standalone right-hand preview pane,
++   * separating the top visual preview area from the file details below (-1 = auto).
++   **/
++  preferences_props[PROP_LAST_PREVIEW_SEPARATOR_POSITION] =
++  g_param_spec_int ("last-preview-separator-position",
++                    "LastPreviewSeparatorPosition",
++                    NULL,
++                    -1, G_MAXINT, -1,
++                    EXO_PARAM_READWRITE);
+ 
+   /**
+    * ThunarPreferences:last-show-hidden:
+--- orig/thunar/thunar-window.c	2026-12-16 19:35:59.442821758 +0300
++++ mod/thunar/thunar-window.c	2026-12-16 19:46:58.671294484 +0300
+@@ -552,6 +552,34 @@
+ kanso_standalone_preview_size_allocate (GtkWidget     *widget,
+                                         GtkAllocation *allocation,
+                                         ThunarWindow  *window);
++static gboolean
++kanso_standalone_preview_image_draw (GtkWidget    *widget,
++                                     cairo_t      *cr,
++                                     ThunarWindow *window);
++static void
++kanso_standalone_preview_image_size_allocate (GtkWidget     *widget,
++                                              GtkAllocation *allocation,
++                                              ThunarWindow  *window);
++static void
++kanso_standalone_preview_image_scale_changed (GtkWidget    *widget,
++                                              GParamSpec   *pspec,
++                                              ThunarWindow *window);
++static gboolean
++kanso_standalone_preview_paned_button_press (GtkWidget      *paned,
++                                             GdkEventButton *event,
++                                             ThunarWindow   *window);
++static gboolean
++kanso_standalone_preview_paned_button_release (GtkWidget      *paned,
++                                               GdkEventButton *event,
++                                               ThunarWindow   *window);
++static gboolean
++kanso_standalone_preview_paned_accept_position (ThunarWindow *window);
++static gboolean
++kanso_standalone_preview_paned_cancel_position (ThunarWindow *window);
++static void
++kanso_standalone_preview_paned_position_notify (GtkPaned     *paned,
++                                                GParamSpec   *pspec,
++                                                ThunarWindow *window);
+ static void
+ kanso_standalone_preview_update_text_height (ThunarWindow *window);
+ 
+@@ -612,6 +640,8 @@
+   GtkWidget *sidepane_box;
+   GtkWidget *sidepane_preview_image;
+   GtkWidget *right_pane;
++  GtkWidget *right_pane_preview_box;
++  GtkWidget *right_pane_details_scroll;
+   GtkWidget *right_pane_box;
+   GtkWidget *right_pane_preview_stack;
+   GtkWidget *right_pane_preview_image;
+@@ -711,6 +741,19 @@
+   /* Standalone right-pane rich preview state (does not affect embedded bottom-left preview) */
+   KansoPreviewVisualMode right_pane_visual_mode;
+   GdkPixbuf             *right_pane_fallback_pixbuf;
++  cairo_surface_t       *right_pane_preview_surface;
++  gdouble                right_pane_preview_surface_w;
++  gdouble                right_pane_preview_surface_h;
++  gboolean               right_pane_preview_is_icon;
++  gint                   right_pane_last_scale_factor;
++  gint                   right_pane_orig_img_w;
++  gint                   right_pane_orig_img_h;
++  gboolean               right_pane_hires_requested;
++  guint                  right_pane_hires_timeout_id;
++  gboolean               right_pane_split_initialized;
++  gboolean               right_pane_split_needs_apply;
++  gint                   right_pane_split_pos;
++  gboolean               right_pane_dragging;
+   GCancellable          *right_pane_probe_cancellable;
+   guint                  right_pane_probe_timeout_id;
+   guint64                right_pane_probe_seq;
+@@ -1202,10 +1245,8 @@
+   gtk_paned_pack2 (GTK_PANED (window->paned), window->paned_right, TRUE, FALSE);
+   gtk_widget_show (window->paned_right);
+ 
+-  /* right sidepane */
+-  window->right_pane = gtk_scrolled_window_new (NULL, NULL);
+-  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane), GTK_SHADOW_NONE);
+-  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  /* right sidepane - vertical split between visual preview (top) and file details (bottom) */
++  window->right_pane = gtk_paned_new (GTK_ORIENTATION_VERTICAL);
+   gtk_widget_set_size_request (window->right_pane, 276, -1);
+   gtk_paned_pack2 (GTK_PANED (window->paned_right), window->right_pane, TRUE, FALSE);
+   gtk_widget_show (window->right_pane);
+@@ -1213,40 +1254,50 @@
+   gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (window->right_pane)), "preview-pane");
+   gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (window->right_pane)), "kanso-preview-pane");
+ 
+-  /* right sidepane - top-anchored container */
+-  window->right_pane_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+-  gtk_widget_set_hexpand (window->right_pane_box, TRUE);
+-  gtk_widget_set_vexpand (window->right_pane_box, TRUE);
+-  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_box), "kanso-preview-container");
+-  gtk_container_add (GTK_CONTAINER (window->right_pane), window->right_pane_box);
++  /* right sidepane - top visual preview container (expands to fill dragged height) */
++  window->right_pane_preview_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_hexpand (window->right_pane_preview_box, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_preview_box, TRUE);
++  gtk_widget_set_size_request (window->right_pane_preview_box, -1, 96);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_preview_box), "kanso-preview-visual-pane");
++  gtk_paned_pack1 (GTK_PANED (window->right_pane), window->right_pane_preview_box, TRUE, FALSE);
+ 
+   /* right sidepane - preview visual stack (thumbnail/icon, text snippet card, or empty state) */
+   window->right_pane_preview_stack = gtk_stack_new ();
+   gtk_stack_set_transition_type (GTK_STACK (window->right_pane_preview_stack), GTK_STACK_TRANSITION_TYPE_NONE);
+   gtk_stack_set_hhomogeneous (GTK_STACK (window->right_pane_preview_stack), FALSE);
+   gtk_stack_set_vhomogeneous (GTK_STACK (window->right_pane_preview_stack), FALSE);
++  gtk_widget_set_hexpand (window->right_pane_preview_stack, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_preview_stack, TRUE);
+   gtk_widget_set_halign (window->right_pane_preview_stack, GTK_ALIGN_FILL);
+-  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_START);
+-  gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_preview_stack, FALSE, TRUE, 0);
++  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_FILL);
++  gtk_box_pack_start (GTK_BOX (window->right_pane_preview_box), window->right_pane_preview_stack, TRUE, TRUE, 0);
+ 
+-  window->right_pane_preview_image = gtk_image_new ();
+-  gtk_widget_set_halign (window->right_pane_preview_image, GTK_ALIGN_CENTER);
+-  gtk_widget_set_valign (window->right_pane_preview_image, GTK_ALIGN_CENTER);
++  window->right_pane_preview_image = gtk_drawing_area_new ();
++  gtk_widget_set_hexpand (window->right_pane_preview_image, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_preview_image, TRUE);
++  gtk_widget_set_halign (window->right_pane_preview_image, GTK_ALIGN_FILL);
++  gtk_widget_set_valign (window->right_pane_preview_image, GTK_ALIGN_FILL);
+   gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_preview_image), "kanso-preview-image");
++  g_signal_connect (G_OBJECT (window->right_pane_preview_image), "draw", G_CALLBACK (kanso_standalone_preview_image_draw), window);
++  g_signal_connect (G_OBJECT (window->right_pane_preview_image), "size-allocate", G_CALLBACK (kanso_standalone_preview_image_size_allocate), window);
++  g_signal_connect (G_OBJECT (window->right_pane_preview_image), "notify::scale-factor", G_CALLBACK (kanso_standalone_preview_image_scale_changed), window);
+   gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_preview_image, "image");
+ 
+   window->right_pane_text_frame = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+   gtk_widget_set_hexpand (window->right_pane_text_frame, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_text_frame, TRUE);
+   gtk_widget_set_halign (window->right_pane_text_frame, GTK_ALIGN_FILL);
++  gtk_widget_set_valign (window->right_pane_text_frame, GTK_ALIGN_FILL);
+   gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_frame), "kanso-preview-text-card");
+ 
+   window->right_pane_text_scroll = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_SHADOW_NONE);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), TRUE);
+-  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), TRUE);
+-  gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), 524);
++  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), FALSE);
+   gtk_widget_set_hexpand (window->right_pane_text_scroll, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_text_scroll, TRUE);
+   gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_text_scroll), "kanso-preview-text-scroll");
+ 
+   window->right_pane_text_view = gtk_text_view_new ();
+@@ -1282,6 +1333,23 @@
+   gtk_box_pack_start (GTK_BOX (window->right_pane_empty_box), window->right_pane_empty_label, TRUE, TRUE, 0);
+   gtk_stack_add_named (GTK_STACK (window->right_pane_preview_stack), window->right_pane_empty_box, "empty");
+ 
++  /* right sidepane - bottom scrollable file details container */
++  window->right_pane_details_scroll = gtk_scrolled_window_new (NULL, NULL);
++  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), GTK_SHADOW_NONE);
++  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), FALSE);
++  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), 64);
++  gtk_widget_set_hexpand (window->right_pane_details_scroll, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_details_scroll, TRUE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_details_scroll), "kanso-preview-details-scroll");
++  gtk_paned_pack2 (GTK_PANED (window->right_pane), window->right_pane_details_scroll, FALSE, FALSE);
++
++  window->right_pane_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_hexpand (window->right_pane_box, TRUE);
++  gtk_widget_set_vexpand (window->right_pane_box, FALSE);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_box), "kanso-preview-container");
++  gtk_container_add (GTK_CONTAINER (window->right_pane_details_scroll), window->right_pane_box);
++
+   /* right sidepane - header (bold wrapped filename + muted type subtitle) */
+   window->right_pane_header_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+   gtk_widget_set_halign (window->right_pane_header_box, GTK_ALIGN_FILL);
+@@ -1324,15 +1392,20 @@
+   gtk_style_context_add_class (gtk_widget_get_style_context (window->right_pane_grid), "kanso-preview-meta");
+   gtk_box_pack_start (GTK_BOX (window->right_pane_box), window->right_pane_grid, FALSE, TRUE, 0);
+ 
+-  gtk_widget_show_all (window->right_pane_box);
++  gtk_widget_show_all (window->right_pane_preview_box);
++  gtk_widget_show_all (window->right_pane_details_scroll);
+   gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "empty");
+-  gtk_widget_set_vexpand (window->right_pane_preview_stack, TRUE);
+-  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_CENTER);
++  gtk_widget_hide (window->right_pane_details_scroll);
+   gtk_widget_hide (window->right_pane_header_box);
+   gtk_widget_hide (window->right_pane_separator);
+   gtk_widget_hide (window->right_pane_grid);
+ 
+   g_signal_connect (G_OBJECT (window->right_pane), "size-allocate", G_CALLBACK (kanso_standalone_preview_size_allocate), window);
++  g_signal_connect (G_OBJECT (window->right_pane), "button-press-event", G_CALLBACK (kanso_standalone_preview_paned_button_press), window);
++  g_signal_connect (G_OBJECT (window->right_pane), "button-release-event", G_CALLBACK (kanso_standalone_preview_paned_button_release), window);
++  g_signal_connect_swapped (G_OBJECT (window->right_pane), "accept-position", G_CALLBACK (kanso_standalone_preview_paned_accept_position), window);
++  g_signal_connect_swapped (G_OBJECT (window->right_pane), "cancel-position", G_CALLBACK (kanso_standalone_preview_paned_cancel_position), window);
++  g_signal_connect (G_OBJECT (window->right_pane), "notify::position", G_CALLBACK (kanso_standalone_preview_paned_position_notify), window);
+ 
+   /* right sidepane - visibility */
+   if (last_image_preview_visible == FALSE || misc_image_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
+@@ -1346,6 +1419,19 @@
+   window->preview_image_file = NULL;
+   window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_EMPTY;
+   window->right_pane_fallback_pixbuf = NULL;
++  window->right_pane_preview_surface = NULL;
++  window->right_pane_preview_surface_w = 0.0;
++  window->right_pane_preview_surface_h = 0.0;
++  window->right_pane_preview_is_icon = FALSE;
++  window->right_pane_last_scale_factor = 0;
++  window->right_pane_orig_img_w = 0;
++  window->right_pane_orig_img_h = 0;
++  window->right_pane_hires_requested = FALSE;
++  window->right_pane_hires_timeout_id = 0;
++  window->right_pane_split_initialized = FALSE;
++  window->right_pane_split_needs_apply = FALSE;
++  window->right_pane_split_pos = -1;
++  window->right_pane_dragging = FALSE;
+   window->right_pane_probe_cancellable = NULL;
+   window->right_pane_probe_timeout_id = 0;
+   window->right_pane_probe_seq = 0;
+@@ -2071,6 +2157,7 @@
+ 
+   /* cancel any pending standalone preview probe before child widgets are disposed */
+   kanso_standalone_preview_cancel_probe (window);
++  g_clear_pointer (&window->right_pane_preview_surface, cairo_surface_destroy);
+   g_clear_object (&window->right_pane_fallback_pixbuf);
+   g_clear_pointer (&window->right_pane_probe_uri, g_free);
+ 
+@@ -9177,6 +9264,8 @@
+   gboolean             show_hidden;
+   gboolean             file_size_binary;
+   gboolean             need_fallback_pixbuf;
++  gint                 thumb_max_dim;
++  gint                 target_px;
+ } KansoPreviewProbeJob;
+ 
+ typedef struct
+@@ -9266,6 +9355,12 @@
+       window->right_pane_probe_timeout_id = 0;
+     }
+ 
++  if (window->right_pane_hires_timeout_id != 0)
++    {
++      g_source_remove (window->right_pane_hires_timeout_id);
++      window->right_pane_hires_timeout_id = 0;
++    }
++
+   if (window->right_pane_probe_cancellable != NULL)
+     {
+       g_cancellable_cancel (window->right_pane_probe_cancellable);
+@@ -10146,19 +10241,35 @@
+         if (stat (job->path, &st) == 0 && S_ISREG (st.st_mode))
+           {
+             gdk_pixbuf_get_file_info (job->path, &res->img_w, &res->img_h);
+-            if (job->need_fallback_pixbuf
+-                && !g_cancellable_is_cancelled (cancellable)
+-                && st.st_size > 0
+-                && st.st_size <= (off_t) (16 * 1024 * 1024))
+-              {
+-                GdkPixbuf *raw = gdk_pixbuf_new_from_file_at_scale (job->path, 512, 512, TRUE, NULL);
+-                if (raw != NULL)
+-                  {
+-                    GdkPixbuf *oriented = gdk_pixbuf_apply_embedded_orientation (raw);
+-                    g_object_unref (raw);
+-                    res->fallback_pixbuf = oriented;
+-                  }
+-              }
++            {
++              gint     orig_max = MAX (res->img_w, res->img_h);
++              gboolean need_hires = (!job->need_fallback_pixbuf
++                                     && job->thumb_max_dim > 0
++                                     && orig_max > job->thumb_max_dim
++                                     && job->target_px > job->thumb_max_dim);
++              if ((job->need_fallback_pixbuf || need_hires)
++                  && !g_cancellable_is_cancelled (cancellable)
++                  && st.st_size > 0
++                  && st.st_size <= (off_t) (32 * 1024 * 1024))
++                {
++                  const gint decode_max = 2048;
++                  GdkPixbuf *raw = NULL;
++
++                  if (res->img_w > 0 && res->img_h > 0
++                      && res->img_w <= decode_max
++                      && res->img_h <= decode_max)
++                    raw = gdk_pixbuf_new_from_file (job->path, NULL);
++                  else
++                    raw = gdk_pixbuf_new_from_file_at_scale (job->path, decode_max, decode_max, TRUE, NULL);
++
++                  if (raw != NULL)
++                    {
++                      GdkPixbuf *oriented = gdk_pixbuf_apply_embedded_orientation (raw);
++                      g_object_unref (raw);
++                      res->fallback_pixbuf = oriented;
++                    }
++                }
++            }
+           }
+       }
+       break;
+@@ -10254,19 +10365,394 @@
+ }
+ 
+ static void
++kanso_standalone_preview_launch_probe (ThunarWindow         *window,
++                                       KansoPreviewProbeJob *job);
++
++static gint
++kanso_standalone_preview_default_split_pos (gint pane_h)
++{
++  const gint min_top = 96;
++  const gint min_bottom = 64;
++  gint       max_top;
++  gint       preferred;
++
++  if (pane_h <= min_top + min_bottom)
++    return MAX (min_top, pane_h / 2);
++
++  max_top = pane_h - min_bottom;
++  preferred = (pane_h * 55) / 100;
++  if (pane_h - preferred < 160 && pane_h > min_top + 160)
++    preferred = pane_h - 160;
++
++  return CLAMP (preferred, min_top, max_top);
++}
++
++static void
++kanso_standalone_preview_apply_split_position (ThunarWindow *window)
++{
++  GtkAllocation alloc;
++  gint          min_top = 96;
++  gint          max_top;
++  gint          target;
++
++  if (window == NULL
++      || window->right_pane == NULL
++      || window->right_pane_details_scroll == NULL
++      || !gtk_widget_get_visible (window->right_pane_details_scroll))
++    return;
++
++  gtk_widget_get_allocation (window->right_pane, &alloc);
++  if (alloc.height < 160)
++    {
++      window->right_pane_split_needs_apply = TRUE;
++      return;
++    }
++
++  max_top = MAX (min_top, alloc.height - 64);
++
++  if (window->right_pane_split_pos >= 0)
++    {
++      target = window->right_pane_split_pos;
++    }
++  else
++    {
++      gint saved = -1;
++      g_object_get (G_OBJECT (window->preferences),
++                    "last-preview-separator-position", &saved,
++                    NULL);
++      if (saved >= 0)
++        target = saved;
++      else
++        target = kanso_standalone_preview_default_split_pos (alloc.height);
++    }
++
++  target = CLAMP (target, min_top, max_top);
++  window->right_pane_split_initialized = TRUE;
++  window->right_pane_split_needs_apply = FALSE;
++
++  if (gtk_paned_get_position (GTK_PANED (window->right_pane)) != target)
++    gtk_paned_set_position (GTK_PANED (window->right_pane), target);
++}
++
++static void
++kanso_standalone_preview_set_details_visible (ThunarWindow *window,
++                                              gboolean      visible)
++{
++  gboolean was_visible;
++
++  if (window == NULL || window->right_pane_details_scroll == NULL)
++    return;
++
++  was_visible = gtk_widget_get_visible (window->right_pane_details_scroll);
++  if (!visible)
++    {
++      if (was_visible && window->right_pane_split_initialized)
++        {
++          GtkAllocation alloc;
++          gtk_widget_get_allocation (window->right_pane, &alloc);
++          if (alloc.height >= 160)
++            window->right_pane_split_pos = gtk_paned_get_position (GTK_PANED (window->right_pane));
++        }
++      gtk_widget_hide (window->right_pane_details_scroll);
++    }
++  else if (!was_visible)
++    {
++      gtk_widget_show (window->right_pane_details_scroll);
++      kanso_standalone_preview_apply_split_position (window);
++    }
++}
++
++static void
++kanso_standalone_preview_save_paned (ThunarWindow *window)
++{
++  gint pos;
++
++  if (window == NULL
++      || window->right_pane == NULL
++      || window->right_pane_details_scroll == NULL
++      || !gtk_widget_get_visible (window->right_pane_details_scroll))
++    return;
++
++  pos = gtk_paned_get_position (GTK_PANED (window->right_pane));
++  if (pos < 0)
++    return;
++
++  window->right_pane_split_pos = pos;
++  window->right_pane_split_initialized = TRUE;
++  window->right_pane_split_needs_apply = FALSE;
++
++  if (!window->chooser)
++    g_object_set (G_OBJECT (window->preferences),
++                  "last-preview-separator-position", pos,
++                  NULL);
++}
++
++static gboolean
++kanso_standalone_preview_paned_button_press (GtkWidget      *paned,
++                                             GdkEventButton *event,
++                                             ThunarWindow   *window)
++{
++  if (window == NULL || event == NULL)
++    return FALSE;
++
++  if (event->button == 1
++      && event->window == gtk_paned_get_handle_window (GTK_PANED (paned)))
++    {
++      if (event->type == GDK_2BUTTON_PRESS)
++        {
++          GtkAllocation alloc;
++          gint          def_pos;
++
++          gtk_widget_get_allocation (paned, &alloc);
++          def_pos = kanso_standalone_preview_default_split_pos (alloc.height);
++
++          window->right_pane_dragging = FALSE;
++          window->right_pane_split_pos = -1;
++          window->right_pane_split_initialized = TRUE;
++          window->right_pane_split_needs_apply = FALSE;
++
++          gtk_paned_set_position (GTK_PANED (paned), def_pos);
++
++          if (!window->chooser)
++            g_object_set (G_OBJECT (window->preferences),
++                          "last-preview-separator-position", -1,
++                          NULL);
++          return TRUE;
++        }
++      else if (event->type == GDK_BUTTON_PRESS)
++        {
++          window->right_pane_dragging = TRUE;
++        }
++    }
++
++  return FALSE;
++}
++
++static gboolean
++kanso_standalone_preview_paned_button_release (GtkWidget      *paned,
++                                               GdkEventButton *event,
++                                               ThunarWindow   *window)
++{
++  if (window != NULL && window->right_pane_dragging && event != NULL && event->button == 1)
++    {
++      window->right_pane_dragging = FALSE;
++      kanso_standalone_preview_save_paned (window);
++    }
++
++  return FALSE;
++}
++
++static gboolean
++kanso_standalone_preview_paned_accept_position (ThunarWindow *window)
++{
++  if (window != NULL)
++    {
++      window->right_pane_dragging = FALSE;
++      kanso_standalone_preview_save_paned (window);
++    }
++
++  return FALSE;
++}
++
++static gboolean
++kanso_standalone_preview_paned_cancel_position (ThunarWindow *window)
++{
++  if (window != NULL)
++    window->right_pane_dragging = FALSE;
++
++  return FALSE;
++}
++
++static void
++kanso_standalone_preview_paned_position_notify (GtkPaned     *paned,
++                                                GParamSpec   *pspec,
++                                                ThunarWindow *window)
++{
++  if (window == NULL || !window->right_pane_dragging)
++    return;
++
++  if (window->right_pane_details_scroll != NULL
++      && gtk_widget_get_visible (window->right_pane_details_scroll))
++    window->right_pane_split_pos = gtk_paned_get_position (paned);
++}
++
++static void
++kanso_standalone_preview_clear_surface (ThunarWindow *window)
++{
++  if (window == NULL)
++    return;
++
++  g_clear_pointer (&window->right_pane_preview_surface, cairo_surface_destroy);
++  window->right_pane_preview_surface_w = 0.0;
++  window->right_pane_preview_surface_h = 0.0;
++  window->right_pane_preview_is_icon = FALSE;
++  window->right_pane_last_max_w = 0;
++  window->right_pane_last_max_h = 0;
++  window->right_pane_last_scale_factor = 0;
++
++  if (window->right_pane_preview_image != NULL)
++    gtk_widget_queue_draw (window->right_pane_preview_image);
++}
++
++static GdkPixbuf *
++kanso_standalone_preview_get_active_pixbuf (ThunarWindow *window)
++{
++  GdkPixbuf *thumb = window->preview_image_pixbuf;
++  GdkPixbuf *fallback = window->right_pane_fallback_pixbuf;
++
++  if (thumb != NULL && fallback != NULL)
++    {
++      gint thumb_max = MAX (gdk_pixbuf_get_width (thumb), gdk_pixbuf_get_height (thumb));
++      gint fallback_max = MAX (gdk_pixbuf_get_width (fallback), gdk_pixbuf_get_height (fallback));
++      return fallback_max > thumb_max ? fallback : thumb;
++    }
++
++  return thumb != NULL ? thumb : fallback;
++}
++
++static gboolean
++kanso_standalone_preview_hires_timeout_cb (gpointer user_data)
++{
++  ThunarWindow         *window = THUNAR_WINDOW (user_data);
++  ThunarFile           *file;
++  const gchar          *mime;
++  gchar                *uri;
++  gchar                *local_path;
++  gboolean              file_size_binary = FALSE;
++  KansoPreviewProbeJob *job;
++
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return G_SOURCE_REMOVE;
++
++  window->right_pane_hires_timeout_id = 0;
++
++  if (window->right_pane_hires_requested
++      || window->right_pane_fallback_pixbuf != NULL
++      || window->right_pane_probe_uri == NULL
++      || window->preview_image_file == NULL)
++    return G_SOURCE_REMOVE;
++
++  file = window->preview_image_file;
++  if (!thunar_file_is_local (file)
++      || kanso_preview_classify_file (file) != KANSO_PREVIEW_CAT_IMAGE)
++    return G_SOURCE_REMOVE;
++
++  mime = thunar_file_get_content_type (file);
++  if (g_strcmp0 (mime, "image/svg+xml") == 0)
++    return G_SOURCE_REMOVE;
++
++  uri = thunar_file_dup_uri (file);
++  if (g_strcmp0 (uri, window->right_pane_probe_uri) != 0)
++    {
++      g_free (uri);
++      return G_SOURCE_REMOVE;
++    }
++
++  local_path = g_file_get_path (thunar_file_get_file (file));
++  if (local_path == NULL)
++    {
++      g_free (uri);
++      return G_SOURCE_REMOVE;
++    }
++
++  g_object_get (G_OBJECT (window->preferences),
++                "misc-file_size_binary", &file_size_binary,
++                NULL);
++
++  window->right_pane_hires_requested = TRUE;
++
++  job = g_new0 (KansoPreviewProbeJob, 1);
++  job->window = window;
++  job->uri = uri;
++  job->path = local_path;
++  job->mime = g_strdup (mime);
++  job->cat = KANSO_PREVIEW_CAT_IMAGE;
++  job->seq = window->right_pane_probe_seq;
++  job->file_size = (goffset) thunar_file_get_size (file);
++  job->show_hidden = window->show_hidden;
++  job->file_size_binary = file_size_binary;
++  job->need_fallback_pixbuf = TRUE;
++
++  kanso_standalone_preview_launch_probe (window, job);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++kanso_standalone_preview_schedule_hires_probe (ThunarWindow *window)
++{
++  if (window == NULL
++      || window->right_pane_hires_requested
++      || window->right_pane_fallback_pixbuf != NULL
++      || window->right_pane_probe_uri == NULL
++      || window->preview_image_file == NULL)
++    return;
++
++  if (window->right_pane_hires_timeout_id != 0)
++    g_source_remove (window->right_pane_hires_timeout_id);
++
++  window->right_pane_hires_timeout_id = g_timeout_add (120,
++                                                       kanso_standalone_preview_hires_timeout_cb,
++                                                       window);
++}
++
++static gboolean
++kanso_standalone_preview_image_draw (GtkWidget    *widget,
++                                     cairo_t      *cr,
++                                     ThunarWindow *window)
++{
++  GtkAllocation alloc;
++  gdouble       surf_w;
++  gdouble       surf_h;
++  gdouble       scale = 1.0;
++  gdouble       draw_w;
++  gdouble       draw_h;
++  gdouble       x;
++  gdouble       y;
++
++  if (window == NULL || window->right_pane_preview_surface == NULL)
++    return FALSE;
++
++  gtk_widget_get_allocation (widget, &alloc);
++  if (alloc.width <= 0 || alloc.height <= 0)
++    return FALSE;
++
++  surf_w = window->right_pane_preview_surface_w;
++  surf_h = window->right_pane_preview_surface_h;
++  if (surf_w <= 0.0 || surf_h <= 0.0)
++    return FALSE;
++
++  if (surf_w > (gdouble) alloc.width || surf_h > (gdouble) alloc.height)
++    scale = MIN ((gdouble) alloc.width / surf_w, (gdouble) alloc.height / surf_h);
++
++  draw_w = surf_w * scale;
++  draw_h = surf_h * scale;
++  x = (gdouble) (gint) MAX (0.0, ((gdouble) alloc.width - draw_w) * 0.5);
++  y = (gdouble) (gint) MAX (0.0, ((gdouble) alloc.height - draw_h) * 0.5);
++
++  cairo_save (cr);
++  cairo_translate (cr, x, y);
++  if (scale < 1.0)
++    cairo_scale (cr, scale, scale);
++  cairo_set_source_surface (cr, window->right_pane_preview_surface, 0.0, 0.0);
++  cairo_paint (cr);
++  cairo_restore (cr);
++
++  return FALSE;
++}
++
++static void
+ kanso_standalone_preview_render_pixbuf (ThunarWindow *window,
+                                         GdkPixbuf    *pixbuf,
+                                         gboolean      force)
+ {
+   GtkAllocation    alloc;
+-  gint             pane_w;
+-  gint             pane_h;
+   gint             max_w;
+   gint             max_h;
+   gint             scale_factor;
+   gint             src_w;
+   gint             src_h;
+   gdouble          fit_scale;
++  gdouble          max_scale;
+   gdouble          scale;
+   gint             dst_w;
+   gint             dst_h;
+@@ -10276,21 +10762,37 @@
+   cairo_surface_t *surface;
+   cairo_t         *cr;
+ 
+-  if (pixbuf == NULL)
++  if (pixbuf == NULL || window->right_pane_preview_image == NULL)
+     return;
+ 
+-  gtk_widget_get_allocation (window->right_pane, &alloc);
+-  pane_w = alloc.width >= 80 ? alloc.width : 276;
+-  pane_h = alloc.height >= 80 ? alloc.height : 600;
+-  max_w = CLAMP (pane_w - 36, 96, 512);
+-  max_h = CLAMP ((pane_h * 45) / 100, 140, 320);
++  gtk_widget_get_allocation (window->right_pane_preview_image, &alloc);
++  if (alloc.width >= 32 && alloc.height >= 32)
++    {
++      max_w = MIN (alloc.width, 4096);
++      max_h = MIN (alloc.height, 4096);
++    }
++  else
++    {
++      GtkAllocation pane_alloc;
++      gint          pane_w;
++      gint          pane_h;
++      gtk_widget_get_allocation (window->right_pane, &pane_alloc);
++      pane_w = pane_alloc.width >= 80 ? pane_alloc.width : 276;
++      pane_h = pane_alloc.height >= 160 ? pane_alloc.height : 600;
++      max_w = CLAMP (pane_w - 28, 64, 4096);
++      max_h = CLAMP (kanso_standalone_preview_default_split_pos (pane_h) - 28, 64, 4096);
++    }
++
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane_preview_image));
+ 
+   if (!force
+-      && ABS (max_w - window->right_pane_last_max_w) < 2
+-      && ABS (max_h - window->right_pane_last_max_h) < 2)
++      && window->right_pane_preview_surface != NULL
++      && !window->right_pane_preview_is_icon
++      && max_w == window->right_pane_last_max_w
++      && max_h == window->right_pane_last_max_h
++      && scale_factor == window->right_pane_last_scale_factor)
+     return;
+ 
+-  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
+   src_w = gdk_pixbuf_get_width (pixbuf);
+   src_h = gdk_pixbuf_get_height (pixbuf);
+   if (src_w <= 0 || src_h <= 0)
+@@ -10298,11 +10800,26 @@
+ 
+   fit_scale = MIN ((gdouble) (max_w * scale_factor) / (gdouble) src_w,
+                    (gdouble) (max_h * scale_factor) / (gdouble) src_h);
+-  /* Do not upscale tiny images past 1:1 logical pixels */
+-  scale = MIN ((gdouble) scale_factor, fit_scale);
++
++  /* Do not upscale images past their 1:1 native logical pixels; when showing a
++   * downscaled thumbnail of a larger original image, allow smooth fill up to
++   * the original image's 1:1 logical pixels and fetch a hi-res decode async. */
++  max_scale = (gdouble) scale_factor;
++  if (window->right_pane_orig_img_w > 0 && window->right_pane_orig_img_h > 0)
++    {
++      gint src_max = MAX (src_w, src_h);
++      gint orig_max = MAX (window->right_pane_orig_img_w, window->right_pane_orig_img_h);
++      if (orig_max > src_max)
++        max_scale = (gdouble) scale_factor * ((gdouble) orig_max / (gdouble) src_max);
++    }
++
++  scale = MIN (max_scale, fit_scale);
+   dst_w = MAX (1, (gint) (src_w * scale + 0.5));
+   dst_h = MAX (1, (gint) (src_h * scale + 0.5));
+ 
++  if (dst_w > src_w || dst_h > src_h)
++    kanso_standalone_preview_schedule_hires_probe (window);
++
+   if (dst_w == src_w && dst_h == src_h)
+     scaled = g_object_ref (pixbuf);
+   else
+@@ -10337,15 +10854,48 @@
+   cairo_destroy (cr);
+ 
+   cairo_surface_set_device_scale (surface, scale_factor, scale_factor);
+-  gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
++  g_clear_pointer (&window->right_pane_preview_surface, cairo_surface_destroy);
++  window->right_pane_preview_surface = surface;
++  window->right_pane_preview_surface_w = logical_w;
++  window->right_pane_preview_surface_h = logical_h;
++  window->right_pane_preview_is_icon = FALSE;
+ 
+-  cairo_surface_destroy (surface);
+   g_object_unref (scaled);
+ 
+   window->right_pane_last_max_w = max_w;
+   window->right_pane_last_max_h = max_h;
++  window->right_pane_last_scale_factor = scale_factor;
+   window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_PIXBUF;
+   gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++  gtk_widget_queue_draw (window->right_pane_preview_image);
++}
++
++static void
++kanso_standalone_preview_set_icon_pixbuf (ThunarWindow *window,
++                                          GdkPixbuf    *icon,
++                                          gint          scale_factor)
++{
++  g_clear_pointer (&window->right_pane_preview_surface, cairo_surface_destroy);
++  window->right_pane_last_max_w = 0;
++  window->right_pane_last_max_h = 0;
++  window->right_pane_last_scale_factor = scale_factor;
++
++  if (icon != NULL)
++    {
++      window->right_pane_preview_surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, gtk_widget_get_window (window->right_pane_preview_image));
++      window->right_pane_preview_surface_w = (gdouble) gdk_pixbuf_get_width (icon) / (gdouble) scale_factor;
++      window->right_pane_preview_surface_h = (gdouble) gdk_pixbuf_get_height (icon) / (gdouble) scale_factor;
++    }
++  else
++    {
++      window->right_pane_preview_surface_w = 0.0;
++      window->right_pane_preview_surface_h = 0.0;
++    }
++
++  window->right_pane_preview_is_icon = TRUE;
++  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
++  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++  gtk_widget_queue_draw (window->right_pane_preview_image);
+ }
+ 
+ static void
+@@ -10357,7 +10907,7 @@
+   GdkPixbuf         *icon;
+   gint               scale_factor;
+ 
+-  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane_preview_image));
+   icon_theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (window)));
+   icon_factory = thunar_icon_factory_get_for_icon_theme (icon_theme);
+   icon = thunar_icon_factory_load_file_icon (icon_factory,
+@@ -10367,21 +10917,12 @@
+                                              scale_factor,
+                                              FALSE,
+                                              gtk_widget_get_style_context (window->right_pane));
+-  if (icon != NULL)
+-    {
+-      cairo_surface_t *surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, gtk_widget_get_window (window->right_pane));
+-      gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
+-      cairo_surface_destroy (surface);
+-      g_object_unref (icon);
+-    }
+-  else
+-    {
+-      gtk_image_set_from_icon_name (GTK_IMAGE (window->right_pane_preview_image), "text-x-generic", GTK_ICON_SIZE_DIALOG);
+-    }
++  if (icon == NULL)
++    icon = gtk_icon_theme_load_icon_for_scale (icon_theme, "text-x-generic", 96, scale_factor, GTK_ICON_LOOKUP_USE_BUILTIN, NULL);
+ 
++  kanso_standalone_preview_set_icon_pixbuf (window, icon, scale_factor);
++  g_clear_object (&icon);
+   g_object_unref (icon_factory);
+-  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
+-  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
+ }
+ 
+ static void
+@@ -10393,7 +10934,7 @@
+   GdkPixbuf                *icon = NULL;
+   guint                     i;
+ 
+-  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane));
++  scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane_preview_image));
+   theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (window)));
+ 
+   for (i = 0; i < G_N_ELEMENTS (candidates); i++)
+@@ -10406,20 +10947,8 @@
+         }
+     }
+ 
+-  if (icon != NULL)
+-    {
+-      cairo_surface_t *surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, gtk_widget_get_window (window->right_pane));
+-      gtk_image_set_from_surface (GTK_IMAGE (window->right_pane_preview_image), surface);
+-      cairo_surface_destroy (surface);
+-      g_object_unref (icon);
+-    }
+-  else
+-    {
+-      gtk_image_set_from_icon_name (GTK_IMAGE (window->right_pane_preview_image), "text-x-generic", GTK_ICON_SIZE_DIALOG);
+-    }
+-
+-  window->right_pane_visual_mode = KANSO_PREVIEW_VISUAL_ICON;
+-  gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "image");
++  kanso_standalone_preview_set_icon_pixbuf (window, icon, scale_factor);
++  g_clear_object (&icon);
+ }
+ 
+ static void
+@@ -10427,9 +10956,7 @@
+ {
+   PangoContext     *pango_ctx;
+   PangoFontMetrics *metrics;
+-  gint              line_h = 18;
+   gint              char_w = 8;
+-  gint              target_h;
+   PangoTabArray    *tabs;
+   gint              i;
+ 
+@@ -10443,24 +10970,12 @@
+   metrics = pango_context_get_metrics (pango_ctx, NULL, NULL);
+   if (metrics != NULL)
+     {
+-      gint px_h = PANGO_PIXELS_CEIL (pango_font_metrics_get_ascent (metrics)
+-                                     + pango_font_metrics_get_descent (metrics));
+       gint px_w = PANGO_PIXELS_CEIL (pango_font_metrics_get_approximate_char_width (metrics));
+-      if (px_h >= 10 && px_h <= 48)
+-        line_h = px_h;
+       if (px_w >= 4 && px_w <= 32)
+         char_w = px_w;
+       pango_font_metrics_unref (metrics);
+     }
+ 
+-  /* 28 visible lines (2x the original 14-line preview) + 20 px top/bottom textview margins */
+-  target_h = line_h * 28 + 20;
+-  if (ABS (target_h - window->right_pane_last_text_max_h) >= 2)
+-    {
+-      window->right_pane_last_text_max_h = target_h;
+-      gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), target_h);
+-    }
+-
+   tabs = pango_tab_array_new (8, TRUE);
+   for (i = 0; i < 8; i++)
+     pango_tab_array_set_tab (tabs, i, PANGO_TAB_LEFT, (i + 1) * char_w * 4);
+@@ -10490,31 +11005,69 @@
+ }
+ 
+ static void
+-kanso_standalone_preview_size_allocate (GtkWidget     *widget,
+-                                        GtkAllocation *allocation,
+-                                        ThunarWindow  *window)
++kanso_standalone_preview_image_size_allocate (GtkWidget     *widget,
++                                              GtkAllocation *allocation,
++                                              ThunarWindow  *window)
+ {
+   GdkPixbuf *pixbuf;
+ 
+   if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
+     return;
+ 
+-  if (window->right_pane_visual_mode == KANSO_PREVIEW_VISUAL_TEXT)
+-    {
+-      kanso_standalone_preview_update_text_height (window);
+-      return;
+-    }
+-
+   if (window->right_pane_visual_mode != KANSO_PREVIEW_VISUAL_PIXBUF)
+     return;
+ 
+-  pixbuf = window->preview_image_pixbuf != NULL ? window->preview_image_pixbuf
+-                                                : window->right_pane_fallback_pixbuf;
++  pixbuf = kanso_standalone_preview_get_active_pixbuf (window);
+   if (pixbuf != NULL)
+     kanso_standalone_preview_render_pixbuf (window, pixbuf, FALSE);
+ }
+ 
+ static void
++kanso_standalone_preview_image_scale_changed (GtkWidget    *widget,
++                                              GParamSpec   *pspec,
++                                              ThunarWindow *window)
++{
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if (window->right_pane_visual_mode == KANSO_PREVIEW_VISUAL_PIXBUF)
++    {
++      GdkPixbuf *pixbuf = kanso_standalone_preview_get_active_pixbuf (window);
++      if (pixbuf != NULL)
++        kanso_standalone_preview_render_pixbuf (window, pixbuf, TRUE);
++    }
++  else if (window->right_pane_visual_mode == KANSO_PREVIEW_VISUAL_ICON && window->view != NULL)
++    {
++      GList *selected = thunar_view_get_selected_files (THUNAR_VIEW (window->view));
++      guint  n_selected = g_list_length (selected);
++      if (n_selected > 1)
++        kanso_standalone_preview_render_multi_icon (window);
++      else if (n_selected == 1)
++        kanso_standalone_preview_render_file_icon (window, THUNAR_FILE (selected->data));
++    }
++}
++
++static void
++kanso_standalone_preview_size_allocate (GtkWidget     *widget,
++                                        GtkAllocation *allocation,
++                                        ThunarWindow  *window)
++{
++  if (window == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  if ((!window->right_pane_split_initialized || window->right_pane_split_needs_apply)
++      && allocation->height >= 160
++      && window->right_pane_details_scroll != NULL
++      && gtk_widget_get_visible (window->right_pane_details_scroll))
++    {
++      kanso_standalone_preview_apply_split_position (window);
++    }
++
++  if (window->right_pane_visual_mode == KANSO_PREVIEW_VISUAL_TEXT)
++    kanso_standalone_preview_update_text_height (window);
++}
++
++static void
+ kanso_standalone_preview_apply_single_meta (ThunarWindow                  *window,
+                                             ThunarFile                    *file,
+                                             KansoPreviewCategory           cat,
+@@ -10844,12 +11397,24 @@
+           kanso_standalone_preview_render_file_icon (window, file);
+         }
+     }
+-  else if (res->cat == KANSO_PREVIEW_CAT_IMAGE && res->fallback_pixbuf != NULL)
++  else if (res->cat == KANSO_PREVIEW_CAT_IMAGE)
+     {
+-      g_clear_object (&window->right_pane_fallback_pixbuf);
+-      window->right_pane_fallback_pixbuf = g_object_ref (res->fallback_pixbuf);
+-      if (window->preview_image_pixbuf == NULL)
+-        kanso_standalone_preview_render_pixbuf (window, window->right_pane_fallback_pixbuf, TRUE);
++      if (res->img_w > 0 && res->img_h > 0)
++        {
++          window->right_pane_orig_img_w = res->img_w;
++          window->right_pane_orig_img_h = res->img_h;
++        }
++      if (res->fallback_pixbuf != NULL)
++        {
++          g_clear_object (&window->right_pane_fallback_pixbuf);
++          window->right_pane_fallback_pixbuf = g_object_ref (res->fallback_pixbuf);
++          window->right_pane_hires_requested = TRUE;
++        }
++      {
++        GdkPixbuf *active = kanso_standalone_preview_get_active_pixbuf (window);
++        if (active != NULL)
++          kanso_standalone_preview_render_pixbuf (window, active, TRUE);
++      }
+     }
+ 
+   kanso_standalone_preview_apply_single_meta (window, file, res->cat, res, 0, 0, res->file_size_binary);
+@@ -10899,6 +11464,8 @@
+     task_job->show_hidden = job->show_hidden;
+     task_job->file_size_binary = job->file_size_binary;
+     task_job->need_fallback_pixbuf = job->need_fallback_pixbuf;
++    task_job->thumb_max_dim = job->thumb_max_dim;
++    task_job->target_px = job->target_px;
+     kanso_standalone_preview_launch_probe (window, task_job);
+   }
+ 
+@@ -10938,11 +11505,13 @@
+       kanso_standalone_preview_cancel_probe (window);
+       g_clear_pointer (&window->right_pane_probe_uri, g_free);
+       g_clear_object (&window->right_pane_fallback_pixbuf);
++      window->right_pane_orig_img_w = 0;
++      window->right_pane_orig_img_h = 0;
++      window->right_pane_hires_requested = FALSE;
+       kanso_standalone_preview_clear_text (window);
+-      gtk_image_clear (GTK_IMAGE (window->right_pane_preview_image));
++      kanso_standalone_preview_clear_surface (window);
+       gtk_stack_set_visible_child_name (GTK_STACK (window->right_pane_preview_stack), "empty");
+-      gtk_widget_set_vexpand (window->right_pane_preview_stack, TRUE);
+-      gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_CENTER);
++      kanso_standalone_preview_set_details_visible (window, FALSE);
+       gtk_widget_hide (window->right_pane_header_box);
+       gtk_widget_hide (window->right_pane_separator);
+       gtk_widget_hide (window->right_pane_grid);
+@@ -10951,9 +11520,7 @@
+       return;
+     }
+ 
+-  /* Switch stack from centered empty state to top-anchored content */
+-  gtk_widget_set_vexpand (window->right_pane_preview_stack, FALSE);
+-  gtk_widget_set_valign (window->right_pane_preview_stack, GTK_ALIGN_START);
++  kanso_standalone_preview_set_details_visible (window, TRUE);
+ 
+   if (n_selected > 1)
+     {
+@@ -10970,6 +11537,9 @@
+       kanso_standalone_preview_cancel_probe (window);
+       g_clear_pointer (&window->right_pane_probe_uri, g_free);
+       g_clear_object (&window->right_pane_fallback_pixbuf);
++      window->right_pane_orig_img_w = 0;
++      window->right_pane_orig_img_h = 0;
++      window->right_pane_hires_requested = FALSE;
+       kanso_standalone_preview_clear_text (window);
+ 
+       for (lp = selected_files; lp != NULL; lp = lp->next)
+@@ -11052,14 +11622,21 @@
+     if (window->right_pane_probe_uri != NULL && g_strcmp0 (window->right_pane_probe_uri, uri) == 0)
+       {
+         g_free (uri);
+-        if (window->preview_image_pixbuf != NULL && cat != KANSO_PREVIEW_CAT_TEXT)
+-          kanso_standalone_preview_render_pixbuf (window, window->preview_image_pixbuf, TRUE);
++        if (cat != KANSO_PREVIEW_CAT_TEXT)
++          {
++            GdkPixbuf *active = kanso_standalone_preview_get_active_pixbuf (window);
++            if (active != NULL)
++              kanso_standalone_preview_render_pixbuf (window, active, TRUE);
++          }
+         return;
+       }
+ 
+     kanso_standalone_preview_cancel_probe (window);
+     g_clear_pointer (&window->right_pane_probe_uri, g_free);
+     g_clear_object (&window->right_pane_fallback_pixbuf);
++    window->right_pane_orig_img_w = 0;
++    window->right_pane_orig_img_h = 0;
++    window->right_pane_hires_requested = FALSE;
+     window->right_pane_probe_uri = uri;
+ 
+     /* Header: filename + clean MIME subtitle */
+@@ -11107,9 +11684,14 @@
+             if (stat (svg_path, &st) == 0 && S_ISREG (st.st_mode) && st.st_size <= (off_t) (2 * 1024 * 1024))
+               {
+                 gdk_pixbuf_get_file_info (svg_path, &sync_img_w, &sync_img_h);
++                if (sync_img_w > 0 && sync_img_h > 0)
++                  {
++                    window->right_pane_orig_img_w = sync_img_w;
++                    window->right_pane_orig_img_h = sync_img_h;
++                  }
+                 if (window->preview_image_pixbuf == NULL)
+                   {
+-                    GdkPixbuf *svg_pix = gdk_pixbuf_new_from_file_at_scale (svg_path, 512, 512, TRUE, NULL);
++                    GdkPixbuf *svg_pix = gdk_pixbuf_new_from_file_at_scale (svg_path, 1024, 1024, TRUE, NULL);
+                     if (svg_pix != NULL)
+                       {
+                         window->right_pane_fallback_pixbuf = svg_pix;
+@@ -11139,6 +11721,9 @@
+         if (local_path != NULL)
+           {
+             KansoPreviewProbeJob *job = g_new0 (KansoPreviewProbeJob, 1);
++            GtkAllocation         preview_alloc;
++            gint                  scale_factor;
++
+             job->window = window;
+             job->uri = g_strdup (uri);
+             job->path = local_path;
+@@ -11150,6 +11735,13 @@
+             job->file_size_binary = file_size_binary;
+             job->need_fallback_pixbuf = (cat == KANSO_PREVIEW_CAT_IMAGE && window->preview_image_pixbuf == NULL);
+ 
++            gtk_widget_get_allocation (window->right_pane_preview_image, &preview_alloc);
++            scale_factor = MAX (1, gtk_widget_get_scale_factor (window->right_pane_preview_image));
++            job->target_px = MAX (preview_alloc.width, preview_alloc.height) * scale_factor;
++            if (window->preview_image_pixbuf != NULL)
++              job->thumb_max_dim = MAX (gdk_pixbuf_get_width (window->preview_image_pixbuf),
++                                        gdk_pixbuf_get_height (window->preview_image_pixbuf));
++
+             if (cat == KANSO_PREVIEW_CAT_VIDEO
+                 || cat == KANSO_PREVIEW_CAT_AUDIO
+                 || cat == KANSO_PREVIEW_CAT_PDF)
+@@ -11178,6 +11770,10 @@
+   kanso_standalone_preview_cancel_probe (window);
+   g_clear_pointer (&window->right_pane_probe_uri, g_free);
+   g_clear_object (&window->right_pane_fallback_pixbuf);
++  window->right_pane_orig_img_w = 0;
++  window->right_pane_orig_img_h = 0;
++  window->right_pane_hires_requested = FALSE;
++  kanso_standalone_preview_clear_surface (window);
+ 
+   if (window->preview_image_file != NULL)
+     {

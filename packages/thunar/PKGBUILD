@@ -109,9 +109,17 @@
 #     cursor feedback, edge auto-scroll, Escape/right-click cancel, Alt+Up/Down
 #     keyboard reordering, animated Move Up/Down, double-click row activation,
 #     resizable Columns dialog, and live model synchronization.
+#   - standalone-preview-resizable-split.patch: turn the right-hand Standalone
+#     preview pane into a vertical GtkPaned with a draggable bottom separator
+#     between the visual preview area (top) and scrollable file details
+#     (bottom), replace the fixed-cap GtkImage with a GtkDrawingArea canvas
+#     that fills the dragged width/height up to native resolution (with async
+#     up-to-2048px hi-res decode when needed), let text previews expand to the
+#     dragged height, support double-click reset, and persist the split
+#     position via last-preview-separator-position (isolated in chooser mode).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.47
+pkgrel=1.48
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -166,6 +174,7 @@ source=(
   'drag-to-search.patch'
   'details-name-column-separator.patch'
   'reorderable-list-dialogs.patch'
+  'standalone-preview-resizable-split.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -202,6 +211,7 @@ sha256sums=(
   '84546b218c1eefb5a03e6ce2236217467554bd9789ebe10426d70b8179a0df80'
   '68c07030c192d3acd0e049dadd646bde102b225596f4fec803e0b86e1f77c694'
   'e32a84f6ead039e6617312cb9c0231f633795240ca648b605ea02e49e39cbb1f'
+  'ae9847d1948cd14f51e62c850efb2035fbf7dc8f21c9f664b445c95a8724b6ba'
   'cad4149b9504bfb4f1121a6a0aa9467d1a84d496d75672bb8df31db6ca93c94e'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -239,6 +249,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/drag-to-search.patch"
   patch -Np1 -i "${srcdir}/details-name-column-separator.patch"
   patch -Np1 -i "${srcdir}/reorderable-list-dialogs.patch"
+  patch -Np1 -i "${srcdir}/standalone-preview-resizable-split.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

@@ -685,13 +685,44 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 /* Kanso standalone right-hand file preview pane (does not affect embedded bottom-left thumbnail) */
 .thunar .kanso-preview-pane,
 .thunar .kanso-preview-pane:backdrop,
-.thunar .kanso-preview-pane > viewport {
+.thunar .kanso-preview-pane > viewport,
+.thunar .kanso-preview-details-scroll,
+.thunar .kanso-preview-details-scroll:backdrop,
+.thunar .kanso-preview-details-scroll > viewport {
     background-color: transparent;
     border: none;
 }
 
+.thunar .kanso-preview-visual-pane {
+    padding: 14px;
+}
+
 .thunar .kanso-preview-container {
     padding: 16px 14px;
+}
+
+.thunar .kanso-preview-details-scroll .kanso-preview-container {
+    padding: 12px 14px 16px 14px;
+}
+
+.thunar paned.kanso-preview-pane > separator,
+.thunar paned.kanso-preview-pane > separator:backdrop {
+    min-height: 1px;
+    margin: -4px 0 -4px 0;
+    padding: 4px 0 4px 0;
+    background-color: transparent;
+    background-image: image(@kanso_border);
+    background-size: 1px 1px;
+    background-repeat: repeat-x;
+    background-position: center;
+}
+
+.thunar paned.kanso-preview-pane > separator:hover {
+    background-image: image(@kanso_border_hi);
+}
+
+.thunar paned.kanso-preview-pane > separator:selected {
+    background-image: image(@kanso_accent);
 }
 
 .thunar .kanso-preview-image {
@@ -704,6 +735,11 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-radius: 8px;
     padding: 0;
     margin-bottom: 14px;
+}
+
+.thunar .kanso-preview-visual-pane .kanso-preview-image,
+.thunar .kanso-preview-visual-pane .kanso-preview-text-card {
+    margin-bottom: 0;
 }
 
 .thunar .kanso-preview-text-scroll,
