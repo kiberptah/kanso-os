@@ -179,11 +179,17 @@ class TestDesignSystem(unittest.TestCase):
         self.assertEqual(overlay[".thunar scrolledwindow.kanso-pane-tab-scroll"]["border-radius"], "9px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab"]["border-radius"], "6px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], "none")
+        self.assertEqual(overlay[".thunar .standard-view:not(:drop(active))"]["border-top-width"], "0")
+        self.assertEqual(overlay[".thunar .standard-view:not(:drop(active))"]["border-top-color"], "transparent")
+        self.assertEqual(
+            overlay[".thunar .standard-view treeview.view header"]["background-color"],
+            "transparent",
+        )
         header_btn = overlay[".thunar .standard-view treeview.view header button"]
         self.assertEqual(header_btn["min-height"], "24px")
         self.assertEqual(header_btn["font-size"], "0.9rem")
         self.assertEqual(header_btn["font-weight"], "500")
-        self.assertEqual(header_btn["background-color"], "@kanso_bg_recessed")
+        self.assertEqual(header_btn["background-color"], "transparent")
         self.assertEqual(
             overlay[".thunar .standard-view treeview.view header button:active"]["background-color"],
             "@kanso_pressed",

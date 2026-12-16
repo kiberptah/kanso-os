@@ -1,0 +1,1 @@
+Remove the remaining top border above Thunar's `.standard-view` in single-tab windows and file choosers, and switch the Details view column header (`Name`, `Size`, `Type`, `Date Modified`) to a transparent background so it blends seamlessly with the default Acrylic window surface while keeping its 1 px bottom hairline and hover/active states.

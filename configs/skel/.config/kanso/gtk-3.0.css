@@ -225,7 +225,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     background-color: transparent;
 }
 
-/* Remove the horizontal top border above Thunar's Places/Tree sidebar while keeping the file view's separate top line */
+/* Remove the horizontal top border above Thunar's Places/Tree sidebar */
 .thunar .sidebar,
 .thunar .sidebar:backdrop,
 .thunar .shortcuts-pane,
@@ -235,12 +235,9 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-top-color: transparent;
 }
 
-/* Match the file view top border to @kanso_border and omit it when the tab bar is shown above the view */
-.thunar .standard-view:not(:drop(active)) {
-    border-top-color: @kanso_border;
-}
-
-.thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {
+/* Omit the file view top border in both single-tab and multi-tab panes so the Details header sits seamlessly under the toolbar or tab bar */
+.thunar .standard-view:not(:drop(active)),
+.thunar .standard-view:backdrop:not(:drop(active)) {
     border-top-width: 0;
     border-top-style: none;
     border-top-color: transparent;
@@ -760,9 +757,9 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_fg;
 }
 
-/* Thunar Details view sortable column headers: Kanso UI recessed band, 24 px height, 0.9 rem medium type, and active sort state */
+/* Thunar Details view sortable column headers: seamless Acrylic window background, 24 px height, 0.9 rem medium type, and active sort state */
 .thunar .standard-view treeview.view header {
-    background-color: @kanso_bg_recessed;
+    background-color: transparent;
     border: none;
 }
 
@@ -773,7 +770,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border: none;
     border-bottom: 1px solid @kanso_border;
     border-radius: 0;
-    background-color: @kanso_bg_recessed;
+    background-color: transparent;
     background-image: none;
     box-shadow: none;
     text-shadow: none;

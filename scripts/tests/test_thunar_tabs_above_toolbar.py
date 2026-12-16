@@ -58,9 +58,8 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
         for snippet in (
             ".thunar .sidebar,\n.thunar .sidebar:backdrop,\n.thunar .shortcuts-pane,\n.thunar .shortcuts-pane:backdrop {",
             "border-top-width: 0;",
-            ".thunar .standard-view:not(:drop(active)) {",
-            "border-top-color: @kanso_border;",
-            ".thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {",
+            ".thunar .standard-view:not(:drop(active)),\n.thunar .standard-view:backdrop:not(:drop(active)) {",
+            "border-top-color: transparent;",
             "@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);",
             ".thunar .kanso-pane-tab-bar {",
             "padding: 4px 6px;",

@@ -361,11 +361,11 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn(".thunar .shortcuts-pane treeview.view:hover:not(:drop(active))", gtk3_css)
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
-        # Thunar Places/Tree sidebar omits its top horizontal border while keeping the file view's separate top line
+        # Thunar Places/Tree sidebar and file view omit their top horizontal border in both 1-tab and multi-tab panes
         self.assertIn(".thunar .shortcuts-pane:backdrop {", gtk3_css)
         self.assertIn("border-top-width: 0;", gtk3_css)
-        self.assertIn(".thunar .standard-view:not(:drop(active)) {", gtk3_css)
-        self.assertIn(".thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {", gtk3_css)
+        self.assertIn(".thunar .standard-view:not(:drop(active)),", gtk3_css)
+        self.assertIn(".thunar .standard-view:backdrop:not(:drop(active)) {", gtk3_css)
         # Global GTK3 dialog tabs keep Kanso UI flat-tint + 2px accent-underline style
         self.assertIn("notebook > header.top {", gtk3_css)
         self.assertIn("border-radius: 10px 10px 0 0;", gtk3_css)
