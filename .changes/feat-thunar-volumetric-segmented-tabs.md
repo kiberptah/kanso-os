@@ -1,0 +1,1 @@
+- Restyled Thunar pane tabs (`.thunar .kanso-pane-tab-bar` / `.kanso-pane-tab` and `.thunar notebook > header.top` fallback) in `configs/skel/.config/kanso/gtk-3.0.css` to try Kanso UI's volumetric raised-keycap-in-recessed-well `Segmented` look while keeping global GTK3 dialog tabs (`notebook > header.top`) on the flat-tint + accent-underline style.

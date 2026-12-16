@@ -366,13 +366,21 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-top-width: 0;", gtk3_css)
         self.assertIn(".thunar .standard-view:not(:drop(active)) {", gtk3_css)
         self.assertIn(".thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {", gtk3_css)
-        # Thunar tabs match global Kanso UI flat-tint + 2px accent-underline tab style
+        # Global GTK3 dialog tabs keep Kanso UI flat-tint + 2px accent-underline style
         self.assertIn("notebook > header.top {", gtk3_css)
-        self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
-        self.assertIn("min-height: 30px;", gtk3_css)
         self.assertIn("border-radius: 10px 10px 0 0;", gtk3_css)
         self.assertIn("background-color: @kanso_accent_subtle;", gtk3_css)
         self.assertIn("box-shadow: inset 0 -2px @kanso_accent;", gtk3_css)
+        # Thunar pane tabs use Kanso UI volumetric raised-keycap-in-recessed-well segmented style
+        self.assertIn(".thunar scrolledwindow.kanso-pane-tab-scroll {", gtk3_css)
+        self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
+        self.assertIn("min-height: 26px;", gtk3_css)
+        self.assertIn("border-radius: 9px;", gtk3_css)
+        self.assertIn("background-color: @kanso_tab_key_face;", gtk3_css)
+        self.assertIn(
+            "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @kanso_tab_key_lip, 0 2px 3px alpha(black, 0.32);",
+            gtk3_css,
+        )
         self.assertIn(".thunar notebook > header > tabs > tab button.flat {", gtk3_css)
         # Thunar edited path / toolbar entry matches Kanso UI recessed .ku-entry text field style
         self.assertIn(".thunar toolbar entry,", gtk3_css)
