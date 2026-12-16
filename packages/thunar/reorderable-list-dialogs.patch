@@ -1,0 +1,3266 @@
+--- a/thunar/Makefile.in
++++ b/thunar/Makefile.in
+@@ -227,7 +227,7 @@
+ 	thunar-thunar-tree-view-model.$(OBJEXT) \
+ 	thunar-thunar-user.$(OBJEXT) thunar-thunar-util.$(OBJEXT) \
+ 	thunar-thunar-view.$(OBJEXT) thunar-thunar-window.$(OBJEXT)
+-thunar_OBJECTS = $(am_thunar_OBJECTS) thunar-kanso-chooser.o thunar-kanso-portal.o
++thunar_OBJECTS = $(am_thunar_OBJECTS) thunar-kanso-chooser.o thunar-kanso-portal.o thunar-kanso-reorder-list.o
+ am__DEPENDENCIES_1 =
+ @HAVE_GIO_UNIX_TRUE@am__DEPENDENCIES_2 = $(am__DEPENDENCIES_1)
+ AM_V_lt = $(am__v_lt_@AM_V@)
+@@ -1266,6 +1266,9 @@
+ @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+ @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(thunar_CFLAGS) $(CFLAGS) -c -o thunar-thunar-resources.obj `if test -f 'thunar-resources.c'; then $(CYGPATH_W) 'thunar-resources.c'; else $(CYGPATH_W) '$(srcdir)/thunar-resources.c'; fi`
+ 
++thunar-kanso-reorder-list.o: kanso-reorder-list.c kanso-reorder-list.h
++	$(AM_V_CC)$(COMPILE) $(thunar_CFLAGS) -c -o $@ $<
++
+ thunar-kanso-%.o: kanso-%.c kanso-portal.h
+ 	$(AM_V_CC)$(COMPILE) $(thunar_CFLAGS) -c -o $@ $<
+ 
+--- a/thunar/thunar-toolbar-editor.c
++++ b/thunar/thunar-toolbar-editor.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ #endif
+ 
++#include "thunar/kanso-reorder-list.h"
+ #include "thunar/thunar-abstract-dialog.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-dialogs.h"
+@@ -35,31 +36,6 @@
+ 
+ 
+ 
+-#define TOOLBAR_EDITOR_DRAG_THRESHOLD    5.0
+-#define TOOLBAR_EDITOR_SWAP_HYSTERESIS   1.5
+-#define TOOLBAR_EDITOR_SPRING_OMEGA      30.0
+-#define TOOLBAR_EDITOR_CATCHUP_RATE      48.0
+-#define TOOLBAR_EDITOR_SCROLL_EDGE       40.0
+-#define TOOLBAR_EDITOR_SCROLL_MAX_SPEED  480.0
+-
+-
+-
+-typedef struct _ToolbarEditorAnimItem
+-{
+-  GtkWidget *row;
+-  gdouble    cur_y;
+-  gdouble    vel_y;
+-  gdouble    target_y;
+-} ToolbarEditorAnimItem;
+-
+-typedef struct _ToolbarEditorDragSlot
+-{
+-  GtkWidget     *row;
+-  GtkAllocation  alloc;
+-} ToolbarEditorDragSlot;
+-
+-
+-
+ static void
+ thunar_toolbar_editor_dispose (GObject *object);
+ static void
+@@ -74,6 +50,16 @@
+ thunar_toolbar_editor_move_toolbar_item_for_all_windows (gint old_index,
+                                                          gint new_index);
+ static void
++thunar_toolbar_editor_on_live_move (KansoReorderList *controller,
++                                    gint              old_index,
++                                    gint              new_index,
++                                    gpointer          user_data);
++static void
++thunar_toolbar_editor_on_state_changed (KansoReorderList *controller,
++                                        gint              current_index,
++                                        gint              n_rows,
++                                        gpointer          user_data);
++static void
+ thunar_toolbar_editor_move_down (ThunarToolbarEditor *toolbar_editor,
+                                  GtkWidget           *button);
+ static void
+@@ -83,6 +69,10 @@
+ thunar_toolbar_editor_row_toggled (GtkToggleButton     *toggle,
+                                    ThunarToolbarEditor *toolbar_editor);
+ static void
++thunar_toolbar_editor_row_activated (GtkListBox          *list_box,
++                                     GtkListBoxRow       *row,
++                                     ThunarToolbarEditor *toolbar_editor);
++static void
+ thunar_toolbar_editor_update_buttons (ThunarToolbarEditor *toolbar_editor);
+ static void
+ thunar_toolbar_editor_use_defaults (ThunarToolbarEditor *toolbar_editor,
+@@ -93,47 +83,6 @@
+ thunar_toolbar_editor_save_model (ThunarToolbarEditor *toolbar_editor);
+ static void
+ thunar_toolbar_editor_populate_model (ThunarToolbarEditor *toolbar_editor);
+-static void
+-thunar_toolbar_editor_anim_stop (ThunarToolbarEditor *toolbar_editor);
+-static void
+-thunar_toolbar_editor_anim_ensure_tick (ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_drag_snapshot (ThunarToolbarEditor *toolbar_editor);
+-static void
+-thunar_toolbar_editor_drag_recompute_targets (ThunarToolbarEditor *toolbar_editor);
+-static void
+-thunar_toolbar_editor_drag_finish (ThunarToolbarEditor *toolbar_editor,
+-                                   gboolean             commit);
+-static void
+-thunar_toolbar_editor_drag_cancel (ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_list_draw_cb (GtkWidget           *list_box,
+-                                    cairo_t             *cr,
+-                                    ThunarToolbarEditor *toolbar_editor);
+-static void
+-thunar_toolbar_editor_list_alloc_cb (GtkWidget           *list_box,
+-                                     GdkRectangle        *alloc,
+-                                     ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_list_press_cb (GtkWidget           *list_box,
+-                                     GdkEventButton      *ev,
+-                                     ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_list_motion_cb (GtkWidget           *list_box,
+-                                      GdkEventMotion      *ev,
+-                                      ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_list_release_cb (GtkWidget           *list_box,
+-                                       GdkEventButton      *ev,
+-                                       ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_list_grab_broken_cb (GtkWidget           *list_box,
+-                                           GdkEventGrabBroken  *ev,
+-                                           ThunarToolbarEditor *toolbar_editor);
+-static gboolean
+-thunar_toolbar_editor_key_press_cb (GtkWidget           *dialog,
+-                                    GdkEventKey         *ev,
+-                                    ThunarToolbarEditor *toolbar_editor);
+ 
+ 
+ 
+@@ -151,32 +100,13 @@
+   /* Used to get information about the toolbar items, it is used as a reference. All the toolbars are changed, not just this one. */
+   GtkWidget *toolbar;
+ 
+-  GtkWidget *swin;
+-  GtkWidget *list_box;
+-  GtkWidget *up_button;
+-  GtkWidget *down_button;
++  GtkWidget        *swin;
++  GtkWidget        *list_box;
++  GtkWidget        *up_button;
++  GtkWidget        *down_button;
++  KansoReorderList *reorder_list;
+ 
+   gboolean saved;
+-
+-  /* Direct pointer drag-and-drop & spring animation state */
+-  GtkWidget  *press_row;
+-  gdouble     press_y;
+-  gboolean    drag_active;
+-  GtkWidget  *drag_row;
+-  gint        drag_orig_idx;
+-  gint        drag_target_idx;
+-  gint        drag_live_idx;
+-  gdouble     drag_grab_y;
+-  gdouble     drag_cursor_y;
+-  gdouble     drag_catchup_y;
+-  gdouble     drag_min_y;
+-  gdouble     drag_max_y;
+-  gdouble     drag_gap;
+-  GArray     *drag_slots;
+-  GHashTable *anim_items;
+-  GtkWidget  *top_child;
+-  guint       anim_tick_id;
+-  gint64      anim_last_time;
+ };
+ 
+ 
+@@ -200,6 +130,12 @@
+ static void
+ thunar_toolbar_editor_init (ThunarToolbarEditor *toolbar_editor)
+ {
++  static const KansoReorderListCallbacks reorder_callbacks = {
++    .on_live_move = thunar_toolbar_editor_on_live_move,
++    .on_commit = NULL,
++    .on_state_changed = thunar_toolbar_editor_on_state_changed,
++  };
++
+   GtkWidget *button;
+   GtkWidget *image;
+   GtkWidget *label;
+@@ -218,9 +154,6 @@
+   gtk_window_set_resizable (GTK_WINDOW (toolbar_editor), TRUE);
+   gtk_window_set_title (GTK_WINDOW (toolbar_editor), _("Configure the Toolbar"));
+ 
+-  g_signal_connect (G_OBJECT (toolbar_editor), "key-press-event",
+-                    G_CALLBACK (thunar_toolbar_editor_key_press_cb), toolbar_editor);
+-
+   /* add the "Help" button */
+   button = gtk_button_new_with_mnemonic (_("_Help"));
+   g_signal_connect_swapped (G_OBJECT (button), "clicked", G_CALLBACK (thunar_toolbar_editor_help_clicked), toolbar_editor);
+@@ -256,32 +189,23 @@
+   gtk_box_pack_start (GTK_BOX (hbox), toolbar_editor->swin, TRUE, TRUE, 0);
+   gtk_widget_show (toolbar_editor->swin);
+ 
+-  /* create the list box with live drag-and-drop reordering */
++  /* create the list box with shared live drag-and-drop reordering */
+   toolbar_editor->list_box = gtk_list_box_new ();
+   gtk_list_box_set_selection_mode (GTK_LIST_BOX (toolbar_editor->list_box), GTK_SELECTION_SINGLE);
+   gtk_list_box_set_activate_on_single_click (GTK_LIST_BOX (toolbar_editor->list_box), FALSE);
+-  gtk_widget_add_events (toolbar_editor->list_box,
+-                         GDK_BUTTON_PRESS_MASK
+-                         | GDK_BUTTON_RELEASE_MASK
+-                         | GDK_POINTER_MOTION_MASK
+-                         | GDK_BUTTON1_MOTION_MASK);
+-  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "draw",
+-                    G_CALLBACK (thunar_toolbar_editor_list_draw_cb), toolbar_editor);
+-  g_signal_connect_after (G_OBJECT (toolbar_editor->list_box), "size-allocate",
+-                          G_CALLBACK (thunar_toolbar_editor_list_alloc_cb), toolbar_editor);
+-  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "button-press-event",
+-                    G_CALLBACK (thunar_toolbar_editor_list_press_cb), toolbar_editor);
+-  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "motion-notify-event",
+-                    G_CALLBACK (thunar_toolbar_editor_list_motion_cb), toolbar_editor);
+-  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "button-release-event",
+-                    G_CALLBACK (thunar_toolbar_editor_list_release_cb), toolbar_editor);
+-  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "grab-broken-event",
+-                    G_CALLBACK (thunar_toolbar_editor_list_grab_broken_cb), toolbar_editor);
+   g_signal_connect_swapped (G_OBJECT (toolbar_editor->list_box), "row-selected",
+                             G_CALLBACK (thunar_toolbar_editor_update_buttons), toolbar_editor);
++  g_signal_connect (G_OBJECT (toolbar_editor->list_box), "row-activated",
++                    G_CALLBACK (thunar_toolbar_editor_row_activated), toolbar_editor);
+   gtk_container_add (GTK_CONTAINER (toolbar_editor->swin), toolbar_editor->list_box);
+   gtk_widget_show (toolbar_editor->list_box);
+ 
++  toolbar_editor->reorder_list = kanso_reorder_list_attach (GTK_WIDGET (toolbar_editor),
++                                                            toolbar_editor->swin,
++                                                            toolbar_editor->list_box,
++                                                            &reorder_callbacks,
++                                                            toolbar_editor);
++
+   /* Create the buttons vbox container */
+   vbox_buttons = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+   gtk_box_pack_start (GTK_BOX (hbox), vbox_buttons, FALSE, FALSE, 0);
+@@ -346,13 +270,12 @@
+ {
+   ThunarToolbarEditor *toolbar_editor = THUNAR_TOOLBAR_EDITOR (object);
+ 
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_finish (toolbar_editor, TRUE);
+-
+-  thunar_toolbar_editor_anim_stop (toolbar_editor);
+-  toolbar_editor->press_row = NULL;
+-  toolbar_editor->drag_row = NULL;
+-  g_clear_pointer (&toolbar_editor->drag_slots, g_array_unref);
++  if (toolbar_editor->reorder_list != NULL)
++    {
++      if (kanso_reorder_list_is_dragging (toolbar_editor->reorder_list))
++        kanso_reorder_list_finish_drag (toolbar_editor->reorder_list, TRUE);
++      g_clear_pointer (&toolbar_editor->reorder_list, kanso_reorder_list_destroy);
++    }
+ 
+   if (!toolbar_editor->saved && toolbar_editor->list_box != NULL)
+     {
+@@ -360,6 +283,12 @@
+       thunar_toolbar_editor_save_model (toolbar_editor);
+     }
+ 
++  if (toolbar_editor->list_box != NULL)
++    {
++      g_signal_handlers_disconnect_by_data (G_OBJECT (toolbar_editor->list_box), toolbar_editor);
++      toolbar_editor->list_box = NULL;
++    }
++
+   (*G_OBJECT_CLASS (thunar_toolbar_editor_parent_class)->dispose) (object);
+ }
+ 
+@@ -370,9 +299,6 @@
+ {
+   ThunarToolbarEditor *toolbar_editor = THUNAR_TOOLBAR_EDITOR (object);
+ 
+-  g_clear_pointer (&toolbar_editor->drag_slots, g_array_unref);
+-  g_clear_pointer (&toolbar_editor->anim_items, g_hash_table_destroy);
+-
+   /* release our reference on the preferences */
+   if (toolbar_editor->preferences != NULL)
+     {
+@@ -385,864 +311,6 @@
+ 
+ 
+ 
+-static gdouble
+-thunar_toolbar_editor_exp_neg (gdouble u)
+-{
+-  gdouble t, p;
+-
+-  if (u <= 0.0)
+-    return 1.0;
+-  if (u >= 20.0)
+-    return 0.0;
+-
+-  /* Range-reduce u -> u/8 so t <= 0.3 for clamped dt <= 0.05s */
+-  t = u * 0.125;
+-  p = 1.0 - t * (1.0 - t * (0.5 - t * ((1.0 / 6.0) - t * ((1.0 / 24.0) - t * (1.0 / 120.0)))));
+-  if (p < 0.0)
+-    p = 0.0;
+-  p *= p;
+-  p *= p;
+-  p *= p;
+-  return p;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_spring_step (gdouble *pos,
+-                                   gdouble *vel,
+-                                   gdouble  target,
+-                                   gdouble  omega,
+-                                   gdouble  dt)
+-{
+-  gdouble x0 = *pos - target;
+-  gdouble v0 = *vel;
+-  gdouble decay = thunar_toolbar_editor_exp_neg (omega * dt);
+-  gdouble coeff = v0 + omega * x0;
+-
+-  *pos = target + (x0 + coeff * dt) * decay;
+-  *vel = (v0 - omega * coeff * dt) * decay;
+-}
+-
+-
+-
+-static ToolbarEditorAnimItem *
+-thunar_toolbar_editor_anim_get_or_create (ThunarToolbarEditor *toolbar_editor,
+-                                          GtkWidget           *row,
+-                                          gdouble              init_y)
+-{
+-  ToolbarEditorAnimItem *item;
+-
+-  if (toolbar_editor->anim_items == NULL)
+-    toolbar_editor->anim_items = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_free);
+-
+-  item = g_hash_table_lookup (toolbar_editor->anim_items, row);
+-  if (item == NULL)
+-    {
+-      item = g_new0 (ToolbarEditorAnimItem, 1);
+-      item->row = row;
+-      item->cur_y = init_y;
+-      item->target_y = init_y;
+-      g_hash_table_insert (toolbar_editor->anim_items, row, item);
+-    }
+-
+-  return item;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_anim_stop (ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (toolbar_editor->anim_tick_id != 0)
+-    {
+-      if (toolbar_editor->list_box != NULL)
+-        gtk_widget_remove_tick_callback (toolbar_editor->list_box, toolbar_editor->anim_tick_id);
+-      toolbar_editor->anim_tick_id = 0;
+-    }
+-  toolbar_editor->anim_last_time = 0;
+-  toolbar_editor->top_child = NULL;
+-  if (toolbar_editor->anim_items != NULL)
+-    g_hash_table_remove_all (toolbar_editor->anim_items);
+-}
+-
+-
+-
+-static gdouble
+-thunar_toolbar_editor_drag_want_y (ThunarToolbarEditor *toolbar_editor)
+-{
+-  gdouble raw_y = toolbar_editor->drag_cursor_y - toolbar_editor->drag_grab_y;
+-  return CLAMP (raw_y, toolbar_editor->drag_min_y, toolbar_editor->drag_max_y);
+-}
+-
+-
+-
+-static gdouble
+-thunar_toolbar_editor_drag_slot_y (ThunarToolbarEditor *toolbar_editor,
+-                                   gint                 slot_idx)
+-{
+-  gint    n, i, seen = 0;
+-  gdouble pos;
+-
+-  n = (gint) toolbar_editor->drag_slots->len;
+-  slot_idx = CLAMP (slot_idx, 0, n - 1);
+-  pos = toolbar_editor->drag_min_y;
+-
+-  for (i = 0; i < n && seen < slot_idx; i++)
+-    {
+-      ToolbarEditorDragSlot *s;
+-
+-      if (i == toolbar_editor->drag_orig_idx)
+-        continue;
+-      s = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, i);
+-      pos += (gdouble) s->alloc.height + toolbar_editor->drag_gap;
+-      seen++;
+-    }
+-
+-  return pos;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_anim_tick_cb (GtkWidget     *widget,
+-                                    GdkFrameClock *clock,
+-                                    gpointer       user_data)
+-{
+-  ThunarToolbarEditor *toolbar_editor = THUNAR_TOOLBAR_EDITOR (user_data);
+-  GHashTableIter       iter;
+-  gpointer             key, val;
+-  gint64               now;
+-  gdouble              dt;
+-  gboolean             moving = FALSE;
+-
+-  now = clock != NULL ? gdk_frame_clock_get_frame_time (clock) : g_get_monotonic_time ();
+-  if (toolbar_editor->anim_last_time <= 0)
+-    dt = 1.0 / 60.0;
+-  else
+-    dt = (gdouble) (now - toolbar_editor->anim_last_time) / 1000000.0;
+-  dt = CLAMP (dt, 0.001, 0.050);
+-  toolbar_editor->anim_last_time = now;
+-
+-  /* Smooth edge auto-scroll inside the scrolled window while dragging */
+-  if (toolbar_editor->drag_active && toolbar_editor->swin != NULL)
+-    {
+-      GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (toolbar_editor->swin));
+-      if (vadj != NULL)
+-        {
+-          gdouble v_val = gtk_adjustment_get_value (vadj);
+-          gdouble v_page = gtk_adjustment_get_page_size (vadj);
+-          gdouble v_upper = gtk_adjustment_get_upper (vadj);
+-          gdouble max_scroll = MAX (0.0, v_upper - v_page);
+-          gdouble view_y = toolbar_editor->drag_cursor_y - v_val;
+-          gdouble speed = 0.0;
+-
+-          if (view_y < TOOLBAR_EDITOR_SCROLL_EDGE && v_val > 0.0)
+-            {
+-              gdouble factor = CLAMP ((TOOLBAR_EDITOR_SCROLL_EDGE - view_y) / TOOLBAR_EDITOR_SCROLL_EDGE, 0.0, 1.0);
+-              speed = -TOOLBAR_EDITOR_SCROLL_MAX_SPEED * factor * factor;
+-            }
+-          else if (view_y > v_page - TOOLBAR_EDITOR_SCROLL_EDGE && v_val < max_scroll)
+-            {
+-              gdouble factor = CLAMP ((view_y - (v_page - TOOLBAR_EDITOR_SCROLL_EDGE)) / TOOLBAR_EDITOR_SCROLL_EDGE, 0.0, 1.0);
+-              speed = TOOLBAR_EDITOR_SCROLL_MAX_SPEED * factor * factor;
+-            }
+-
+-          if (speed != 0.0)
+-            {
+-              gdouble new_val = CLAMP (v_val + speed * dt, 0.0, max_scroll);
+-              gdouble delta = new_val - v_val;
+-              if (ABS (delta) > 0.01)
+-                {
+-                  gtk_adjustment_set_value (vadj, new_val);
+-                  toolbar_editor->drag_cursor_y += delta;
+-                  thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-                  moving = TRUE;
+-                }
+-            }
+-        }
+-    }
+-
+-  if (toolbar_editor->drag_active && toolbar_editor->drag_slots != NULL && toolbar_editor->drag_row != NULL)
+-    {
+-      ToolbarEditorAnimItem *drag_item;
+-      gdouble                want_y;
+-
+-      if (ABS (toolbar_editor->drag_catchup_y) > 0.05)
+-        {
+-          toolbar_editor->drag_catchup_y *= thunar_toolbar_editor_exp_neg (TOOLBAR_EDITOR_CATCHUP_RATE * dt);
+-          if (ABS (toolbar_editor->drag_catchup_y) < 0.05)
+-            toolbar_editor->drag_catchup_y = 0.0;
+-          moving = TRUE;
+-        }
+-
+-      want_y = thunar_toolbar_editor_drag_want_y (toolbar_editor);
+-      drag_item = toolbar_editor->anim_items != NULL
+-                    ? g_hash_table_lookup (toolbar_editor->anim_items, toolbar_editor->drag_row)
+-                    : NULL;
+-      if (drag_item != NULL)
+-        {
+-          drag_item->target_y = want_y;
+-          drag_item->cur_y = CLAMP (want_y + toolbar_editor->drag_catchup_y,
+-                                    toolbar_editor->drag_min_y,
+-                                    toolbar_editor->drag_max_y);
+-        }
+-    }
+-
+-  if (toolbar_editor->anim_items != NULL)
+-    {
+-      g_hash_table_iter_init (&iter, toolbar_editor->anim_items);
+-      while (g_hash_table_iter_next (&iter, &key, &val))
+-        {
+-          ToolbarEditorAnimItem *item = val;
+-
+-          if (toolbar_editor->drag_active && item->row == toolbar_editor->drag_row)
+-            continue;
+-
+-          thunar_toolbar_editor_spring_step (&item->cur_y, &item->vel_y, item->target_y,
+-                                             TOOLBAR_EDITOR_SPRING_OMEGA, dt);
+-
+-          if (ABS (item->cur_y - item->target_y) < 0.25 && ABS (item->vel_y) < 2.0)
+-            {
+-              item->cur_y = item->target_y;
+-              item->vel_y = 0.0;
+-            }
+-          else
+-            moving = TRUE;
+-        }
+-    }
+-
+-  gtk_widget_queue_draw (widget);
+-
+-  if (!moving)
+-    {
+-      toolbar_editor->anim_tick_id = 0;
+-      toolbar_editor->anim_last_time = 0;
+-      if (!toolbar_editor->drag_active)
+-        {
+-          toolbar_editor->top_child = NULL;
+-          if (toolbar_editor->anim_items != NULL)
+-            g_hash_table_remove_all (toolbar_editor->anim_items);
+-        }
+-      return G_SOURCE_REMOVE;
+-    }
+-
+-  return G_SOURCE_CONTINUE;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_anim_ensure_tick (ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (toolbar_editor->anim_tick_id == 0
+-      && toolbar_editor->list_box != NULL
+-      && gtk_widget_get_mapped (toolbar_editor->list_box))
+-    {
+-      toolbar_editor->anim_last_time = 0;
+-      toolbar_editor->anim_tick_id = gtk_widget_add_tick_callback (toolbar_editor->list_box,
+-                                                                   thunar_toolbar_editor_anim_tick_cb,
+-                                                                   toolbar_editor,
+-                                                                   NULL);
+-    }
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_draw_row (GtkWidget           *list_box,
+-                                GtkWidget           *row,
+-                                ThunarToolbarEditor *toolbar_editor,
+-                                cairo_t             *cr,
+-                                gboolean             is_top)
+-{
+-  ToolbarEditorAnimItem *item;
+-  GtkAllocation          alloc;
+-
+-  if (!gtk_widget_get_visible (row))
+-    return;
+-
+-  item = toolbar_editor->anim_items != NULL
+-           ? g_hash_table_lookup (toolbar_editor->anim_items, row)
+-           : NULL;
+-  gtk_widget_get_allocation (row, &alloc);
+-
+-  if (item != NULL || is_top)
+-    {
+-      gdouble dy = item != NULL ? (item->cur_y - (gdouble) alloc.y) : 0.0;
+-
+-      cairo_save (cr);
+-      cairo_translate (cr, 0.0, dy);
+-
+-      if (is_top)
+-        {
+-          GtkStyleContext *list_ctx = gtk_widget_get_style_context (list_box);
+-          gtk_render_background (list_ctx, cr, alloc.x, alloc.y, alloc.width, alloc.height);
+-        }
+-
+-      gtk_container_propagate_draw (GTK_CONTAINER (list_box), row, cr);
+-
+-      if (is_top && toolbar_editor->drag_active)
+-        {
+-          cairo_set_source_rgba (cr, 0.0, 0.0, 0.0, 0.18);
+-          cairo_set_line_width (cr, 1.0);
+-          cairo_move_to (cr, alloc.x, alloc.y + 0.5);
+-          cairo_line_to (cr, alloc.x + alloc.width, alloc.y + 0.5);
+-          cairo_move_to (cr, alloc.x, alloc.y + alloc.height - 0.5);
+-          cairo_line_to (cr, alloc.x + alloc.width, alloc.y + alloc.height - 0.5);
+-          cairo_stroke (cr);
+-        }
+-
+-      cairo_restore (cr);
+-    }
+-  else
+-    gtk_container_propagate_draw (GTK_CONTAINER (list_box), row, cr);
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_list_draw_cb (GtkWidget           *list_box,
+-                                    cairo_t             *cr,
+-                                    ThunarToolbarEditor *toolbar_editor)
+-{
+-  GtkStyleContext *ctx;
+-  GList           *children;
+-  gboolean         draw_top = FALSE;
+-
+-  if (!toolbar_editor->drag_active
+-      && (toolbar_editor->anim_items == NULL || g_hash_table_size (toolbar_editor->anim_items) == 0))
+-    return FALSE;
+-
+-  ctx = gtk_widget_get_style_context (list_box);
+-  gtk_render_background (ctx, cr, 0, 0,
+-                         gtk_widget_get_allocated_width (list_box),
+-                         gtk_widget_get_allocated_height (list_box));
+-  gtk_render_frame (ctx, cr, 0, 0,
+-                    gtk_widget_get_allocated_width (list_box),
+-                    gtk_widget_get_allocated_height (list_box));
+-
+-  children = gtk_container_get_children (GTK_CONTAINER (list_box));
+-  for (GList *lp = children; lp != NULL; lp = lp->next)
+-    {
+-      if (lp->data == toolbar_editor->top_child)
+-        {
+-          draw_top = TRUE;
+-          continue;
+-        }
+-      thunar_toolbar_editor_draw_row (list_box, GTK_WIDGET (lp->data), toolbar_editor, cr, FALSE);
+-    }
+-
+-  if (draw_top && toolbar_editor->top_child != NULL)
+-    thunar_toolbar_editor_draw_row (list_box, toolbar_editor->top_child, toolbar_editor, cr, TRUE);
+-
+-  g_list_free (children);
+-  return TRUE;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_list_alloc_cb (GtkWidget           *list_box,
+-                                     GdkRectangle        *alloc,
+-                                     ThunarToolbarEditor *toolbar_editor)
+-{
+-  GHashTableIter iter;
+-  gpointer       key, val;
+-
+-  if (toolbar_editor->drag_active)
+-    {
+-      if (!thunar_toolbar_editor_drag_snapshot (toolbar_editor))
+-        {
+-          thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-          return;
+-        }
+-      thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-      gtk_widget_queue_draw (list_box);
+-      return;
+-    }
+-
+-  if (toolbar_editor->anim_items != NULL && g_hash_table_size (toolbar_editor->anim_items) > 0)
+-    {
+-      g_hash_table_iter_init (&iter, toolbar_editor->anim_items);
+-      while (g_hash_table_iter_next (&iter, &key, &val))
+-        {
+-          ToolbarEditorAnimItem *item = val;
+-          GtkAllocation          c_alloc;
+-
+-          if (gtk_widget_get_parent (item->row) != list_box || !gtk_widget_get_visible (item->row))
+-            {
+-              if (toolbar_editor->top_child == item->row)
+-                toolbar_editor->top_child = NULL;
+-              g_hash_table_iter_remove (&iter);
+-              continue;
+-            }
+-          gtk_widget_get_allocation (item->row, &c_alloc);
+-          item->target_y = c_alloc.y;
+-        }
+-
+-      if (g_hash_table_size (toolbar_editor->anim_items) == 0)
+-        thunar_toolbar_editor_anim_stop (toolbar_editor);
+-      else
+-        thunar_toolbar_editor_anim_ensure_tick (toolbar_editor);
+-      gtk_widget_queue_draw (list_box);
+-    }
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_event_coords (GtkWidget *list_box,
+-                                    GdkEvent  *ev,
+-                                    gdouble   *out_x,
+-                                    gdouble   *out_y)
+-{
+-  GdkWindow *ev_win, *list_win, *top_win, *w;
+-  gdouble    ex, ey, gx = 0.0, gy = 0.0;
+-
+-  if (ev == NULL || !gdk_event_get_coords (ev, &ex, &ey))
+-    return FALSE;
+-
+-  ev_win = ev->any.window;
+-  list_win = gtk_widget_get_window (list_box);
+-  if (ev_win == NULL || list_win == NULL)
+-    return FALSE;
+-
+-  if (ev_win == list_win)
+-    {
+-      *out_x = ex;
+-      *out_y = ey;
+-      return TRUE;
+-    }
+-
+-  top_win = gdk_window_get_toplevel (list_win);
+-  if (gdk_window_get_toplevel (ev_win) != top_win)
+-    return FALSE;
+-
+-  w = ev_win;
+-  while (w != NULL && w != top_win)
+-    {
+-      gdk_window_coords_to_parent (w, ex, ey, &ex, &ey);
+-      w = gdk_window_get_parent (w);
+-    }
+-
+-  w = list_win;
+-  while (w != NULL && w != top_win)
+-    {
+-      gdk_window_coords_to_parent (w, gx, gy, &gx, &gy);
+-      w = gdk_window_get_parent (w);
+-    }
+-
+-  *out_x = ex - gx;
+-  *out_y = ey - gy;
+-  return TRUE;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_drag_snapshot (ThunarToolbarEditor *toolbar_editor)
+-{
+-  GList                 *children;
+-  ToolbarEditorDragSlot *s_drag;
+-  gint                   i, n, orig_idx = -1;
+-  gint                   y_min = G_MAXINT, max_bottom = G_MININT;
+-  gdouble                total_h = 0.0;
+-
+-  if (toolbar_editor->drag_row == NULL || toolbar_editor->list_box == NULL)
+-    return FALSE;
+-
+-  if (toolbar_editor->drag_slots == NULL)
+-    toolbar_editor->drag_slots = g_array_new (FALSE, FALSE, sizeof (ToolbarEditorDragSlot));
+-  else
+-    g_array_set_size (toolbar_editor->drag_slots, 0);
+-
+-  children = gtk_container_get_children (GTK_CONTAINER (toolbar_editor->list_box));
+-  for (GList *lp = children; lp != NULL; lp = lp->next)
+-    {
+-      GtkWidget             *row = GTK_WIDGET (lp->data);
+-      ToolbarEditorDragSlot  slot;
+-
+-      if (!gtk_widget_get_visible (row))
+-        continue;
+-      gtk_widget_get_allocation (row, &slot.alloc);
+-      if (slot.alloc.height <= 0)
+-        continue;
+-      slot.row = row;
+-      if (row == toolbar_editor->drag_row)
+-        orig_idx = (gint) toolbar_editor->drag_slots->len;
+-      g_array_append_val (toolbar_editor->drag_slots, slot);
+-    }
+-  g_list_free (children);
+-
+-  n = (gint) toolbar_editor->drag_slots->len;
+-  if (orig_idx < 0 || n < 2)
+-    {
+-      g_clear_pointer (&toolbar_editor->drag_slots, g_array_unref);
+-      return FALSE;
+-    }
+-
+-  for (i = 0; i < n; i++)
+-    {
+-      ToolbarEditorDragSlot *s = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, i);
+-      y_min = MIN (y_min, s->alloc.y);
+-      max_bottom = MAX (max_bottom, s->alloc.y + s->alloc.height);
+-      total_h += (gdouble) s->alloc.height;
+-    }
+-
+-  toolbar_editor->drag_orig_idx = orig_idx;
+-  s_drag = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, orig_idx);
+-  toolbar_editor->drag_min_y = (gdouble) y_min;
+-  toolbar_editor->drag_max_y = MAX ((gdouble) y_min, (gdouble) (max_bottom - s_drag->alloc.height));
+-  toolbar_editor->drag_gap = ((gdouble) (max_bottom - y_min) - total_h) / (gdouble) (n - 1);
+-
+-  return TRUE;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_drag_recompute_targets (ThunarToolbarEditor *toolbar_editor)
+-{
+-  ToolbarEditorDragSlot *s_drag;
+-  ToolbarEditorAnimItem *drag_item;
+-  gdouble               *centers;
+-  gdouble                want_y, drag_center, pos;
+-  gint                   n, i, cur, oi;
+-
+-  if (!toolbar_editor->drag_active || toolbar_editor->drag_slots == NULL || toolbar_editor->drag_row == NULL)
+-    return;
+-
+-  n = (gint) toolbar_editor->drag_slots->len;
+-  s_drag = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, toolbar_editor->drag_orig_idx);
+-  want_y = thunar_toolbar_editor_drag_want_y (toolbar_editor);
+-
+-  drag_item = thunar_toolbar_editor_anim_get_or_create (toolbar_editor, toolbar_editor->drag_row, s_drag->alloc.y);
+-  drag_item->target_y = want_y;
+-  drag_item->cur_y = CLAMP (want_y + toolbar_editor->drag_catchup_y,
+-                            toolbar_editor->drag_min_y,
+-                            toolbar_editor->drag_max_y);
+-  drag_item->vel_y = 0.0;
+-
+-  cur = CLAMP (toolbar_editor->drag_target_idx, 0, n - 1);
+-  centers = g_new (gdouble, n);
+-  drag_center = want_y + (gdouble) s_drag->alloc.height * 0.5;
+-
+-  for (i = 0; i < n; i++)
+-    centers[i] = thunar_toolbar_editor_drag_slot_y (toolbar_editor, i) + (gdouble) s_drag->alloc.height * 0.5;
+-
+-  while (cur + 1 < n && drag_center > 0.5 * (centers[cur] + centers[cur + 1]) + TOOLBAR_EDITOR_SWAP_HYSTERESIS)
+-    cur++;
+-  while (cur > 0 && drag_center < 0.5 * (centers[cur - 1] + centers[cur]) - TOOLBAR_EDITOR_SWAP_HYSTERESIS)
+-    cur--;
+-
+-  g_free (centers);
+-  toolbar_editor->drag_target_idx = cur;
+-
+-  /* Live-sync the actual toolbar across all open windows as slots cross */
+-  if (toolbar_editor->drag_live_idx != cur)
+-    {
+-      thunar_toolbar_editor_move_toolbar_item_for_all_windows (toolbar_editor->drag_live_idx, cur);
+-      toolbar_editor->drag_live_idx = cur;
+-      gtk_widget_set_sensitive (toolbar_editor->up_button, (cur > 0));
+-      gtk_widget_set_sensitive (toolbar_editor->down_button, (cur + 1 < n));
+-    }
+-
+-  pos = toolbar_editor->drag_min_y;
+-  oi = 0;
+-  for (i = 0; i < n; i++)
+-    {
+-      if (i == cur)
+-        {
+-          pos += (gdouble) s_drag->alloc.height + toolbar_editor->drag_gap;
+-        }
+-      else
+-        {
+-          ToolbarEditorDragSlot *os;
+-          ToolbarEditorAnimItem *item;
+-
+-          if (oi == toolbar_editor->drag_orig_idx)
+-            oi++;
+-          os = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, oi++);
+-          item = thunar_toolbar_editor_anim_get_or_create (toolbar_editor, os->row, os->alloc.y);
+-          item->target_y = pos;
+-          pos += (gdouble) os->alloc.height + toolbar_editor->drag_gap;
+-        }
+-    }
+-
+-  thunar_toolbar_editor_anim_ensure_tick (toolbar_editor);
+-  gtk_widget_queue_draw (toolbar_editor->list_box);
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_drag_start (ThunarToolbarEditor *toolbar_editor,
+-                                  gdouble              ly)
+-{
+-  ToolbarEditorDragSlot *s_drag;
+-  ToolbarEditorAnimItem *existing, *drag_item;
+-  gdouble                start_vis_y, want_y;
+-
+-  if (toolbar_editor->press_row == NULL)
+-    return FALSE;
+-
+-  toolbar_editor->drag_row = toolbar_editor->press_row;
+-  if (!thunar_toolbar_editor_drag_snapshot (toolbar_editor))
+-    {
+-      toolbar_editor->drag_row = NULL;
+-      return FALSE;
+-    }
+-
+-  s_drag = &g_array_index (toolbar_editor->drag_slots, ToolbarEditorDragSlot, toolbar_editor->drag_orig_idx);
+-  existing = toolbar_editor->anim_items != NULL
+-               ? g_hash_table_lookup (toolbar_editor->anim_items, toolbar_editor->drag_row)
+-               : NULL;
+-  start_vis_y = existing != NULL ? existing->cur_y : (gdouble) s_drag->alloc.y;
+-
+-  toolbar_editor->drag_grab_y = toolbar_editor->press_y - start_vis_y;
+-  toolbar_editor->drag_cursor_y = ly;
+-  toolbar_editor->drag_active = TRUE;
+-  toolbar_editor->drag_target_idx = toolbar_editor->drag_orig_idx;
+-  toolbar_editor->drag_live_idx = toolbar_editor->drag_orig_idx;
+-  toolbar_editor->top_child = toolbar_editor->drag_row;
+-
+-  want_y = thunar_toolbar_editor_drag_want_y (toolbar_editor);
+-  toolbar_editor->drag_catchup_y = start_vis_y - want_y;
+-
+-  drag_item = thunar_toolbar_editor_anim_get_or_create (toolbar_editor, toolbar_editor->drag_row, start_vis_y);
+-  drag_item->cur_y = start_vis_y;
+-  drag_item->vel_y = 0.0;
+-
+-  gtk_widget_unset_state_flags (toolbar_editor->drag_row, GTK_STATE_FLAG_ACTIVE);
+-  gtk_list_box_select_row (GTK_LIST_BOX (toolbar_editor->list_box),
+-                           GTK_LIST_BOX_ROW (toolbar_editor->drag_row));
+-
+-  thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-  return TRUE;
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_drag_finish (ThunarToolbarEditor *toolbar_editor,
+-                                   gboolean             commit)
+-{
+-  GtkWidget             *drag_row;
+-  ToolbarEditorAnimItem *drag_item;
+-  gdouble                final_y = 0.0;
+-  gint                   orig_idx, target_idx;
+-
+-  if (!toolbar_editor->drag_active)
+-    {
+-      toolbar_editor->press_row = NULL;
+-      return;
+-    }
+-
+-  drag_row = toolbar_editor->drag_row;
+-  orig_idx = toolbar_editor->drag_orig_idx;
+-  target_idx = toolbar_editor->drag_target_idx;
+-
+-  if (toolbar_editor->drag_slots != NULL
+-      && toolbar_editor->drag_slots->len >= 2
+-      && orig_idx >= 0
+-      && orig_idx < (gint) toolbar_editor->drag_slots->len)
+-    {
+-      if (!commit)
+-        {
+-          if (toolbar_editor->drag_live_idx != orig_idx)
+-            {
+-              thunar_toolbar_editor_move_toolbar_item_for_all_windows (toolbar_editor->drag_live_idx, orig_idx);
+-              toolbar_editor->drag_live_idx = orig_idx;
+-            }
+-          toolbar_editor->drag_target_idx = orig_idx;
+-          thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-          target_idx = orig_idx;
+-        }
+-      final_y = thunar_toolbar_editor_drag_slot_y (toolbar_editor, target_idx);
+-    }
+-
+-  if (drag_row != NULL
+-      && toolbar_editor->anim_items != NULL
+-      && (drag_item = g_hash_table_lookup (toolbar_editor->anim_items, drag_row)) != NULL)
+-    {
+-      drag_item->target_y = final_y;
+-      drag_item->vel_y = 0.0;
+-    }
+-
+-  toolbar_editor->top_child = drag_row;
+-  toolbar_editor->drag_active = FALSE;
+-  toolbar_editor->drag_row = NULL;
+-  toolbar_editor->press_row = NULL;
+-  toolbar_editor->drag_catchup_y = 0.0;
+-  g_clear_pointer (&toolbar_editor->drag_slots, g_array_unref);
+-
+-  if (commit && drag_row != NULL && target_idx != orig_idx && toolbar_editor->list_box != NULL)
+-    {
+-      g_object_ref (drag_row);
+-      gtk_container_remove (GTK_CONTAINER (toolbar_editor->list_box), drag_row);
+-      gtk_list_box_insert (GTK_LIST_BOX (toolbar_editor->list_box), drag_row, target_idx);
+-      g_object_unref (drag_row);
+-      gtk_list_box_select_row (GTK_LIST_BOX (toolbar_editor->list_box), GTK_LIST_BOX_ROW (drag_row));
+-    }
+-
+-  thunar_toolbar_editor_update_buttons (toolbar_editor);
+-
+-  if (toolbar_editor->anim_items != NULL && g_hash_table_size (toolbar_editor->anim_items) > 0)
+-    thunar_toolbar_editor_anim_ensure_tick (toolbar_editor);
+-  if (toolbar_editor->list_box != NULL)
+-    gtk_widget_queue_draw (toolbar_editor->list_box);
+-}
+-
+-
+-
+-static void
+-thunar_toolbar_editor_drag_cancel (ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_finish (toolbar_editor, FALSE);
+-  else
+-    toolbar_editor->press_row = NULL;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_list_press_cb (GtkWidget           *list_box,
+-                                     GdkEventButton      *ev,
+-                                     ThunarToolbarEditor *toolbar_editor)
+-{
+-  GtkListBoxRow *row;
+-  gdouble        lx, ly;
+-
+-  if (ev->type != GDK_BUTTON_PRESS)
+-    return FALSE;
+-
+-  /* Right-click cancels an active drag cleanly */
+-  if (ev->button == 3 && (toolbar_editor->drag_active || toolbar_editor->press_row != NULL))
+-    {
+-      thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-      return TRUE;
+-    }
+-
+-  if (ev->button != 1 || toolbar_editor->drag_active)
+-    return FALSE;
+-
+-  /* Ignore presses originating on child GdkWindows such as GtkCheckButton */
+-  if (ev->window != gtk_widget_get_window (list_box))
+-    return FALSE;
+-
+-  if (!thunar_toolbar_editor_event_coords (list_box, (GdkEvent *) ev, &lx, &ly))
+-    return FALSE;
+-
+-  row = gtk_list_box_get_row_at_y (GTK_LIST_BOX (list_box), (gint) ly);
+-  if (row == NULL)
+-    return FALSE;
+-
+-  toolbar_editor->press_row = GTK_WIDGET (row);
+-  toolbar_editor->press_y = ly;
+-
+-  return FALSE;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_list_motion_cb (GtkWidget           *list_box,
+-                                      GdkEventMotion      *ev,
+-                                      ThunarToolbarEditor *toolbar_editor)
+-{
+-  gdouble lx, ly;
+-
+-  if (toolbar_editor->press_row == NULL)
+-    return FALSE;
+-
+-  if (!(ev->state & GDK_BUTTON1_MASK))
+-    {
+-      if (toolbar_editor->drag_active)
+-        thunar_toolbar_editor_drag_finish (toolbar_editor, TRUE);
+-      else
+-        toolbar_editor->press_row = NULL;
+-      return FALSE;
+-    }
+-
+-  if (!thunar_toolbar_editor_event_coords (list_box, (GdkEvent *) ev, &lx, &ly))
+-    return FALSE;
+-
+-  if (!toolbar_editor->drag_active)
+-    {
+-      if (ABS (ly - toolbar_editor->press_y) < TOOLBAR_EDITOR_DRAG_THRESHOLD)
+-        return FALSE;
+-
+-      if (!thunar_toolbar_editor_drag_start (toolbar_editor, ly))
+-        {
+-          toolbar_editor->press_row = NULL;
+-          return FALSE;
+-        }
+-      return TRUE;
+-    }
+-
+-  toolbar_editor->drag_cursor_y = ly;
+-  thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-  return TRUE;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_list_release_cb (GtkWidget           *list_box,
+-                                       GdkEventButton      *ev,
+-                                       ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (ev->button != 1)
+-    return FALSE;
+-
+-  if (toolbar_editor->drag_active)
+-    {
+-      gdouble lx, ly;
+-
+-      if (thunar_toolbar_editor_event_coords (list_box, (GdkEvent *) ev, &lx, &ly))
+-        {
+-          toolbar_editor->drag_cursor_y = ly;
+-          thunar_toolbar_editor_drag_recompute_targets (toolbar_editor);
+-        }
+-      thunar_toolbar_editor_drag_finish (toolbar_editor, TRUE);
+-      return FALSE;
+-    }
+-
+-  toolbar_editor->press_row = NULL;
+-  return FALSE;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_list_grab_broken_cb (GtkWidget           *list_box,
+-                                           GdkEventGrabBroken  *ev,
+-                                           ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (toolbar_editor->drag_active || toolbar_editor->press_row != NULL)
+-    thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-  return FALSE;
+-}
+-
+-
+-
+-static gboolean
+-thunar_toolbar_editor_key_press_cb (GtkWidget           *dialog,
+-                                    GdkEventKey         *ev,
+-                                    ThunarToolbarEditor *toolbar_editor)
+-{
+-  if (ev->keyval == GDK_KEY_Escape && toolbar_editor->drag_active)
+-    {
+-      thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-      return TRUE;
+-    }
+-  return FALSE;
+-}
+-
+-
+-
+ static void
+ thunar_toolbar_editor_help_clicked (ThunarToolbarEditor *toolbar_editor,
+                                     GtkWidget           *button)
+@@ -1306,59 +374,28 @@
+ 
+ 
+ static void
+-thunar_toolbar_editor_swap_rows (ThunarToolbarEditor *toolbar_editor,
+-                                 gint                 index_a,
+-                                 gint                 index_b,
+-                                 gboolean             animate,
+-                                 GtkWidget           *primary_row)
++thunar_toolbar_editor_on_live_move (KansoReorderList *controller,
++                                    gint              old_index,
++                                    gint              new_index,
++                                    gpointer          user_data)
+ {
+-  GtkListBoxRow *row_a;
+-  GtkListBoxRow *row_b;
+-  gboolean       selected_a;
+-  gboolean       selected_b;
+-
+-  if (index_a == index_b)
+-    return;
+-
+-  if (index_a > index_b)
+-    {
+-      gint tmp = index_a;
+-      index_a = index_b;
+-      index_b = tmp;
+-    }
+-
+-  row_a = gtk_list_box_get_row_at_index (GTK_LIST_BOX (toolbar_editor->list_box), index_a);
+-  row_b = gtk_list_box_get_row_at_index (GTK_LIST_BOX (toolbar_editor->list_box), index_b);
+-  if (row_a == NULL || row_b == NULL)
+-    return;
++  thunar_toolbar_editor_move_toolbar_item_for_all_windows (old_index, new_index);
++}
+ 
+-  if (animate && gtk_widget_get_mapped (toolbar_editor->list_box))
+-    {
+-      GtkAllocation alloc_a, alloc_b;
+ 
+-      gtk_widget_get_allocation (GTK_WIDGET (row_a), &alloc_a);
+-      gtk_widget_get_allocation (GTK_WIDGET (row_b), &alloc_b);
+-      thunar_toolbar_editor_anim_get_or_create (toolbar_editor, GTK_WIDGET (row_a), alloc_a.y);
+-      thunar_toolbar_editor_anim_get_or_create (toolbar_editor, GTK_WIDGET (row_b), alloc_b.y);
+-      toolbar_editor->top_child = primary_row;
+-    }
+ 
+-  selected_a = gtk_list_box_row_is_selected (row_a);
+-  selected_b = gtk_list_box_row_is_selected (row_b);
++static void
++thunar_toolbar_editor_on_state_changed (KansoReorderList *controller,
++                                        gint              current_index,
++                                        gint              n_rows,
++                                        gpointer          user_data)
++{
++  ThunarToolbarEditor *toolbar_editor = THUNAR_TOOLBAR_EDITOR (user_data);
+ 
+-  g_object_ref (row_a);
+-  g_object_ref (row_b);
+-  gtk_container_remove (GTK_CONTAINER (toolbar_editor->list_box), GTK_WIDGET (row_b));
+-  gtk_container_remove (GTK_CONTAINER (toolbar_editor->list_box), GTK_WIDGET (row_a));
+-  gtk_list_box_insert (GTK_LIST_BOX (toolbar_editor->list_box), GTK_WIDGET (row_b), index_a);
+-  gtk_list_box_insert (GTK_LIST_BOX (toolbar_editor->list_box), GTK_WIDGET (row_a), index_b);
+-  g_object_unref (row_a);
+-  g_object_unref (row_b);
+-
+-  if (selected_a)
+-    gtk_list_box_select_row (GTK_LIST_BOX (toolbar_editor->list_box), row_a);
+-  else if (selected_b)
+-    gtk_list_box_select_row (GTK_LIST_BOX (toolbar_editor->list_box), row_b);
++  if (toolbar_editor->up_button != NULL)
++    gtk_widget_set_sensitive (toolbar_editor->up_button, (current_index > 0));
++  if (toolbar_editor->down_button != NULL)
++    gtk_widget_set_sensitive (toolbar_editor->down_button, (current_index >= 0 && current_index + 1 < n_rows));
+ }
+ 
+ 
+@@ -1375,8 +412,7 @@
+   _thunar_return_if_fail (THUNAR_IS_TOOLBAR_EDITOR (toolbar_editor));
+   _thunar_return_if_fail (GTK_IS_BUTTON (button));
+ 
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_cancel (toolbar_editor);
++  kanso_reorder_list_cancel_drag (toolbar_editor->reorder_list);
+ 
+   row = gtk_list_box_get_selected_row (GTK_LIST_BOX (toolbar_editor->list_box));
+   if (row == NULL)
+@@ -1390,7 +426,7 @@
+   if (idx < 0 || idx + 1 >= n_rows)
+     return;
+ 
+-  thunar_toolbar_editor_swap_rows (toolbar_editor, idx, idx + 1, TRUE, GTK_WIDGET (row));
++  kanso_reorder_list_swap_rows (toolbar_editor->reorder_list, idx, idx + 1, TRUE, GTK_WIDGET (row));
+   thunar_toolbar_editor_swap_toolbar_items_for_all_windows (idx, idx + 1);
+   thunar_toolbar_editor_update_buttons (toolbar_editor);
+ }
+@@ -1407,8 +443,7 @@
+   _thunar_return_if_fail (THUNAR_IS_TOOLBAR_EDITOR (toolbar_editor));
+   _thunar_return_if_fail (GTK_IS_BUTTON (button));
+ 
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_cancel (toolbar_editor);
++  kanso_reorder_list_cancel_drag (toolbar_editor->reorder_list);
+ 
+   row = gtk_list_box_get_selected_row (GTK_LIST_BOX (toolbar_editor->list_box));
+   if (row == NULL)
+@@ -1418,7 +453,7 @@
+   if (idx <= 0)
+     return;
+ 
+-  thunar_toolbar_editor_swap_rows (toolbar_editor, idx - 1, idx, TRUE, GTK_WIDGET (row));
++  kanso_reorder_list_swap_rows (toolbar_editor->reorder_list, idx - 1, idx, TRUE, GTK_WIDGET (row));
+   thunar_toolbar_editor_swap_toolbar_items_for_all_windows (idx - 1, idx);
+   thunar_toolbar_editor_update_buttons (toolbar_editor);
+ }
+@@ -1459,6 +494,24 @@
+ 
+ 
+ static void
++thunar_toolbar_editor_row_activated (GtkListBox          *list_box,
++                                     GtkListBoxRow       *row,
++                                     ThunarToolbarEditor *toolbar_editor)
++{
++  GtkWidget *check;
++
++  if (row == NULL)
++    return;
++
++  check = g_object_get_data (G_OBJECT (row), "toolbar-check");
++  if (check != NULL && gtk_widget_get_sensitive (check))
++    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check),
++                                  !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)));
++}
++
++
++
++static void
+ thunar_toolbar_editor_update_buttons (ThunarToolbarEditor *toolbar_editor)
+ {
+   GtkListBoxRow *row;
+@@ -1499,9 +552,8 @@
+   guint *current_order;
+   guint  index;
+ 
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-  thunar_toolbar_editor_anim_stop (toolbar_editor);
++  kanso_reorder_list_cancel_drag (toolbar_editor->reorder_list);
++  kanso_reorder_list_stop_animations (toolbar_editor->reorder_list);
+ 
+   toolbar_items = gtk_container_get_children (GTK_CONTAINER (toolbar_editor->toolbar));
+   item_count = g_list_length (toolbar_items);
+@@ -1534,7 +586,7 @@
+           guint y = current_order[j];
+           if (x == y && i != j)
+             {
+-              thunar_toolbar_editor_swap_rows (toolbar_editor, (gint) i, (gint) j, FALSE, NULL);
++              kanso_reorder_list_swap_rows (toolbar_editor->reorder_list, (gint) i, (gint) j, FALSE, NULL);
+               thunar_toolbar_editor_swap_toolbar_items_for_all_windows ((gint) i, (gint) j);
+ 
+               y = current_order[i];
+@@ -1561,9 +613,8 @@
+   gint           selected_idx = 0;
+   GList         *children;
+ 
+-  if (toolbar_editor->drag_active)
+-    thunar_toolbar_editor_drag_cancel (toolbar_editor);
+-  thunar_toolbar_editor_anim_stop (toolbar_editor);
++  kanso_reorder_list_cancel_drag (toolbar_editor->reorder_list);
++  kanso_reorder_list_stop_animations (toolbar_editor->reorder_list);
+ 
+   selected_row = gtk_list_box_get_selected_row (GTK_LIST_BOX (toolbar_editor->list_box));
+   if (selected_row != NULL)
+@@ -1652,6 +703,7 @@
+       GtkWidget *check;
+       GtkWidget *image;
+       GtkWidget *label;
++      GtkWidget *grip;
+       gchar     *id = NULL;
+       gchar     *icon = NULL;
+       gchar     *label_with_mnemonic = NULL;
+@@ -1705,6 +757,9 @@
+       gtk_widget_set_hexpand (label, TRUE);
+       gtk_box_pack_start (GTK_BOX (row_box), label, TRUE, TRUE, 0);
+ 
++      grip = kanso_reorder_list_create_grip_icon ();
++      gtk_box_pack_end (GTK_BOX (row_box), grip, FALSE, FALSE, 0);
++
+       g_object_set_data_full (G_OBJECT (row), "toolbar-id", g_strdup (id), g_free);
+       g_object_set_data (G_OBJECT (row), "toolbar-check", check);
+ 
+--- a/thunar/thunar-column-model.h
++++ b/thunar/thunar-column-model.h
+@@ -63,6 +63,15 @@
+                               GtkTreeIter       *iter1,
+                               GtkTreeIter       *iter2);
+ 
++void
++thunar_column_model_move (ThunarColumnModel *column_model,
++                          gint               old_index,
++                          gint               new_index,
++                          gboolean           save);
++
++void
++thunar_column_model_save_order (ThunarColumnModel *column_model);
++
+ ThunarColumn
+ thunar_column_model_get_column_for_iter (ThunarColumnModel *column_model,
+                                          GtkTreeIter       *iter);
+--- a/thunar/thunar-column-model.c
++++ b/thunar/thunar-column-model.c
+@@ -861,6 +861,94 @@
+ 
+ 
+ /**
++ * thunar_column_model_move:
++ * @column_model : a #ThunarColumnModel.
++ * @old_index    : current zero-based index of the column to move.
++ * @new_index    : destination zero-based index of the column.
++ * @save         : %TRUE to persist the updated order to preferences immediately.
++ *
++ * Moves the column at @old_index to @new_index in @column_model,
++ * shifting intermediate columns accordingly, emitting
++ * "rows-reordered" and "columns-changed", and optionally saving the order.
++ **/
++void
++thunar_column_model_move (ThunarColumnModel *column_model,
++                          gint               old_index,
++                          gint               new_index,
++                          gboolean           save)
++{
++  ThunarColumn moved;
++  GtkTreePath *path;
++  gint         new_order[THUNAR_N_VISIBLE_COLUMNS];
++  gint         n;
++
++  _thunar_return_if_fail (THUNAR_IS_COLUMN_MODEL (column_model));
++  _thunar_return_if_fail (old_index >= 0 && old_index < THUNAR_N_VISIBLE_COLUMNS);
++  _thunar_return_if_fail (new_index >= 0 && new_index < THUNAR_N_VISIBLE_COLUMNS);
++
++  if (old_index == new_index)
++    return;
++
++  moved = column_model->order[old_index];
++  if (old_index < new_index)
++    {
++      for (n = old_index; n < new_index; ++n)
++        column_model->order[n] = column_model->order[n + 1];
++    }
++  else
++    {
++      for (n = old_index; n > new_index; --n)
++        column_model->order[n] = column_model->order[n - 1];
++    }
++  column_model->order[new_index] = moved;
++
++  /* initialize the new order array (new_order[new_pos] = old_pos) */
++  for (n = 0; n < THUNAR_N_VISIBLE_COLUMNS; ++n)
++    new_order[n] = n;
++  if (old_index < new_index)
++    {
++      for (n = old_index; n < new_index; ++n)
++        new_order[n] = n + 1;
++      new_order[new_index] = old_index;
++    }
++  else
++    {
++      for (n = old_index; n > new_index; --n)
++        new_order[n] = n - 1;
++      new_order[new_index] = old_index;
++    }
++
++  /* emit "rows-reordered" */
++  path = gtk_tree_path_new ();
++  gtk_tree_model_rows_reordered (GTK_TREE_MODEL (column_model), path, NULL, new_order);
++  gtk_tree_path_free (path);
++
++  /* emit "columns-changed" */
++  g_signal_emit (G_OBJECT (column_model), column_model_signals[COLUMNS_CHANGED], 0);
++
++  /* optionally save the new column order */
++  if (save)
++    thunar_column_model_save_column_order (column_model);
++}
++
++
++
++/**
++ * thunar_column_model_save_order:
++ * @column_model : a #ThunarColumnModel.
++ *
++ * Persists the current column order of @column_model to preferences.
++ **/
++void
++thunar_column_model_save_order (ThunarColumnModel *column_model)
++{
++  _thunar_return_if_fail (THUNAR_IS_COLUMN_MODEL (column_model));
++  thunar_column_model_save_column_order (column_model);
++}
++
++
++
++/**
+  * thunar_column_model_get_column_for_iter:
+  * @column_model : a #ThunarColumnModel.
+  * @iter         : a valid #GtkTreeIter for @column_model.
+--- a/thunar/thunar-column-editor.c
++++ b/thunar/thunar-column-editor.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ #endif
+ 
++#include "thunar/kanso-reorder-list.h"
+ #include "thunar/thunar-abstract-dialog.h"
+ #include "thunar/thunar-column-editor.h"
+ #include "thunar/thunar-dialogs.h"
+@@ -35,20 +36,40 @@
+ 
+ 
+ static void
++thunar_column_editor_dispose (GObject *object);
++static void
+ thunar_column_editor_finalize (GObject *object);
+ static void
+ thunar_column_editor_help_clicked (ThunarColumnEditor *column_editor,
+                                    GtkWidget          *button);
+ static void
++thunar_column_editor_on_live_move (KansoReorderList *controller,
++                                   gint              old_index,
++                                   gint              new_index,
++                                   gpointer          user_data);
++static void
++thunar_column_editor_on_commit (KansoReorderList *controller,
++                                gint              orig_index,
++                                gint              new_index,
++                                gpointer          user_data);
++static void
++thunar_column_editor_on_state_changed (KansoReorderList *controller,
++                                       gint              current_index,
++                                       gint              n_rows,
++                                       gpointer          user_data);
++static void
+ thunar_column_editor_move_down (ThunarColumnEditor *column_editor,
+                                 GtkWidget          *button);
+ static void
+ thunar_column_editor_move_up (ThunarColumnEditor *column_editor,
+                               GtkWidget          *button);
+ static void
+-thunar_column_editor_toggled (ThunarColumnEditor    *column_editor,
+-                              const gchar           *path_string,
+-                              GtkCellRendererToggle *cell_renderer);
++thunar_column_editor_row_toggled (GtkToggleButton    *toggle,
++                                  ThunarColumnEditor *column_editor);
++static void
++thunar_column_editor_row_activated (GtkListBox         *list_box,
++                                    GtkListBoxRow      *row,
++                                    ThunarColumnEditor *column_editor);
+ static void
+ thunar_column_editor_toggle_visibility (ThunarColumnEditor *column_editor,
+                                         GtkWidget          *button);
+@@ -57,6 +78,14 @@
+ static void
+ thunar_column_editor_use_defaults (ThunarColumnEditor *column_editor,
+                                    GtkWidget          *button);
++static void
++thunar_column_editor_populate (ThunarColumnEditor *column_editor,
++                               gboolean            select_column,
++                               ThunarColumn        column_to_select);
++static void
++thunar_column_editor_sync_checkboxes (ThunarColumnEditor *column_editor);
++static void
++thunar_column_editor_model_changed (ThunarColumnEditor *column_editor);
+ 
+ 
+ 
+@@ -73,11 +102,16 @@
+ 
+   ThunarColumnModel *column_model;
+ 
+-  GtkWidget *tree_view;
+-  GtkWidget *up_button;
+-  GtkWidget *down_button;
+-  GtkWidget *show_button;
+-  GtkWidget *hide_button;
++  GtkWidget        *swin;
++  GtkWidget        *list_box;
++  GtkWidget        *up_button;
++  GtkWidget        *down_button;
++  GtkWidget        *show_button;
++  GtkWidget        *hide_button;
++  KansoReorderList *reorder_list;
++
++  gint     internal_update;
++  gboolean updating_rows;
+ };
+ 
+ 
+@@ -92,6 +126,7 @@
+   GObjectClass *gobject_class;
+ 
+   gobject_class = G_OBJECT_CLASS (klass);
++  gobject_class->dispose = thunar_column_editor_dispose;
+   gobject_class->finalize = thunar_column_editor_finalize;
+ }
+ 
+@@ -100,36 +135,39 @@
+ static void
+ thunar_column_editor_init (ThunarColumnEditor *column_editor)
+ {
+-  GtkTreeViewColumn *column;
+-  GtkTreeSelection  *selection;
+-  GtkCellRenderer   *renderer;
+-  GtkTreeIter        iter;
+-  GtkWidget         *separator;
+-  GtkWidget         *button;
+-  GtkWidget         *combo;
+-  GtkWidget         *frame;
+-  GtkWidget         *image;
+-  GtkWidget         *label;
+-  GtkWidget         *grid;
+-  GtkWidget         *vbox;
+-  GtkWidget         *swin;
+-  GEnumClass        *enum_class;
+-  gint               row = 0;
++  static const KansoReorderListCallbacks reorder_callbacks = {
++    .on_live_move = thunar_column_editor_on_live_move,
++    .on_commit = thunar_column_editor_on_commit,
++    .on_state_changed = thunar_column_editor_on_state_changed,
++  };
++
++  GtkWidget  *separator;
++  GtkWidget  *button;
++  GtkWidget  *combo;
++  GtkWidget  *frame;
++  GtkWidget  *image;
++  GtkWidget  *label;
++  GtkWidget  *grid;
++  GtkWidget  *vbox;
++  GtkWidget  *vbox_columns;
++  GtkWidget  *hbox;
++  GtkWidget  *vbox_buttons;
++  GEnumClass *enum_class;
++  gint        row = 0;
+ 
+   /* grab a reference on the preferences */
+   column_editor->preferences = thunar_preferences_get ();
+ 
+   /* grab a reference on the shared column model */
+   column_editor->column_model = thunar_column_model_get_default ();
+-  g_signal_connect_data (G_OBJECT (column_editor->column_model), "row-changed", G_CALLBACK (thunar_column_editor_update_buttons),
+-                         column_editor, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
+-  g_signal_connect_data (G_OBJECT (column_editor->column_model), "rows-reordered", G_CALLBACK (thunar_column_editor_update_buttons),
+-                         column_editor, NULL, G_CONNECT_AFTER | G_CONNECT_SWAPPED);
++  g_signal_connect_swapped (G_OBJECT (column_editor->column_model), "columns-changed",
++                            G_CALLBACK (thunar_column_editor_model_changed), column_editor);
+ 
+   /* setup the dialog */
+   gtk_dialog_add_button (GTK_DIALOG (column_editor), _("_Close"), GTK_RESPONSE_CLOSE);
+   gtk_dialog_set_default_response (GTK_DIALOG (column_editor), GTK_RESPONSE_CLOSE);
+-  gtk_window_set_resizable (GTK_WINDOW (column_editor), FALSE);
++  gtk_window_set_default_size (GTK_WINDOW (column_editor), 480, 580);
++  gtk_window_set_resizable (GTK_WINDOW (column_editor), TRUE);
+   gtk_window_set_title (GTK_WINDOW (column_editor), _("Configure Columns in the Detailed List View"));
+ 
+   /* add the "Help" button */
+@@ -153,64 +191,60 @@
+   gtk_frame_set_label_widget (GTK_FRAME (frame), label);
+   gtk_widget_show (label);
+ 
+-  grid = gtk_grid_new ();
+-  gtk_grid_set_column_spacing (GTK_GRID (grid), 6);
+-  gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+-  gtk_container_set_border_width (GTK_CONTAINER (grid), 12);
+-  gtk_container_add (GTK_CONTAINER (frame), grid);
+-  gtk_widget_show (grid);
++  vbox_columns = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++  gtk_container_set_border_width (GTK_CONTAINER (vbox_columns), 12);
++  gtk_container_add (GTK_CONTAINER (frame), vbox_columns);
++  gtk_widget_show (vbox_columns);
+ 
+   /* create the top label for the column editor dialog */
+   label = gtk_label_new (_("Choose the order of information to appear in the\ndetailed list view."));
++  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+   gtk_widget_set_hexpand (label, TRUE);
+-  gtk_grid_attach (GTK_GRID (grid), label, 0, row, 2, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_columns), label, FALSE, FALSE, 0);
+   gtk_widget_show (label);
+ 
+-  /* next row */
+-  row++;
+-
+-  /* create the scrolled window for the tree view */
+-  swin = gtk_scrolled_window_new (NULL, NULL);
+-  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+-  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (swin), GTK_SHADOW_IN);
+-  gtk_widget_set_hexpand (swin, TRUE);
+-  gtk_widget_set_vexpand (swin, TRUE);
+-  gtk_grid_attach (GTK_GRID (grid), swin, 0, row, 1, 6);
+-  gtk_widget_show (swin);
+-
+-  /* create the tree view */
+-  column_editor->tree_view = gtk_tree_view_new_with_model (GTK_TREE_MODEL (column_editor->column_model));
+-  gtk_tree_view_set_headers_visible (GTK_TREE_VIEW (column_editor->tree_view), FALSE);
+-  gtk_tree_view_set_tooltip_column (GTK_TREE_VIEW (column_editor->tree_view), THUNAR_COLUMN_MODEL_COLUMN_TOOLTIP);
+-  gtk_container_add (GTK_CONTAINER (swin), column_editor->tree_view);
+-  gtk_widget_show (column_editor->tree_view);
+-
+-  /* append the toggle column */
+-  column = gtk_tree_view_column_new ();
+-  renderer = gtk_cell_renderer_toggle_new ();
+-  g_signal_connect_swapped (G_OBJECT (renderer), "toggled", G_CALLBACK (thunar_column_editor_toggled), column_editor);
+-  gtk_tree_view_column_pack_start (column, renderer, FALSE);
+-  gtk_tree_view_column_set_attributes (column, renderer,
+-                                       "active", THUNAR_COLUMN_MODEL_COLUMN_VISIBLE,
+-                                       "activatable", THUNAR_COLUMN_MODEL_COLUMN_MUTABLE,
+-                                       NULL);
+-  gtk_tree_view_append_column (GTK_TREE_VIEW (column_editor->tree_view), column);
+-
+-  /* append the name column */
+-  column = gtk_tree_view_column_new ();
+-  gtk_tree_view_column_set_expand (column, TRUE);
+-  renderer = gtk_cell_renderer_text_new ();
+-  gtk_tree_view_column_pack_start (column, renderer, TRUE);
+-  gtk_tree_view_column_set_attributes (column, renderer,
+-                                       "text", THUNAR_COLUMN_MODEL_COLUMN_NAME,
+-                                       NULL);
+-  gtk_tree_view_append_column (GTK_TREE_VIEW (column_editor->tree_view), column);
++  hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++  gtk_box_pack_start (GTK_BOX (vbox_columns), hbox, TRUE, TRUE, 0);
++  gtk_widget_show (hbox);
++
++  /* create the scrolled window for the list box */
++  column_editor->swin = gtk_scrolled_window_new (NULL, NULL);
++  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (column_editor->swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (column_editor->swin), GTK_SHADOW_IN);
++  gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (column_editor->swin), 220);
++  gtk_widget_set_hexpand (column_editor->swin, TRUE);
++  gtk_widget_set_vexpand (column_editor->swin, TRUE);
++  gtk_box_pack_start (GTK_BOX (hbox), column_editor->swin, TRUE, TRUE, 0);
++  gtk_widget_show (column_editor->swin);
++
++  /* create the list box with shared live drag-and-drop reordering */
++  column_editor->list_box = gtk_list_box_new ();
++  gtk_list_box_set_selection_mode (GTK_LIST_BOX (column_editor->list_box), GTK_SELECTION_SINGLE);
++  gtk_list_box_set_activate_on_single_click (GTK_LIST_BOX (column_editor->list_box), FALSE);
++  g_signal_connect_swapped (G_OBJECT (column_editor->list_box), "row-selected",
++                            G_CALLBACK (thunar_column_editor_update_buttons), column_editor);
++  g_signal_connect (G_OBJECT (column_editor->list_box), "row-activated",
++                    G_CALLBACK (thunar_column_editor_row_activated), column_editor);
++  gtk_container_add (GTK_CONTAINER (column_editor->swin), column_editor->list_box);
++  gtk_widget_show (column_editor->list_box);
++
++  column_editor->reorder_list = kanso_reorder_list_attach (GTK_WIDGET (column_editor),
++                                                           column_editor->swin,
++                                                           column_editor->list_box,
++                                                           &reorder_callbacks,
++                                                           column_editor);
++
++  /* create the action buttons column */
++  vbox_buttons = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++  gtk_widget_set_valign (vbox_buttons, GTK_ALIGN_START);
++  gtk_box_pack_start (GTK_BOX (hbox), vbox_buttons, FALSE, FALSE, 0);
++  gtk_widget_show (vbox_buttons);
+ 
+   /* create the "Move Up" button */
+   column_editor->up_button = gtk_button_new_with_mnemonic (_("Move _Up"));
+   g_signal_connect_swapped (G_OBJECT (column_editor->up_button), "clicked", G_CALLBACK (thunar_column_editor_move_up), column_editor);
+-  gtk_grid_attach (GTK_GRID (grid), column_editor->up_button, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), column_editor->up_button, FALSE, FALSE, 0);
+   gtk_widget_show (column_editor->up_button);
+ 
+   image = gtk_image_new_from_icon_name ("go-up-symbolic", GTK_ICON_SIZE_BUTTON);
+@@ -218,13 +252,10 @@
+   gtk_button_set_image (GTK_BUTTON (column_editor->up_button), image);
+   gtk_widget_show (image);
+ 
+-  /* next row */
+-  row++;
+-
+   /* create the "Move Down" button */
+   column_editor->down_button = gtk_button_new_with_mnemonic (_("Move Dow_n"));
+   g_signal_connect_swapped (G_OBJECT (column_editor->down_button), "clicked", G_CALLBACK (thunar_column_editor_move_down), column_editor);
+-  gtk_grid_attach (GTK_GRID (grid), column_editor->down_button, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), column_editor->down_button, FALSE, FALSE, 0);
+   gtk_widget_show (column_editor->down_button);
+ 
+   image = gtk_image_new_from_icon_name ("go-down-symbolic", GTK_ICON_SIZE_BUTTON);
+@@ -232,39 +263,27 @@
+   gtk_button_set_image (GTK_BUTTON (column_editor->down_button), image);
+   gtk_widget_show (image);
+ 
+-  /* next row */
+-  row++;
+-
+   /* create the "Show" button */
+   column_editor->show_button = gtk_button_new_with_mnemonic (_("_Show"));
+   g_signal_connect_swapped (G_OBJECT (column_editor->show_button), "clicked", G_CALLBACK (thunar_column_editor_toggle_visibility), column_editor);
+-  gtk_grid_attach (GTK_GRID (grid), column_editor->show_button, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), column_editor->show_button, FALSE, FALSE, 0);
+   gtk_widget_show (column_editor->show_button);
+ 
+-  /* next row */
+-  row++;
+-
+   /* create the "Hide" button */
+   column_editor->hide_button = gtk_button_new_with_mnemonic (_("Hi_de"));
+   g_signal_connect_swapped (G_OBJECT (column_editor->hide_button), "clicked", G_CALLBACK (thunar_column_editor_toggle_visibility), column_editor);
+-  gtk_grid_attach (GTK_GRID (grid), column_editor->hide_button, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), column_editor->hide_button, FALSE, FALSE, 0);
+   gtk_widget_show (column_editor->hide_button);
+ 
+-  /* next row */
+-  row++;
+-
+   /* create the horiz separator */
+   separator = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+-  gtk_grid_attach (GTK_GRID (grid), separator, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), separator, FALSE, FALSE, 0);
+   gtk_widget_show (separator);
+ 
+-  /* next row */
+-  row++;
+-
+   /* create the "Use Default" button */
+   button = gtk_button_new_with_mnemonic (_("Use De_fault"));
+   g_signal_connect_swapped (G_OBJECT (button), "clicked", G_CALLBACK (thunar_column_editor_use_defaults), column_editor);
+-  gtk_grid_attach (GTK_GRID (grid), button, 1, row, 1, 1);
++  gtk_box_pack_start (GTK_BOX (vbox_buttons), button, FALSE, FALSE, 0);
+   gtk_widget_show (button);
+ 
+   frame = g_object_new (GTK_TYPE_FRAME, "border-width", 0, "shadow-type", GTK_SHADOW_NONE, NULL);
+@@ -291,7 +310,9 @@
+                            "needed to ensure the text is fully visible. If you dis-\n"
+                            "able this behavior below the file manager will always\n"
+                            "use the user defined column widths."));
++  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
+   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++  gtk_widget_set_hexpand (label, TRUE);
+   gtk_grid_attach (GTK_GRID (grid), label, 0, row, 1, 1);
+   gtk_widget_show (label);
+ 
+@@ -347,21 +368,45 @@
+                                (gpointer) thunar_folder_item_count_get_type, NULL);
+ 
+   gtk_widget_set_hexpand (combo, TRUE);
+-  gtk_grid_attach (GTK_GRID (grid), combo, 1, row - 1, 1, 1);
++  gtk_grid_attach (GTK_GRID (grid), combo, 1, 0, 1, 1);
+   thunar_gtk_label_set_a11y_relation (GTK_LABEL (label), combo);
+   gtk_label_set_mnemonic_widget (GTK_LABEL (label), combo);
+   gtk_widget_show (combo);
+ 
+-  /* setup the tree selection */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  g_signal_connect_swapped (G_OBJECT (selection), "changed", G_CALLBACK (thunar_column_editor_update_buttons), column_editor);
+-
+-  /* select the first item */
+-  if (gtk_tree_model_get_iter_first (GTK_TREE_MODEL (column_editor->column_model), &iter))
+-    gtk_tree_selection_select_iter (selection, &iter);
++  /* populate the column list and select the first item */
++  thunar_column_editor_populate (column_editor, FALSE, THUNAR_COLUMN_NAME);
+ 
+-  /* grab focus to the tree view */
+-  gtk_widget_grab_focus (column_editor->tree_view);
++  /* focus the first row so arrow keys and Alt+Up/Down work immediately */
++  {
++    GtkListBoxRow *first_row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (column_editor->list_box), 0);
++    gtk_widget_grab_focus (first_row != NULL ? GTK_WIDGET (first_row) : column_editor->list_box);
++  }
++}
++
++
++
++static void
++thunar_column_editor_dispose (GObject *object)
++{
++  ThunarColumnEditor *column_editor = THUNAR_COLUMN_EDITOR (object);
++
++  if (column_editor->reorder_list != NULL)
++    {
++      if (kanso_reorder_list_is_dragging (column_editor->reorder_list))
++        kanso_reorder_list_finish_drag (column_editor->reorder_list, TRUE);
++      g_clear_pointer (&column_editor->reorder_list, kanso_reorder_list_destroy);
++    }
++
++  if (column_editor->list_box != NULL)
++    {
++      g_signal_handlers_disconnect_by_data (G_OBJECT (column_editor->list_box), column_editor);
++      column_editor->list_box = NULL;
++    }
++
++  if (column_editor->column_model != NULL)
++    g_signal_handlers_disconnect_by_data (G_OBJECT (column_editor->column_model), column_editor);
++
++  (*G_OBJECT_CLASS (thunar_column_editor_parent_class)->dispose) (object);
+ }
+ 
+ 
+@@ -372,11 +417,14 @@
+   ThunarColumnEditor *column_editor = THUNAR_COLUMN_EDITOR (object);
+ 
+   /* release our reference on the shared column model */
+-  g_signal_handlers_disconnect_by_data (G_OBJECT (column_editor->column_model), column_editor);
+-  g_object_unref (G_OBJECT (column_editor->column_model));
++  if (column_editor->column_model != NULL)
++    {
++      g_signal_handlers_disconnect_by_data (G_OBJECT (column_editor->column_model), column_editor);
++      g_clear_object (&column_editor->column_model);
++    }
+ 
+   /* release our reference on the preferences */
+-  g_object_unref (G_OBJECT (column_editor->preferences));
++  g_clear_object (&column_editor->preferences);
+ 
+   (*G_OBJECT_CLASS (thunar_column_editor_parent_class)->finalize) (object);
+ }
+@@ -400,28 +448,84 @@
+ 
+ 
+ static void
++thunar_column_editor_on_live_move (KansoReorderList *controller,
++                                   gint              old_index,
++                                   gint              new_index,
++                                   gpointer          user_data)
++{
++  ThunarColumnEditor *column_editor = THUNAR_COLUMN_EDITOR (user_data);
++
++  column_editor->internal_update++;
++  thunar_column_model_move (column_editor->column_model, old_index, new_index, FALSE);
++  column_editor->internal_update--;
++}
++
++
++
++static void
++thunar_column_editor_on_commit (KansoReorderList *controller,
++                                gint              orig_index,
++                                gint              new_index,
++                                gpointer          user_data)
++{
++  ThunarColumnEditor *column_editor = THUNAR_COLUMN_EDITOR (user_data);
++
++  column_editor->internal_update++;
++  thunar_column_model_save_order (column_editor->column_model);
++  column_editor->internal_update--;
++}
++
++
++
++static void
++thunar_column_editor_on_state_changed (KansoReorderList *controller,
++                                       gint              current_index,
++                                       gint              n_rows,
++                                       gpointer          user_data)
++{
++  ThunarColumnEditor *column_editor = THUNAR_COLUMN_EDITOR (user_data);
++
++  if (column_editor->up_button != NULL)
++    gtk_widget_set_sensitive (column_editor->up_button, (current_index > 0));
++  if (column_editor->down_button != NULL)
++    gtk_widget_set_sensitive (column_editor->down_button, (current_index >= 0 && current_index + 1 < n_rows));
++}
++
++
++
++static void
+ thunar_column_editor_move_down (ThunarColumnEditor *column_editor,
+                                 GtkWidget          *button)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreeIter       iter1;
+-  GtkTreeIter       iter2;
++  GtkListBoxRow *row;
++  GList         *children;
++  gint           idx;
++  gint           n_rows;
+ 
+   _thunar_return_if_fail (THUNAR_IS_COLUMN_EDITOR (column_editor));
+   _thunar_return_if_fail (GTK_IS_BUTTON (button));
+ 
+-  /* determine the selected tree iterator */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter1))
+-    {
+-      /* copy the iterator */
+-      iter2 = iter1;
+-
+-      /* determine the next iterator and exchange the rows */
+-      if (gtk_tree_model_iter_next (model, &iter2))
+-        thunar_column_model_exchange (THUNAR_COLUMN_MODEL (model), &iter1, &iter2);
+-    }
++  kanso_reorder_list_cancel_drag (column_editor->reorder_list);
++
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (column_editor->list_box));
++  if (row == NULL)
++    return;
++
++  children = gtk_container_get_children (GTK_CONTAINER (column_editor->list_box));
++  n_rows = (gint) g_list_length (children);
++  g_list_free (children);
++
++  idx = gtk_list_box_row_get_index (row);
++  if (idx < 0 || idx + 1 >= n_rows)
++    return;
++
++  kanso_reorder_list_swap_rows (column_editor->reorder_list, idx, idx + 1, TRUE, GTK_WIDGET (row));
++
++  column_editor->internal_update++;
++  thunar_column_model_move (column_editor->column_model, idx, idx + 1, TRUE);
++  column_editor->internal_update--;
++
++  thunar_column_editor_update_buttons (column_editor);
+ }
+ 
+ 
+@@ -430,66 +534,78 @@
+ thunar_column_editor_move_up (ThunarColumnEditor *column_editor,
+                               GtkWidget          *button)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreePath      *path;
+-  GtkTreeIter       iter1;
+-  GtkTreeIter       iter2;
++  GtkListBoxRow *row;
++  gint           idx;
+ 
+   _thunar_return_if_fail (THUNAR_IS_COLUMN_EDITOR (column_editor));
+   _thunar_return_if_fail (GTK_IS_BUTTON (button));
+ 
+-  /* determine the selected tree iterator */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter1))
+-    {
+-      /* determine the path for the iterator */
+-      path = gtk_tree_model_get_path (model, &iter1);
+-      if (G_LIKELY (path != NULL))
+-        {
+-          /* advance to the prev path */
+-          if (gtk_tree_path_prev (path) && gtk_tree_model_get_iter (model, &iter2, path))
+-            {
+-              /* exchange the rows */
+-              thunar_column_model_exchange (THUNAR_COLUMN_MODEL (model), &iter1, &iter2);
+-            }
++  kanso_reorder_list_cancel_drag (column_editor->reorder_list);
+ 
+-          /* release the path */
+-          gtk_tree_path_free (path);
+-        }
+-    }
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (column_editor->list_box));
++  if (row == NULL)
++    return;
++
++  idx = gtk_list_box_row_get_index (row);
++  if (idx <= 0)
++    return;
++
++  kanso_reorder_list_swap_rows (column_editor->reorder_list, idx - 1, idx, TRUE, GTK_WIDGET (row));
++
++  column_editor->internal_update++;
++  thunar_column_model_move (column_editor->column_model, idx, idx - 1, TRUE);
++  column_editor->internal_update--;
++
++  thunar_column_editor_update_buttons (column_editor);
+ }
+ 
+ 
+ 
+ static void
+-thunar_column_editor_toggled (ThunarColumnEditor    *column_editor,
+-                              const gchar           *path_string,
+-                              GtkCellRendererToggle *cell_renderer)
++thunar_column_editor_row_toggled (GtkToggleButton    *toggle,
++                                  ThunarColumnEditor *column_editor)
+ {
++  GtkWidget   *row;
+   ThunarColumn column;
+-  GtkTreePath *path;
+-  GtkTreeIter  iter;
+   gboolean     visible;
+ 
+-  _thunar_return_if_fail (GTK_IS_CELL_RENDERER_TOGGLE (cell_renderer));
++  _thunar_return_if_fail (GTK_IS_TOGGLE_BUTTON (toggle));
+   _thunar_return_if_fail (THUNAR_IS_COLUMN_EDITOR (column_editor));
+-  _thunar_return_if_fail (path_string != NULL);
+ 
+-  /* determine the tree path for the string */
+-  path = gtk_tree_path_new_from_string (path_string);
+-  if (gtk_tree_model_get_iter (GTK_TREE_MODEL (column_editor->column_model), &iter, path))
+-    {
+-      /* determine the column for the iterator... */
+-      column = thunar_column_model_get_column_for_iter (column_editor->column_model, &iter);
++  if (column_editor->updating_rows)
++    return;
+ 
+-      /* ...determine the existing visbility setting... */
+-      visible = thunar_column_model_get_column_visible (column_editor->column_model, column);
++  row = g_object_get_data (G_OBJECT (toggle), "thunar-column-row");
++  if (row == NULL)
++    return;
++
++  column = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row), "thunar-column"));
++  visible = gtk_toggle_button_get_active (toggle);
++
++  column_editor->internal_update++;
++  thunar_column_model_set_column_visible (column_editor->column_model, column, visible);
++  column_editor->internal_update--;
+ 
+-      /* ...and change the visibility of the column */
+-      thunar_column_model_set_column_visible (column_editor->column_model, column, !visible);
+-    }
+-  gtk_tree_path_free (path);
++  gtk_list_box_select_row (GTK_LIST_BOX (column_editor->list_box), GTK_LIST_BOX_ROW (row));
++  thunar_column_editor_update_buttons (column_editor);
++}
++
++
++
++static void
++thunar_column_editor_row_activated (GtkListBox         *list_box,
++                                    GtkListBoxRow      *row,
++                                    ThunarColumnEditor *column_editor)
++{
++  GtkWidget *check;
++
++  if (row == NULL)
++    return;
++
++  check = g_object_get_data (G_OBJECT (row), "thunar-column-check");
++  if (check != NULL && gtk_widget_get_sensitive (check))
++    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check),
++                                  !gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)));
+ }
+ 
+ 
+@@ -498,26 +614,25 @@
+ thunar_column_editor_toggle_visibility (ThunarColumnEditor *column_editor,
+                                         GtkWidget          *button)
+ {
+-  GtkTreeSelection *selection;
+-  ThunarColumn      column;
+-  GtkTreeIter       iter;
+-  gboolean          visible;
++  GtkListBoxRow *row;
++  ThunarColumn   column;
++  gboolean       visible;
+ 
+   _thunar_return_if_fail (THUNAR_IS_COLUMN_EDITOR (column_editor));
+   _thunar_return_if_fail (GTK_IS_BUTTON (button));
+ 
+-  /* determine the selected tree iterator */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  if (gtk_tree_selection_get_selected (selection, NULL, &iter))
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (column_editor->list_box));
++  if (row != NULL)
+     {
+-      /* determine the column for the iterator... */
+-      column = thunar_column_model_get_column_for_iter (column_editor->column_model, &iter);
+-
+-      /* ...determine the existing visbility setting... */
++      column = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row), "thunar-column"));
+       visible = thunar_column_model_get_column_visible (column_editor->column_model, column);
+ 
+-      /* ...and change the visibility of the column */
++      column_editor->internal_update++;
+       thunar_column_model_set_column_visible (column_editor->column_model, column, !visible);
++      column_editor->internal_update--;
++
++      thunar_column_editor_sync_checkboxes (column_editor);
++      thunar_column_editor_update_buttons (column_editor);
+     }
+ }
+ 
+@@ -526,36 +641,33 @@
+ static void
+ thunar_column_editor_update_buttons (ThunarColumnEditor *column_editor)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreePath      *path;
+-  GtkTreeIter       iter;
+-  gboolean mutable;
+-  gboolean visible;
+-  gint     idx;
+-
+-  /* determine the selected row */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter))
+-    {
+-      /* determine the tree path for the iter */
+-      path = gtk_tree_model_get_path (model, &iter);
++  GtkListBoxRow *row;
++  GList         *children;
++  ThunarColumn   column;
++  gboolean       mutable;
++  gboolean       visible;
++  gint           n_rows;
++  gint           idx;
+ 
+-      if (G_UNLIKELY (path == NULL))
+-        return;
++  if (column_editor->list_box == NULL)
++    return;
+ 
+-      /* update the "Move Up"/"Move Down" buttons */
+-      idx = gtk_tree_path_get_indices (path)[0];
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (column_editor->list_box));
++  if (row != NULL)
++    {
++      children = gtk_container_get_children (GTK_CONTAINER (column_editor->list_box));
++      n_rows = (gint) g_list_length (children);
++      g_list_free (children);
++
++      idx = gtk_list_box_row_get_index (row);
+       gtk_widget_set_sensitive (column_editor->up_button, (idx > 0));
+-      gtk_widget_set_sensitive (column_editor->down_button, (idx + 1 < gtk_tree_model_iter_n_children (model, NULL)));
++      gtk_widget_set_sensitive (column_editor->down_button, (idx >= 0 && idx + 1 < n_rows));
+ 
+-      /* update the "Show"/"Hide" buttons */
+-      gtk_tree_model_get (model, &iter, THUNAR_COLUMN_MODEL_COLUMN_MUTABLE, &mutable, THUNAR_COLUMN_MODEL_COLUMN_VISIBLE, &visible, -1);
++      column = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row), "thunar-column"));
++      mutable = (column != THUNAR_COLUMN_NAME && !thunar_column_is_special (column));
++      visible = thunar_column_model_get_column_visible (column_editor->column_model, column);
+       gtk_widget_set_sensitive (column_editor->show_button, mutable && !visible);
+       gtk_widget_set_sensitive (column_editor->hide_button, mutable && visible);
+-
+-      /* release the path */
+-      gtk_tree_path_free (path);
+     }
+   else
+     {
+@@ -570,6 +682,200 @@
+ 
+ 
+ static void
++thunar_column_editor_sync_checkboxes (ThunarColumnEditor *column_editor)
++{
++  GList *children;
++
++  if (column_editor->list_box == NULL)
++    return;
++
++  column_editor->updating_rows = TRUE;
++  children = gtk_container_get_children (GTK_CONTAINER (column_editor->list_box));
++  for (GList *lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget   *row = GTK_WIDGET (lp->data);
++      GtkWidget   *check = g_object_get_data (G_OBJECT (row), "thunar-column-check");
++      ThunarColumn column = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (row), "thunar-column"));
++      gboolean     visible = thunar_column_model_get_column_visible (column_editor->column_model, column);
++
++      if (check != NULL)
++        gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check), visible);
++    }
++  g_list_free (children);
++  column_editor->updating_rows = FALSE;
++}
++
++
++
++static void
++thunar_column_editor_populate (ThunarColumnEditor *column_editor,
++                               gboolean            select_column,
++                               ThunarColumn        column_to_select)
++{
++  GtkTreeModel  *model = GTK_TREE_MODEL (column_editor->column_model);
++  GtkTreeIter    iter;
++  GtkListBoxRow *row_to_select = NULL;
++  GList         *children;
++
++  kanso_reorder_list_cancel_drag (column_editor->reorder_list);
++  kanso_reorder_list_stop_animations (column_editor->reorder_list);
++
++  children = gtk_container_get_children (GTK_CONTAINER (column_editor->list_box));
++  for (GList *lp = children; lp != NULL; lp = lp->next)
++    gtk_widget_destroy (GTK_WIDGET (lp->data));
++  g_list_free (children);
++
++  column_editor->updating_rows = TRUE;
++
++  if (gtk_tree_model_get_iter_first (model, &iter))
++    {
++      do
++        {
++          ThunarColumn column = thunar_column_model_get_column_for_iter (column_editor->column_model, &iter);
++          gchar       *name = NULL;
++          gchar       *tooltip = NULL;
++          gboolean     mutable = FALSE;
++          gboolean     visible = FALSE;
++          GtkWidget   *row;
++          GtkWidget   *row_box;
++          GtkWidget   *check;
++          GtkWidget   *label;
++          GtkWidget   *grip;
++
++          gtk_tree_model_get (model, &iter,
++                              THUNAR_COLUMN_MODEL_COLUMN_NAME, &name,
++                              THUNAR_COLUMN_MODEL_COLUMN_MUTABLE, &mutable,
++                              THUNAR_COLUMN_MODEL_COLUMN_VISIBLE, &visible,
++                              THUNAR_COLUMN_MODEL_COLUMN_TOOLTIP, &tooltip,
++                              -1);
++
++          row = gtk_list_box_row_new ();
++          row_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++          gtk_widget_set_margin_start (row_box, 4);
++          gtk_widget_set_margin_end (row_box, 6);
++          gtk_widget_set_margin_top (row_box, 3);
++          gtk_widget_set_margin_bottom (row_box, 3);
++          gtk_container_add (GTK_CONTAINER (row), row_box);
++
++          check = gtk_check_button_new ();
++          gtk_widget_set_can_focus (check, FALSE);
++          gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (check), visible);
++          gtk_widget_set_sensitive (check, mutable);
++          g_object_set_data (G_OBJECT (check), "thunar-column-row", row);
++          if (mutable)
++            g_signal_connect (G_OBJECT (check), "toggled",
++                              G_CALLBACK (thunar_column_editor_row_toggled), column_editor);
++          gtk_box_pack_start (GTK_BOX (row_box), check, FALSE, FALSE, 0);
++
++          label = gtk_label_new (name != NULL ? name : "");
++          gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++          gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
++          gtk_widget_set_hexpand (label, TRUE);
++          gtk_box_pack_start (GTK_BOX (row_box), label, TRUE, TRUE, 0);
++
++          grip = kanso_reorder_list_create_grip_icon ();
++          gtk_box_pack_end (GTK_BOX (row_box), grip, FALSE, FALSE, 0);
++
++          if (tooltip != NULL && *tooltip != '\0')
++            gtk_widget_set_tooltip_text (row, tooltip);
++
++          g_object_set_data (G_OBJECT (row), "thunar-column", GINT_TO_POINTER (column));
++          g_object_set_data (G_OBJECT (row), "thunar-column-check", check);
++
++          gtk_widget_show_all (row);
++          gtk_list_box_insert (GTK_LIST_BOX (column_editor->list_box), row, -1);
++
++          if (select_column && column == column_to_select)
++            row_to_select = GTK_LIST_BOX_ROW (row);
++
++          g_free (name);
++          g_free (tooltip);
++        }
++      while (gtk_tree_model_iter_next (model, &iter));
++    }
++
++  column_editor->updating_rows = FALSE;
++
++  if (row_to_select == NULL && !select_column)
++    row_to_select = gtk_list_box_get_row_at_index (GTK_LIST_BOX (column_editor->list_box), 0);
++  if (row_to_select != NULL)
++    gtk_list_box_select_row (GTK_LIST_BOX (column_editor->list_box), row_to_select);
++
++  thunar_column_editor_update_buttons (column_editor);
++}
++
++
++
++static gboolean
++thunar_column_editor_rows_match_model (ThunarColumnEditor *column_editor)
++{
++  const ThunarColumn *order;
++  GList              *children;
++  GList              *lp;
++  gint                idx = 0;
++  gboolean            matches = TRUE;
++
++  order = thunar_column_model_get_column_order (column_editor->column_model);
++  children = gtk_container_get_children (GTK_CONTAINER (column_editor->list_box));
++
++  for (lp = children; lp != NULL; lp = lp->next, idx++)
++    {
++      ThunarColumn row_col;
++
++      if (idx >= THUNAR_N_VISIBLE_COLUMNS)
++        {
++          matches = FALSE;
++          break;
++        }
++      row_col = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (lp->data), "thunar-column"));
++      if (row_col != order[idx])
++        {
++          matches = FALSE;
++          break;
++        }
++    }
++
++  if (idx != THUNAR_N_VISIBLE_COLUMNS)
++    matches = FALSE;
++
++  g_list_free (children);
++  return matches;
++}
++
++
++
++static void
++thunar_column_editor_model_changed (ThunarColumnEditor *column_editor)
++{
++  GtkListBoxRow *selected;
++  gboolean       had_selection = FALSE;
++  ThunarColumn   selected_col = THUNAR_COLUMN_NAME;
++
++  if (column_editor->list_box == NULL)
++    return;
++
++  if (column_editor->internal_update > 0
++      || kanso_reorder_list_is_dragging (column_editor->reorder_list)
++      || thunar_column_editor_rows_match_model (column_editor))
++    {
++      thunar_column_editor_sync_checkboxes (column_editor);
++      thunar_column_editor_update_buttons (column_editor);
++      return;
++    }
++
++  selected = gtk_list_box_get_selected_row (GTK_LIST_BOX (column_editor->list_box));
++  if (selected != NULL)
++    {
++      had_selection = TRUE;
++      selected_col = (ThunarColumn) GPOINTER_TO_INT (g_object_get_data (G_OBJECT (selected), "thunar-column"));
++    }
++
++  thunar_column_editor_populate (column_editor, had_selection, selected_col);
++}
++
++
++
++static void
+ thunar_column_editor_use_defaults (ThunarColumnEditor *column_editor,
+                                    GtkWidget          *button)
+ {
+@@ -578,10 +884,12 @@
+     "last-details-view-visible-columns",
+   };
+ 
+-  GtkTreeSelection *selection;
+-  GParamSpec       *pspec;
+-  GValue            value = G_VALUE_INIT;
+-  guint             n;
++  GParamSpec *pspec;
++  GValue      value = G_VALUE_INIT;
++  guint       n;
++
++  kanso_reorder_list_cancel_drag (column_editor->reorder_list);
++  kanso_reorder_list_stop_animations (column_editor->reorder_list);
+ 
+   /* reset the given properties to its default values */
+   for (n = 0; n < G_N_ELEMENTS (PROPERTY_NAMES); ++n)
+@@ -593,9 +901,9 @@
+       g_value_unset (&value);
+     }
+ 
+-  /* reset the tree view selection */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (column_editor->tree_view));
+-  gtk_tree_selection_unselect_all (selection);
++  /* reset the list box selection */
++  gtk_list_box_unselect_all (GTK_LIST_BOX (column_editor->list_box));
++  thunar_column_editor_update_buttons (column_editor);
+ }
+ 
+ 
+--- a/plugins/thunar-uca/Makefile.in
++++ b/plugins/thunar-uca/Makefile.in
+@@ -149,7 +149,7 @@
+ 	thunar_uca_la-thunar-uca-private.lo \
+ 	thunar_uca_la-thunar-uca-provider.lo \
+ 	thunar_uca_la-thunar-uca.gresource.lo
+-thunar_uca_la_OBJECTS = $(am_thunar_uca_la_OBJECTS)
++thunar_uca_la_OBJECTS = $(am_thunar_uca_la_OBJECTS) thunar_uca_la-kanso-reorder-list.lo
+ AM_V_lt = $(am__v_lt_@AM_V@)
+ am__v_lt_ = $(am__v_lt_@AM_DEFAULT_V@)
+ am__v_lt_0 = --silent
+@@ -729,6 +729,9 @@
+ @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+ @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(thunar_uca_la_CFLAGS) $(CFLAGS) -c -o thunar_uca_la-thunar-uca.gresource.lo `test -f 'thunar-uca.gresource.c' || echo '$(srcdir)/'`thunar-uca.gresource.c
+ 
++thunar_uca_la-kanso-reorder-list.lo: $(top_srcdir)/thunar/kanso-reorder-list.c $(top_srcdir)/thunar/kanso-reorder-list.h
++	$(AM_V_CC)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(thunar_uca_la_CFLAGS) $(CFLAGS) -c -o thunar_uca_la-kanso-reorder-list.lo $(top_srcdir)/thunar/kanso-reorder-list.c
++
+ mostlyclean-libtool:
+ 	-rm -f *.lo
+ 
+--- a/plugins/thunar-uca/thunar-uca-model.h
++++ b/plugins/thunar-uca/thunar-uca-model.h
+@@ -93,6 +93,11 @@
+                            GtkTreeIter    *iter_b);
+ 
+ void
++thunar_uca_model_move (ThunarUcaModel *uca_model,
++                       gint            old_index,
++                       gint            new_index);
++
++void
+ thunar_uca_model_remove (ThunarUcaModel *uca_model,
+                          GtkTreeIter    *iter);
+ 
+--- a/plugins/thunar-uca/thunar-uca-model.c
++++ b/plugins/thunar-uca/thunar-uca-model.c
+@@ -557,7 +557,7 @@
+ 
+   g_return_val_if_fail (THUNAR_UCA_IS_MODEL (uca_model), FALSE);
+ 
+-  if (G_LIKELY (parent != NULL))
++  if (G_LIKELY (parent == NULL))
+     {
+       iter->stamp = uca_model->stamp;
+       iter->user_data = g_list_nth (uca_model->items, n);
+@@ -1330,6 +1330,84 @@
+ 
+   /* notify listeners about the new order */
+   path = gtk_tree_path_new ();
++  gtk_tree_model_rows_reordered (GTK_TREE_MODEL (uca_model), path, NULL, new_order);
++  gtk_tree_path_free (path);
++}
++
++
++
++/**
++ * thunar_uca_model_move:
++ * @uca_model : a #ThunarUcaModel.
++ * @old_index : current zero-based index of the item to move.
++ * @new_index : destination zero-based index of the item.
++ *
++ * Moves the item at @old_index to @new_index in @uca_model,
++ * shifting intermediate item payloads in-place so existing
++ * #GList links remain valid, and emits "rows-reordered".
++ **/
++void
++thunar_uca_model_move (ThunarUcaModel *uca_model,
++                       gint            old_index,
++                       gint            new_index)
++{
++  GList       *node;
++  gpointer     moved;
++  GtkTreePath *path;
++  gint        *new_order;
++  gint         n_items;
++  gint         n;
++
++  g_return_if_fail (THUNAR_UCA_IS_MODEL (uca_model));
++
++  n_items = (gint) g_list_length (uca_model->items);
++  g_return_if_fail (old_index >= 0 && old_index < n_items);
++  g_return_if_fail (new_index >= 0 && new_index < n_items);
++
++  if (old_index == new_index)
++    return;
++
++  node = g_list_nth (uca_model->items, old_index);
++  g_return_if_fail (node != NULL);
++
++  moved = node->data;
++  if (old_index < new_index)
++    {
++      for (n = old_index; n < new_index; ++n)
++        {
++          node->data = node->next->data;
++          node = node->next;
++        }
++    }
++  else
++    {
++      for (n = old_index; n > new_index; --n)
++        {
++          node->data = node->prev->data;
++          node = node->prev;
++        }
++    }
++  node->data = moved;
++
++  /* allocate and initialize the new order array (new_order[new_pos] = old_pos) */
++  new_order = g_newa (gint, n_items);
++  for (n = 0; n < n_items; ++n)
++    new_order[n] = n;
++  if (old_index < new_index)
++    {
++      for (n = old_index; n < new_index; ++n)
++        new_order[n] = n + 1;
++      new_order[new_index] = old_index;
++    }
++  else
++    {
++      for (n = old_index; n > new_index; --n)
++        new_order[n] = n - 1;
++      new_order[new_index] = old_index;
++    }
++
++  /* notify listeners about the new order */
++  path = gtk_tree_path_new ();
+   gtk_tree_model_rows_reordered (GTK_TREE_MODEL (uca_model), path, NULL, new_order);
+   gtk_tree_path_free (path);
+ }
+--- a/plugins/thunar-uca/thunar-uca-chooser.ui
++++ b/plugins/thunar-uca/thunar-uca-chooser.ui
+@@ -53,23 +53,18 @@
+                 <property name="visible">TRUE</property>
+                 <property name="hexpand">TRUE</property>
+                 <property name="vexpand">TRUE</property>
+-                <!-- tree view containing the list of items -->
++                <!-- list box containing the reorderable list of items -->
+                 <child>
+-                  <object class="GtkScrolledWindow">
++                  <object class="GtkScrolledWindow" id="scrolled_window">
+                     <property name="visible">TRUE</property>
+                     <property name="expand">TRUE</property>
+                     <child>
+-                      <object class="GtkTreeView" id="treeview">
+-                        <property name="headers-visible">FALSE</property>
++                      <object class="GtkListBox" id="listbox">
++                        <property name="selection-mode">GTK_SELECTION_SINGLE</property>
++                        <property name="activate-on-single-click">FALSE</property>
+                         <property name="visible">TRUE</property>
+                         <signal name="row-activated" handler="thunar_uca_chooser_edit_clicked" swapped="true" />
+-                        <!-- TODO: setup columns here -->
+-                        <child internal-child="selection">
+-                          <object class="GtkTreeSelection">
+-                            <property name="mode">GTK_SELECTION_SINGLE</property>
+-                            <signal name="changed" handler="thunar_uca_chooser_selection_changed" swapped="true" />
+-                          </object>
+-                        </child>
++                        <signal name="row-selected" handler="thunar_uca_chooser_selection_changed" swapped="true" />
+                       </object>
+                     </child>
+                   </object>
+--- a/plugins/thunar-uca/thunar-uca-chooser.c
++++ b/plugins/thunar-uca/thunar-uca-chooser.c
+@@ -24,12 +24,15 @@
+ 
+ #include <gdk/gdkkeysyms.h>
+ #include <glib/gi18n-lib.h>
++#include "thunar/kanso-reorder-list.h"
+ #include <thunar-uca/thunar-uca-chooser.h>
+ #include <thunar-uca/thunar-uca-editor.h>
+ #include <thunar-uca/thunar-uca-model.h>
+ 
+ 
+ 
++static void
++thunar_uca_chooser_dispose (GObject *object);
+ static gboolean
+ thunar_uca_chooser_key_press_event (GtkWidget   *widget,
+                                     GdkEventKey *event);
+@@ -37,11 +40,25 @@
+ thunar_uca_chooser_response (GtkDialog *dialog,
+                              gint       response);
+ static void
+-thunar_uca_chooser_exchange (ThunarUcaChooser *uca_chooser,
+-                             GtkTreeSelection *selection,
+-                             GtkTreeModel     *model,
+-                             GtkTreeIter      *iter_a,
+-                             GtkTreeIter      *iter_b);
++thunar_uca_chooser_on_live_move (KansoReorderList *controller,
++                                 gint              old_index,
++                                 gint              new_index,
++                                 gpointer          user_data);
++static void
++thunar_uca_chooser_on_commit (KansoReorderList *controller,
++                              gint              orig_index,
++                              gint              new_index,
++                              gpointer          user_data);
++static void
++thunar_uca_chooser_on_state_changed (KansoReorderList *controller,
++                                     gint              current_index,
++                                     gint              n_rows,
++                                     gpointer          user_data);
++static void
++thunar_uca_chooser_populate (ThunarUcaChooser *uca_chooser,
++                             gint              select_idx);
++static void
++thunar_uca_chooser_model_changed (ThunarUcaChooser *uca_chooser);
+ static void
+ thunar_uca_chooser_open_editor (ThunarUcaChooser *uca_chooser,
+                                 gboolean          edit);
+@@ -49,8 +66,7 @@
+ thunar_uca_chooser_save (ThunarUcaChooser *uca_chooser,
+                          ThunarUcaModel   *uca_model);
+ static void
+-thunar_uca_chooser_selection_changed (ThunarUcaChooser *uca_chooser,
+-                                      GtkTreeSelection *selection);
++thunar_uca_chooser_selection_changed (ThunarUcaChooser *uca_chooser);
+ static void
+ thunar_uca_chooser_add_clicked (ThunarUcaChooser *uca_chooser);
+ static void
+@@ -73,12 +89,16 @@
+ {
+   GtkDialog __parent__;
+ 
+-  GtkWidget *treeview;
+-  GtkWidget *add_button;
+-  GtkWidget *edit_button;
+-  GtkWidget *delete_button;
+-  GtkWidget *up_button;
+-  GtkWidget *down_button;
++  ThunarUcaModel   *uca_model;
++  GtkWidget        *scrolled_window;
++  GtkWidget        *listbox;
++  GtkWidget        *add_button;
++  GtkWidget        *edit_button;
++  GtkWidget        *delete_button;
++  GtkWidget        *up_button;
++  GtkWidget        *down_button;
++  KansoReorderList *reorder_list;
++  gint              internal_update;
+ };
+ 
+ 
+@@ -90,9 +110,13 @@
+ static void
+ thunar_uca_chooser_class_init (ThunarUcaChooserClass *klass)
+ {
++  GObjectClass   *gobject_class;
+   GtkDialogClass *dialog_class;
+   GtkWidgetClass *widget_class;
+ 
++  gobject_class = G_OBJECT_CLASS (klass);
++  gobject_class->dispose = thunar_uca_chooser_dispose;
++
+   widget_class = GTK_WIDGET_CLASS (klass);
+   widget_class->key_press_event = thunar_uca_chooser_key_press_event;
+ 
+@@ -103,7 +127,8 @@
+   gtk_widget_class_set_template_from_resource (widget_class, "/org/xfce/thunar/uca/chooser.ui");
+ 
+   /* bind stuff */
+-  gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, treeview);
++  gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, scrolled_window);
++  gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, listbox);
+   gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, add_button);
+   gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, edit_button);
+   gtk_widget_class_bind_template_child (widget_class, ThunarUcaChooser, delete_button);
+@@ -123,10 +148,13 @@
+ static void
+ thunar_uca_chooser_init (ThunarUcaChooser *uca_chooser)
+ {
+-  GtkTreeViewColumn *column;
+-  GtkCellRenderer   *renderer;
+-  ThunarUcaModel    *uca_model;
+-  gboolean           use_header_bar = FALSE;
++  static const KansoReorderListCallbacks reorder_callbacks = {
++    .on_live_move = thunar_uca_chooser_on_live_move,
++    .on_commit = thunar_uca_chooser_on_commit,
++    .on_state_changed = thunar_uca_chooser_on_state_changed,
++  };
++
++  gboolean use_header_bar = FALSE;
+ 
+   /* Initialize the template for this instance */
+   gtk_widget_init_template (GTK_WIDGET (uca_chooser));
+@@ -143,26 +171,61 @@
+ 
+   gtk_dialog_set_default_response (GTK_DIALOG (uca_chooser), GTK_RESPONSE_CLOSE);
+ 
+-  /* configure the tree view */
+-  uca_model = thunar_uca_model_get_default ();
+-  gtk_tree_view_set_model (GTK_TREE_VIEW (uca_chooser->treeview), GTK_TREE_MODEL (uca_model));
+-  g_object_unref (G_OBJECT (uca_model));
+-
+-  column = gtk_tree_view_column_new ();
+-  gtk_tree_view_column_set_expand (column, TRUE);
+-  gtk_tree_view_column_set_resizable (column, FALSE);
+-  gtk_tree_view_append_column (GTK_TREE_VIEW (uca_chooser->treeview), column);
+-
+-  renderer = g_object_new (GTK_TYPE_CELL_RENDERER_PIXBUF, "stock-size", GTK_ICON_SIZE_DND, "xpad", 2, "ypad", 2, NULL);
+-  gtk_tree_view_column_pack_start (column, renderer, FALSE);
+-  gtk_tree_view_column_set_attributes (column, renderer, "gicon", THUNAR_UCA_MODEL_COLUMN_GICON, NULL);
+-
+-  renderer = gtk_cell_renderer_text_new ();
+-  gtk_tree_view_column_pack_start (column, renderer, TRUE);
+-  gtk_tree_view_column_set_attributes (column, renderer, "markup", THUNAR_UCA_MODEL_COLUMN_STOCK_LABEL, NULL);
++  /* attach shared spring-animated drag-to-reorder controller */
++  uca_chooser->reorder_list = kanso_reorder_list_attach (GTK_WIDGET (uca_chooser),
++                                                         uca_chooser->scrolled_window,
++                                                         uca_chooser->listbox,
++                                                         &reorder_callbacks,
++                                                         uca_chooser);
++
++  /* connect to the shared custom actions model */
++  uca_chooser->uca_model = thunar_uca_model_get_default ();
++  g_signal_connect_swapped (G_OBJECT (uca_chooser->uca_model), "row-inserted",
++                            G_CALLBACK (thunar_uca_chooser_model_changed), uca_chooser);
++  g_signal_connect_swapped (G_OBJECT (uca_chooser->uca_model), "row-changed",
++                            G_CALLBACK (thunar_uca_chooser_model_changed), uca_chooser);
++  g_signal_connect_swapped (G_OBJECT (uca_chooser->uca_model), "row-deleted",
++                            G_CALLBACK (thunar_uca_chooser_model_changed), uca_chooser);
++  g_signal_connect_swapped (G_OBJECT (uca_chooser->uca_model), "rows-reordered",
++                            G_CALLBACK (thunar_uca_chooser_model_changed), uca_chooser);
++
++  /* populate the list box */
++  thunar_uca_chooser_populate (uca_chooser, 0);
++
++  /* focus the first row so arrow keys and Alt+Up/Down work immediately */
++  {
++    GtkListBoxRow *first_row = gtk_list_box_get_row_at_index (GTK_LIST_BOX (uca_chooser->listbox), 0);
++    gtk_widget_grab_focus (first_row != NULL ? GTK_WIDGET (first_row) : uca_chooser->listbox);
++  }
++}
++
++
++
++static void
++thunar_uca_chooser_dispose (GObject *object)
++{
++  ThunarUcaChooser *uca_chooser = THUNAR_UCA_CHOOSER (object);
++
++  if (uca_chooser->reorder_list != NULL)
++    {
++      if (kanso_reorder_list_is_dragging (uca_chooser->reorder_list))
++        kanso_reorder_list_finish_drag (uca_chooser->reorder_list, TRUE);
++      g_clear_pointer (&uca_chooser->reorder_list, kanso_reorder_list_destroy);
++    }
++
++  if (uca_chooser->listbox != NULL)
++    {
++      g_signal_handlers_disconnect_by_data (G_OBJECT (uca_chooser->listbox), uca_chooser);
++      uca_chooser->listbox = NULL;
++    }
+ 
+-  /* configure the tree view selection */
+-  thunar_uca_chooser_selection_changed (uca_chooser, gtk_tree_view_get_selection (GTK_TREE_VIEW (uca_chooser->treeview)));
++  if (uca_chooser->uca_model != NULL)
++    {
++      g_signal_handlers_disconnect_by_data (G_OBJECT (uca_chooser->uca_model), uca_chooser);
++      g_clear_object (&uca_chooser->uca_model);
++    }
++
++  (*G_OBJECT_CLASS (thunar_uca_chooser_parent_class)->dispose) (object);
+ }
+ 
+ 
+@@ -171,9 +234,16 @@
+ thunar_uca_chooser_key_press_event (GtkWidget   *widget,
+                                     GdkEventKey *event)
+ {
+-  /* close chooser window on Esc key press */
++  ThunarUcaChooser *uca_chooser = THUNAR_UCA_CHOOSER (widget);
++
++  /* close chooser window on Esc key press (unless cancelling an active drag) */
+   if (G_UNLIKELY (event->keyval == GDK_KEY_Escape))
+     {
++      if (uca_chooser->reorder_list != NULL && kanso_reorder_list_is_dragging (uca_chooser->reorder_list))
++        {
++          kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
++          return TRUE;
++        }
+       gtk_dialog_response (GTK_DIALOG (widget), GTK_RESPONSE_CLOSE);
+       return TRUE;
+     }
+@@ -200,61 +270,198 @@
+ 
+ 
+ static void
+-thunar_uca_chooser_selection_changed (ThunarUcaChooser *uca_chooser,
+-                                      GtkTreeSelection *selection)
++thunar_uca_chooser_on_live_move (KansoReorderList *controller,
++                                 gint              old_index,
++                                 gint              new_index,
++                                 gpointer          user_data)
+ {
+-  GtkTreeModel *model;
+-  GtkTreePath  *path = NULL;
+-  GtkTreeIter   iter;
+-  gboolean      selected;
++  ThunarUcaChooser *uca_chooser = THUNAR_UCA_CHOOSER (user_data);
+ 
+-  g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+-  g_return_if_fail (GTK_IS_TREE_SELECTION (selection));
++  if (uca_chooser->uca_model == NULL)
++    return;
+ 
+-  /* check if we have currently selected an item */
+-  selected = gtk_tree_selection_get_selected (selection, &model, &iter);
+-  if (G_LIKELY (selected))
++  uca_chooser->internal_update++;
++  thunar_uca_model_move (uca_chooser->uca_model, old_index, new_index);
++  uca_chooser->internal_update--;
++}
++
++
++
++static void
++thunar_uca_chooser_on_commit (KansoReorderList *controller,
++                              gint              orig_index,
++                              gint              new_index,
++                              gpointer          user_data)
++{
++  ThunarUcaChooser *uca_chooser = THUNAR_UCA_CHOOSER (user_data);
++
++  if (uca_chooser->uca_model == NULL)
++    return;
++
++  thunar_uca_chooser_save (uca_chooser, uca_chooser->uca_model);
++}
++
++
++
++static void
++thunar_uca_chooser_on_state_changed (KansoReorderList *controller,
++                                     gint              current_index,
++                                     gint              n_rows,
++                                     gpointer          user_data)
++{
++  ThunarUcaChooser *uca_chooser = THUNAR_UCA_CHOOSER (user_data);
++
++  if (uca_chooser->up_button != NULL)
++    gtk_widget_set_sensitive (uca_chooser->up_button, (current_index > 0));
++  if (uca_chooser->down_button != NULL)
++    gtk_widget_set_sensitive (uca_chooser->down_button, (current_index >= 0 && current_index + 1 < n_rows));
++}
++
++
++
++static void
++thunar_uca_chooser_populate (ThunarUcaChooser *uca_chooser,
++                             gint              select_idx)
++{
++  GtkTreeModel  *model;
++  GtkTreeIter    iter;
++  GList         *children;
++  GtkListBoxRow *row_to_select;
++
++  if (uca_chooser->listbox == NULL || uca_chooser->uca_model == NULL)
++    return;
++
++  kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
++  kanso_reorder_list_stop_animations (uca_chooser->reorder_list);
++
++  children = gtk_container_get_children (GTK_CONTAINER (uca_chooser->listbox));
++  for (GList *lp = children; lp != NULL; lp = lp->next)
++    gtk_widget_destroy (GTK_WIDGET (lp->data));
++  g_list_free (children);
++
++  model = GTK_TREE_MODEL (uca_chooser->uca_model);
++  if (gtk_tree_model_get_iter_first (model, &iter))
+     {
+-      /* determine the path for the selected iter */
+-      path = gtk_tree_model_get_path (model, &iter);
++      do
++        {
++          GIcon     *gicon = NULL;
++          gchar     *markup = NULL;
++          GtkWidget *row;
++          GtkWidget *row_box;
++          GtkWidget *image;
++          GtkWidget *label;
++          GtkWidget *grip;
++
++          gtk_tree_model_get (model, &iter,
++                              THUNAR_UCA_MODEL_COLUMN_GICON, &gicon,
++                              THUNAR_UCA_MODEL_COLUMN_STOCK_LABEL, &markup,
++                              -1);
++
++          row = gtk_list_box_row_new ();
++          row_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++          gtk_widget_set_margin_start (row_box, 6);
++          gtk_widget_set_margin_end (row_box, 6);
++          gtk_widget_set_margin_top (row_box, 4);
++          gtk_widget_set_margin_bottom (row_box, 4);
++          gtk_container_add (GTK_CONTAINER (row), row_box);
++
++          image = gtk_image_new ();
++          gtk_widget_set_size_request (image, 32, 32);
++          gtk_widget_set_valign (image, GTK_ALIGN_CENTER);
++          if (gicon != NULL)
++            {
++              gtk_image_set_from_gicon (GTK_IMAGE (image), gicon, GTK_ICON_SIZE_DND);
++              gtk_image_set_pixel_size (GTK_IMAGE (image), 32);
++            }
++          gtk_box_pack_start (GTK_BOX (row_box), image, FALSE, FALSE, 0);
++
++          label = gtk_label_new (NULL);
++          gtk_label_set_markup (GTK_LABEL (label), markup != NULL ? markup : "");
++          gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++          gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
++          gtk_widget_set_hexpand (label, TRUE);
++          gtk_box_pack_start (GTK_BOX (row_box), label, TRUE, TRUE, 0);
++
++          grip = kanso_reorder_list_create_grip_icon ();
++          gtk_box_pack_end (GTK_BOX (row_box), grip, FALSE, FALSE, 0);
++
++          gtk_widget_show_all (row);
++          gtk_list_box_insert (GTK_LIST_BOX (uca_chooser->listbox), row, -1);
++
++          g_clear_object (&gicon);
++          g_free (markup);
++        }
++      while (gtk_tree_model_iter_next (model, &iter));
+     }
+ 
+-  /* change sensitivity of "Edit" and "Delete" appropritately */
+-  gtk_widget_set_sensitive (uca_chooser->edit_button, selected);
+-  gtk_widget_set_sensitive (uca_chooser->delete_button, selected);
++  if (select_idx >= 0)
++    {
++      row_to_select = gtk_list_box_get_row_at_index (GTK_LIST_BOX (uca_chooser->listbox), select_idx);
++      if (row_to_select != NULL)
++        gtk_list_box_select_row (GTK_LIST_BOX (uca_chooser->listbox), row_to_select);
++    }
++
++  thunar_uca_chooser_selection_changed (uca_chooser);
++}
++
+ 
+-  /* change sensitivity of "Move Up" and "Move Down" appropritately */
+-  gtk_widget_set_sensitive (uca_chooser->up_button, selected && gtk_tree_path_get_indices (path)[0] > 0);
+-  gtk_widget_set_sensitive (uca_chooser->down_button, selected && gtk_tree_path_get_indices (path)[0] < gtk_tree_model_iter_n_children (model, NULL) - 1);
+ 
+-  /* release path (if any) */
+-  if (G_LIKELY (path != NULL))
+-    gtk_tree_path_free (path);
++static void
++thunar_uca_chooser_model_changed (ThunarUcaChooser *uca_chooser)
++{
++  GtkListBoxRow *selected;
++  gint           idx = -1;
++  gint           n_items;
++
++  if (uca_chooser->internal_update > 0
++      || kanso_reorder_list_is_dragging (uca_chooser->reorder_list)
++      || uca_chooser->listbox == NULL
++      || uca_chooser->uca_model == NULL)
++    return;
++
++  selected = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++  if (selected != NULL)
++    idx = gtk_list_box_row_get_index (selected);
++
++  n_items = gtk_tree_model_iter_n_children (GTK_TREE_MODEL (uca_chooser->uca_model), NULL);
++  if (idx >= n_items)
++    idx = n_items - 1;
++
++  thunar_uca_chooser_populate (uca_chooser, idx);
+ }
+ 
+ 
+ 
+ static void
+-thunar_uca_chooser_exchange (ThunarUcaChooser *uca_chooser,
+-                             GtkTreeSelection *selection,
+-                             GtkTreeModel     *model,
+-                             GtkTreeIter      *iter_a,
+-                             GtkTreeIter      *iter_b)
++thunar_uca_chooser_selection_changed (ThunarUcaChooser *uca_chooser)
+ {
++  GtkListBoxRow *row;
++  gboolean       selected;
++  gint           idx = -1;
++  gint           n_rows = 0;
++
+   g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+-  g_return_if_fail (GTK_IS_TREE_SELECTION (selection));
+-  g_return_if_fail (GTK_IS_TREE_MODEL (model));
+-  g_return_if_fail (iter_a != NULL);
+-  g_return_if_fail (iter_b != NULL);
+ 
+-  /* perform the move */
+-  thunar_uca_model_exchange (THUNAR_UCA_MODEL (model), iter_a, iter_b);
++  if (uca_chooser->listbox == NULL)
++    return;
+ 
+-  /* tell the chooser that the selection may have changed */
+-  thunar_uca_chooser_selection_changed (uca_chooser, selection);
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++  selected = (row != NULL);
++  if (G_LIKELY (selected))
++    {
++      GList *children = gtk_container_get_children (GTK_CONTAINER (uca_chooser->listbox));
++      n_rows = (gint) g_list_length (children);
++      g_list_free (children);
++      idx = gtk_list_box_row_get_index (row);
++    }
+ 
+-  /* sync the model to persistent storage */
+-  thunar_uca_chooser_save (uca_chooser, THUNAR_UCA_MODEL (model));
++  /* change sensitivity of "Edit" and "Delete" appropriately */
++  gtk_widget_set_sensitive (uca_chooser->edit_button, selected);
++  gtk_widget_set_sensitive (uca_chooser->delete_button, selected);
++
++  /* change sensitivity of "Move Up" and "Move Down" appropriately */
++  gtk_widget_set_sensitive (uca_chooser->up_button, selected && idx > 0);
++  gtk_widget_set_sensitive (uca_chooser->down_button, selected && idx >= 0 && idx + 1 < n_rows);
+ }
+ 
+ 
+@@ -263,14 +470,29 @@
+ thunar_uca_chooser_open_editor (ThunarUcaChooser *uca_chooser,
+                                 gboolean          edit)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreeIter       iter;
+-  GtkWidget        *editor;
+-  gboolean          use_header_bar = FALSE;
++  GtkListBoxRow *row;
++  GtkTreeModel  *model;
++  GtkTreeIter    iter;
++  GtkWidget     *editor;
++  gboolean       use_header_bar = FALSE;
++  gint           idx = -1;
+ 
+   g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+ 
++  kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
++
++  model = GTK_TREE_MODEL (uca_chooser->uca_model);
++  if (edit)
++    {
++      row = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++      if (row == NULL)
++        return;
++
++      idx = gtk_list_box_row_get_index (row);
++      if (idx < 0 || !gtk_tree_model_iter_nth_child (model, &iter, NULL, idx))
++        return;
++    }
++
+   /* allocate the new editor */
+   g_object_get (gtk_settings_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (uca_chooser))),
+                 "gtk-dialogs-use-header", &use_header_bar, NULL);
+@@ -280,25 +502,34 @@
+   gtk_window_set_transient_for (GTK_WINDOW (editor), GTK_WINDOW (uca_chooser));
+ 
+   /* load the editor with the currently selected item (when editing) */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (uca_chooser->treeview));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter) && edit)
+-    thunar_uca_editor_load (THUNAR_UCA_EDITOR (editor), THUNAR_UCA_MODEL (model), &iter);
++  if (edit)
++    thunar_uca_editor_load (THUNAR_UCA_EDITOR (editor), uca_chooser->uca_model, &iter);
+ 
+   /* run the editor */
+   if (gtk_dialog_run (GTK_DIALOG (editor)) == GTK_RESPONSE_OK)
+     {
++      uca_chooser->internal_update++;
++
+       /* append a new iter (when not editing) */
+       if (G_UNLIKELY (!edit))
+-        thunar_uca_model_append (THUNAR_UCA_MODEL (model), &iter);
++        {
++          thunar_uca_model_append (uca_chooser->uca_model, &iter);
++          idx = gtk_tree_model_iter_n_children (model, NULL) - 1;
++        }
+ 
+       /* save the editor values to the model */
+-      thunar_uca_editor_save (THUNAR_UCA_EDITOR (editor), THUNAR_UCA_MODEL (model), &iter);
++      thunar_uca_editor_save (THUNAR_UCA_EDITOR (editor), uca_chooser->uca_model, &iter);
++
++      uca_chooser->internal_update--;
++
++      /* refresh list box and keep edited/new row selected */
++      thunar_uca_chooser_populate (uca_chooser, idx);
+ 
+       /* hide the editor window */
+       gtk_widget_hide (editor);
+ 
+       /* sync the model to persistent storage */
+-      thunar_uca_chooser_save (uca_chooser, THUNAR_UCA_MODEL (model));
++      thunar_uca_chooser_save (uca_chooser, uca_chooser->uca_model);
+     }
+ 
+   /* destroy the editor */
+@@ -357,18 +588,25 @@
+ static void
+ thunar_uca_chooser_delete_clicked (ThunarUcaChooser *uca_chooser)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreeIter       iter;
+-  gchar            *name;
+-  GtkWidget        *dialog;
+-  gint              response;
++  GtkListBoxRow *row;
++  GtkTreeModel  *model;
++  GtkTreeIter    iter;
++  gchar         *name;
++  GtkWidget     *dialog;
++  gint           response;
++  gint           idx;
+ 
+   g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+ 
+-  /* verify that we have an item selected and determine the iter for that item */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (uca_chooser->treeview));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter))
++  kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
++
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++  if (row == NULL)
++    return;
++
++  idx = gtk_list_box_row_get_index (row);
++  model = GTK_TREE_MODEL (uca_chooser->uca_model);
++  if (idx >= 0 && gtk_tree_model_iter_nth_child (model, &iter, NULL, idx))
+     {
+       /* create the question dialog */
+       gtk_tree_model_get (model, &iter, THUNAR_UCA_MODEL_COLUMN_NAME, &name, -1);
+@@ -388,11 +626,17 @@
+ 
+       if (response == GTK_RESPONSE_YES)
+         {
+-          /* remove the row from the model */
+-          thunar_uca_model_remove (THUNAR_UCA_MODEL (model), &iter);
++          gint n_items;
++
++          uca_chooser->internal_update++;
++          thunar_uca_model_remove (uca_chooser->uca_model, &iter);
++          uca_chooser->internal_update--;
++
++          n_items = gtk_tree_model_iter_n_children (model, NULL);
++          thunar_uca_chooser_populate (uca_chooser, n_items > 0 ? MIN (idx, n_items - 1) : -1);
+ 
+           /* sync the model to persistent storage */
+-          thunar_uca_chooser_save (uca_chooser, THUNAR_UCA_MODEL (model));
++          thunar_uca_chooser_save (uca_chooser, uca_chooser->uca_model);
+         }
+     }
+ }
+@@ -402,32 +646,29 @@
+ static void
+ thunar_uca_chooser_up_clicked (ThunarUcaChooser *uca_chooser)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreePath      *path;
+-  GtkTreeIter       iter_a;
+-  GtkTreeIter       iter_b;
++  GtkListBoxRow *row;
++  gint           idx;
+ 
+   g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+ 
+-  /* determine the currently selected item */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (uca_chooser->treeview));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter_a))
+-    {
+-      /* determine the tree path to the iter */
+-      path = gtk_tree_model_get_path (model, &iter_a);
+-      if (gtk_tree_path_prev (path))
+-        {
+-          /* determine the iter for the previous item */
+-          gtk_tree_model_get_iter (model, &iter_b, path);
++  kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
+ 
+-          /* perform the exchange operation */
+-          thunar_uca_chooser_exchange (uca_chooser, selection, model, &iter_a, &iter_b);
+-        }
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++  if (row == NULL)
++    return;
+ 
+-      /* release the path */
+-      gtk_tree_path_free (path);
+-    }
++  idx = gtk_list_box_row_get_index (row);
++  if (idx <= 0)
++    return;
++
++  kanso_reorder_list_swap_rows (uca_chooser->reorder_list, idx - 1, idx, TRUE, GTK_WIDGET (row));
++
++  uca_chooser->internal_update++;
++  thunar_uca_model_move (uca_chooser->uca_model, idx, idx - 1);
++  uca_chooser->internal_update--;
++
++  thunar_uca_chooser_selection_changed (uca_chooser);
++  thunar_uca_chooser_save (uca_chooser, uca_chooser->uca_model);
+ }
+ 
+ 
+@@ -435,20 +676,33 @@
+ static void
+ thunar_uca_chooser_down_clicked (ThunarUcaChooser *uca_chooser)
+ {
+-  GtkTreeSelection *selection;
+-  GtkTreeModel     *model;
+-  GtkTreeIter       iter_a;
+-  GtkTreeIter       iter_b;
++  GtkListBoxRow *row;
++  GList         *children;
++  gint           idx;
++  gint           n_rows;
+ 
+   g_return_if_fail (THUNAR_UCA_IS_CHOOSER (uca_chooser));
+ 
+-  /* determine the currently selected item */
+-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (uca_chooser->treeview));
+-  if (gtk_tree_selection_get_selected (selection, &model, &iter_a))
+-    {
+-      /* determine the iter to the next item */
+-      iter_b = iter_a;
+-      if (gtk_tree_model_iter_next (model, &iter_b))
+-        thunar_uca_chooser_exchange (uca_chooser, selection, model, &iter_a, &iter_b);
+-    }
++  kanso_reorder_list_cancel_drag (uca_chooser->reorder_list);
++
++  row = gtk_list_box_get_selected_row (GTK_LIST_BOX (uca_chooser->listbox));
++  if (row == NULL)
++    return;
++
++  children = gtk_container_get_children (GTK_CONTAINER (uca_chooser->listbox));
++  n_rows = (gint) g_list_length (children);
++  g_list_free (children);
++
++  idx = gtk_list_box_row_get_index (row);
++  if (idx < 0 || idx + 1 >= n_rows)
++    return;
++
++  kanso_reorder_list_swap_rows (uca_chooser->reorder_list, idx, idx + 1, TRUE, GTK_WIDGET (row));
++
++  uca_chooser->internal_update++;
++  thunar_uca_model_move (uca_chooser->uca_model, idx, idx + 1);
++  uca_chooser->internal_update--;
++
++  thunar_uca_chooser_selection_changed (uca_chooser);
++  thunar_uca_chooser_save (uca_chooser, uca_chooser->uca_model);
+ }

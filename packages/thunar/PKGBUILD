@@ -101,9 +101,17 @@
 #   - details-name-column-separator.patch: paint a subtle 1 px vertical
 #     hairline (@kanso_subtle_border) at the trailing edge of the Details view
 #     Name column across header and rows whenever another column follows it.
+#   - reorderable-list-dialogs.patch & kanso-reorder-list.{c,h}: extract a
+#     shared VSync spring-animated direct-pointer drag-to-reorder controller
+#     (KansoReorderList) and unify all three Thunar list configuration dialogs
+#     ("Configure the Toolbar", "Configure Columns in the Detailed List View",
+#     and "Custom Actions") onto it with subtle trailing drag handles, grabbing
+#     cursor feedback, edge auto-scroll, Escape/right-click cancel, Alt+Up/Down
+#     keyboard reordering, animated Move Up/Down, double-click row activation,
+#     resizable Columns dialog, and live model synchronization.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.46
+pkgrel=1.47
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -157,9 +165,12 @@ source=(
   'clipboard-image-paste.patch'
   'drag-to-search.patch'
   'details-name-column-separator.patch'
+  'reorderable-list-dialogs.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
+  'kanso-reorder-list.c'
+  'kanso-reorder-list.h'
   'kanso.portal'
   'org.freedesktop.impl.portal.desktop.kanso.service'
   'xdg-desktop-portal-kanso.service'
@@ -190,9 +201,12 @@ sha256sums=(
   '6b83f0b2da1d22eb71cac67eaf78fe349ac5f65ffb5336f0cb57281fc08c0750'
   '84546b218c1eefb5a03e6ce2236217467554bd9789ebe10426d70b8179a0df80'
   '68c07030c192d3acd0e049dadd646bde102b225596f4fec803e0b86e1f77c694'
+  'e32a84f6ead039e6617312cb9c0231f633795240ca648b605ea02e49e39cbb1f'
   'cad4149b9504bfb4f1121a6a0aa9467d1a84d496d75672bb8df31db6ca93c94e'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
+  '7085bbc23d58eefeeb5bc864e26f4471b5a8105002f24697554eef2ba8bcea67'
+  'f1877e966614557d4d919fdac9fa3de5676dba19d7872c5e8522148840cb44bf'
   'cdc23ef61175ccfe5af52ec7e703252f80c06d453e9c28c1017acfda135b608c'
   'b027ebbd378970c8390466e714a47682d9fab84d2e46470b69f376ff655378a4'
   'd088c7fe1b7a77f67c8cbeca3493aa7ed84eb08ecf67044e23b9612af0fc60ee'
@@ -224,7 +238,10 @@ prepare() {
   patch -Np1 -i "${srcdir}/clipboard-image-paste.patch"
   patch -Np1 -i "${srcdir}/drag-to-search.patch"
   patch -Np1 -i "${srcdir}/details-name-column-separator.patch"
-  cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
+  patch -Np1 -i "${srcdir}/reorderable-list-dialogs.patch"
+  cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
+  # Force regeneration of thunar-uca GResource from the patched chooser UI template.
+  rm -f plugins/thunar-uca/thunar-uca.gresource.c
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)
 }
