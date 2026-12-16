@@ -31,6 +31,13 @@ Migrations:
   thunar-file-chooser (kanso-desktop-config 0.1.0-202):
     Prefer the Kanso Thunar portal wherever the file chooser still uses the
     old GTK default. Leave all other portal routes intact.
+  wayfire-media-keys (kanso-desktop-config 0.1.0-212):
+    Upgrade unmodified Kanso default volume/mic/brightness commands to
+    kanso-media-key (honoring sound.ini over_amplification and waking the
+    taskbar volume OSD), switch default mute/mic-mute to always_binding_ so
+    they work on the lock screen, and seed missing MPRIS media playback,
+    keyboard backlight, and Fn consumer keybindings without overwriting
+    customized bindings.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -53,6 +60,7 @@ MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
+MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
 
 OLD_GTK3_CSS_SHA256 = "5b18ed7dfe86bc46fe4eeaf9b3105400e468e44c5b4137872bf37d47950a69a4"
 OLD_GTK4_CSS_SHA256 = "009d046b43b558006ddbabcd90cd334d909e0177c393ead7b0c7e9e32a77550a"
@@ -70,6 +78,44 @@ NEW_CLOSE_TOP_VIEW = "<super> KEY_Q | <alt> KEY_F4"
 _SECTION_RE = re.compile(rb"^\s*\[([^\]]+)\]\s*$")
 _KEY_RE = re.compile(rb"^(?P<prefix>\s*(?P<key>[A-Za-z0-9_.-]+)\s*=[ \t]*)(?P<value>.*?)(?P<trail>[ \t]*)$")
 _ALT_F4_RE = re.compile(r"<alt>\s*KEY_F4\b")
+_KEY_TOKEN_RE = re.compile(r"\bKEY_[A-Z0-9_]+\b")
+
+_MEDIA_COMMAND_UPGRADES: tuple[tuple[str, str, str], ...] = (
+    ("command_vol_up", "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+", "kanso-media-key vol-up"),
+    ("command_vol_down", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", "kanso-media-key vol-down"),
+    ("command_vol_mute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", "kanso-media-key vol-mute"),
+    ("command_mic_mute", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle", "kanso-media-key mic-mute"),
+    ("command_bright_up", "brightnessctl set 5%+", "kanso-media-key bright-up"),
+    ("command_bright_down", "brightnessctl set 5%-", "kanso-media-key bright-down"),
+)
+
+_MEDIA_ALWAYS_BINDING_UPGRADES: tuple[tuple[str, str, str], ...] = (
+    ("binding_vol_mute", "always_binding_vol_mute", "KEY_MUTE"),
+    ("binding_mic_mute", "always_binding_mic_mute", "KEY_MICMUTE"),
+)
+
+_MEDIA_NEW_BINDINGS: tuple[tuple[str, str, str, str], ...] = (
+    ("media_play_pause", "always_binding_", "KEY_PLAYPAUSE", "kanso-media-key play-pause"),
+    ("media_play", "always_binding_", "KEY_PLAY | KEY_PLAYCD", "kanso-media-key play"),
+    ("media_pause", "always_binding_", "KEY_PAUSECD", "kanso-media-key pause"),
+    ("media_next", "always_binding_", "KEY_NEXTSONG", "kanso-media-key next"),
+    ("media_prev", "always_binding_", "KEY_PREVIOUSSONG", "kanso-media-key prev"),
+    ("media_stop", "always_binding_", "KEY_STOPCD", "kanso-media-key stop"),
+    ("media_forward", "repeatable_binding_", "KEY_FASTFORWARD", "kanso-media-key seek-forward"),
+    ("media_rewind", "repeatable_binding_", "KEY_REWIND", "kanso-media-key seek-backward"),
+    ("kbd_bright_up", "repeatable_binding_", "KEY_KBDILLUMUP", "kanso-media-key kbd-bright-up"),
+    ("kbd_bright_down", "repeatable_binding_", "KEY_KBDILLUMDOWN", "kanso-media-key kbd-bright-down"),
+    ("kbd_bright_toggle", "binding_", "KEY_KBDILLUMTOGGLE", "kanso-media-key kbd-bright-toggle"),
+    ("calc", "binding_", "KEY_CALC", "galculator"),
+    ("browser", "binding_", "KEY_WWW | KEY_HOMEPAGE", "kanso-media-key open-browser"),
+    ("mail", "binding_", "KEY_MAIL", "kanso-media-key open-mail"),
+    ("media_app", "binding_", "KEY_MEDIA | KEY_PLAYER | KEY_AUDIO", "kanso-media-key open-media"),
+    ("files_key", "binding_", "KEY_FILE | KEY_COMPUTER", "thunar"),
+    ("settings_key", "binding_", "KEY_CONFIG", "kanso-settings"),
+    ("search_key", "binding_", "KEY_SEARCH | KEY_ALL_APPLICATIONS", "kanso-launcher toggle"),
+    ("calendar_key", "binding_", "KEY_CALENDAR", "kanso-calendar toggle"),
+    ("lock_key", "binding_", "KEY_COFFEE", "kanso-lock"),
+)
 
 
 def _norm(value: str) -> str:
@@ -114,6 +160,13 @@ class _IniLines:
     def set_value(self, idx: int, match: re.Match[bytes], value: str) -> None:
         _body, eol = _split_eol(self.lines[idx])
         self.lines[idx] = match.group("prefix") + value.encode("utf-8") + match.group("trail") + eol
+
+    def rename_key(self, idx: int, match: re.Match[bytes], new_key: str) -> None:
+        _body, eol = _split_eol(self.lines[idx])
+        old_key = match.group("key")
+        prefix = match.group("prefix")
+        new_prefix = prefix.replace(old_key, new_key.encode("utf-8"), 1)
+        self.lines[idx] = new_prefix + match.group("value") + match.group("trail") + eol
 
     def insert_in_section(self, section: str, key: str, value: str) -> bool:
         sec_start = None
@@ -201,6 +254,74 @@ def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
             if not conflict:
                 ini.set_value(idx, match, NEW_CLOSE_TOP_VIEW)
                 changes.append(f"[core] close_top_view: {OLD_CLOSE_TOP_VIEW} -> {NEW_CLOSE_TOP_VIEW}")
+
+    return ini.data(), changes
+
+
+def migrate_wayfire_media_keys(data: bytes) -> tuple[bytes, list[str]]:
+    """Upgrade default volume/brightness commands and seed missing media/Fn bindings."""
+    ini = _IniLines(data)
+    changes: list[str] = []
+
+    # Guard: only migrate real Kanso desktop [command] sections (never touch minimal/custom configs).
+    kanso_markers = (
+        "repeatable_binding_vol_up",
+        "command_vol_up",
+        "binding_vol_mute",
+        "always_binding_vol_mute",
+        "command_bright_up",
+        "binding_launcher",
+    )
+    if not any(ini.find("command", marker) is not None for marker in kanso_markers):
+        return data, changes
+
+    for key, old_val, new_val in _MEDIA_COMMAND_UPGRADES:
+        found = ini.find("command", key)
+        if found is None:
+            continue
+        idx, match = found
+        cur = _norm(match.group("value").decode("utf-8", "replace"))
+        if cur == old_val:
+            ini.set_value(idx, match, new_val)
+            changes.append(f"[command] {key}: {old_val} -> {new_val}")
+
+    for old_key, new_key, expected_val in _MEDIA_ALWAYS_BINDING_UPGRADES:
+        if ini.find("command", new_key) is not None:
+            continue
+        found = ini.find("command", old_key)
+        if found is None:
+            continue
+        idx, match = found
+        cur = _norm(match.group("value").decode("utf-8", "replace"))
+        if cur == expected_val:
+            ini.rename_key(idx, match, new_key)
+            changes.append(f"[command] {old_key} -> {new_key} ({expected_val})")
+
+    used_keys: set[str] = set()
+    for _i, _sec, _k, m in ini.entries():
+        val = m.group("value").decode("utf-8", "replace")
+        used_keys.update(_KEY_TOKEN_RE.findall(val))
+
+    for suffix, prefix, binding_val, cmd_val in _MEDIA_NEW_BINDINGS:
+        binding_keys = (
+            f"binding_{suffix}",
+            f"always_binding_{suffix}",
+            f"repeatable_binding_{suffix}",
+            f"release_binding_{suffix}",
+        )
+        cmd_key = f"command_{suffix}"
+        if ini.find("command", cmd_key) is not None or any(
+            ini.find("command", bk) is not None for bk in binding_keys
+        ):
+            continue
+        new_tokens = set(_KEY_TOKEN_RE.findall(binding_val))
+        if new_tokens & used_keys:
+            continue
+        bkey = f"{prefix}{suffix}"
+        if ini.insert_in_section("command", bkey, binding_val):
+            ini.insert_in_section("command", cmd_key, cmd_val)
+            used_keys.update(new_tokens)
+            changes.append(f"[command] {bkey} = {binding_val} -> {cmd_val}")
 
     return ini.data(), changes
 
@@ -779,6 +900,22 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
+
+    media_marker = state_dir / f"{MIGRATION_MEDIA_KEYS}.done"
+    if not media_marker.exists() and wayfire_ini.is_file():
+        data = wayfire_ini.read_bytes()
+        new_data, changes = migrate_wayfire_media_keys(data)
+        if dry_run:
+            for change in changes:
+                print(f"[DRY-RUN] {wayfire_ini}: {change}")
+        else:
+            if new_data != data:
+                atomic_write_bytes(wayfire_ini, new_data)
+                if not quiet:
+                    for change in changes:
+                        print(f"kanso-migrate-user-config: {wayfire_ini}: {change}")
+            state_dir.mkdir(parents=True, exist_ok=True)
+            media_marker.write_text("1\n", encoding="utf-8")
     return 0
 
 

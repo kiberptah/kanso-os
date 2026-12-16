@@ -361,8 +361,10 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `Ctrl + Print` | Region Screenshot to Clipboard (click notice for Satty) | `[command]` → `kanso-screenshot region` |
 | `Print` | Full-Screen Screenshot to Clipboard (click notice for Satty) | `[command]` → `kanso-screenshot full` |
 | `Ctrl + Shift + Esc` | Open System Monitor | `[command]` → `foot -e btop` |
-| `XF86AudioRaiseVolume` / `Lower` / `Mute` / `MicMute` | Volume Up / Down / Mute / Mic Mute | `[command]` → `wpctl set-volume` / `set-mute` |
-| `XF86MonBrightnessUp` / `Down` | Display Brightness Up / Down | `[command]` → `brightnessctl set` |
+| `XF86AudioRaiseVolume` / `Lower` / `Mute` / `MicMute` | Volume Up / Down / Mute / Mic Mute (with live taskbar volume OSD & `sound.ini` over-amplification) | `[command]` → `kanso-media-key vol-*` / `mic-mute` |
+| `XF86AudioPlay` / `Pause` / `Next` / `Prev` / `Stop` / `Forward` / `Rewind` | MPRIS Media Playback Controls (`playerctl` + `mpv-mpris`, active on lock screen) | `[command]` → `kanso-media-key play-pause` / `next` / `prev` / `stop` / `seek-*` |
+| `XF86MonBrightnessUp` / `Down`, `XF86KbdBrightness*` | Display & Keyboard Backlight Controls | `[command]` → `kanso-media-key bright-*` / `kbd-bright-*` |
+| `XF86Calculator` / `WWW` / `HomePage` / `Explorer` / `Search` / `Tools` / `ScreenSaver` / `Calendar` | Hardware / `Fn` Consumer App & Utility Keys | `[command]` → `galculator`, `kanso-media-key open-*`, `thunar`, `kanso-settings`, `kanso-launcher`, `kanso-calendar`, `kanso-lock` |
 
 ### High-Value Fork & Customization Targets (Userland)
 These modular userland components are clean to theme, extend, or fork independently:

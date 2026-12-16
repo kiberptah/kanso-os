@@ -1,0 +1,502 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Kanso OS — Hardware / Fn media, volume, mic, brightness, and consumer key helper.
+# Invoked from ~/.config/wayfire.ini [command] bindings so 100% of keyboard shortcuts
+# stay inspectable and rebindable in GUI via wcm.
+
+WPCTL_BIN="${KANSO_WPCTL_BIN:-wpctl}"
+PLAYERCTL_BIN="${KANSO_PLAYERCTL_BIN:-playerctl}"
+BRIGHTNESSCTL_BIN="${KANSO_BRIGHTNESSCTL_BIN:-brightnessctl}"
+NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
+GTK_LAUNCH_BIN="${KANSO_GTK_LAUNCH_BIN:-gtk-launch}"
+XDG_MIME_BIN="${KANSO_XDG_MIME_BIN:-xdg-mime}"
+XDG_SETTINGS_BIN="${KANSO_XDG_SETTINGS_BIN:-xdg-settings}"
+KANSO_VOLUME_BIN="${KANSO_VOLUME_BIN:-kanso-volume}"
+FALLBACK_BROWSER="${KANSO_FALLBACK_BROWSER:-firefox}"
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+SOUND_INI="${KANSO_SOUND_INI:-${CONFIG_HOME}/kanso/sound.ini}"
+OSD_TRIGGER_FILE="${KANSO_VOLUME_OSD_TRIGGER:-${RUNTIME_DIR}/kanso-volume-osd.trigger}"
+LAST_PLAYER_FILE="${KANSO_MEDIA_LAST_PLAYER_FILE:-${RUNTIME_DIR}/kanso-media-last-player}"
+KBD_PREV_FILE="${KANSO_KBD_BACKLIGHT_PREV_FILE:-${RUNTIME_DIR}/kanso-kbd-backlight-prev}"
+
+usage() {
+  cat <<'EOF'
+Usage: kanso-media-key <action>
+
+Audio actions:
+  vol-up             Raise default output volume by 5% (unmutes if muted, honors sound.ini over_amplification)
+  vol-down           Lower default output volume by 5%
+  vol-mute           Toggle default output mute
+  mic-mute           Toggle default input microphone mute (with transient status toast)
+
+Media playback actions (MPRIS via playerctl):
+  play-pause         Toggle play/pause on the active or most recent media player
+  play               Resume playback
+  pause              Pause playback
+  next               Skip to next track
+  prev               Go to previous track
+  stop               Stop playback
+  seek-forward       Seek forward 5 seconds
+  seek-backward      Seek backward 5 seconds
+
+Brightness actions:
+  bright-up          Increase display backlight by 5%
+  bright-down        Decrease display backlight by 5% (clamped to minimum 1)
+  kbd-bright-up      Increase keyboard backlight
+  kbd-bright-down    Decrease keyboard backlight
+  kbd-bright-toggle  Toggle keyboard backlight off / previous level
+
+Consumer key actions:
+  open-browser       Launch the default web browser
+  open-mail          Launch the default mail client (if configured)
+  open-media         Launch a dedicated audio player if configured, else toggle kanso-volume
+
+Diagnostics:
+  --check            Verify required core utilities are installed
+  --help             Show this help message
+EOF
+}
+
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+read_over_amplification() {
+  if [[ ! -f "$SOUND_INI" ]]; then
+    printf '0'
+    return 0
+  fi
+
+  local in_sound=0
+  local line key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="$(trim_ws "$line")"
+    [[ -z "$line" || "$line" == \#* || "$line" == \;* ]] && continue
+    if [[ "$line" == \[*\] ]]; then
+      if [[ "$line" == "[sound]" ]]; then
+        in_sound=1
+      else
+        in_sound=0
+      fi
+      continue
+    fi
+    if [[ "$in_sound" -eq 1 && "$line" == *=* ]]; then
+      key="$(trim_ws "${line%%=*}")"
+      if [[ "$key" == "over_amplification" ]]; then
+        val="$(trim_ws "${line#*=}")"
+        val="${val,,}"
+        case "$val" in
+          true|1|yes|on)
+            printf '1'
+            return 0
+            ;;
+          *)
+            printf '0'
+            return 0
+            ;;
+        esac
+      fi
+    fi
+  done < "$SOUND_INI"
+
+  printf '0'
+}
+
+notify_osd() {
+  local tag="$1"
+  local icon="$2"
+  local title="$3"
+  local body="$4"
+  local progress="${5:-}"
+
+  command -v "$NOTIFY_SEND_BIN" >/dev/null 2>&1 || return 0
+
+  local args=(
+    -a "Kanso"
+    -i "$icon"
+    -t 1500
+    -h "string:x-canonical-private-synchronous:${tag}"
+    -h "boolean:transient:true"
+  )
+  if [[ -n "$progress" ]]; then
+    args+=(-h "int:value:${progress}")
+  fi
+
+  if [[ -n "$body" ]]; then
+    "$NOTIFY_SEND_BIN" "${args[@]}" "$title" "$body" >/dev/null 2>&1 || true
+  else
+    "$NOTIFY_SEND_BIN" "${args[@]}" "$title" >/dev/null 2>&1 || true
+  fi
+}
+
+ping_volume_osd() {
+  local dir tmp
+  dir="$(dirname "$OSD_TRIGGER_FILE")"
+  [[ -d "$dir" ]] || return 0
+  tmp="$(mktemp "${dir}/.kanso-volume-osd.XXXXXX" 2>/dev/null || true)"
+  if [[ -n "$tmp" ]]; then
+    printf '%s\n' "$$" > "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$OSD_TRIGGER_FILE" 2>/dev/null || rm -f "$tmp"
+  fi
+}
+
+handle_vol_up() {
+  command -v "$WPCTL_BIN" >/dev/null 2>&1 || return 1
+  local limit="1.0"
+  if [[ "$(read_over_amplification)" == "1" ]]; then
+    limit="1.5"
+  fi
+  "$WPCTL_BIN" set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+  "$WPCTL_BIN" set-volume -l "$limit" @DEFAULT_AUDIO_SINK@ 5%+ >/dev/null 2>&1 || true
+  ping_volume_osd
+}
+
+handle_vol_down() {
+  command -v "$WPCTL_BIN" >/dev/null 2>&1 || return 1
+  "$WPCTL_BIN" set-volume @DEFAULT_AUDIO_SINK@ 5%- >/dev/null 2>&1 || true
+  ping_volume_osd
+}
+
+handle_vol_mute() {
+  command -v "$WPCTL_BIN" >/dev/null 2>&1 || return 1
+  "$WPCTL_BIN" set-mute @DEFAULT_AUDIO_SINK@ toggle >/dev/null 2>&1 || true
+  ping_volume_osd
+}
+
+handle_mic_mute() {
+  command -v "$WPCTL_BIN" >/dev/null 2>&1 || return 1
+  "$WPCTL_BIN" set-mute @DEFAULT_AUDIO_SOURCE@ toggle >/dev/null 2>&1 || return 0
+  local state=""
+  state="$("$WPCTL_BIN" get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null || true)"
+  if [[ "$state" == *"[MUTED]"* ]]; then
+    notify_osd "kanso-mic-mute" "microphone-sensitivity-muted-symbolic" "Microphone muted" ""
+  elif [[ -n "$state" ]]; then
+    notify_osd "kanso-mic-mute" "microphone-sensitivity-high-symbolic" "Microphone active" ""
+  fi
+}
+
+select_mpris_player() {
+  local mode="$1"
+  local players_raw=""
+  players_raw="$("$PLAYERCTL_BIN" -l 2>/dev/null || true)"
+  [[ -n "$players_raw" ]] || return 1
+
+  local last_player=""
+  if [[ -f "$LAST_PLAYER_FILE" ]]; then
+    last_player="$(head -n 1 "$LAST_PLAYER_FILE" 2>/dev/null || true)"
+    last_player="$(trim_ws "$last_player")"
+  fi
+
+  local first_player=""
+  local playing_player=""
+  local paused_player=""
+  local last_alive=0
+  local last_status=""
+  local p status
+
+  while IFS= read -r p; do
+    p="$(trim_ws "$p")"
+    [[ -z "$p" ]] && continue
+    [[ -z "$first_player" ]] && first_player="$p"
+    status="$("$PLAYERCTL_BIN" -p "$p" status 2>/dev/null || true)"
+    if [[ -n "$last_player" && "$p" == "$last_player" ]]; then
+      last_alive=1
+      last_status="$status"
+    fi
+    if [[ "$status" == "Playing" && -z "$playing_player" ]]; then
+      playing_player="$p"
+    elif [[ "$status" == "Paused" && -z "$paused_player" ]]; then
+      paused_player="$p"
+    fi
+  done <<< "$players_raw"
+
+  [[ -n "$first_player" ]] || return 1
+
+  if [[ "$mode" == "play" ]]; then
+    if [[ "$last_alive" -eq 1 && "$last_status" != "Playing" ]]; then
+      printf '%s' "$last_player"
+      return 0
+    fi
+    if [[ -n "$paused_player" ]]; then
+      printf '%s' "$paused_player"
+      return 0
+    fi
+    if [[ "$last_alive" -eq 1 ]]; then
+      printf '%s' "$last_player"
+      return 0
+    fi
+    printf '%s' "$first_player"
+    return 0
+  fi
+
+  if [[ "$last_alive" -eq 1 && "$last_status" == "Playing" ]]; then
+    printf '%s' "$last_player"
+    return 0
+  fi
+  if [[ -n "$playing_player" ]]; then
+    printf '%s' "$playing_player"
+    return 0
+  fi
+  if [[ "$last_alive" -eq 1 ]]; then
+    printf '%s' "$last_player"
+    return 0
+  fi
+  if [[ -n "$paused_player" ]]; then
+    printf '%s' "$paused_player"
+    return 0
+  fi
+  printf '%s' "$first_player"
+  return 0
+}
+
+handle_media() {
+  local action="$1"
+  command -v "$PLAYERCTL_BIN" >/dev/null 2>&1 || return 0
+
+  local target=""
+  if ! target="$(select_mpris_player "$action")"; then
+    return 0
+  fi
+
+  case "$action" in
+    play-pause|play|pause|next|stop)
+      "$PLAYERCTL_BIN" -p "$target" "$action" >/dev/null 2>&1 || true
+      ;;
+    prev)
+      "$PLAYERCTL_BIN" -p "$target" previous >/dev/null 2>&1 || true
+      ;;
+    seek-forward)
+      "$PLAYERCTL_BIN" -p "$target" position 5+ >/dev/null 2>&1 || true
+      ;;
+    seek-backward)
+      "$PLAYERCTL_BIN" -p "$target" position 5- >/dev/null 2>&1 || true
+      ;;
+  esac
+
+  local dir
+  dir="$(dirname "$LAST_PLAYER_FILE")"
+  if [[ -d "$dir" ]]; then
+    printf '%s\n' "$target" > "$LAST_PLAYER_FILE" 2>/dev/null || true
+  fi
+}
+
+read_brightness_pct() {
+  local dev_args=("$@")
+  local raw=""
+  raw="$("$BRIGHTNESSCTL_BIN" "${dev_args[@]}" -m 2>/dev/null | head -n 1 || true)"
+  [[ -n "$raw" ]] || return 1
+  local pct=""
+  pct="$(printf '%s' "$raw" | awk -F',' '{gsub(/%/, "", $4); print $4}')"
+  [[ "$pct" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$pct"
+}
+
+handle_display_brightness() {
+  local delta="$1"
+  command -v "$BRIGHTNESSCTL_BIN" >/dev/null 2>&1 || return 0
+  if ! "$BRIGHTNESSCTL_BIN" -c backlight -q -n 1 set "$delta" >/dev/null 2>&1; then
+    return 0
+  fi
+  local pct=""
+  if pct="$(read_brightness_pct -c backlight)"; then
+    notify_osd "kanso-brightness" "display-brightness-symbolic" "Brightness" "${pct}%" "$pct"
+  fi
+}
+
+find_kbd_backlight_device() {
+  local line dev
+  while IFS= read -r line; do
+    dev="${line%%,*}"
+    if [[ "$dev" == *kbd_backlight* ]]; then
+      printf '%s' "$dev"
+      return 0
+    fi
+  done < <("$BRIGHTNESSCTL_BIN" -c leds -m -l 2>/dev/null || true)
+  return 1
+}
+
+handle_kbd_brightness() {
+  local mode="$1"
+  command -v "$BRIGHTNESSCTL_BIN" >/dev/null 2>&1 || return 0
+
+  local dev=""
+  if ! dev="$(find_kbd_backlight_device)"; then
+    return 0
+  fi
+
+  local cur="" max=""
+  cur="$("$BRIGHTNESSCTL_BIN" -d "$dev" get 2>/dev/null || true)"
+  max="$("$BRIGHTNESSCTL_BIN" -d "$dev" max 2>/dev/null || true)"
+  [[ "$cur" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]] || return 0
+
+  local step="10%"
+  if [[ "$max" -le 10 ]]; then
+    step="1"
+  fi
+
+  case "$mode" in
+    up)
+      if [[ "$step" == "1" ]]; then
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set "+1" >/dev/null 2>&1 || true
+      else
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set "${step}+" >/dev/null 2>&1 || true
+      fi
+      ;;
+    down)
+      if [[ "$step" == "1" ]]; then
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set "1-" >/dev/null 2>&1 || true
+      else
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set "${step}-" >/dev/null 2>&1 || true
+      fi
+      ;;
+    toggle)
+      if [[ "$cur" -gt 0 ]]; then
+        printf '%s\n' "$cur" > "$KBD_PREV_FILE" 2>/dev/null || true
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set 0 >/dev/null 2>&1 || true
+      else
+        local restore="$max"
+        if [[ -f "$KBD_PREV_FILE" ]]; then
+          local saved=""
+          saved="$(head -n 1 "$KBD_PREV_FILE" 2>/dev/null || true)"
+          if [[ "$saved" =~ ^[0-9]+$ && "$saved" -gt 0 && "$saved" -le "$max" ]]; then
+            restore="$saved"
+          fi
+        fi
+        "$BRIGHTNESSCTL_BIN" -d "$dev" -q set "$restore" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+
+  local pct=""
+  if pct="$(read_brightness_pct -d "$dev")"; then
+    notify_osd "kanso-kbd-brightness" "keyboard-brightness-symbolic" "Keyboard backlight" "${pct}%" "$pct"
+  fi
+}
+
+launch_desktop_id() {
+  local desktop_id="$1"
+  [[ -n "$desktop_id" ]] || return 1
+  if command -v "$GTK_LAUNCH_BIN" >/dev/null 2>&1; then
+    exec "$GTK_LAUNCH_BIN" "$desktop_id"
+  fi
+  return 1
+}
+
+handle_open_browser() {
+  local desktop_id=""
+  if command -v "$XDG_SETTINGS_BIN" >/dev/null 2>&1; then
+    desktop_id="$("$XDG_SETTINGS_BIN" get default-web-browser 2>/dev/null || true)"
+  fi
+  if [[ -z "$desktop_id" ]] && command -v "$XDG_MIME_BIN" >/dev/null 2>&1; then
+    desktop_id="$("$XDG_MIME_BIN" query default x-scheme-handler/https 2>/dev/null || true)"
+  fi
+  if [[ -n "$desktop_id" ]]; then
+    launch_desktop_id "$desktop_id" || true
+  fi
+  if command -v "$FALLBACK_BROWSER" >/dev/null 2>&1; then
+    exec "$FALLBACK_BROWSER"
+  fi
+}
+
+handle_open_mail() {
+  local desktop_id=""
+  if command -v "$XDG_MIME_BIN" >/dev/null 2>&1; then
+    desktop_id="$("$XDG_MIME_BIN" query default x-scheme-handler/mailto 2>/dev/null || true)"
+  fi
+  if [[ -n "$desktop_id" ]]; then
+    launch_desktop_id "$desktop_id" || true
+  fi
+}
+
+handle_open_media() {
+  local desktop_id=""
+  if command -v "$XDG_MIME_BIN" >/dev/null 2>&1; then
+    desktop_id="$("$XDG_MIME_BIN" query default audio/mpeg 2>/dev/null || true)"
+  fi
+  # mpv.desktop is a file player rather than a browsable library; fall back to
+  # kanso-volume so pressing the hardware Media key always opens a useful UI.
+  if [[ -n "$desktop_id" && "$desktop_id" != "mpv.desktop" ]]; then
+    launch_desktop_id "$desktop_id" || true
+  fi
+  if command -v "$KANSO_VOLUME_BIN" >/dev/null 2>&1; then
+    exec "$KANSO_VOLUME_BIN" toggle
+  fi
+}
+
+check_deps() {
+  local missing=0
+  local bin
+  for bin in "$WPCTL_BIN" "$PLAYERCTL_BIN" "$BRIGHTNESSCTL_BIN"; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      printf 'kanso-media-key: missing required executable: %s\n' "$bin" >&2
+      missing=1
+    fi
+  done
+  return "$missing"
+}
+
+main() {
+  local action="${1:-}"
+  case "$action" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --check)
+      check_deps
+      exit $?
+      ;;
+    vol-up)
+      handle_vol_up
+      ;;
+    vol-down)
+      handle_vol_down
+      ;;
+    vol-mute)
+      handle_vol_mute
+      ;;
+    mic-mute)
+      handle_mic_mute
+      ;;
+    play-pause|play|pause|next|prev|stop|seek-forward|seek-backward)
+      handle_media "$action"
+      ;;
+    bright-up)
+      handle_display_brightness "5%+"
+      ;;
+    bright-down)
+      handle_display_brightness "5%-"
+      ;;
+    kbd-bright-up)
+      handle_kbd_brightness "up"
+      ;;
+    kbd-bright-down)
+      handle_kbd_brightness "down"
+      ;;
+    kbd-bright-toggle)
+      handle_kbd_brightness "toggle"
+      ;;
+    open-browser)
+      handle_open_browser
+      ;;
+    open-mail)
+      handle_open_mail
+      ;;
+    open-media)
+      handle_open_media
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

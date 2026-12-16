@@ -1,0 +1,522 @@
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/modules/pulsectl.c sfwbar-1.0_beta17/modules/pulsectl.c
+--- a/modules/pulsectl.c	2026-12-16 14:00:42.220978666 +0300
++++ b/modules/pulsectl.c	2026-12-16 14:01:32.703267909 +0300
+@@ -413,7 +413,9 @@
+ static void pulse_subscribe_cb ( pa_context *ctx,
+     pa_subscription_event_type_t type, guint idx, void *d )
+ {
+-  if((type & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE)
++  pa_subscription_event_type_t ev_type = type & PA_SUBSCRIPTION_EVENT_TYPE_MASK;
++
++  if(ev_type == PA_SUBSCRIPTION_EVENT_REMOVE)
+   {
+     switch(type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK)
+     {
+@@ -427,8 +429,10 @@
+         pulse_remove_device(&pulse_interfaces[2], idx);
+         break;
+     }
++    return;
+   }
+-  if(!(type & PA_SUBSCRIPTION_EVENT_CHANGE))
++  if(ev_type != PA_SUBSCRIPTION_EVENT_NEW &&
++      ev_type != PA_SUBSCRIPTION_EVENT_CHANGE)
+     return;
+ 
+   switch(type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK)
+@@ -497,7 +501,9 @@
+ 
+ static gint pulse_volume_get ( pulse_info *info, gint cidx )
+ {
+-  return cidx? info->cvol.values[cidx-1] : pa_cvolume_avg(&info->cvol);
++  if(cidx)
++    return info->cvol.values[cidx-1];
++  return info->cvol.channels > 0 ? pa_cvolume_max(&info->cvol) : 0;
+ }
+ 
+ static void pulse_volume_adjust ( pulse_interface_t *iface, pulse_info *info,
+@@ -683,6 +689,8 @@
+     return value_new_numeric(!g_strcmp0(info->name, iface->default_device));
+   if(info && !g_ascii_strcasecmp(cmd, "is-default"))
+     return value_new_numeric(!g_strcmp0(info->name, iface->default_control));
++  if(!g_ascii_strcasecmp(cmd, "name"))
++    return value_new_string(g_strdup(info->name? info->name : ""));
+   if(!g_ascii_strcasecmp(cmd, "icon"))
+     return value_new_string(g_strdup(info->icon? info->icon : ""));
+   if(!g_ascii_strcasecmp(cmd, "form"))
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/gui/bar.c sfwbar-1.0_beta17/src/gui/bar.c
+--- a/src/gui/bar.c	2026-12-16 14:00:42.280936854 +0300
++++ b/src/gui/bar.c	2026-12-16 14:01:33.051004361 +0300
+@@ -1678,9 +1678,15 @@
+   gchar *base = NULL;
+   gchar *other_base = NULL;
+   gboolean match_notif = FALSE;
++  gboolean match_vol_osd = FALSE;
++  gboolean vol_osd_event = (ev == G_FILE_MONITOR_EVENT_CREATED ||
++      ev == G_FILE_MONITOR_EVENT_CHANGED ||
++      ev == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
++      ev == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED ||
++      ev == G_FILE_MONITOR_EVENT_MOVED_IN ||
++      ev == G_FILE_MONITOR_EVENT_RENAMED);
+ 
+   (void)mon;
+-  (void)ev;
+   (void)data;
+ 
+   if(file)
+@@ -1688,6 +1694,9 @@
+     base = g_file_get_basename(file);
+     if(base && g_strcmp0(base, "kanso-notifications-state.json") == 0)
+       match_notif = TRUE;
++    if(vol_osd_event && base &&
++        g_strcmp0(base, "kanso-volume-osd.trigger") == 0)
++      match_vol_osd = TRUE;
+     if(bar_is_extruded_state_filename(base))
+       bar_ext_extruded_reload_file(base);
+   }
+@@ -1696,6 +1705,9 @@
+     other_base = g_file_get_basename(other_file);
+     if(other_base && g_strcmp0(other_base, "kanso-notifications-state.json") == 0)
+       match_notif = TRUE;
++    if(vol_osd_event && other_base &&
++        g_strcmp0(other_base, "kanso-volume-osd.trigger") == 0)
++      match_vol_osd = TRUE;
+     if(bar_is_extruded_state_filename(other_base) &&
+         g_strcmp0(other_base, base) != 0)
+       bar_ext_extruded_reload_file(other_base);
+@@ -1705,6 +1717,8 @@
+ 
+   if(match_notif)
+     bar_notif_reload_state();
++  if(match_vol_osd)
++    bar_volume_osd_show_active();
+ }
+ 
+ static void bar_notif_ensure_monitor ( void )
+@@ -1712,6 +1726,8 @@
+   const gchar *runtime_dir;
+   GFile *dir;
+ 
++  bar_volume_osd_init();
++
+   if(bar_notif_state_monitor)
+     return;
+ 
+@@ -1773,6 +1789,75 @@
+   return FALSE;
+ }
+ 
++static void bar_find_audio_widget_cb ( GtkWidget *w, gpointer data )
++{
++  GtkWidget **out = data;
++
++  if(!w || !out || *out)
++    return;
++  if(IS_BASE_WIDGET(w) && bar_is_audio_widget(w) &&
++      gtk_widget_get_visible(w) && gtk_widget_get_mapped(w))
++  {
++    *out = w;
++    return;
++  }
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), bar_find_audio_widget_cb, out);
++}
++
++static GtkWidget *bar_find_audio_widget_in_bar ( GtkWidget *bar )
++{
++  GtkWidget *found = NULL;
++
++  if(!bar || !IS_BAR(bar) || !gtk_widget_get_visible(bar) ||
++      !gtk_widget_get_mapped(bar))
++    return NULL;
++  gtk_container_forall(GTK_CONTAINER(bar), bar_find_audio_widget_cb, &found);
++  return found;
++}
++
++GtkWidget *bar_find_audio_widget_for_output ( const gchar *output_name )
++{
++  GHashTableIter iter;
++  gpointer key, val;
++  GtkWidget *fallback = NULL;
++
++  if(!bar_list)
++    return NULL;
++
++  g_hash_table_iter_init(&iter, bar_list);
++  while(g_hash_table_iter_next(&iter, &key, &val))
++  {
++    if(!IS_BAR(val))
++      continue;
++    BarPrivate *priv = bar_get_instance_private(BAR(val));
++    GtkWidget *cand = bar_find_audio_widget_in_bar(GTK_WIDGET(val));
++    if(cand)
++    {
++      const gchar *out = bar_get_output(GTK_WIDGET(val));
++      if(output_name && *output_name && out && !g_strcmp0(out, output_name))
++        return cand;
++      if(!fallback)
++        fallback = cand;
++    }
++    for(GList *child = priv->mirror_children; child; child = g_list_next(child))
++    {
++      if(!IS_BAR(child->data))
++        continue;
++      cand = bar_find_audio_widget_in_bar(GTK_WIDGET(child->data));
++      if(cand)
++      {
++        const gchar *out = bar_get_output(GTK_WIDGET(child->data));
++        if(output_name && *output_name && out && !g_strcmp0(out, output_name))
++          return cand;
++        if(!fallback)
++          fallback = cand;
++      }
++    }
++  }
++  return fallback;
++}
++
+ gboolean bar_is_volume_overlay_active ( void )
+ {
+   return bar_volume_overlay_active;
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/gui/bar.h sfwbar-1.0_beta17/src/gui/bar.h
+--- a/src/gui/bar.h	2026-12-16 14:00:42.265900617 +0300
++++ b/src/gui/bar.h	2026-12-16 14:01:32.939002475 +0300
+@@ -117,6 +117,7 @@
+ void bar_clear_volume_popup_geometry ( void );
+ gboolean bar_is_volume_overlay_active ( void );
+ gboolean bar_is_audio_widget ( GtkWidget *w );
++GtkWidget *bar_find_audio_widget_for_output ( const gchar *output_name );
+ void bar_set_size ( GtkWidget *, const gchar * );
+ void bar_set_exclusive_zone ( GtkWidget *, const gchar * );
+ gchar *bar_get_output ( GtkWidget * );
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/gui/barvolumeosd.c sfwbar-1.0_beta17/src/gui/barvolumeosd.c
+--- a/src/gui/barvolumeosd.c	2026-12-16 14:00:42.281850616 +0300
++++ b/src/gui/barvolumeosd.c	2026-12-16 14:02:48.014257744 +0300
+@@ -16,9 +16,11 @@
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
+ #include "gui/extrude.h"
++#include "ipc/wayfire-workspaces.h"
+ 
+ #define BARVOLUMEOSD_HIDE_DELAY_MS  1200
+ #define BARVOLUMEOSD_HOVER_DELAY_MS KANSO_BAR_HOVER_DELAY_MS
++#define BARVOLUMEOSD_MAX_PCT        150
+ 
+ static GtkWidget *osd_win;
+ static GtkWidget *osd_box;
+@@ -31,6 +33,10 @@
+ static GtkWidget *hover_pending_anchor;
+ static GtkWidget *hover_anchor;
+ static gboolean trigger_attached;
++static gboolean last_state_valid;
++static gint last_state_pct;
++static gboolean last_state_muted;
++static gchar *last_state_sink;
+ 
+ static gulong anchor_unmap_hid;
+ static gulong anchor_hide_hid;
+@@ -286,11 +292,38 @@
+   return ok;
+ }
+ 
+-static gboolean bar_volume_osd_query ( gint *out_pct, gboolean *out_muted )
++static gboolean bar_volume_osd_query_string ( vm_function_t *fn,
++    const gchar *prop, gchar **out_val )
++{
++  value_t param, res;
++  gboolean ok = FALSE;
++
++  if(!fn || !prop || !out_val)
++    return FALSE;
++
++  *out_val = NULL;
++  param = value_new_string(g_strdup(prop));
++  res = fn->ptr.function(NULL, &param, 1);
++  if(value_is_string(res))
++  {
++    const gchar *s = value_get_string(res);
++    *out_val = g_strdup(s ? s : "");
++    ok = TRUE;
++  }
++  value_free(param);
++  value_free(res);
++  return ok;
++}
++
++static gboolean bar_volume_osd_query ( gint *out_pct, gboolean *out_muted,
++    gchar **out_sink )
+ {
+   vm_function_t *fn;
+   gdouble count = 0.0, vol = 0.0, mute = 0.0;
+ 
++  if(out_sink)
++    *out_sink = NULL;
++
+   fn = vm_func_lookup("volume");
+   if(!fn || (fn->flags & VM_FUNC_USERDEFINED) || !fn->ptr.function)
+     return FALSE;
+@@ -300,9 +333,11 @@
+   if(!bar_volume_osd_query_numeric(fn, "sink-volume", &vol))
+     return FALSE;
+   bar_volume_osd_query_numeric(fn, "sink-mute", &mute);
++  if(out_sink)
++    bar_volume_osd_query_string(fn, "sink-name", out_sink);
+ 
+   if(out_pct)
+-    *out_pct = CLAMP((gint)floor(vol + 0.5), 0, 100);
++    *out_pct = CLAMP((gint)floor(vol + 0.5), 0, BARVOLUMEOSD_MAX_PCT);
+   if(out_muted)
+     *out_muted = (mute > 0.5);
+   return TRUE;
+@@ -354,24 +389,85 @@
+   if(!osd_label)
+     return;
+ 
+-  g_snprintf(text, sizeof(text), "%d%%", CLAMP(pct, 0, 100));
++  g_snprintf(text, sizeof(text), "%d%%", CLAMP(pct, 0, BARVOLUMEOSD_MAX_PCT));
+   gtk_label_set_text(GTK_LABEL(osd_label), text);
+   css_set_class(osd_label, "muted", muted);
+   gtk_widget_queue_draw(osd_label);
+ }
+ 
++static void bar_volume_osd_record_state ( gint pct, gboolean muted,
++    const gchar *sink_name )
++{
++  last_state_valid = TRUE;
++  last_state_pct = pct;
++  last_state_muted = muted;
++  if(g_strcmp0(last_state_sink, sink_name) != 0)
++  {
++    g_free(last_state_sink);
++    last_state_sink = g_strdup(sink_name ? sink_name : "");
++  }
++}
++
+ static void bar_volume_osd_trigger_cb ( void *data, vm_store_t *store )
+ {
+   gint pct = 0;
+   gboolean muted = FALSE;
++  gchar *sink_name = NULL;
++  gboolean visible;
++  gboolean sink_changed;
++  gboolean value_changed;
+ 
+   (void)data;
+   (void)store;
+ 
+-  if(!osd_win || !gtk_widget_get_visible(osd_win))
++  if(!bar_volume_osd_query(&pct, &muted, &sink_name))
++  {
++    last_state_valid = FALSE;
++    g_clear_pointer(&last_state_sink, g_free);
++    return;
++  }
++
++  visible = (osd_win && gtk_widget_get_visible(osd_win));
++  if(!last_state_valid)
++  {
++    bar_volume_osd_record_state(pct, muted, sink_name);
++    if(visible)
++      bar_volume_osd_update_label(pct, muted);
++    g_free(sink_name);
++    return;
++  }
++
++  sink_changed = (g_strcmp0(last_state_sink, sink_name ? sink_name : "") != 0);
++  value_changed = (pct != last_state_pct || muted != last_state_muted);
++  bar_volume_osd_record_state(pct, muted, sink_name);
++  g_free(sink_name);
++
++  if(sink_changed)
++  {
++    if(visible)
++      bar_volume_osd_update_label(pct, muted);
++    return;
++  }
++
++  if(!value_changed)
+     return;
+-  if(bar_volume_osd_query(&pct, &muted))
++
++  if(visible && hover_anchor && hover_anchor == current_anchor)
++  {
+     bar_volume_osd_update_label(pct, muted);
++    return;
++  }
++
++  bar_volume_osd_show_active();
++}
++
++void bar_volume_osd_init ( void )
++{
++  if(!trigger_attached)
++  {
++    trigger_add("volume", bar_volume_osd_trigger_cb, NULL);
++    trigger_attached = TRUE;
++  }
+ }
+ 
+ static void bar_volume_osd_ensure_window ( void )
+@@ -434,11 +530,7 @@
+   g_signal_connect(osd_win, "size-allocate",
+       G_CALLBACK(bar_volume_osd_win_alloc_cb), NULL);
+ 
+-  if(!trigger_attached)
+-  {
+-    trigger_add("volume", bar_volume_osd_trigger_cb, NULL);
+-    trigger_attached = TRUE;
+-  }
++  bar_volume_osd_init();
+ }
+ 
+ static void bar_volume_osd_set_edge_classes ( gint edge )
+@@ -517,16 +609,26 @@
+         pad.left - pad.right);
+     gint max_logical_h = MAX(1, box_h - border.top - border.bottom -
+         pad.top - pad.bottom);
++    PangoRectangle ink2, logical2;
++    gint req_ink_w, req_ink_h, req_log_w, req_log_h;
+ 
+     if(snapped < 6 * PANGO_SCALE)
+       snapped = 6 * PANGO_SCALE;
+ 
+     pango_font_description_set_absolute_size(try_desc, snapped);
+     pango_layout_set_font_description(layout, try_desc);
++    pango_layout_set_text(layout, "100%", -1);
+     pango_layout_get_pixel_extents(layout, &ink, &logical);
++    pango_layout_set_text(layout, "150%", -1);
++    pango_layout_get_pixel_extents(layout, &ink2, &logical2);
+ 
+-    if(ink.width <= avail_w && ink.height <= avail_h &&
+-        logical.width <= max_logical_w && logical.height <= max_logical_h)
++    req_ink_w = MAX(ink.width, ink2.width);
++    req_ink_h = MAX(ink.height, ink2.height);
++    req_log_w = MAX(logical.width, logical2.width);
++    req_log_h = MAX(logical.height, logical2.height);
++
++    if(req_ink_w <= avail_w && req_ink_h <= avail_h &&
++        req_log_w <= max_logical_w && req_log_h <= max_logical_h)
+     {
+       best = snapped;
+       lo = snapped + 256;
+@@ -818,11 +920,12 @@
+ }
+ 
+ static void bar_volume_osd_show_internal ( GtkWidget *anchor,
+-    gboolean auto_hide, gboolean from_hover )
++    gboolean auto_hide, gboolean from_hover, gboolean from_external )
+ {
+   GtkWidget *bar_win;
+   gint pct = 0;
+   gboolean muted = FALSE;
++  gchar *sink_name = NULL;
+   gboolean same_target;
+ 
+   if(!anchor || !GTK_IS_WIDGET(anchor))
+@@ -836,13 +939,16 @@
+     return;
+   }
+ 
+-  if(from_hover &&
++  if((from_hover || from_external) &&
+       (gtk_grab_get_current() || bar_has_foreign_outline_gap(bar_win, osd_win)))
+     return;
+ 
+-  if(!bar_volume_osd_query(&pct, &muted))
++  if(!bar_volume_osd_query(&pct, &muted, &sink_name))
+     return;
+ 
++  bar_volume_osd_record_state(pct, muted, sink_name);
++  g_free(sink_name);
++
+   bar_volume_osd_ensure_window();
+   bar_volume_osd_update_label(pct, muted);
+ 
+@@ -896,14 +1002,30 @@
+       !gtk_widget_get_mapped(anchor) || !gtk_widget_get_visible(anchor))
+     return G_SOURCE_REMOVE;
+ 
+-  bar_volume_osd_show_internal(anchor, FALSE, TRUE);
++  bar_volume_osd_show_internal(anchor, FALSE, TRUE, FALSE);
+   return G_SOURCE_REMOVE;
+ }
+ 
+ void bar_volume_osd_show ( GtkWidget *anchor )
+ {
+   bar_volume_osd_cancel_hover_timer();
+-  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE);
++  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, FALSE);
++}
++
++void bar_volume_osd_show_active ( void )
++{
++  GtkWidget *anchor;
++
++  if(bar_is_volume_overlay_active())
++    return;
++
++  anchor = bar_find_audio_widget_for_output(
++      wayfire_workspaces_get_focused_output_name());
++  if(!anchor)
++    return;
++
++  bar_volume_osd_cancel_hover_timer();
++  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, TRUE);
+ }
+ 
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered )
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/gui/barvolumeosd.h sfwbar-1.0_beta17/src/gui/barvolumeosd.h
+--- a/src/gui/barvolumeosd.h	2026-12-16 14:00:42.282120239 +0300
++++ b/src/gui/barvolumeosd.h	2026-12-16 14:01:32.893001701 +0300
+@@ -3,7 +3,9 @@
+ 
+ #include <gtk/gtk.h>
+ 
++void bar_volume_osd_init ( void );
+ void bar_volume_osd_show ( GtkWidget *anchor );
++void bar_volume_osd_show_active ( void );
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered );
+ void bar_volume_osd_hide ( void );
+ void bar_volume_osd_hide_for_bar ( GtkWidget *bar );
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/gui/basewidget.c sfwbar-1.0_beta17/src/gui/basewidget.c
+--- a/src/gui/basewidget.c	2026-12-16 14:00:42.282272621 +0300
++++ b/src/gui/basewidget.c	2026-12-16 14:01:33.096005118 +0300
+@@ -661,6 +661,8 @@
+ 
+   if(base_widget_action_exec(self, ev->button, (GdkEvent *)ev))
+   {
++    if(ev->button == 2 && bar_is_audio_widget(self))
++      bar_volume_osd_show(self);
+     if(ev->button == 3)
+       bar_set_rmb_press_armed(FALSE);
+     return TRUE;
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/ipc/wayfire-workspaces.c sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.c
+--- a/src/ipc/wayfire-workspaces.c	2026-12-16 14:00:42.288618520 +0300
++++ b/src/ipc/wayfire-workspaces.c	2026-12-16 14:01:32.828000606 +0300
+@@ -2222,6 +2222,15 @@
+   return wf_wsets ? wf_wsets->data : NULL;
+ }
+ 
++const gchar *wayfire_workspaces_get_focused_output_name ( void )
++{
++  wf_ws_output_t *out;
++
++  if(focused_output_id >= 0 && (out = wf_output_find_by_id(focused_output_id)))
++    return out->name;
++  return NULL;
++}
++
+ void wayfire_workspaces_set_change_cb ( wf_ws_change_cb_t cb )
+ {
+   wf_ws_change_cb = cb;
+diff -ruN --no-dereference sfwbar-1.0_beta17.orig/src/ipc/wayfire-workspaces.h sfwbar-1.0_beta17/src/ipc/wayfire-workspaces.h
+--- a/src/ipc/wayfire-workspaces.h	2026-12-16 14:00:42.288429708 +0300
++++ b/src/ipc/wayfire-workspaces.h	2026-12-16 14:01:32.780626241 +0300
+@@ -42,6 +42,7 @@
+     gint index_1based );
+ void wayfire_workspaces_refresh_now ( void );
+ void wayfire_workspaces_refresh_keyboard_state ( void );
++const gchar *wayfire_workspaces_get_focused_output_name ( void );
+ gboolean wayfire_workspaces_switch_to ( const gchar *output_name,
+     gint x, gint y );
+ gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta );

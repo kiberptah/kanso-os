@@ -136,6 +136,8 @@ galculator
 foot
 imv
 mpv
+mpv-mpris
+playerctl
 gst-plugins-base
 gst-plugins-good
 gst-plugins-bad

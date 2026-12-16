@@ -187,12 +187,18 @@
 #   - wayfire-ipc-reconnect.patch: recover the nonblocking Wayfire subscription
 #     with ordered state snapshots and per-session health reporting. Run
 #     independent language commands and authoritative readback off the GTK loop.
+#   - volume-osd-external-sync.patch: attach the taskbar volume OSD trigger at
+#     startup and watch $XDG_RUNTIME_DIR/kanso-volume-osd.trigger so hardware
+#     volume/mute keys (including clamped 0%/max% presses), middle-click mute,
+#     and external audio changes protrude the volume OSD on the focused output's
+#     bar; support 0..150% over-amplification, balance-preserving peak volume,
+#     default-sink name tracking, and PA_SUBSCRIPTION_EVENT_NEW device arrival.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.119
+pkgrel=1.120
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -277,6 +283,7 @@ source=(
   'taskbar-drag-workspace-move.patch'
   'taskbar-launch.patch'
   'wayfire-ipc-reconnect.patch'
+  'volume-osd-external-sync.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -329,6 +336,7 @@ sha256sums=(
   '402362f96c6fc659207205a64716b3df27b1f05ab8b474dfc29ced910373b6e2'
   'e568cc757c845ed731b77813e181001906bbb3cbac09ecdfa65f42ab6b3f6623'
   '4a378a303692fe0917704f557c1f5313ac279a6abc5515085d1e402b1440906d'
+  '43f28b59a1d3adeebcd152e982ce7f53c1f0138c1aa7345534a98bbd881d99a2'
 )
 
 prepare() {
@@ -383,6 +391,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-drag-workspace-move.patch"
   patch -Np1 -i "${srcdir}/taskbar-launch.patch"
   patch -Np1 -i "${srcdir}/wayfire-ipc-reconnect.patch"
+  patch -Np1 -i "${srcdir}/volume-osd-external-sync.patch"
 }
 
 build() {

@@ -1,0 +1,1 @@
+Add full hardware/Fn media, brightness, and consumer key support (`kanso-media-key`, `playerctl`, `mpv-mpris`) and sync `sfwbar`'s taskbar volume widget and protruding volume OSD to external/keyboard volume and mute changes (including 0–150% over-amplification, clamped floor/ceiling presses, middle-click mute, balance-preserving peak volume, and hot-plugged audio devices).

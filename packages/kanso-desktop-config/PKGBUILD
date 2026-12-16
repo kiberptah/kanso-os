@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=211
+pkgrel=212
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -25,9 +25,11 @@ depends=(
   'kanso-share-picker'
   'kvantum'
   'libayatana-appindicator'
+  'mpv-mpris'
   'oo7'
   'papirus-icon-theme'
   'phinger-cursors'
+  'playerctl'
   'python'
   'python-cairo'
   'python-gobject'
@@ -169,6 +171,8 @@ EOF
     "${pkgdir}/usr/bin/kanso-doctor"
   install -Dm755 "${src}/bin/kanso-screenshot" \
     "${pkgdir}/usr/bin/kanso-screenshot"
+  install -Dm755 "${src}/bin/kanso-media-key" \
+    "${pkgdir}/usr/bin/kanso-media-key"
   install -Dm644 "${src}/etc/profile.d/50-kanso-session.sh" \
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
   install -Dm644 "${src}/etc/profile.d/z90-kanso-activation.sh" \

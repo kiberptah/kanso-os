@@ -481,6 +481,56 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertEqual(self.ini.read_bytes(), first)
         self.assertEqual(proc2.stdout, "")
 
+    def test_migrates_legacy_wayfire_media_keys_and_preserves_custom_overrides(self) -> None:
+        legacy_wf = (
+            b"[command]\n"
+            b"binding_launcher = <super>\n"
+            b"command_launcher = kanso-launcher toggle\n"
+            b"repeatable_binding_vol_up = KEY_VOLUMEUP\n"
+            b"command_vol_up = wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+\n"
+            b"repeatable_binding_vol_down = KEY_VOLUMEDOWN\n"
+            b"command_vol_down = my-custom-vol-down\n"
+            b"binding_vol_mute = KEY_MUTE\n"
+            b"command_vol_mute = wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\n"
+            b"binding_mic_mute = KEY_MICMUTE\n"
+            b"command_mic_mute = wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle\n"
+            b"repeatable_binding_bright_up = KEY_BRIGHTNESSUP\n"
+            b"command_bright_up = brightnessctl set 5%+\n"
+            b"repeatable_binding_bright_down = KEY_BRIGHTNESSDOWN\n"
+            b"command_bright_down = brightnessctl set 5%-\n"
+            b"binding_my_calc = KEY_CALC\n"
+            b"command_my_calc = qalculate-gtk\n"
+        )
+        self.ini.write_bytes(legacy_wf)
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        migrated = self.ini.read_text(encoding="utf-8")
+
+        # Default commands upgraded; custom vol-down preserved.
+        self.assertIn("command_vol_up = kanso-media-key vol-up\n", migrated)
+        self.assertIn("command_vol_down = my-custom-vol-down\n", migrated)
+        self.assertIn("always_binding_vol_mute = KEY_MUTE\n", migrated)
+        self.assertIn("command_vol_mute = kanso-media-key vol-mute\n", migrated)
+        self.assertIn("always_binding_mic_mute = KEY_MICMUTE\n", migrated)
+        self.assertIn("command_mic_mute = kanso-media-key mic-mute\n", migrated)
+        self.assertIn("command_bright_up = kanso-media-key bright-up\n", migrated)
+        self.assertIn("command_bright_down = kanso-media-key bright-down\n", migrated)
+
+        # Missing media/Fn bindings seeded, while custom KEY_CALC binding was not duplicated.
+        self.assertIn("always_binding_media_play_pause = KEY_PLAYPAUSE\n", migrated)
+        self.assertIn("command_media_play_pause = kanso-media-key play-pause\n", migrated)
+        self.assertIn("always_binding_media_next = KEY_NEXTSONG\n", migrated)
+        self.assertIn("binding_browser = KEY_WWW | KEY_HOMEPAGE\n", migrated)
+        self.assertIn("binding_my_calc = KEY_CALC\n", migrated)
+        self.assertNotIn("binding_calc =", migrated)
+
+        self.assertTrue((self.state / "kanso" / "migrations" / "wayfire-media-keys.done").is_file())
+        # Second run is a no-op
+        first = self.ini.read_bytes()
+        proc2 = self._run()
+        self.assertEqual(self.ini.read_bytes(), first)
+        self.assertEqual(proc2.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()
