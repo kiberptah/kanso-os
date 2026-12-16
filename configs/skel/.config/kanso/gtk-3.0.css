@@ -410,6 +410,8 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_fg_muted;
 }
 
+.thunar toolbar toolbutton button:drop(active),
+.thunar .location-bar entry:drop(active),
 .thunar .path-bar.linked > button.location-button:drop(active) {
     background-color: @kanso_accent_subtle;
     box-shadow: inset 0 0 0 1px @kanso_accent;

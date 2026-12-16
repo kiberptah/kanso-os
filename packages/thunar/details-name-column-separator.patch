@@ -1,0 +1,180 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -302,6 +302,148 @@
+ 
+ 
+ 
++static gboolean
++thunar_details_view_has_visible_column_after (GtkTreeView       *tree_view,
++                                              GtkTreeViewColumn *column)
++{
++  GList   *columns;
++  GList   *lp;
++  gboolean seen = FALSE;
++  gboolean found = FALSE;
++
++  columns = gtk_tree_view_get_columns (tree_view);
++  for (lp = columns; lp != NULL; lp = lp->next)
++    {
++      if (lp->data == column)
++        {
++          seen = TRUE;
++          continue;
++        }
++      if (seen && gtk_tree_view_column_get_visible (GTK_TREE_VIEW_COLUMN (lp->data)))
++        {
++          found = TRUE;
++          break;
++        }
++    }
++  g_list_free (columns);
++
++  return found;
++}
++
++
++
++/* Paint a very subtle 1 px vertical hairline at the trailing edge of the Name
++ * column (header + rows + empty tail) whenever another column follows it. */
++static gboolean
++thunar_details_view_draw_name_separator (GtkWidget         *widget,
++                                         cairo_t           *cr,
++                                         ThunarDetailsView *details_view)
++{
++  GtkTreeView       *tree_view;
++  GtkTreeViewColumn *name_col;
++  GtkStyleContext   *context;
++  GtkAllocation      alloc;
++  GdkRGBA            color;
++  gboolean           is_rtl;
++  gint               edge_x = 0;
++  gint               header_height = 0;
++  gint               sep_x;
++  gboolean           have_edge = FALSE;
++
++  if (details_view == NULL || details_view->columns[THUNAR_COLUMN_NAME] == NULL)
++    return FALSE;
++
++  tree_view = GTK_TREE_VIEW (widget);
++  name_col = details_view->columns[THUNAR_COLUMN_NAME];
++  if (!gtk_tree_view_column_get_visible (name_col))
++    return FALSE;
++
++  if (!thunar_details_view_has_visible_column_after (tree_view, name_col))
++    return FALSE;
++
++  gtk_widget_get_allocation (widget, &alloc);
++  if (alloc.width <= 1 || alloc.height <= 1)
++    return FALSE;
++
++  is_rtl = (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL);
++
++  if (gtk_tree_view_get_headers_visible (tree_view))
++    {
++      GtkWidget *header_button = gtk_tree_view_column_get_button (name_col);
++      if (header_button != NULL && gtk_widget_get_mapped (header_button))
++        {
++          GtkAllocation btn_alloc;
++          gint          hy = 0;
++
++          gtk_widget_get_allocation (header_button, &btn_alloc);
++          if (btn_alloc.width > 0
++              && gtk_widget_translate_coordinates (header_button, widget,
++                                                   is_rtl ? 0 : btn_alloc.width, 0,
++                                                   &edge_x, &hy))
++            {
++              header_height = MAX (0, hy + btn_alloc.height);
++              have_edge = TRUE;
++            }
++        }
++    }
++
++  if (!have_edge)
++    {
++      gint col_width = gtk_tree_view_column_get_width (name_col);
++      gint col_x = gtk_tree_view_column_get_x_offset (name_col);
++      gint bin_y = 0;
++
++      if (col_width <= 0)
++        return FALSE;
++
++      gtk_tree_view_convert_tree_to_widget_coords (tree_view,
++                                                   is_rtl ? col_x : (col_x + col_width),
++                                                   0,
++                                                   &edge_x,
++                                                   &bin_y);
++      if (gtk_tree_view_get_headers_visible (tree_view) && bin_y > 0)
++        header_height = bin_y;
++    }
++
++  sep_x = is_rtl ? edge_x : (edge_x - 1);
++  if (sep_x < 0 || sep_x >= alloc.width)
++    return FALSE;
++
++  context = gtk_widget_get_style_context (widget);
++  if (!gtk_style_context_lookup_color (context, "kanso_subtle_border", &color))
++    {
++      if (gtk_style_context_lookup_color (context, "kanso_border", &color))
++        color.alpha *= 0.45;
++      else
++        {
++          color.red = 0.5;
++          color.green = 0.5;
++          color.blue = 0.5;
++          color.alpha = 0.12;
++        }
++    }
++
++  cairo_save (cr);
++  gdk_cairo_set_source_rgba (cr, &color);
++  if (header_height > 1 && header_height < alloc.height)
++    {
++      /* Leave the 1 px horizontal header bottom border untouched at the
++       * intersection so alpha does not stack into a brighter dot. */
++      cairo_rectangle (cr, (gdouble) sep_x, 0.0, 1.0, (gdouble) (header_height - 1));
++      cairo_rectangle (cr, (gdouble) sep_x, (gdouble) header_height, 1.0, (gdouble) (alloc.height - header_height));
++    }
++  else
++    {
++      cairo_rectangle (cr, (gdouble) sep_x, 0.0, 1.0, (gdouble) alloc.height);
++    }
++  cairo_fill (cr);
++  cairo_restore (cr);
++
++  return FALSE;
++}
++
++
++
+ /* Give the native empty-space menu a target below the final row. Update
+  * the range after GtkTreeView measures its rows, before GtkScrolledWindow
+  * decides whether the list needs a scrollbar. */
+@@ -443,6 +585,8 @@
+   gtk_container_add (GTK_CONTAINER (details_view), GTK_WIDGET (details_view->tree_view));
+   g_signal_connect_after (details_view->tree_view, "size-allocate",
+                           G_CALLBACK (thunar_details_view_extend_scroll_range), NULL);
++  g_signal_connect_after (details_view->tree_view, "draw",
++                          G_CALLBACK (thunar_details_view_draw_name_separator), details_view);
+   gtk_widget_show (GTK_WIDGET (details_view->tree_view));
+ 
+   /* configure general aspects of the details view */
+@@ -899,6 +1043,9 @@
+         thunar_column_model_set_column_width (details_view->column_model, column, gtk_tree_view_column_get_width (tree_view_column));
+         break;
+       }
++
++  if (details_view->tree_view != NULL)
++    gtk_widget_queue_draw (GTK_WIDGET (details_view->tree_view));
+ }
+ 
+ 
+@@ -1499,6 +1646,9 @@
+                                            details_view->columns[column_order[column - 1]]);
+         }
+     }
++
++  if (details_view->tree_view != NULL)
++    gtk_widget_queue_draw (GTK_WIDGET (details_view->tree_view));
+ }
+ 
+ 

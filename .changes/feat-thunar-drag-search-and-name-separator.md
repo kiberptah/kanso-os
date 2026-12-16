@@ -1,0 +1,2 @@
+- **Thunar:** Support dragging a file or folder into the path bar's empty space (leaving folder breadcrumbs unchanged), onto the toolbar Search icon, or onto the active path/search entry to paste its display name into Search without moving or deleting the item.
+- **Thunar:** Paint a very subtle 1 px vertical separator (`@kanso_subtle_border`) at the trailing edge of the Details view Name column across the header and list whenever another column follows it.

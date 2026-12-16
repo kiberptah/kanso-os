@@ -1,0 +1,377 @@
+--- a/thunar/thunar-window.h
++++ b/thunar/thunar-window.h
+@@ -184,6 +184,10 @@
+ void
+ thunar_window_start_search_with_query (ThunarWindow *window,
+                                        const gchar  *query);
++gchar *
++thunar_window_extract_drag_search_name (GtkSelectionData *selection_data);
++void
++thunar_window_setup_search_drop_target (GtkWidget *widget);
+ void
+ thunar_window_update_statusbar (ThunarWindow *window);
+ void
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -7765,19 +7765,193 @@
+ 
+   _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+ 
++  search_text = g_strconcat (thunar_util_get_search_prefix (), query != NULL ? query : "", NULL);
++
+   if (window->is_searching)
+-    return;
++    {
++      if (window->location_toolbar != NULL)
++        gtk_widget_show (window->location_toolbar);
++      if (window->location_bar != NULL)
++        thunar_location_bar_request_entry (THUNAR_LOCATION_BAR (window->location_bar), search_text, FALSE);
++      if (g_strcmp0 (window->search_query, query != NULL ? query : "") != 0)
++        thunar_window_update_search (window);
++    }
++  else
++    {
++      thunar_window_start_open_location (window, search_text);
++
++      if (window->location_toolbar_item_search != NULL)
++        {
++          g_signal_handlers_block_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
++          gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_search), TRUE);
++          g_signal_handlers_unblock_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
++        }
++    }
+ 
+-  search_text = g_strconcat (thunar_util_get_search_prefix (), query != NULL ? query : "", NULL);
+-  thunar_window_start_open_location (window, search_text);
+   g_free (search_text);
++}
+ 
+-  if (window->location_toolbar_item_search != NULL)
++
++
++gchar *
++thunar_window_extract_drag_search_name (GtkSelectionData *selection_data)
++{
++  const guchar *raw_data;
++  gint          length;
++  gchar        *uri_str;
++  GList        *file_list;
++  GFile        *file;
++  ThunarFile   *thunar_file;
++  gchar        *name = NULL;
++
++  if (selection_data == NULL)
++    return NULL;
++
++  length = gtk_selection_data_get_length (selection_data);
++  raw_data = gtk_selection_data_get_data (selection_data);
++  if (length <= 0 || raw_data == NULL)
++    return NULL;
++
++  uri_str = g_strndup ((const gchar *) raw_data, (gsize) length);
++  file_list = thunar_g_file_list_new_from_string (uri_str);
++  g_free (uri_str);
++
++  if (file_list == NULL)
++    return NULL;
++
++  file = G_FILE (file_list->data);
++  thunar_file = thunar_file_get (file, NULL);
++  if (thunar_file != NULL)
+     {
+-      g_signal_handlers_block_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
+-      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_search), TRUE);
+-      g_signal_handlers_unblock_by_func (G_OBJECT (window->location_toolbar_item_search), thunar_window_action_search, window);
++      const gchar *display_name = thunar_file_get_display_name (thunar_file);
++      if (display_name != NULL && display_name[0] != '\0')
++        name = g_strdup (display_name);
++      g_object_unref (thunar_file);
+     }
++
++  if (name == NULL)
++    {
++      gchar *basename = g_file_get_basename (file);
++      if (basename != NULL && basename[0] != '\0' && g_strcmp0 (basename, G_DIR_SEPARATOR_S) != 0)
++        name = g_filename_display_name (basename);
++      g_free (basename);
++    }
++
++  thunar_g_list_free_full (file_list);
++  return name;
++}
++
++
++
++static gboolean
++kanso_search_drop_drag_motion (GtkWidget      *widget,
++                               GdkDragContext *context,
++                               gint            x,
++                               gint            y,
++                               guint           timestamp,
++                               gpointer        user_data)
++{
++  GdkAtom target;
++
++  if (gtk_drag_get_source_widget (context) == widget)
++    return FALSE;
++
++  target = gtk_drag_dest_find_target (widget, context, NULL);
++  if (target != gdk_atom_intern_static_string ("text/uri-list"))
++    {
++      gdk_drag_status (context, 0, timestamp);
++      return FALSE;
++    }
++
++  gdk_drag_status (context, GDK_ACTION_COPY, timestamp);
++  gtk_drag_highlight (widget);
++  return TRUE;
++}
++
++
++
++static void
++kanso_search_drop_drag_leave (GtkWidget      *widget,
++                              GdkDragContext *context,
++                              guint           timestamp,
++                              gpointer        user_data)
++{
++  gtk_drag_unhighlight (widget);
++}
++
++
++
++static gboolean
++kanso_search_drop_drag_drop (GtkWidget      *widget,
++                             GdkDragContext *context,
++                             gint            x,
++                             gint            y,
++                             guint           timestamp,
++                             gpointer        user_data)
++{
++  GdkAtom target;
++
++  if (gtk_drag_get_source_widget (context) == widget)
++    return FALSE;
++
++  target = gtk_drag_dest_find_target (widget, context, NULL);
++  if (target != gdk_atom_intern_static_string ("text/uri-list"))
++    return FALSE;
++
++  gtk_drag_get_data (widget, context, target, timestamp);
++  return TRUE;
++}
++
++
++
++static void
++kanso_search_drop_drag_data_received (GtkWidget        *widget,
++                                      GdkDragContext   *context,
++                                      gint              x,
++                                      gint              y,
++                                      GtkSelectionData *selection_data,
++                                      guint             info,
++                                      guint             timestamp,
++                                      gpointer          user_data)
++{
++  GtkWidget *toplevel = NULL;
++  gchar     *name = NULL;
++  gboolean   success = FALSE;
++
++  gtk_drag_unhighlight (widget);
++
++  if (gtk_selection_data_get_target (selection_data) == gdk_atom_intern_static_string ("text/uri-list"))
++    {
++      name = thunar_window_extract_drag_search_name (selection_data);
++      toplevel = gtk_widget_get_toplevel (widget);
++      if (name != NULL && name[0] != '\0' && THUNAR_IS_WINDOW (toplevel))
++        success = TRUE;
++    }
++
++  gtk_drag_finish (context, success, FALSE, timestamp);
++
++  if (success)
++    thunar_window_start_search_with_query (THUNAR_WINDOW (toplevel), name);
++
++  g_free (name);
++}
++
++
++
++void
++thunar_window_setup_search_drop_target (GtkWidget *widget)
++{
++  static const GtkTargetEntry drop_targets[] = {
++    { "text/uri-list", 0, 0 },
++  };
++
++  _thunar_return_if_fail (GTK_IS_WIDGET (widget));
++
++  gtk_drag_dest_set (widget, 0, drop_targets, G_N_ELEMENTS (drop_targets), GDK_ACTION_COPY);
++  g_signal_connect (G_OBJECT (widget), "drag-motion", G_CALLBACK (kanso_search_drop_drag_motion), NULL);
++  g_signal_connect (G_OBJECT (widget), "drag-leave", G_CALLBACK (kanso_search_drop_drag_leave), NULL);
++  g_signal_connect (G_OBJECT (widget), "drag-drop", G_CALLBACK (kanso_search_drop_drag_drop), NULL);
++  g_signal_connect (G_OBJECT (widget), "drag-data-received", G_CALLBACK (kanso_search_drop_drag_data_received), NULL);
+ }
+ 
+ 
+@@ -11684,6 +11858,11 @@
+   /* add remaining toolbar items */
+   thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_RELOAD, item_order++);
+   window->location_toolbar_item_search = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_SEARCH, window->is_searching, item_order++);
++  if (window->location_toolbar_item_search != NULL)
++    {
++      GtkWidget *search_drop_widget = gtk_bin_get_child (GTK_BIN (window->location_toolbar_item_search));
++      thunar_window_setup_search_drop_target (search_drop_widget != NULL ? search_drop_widget : window->location_toolbar_item_search);
++    }
+   if (kanso_chooser_mode)
+     {
+       GtkWidget *search = gtk_bin_get_child (GTK_BIN (window->location_toolbar_item_search));
+--- a/thunar/thunar-location-buttons.c
++++ b/thunar/thunar-location-buttons.c
+@@ -37,6 +37,7 @@
+ #include "thunar/thunar-preferences.h"
+ #include "thunar/thunar-private.h"
+ #include "thunar/thunar-properties-dialog.h"
++#include "thunar/thunar-window.h"
+ 
+ 
+ 
+@@ -308,6 +309,7 @@
+ 
+   buttons->filler_widget = gtk_button_new ();
+   g_signal_connect_swapped (buttons->filler_widget, "clicked", G_CALLBACK (thunar_location_buttons_on_filler_clicked), buttons);
++  thunar_window_setup_search_drop_target (buttons->filler_widget);
+ 
+   icon = gtk_image_new_from_icon_name (use_symbolic_icons ? "document-edit-symbolic" : "document-edit", GTK_ICON_SIZE_BUTTON);
+   gtk_widget_set_halign (icon, GTK_ALIGN_END);
+--- a/thunar/thunar-path-entry.c
++++ b/thunar/thunar-path-entry.c
+@@ -249,6 +249,110 @@
+ 
+ 
+ 
++static gboolean
++kanso_path_entry_context_has_uri_list (GdkDragContext *context)
++{
++  GdkAtom uri_atom = gdk_atom_intern_static_string ("text/uri-list");
++  GList  *lp;
++
++  for (lp = gdk_drag_context_list_targets (context); lp != NULL; lp = lp->next)
++    if (GDK_POINTER_TO_ATOM (lp->data) == uri_atom)
++      return TRUE;
++
++  return FALSE;
++}
++
++
++
++static gboolean
++kanso_path_entry_drag_motion (GtkWidget      *widget,
++                              GdkDragContext *context,
++                              gint            x,
++                              gint            y,
++                              guint           timestamp,
++                              gpointer        user_data)
++{
++  if (gtk_drag_get_source_widget (context) == widget)
++    return FALSE;
++
++  if (!kanso_path_entry_context_has_uri_list (context))
++    return FALSE;
++
++  gdk_drag_status (context, GDK_ACTION_COPY, timestamp);
++  gtk_drag_highlight (widget);
++  g_signal_stop_emission_by_name (widget, "drag-motion");
++  return TRUE;
++}
++
++
++
++static void
++kanso_path_entry_drag_leave (GtkWidget      *widget,
++                             GdkDragContext *context,
++                             guint           timestamp,
++                             gpointer        user_data)
++{
++  gtk_drag_unhighlight (widget);
++}
++
++
++
++static gboolean
++kanso_path_entry_drag_drop (GtkWidget      *widget,
++                            GdkDragContext *context,
++                            gint            x,
++                            gint            y,
++                            guint           timestamp,
++                            gpointer        user_data)
++{
++  if (gtk_drag_get_source_widget (context) == widget)
++    return FALSE;
++
++  if (!kanso_path_entry_context_has_uri_list (context))
++    return FALSE;
++
++  gtk_drag_get_data (widget, context, gdk_atom_intern_static_string ("text/uri-list"), timestamp);
++  g_signal_stop_emission_by_name (widget, "drag-drop");
++  return TRUE;
++}
++
++
++
++static void
++kanso_path_entry_drag_data_received (GtkWidget        *widget,
++                                     GdkDragContext   *context,
++                                     gint              x,
++                                     gint              y,
++                                     GtkSelectionData *selection_data,
++                                     guint             info,
++                                     guint             timestamp,
++                                     gpointer          user_data)
++{
++  GtkWidget *toplevel = NULL;
++  gchar     *name = NULL;
++  gboolean   success = FALSE;
++
++  if (gtk_selection_data_get_target (selection_data) != gdk_atom_intern_static_string ("text/uri-list"))
++    return;
++
++  gtk_drag_unhighlight (widget);
++
++  name = thunar_window_extract_drag_search_name (selection_data);
++  toplevel = gtk_widget_get_toplevel (widget);
++  if (name != NULL && name[0] != '\0' && THUNAR_IS_WINDOW (toplevel))
++    success = TRUE;
++
++  gtk_drag_finish (context, success, FALSE, timestamp);
++  g_signal_stop_emission_by_name (widget, "drag-data-received");
++
++  if (success)
++    thunar_window_start_search_with_query (THUNAR_WINDOW (toplevel), name);
++
++  g_free (name);
++}
++
++
++
+ static void
+ thunar_path_entry_init (ThunarPathEntry *path_entry)
+ {
+@@ -303,6 +407,17 @@
+   g_signal_connect (G_OBJECT (path_entry), "icon-press", G_CALLBACK (thunar_path_entry_icon_press_event), NULL);
+   g_signal_connect (G_OBJECT (path_entry), "notify::scale-factor", G_CALLBACK (thunar_path_entry_scale_changed), NULL);
+ 
++  /* Accept dropped file/folder URIs to paste their name into Search while keeping GtkEntry text drops intact */
++  {
++    GtkTargetList *dest_targets = gtk_drag_dest_get_target_list (GTK_WIDGET (path_entry));
++    if (dest_targets != NULL)
++      gtk_target_list_add (dest_targets, gdk_atom_intern_static_string ("text/uri-list"), 0, 0);
++  }
++  g_signal_connect (G_OBJECT (path_entry), "drag-motion", G_CALLBACK (kanso_path_entry_drag_motion), NULL);
++  g_signal_connect (G_OBJECT (path_entry), "drag-leave", G_CALLBACK (kanso_path_entry_drag_leave), NULL);
++  g_signal_connect (G_OBJECT (path_entry), "drag-drop", G_CALLBACK (kanso_path_entry_drag_drop), NULL);
++  g_signal_connect (G_OBJECT (path_entry), "drag-data-received", G_CALLBACK (kanso_path_entry_drag_data_received), NULL);
++
+   /* disabled initially */
+   path_entry->search_mode = FALSE;
+ }

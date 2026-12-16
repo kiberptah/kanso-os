@@ -93,9 +93,17 @@
 #     image/bmp) rather than file URIs, saving the bytes asynchronously as a
 #     collision-safe timestamped file (clipboard-YYYYMMDD-HHMMSS.<ext>) in the
 #     target directory while keeping file URI paste strictly prioritized.
+#   - drag-to-search.patch: accept file/folder URI drops on the breadcrumb
+#     pathbar's empty space (filler_widget, leaving folder breadcrumb drops
+#     unchanged), the toolbar Search toggle button, and the active path/search
+#     entry to open or update Search with the dropped item's display name
+#     (using GDK_ACTION_COPY with del=FALSE so the file is never moved/deleted).
+#   - details-name-column-separator.patch: paint a subtle 1 px vertical
+#     hairline (@kanso_subtle_border) at the trailing edge of the Details view
+#     Name column across header and rows whenever another column follows it.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.45
+pkgrel=1.46
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -147,6 +155,8 @@ source=(
   'path-auto-search.patch'
   'places-unified-reorder-delete.patch'
   'clipboard-image-paste.patch'
+  'drag-to-search.patch'
+  'details-name-column-separator.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -178,6 +188,8 @@ sha256sums=(
   'f064d16be93debfd75d31c46daad92dce321aab47f2b90ddf3733606f404828e'
   'b7873837230f031b913a81eea284c65446332a1770c8ceb6e9d76a4df52da195'
   '6b83f0b2da1d22eb71cac67eaf78fe349ac5f65ffb5336f0cb57281fc08c0750'
+  '84546b218c1eefb5a03e6ce2236217467554bd9789ebe10426d70b8179a0df80'
+  '68c07030c192d3acd0e049dadd646bde102b225596f4fec803e0b86e1f77c694'
   'cad4149b9504bfb4f1121a6a0aa9467d1a84d496d75672bb8df31db6ca93c94e'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -210,6 +222,8 @@ prepare() {
   patch -Np1 -i "${srcdir}/path-auto-search.patch"
   patch -Np1 -i "${srcdir}/places-unified-reorder-delete.patch"
   patch -Np1 -i "${srcdir}/clipboard-image-paste.patch"
+  patch -Np1 -i "${srcdir}/drag-to-search.patch"
+  patch -Np1 -i "${srcdir}/details-name-column-separator.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)
