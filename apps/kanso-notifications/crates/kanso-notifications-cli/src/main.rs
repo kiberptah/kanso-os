@@ -655,14 +655,15 @@ fn main() -> ExitCode {
                         );
                     } else {
                         println!(
-                            "running=true visible={} unread={} total={} archive={} dnd={} inhibited={} toasts={}",
+                            "running=true visible={} unread={} total={} archive={} dnd={} inhibited={} toasts={} wayfire_state={}",
                             resp.state.visible,
                             resp.state.unread_count,
                             resp.state.total_count,
                             resp.state.archive_count,
                             resp.state.dnd,
                             resp.state.inhibited,
-                            resp.state.visible_toast_count
+                            resp.state.visible_toast_count,
+                            resp.state.wayfire_state
                         );
                     }
                     ExitCode::SUCCESS

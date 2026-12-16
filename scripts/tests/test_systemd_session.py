@@ -74,6 +74,11 @@ class TestSystemdSessionSupervision(unittest.TestCase):
         self.assertIn("Exec=kanso-settings --page bluetooth", launcher.read_text(encoding="utf-8"))
         self.assertIn(launcher.name, (REPO_ROOT / "packages/kanso-settings/PKGBUILD").read_text(encoding="utf-8"))
 
+    def test_watchers_can_start_before_wayfire_ipc(self) -> None:
+        for name in ("sfwbar", "opacity-watcher", "window-menu", "notifications"):
+            unit = (UNIT_DIR / f"kanso-{name}.service").read_text(encoding="utf-8")
+            self.assertNotIn("ConditionEnvironment=WAYFIRE_SOCKET", unit)
+
     def test_sfwbar_service_unsets_wayfire_socket(self) -> None:
         text = (UNIT_DIR / "kanso-sfwbar.service").read_text(encoding="utf-8")
         self.assertIn("UnsetEnvironment=WAYFIRE_SOCKET", text)

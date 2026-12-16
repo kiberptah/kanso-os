@@ -170,6 +170,8 @@ mod tests {
                     inhibited: false,
                     effective_dnd: false,
                     fullscreen_active: false,
+                    wayfire_state: "ready".to_owned(),
+                    focused_output: Some("DP-1".to_owned()),
                     inhibit_reasons: vec![],
                     visible_toast_count: 0,
                     overflow_toast_count: 0,
@@ -183,6 +185,8 @@ mod tests {
         let resp = send_request(&sock, &IpcRequest::Toggle { output: None }).unwrap();
         assert!(resp.ok);
         assert!(resp.state.visible);
+        assert_eq!(resp.state.wayfire_state, "ready");
+        assert_eq!(resp.state.focused_output.as_deref(), Some("DP-1"));
         assert_eq!(resp.state.total_count, 2);
         assert_eq!(resp.state.archive_count, 1);
         server.join().unwrap();

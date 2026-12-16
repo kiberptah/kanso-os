@@ -175,70 +175,11 @@ impl KansoSwitcherPaths {
 
     /// Locate the active Wayfire IPC Unix socket.
     pub fn wayfire_socket(&self) -> Option<PathBuf> {
-        if self.home_override.is_none() {
-            if let Some(env_sock) = env::var_os("WAYFIRE_SOCKET").filter(|v| !v.is_empty()) {
-                let p = PathBuf::from(env_sock);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
+        if self.home_override.is_some() {
+            // An alternate home must never inherit the host's Wayfire socket.
+            return kanso_wayfire_ipc::resolve(None, Some(self.runtime_dir.clone()), None);
         }
-
-        let wayland_display = if self.home_override.is_none() {
-            env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty())
-        } else {
-            None
-        };
-
-        let mut search_dirs = Vec::new();
-        if self.home_override.is_none() {
-            if let Some(xdg_rt) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-                search_dirs.push(PathBuf::from(xdg_rt));
-            }
-            if !search_dirs.contains(&self.runtime_dir) {
-                search_dirs.push(self.runtime_dir.clone());
-            }
-            search_dirs.push(PathBuf::from("/tmp"));
-        } else {
-            search_dirs.push(self.runtime_dir.clone());
-        }
-
-        let mut fallback: Option<PathBuf> = None;
-        for dir in search_dirs {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut names: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| n.starts_with("wayfire-") && n.ends_with(".socket"))
-                        .unwrap_or(false)
-                })
-                .collect();
-            names.sort();
-
-            for path in names {
-                if let Some(ref wl) = wayland_display {
-                    let prefix = format!("wayfire-{wl}-");
-                    if path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| n.starts_with(&prefix))
-                        .unwrap_or(false)
-                    {
-                        return Some(path);
-                    }
-                }
-                if fallback.is_none() {
-                    fallback = Some(path);
-                }
-            }
-        }
-
-        fallback
+        kanso_wayfire_ipc::discover_socket()
     }
 }
 

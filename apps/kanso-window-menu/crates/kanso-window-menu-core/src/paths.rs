@@ -77,33 +77,7 @@ impl KansoWindowMenuPaths {
     }
 
     pub fn discover_wayfire_socket(&self) -> Option<PathBuf> {
-        if let Some(sock) = env::var_os("WAYFIRE_SOCKET") {
-            let p = PathBuf::from(sock);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-
-        if let Some(wl_display) = env::var_os("WAYLAND_DISPLAY") {
-            let wl = wl_display.to_string_lossy();
-            let candidate = self.runtime_dir.join(format!("wayfire-{wl}-.socket"));
-            if candidate.exists() {
-                return Some(candidate);
-            }
-        }
-
-        let entries = fs::read_dir(&self.runtime_dir).ok()?;
-        let mut candidates: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|s| s.starts_with("wayfire-") && s.ends_with(".socket"))
-            })
-            .collect();
-        candidates.sort();
-        candidates.into_iter().next()
+        kanso_wayfire_ipc::discover_socket()
     }
 }
 

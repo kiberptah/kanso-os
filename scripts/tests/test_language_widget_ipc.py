@@ -18,15 +18,26 @@ class LanguageWidgetIpcTests(unittest.TestCase):
         patch = (
             REPO_ROOT / "packages/sfwbar/wayfire-ipc-reconnect.patch"
         ).read_text(encoding="utf-8")
-        self.assertIn("WF_WS_EVENT_RCVBUF", patch)
-        self.assertIn("setsockopt(event_fd, SOL_SOCKET, SO_RCVBUF", patch)
+        # Linux AF_UNIX ignores SO_RCVBUF. Require a nonblocking, verified
+        # subscription and an independent command path with readback.
+        self.assertNotIn("SO_RCVBUF", patch)
+        self.assertIn("SOCK_NONBLOCK", patch)
+        self.assertIn('wf_ws_health("syncing")', patch)
+        self.assertIn('wf_ws_health("ready")', patch)
+        self.assertIn("wf_ws_timeout", patch)
         self.assertIn("wf_ws_connect_event_socket", patch)
         self.assertIn("wf_ws_schedule_reconnect", patch)
         self.assertIn("wf_ws_reconnect_cb", patch)
         self.assertIn("wayfire_workspaces_refresh_keyboard_state", patch)
-        self.assertIn('wf_ws_oneshot_call("wayfire/get-keyboard-state", NULL)', patch)
-        self.assertIn('wf_ws_oneshot_call("wayfire/set-keyboard-state", req)', patch)
-        self.assertIn("input_layout_set(wf_layout_list[index])", patch)
+        self.assertIn("g_task_run_in_thread(task, wf_ws_keyboard_worker)", patch)
+        worker = patch.split("+static void wf_ws_keyboard_worker (", 1)[1].split("+done:", 1)[0]
+        get = 'wf_ws_send_req(fd, "wayfire/get-keyboard-state", NULL)'
+        put = 'wf_ws_send_req(fd, "wayfire/set-keyboard-state", req)'
+        self.assertEqual(worker.count(put), 1)
+        self.assertLess(worker.index(get), worker.index(put))
+        self.assertLess(worker.index(put), worker.rindex(get))
+        self.assertIn("wf_ws_handle_keyboard_state(job->state)", patch)
+        self.assertIn("input_layout_set(lay)", patch)
 
     def test_wayfire_buffered_ipc_write_patch_wired_in_pkgbuild(self) -> None:
         pkgbuild = (REPO_ROOT / "packages/wayfire/PKGBUILD").read_text(encoding="utf-8")

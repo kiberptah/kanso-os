@@ -10,15 +10,14 @@
 //! - Gracefully degrades to a silent no-op when Wayfire IPC is unavailable.
 
 use crate::paths::KansoFlatpakPaths;
+use kanso_wayfire_ipc::{self as ipc, Update};
 use serde_json::{json, Value};
-use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const ANIMATION_ECHO_GRACE: Duration = Duration::from_millis(180);
@@ -479,172 +478,161 @@ impl CenterPivotTracker {
     }
 }
 
-/// Active handle managing Wayfire IPC true-center + 60 FPS center-pivot morphing for this process.
+type ViewSnapshot = (PathBuf, Option<(u64, u64, WindowRect)>);
+
+enum PivotInput {
+    Wayfire(Update<ViewSnapshot>),
+    Resize,
+}
+
+/// The IPC reader and the command worker live only as long as the dialog.
+/// GTK publishes the latest size without waiting for either socket.
 pub struct WayfireCenterPivot {
-    sock_path: PathBuf,
-    tracker: Arc<Mutex<CenterPivotTracker>>,
-    cmd_stream: Mutex<Option<UnixStream>>,
-    stop: Arc<AtomicBool>,
-    join: Option<JoinHandle<()>>,
+    _watch: ipc::Subscription,
+    commands: mpsc::SyncSender<PivotInput>,
+    size: Arc<Mutex<Option<(i32, i32)>>>,
 }
 
 impl WayfireCenterPivot {
-    /// Starts the Wayfire IPC center-pivot watcher for the current PID.
-    /// Waits briefly (up to 80ms) for `window-rules/events/watch` subscription so `view-mapped`
-    /// is never missed. Returns `None` cleanly if Wayfire IPC is unavailable.
     pub fn start_for_current_process(app_id_hint: &str) -> Option<Arc<Self>> {
-        let sock_path = resolve_wayfire_socket()?;
-        let tracker = Arc::new(Mutex::new(CenterPivotTracker::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let tracker_bg = Arc::clone(&tracker);
-        let sock_bg = sock_path.clone();
         let pid = std::process::id() as i64;
-        let app_id = app_id_hint.to_string();
-        let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+        let app_id = app_id_hint.to_owned();
+        let snapshot_id = app_id.clone();
+        let (commands, rx) = mpsc::sync_channel(32);
+        let updates = commands.clone();
+        let watch = ipc::subscribe(
+            &["view-mapped", "view-geometry-changed", "view-unmapped"],
+            move |snapshot| {
+                let value = snapshot.query("window-rules/list-views", json!({}))?;
+                let views = value.as_array().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "expected Wayfire view list")
+                })?;
+                Ok((
+                    snapshot.path().to_owned(),
+                    find_my_view(views, pid, &snapshot_id),
+                ))
+            },
+            move |update| {
+                updates
+                    .send(PivotInput::Wayfire(update))
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            },
+        );
+        let size = Arc::new(Mutex::new(None));
+        let next_size = Arc::downgrade(&size);
+        thread::spawn(move || {
+            let mut tracker = CenterPivotTracker::new();
+            let mut path = None;
+            let mut connection = None;
+            let mut previous_view = None;
+            while let Ok(input) = rx.recv() {
+                let Some(size) = next_size.upgrade() else {
+                    break;
+                };
+                match input {
+                    PivotInput::Wayfire(Update::State(_)) => {
+                        if let Some(id) = tracker.view_id {
+                            previous_view = Some(id);
+                        }
+                        tracker.on_unmapped();
+                        connection = None;
+                        path = None;
+                    }
+                    PivotInput::Wayfire(Update::Ready((sock, view))) => {
+                        if let Some((id, output_id, geom)) = view {
+                            let output = query_output_metrics(&sock, output_id);
+                            if let Some(rect) =
+                                tracker.restore_view(previous_view, id, output_id, geom, output)
+                            {
+                                let _ = configure_view_geometry(&sock, id, output_id, rect);
+                            }
+                        }
+                        previous_view = None;
+                        path = Some(sock);
+                    }
+                    PivotInput::Wayfire(Update::Event(event)) => {
+                        if let Some(sock) = path.as_deref() {
+                            handle_ipc_event(sock, pid, &app_id, &mut tracker, &event);
+                        }
+                    }
+                    PivotInput::Resize => {}
+                }
 
-        let join = thread::spawn(move || {
-            run_pivot_loop(&sock_bg, pid, &app_id, &tracker_bg, &stop_bg, ready_tx);
+                // Consume the latest frame even if the bounded queue was full.
+                let pending = size.lock().unwrap().take();
+                if let (Some((width, height)), Some(sock)) = (pending, path.as_deref()) {
+                    if let Some((id, output_id, target)) =
+                        tracker.compute_animated_step(width, height)
+                    {
+                        let _ = send_frame(&mut connection, sock, id, output_id, target);
+                    }
+                }
+            }
         });
-
-        let _ = ready_rx.recv_timeout(Duration::from_millis(80));
-
         Some(Arc::new(Self {
-            sock_path,
-            tracker,
-            cmd_stream: Mutex::new(None),
-            stop,
-            join: Some(join),
+            _watch: watch,
+            commands,
+            size,
         }))
     }
 
-    /// Synchronously updates Wayfire's view position & size to pivot `(width, height)` smoothly
-    /// around the current center (using a persistent Unix socket for sub-millisecond 60 FPS frames).
     pub fn pivot_to_size(&self, width: i32, height: i32) {
-        let step = {
-            let Ok(mut guard) = self.tracker.lock() else {
-                return;
-            };
-            guard.compute_animated_step(width, height)
-        };
-        let Some((view_id, output_id, target)) = step else {
-            return;
-        };
-        self.send_configure_fast(view_id, output_id, target);
-    }
-
-    fn send_configure_fast(&self, view_id: u64, output_id: u64, target: WindowRect) {
-        let req = json!({
-            "method": "window-rules/configure-view",
-            "data": {
-                "id": view_id,
-                "output_id": output_id,
-                "geometry": {
-                    "x": target.x,
-                    "y": target.y,
-                    "width": target.width,
-                    "height": target.height,
-                }
-            }
-        });
-
-        let Ok(mut stream_guard) = self.cmd_stream.lock() else {
-            return;
-        };
-
-        for _ in 0..2 {
-            if stream_guard.is_none() {
-                if let Ok(s) = UnixStream::connect(&self.sock_path) {
-                    let _ = s.set_write_timeout(Some(Duration::from_millis(200)));
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
-                    *stream_guard = Some(s);
-                } else {
-                    return;
-                }
-            }
-            if let Some(stream) = stream_guard.as_mut() {
-                if write_ipc_frame(stream, &req).is_ok() && read_ipc_frame(stream).is_ok() {
-                    return;
-                }
-                // Reconnect once on broken pipe / stale stream
-                *stream_guard = None;
-            }
+        let mut size = self.size.lock().unwrap();
+        if size.replace((width, height)).is_none() {
+            let _ = self.commands.try_send(PivotInput::Resize);
         }
     }
 }
 
-impl Drop for WayfireCenterPivot {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = self.join.take();
+impl CenterPivotTracker {
+    fn restore_view(
+        &mut self,
+        previous: Option<u64>,
+        id: u64,
+        output_id: u64,
+        geom: WindowRect,
+        output: Option<OutputMetrics>,
+    ) -> Option<WindowRect> {
+        if previous != Some(id) {
+            return self.on_mapped(id, output_id, geom, output);
+        }
+        // The user may have moved the dialog while disconnected.
+        self.view_id = Some(id);
+        self.output_id = Some(output_id);
+        self.output = output;
+        self.last_geom = Some(geom);
+        self.pivot_center = Some(geom.center());
+        None
     }
 }
 
-fn run_pivot_loop(
-    sock_path: &Path,
-    my_pid: i64,
-    app_id_hint: &str,
-    tracker: &Mutex<CenterPivotTracker>,
-    stop: &AtomicBool,
-    ready_tx: mpsc::Sender<bool>,
-) {
-    let Ok(mut watch_stream) = UnixStream::connect(sock_path) else {
-        let _ = ready_tx.send(false);
-        return;
+fn send_frame(
+    connection: &mut Option<UnixStream>,
+    sock: &Path,
+    id: u64,
+    output_id: u64,
+    target: WindowRect,
+) -> io::Result<()> {
+    let stream = match connection {
+        Some(stream) => stream,
+        None => connection.insert(ipc::connect(sock, Duration::from_millis(200))?),
     };
-    let _ = watch_stream.set_write_timeout(Some(Duration::from_secs(1)));
-    let _ = watch_stream.set_read_timeout(Some(Duration::from_secs(1)));
-
-    let subscribe = json!({
-        "method": "window-rules/events/watch",
-        "data": {
-            "events": ["view-mapped", "view-geometry-changed", "view-unmapped"]
-        }
-    });
-    if write_ipc_frame(&mut watch_stream, &subscribe).is_err() {
-        let _ = ready_tx.send(false);
-        return;
+    if let Err(e) = ipc::request(
+        stream,
+        "window-rules/configure-view",
+        geometry_data(id, output_id, target),
+    ) {
+        *connection = None;
+        return Err(e);
     }
-    if read_ipc_frame(&mut watch_stream).is_err() {
-        let _ = ready_tx.send(false);
-        return;
-    }
-    let _ = watch_stream.set_read_timeout(Some(Duration::from_millis(120)));
-    let _ = ready_tx.send(true);
-
-    // Check once if our view already mapped before subscription finished.
-    if let Some((view_id, output_id, geom)) = find_my_view(sock_path, my_pid, app_id_hint) {
-        let output = query_output_metrics(sock_path, output_id);
-        let target = tracker
-            .lock()
-            .ok()
-            .and_then(|mut g| g.on_mapped(view_id, output_id, geom, output));
-        if let Some(rect) = target {
-            let _ = configure_view_geometry(sock_path, view_id, output_id, rect);
-        }
-    }
-
-    while !stop.load(Ordering::SeqCst) {
-        match read_ipc_frame(&mut watch_stream) {
-            Ok(event) => {
-                handle_ipc_event(sock_path, my_pid, app_id_hint, tracker, &event);
-            }
-            Err(err)
-                if err.kind() == std::io::ErrorKind::WouldBlock
-                    || err.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(_) => break,
-        }
-    }
+    Ok(())
 }
 
 fn handle_ipc_event(
     sock_path: &Path,
     my_pid: i64,
     app_id_hint: &str,
-    tracker: &Mutex<CenterPivotTracker>,
+    tracker: &mut CenterPivotTracker,
     event: &Value,
 ) {
     let Some(ev_name) = event.get("event").and_then(Value::as_str) else {
@@ -657,7 +645,7 @@ fn handle_ipc_event(
         return;
     };
 
-    let tracked_id = tracker.lock().ok().and_then(|g| g.view_id);
+    let tracked_id = tracker.view_id;
     let matches_me = tracked_id == Some(view_id) || view_matches_process(view, my_pid, app_id_hint);
     if !matches_me {
         return;
@@ -670,10 +658,7 @@ fn handle_ipc_event(
             };
             let output_id = view.get("output-id").and_then(Value::as_u64).unwrap_or(1);
             let output = query_output_metrics(sock_path, output_id);
-            let target = tracker
-                .lock()
-                .ok()
-                .and_then(|mut g| g.on_mapped(view_id, output_id, geom, output));
+            let target = tracker.on_mapped(view_id, output_id, geom, output);
             if let Some(rect) = target {
                 let _ = configure_view_geometry(sock_path, view_id, output_id, rect);
             }
@@ -687,19 +672,12 @@ fn handle_ipc_event(
                 return;
             };
             let output_id = view.get("output-id").and_then(Value::as_u64);
-            let (is_untracked, prev_output_id) = tracker
-                .lock()
-                .ok()
-                .map(|g| (g.view_id.is_none(), g.output_id))
-                .unwrap_or((true, None));
+            let (is_untracked, prev_output_id) = (tracker.view_id.is_none(), tracker.output_id);
 
             if is_untracked {
                 let oid = output_id.unwrap_or(1);
                 let output = query_output_metrics(sock_path, oid);
-                let target = tracker
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.on_mapped(view_id, oid, geom, output));
+                let target = tracker.on_mapped(view_id, oid, geom, output);
                 if let Some(rect) = target {
                     let _ = configure_view_geometry(sock_path, view_id, oid, rect);
                 }
@@ -712,22 +690,12 @@ fn handle_ipc_event(
                 None
             };
 
-            let target = tracker.lock().ok().and_then(|mut g| {
-                let rect = g.on_geometry_changed(geom, output_id, new_output)?;
-                let oid = g.output_id.unwrap_or(1);
-                Some((oid, rect))
-            });
-            if let Some((oid, rect)) = target {
+            if let Some(rect) = tracker.on_geometry_changed(geom, output_id, new_output) {
+                let oid = tracker.output_id.unwrap_or(1);
                 let _ = configure_view_geometry(sock_path, view_id, oid, rect);
             }
         }
-        "view-unmapped" => {
-            if let Ok(mut g) = tracker.lock() {
-                if g.view_id == Some(view_id) {
-                    g.on_unmapped();
-                }
-            }
-        }
+        "view-unmapped" if tracker.view_id == Some(view_id) => tracker.on_unmapped(),
         _ => {}
     }
 }
@@ -755,13 +723,7 @@ fn view_matches_process(view: &Value, my_pid: i64, app_id_hint: &str) -> bool {
     false
 }
 
-fn find_my_view(
-    sock_path: &Path,
-    my_pid: i64,
-    app_id_hint: &str,
-) -> Option<(u64, u64, WindowRect)> {
-    let resp = ipc_call(sock_path, "window-rules/list-views", json!({})).ok()?;
-    let views = resp.as_array()?;
+fn find_my_view(views: &[Value], my_pid: i64, app_id_hint: &str) -> Option<(u64, u64, WindowRect)> {
     for view in views {
         let mapped = view.get("mapped").and_then(Value::as_bool).unwrap_or(false);
         if !mapped || !view_matches_process(view, my_pid, app_id_hint) {
@@ -809,21 +771,19 @@ fn configure_view_geometry(
     output_id: u64,
     target: WindowRect,
 ) -> std::io::Result<()> {
-    let _ = ipc_call(
+    ipc_call(
         sock_path,
         "window-rules/configure-view",
-        json!({
-            "id": view_id,
-            "output_id": output_id,
-            "geometry": {
-                "x": target.x,
-                "y": target.y,
-                "width": target.width,
-                "height": target.height,
-            }
-        }),
+        geometry_data(view_id, output_id, target),
     )?;
     Ok(())
+}
+
+fn geometry_data(view_id: u64, output_id: u64, target: WindowRect) -> Value {
+    json!({
+        "id": view_id, "output_id": output_id,
+        "geometry": {"x": target.x, "y": target.y, "width": target.width, "height": target.height}
+    })
 }
 
 fn parse_rect(val: Option<&Value>) -> Option<WindowRect> {
@@ -843,77 +803,8 @@ fn parse_rect(val: Option<&Value>) -> Option<WindowRect> {
     })
 }
 
-pub fn resolve_wayfire_socket() -> Option<PathBuf> {
-    if let Some(raw) = env::var_os("WAYFIRE_SOCKET") {
-        let p = PathBuf::from(raw);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let dirs: Vec<PathBuf> = [
-        env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        Some(PathBuf::from("/tmp")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut matches: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("wayfire-") && n.ends_with(".socket"))
-            })
-            .collect();
-        matches.sort();
-        if let Some(found) = matches.into_iter().next() {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn ipc_call(sock_path: &Path, method: &str, data: Value) -> std::io::Result<Value> {
-    let mut stream = UnixStream::connect(sock_path)?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-    let req = json!({
-        "method": method,
-        "data": data,
-    });
-    write_ipc_frame(&mut stream, &req)?;
-    read_ipc_frame(&mut stream)
-}
-
-fn write_ipc_frame(stream: &mut UnixStream, payload: &Value) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(payload)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let len = (bytes.len() as u32).to_le_bytes();
-    stream.write_all(&len)?;
-    stream.write_all(&bytes)?;
-    stream.flush()
-}
-
-fn read_ipc_frame(stream: &mut UnixStream) -> std::io::Result<Value> {
-    let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf)?;
-    let len = u32::from_le_bytes(len_buf) as usize;
-    if len == 0 || len > 8 * 1024 * 1024 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid Wayfire IPC frame size",
-        ));
-    }
-    let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+fn ipc_call(sock_path: &Path, method: &str, data: Value) -> io::Result<Value> {
+    ipc::call(sock_path, method, data, Duration::from_secs(1))
 }
 
 #[cfg(test)]
@@ -931,6 +822,24 @@ mod tests {
                 height: 1080,
             },
         }
+    }
+
+    #[test]
+    fn reconnect_respects_a_dialog_moved_while_offline() {
+        let mut tracker = CenterPivotTracker::new();
+        let geom = WindowRect {
+            x: 70,
+            y: 120,
+            width: 400,
+            height: 300,
+        };
+        let output = Some(sample_output_with_right_taskbar());
+        assert_eq!(tracker.restore_view(Some(1), 1, 5, geom, output), None);
+        let (_, _, step) = tracker.compute_animated_step(440, 310).unwrap();
+        assert_eq!(step.center(), geom.center());
+        tracker.on_unmapped();
+        assert!(tracker.compute_animated_step(400, 300).is_none());
+        assert!(tracker.restore_view(Some(1), 2, 5, geom, output).is_some());
     }
 
     #[test]

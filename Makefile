@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTHON ?= $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)
 
-.PHONY: help lint lint-strict test-lint test-ui-visuals test-ui-apps check-snapshot check-deps check-configs check-typography check-icons check-scripts check-changes test-chroot repo publish-repo iso clean
+.PHONY: test-wayfire-ipc help lint lint-strict test-lint test-ui-visuals test-ui-apps check-snapshot check-deps check-configs check-typography check-icons check-scripts check-changes test-chroot repo publish-repo iso clean
 
 help: ## Show available Kanso OS monorepo targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -13,6 +13,12 @@ lint: ## Run all Tier 1 static checks (snapshot, deps bleed, configs, scripts, c
 lint-strict: ## Run all Tier 1 checks strictly (fails if shellcheck or PyYAML is missing; used on Linux/CI)
 	$(PYTHON) scripts/lint.py --strict
 	$(PYTHON) -m unittest discover -s scripts/tests -v
+
+SFWBAR ?= /usr/bin/sfwbar
+test-wayfire-ipc: ## Exercise Wayfire subscription recovery and backpressure in private sessions
+	cargo test --locked --manifest-path apps/kanso-wayfire-ipc/Cargo.toml
+	$(PYTHON) scripts/test-wayfire-daemons.py
+	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_sfwbar_wayfire_session.py "$(SFWBAR)"
 
 test-ui-visuals: ## Check live GTK reloads and four shared widget visual baselines in isolation
 	bash scripts/test-ui-visuals.sh

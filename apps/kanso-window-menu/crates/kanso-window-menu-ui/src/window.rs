@@ -10,6 +10,7 @@ use gtk::{
     WindowType,
 };
 use kanso_ui as ui;
+use kanso_wayfire_ipc::{watch, State, Update};
 use kanso_window_menu_core::ipc::{DaemonRequest, DaemonResponse, DaemonStatus};
 use kanso_window_menu_core::model::{
     build_menu_items, compute_resolved_menu_placement, MenuItemSpec, MenuSurfaceMode, Rect,
@@ -17,11 +18,10 @@ use kanso_window_menu_core::model::{
 };
 use kanso_window_menu_core::paths::KansoWindowMenuPaths;
 use kanso_window_menu_core::wayfire::{
-    encode_frame, execute_window_action, parse_wayfire_message, watch_events_request, FrameDecoder,
-    WayfireEvent,
+    execute_window_action, parse_wayfire_message, WayfireEvent, MENU_EVENTS,
 };
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -30,8 +30,6 @@ use std::time::Duration;
 
 const MENU_NAMESPACE: &str = "kanso-window-menu";
 const BACKDROP_NAMESPACE: &str = "kanso-window-menu-backdrop";
-const RECONNECT_FAST_SECS: u64 = 1;
-const RECONNECT_UNSUPPORTED_SECS: u64 = 10;
 
 struct MenuRow {
     button: Button,
@@ -44,7 +42,6 @@ struct MenuRow {
 }
 
 struct DaemonState {
-    paths: KansoWindowMenuPaths,
     provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
@@ -56,12 +53,7 @@ struct DaemonState {
     last_menu_rect: Option<Rect>,
     last_output_size: (i32, i32),
     wayfire_socket: Option<PathBuf>,
-    wayfire_stream: Option<UnixStream>,
-    wayfire_watch_source: Option<glib::SourceId>,
-    wayfire_reconnect_source: Option<glib::SourceId>,
-    wayfire_decoder: FrameDecoder,
-    wayfire_event_supported: bool,
-    unsupported_logged: bool,
+    wayfire_state: State,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,18 +287,11 @@ impl DaemonState {
     fn status(&self) -> DaemonStatus {
         DaemonStatus {
             visible: self.visible,
-            wayfire_connected: self.wayfire_stream.is_some(),
-            wayfire_event_supported: self.wayfire_event_supported,
+            wayfire_state: self.wayfire_state.as_str().to_owned(),
+            wayfire_connected: self.wayfire_state == State::Ready,
+            wayfire_event_supported: self.wayfire_state == State::Ready,
             target_view_id: self.target.as_ref().map(|t| t.view_id),
         }
-    }
-
-    fn disconnect_wayfire(&mut self) {
-        if let Some(src) = self.wayfire_watch_source.take() {
-            src.remove();
-        }
-        self.wayfire_stream = None;
-        self.wayfire_decoder.clear();
     }
 }
 
@@ -381,24 +366,23 @@ fn dispatch_key_press(
 fn trigger_action(state: &Rc<RefCell<DaemonState>>, action: WindowMenuAction) {
     let (target, sock) = {
         let s = state.borrow();
-        let sock = s
-            .wayfire_socket
-            .clone()
-            .or_else(|| s.paths.discover_wayfire_socket());
-        (s.target.clone(), sock)
+        (s.target.clone(), s.wayfire_socket.clone())
     };
     hide_menu(state);
 
     let Some(target) = target else {
         return;
     };
-    if let Some(sock_path) = sock {
+    // A lost reply can mean Wayfire already applied the command. Send each action once.
+    gtk::gio::spawn_blocking(move || {
+        let Some(sock_path) = sock.or_else(kanso_wayfire_ipc::discover_socket) else {
+            eprintln!("kanso-window-menu-daemon: Wayfire IPC socket not found");
+            return;
+        };
         if let Err(err) = execute_window_action(&sock_path, &target, action) {
             eprintln!("kanso-window-menu-daemon: action {action:?} failed: {err}");
         }
-    } else {
-        eprintln!("kanso-window-menu-daemon: Wayfire IPC socket not found");
-    }
+    });
 }
 
 fn set_css_class(widget: &impl WidgetExt, class: &str, enabled: bool) {
@@ -448,177 +432,45 @@ fn resolve_target_monitor(output_name: Option<&str>, output_geometry: Rect) -> O
     display.primary_monitor().or_else(|| display.monitor(0))
 }
 
-fn schedule_wayfire_reconnect(state: &Rc<RefCell<DaemonState>>, delay_secs: u64) {
-    let mut s = state.borrow_mut();
-    if s.wayfire_reconnect_source.is_some() {
-        return;
-    }
-    let state_weak = Rc::downgrade(state);
-    s.wayfire_reconnect_source = Some(glib::timeout_add_seconds_local_once(
-        delay_secs as u32,
-        move || {
-            if let Some(state_rc) = state_weak.upgrade() {
-                state_rc.borrow_mut().wayfire_reconnect_source = None;
-                connect_wayfire_watcher(&state_rc);
-            }
-        },
-    ));
-}
-
-fn connect_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) {
-    let sock_path = {
-        let mut s = state.borrow_mut();
-        s.disconnect_wayfire();
-        let found = s.paths.discover_wayfire_socket();
-        s.wayfire_socket = found.clone();
-        found
-    };
-
-    let Some(sock_path) = sock_path else {
-        schedule_wayfire_reconnect(state, RECONNECT_FAST_SECS);
-        return;
-    };
-
-    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
-        schedule_wayfire_reconnect(state, RECONNECT_FAST_SECS);
-        return;
-    };
-
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let Ok(watch_frame) = encode_frame(&watch_events_request()) else {
-        schedule_wayfire_reconnect(state, RECONNECT_FAST_SECS);
-        return;
-    };
-    if stream.write_all(&watch_frame).is_err() {
-        schedule_wayfire_reconnect(state, RECONNECT_FAST_SECS);
-        return;
-    }
-    if stream.set_nonblocking(true).is_err() {
-        schedule_wayfire_reconnect(state, RECONNECT_FAST_SECS);
-        return;
-    }
-
-    let raw_fd = stream.as_raw_fd();
-    let state_weak = Rc::downgrade(state);
-    let source_id = glib::unix_fd_add_local(
-        raw_fd,
-        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
-        move |_, cond| {
-            let Some(state_rc) = state_weak.upgrade() else {
-                return ControlFlow::Break;
-            };
-
-            let mut reconnect_delay: Option<u64> = None;
-            let mut pending_show: Option<WindowMenuTarget> = None;
-            let mut pending_hide_view: Option<u64> = None;
-            {
-                let mut s = state_rc.borrow_mut();
-                if cond.intersects(IOCondition::HUP | IOCondition::ERR) {
-                    s.wayfire_watch_source = None;
-                    s.wayfire_stream = None;
-                    s.wayfire_decoder.clear();
-                    reconnect_delay = Some(RECONNECT_FAST_SECS);
-                } else {
-                    let mut buf = [0u8; 4096];
-                    let mut eof = false;
-                    loop {
-                        let read_res = match s.wayfire_stream.as_mut() {
-                            Some(st) => st.read(&mut buf),
-                            None => {
-                                eof = true;
-                                break;
-                            }
-                        };
-                        match read_res {
-                            Ok(0) => {
-                                eof = true;
-                                break;
-                            }
-                            Ok(n) => s.wayfire_decoder.push(&buf[..n]),
-                            Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
-                            Err(_) => {
-                                eof = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    let mut events = Vec::new();
-                    loop {
-                        match s.wayfire_decoder.pop_message() {
-                            Ok(Some(msg)) => events.push(parse_wayfire_message(&msg)),
-                            Ok(None) => break,
-                            Err(err) => {
-                                eprintln!("kanso-window-menu-daemon: IPC decode error: {err}");
-                                eof = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    for ev in events {
-                        match ev {
-                            WayfireEvent::Ack => {
-                                s.wayfire_event_supported = true;
-                                s.unsupported_logged = false;
-                            }
-                            WayfireEvent::Error(err) => {
-                                s.wayfire_event_supported = false;
-                                if !s.unsupported_logged {
-                                    eprintln!(
-                                        "kanso-window-menu-daemon: Wayfire watch rejected ({err}); retrying periodically until Wayfire session reloads"
-                                    );
-                                    s.unsupported_logged = true;
-                                }
-                                eof = true;
-                                reconnect_delay = Some(RECONNECT_UNSUPPORTED_SECS);
-                            }
-                            WayfireEvent::ShowWindowMenu(target) => {
-                                pending_show = Some(target);
-                                pending_hide_view = None;
-                            }
-                            WayfireEvent::ViewUnmapped { view_id } => {
-                                if pending_show.as_ref().is_some_and(|t| t.view_id == view_id) {
-                                    pending_show = None;
-                                }
-                                if s.visible
-                                    && s.target.as_ref().is_some_and(|t| t.view_id == view_id)
-                                {
-                                    pending_hide_view = Some(view_id);
-                                }
-                            }
-                            WayfireEvent::Other => {}
-                        }
-                    }
-
-                    if eof {
-                        s.wayfire_watch_source = None;
-                        s.wayfire_stream = None;
-                        s.wayfire_decoder.clear();
-                        if reconnect_delay.is_none() {
-                            reconnect_delay = Some(RECONNECT_FAST_SECS);
-                        }
+fn start_wayfire_watcher(state: &Rc<RefCell<DaemonState>>) -> glib::JoinHandle<()> {
+    // Menu requests are transient. An acknowledged watch starts with no target.
+    let watcher = watch(MENU_EVENTS, |snapshot| Ok(snapshot.path().to_owned()));
+    let weak = Rc::downgrade(state);
+    glib::MainContext::default().spawn_local(async move {
+        while let Some(update) = watcher.recv().await {
+            let Some(state) = weak.upgrade() else { return };
+            match update {
+                Update::State(phase) => {
+                    let mut s = state.borrow_mut();
+                    s.wayfire_state = phase;
+                    s.wayfire_socket = None;
+                    drop(s);
+                    if phase == State::Disconnected {
+                        hide_menu(&state);
                     }
                 }
+                Update::Ready(path) => {
+                    let mut s = state.borrow_mut();
+                    s.wayfire_socket = Some(path);
+                    s.wayfire_state = State::Ready;
+                }
+                Update::Event(event) => match parse_wayfire_message(&event) {
+                    WayfireEvent::ShowWindowMenu(target) => show_for_target(&state, target),
+                    WayfireEvent::ViewUnmapped { view_id } => {
+                        let current = state.borrow().target.as_ref().map(|t| t.view_id);
+                        if current == Some(view_id) {
+                            hide_menu(&state);
+                        }
+                    }
+                    _ => {}
+                },
             }
-
-            if let Some(target) = pending_show {
-                show_for_target(&state_rc, target);
-            } else if pending_hide_view.is_some() {
-                hide_menu(&state_rc);
-            }
-
-            if let Some(delay) = reconnect_delay {
-                schedule_wayfire_reconnect(&state_rc, delay);
-                return ControlFlow::Break;
-            }
-            ControlFlow::Continue
-        },
-    );
-
-    let mut s = state.borrow_mut();
-    s.wayfire_stream = Some(stream);
-    s.wayfire_watch_source = Some(source_id);
+        }
+        if let Some(state) = weak.upgrade() {
+            state.borrow_mut().wayfire_state = State::Disconnected;
+            hide_menu(&state);
+        }
+    })
 }
 
 fn handle_control_client(stream: UnixStream, state: &Rc<RefCell<DaemonState>>) -> bool {
@@ -813,7 +665,6 @@ fn build_daemon_state(paths: KansoWindowMenuPaths) -> Rc<RefCell<DaemonState>> {
     window.add(&frame);
 
     let state = Rc::new(RefCell::new(DaemonState {
-        paths,
         provider,
         backdrop: backdrop.clone(),
         window: window.clone(),
@@ -825,12 +676,7 @@ fn build_daemon_state(paths: KansoWindowMenuPaths) -> Rc<RefCell<DaemonState>> {
         last_menu_rect: None,
         last_output_size: (1920, 1080),
         wayfire_socket: None,
-        wayfire_stream: None,
-        wayfire_watch_source: None,
-        wayfire_reconnect_source: None,
-        wayfire_decoder: FrameDecoder::new(),
-        wayfire_event_supported: false,
-        unsupported_logged: false,
+        wayfire_state: State::Connecting,
     }));
 
     // A pointer entering a row takes over from keyboard selection.
@@ -968,9 +814,10 @@ pub fn run_daemon(paths: KansoWindowMenuPaths) -> Result<(), String> {
     });
 
     // Connect Wayfire IPC event watcher
-    connect_wayfire_watcher(&state);
+    let watcher = start_wayfire_watcher(&state);
 
     gtk::main();
+    watcher.abort();
 
     Ok(())
 }

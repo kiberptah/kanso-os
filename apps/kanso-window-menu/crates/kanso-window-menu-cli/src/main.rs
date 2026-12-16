@@ -232,6 +232,7 @@ fn main() -> ExitCode {
                         } else {
                             println!("running: true");
                             println!("visible: {}", status.visible);
+                            println!("wayfire_state: {}", status.wayfire_state);
                             println!("wayfire_connected: {}", status.wayfire_connected);
                             println!(
                                 "wayfire_event_supported: {}",

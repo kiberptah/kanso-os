@@ -12,6 +12,7 @@
    * Listens event-driven (zero polling) to Wayfire IPC `view-show-window-menu` events emitted by both:
      * **Server-side decorations (`pixdecor`)** when right-clicking any window's titlebar/header (active or inactive, excluding resize borders and shadows).
      * **Client-side decorations (`xdg_toplevel.show_window_menu`)** for native Wayland CSD apps (GTK3/GTK4 HeaderBar apps, Electron/Chromium CSD, Qt CSD).
+   * The [shared Wayfire watcher](../kanso-wayfire-ipc/SPEC.md) retries a missing socket or rejected subscription off the GTK thread. Status reports `wayfire_state` and sets `wayfire_connected` only after acknowledgment. A lost connection dismisses the active menu and discards its target. A fresh request is required to reopen it.
 2. **Focused Action Set:**
    * **Maximize** / **Restore** (dynamically reflects the target window's maximized state; disabled for non-resizable or fullscreen windows).
    * **Comfort Size** — resizes and centers the window to Kanso's comfort geometry (`3/4` of workarea height with a `4:3` aspect width capped at `3/4` of workarea width — the exact same sizing maximized windows fall back to on snap-off when their previous size is too large; exits fullscreen/maximized/tiled states cleanly via `wm-actions/set-comfort-size`).
@@ -51,6 +52,7 @@
 
 ## 4. Automated Acceptance Contract
 
+* `python3 scripts/test-wayfire-daemons.py` checks rejection, delayed startup, target dismissal on disconnect, and fresh show/unmap events after recovery in an isolated session.
 * A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-window-menu`.

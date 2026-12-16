@@ -18,6 +18,8 @@ pub enum DaemonRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub visible: bool,
+    #[serde(default)]
+    pub wayfire_state: String,
     pub wayfire_connected: bool,
     pub wayfire_event_supported: bool,
     pub target_view_id: Option<u64>,

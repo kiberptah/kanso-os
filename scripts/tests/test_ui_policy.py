@@ -151,7 +151,7 @@ class NativeUiPolicy(unittest.TestCase):
             manifest.parent.mkdir(parents=True)
             for name in ("Cargo.toml", "Cargo.lock", "SPEC.md"):
                 (app / name).touch()
-            for name in ("kanso-ui", "kanso-ipc"):
+            for name in ("kanso-ui", "kanso-ipc", "kanso-wayfire-ipc"):
                 lib = root / "apps" / name
                 (lib / "src").mkdir(parents=True)
                 (lib / "Cargo.toml").touch()
@@ -161,12 +161,15 @@ class NativeUiPolicy(unittest.TestCase):
                 ('kanso-ipc={ path = "../../../kanso-ipc" }', True),
                 ("  kanso-ipc.workspace = true", True),
                 ('kanso-ipc-other = "1"', False),
+                ('kanso-wayfire-ipc={ path = "../../../kanso-wayfire-ipc" }', False),
             ]:
                 with self.subTest(dependency=dependency):
                     manifest.write_text(f"[dependencies]\n{dependency}\n")
                     subprocess.run(["bash", script, "kanso-test", output], check=True)
                     with tarfile.open(output) as archive:
                         self.assertEqual("apps/kanso-ipc/Cargo.toml" in archive.getnames(), include)
+                        self.assertEqual("apps/kanso-wayfire-ipc/Cargo.toml" in archive.getnames(),
+                                         dependency.startswith("kanso-wayfire-ipc="))
 
     def test_all_ui_packages_embed_the_shared_sources_and_canonical_styles(self):
         with tempfile.TemporaryDirectory() as tmp:

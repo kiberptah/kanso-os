@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Headless core state machine, markup sanitizer, grouping, config, IPC, and taskbar anchor geometry for Kanso OS Notifications"
 
 [dependencies]
+kanso-wayfire-ipc = { path = "../../../kanso-wayfire-ipc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

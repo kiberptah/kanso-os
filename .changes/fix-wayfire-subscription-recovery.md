@@ -1,0 +1,1 @@
+- The taskbar, notifications, window menu, opacity watcher and Flatpak dialogs recover from missing or dropped Wayfire connections. Kanso Doctor checks subscription readiness. Six Rust apps now share Wayfire IPC, and the launcher and switcher avoid repeating unconfirmed window closes.

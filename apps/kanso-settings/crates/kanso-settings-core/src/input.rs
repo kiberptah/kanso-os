@@ -2,13 +2,11 @@ use crate::fs_util::write_or_plan;
 use crate::ini::{get_key, update_sections};
 use crate::paths::KansoPaths;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -544,8 +542,6 @@ impl Default for WayfireCursorProbe {
 }
 
 impl WayfireCursorProbe {
-    const CURSOR_REQ_JSON: &'static [u8] = br#"{"method":"window-rules/get_cursor_position"}"#;
-
     pub fn new() -> Self {
         Self {
             stream: None,
@@ -557,31 +553,6 @@ impl WayfireCursorProbe {
         self.stream = None;
     }
 
-    fn discover_socket() -> Option<PathBuf> {
-        if let Some(sock) = env::var_os("WAYFIRE_SOCKET") {
-            let p = PathBuf::from(sock);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-        let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-        let wl_display = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
-        let candidate = runtime_dir.join(format!("wayfire-{wl_display}-.socket"));
-        if candidate.exists() {
-            return Some(candidate);
-        }
-        if let Ok(entries) = fs::read_dir(&runtime_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let s = name.to_string_lossy();
-                if s.starts_with("wayfire-") && s.ends_with(".socket") {
-                    return Some(entry.path());
-                }
-            }
-        }
-        None
-    }
-
     fn ensure_connected(&mut self) -> Option<&mut UnixStream> {
         if self.stream.is_none() {
             let now = Instant::now();
@@ -591,10 +562,8 @@ impl WayfireCursorProbe {
                 }
             }
             self.last_connect_attempt = Some(now);
-            let sock = Self::discover_socket()?;
-            let stream = UnixStream::connect(&sock).ok()?;
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-            let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+            let sock = kanso_wayfire_ipc::discover_socket()?;
+            let stream = kanso_wayfire_ipc::connect(&sock, Duration::from_millis(50)).ok()?;
             self.stream = Some(stream);
         }
         self.stream.as_mut()
@@ -602,30 +571,13 @@ impl WayfireCursorProbe {
 
     pub fn poll_position(&mut self) -> Option<(f64, f64)> {
         let stream = self.ensure_connected()?;
-        let len_bytes = (Self::CURSOR_REQ_JSON.len() as u32).to_le_bytes();
-        if stream.write_all(&len_bytes).is_err() || stream.write_all(Self::CURSOR_REQ_JSON).is_err()
-        {
-            self.stream = None;
+        let request = json!({"method":"window-rules/get_cursor_position"});
+        let Ok(val) = kanso_wayfire_ipc::write_frame(stream, &request)
+            .and_then(|_| kanso_wayfire_ipc::read_frame_limited(stream, 64 * 1024))
+        else {
+            self.disconnect();
             return None;
-        }
-
-        let mut hdr = [0u8; 4];
-        if stream.read_exact(&mut hdr).is_err() {
-            self.stream = None;
-            return None;
-        }
-        let resp_len = u32::from_le_bytes(hdr) as usize;
-        if resp_len == 0 || resp_len > 64 * 1024 {
-            self.stream = None;
-            return None;
-        }
-        let mut buf = vec![0u8; resp_len];
-        if stream.read_exact(&mut buf).is_err() {
-            self.stream = None;
-            return None;
-        }
-
-        let val: Value = serde_json::from_slice(&buf).ok()?;
+        };
         let pos = val.get("pos")?;
         let x = pos.get("x")?.as_f64()?;
         let y = pos.get("y")?.as_f64()?;

@@ -91,6 +91,60 @@ class DoctorTests(unittest.TestCase):
             self.unit.update(Id=f"kanso-{key}.service", ActiveState="failed")
             self.assertIsNone(doctor.daemon_check(self.runtime, self.unit).repair)
 
+    def test_responsive_daemons_must_confirm_their_wayfire_subscription(self):
+        for key, field in [("notifications", "state"), ("window-menu", "status")]:
+            self.unit["Id"] = f"kanso-{key}.service"
+            for state, expected in [("connecting", "warning"), ("syncing", "warning"),
+                                    ("ready", "ok"), ("disconnected", "error"),
+                                    ("ready", "ok"), ("invalid", "error"), (None, "error")]:
+                status = {"wayfire_state": state}
+                if key == "window-menu":
+                    status["wayfire_connected"] = state == "ready"
+                reply = {"ok": True, field: status}
+                with self.subTest(key=key, state=state), \
+                     patch.object(doctor, "ipc_status", return_value=(os.getpid(), reply)):
+                    check = doctor.daemon_check(self.runtime, self.unit)
+                    self.assertEqual((check.status, check.repair), (expected, None))
+                    self.assertIn("Wayfire", check.detail)
+
+    def test_window_menu_socket_alone_cannot_confirm_subscription(self):
+        self.unit["Id"] = "kanso-window-menu.service"
+        for status in [{"wayfire_connected": True}, {"wayfire_state": "ready", "wayfire_connected": False}]:
+            with patch.object(doctor, "ipc_status", return_value=(os.getpid(), {"ok": True, "status": status})):
+                self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "error")
+
+    def test_wayfire_state_files_follow_managed_pid_and_subscription_transitions(self):
+        for key in ("sfwbar", "opacity-watcher"):
+            self.unit["Id"] = f"kanso-{key}.service"
+            path = self.runtime / f"kanso-{key}-wayfire.json"
+            self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "error")
+            for state, expected in [("ready", "ok"), ("disconnected", "error"),
+                                    ("syncing", "warning"), ("ready", "ok")]:
+                path.write_text(json.dumps({"pid": os.getpid(), "state": state}))
+                check = doctor.daemon_check(self.runtime, self.unit)
+                self.assertEqual((check.status, check.repair), (expected, None))
+            for pid in (os.getpid() + 1, str(os.getpid()), None):
+                path.write_text(json.dumps({"pid": pid, "state": "ready"}))
+                check = doctor.daemon_check(self.runtime, self.unit)
+                self.assertEqual((check.status, check.repair), ("error", None))
+
+    def test_wayfire_probe_rejects_bad_files_without_repair(self):
+        self.unit["Id"] = "kanso-sfwbar.service"
+        path = self.runtime / "kanso-sfwbar-wayfire.json"
+        for data in ["{", "[]", " " * 4097, "[" * 1024 + "]" * 1024]:
+            path.write_text(data)
+            self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "error")
+        path.write_text(json.dumps({"pid": os.getpid(), "state": "ready"}))
+        other = path.rename(self.runtime / "other.json")
+        path.symlink_to(other)
+        check = doctor.daemon_check(self.runtime, self.unit)
+        self.assertEqual((check.status, check.repair), ("error", None))
+        path.unlink()
+        os.mkfifo(path)
+        self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "error")
+        self.unit.update(ActiveState="inactive", ConditionResult="no")
+        self.assertEqual(doctor.daemon_check(self.runtime, self.unit).status, "skip")
+
     def test_no_repair_in_private_session(self):
         with patch.object(doctor, "command") as call, self.assertRaises(ValueError):
             doctor.repair(self.runtime, [doctor.daemon_check(self.runtime, self.unit)])

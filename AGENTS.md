@@ -56,6 +56,10 @@ Do **not** alter any of the following locked decisions on your own:
   * Must have a `SPEC.md` defining goals, non-goals, CLI flags, and acceptance tests.
   * Separate pure headless business logic into `<name>-core` beneath a thin GTK3 UI layer.
   * Must provide non-interactive headless CLI verification modes (e.g., `--check`, `--dry-run`) runnable with no `WAYLAND_DISPLAY` / `DISPLAY`.
+* **Persistent Wayfire IPC subscriptions**
+  * Rust apps must subscribe through [kanso-wayfire-ipc](apps/kanso-wayfire-ipc/SPEC.md). The `wayfire-ipc` lint check reserves direct `window-rules/events/watch` requests for that crate. Native sfwbar uses the same recovery rules in C.
+  * Retry missing sockets, rejected subscriptions and lost connections with bounded backoff. Keep blocking I/O off GTK's main loop. Confirm the watch before refreshing state, reconcile events that arrive during refresh and discard stale state from the previous connection.
+  * Session daemons report subscription readiness to [kanso-doctor](docs/session-reliability.md). Mark a subscription ready only after synchronization. Test delayed startup, forced disconnect, recovery of changes missed while offline and delivery of subsequent events.
 * **Wayfire Acrylic Patch (`packages/wayfire/`):**
   * Keep upstream changes minimal and isolated in `acrylic-kawase.patch` against `plugins/blur/` (`blur-base.cpp`, `kawase.cpp`, `blur.cpp`, `blur.hpp`, `meson.build`) and `metadata/blur.xml` (do not vendor the entire Wayfire source tree).
   * Expose shader tuning options (`noise_strength`, `vibrancy`, `contrast`, `tint_color`, `tint_alpha`) in `metadata/blur.xml` so `kanso-settings` and `wcm` can adjust them live.

@@ -1,13 +1,14 @@
 use crate::fs_util::write_or_plan;
 use crate::ini::{get_key, remove_key, update_sections};
 use crate::paths::KansoPaths;
+use crate::wayfire_ipc_call;
+use kanso_wayfire_ipc::discover_socket as discover_wayfire_socket;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -3140,55 +3141,6 @@ pub fn compute_view_target_alpha(
     base_alpha
 }
 
-fn discover_wayfire_socket() -> Option<PathBuf> {
-    if let Some(sock) = env::var_os("WAYFIRE_SOCKET") {
-        let p = PathBuf::from(sock);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-    let wl_display = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
-    let candidate = runtime_dir.join(format!("wayfire-{wl_display}-.socket"));
-    if candidate.exists() {
-        return Some(candidate);
-    }
-    None
-}
-
-fn write_ipc_frame(stream: &mut UnixStream, payload: &Value) -> io::Result<()> {
-    let raw = serde_json::to_vec(payload).map_err(io::Error::other)?;
-    let len_bytes = (raw.len() as u32).to_le_bytes();
-    stream.write_all(&len_bytes)?;
-    stream.write_all(&raw)?;
-    Ok(())
-}
-
-fn read_ipc_frame(stream: &mut UnixStream) -> io::Result<Value> {
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr)?;
-    let resp_len = u32::from_le_bytes(hdr) as usize;
-    if resp_len > 16 * 1024 * 1024 {
-        return Err(io::Error::other("Wayfire IPC response exceeded size limit"));
-    }
-    let mut buf = vec![0u8; resp_len];
-    stream.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf).map_err(io::Error::other)
-}
-
-fn wayfire_ipc_call(sock_path: &Path, method: &str, data: Option<Value>) -> io::Result<Value> {
-    let mut stream = UnixStream::connect(sock_path)?;
-    stream.set_read_timeout(Some(Duration::from_millis(250)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(250)))?;
-
-    let payload = match data {
-        Some(d) => json!({ "method": method, "data": d }),
-        None => json!({ "method": method }),
-    };
-    write_ipc_frame(&mut stream, &payload)?;
-    read_ipc_frame(&mut stream)
-}
-
 /// Applies explicit compositor opacity live to all currently mapped Wayfire toplevel windows,
 /// keeping the focused (selected) window, fullscreen views, and exempt apps at 100%.
 pub fn apply_live_window_opacity_ipc(cfg: &AcrylicConfig) -> io::Result<()> {
@@ -3196,19 +3148,28 @@ pub fn apply_live_window_opacity_ipc(cfg: &AcrylicConfig) -> io::Result<()> {
         return Ok(());
     };
     let views_val = wayfire_ipc_call(&sock, "window-rules/list-views", None)?;
-    let Some(views) = views_val.as_array() else {
-        return Ok(());
-    };
+    apply_view_opacity(&sock, cfg, &views_val)
+}
 
+fn apply_view_opacity(sock: &Path, cfg: &AcrylicConfig, views: &Value) -> io::Result<()> {
+    let views = views
+        .as_array()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected Wayfire view list"))?;
+    // Reuse a single command connection for the batch. The watch socket is
+    // reserved for ordered events and snapshots.
+    let mut commands = None;
     for v in views {
-        let mapped = v.get("mapped").and_then(Value::as_bool).unwrap_or(false);
-        let view_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let (Some(mapped), Some(view_type), Some(id)) =
+            (v["mapped"].as_bool(), v["type"].as_str(), v["id"].as_u64())
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid Wayfire view",
+            ));
+        };
         if !mapped || view_type != "toplevel" {
             continue;
         }
-        let Some(id) = v.get("id").and_then(Value::as_i64) else {
-            continue;
-        };
         let activated = v.get("activated").and_then(Value::as_bool).unwrap_or(false);
         let fullscreen = v
             .get("fullscreen")
@@ -3217,11 +3178,28 @@ pub fn apply_live_window_opacity_ipc(cfg: &AcrylicConfig) -> io::Result<()> {
         let app_id = v.get("app-id").and_then(Value::as_str).unwrap_or("");
 
         let target = compute_view_target_alpha(cfg, activated, fullscreen, app_id);
-        let _ = wayfire_ipc_call(
-            &sock,
+        let stream = match &mut commands {
+            Some(stream) => stream,
+            None => commands.insert(kanso_wayfire_ipc::connect(
+                sock,
+                Duration::from_millis(250),
+            )?),
+        };
+        let reply = kanso_wayfire_ipc::request(
+            stream,
             "wf/alpha/set-view-alpha",
-            Some(json!({ "view-id": id, "alpha": target })),
-        );
+            json!({ "view-id": id, "alpha": target }),
+        )?;
+        // Closing a window between the list and the write is harmless.
+        if reply["result"] != "ok"
+            && !reply["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("No view with id="))
+        {
+            return Err(io::Error::other(format!(
+                "Wayfire opacity update failed: {reply}"
+            )));
+        }
     }
 
     Ok(())
@@ -3704,40 +3682,46 @@ pub fn run_opacity_watcher(paths: &KansoPaths) -> io::Result<()> {
     if is_opacity_watcher_running() {
         return Ok(());
     }
-    let Some(sock) = discover_wayfire_socket() else {
-        return Ok(());
+    use kanso_wayfire_ipc::{State, Update};
+
+    let pid_file = watcher_pid_file()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing XDG_RUNTIME_DIR"))?;
+    let status_file = pid_file.with_file_name("kanso-opacity-watcher-wayfire.json");
+    let pid = std::process::id();
+    crate::fs_util::write_atomic(&pid_file, &format!("{pid}\n"))?;
+    let report = |state: State| {
+        let status = json!({"pid": pid, "state": state.as_str()});
+        crate::fs_util::write_atomic(&status_file, &status.to_string())
     };
-    let pid_file = watcher_pid_file();
-    if let Some(p) = &pid_file {
-        let _ = fs::write(p, format!("{}\n", std::process::id()));
-    }
-
-    // Apply current settings once on startup
-    let initial = load_acrylic_config(paths);
-    let _ = apply_live_window_opacity_ipc(&initial);
-
-    let mut events_stream = UnixStream::connect(&sock)?;
-    events_stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    events_stream.set_read_timeout(None)?;
-
-    let subscribe = json!({
-        "method": "window-rules/events/watch",
-        "data": {
-            "events": ["view-focused", "view-mapped", "view-fullscreen"]
-        }
-    });
-    write_ipc_frame(&mut events_stream, &subscribe)?;
-    let _ack = read_ipc_frame(&mut events_stream)?;
-
-    while let Ok(_event) = read_ipc_frame(&mut events_stream) {
-        let cfg = load_acrylic_config(paths);
-        let _ = apply_live_window_opacity_ipc(&cfg);
-    }
-
-    if let Some(p) = &pid_file {
-        let _ = fs::remove_file(p);
-    }
-    Ok(())
+    let mut active_socket = None;
+    let result = kanso_wayfire_ipc::run(
+        &["view-focused", "view-mapped", "view-fullscreen"],
+        |snapshot| {
+            let views = snapshot.query("window-rules/list-views", json!({}))?;
+            Ok((snapshot.path().to_owned(), views))
+        },
+        |update| match update {
+            Update::State(state) => {
+                active_socket = None;
+                report(state)
+            }
+            Update::Ready((sock, views)) => {
+                apply_view_opacity(&sock, &load_acrylic_config(paths), &views)?;
+                active_socket = Some(sock);
+                report(State::Ready)
+            }
+            Update::Event(_) => {
+                let sock = active_socket
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("missing Wayfire snapshot"))?;
+                let views = wayfire_ipc_call(sock, "window-rules/list-views", None)?;
+                apply_view_opacity(sock, &load_acrylic_config(paths), &views)
+            }
+        },
+    );
+    let _ = fs::remove_file(status_file);
+    let _ = fs::remove_file(pid_file);
+    result
 }
 
 /// Maps any RGB accent color to the closest `org.gnome.desktop.interface accent-color` enum value.

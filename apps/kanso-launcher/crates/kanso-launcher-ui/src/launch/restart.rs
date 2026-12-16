@@ -6,10 +6,11 @@ use kanso_launcher_core::restart::{
     process_identity, unwrap_command_argv, verified_instances, view_matches_spec, ProcSnapshot,
     RestartMatchSpec,
 };
-use serde_json::{json, Value};
+use kanso_wayfire_ipc as wayfire;
+use serde_json::json;
 use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -123,14 +124,10 @@ fn stop_for_restart(item: &LauncherItem) -> Check<()> {
         }
     }
 
-    let sock = discover_wayfire_socket().ok_or(WINDOW_ERROR)?;
-    let mut stream = UnixStream::connect(sock).map_err(|_| WINDOW_ERROR)?;
-    stream
-        .set_read_timeout(Some(WAYFIRE_IPC_TIMEOUT))
-        .map_err(|_| WINDOW_ERROR)?;
-    stream
-        .set_write_timeout(Some(WAYFIRE_IPC_TIMEOUT))
-        .map_err(|_| WINDOW_ERROR)?;
+    let sock = wayfire::discover_socket().ok_or(WINDOW_ERROR)?;
+    // Keep every check and close on one compositor connection. A lost
+    // response aborts the restart before any further application changes.
+    let mut stream = wayfire::connect(&sock, WAYFIRE_IPC_TIMEOUT).map_err(|_| WINDOW_ERROR)?;
     let views = list_windows(&mut stream)?;
     let owners: Vec<u32> = views
         .iter()
@@ -185,8 +182,11 @@ fn close_targets(
     let open = target_windows(views, pids, spec)?;
     if !open.is_empty() {
         for id in open {
-            wayfire_ipc_call(stream, "window-rules/close-view", json!({ "id": id }))
-                .ok_or(WINDOW_ERROR)?;
+            let reply = wayfire::request(stream, "window-rules/close-view", json!({ "id": id }))
+                .map_err(|_| WINDOW_ERROR)?;
+            if reply["result"] != "ok" || reply.get("error").is_some() {
+                return Err(WINDOW_ERROR);
+            }
         }
         wait_for_exit(&mut targets, GRACEFUL_EXIT_TIMEOUT);
     }
@@ -364,7 +364,7 @@ struct Window {
 
 fn list_windows(stream: &mut UnixStream) -> Check<Vec<Window>> {
     let response =
-        wayfire_ipc_call(stream, "window-rules/list-views", json!({})).ok_or(WINDOW_ERROR)?;
+        wayfire::request(stream, "window-rules/list-views", json!({})).map_err(|_| WINDOW_ERROR)?;
     let views = response.as_array().ok_or(WINDOW_ERROR)?;
     Ok(views
         .iter()
@@ -399,54 +399,12 @@ fn read_proc_env_var(proc_dir: &Path, key: &str) -> Option<String> {
     None
 }
 
-fn discover_wayfire_socket() -> Option<PathBuf> {
-    if let Some(sock) = env::var_os("WAYFIRE_SOCKET").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(sock);
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            // SAFETY: `geteuid` always succeeds.
-            let uid = unsafe { libc::geteuid() };
-            PathBuf::from(format!("/run/user/{uid}"))
-        });
-    let entries = fs::read_dir(runtime_dir).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let s = name.to_string_lossy();
-        if s.starts_with("wayfire-") && s.ends_with(".socket") {
-            return Some(entry.path());
-        }
-    }
-    None
-}
-
-fn wayfire_ipc_call(stream: &mut UnixStream, method: &str, data: Value) -> Option<Value> {
-    let payload = json!({ "method": method, "data": data }).to_string();
-    let len = u32::try_from(payload.len()).ok()?;
-    stream.write_all(&len.to_le_bytes()).ok()?;
-    stream.write_all(payload.as_bytes()).ok()?;
-    stream.flush().ok()?;
-
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr).ok()?;
-    let resp_len = u32::from_le_bytes(hdr) as usize;
-    if resp_len == 0 || resp_len > 8 * 1024 * 1024 {
-        return None;
-    }
-    let mut buf = vec![0u8; resp_len];
-    stream.read_exact(&mut buf).ok()?;
-    serde_json::from_slice(&buf).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use kanso_launcher_core::provider::LauncherIndex;
+    use serde_json::Value;
+    use std::io::{Read, Write};
     use std::os::unix::fs::symlink;
     use std::os::unix::process::ExitStatusExt;
 
@@ -495,6 +453,36 @@ mod tests {
         assert!(check(true).is_ok());
         fs::remove_file(executable).unwrap();
         assert_eq!(check(true), Err(MISSING_APP));
+    }
+
+    #[test]
+    fn restart_aborts_on_rejected_or_unconfirmed_close() {
+        let windows = [Window {
+            id: 401,
+            pid: 7,
+            app_id: "editor".into(),
+        }];
+        for reply in [
+            json!({"error":"denied"}),
+            json!({}),
+            json!({"result":"ok","error":"denied"}),
+        ] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            wayfire::write_frame(&mut server, &reply).unwrap();
+            assert_eq!(
+                close_targets(
+                    &mut client,
+                    &windows,
+                    &[7],
+                    &[],
+                    &RestartMatchSpec::default()
+                ),
+                Err(WINDOW_ERROR)
+            );
+            let request = wayfire::read_frame(&mut server).unwrap();
+            assert_eq!(request["method"], "window-rules/close-view");
+            assert_eq!(request["data"]["id"], 401);
+        }
     }
 
     #[test]

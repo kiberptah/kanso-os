@@ -1,14 +1,13 @@
 use crate::fs_util::write_or_plan;
 use crate::ini::{get_key, remove_key, update_sections};
 use crate::paths::KansoPaths;
+use kanso_wayfire_ipc::discover_socket as discover_wayfire_socket;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -2341,57 +2340,12 @@ pub struct WayfireKeyboardState {
     pub layout_index: usize,
 }
 
-fn discover_wayfire_socket() -> Option<PathBuf> {
-    if let Some(sock) = env::var_os("WAYFIRE_SOCKET") {
-        let p = PathBuf::from(sock);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-    let wl_display = env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
-    let candidate = runtime_dir.join(format!("wayfire-{wl_display}-.socket"));
-    if candidate.exists() {
-        return Some(candidate);
-    }
-    if let Ok(entries) = fs::read_dir(&runtime_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with("wayfire-") && s.ends_with(".socket") {
-                return Some(entry.path());
-            }
-        }
-    }
-    None
-}
-
 fn wayfire_ipc_request(payload: &Value) -> io::Result<Value> {
     let sock = discover_wayfire_socket()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Wayfire IPC socket not found"))?;
-    let mut stream = UnixStream::connect(&sock)?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-
-    let body =
-        serde_json::to_vec(payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let len_bytes = (body.len() as u32).to_le_bytes();
-    stream.write_all(&len_bytes)?;
-    stream.write_all(&body)?;
-    stream.flush()?;
-
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr)?;
-    let resp_len = u32::from_le_bytes(hdr) as usize;
-    if resp_len == 0 || resp_len > 256 * 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid Wayfire IPC response size",
-        ));
-    }
-    let mut buf = vec![0u8; resp_len];
-    stream.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    let mut stream = kanso_wayfire_ipc::connect(&sock, Duration::from_millis(250))?;
+    kanso_wayfire_ipc::write_frame(&mut stream, payload)?;
+    kanso_wayfire_ipc::read_frame_limited(&mut stream, 256 * 1024)
 }
 
 /// Queries live active keyboard layout and layout names from Wayfire IPC.

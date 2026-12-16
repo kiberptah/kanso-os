@@ -1,25 +1,13 @@
---- a/src/gui/bar.c
-+++ b/src/gui/bar.c
-@@ -33,6 +33,7 @@
- #include "gui/tray.h"
- #include "gui/traywidgetitem.h"
- #include "gui/winpreview.h"
-+#include "ipc/wayfire-workspaces.h"
- #include "util/string.h"
- 
- G_DEFINE_TYPE_WITH_CODE (Bar, bar, GTK_TYPE_WINDOW, G_ADD_PRIVATE (Bar))
-@@ -3844,6 +3845,11 @@
-     if(ev->button == 1)
-     {
-       gchar **layouts = input_layout_list_get();
-+      if(!(layouts && layouts[0] && layouts[1]))
-+      {
-+        wayfire_workspaces_refresh_keyboard_state();
-+        layouts = input_layout_list_get();
-+      }
-       if(layouts && layouts[0] && layouts[1])
-       {
-         input_layout_next();
+--- a/src/gui/barmenu.h
++++ b/src/gui/barmenu.h
+@@ -10,6 +10,7 @@
+
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_refresh_language ( void );
+ void barmenu_popup_language ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_audio ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_set_edge ( gint edge );
 --- a/src/gui/barmenu.c
 +++ b/src/gui/barmenu.c
 @@ -20,6 +20,7 @@
@@ -27,10 +15,48 @@
  #include "gui/scaleimage.h"
  #include "gui/winpreview.h"
 +#include "ipc/wayfire-workspaces.h"
- 
+
  static GList *showdesktop_hidden_uids;
  static gpointer showdesktop_orig_focus;
-@@ -920,8 +921,12 @@
+@@ -817,6 +818,37 @@
+       icon_primary, icon_fallback, symbolic, label_text);
+ }
+
++/* The asynchronous readback may complete after the menu has appeared. */
++void barmenu_refresh_language ( void )
++{
++  if(!barmenu_widget || !gtk_widget_get_visible(barmenu_widget))
++    return;
++  GList *items = gtk_container_get_children(GTK_CONTAINER(barmenu_widget));
++  for(GList *link = items; link; link = link->next)
++  {
++    GtkWidget *item = link->data;
++    const gchar *layout = g_object_get_data(G_OBJECT(item), "kanso-layout-name");
++    if(!layout)
++      continue;
++    gboolean active = !g_strcmp0(layout, input_layout_get());
++    GtkStyleContext *style = gtk_widget_get_style_context(item);
++    if(active == gtk_style_context_has_class(style, "focused"))
++      continue;
++    gtk_widget_destroy(gtk_bin_get_child(GTK_BIN(item)));
++    barmenu_populate_item(item, active ? "object-select-symbolic" : NULL,
++        NULL, TRUE, layout);
++    if(active)
++    {
++      gtk_widget_set_name(item, "taskbar_menu_window");
++      gtk_style_context_add_class(style, "focused");
++    }
++    else
++      gtk_style_context_remove_class(style, "focused");
++    gtk_widget_show_all(item);
++  }
++  g_list_free(items);
++}
++
+ static GtkWidget *barmenu_make_submenu_item ( const gchar *icon_primary,
+     const gchar *icon_fallback, gboolean symbolic, const gchar *label_text )
+ {
+@@ -920,8 +952,12 @@
    }
    else if(mode == BARMENU_MODE_LANGUAGE)
    {
@@ -42,7 +68,7 @@
 +    wayfire_workspaces_refresh_keyboard_state();
 +    layouts = input_layout_list_get();
 +    active = input_layout_get();
- 
+
      if(layouts && layouts[0])
      {
 --- a/src/ipc/wayfire-workspaces.h
@@ -57,17 +83,35 @@
  gboolean wayfire_workspaces_step ( const gchar *output_name, gint delta );
 --- a/src/ipc/wayfire-workspaces.c
 +++ b/src/ipc/wayfire-workspaces.c
-@@ -33,6 +33,9 @@
+@@ -25,6 +25,7 @@
+ #include "wintree.h"
+ #include "workspace.h"
+ #include "gui/bar.h"
++#include "gui/barmenu.h"
+ #include "util/json.h"
+ #include "util/string.h"
+ #include "ipc/wayfire-workspaces.h"
+@@ -32,7 +33,10 @@
+ extern gchar *sockname;
  extern gboolean foreign_toplevel_is_active ( void );
- 
- #define WF_WS_MAX_MSG_LEN (16u * 1024u * 1024u)
-+#define WF_WS_EVENT_RCVBUF (1024 * 1024)
+
+-#define WF_WS_MAX_MSG_LEN (16u * 1024u * 1024u)
++#define WF_WS_MAX_MSG_LEN (1u << 20) /* Wayfire MAX_MESSAGE_LEN */
++#define WF_WS_TIMEOUT_MS 2000u
 +#define WF_WS_RECONNECT_MIN_MS 250u
 +#define WF_WS_RECONNECT_MAX_MS 2000u
- 
+
  /* Never returns NULL (0) or PAGER_PIN_ID (-1) for valid wset_index >= 0. */
  #define WF_WS_ID(wset_idx, wx, wy) \
-@@ -102,6 +105,9 @@
+@@ -95,13 +99,16 @@
+ static gint focused_output_id = -1;
+
+ static gint wf_layout_count;
+-static gint wf_layout_current = -1;
++static guint64 keyboard_serial;
+ static gchar **wf_layout_list;
+
+ static guint sync_idle_id;
  static guint geom_sync_timer_id;
  static guint focus_check_timer_id;
  static guint config_reload_timer_id;
@@ -77,17 +121,21 @@
  static GFileMonitor *wf_ini_monitor;
  static wf_ws_change_cb_t wf_ws_change_cb;
  static gboolean in_set_workspace;
-@@ -126,6 +132,7 @@
- 
+@@ -126,6 +133,7 @@
+
  static struct json_object *wf_ws_oneshot_call ( const gchar *method,
      struct json_object *data );
 +static void wf_ws_schedule_reconnect ( void );
- 
+
  static void wf_ws_handle_keyboard_state ( struct json_object *json )
  {
-@@ -181,16 +188,38 @@
- 
-   wf_layout_current = (gint)json_int_by_name(json, "layout-index", -1);
+@@ -179,60 +187,189 @@
+     }
+   }
+
+-  wf_layout_current = (gint)json_int_by_name(json, "layout-index", -1);
++  keyboard_serial++;
++  gint wf_layout_current = (gint)json_int_by_name(json, "layout-index", -1);
    lay = json_string_by_name(json, "layout");
 -  if((!lay || !*lay) && wf_layout_list && wf_layout_current >= 0 &&
 +  if((!lay || !*lay || !g_strcmp0(lay, "unknown")) &&
@@ -97,91 +145,345 @@
 -  if(lay && *lay)
 +  if(lay && *lay && g_strcmp0(lay, "unknown") != 0)
      input_layout_set(lay);
++  else
++    input_layout_set(NULL);
++  barmenu_refresh_language();
  }
- 
-+static gboolean wf_ws_refresh_keyboard_state ( void )
-+{
-+  struct json_object *json;
+
+-static void wf_ws_layout_set_index ( gint index )
++/* The command socket remains usable even during a watch outage. Serialize
++ * requests, including rapid next/previous clicks, away from GTK. Each task
++ * owns its path and JSON and only the main context updates the widget. */
++typedef struct {
++  gchar *path, *layout;
++  gint step;
++  guint64 serial;
++  struct json_object *state;
++} wf_keyboard_action_t;
 +
-+  if(wf_ws_initialized && event_fd < 0)
-+    wf_ws_schedule_reconnect();
++static GQueue keyboard_queue = G_QUEUE_INIT;
++static gchar *wf_ws_find_socket ( void );
++static void wf_ws_keyboard_start ( void );
++static gint wf_ws_connect ( const gchar *path, gint timeout_ms );
++static gboolean wf_ws_send_req ( gint fd, const gchar *method,
++    struct json_object *data );
++static struct json_object *wf_ws_recv_blocking ( gint fd );
 +
-+  json = wf_ws_oneshot_call("wayfire/get-keyboard-state", NULL);
-+  if(!json)
-+    return FALSE;
-+  wf_ws_handle_keyboard_state(json);
-+  json_object_put(json);
-+  return TRUE;
-+}
-+
-+void wayfire_workspaces_refresh_keyboard_state ( void )
-+{
-+  (void)wf_ws_refresh_keyboard_state();
-+}
-+
- static void wf_ws_layout_set_index ( gint index )
++static gboolean wf_ws_valid_keyboard ( struct json_object *state )
  {
 -  struct json_object *req, *resp;
-+  struct json_object *req, *resp, *err_obj = NULL;
-+  gboolean ok = FALSE;
- 
-   if(index < 0 || index >= wf_layout_count)
-     return;
-@@ -199,13 +228,25 @@
-   json_object_object_add(req, "layout-index", json_object_new_int(index));
-   resp = wf_ws_oneshot_call("wayfire/set-keyboard-state", req);
-   if(resp)
-+  {
-+    ok = !json_object_object_get_ex(resp, "error", &err_obj);
-     json_object_put(resp);
-+  }
++  if(!state || !json_object_is_type(state, json_type_object))
++    return FALSE;
++  struct json_object *layouts = json_array_by_name(state, "possible-layouts");
++  struct json_object *index = json_node_by_name(state, "layout-index");
++  if(!layouts || !json_object_is_type(json_node_by_name(state, "layout"), json_type_string))
++    return FALSE;
++  if(!json_object_array_length(layouts))
++    return !index; /* Seat without a keyboard */
++  for(gsize i = 0; i < json_object_array_length(layouts); i++)
++    if(!json_object_is_type(json_object_array_get_idx(layouts, i), json_type_string))
++      return FALSE;
++  return json_object_is_type(index, json_type_int) &&
++      (guint64)json_object_get_int64(index) < json_object_array_length(layouts);
++}
+
+-  if(index < 0 || index >= wf_layout_count)
+-    return;
++static void wf_ws_keyboard_worker ( GTask *task, gpointer source,
++    gpointer data, GCancellable *cancel )
++{
++  wf_keyboard_action_t *job = data;
++  gint fd = wf_ws_connect(job->path, 300);
++  struct json_object *layouts, *req, *reply;
++  gint index, n;
 +
-+  if(ok)
++  (void)source;
++  (void)cancel;
++  if(fd < 0 || !wf_ws_send_req(fd, "wayfire/get-keyboard-state", NULL))
++    goto done;
++  job->state = wf_ws_recv_blocking(fd);
++  if(!wf_ws_valid_keyboard(job->state) || (!job->step && !job->layout))
++    goto done;
++  layouts = json_array_by_name(job->state, "possible-layouts");
++  n = (gint)json_object_array_length(layouts);
++  if(n < 2)
++    goto done;
++  if(job->layout)
 +  {
-+    wf_layout_current = index;
-+    if(wf_layout_list && wf_layout_list[index] && *wf_layout_list[index])
-+      input_layout_set(wf_layout_list[index]);
-+    (void)wf_ws_refresh_keyboard_state();
++    for(index = 0; index < n; index++)
++      if(!g_strcmp0(job->layout, json_object_get_string(
++              json_object_array_get_idx(layouts, index))))
++        break;
++    if(index == n)
++      goto done;
 +  }
++  else
++    index = (json_int_by_name(job->state, "layout-index", 0) + job->step + n) % n;
+
+   req = json_object_new_object();
+   json_object_object_add(req, "layout-index", json_object_new_int(index));
+-  resp = wf_ws_oneshot_call("wayfire/set-keyboard-state", req);
+-  if(resp)
+-    json_object_put(resp);
++  if(!wf_ws_send_req(fd, "wayfire/set-keyboard-state", req))
++    goto done;
++  reply = wf_ws_recv_blocking(fd);
++  if(reply && !g_strcmp0(json_string_by_name(reply, "result"), "ok"))
++  {
++    /* Keep an acknowledged selection if readback fails. */
++    json_object_object_add(job->state, "layout-index", json_object_new_int(index));
++    json_object_object_add(job->state, "layout",
++        json_object_get(json_object_array_get_idx(layouts, index)));
++    if(wf_ws_send_req(fd, "wayfire/get-keyboard-state", NULL))
++    {
++      struct json_object *fresh = wf_ws_recv_blocking(fd);
++      if(wf_ws_valid_keyboard(fresh))
++      {
++        json_object_put(job->state);
++        job->state = fresh;
++      }
++      else
++        json_object_put(fresh);
++    }
++  }
++  json_object_put(reply);
++done:
++  if(fd >= 0)
++    close(fd);
++  g_task_return_boolean(task, TRUE);
  }
- 
- static void wf_ws_layout_prev ( void )
+
+-static void wf_ws_layout_prev ( void )
++static void wf_ws_keyboard_done ( GObject *source, GAsyncResult *result,
++    gpointer data )
  {
-   gint cur;
- 
-+  (void)wf_ws_refresh_keyboard_state();
-   if(wf_layout_count <= 1)
-     return;
-   cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
-@@ -217,6 +258,7 @@
+-  gint cur;
++  wf_keyboard_action_t *job = g_queue_peek_head(&keyboard_queue);
++  (void)source;
++  (void)result;
++  (void)data;
++  /* Never overwrite a newer layout event or reconnect snapshot. */
++  if(keyboard_serial == job->serial && wf_ws_valid_keyboard(job->state))
++    wf_ws_handle_keyboard_state(job->state);
++  g_queue_pop_head(&keyboard_queue);
++  json_object_put(job->state);
++  g_free(job->path);
++  g_free(job->layout);
++  g_free(job);
++  if(!g_queue_is_empty(&keyboard_queue))
++    wf_ws_keyboard_start();
++}
++
++static void wf_ws_keyboard_start ( void )
++{
++  wf_keyboard_action_t *job = g_queue_peek_head(&keyboard_queue);
++  GTask *task = g_task_new(NULL, NULL, wf_ws_keyboard_done, NULL);
++  job->path = wf_ws_find_socket();
++  job->serial = keyboard_serial;
++  g_task_set_task_data(task, job, NULL);
++  g_task_run_in_thread(task, wf_ws_keyboard_worker);
++  g_object_unref(task);
++}
+
+-  if(wf_layout_count <= 1)
+-    return;
+-  cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
+-      ? wf_layout_current : 0;
+-  wf_ws_layout_set_index((cur > 0 ? cur : wf_layout_count) - 1);
++static gboolean wf_ws_keyboard_enqueue ( gpointer data )
++{
++  wf_keyboard_action_t *job = data;
++  if(keyboard_queue.length >= 16)
++  {
++    g_free(job->layout);
++    g_free(job);
++    return G_SOURCE_REMOVE;
++  }
++  g_queue_push_tail(&keyboard_queue, job);
++  if(keyboard_queue.length == 1)
++    wf_ws_keyboard_start();
++  return G_SOURCE_REMOVE;
+ }
+
+-static void wf_ws_layout_next ( void )
++static void wf_ws_keyboard_action ( gint step, const gchar *layout )
  {
-   gint cur;
- 
-+  (void)wf_ws_refresh_keyboard_state();
-   if(wf_layout_count <= 1)
-     return;
-   cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
-@@ -228,9 +270,14 @@
+-  gint cur;
++  wf_keyboard_action_t *job = g_new0(wf_keyboard_action_t, 1);
++  job->step = step;
++  job->layout = g_strdup(layout);
++  g_main_context_invoke(NULL, wf_ws_keyboard_enqueue, job);
++}
+
+-  if(wf_layout_count <= 1)
+-    return;
+-  cur = (wf_layout_current >= 0 && wf_layout_current < wf_layout_count)
+-      ? wf_layout_current : 0;
+-  wf_ws_layout_set_index((cur + 1) % wf_layout_count);
++void wayfire_workspaces_refresh_keyboard_state ( void )
++{
++  if(wf_ws_initialized)
++    wf_ws_keyboard_action(0, NULL);
+ }
+
+-static void wf_ws_layout_active_set ( gchar *layout )
++static void wf_ws_layout_prev ( void )
  {
-   gint idx;
- 
+-  gint idx;
++  wf_ws_keyboard_action(-1, NULL);
++}
+
 -  if(!layout || !wf_layout_list)
-+  if(!layout)
-     return;
+-    return;
 -  idx = strv_index(wf_layout_list, layout);
-+  idx = wf_layout_list ? strv_index(wf_layout_list, layout) : -1;
-+  if(idx < 0)
-+  {
-+    (void)wf_ws_refresh_keyboard_state();
-+    idx = wf_layout_list ? strv_index(wf_layout_list, layout) : -1;
-+  }
-   if(idx >= 0)
-     wf_ws_layout_set_index(idx);
+-  if(idx >= 0)
+-    wf_ws_layout_set_index(idx);
++static void wf_ws_layout_next ( void )
++{
++  wf_ws_keyboard_action(1, NULL);
++}
++
++static void wf_ws_layout_active_set ( gchar *layout )
++{
++  if(layout)
++    wf_ws_keyboard_action(0, layout);
  }
-@@ -515,6 +562,22 @@
+
+ static struct input_api wf_ws_input_api = {
+@@ -269,53 +406,49 @@
+   return g_strcmp0(a, b) == 0;
+ }
+
++static gboolean wf_ws_is_socket ( const gchar *path )
++{
++  struct stat st;
++  return path && *path && !g_stat(path, &st) && S_ISSOCK(st.st_mode);
++}
++
+ static gchar *wf_ws_find_socket ( void )
+ {
+-  const gchar *env_sock;
+-  const gchar *runtime_dir;
+-  const gchar *wl_display;
+-  gchar *candidate;
+-  GDir *dir;
++  const gchar *env_sock = g_getenv("WAYFIRE_SOCKET");
++  const gchar *runtime = g_get_user_runtime_dir();
++  const gchar *display = g_getenv("WAYLAND_DISPLAY");
+
+-  if(sockname && *sockname && g_file_test(sockname, G_FILE_TEST_EXISTS))
++  if(wf_ws_is_socket(sockname))
+     return g_strdup(sockname);
+-
+-  env_sock = g_getenv("WAYFIRE_SOCKET");
+-  if(env_sock && *env_sock && g_file_test(env_sock, G_FILE_TEST_EXISTS))
++  if(wf_ws_is_socket(env_sock))
+     return g_strdup(env_sock);
+-
+-  runtime_dir = g_get_user_runtime_dir();
+-  if(!runtime_dir || !*runtime_dir)
++  if(!runtime || !*runtime || !display || !*display)
+     return NULL;
+
+-  wl_display = g_getenv("WAYLAND_DISPLAY");
+-  if(!wl_display || !*wl_display)
+-    wl_display = "wayland-1";
+-
+-  candidate = g_strdup_printf("%s/wayfire-%s-.socket",
+-      runtime_dir, wl_display);
+-  if(g_file_test(candidate, G_FILE_TEST_EXISTS))
++  /* Do not attach this taskbar to a nested compositor or another session. */
++  g_autofree gchar *prefix = g_strdup_printf("wayfire-%s-", display);
++  gchar *candidate = g_strdup_printf("%s/%s.socket", runtime, prefix);
++  if(wf_ws_is_socket(candidate))
+     return candidate;
+-  g_free(candidate);
++  g_clear_pointer(&candidate, g_free);
+
+-  dir = g_dir_open(runtime_dir, 0, NULL);
+-  if(dir)
++  g_autoptr(GDir) dir = g_dir_open(runtime, 0, NULL);
++  const gchar *name;
++  while(dir && (name = g_dir_read_name(dir)))
+   {
+-    const gchar *name;
+-    while((name = g_dir_read_name(dir)) != NULL)
++    if(!g_str_has_prefix(name, prefix) || !g_str_has_suffix(name, ".socket"))
++      continue;
++    g_autofree gchar *path = g_build_filename(runtime, name, NULL);
++    if(!wf_ws_is_socket(path))
++      continue;
++    if(candidate)
+     {
+-      if(g_str_has_prefix(name, "wayfire-") &&
+-          g_str_has_suffix(name, ".socket"))
+-      {
+-        candidate = g_build_filename(runtime_dir, name, NULL);
+-        g_dir_close(dir);
+-        return candidate;
+-      }
++      g_free(candidate);
++      return NULL;
+     }
+-    g_dir_close(dir);
++    candidate = g_steal_pointer(&path);
+   }
+-
+-  return NULL;
++  return candidate;
+ }
+
+ static gboolean wf_ws_write_all ( gint fd, const void *buf, gsize len )
+@@ -362,7 +495,7 @@
+   return TRUE;
+ }
+
+-static gint wf_ws_connect_blocking ( const gchar *path, gint timeout_ms )
++static gint wf_ws_connect ( const gchar *path, gint timeout_ms )
+ {
+   struct sockaddr_un addr;
+   struct timeval tv;
+@@ -371,14 +504,22 @@
+   if(!path || strlen(path) >= sizeof(addr.sun_path))
+     return -1;
+
+-  fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC |
++      (timeout_ms ? 0 : SOCK_NONBLOCK), 0);
+   if(fd < 0)
+     return -1;
+
+-  tv.tv_sec = timeout_ms / 1000;
+-  tv.tv_usec = (timeout_ms % 1000) * 1000;
+-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++  if(timeout_ms)
++  {
++    tv.tv_sec = timeout_ms / 1000;
++    tv.tv_usec = (timeout_ms % 1000) * 1000;
++    if(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) ||
++        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)))
++    {
++      close(fd);
++      return -1;
++    }
++  }
+
+   memset(&addr, 0, sizeof(addr));
+   addr.sun_family = AF_UNIX;
+@@ -453,7 +594,7 @@
+     return NULL;
+   }
+
+-  fd = wf_ws_connect_blocking(wf_sock_path, 300);
++  fd = wf_ws_connect(wf_sock_path, 300);
+   if(fd < 0)
+   {
+     if(data)
+@@ -515,6 +656,22 @@
    return NULL;
  }
- 
+
 +static void wf_output_free ( wf_ws_output_t *o )
 +{
 +  if(!o)
@@ -201,99 +503,382 @@
  static void wf_view_free ( wf_ws_view_t *v )
  {
    if(!v)
-@@ -1649,84 +1712,113 @@
-   (void)chan;
+@@ -1019,6 +1176,19 @@
+   geom_sync_timer_id = g_timeout_add(20, wf_ws_geom_sync_cb, NULL);
+ }
+
++/* One outstanding request on the nonblocking subscription socket. Wayfire
++ * serializes replies and events in compositor order. An event received before
++ * a snapshot is superseded by it, one received after is applied on top. */
++typedef enum {
++  WF_IDLE, WF_WATCH, WF_OUTPUTS, WF_FOCUS, WF_WSETS, WF_VIEWS, WF_KEYBOARD
++} wf_query_t;
++
++static wf_query_t outstanding;
++static guint reply_timeout, frame_timeout;
++static gboolean syncing, refresh_pending;
++static void wf_ws_health ( const gchar *state );
++static void wf_ws_request ( wf_query_t query, struct json_object *data );
++
+ static gboolean wf_ws_sync_idle_cb ( gpointer data )
+ {
+   GList *iter;
+@@ -1026,49 +1196,15 @@
    (void)data;
- 
+   sync_idle_id = 0;
+
+-  if(need_views_refresh)
+-  {
+-    struct json_object *json;
+-    gint i;
++  if(outstanding != WF_IDLE)
++    return G_SOURCE_REMOVE;
+
++  if(need_views_refresh && event_fd >= 0)
++  {
+     need_views_refresh = FALSE;
+     wf_ws_cancel_geom_sync();
+-
+-    /* Refresh wsets immediately before list-views so wset->(x,y) matches the
+-     * viewport coordinates returned by list-views even during rapid
+-     * back-to-back workspace switches. */
+-    json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
+-    if(json && json_object_is_type(json, json_type_array))
+-    {
+-      for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      {
+-        struct json_object *item = json_object_array_get_idx(json, i);
+-        gint idx = (gint)json_int_by_name(item, "index", -1);
+-        wf_ws_wset_t *prev = (idx >= 0) ? wf_wset_find_by_index(idx) : NULL;
+-        gint old_x = prev ? prev->x : -1, old_y = prev ? prev->y : -1;
+-        gint old_w = prev ? prev->w : -1, old_h = prev ? prev->h : -1;
+-        wf_ws_wset_t *cur = wf_wset_upsert(item, FALSE);
+-        if(cur && (!prev || cur->x != old_x || cur->y != old_y ||
+-              cur->w != old_w || cur->h != old_h))
+-          need_ws_commit = TRUE;
+-      }
+-    }
+-    if(json)
+-      json_object_put(json);
+-
+-    json = wf_ws_oneshot_call("window-rules/list-views", NULL);
+-    if(json && json_object_is_type(json, json_type_array))
+-    {
+-      for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      {
+-        wf_ws_view_t *v = wf_view_upsert(
+-            json_object_array_get_idx(json, i), TRUE, TRUE);
+-        if(v)
+-          v->geom_dirty = FALSE;
+-      }
+-    }
+-    if(json)
+-      json_object_put(json);
++    wf_ws_request(WF_WSETS, NULL);
++    return G_SOURCE_REMOVE;
+   }
+
+   wf_ws_apply_to_wintree();
+@@ -1081,6 +1217,12 @@
+   }
+
+   wf_ws_notify_change();
++  if(syncing)
++  {
++    syncing = FALSE;
++    reconnect_delay_ms = WF_WS_RECONNECT_MIN_MS;
++    wf_ws_health("ready");
++  }
+
+   return G_SOURCE_REMOVE;
+ }
+@@ -1164,25 +1306,12 @@
+
+ static void wf_ws_refresh_topology ( void )
+ {
+-  struct json_object *json;
+-  gint i;
+-
+-  json = wf_ws_oneshot_call("window-rules/list-outputs", NULL);
+-  if(json && json_object_is_type(json, json_type_array))
+-    for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      wf_output_upsert(json_object_array_get_idx(json, i));
+-  if(json)
+-    json_object_put(json);
+-
+-  json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
+-  if(json && json_object_is_type(json, json_type_array))
+-    for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
+-  if(json)
+-    json_object_put(json);
+-
+-  need_views_refresh = TRUE;
+-  wf_ws_schedule_sync();
++  if(event_fd < 0)
++    return;
++  if(outstanding != WF_IDLE)
++    refresh_pending = TRUE;
++  else
++    wf_ws_request(WF_OUTPUTS, NULL);
+ }
+
+ static void wf_ws_handle_workspace_changed ( struct json_object *json )
+@@ -1622,6 +1751,11 @@
+     wf_volume_popup_id = -1;
+     bar_clear_volume_popup_geometry();
+   }
++  g_clear_handle_id(&frame_timeout, g_source_remove);
++  g_clear_handle_id(&reply_timeout, g_source_remove);
++  g_clear_handle_id(&focus_check_timer_id, g_source_remove);
++  outstanding = WF_IDLE;
++  syncing = refresh_pending = need_views_refresh = need_ws_commit = FALSE;
+   if(event_watch_id)
+   {
+     g_source_remove(event_watch_id);
+@@ -1643,90 +1777,225 @@
+   rx_payload_got = 0;
+ }
+
+-static gboolean wf_ws_event_cb ( GIOChannel *chan, GIOCondition cond,
+-    gpointer data )
++static void wf_ws_health ( const gchar *state )
+ {
+-  (void)chan;
+-  (void)data;
++  const gchar *dir = g_getenv("XDG_RUNTIME_DIR");
++  if(!dir)
++    return;
++  g_autofree gchar *path = g_build_filename(dir, "kanso-sfwbar-wayfire.json", NULL);
++  g_autofree gchar *json = g_strdup_printf("{\"pid\":%d,\"state\":\"%s\"}\n",
++      (gint)getpid(), state);
++  if(!g_file_set_contents_full(path, json, -1, G_FILE_SET_CONTENTS_CONSISTENT,
++          0600, NULL))
++    g_warning("wayfire-ws: cannot publish status");
++}
+
 -  if(cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))
-+  if(cond & (G_IO_ERR | G_IO_NVAL))
++static void wf_ws_disconnect ( const gchar *reason )
++{
++  g_warning("wayfire-ws: %s, will reconnect", reason);
++  wf_ws_close_event_socket();
++  wf_ws_schedule_reconnect();
++}
++
++static gboolean wf_ws_timeout ( gpointer data )
++{
++  guint *timer = data;
++  *timer = 0;
++  wf_ws_disconnect(timer == &reply_timeout ? "request timed out" : "incomplete frame");
++  return G_SOURCE_REMOVE;
++}
++
++static void wf_ws_request ( wf_query_t query, struct json_object *data )
++{
++  static const gchar *methods[] = {
++    [WF_WATCH] = "window-rules/events/watch",
++    [WF_OUTPUTS] = "window-rules/list-outputs",
++    [WF_FOCUS] = "window-rules/get-focused-output",
++    [WF_WSETS] = "window-rules/list-wsets",
++    [WF_VIEWS] = "window-rules/list-views",
++    [WF_KEYBOARD] = "wayfire/get-keyboard-state",
++  };
++  outstanding = query;
++  if(!wf_ws_send_req(event_fd, methods[query], data))
    {
 -    g_warning("wayfire-ws: IPC event channel closed");
-+    g_warning("wayfire-ws: IPC event channel error, scheduling reconnect");
-     wf_ws_close_event_socket();
-+    wf_ws_schedule_reconnect();
-     return G_SOURCE_REMOVE;
+-    wf_ws_close_event_socket();
+-    return G_SOURCE_REMOVE;
++    wf_ws_disconnect("cannot send request");
++    return;
    }
- 
++  reply_timeout = g_timeout_add(WF_WS_TIMEOUT_MS, wf_ws_timeout, &reply_timeout);
++}
+
 -  for(;;)
-+  if(cond & G_IO_IN)
++static void wf_ws_apply_views ( struct json_object *views )
++{
++  g_autoptr(GHashTable) seen = g_hash_table_new(g_direct_hash, g_direct_equal);
++  GList *iter, *next;
++  for(gsize i = 0; i < json_object_array_length(views); i++)
    {
 -    if(rx_len_got < 4)
-+    for(;;)
++    struct json_object *item = json_object_array_get_idx(views, i);
++    if(json_bool_by_name(item, "mapped", FALSE))
++      wf_ws_track_launcher_view(item, TRUE);
++    wf_ws_view_t *view = wf_view_upsert(item, TRUE, TRUE);
++    if(view)
      {
 -      gssize n = recv(event_fd, rx_len_buf + rx_len_got, 4 - rx_len_got, 0);
 -      if(n < 0)
-+      if(rx_len_got < 4)
-       {
+-      {
 -        if(errno == EINTR)
-+        gssize n = recv(event_fd, rx_len_buf + rx_len_got, 4 - rx_len_got, 0);
-+        if(n < 0)
-+        {
-+          if(errno == EINTR)
-+            continue;
-+          if(errno == EAGAIN || errno == EWOULDBLOCK)
-+            break;
-+          g_warning("wayfire-ws: IPC event read error (%s), scheduling reconnect",
-+              g_strerror(errno));
-+          wf_ws_close_event_socket();
-+          wf_ws_schedule_reconnect();
-+          return G_SOURCE_REMOVE;
-+        }
-+        if(n == 0)
-+        {
-+          g_warning("wayfire-ws: IPC event channel closed (EOF), scheduling reconnect");
-+          wf_ws_close_event_socket();
-+          wf_ws_schedule_reconnect();
-+          return G_SOURCE_REMOVE;
-+        }
-+        rx_len_got += (gsize)n;
-+        if(rx_len_got < 4)
-           continue;
+-          continue;
 -        if(errno == EAGAIN || errno == EWOULDBLOCK)
 -          return G_SOURCE_CONTINUE;
 -        wf_ws_close_event_socket();
 -        return G_SOURCE_REMOVE;
 -      }
 -      if(n == 0)
--      {
++      view->geom_dirty = FALSE;
++      g_hash_table_add(seen, GINT_TO_POINTER(view->id));
++    }
++  }
++  for(iter = wf_views; iter; iter = next)
++  {
++    wf_ws_view_t *view = iter->data;
++    next = g_list_next(iter);
++    if(!g_hash_table_contains(seen, GINT_TO_POINTER(view->id)))
++    {
++      wf_views = g_list_delete_link(wf_views, iter);
++      wf_view_free(view);
++    }
++  }
++}
++
++static gboolean wf_ws_handle_frame ( struct json_object *json )
++{
++  struct json_object *info;
++  gsize i;
++
++  if(!json || json_node_by_name(json, "error"))
++    return FALSE;
++  if(json_string_by_name(json, "event"))
++  {
++    if(outstanding == WF_WATCH ||
++        (!g_strcmp0(json_string_by_name(json, "event"), "keyboard-modifier-state-changed") &&
++         !wf_ws_valid_keyboard(json_node_by_name(json, "state"))))
++      return FALSE;
++    wf_ws_dispatch_event(json);
++    return TRUE;
++  }
++
++  g_clear_handle_id(&reply_timeout, g_source_remove);
++  switch(outstanding)
++  {
++    case WF_WATCH:
++      if(g_strcmp0(json_string_by_name(json, "result"), "ok"))
++        return FALSE;
++      wf_ws_health("syncing");
++      syncing = TRUE;
++      wf_ws_request(WF_OUTPUTS, NULL);
++      break;
++    case WF_OUTPUTS:
++      if(!json_object_is_type(json, json_type_array))
++        return FALSE;
++      g_list_free_full(wf_outputs, (GDestroyNotify)wf_output_free);
++      wf_outputs = NULL;
++      for(i = 0; i < json_object_array_length(json); i++)
++        if(!wf_output_upsert(json_object_array_get_idx(json, i)))
++          return FALSE;
++      wf_ws_request(WF_FOCUS, NULL);
++      break;
++    case WF_FOCUS:
++      if(g_strcmp0(json_string_by_name(json, "result"), "ok") ||
++          !json_object_object_get_ex(json, "info", &info) ||
++          (info && json_int_by_name(info, "id", -1) < 0))
++        return FALSE;
++      focused_output_id = -1;
++      wf_ws_handle_focused_output(info);
++      wf_ws_request(WF_WSETS, NULL);
++      break;
++    case WF_WSETS:
++      if(!json_object_is_type(json, json_type_array))
++        return FALSE;
++      g_list_free_full(wf_wsets, (GDestroyNotify)wf_wset_free);
++      wf_wsets = NULL;
++      for(i = 0; i < json_object_array_length(json); i++)
++        if(!wf_wset_upsert(json_object_array_get_idx(json, i), FALSE))
++          return FALSE;
++      need_ws_commit = TRUE;
++      wf_ws_request(WF_VIEWS, NULL);
++      break;
++    case WF_VIEWS:
++      if(!json_object_is_type(json, json_type_array))
++        return FALSE;
++      for(i = 0; i < json_object_array_length(json); i++)
++        if(json_int_by_name(json_object_array_get_idx(json, i), "id", -1) < 0)
++          return FALSE;
++      wf_ws_apply_views(json);
++      wf_ws_request(WF_KEYBOARD, NULL);
++      break;
++    case WF_KEYBOARD:
++      if(!wf_ws_valid_keyboard(json))
++        return FALSE;
++      wf_ws_handle_keyboard_state(json);
++      outstanding = WF_IDLE;
++      if(refresh_pending)
+       {
 -        wf_ws_close_event_socket();
 -        return G_SOURCE_REMOVE;
--      }
++        refresh_pending = FALSE;
++        wf_ws_request(WF_OUTPUTS, NULL);
+       }
 -      rx_len_got += (gsize)n;
 -      if(rx_len_got < 4)
 -        continue;
- 
--      memcpy(&rx_payload_len, rx_len_buf, 4);
--      rx_payload_len = GUINT32_FROM_LE(rx_payload_len);
++      else
++        wf_ws_schedule_sync();
++      break;
++    default:
++      return FALSE;
++  }
++  return TRUE;
++}
++
++static gboolean wf_ws_event_cb ( GIOChannel *chan, GIOCondition cond,
++    gpointer data )
++{
++  (void)chan;
++  (void)data;
++
++  if(cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))
++    goto lost;
++  /* Retain partial headers and bodies across wakeups. Limit work per
++   * dispatch so a long compositor event burst cannot monopolize GTK. */
++  for(guint frames = 0; frames < 64; )
++  {
++    gboolean header = rx_len_got < 4;
++    gsize *received = header ? &rx_len_got : &rx_payload_got;
++    gsize total = header ? 4 : rx_payload_len;
++    guint8 *buf = header ? rx_len_buf : (guint8 *)rx_payload;
++    gssize n = recv(event_fd, buf + *received, total - *received, 0);
++    if(n < 0 && errno == EINTR)
++      continue;
++    if(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++    {
++      if(rx_len_got && !frame_timeout)
++        frame_timeout = g_timeout_add(WF_WS_TIMEOUT_MS, wf_ws_timeout, &frame_timeout);
++      return G_SOURCE_CONTINUE;
++    }
++    if(n <= 0)
++      goto lost;
++    *received += (gsize)n;
++    if(*received < total)
++      continue;
+
++    if(header)
++    {
+       memcpy(&rx_payload_len, rx_len_buf, 4);
+       rx_payload_len = GUINT32_FROM_LE(rx_payload_len);
 -      if(rx_payload_len == 0 || rx_payload_len > WF_WS_MAX_MSG_LEN)
 -      {
 -        g_warning("wayfire-ws: invalid IPC message length %u", rx_payload_len);
 -        wf_ws_close_event_socket();
 -        return G_SOURCE_REMOVE;
-+        memcpy(&rx_payload_len, rx_len_buf, 4);
-+        rx_payload_len = GUINT32_FROM_LE(rx_payload_len);
-+        if(rx_payload_len == 0 || rx_payload_len > WF_WS_MAX_MSG_LEN)
-+        {
-+          g_warning("wayfire-ws: invalid IPC message length %u, scheduling reconnect",
-+              rx_payload_len);
-+          wf_ws_close_event_socket();
-+          wf_ws_schedule_reconnect();
-+          return G_SOURCE_REMOVE;
-+        }
-+        rx_payload = g_malloc(rx_payload_len + 1);
-+        rx_payload_got = 0;
-       }
--      rx_payload = g_malloc(rx_payload_len + 1);
+-      }
++      if(!rx_payload_len || rx_payload_len > WF_WS_MAX_MSG_LEN)
++        goto lost;
+       rx_payload = g_malloc(rx_payload_len + 1);
 -      rx_payload_got = 0;
 -    }
- 
+-
 -    while(rx_payload_got < rx_payload_len)
 -    {
 -      gssize n = recv(event_fd, rx_payload + rx_payload_got,
 -          rx_payload_len - rx_payload_got, 0);
 -      if(n < 0)
-+      while(rx_payload_got < rx_payload_len)
-       {
+-      {
 -        if(errno == EINTR)
 -          continue;
 -        if(errno == EAGAIN || errno == EWOULDBLOCK)
@@ -305,291 +890,223 @@
 -      {
 -        wf_ws_close_event_socket();
 -        return G_SOURCE_REMOVE;
-+        gssize n = recv(event_fd, rx_payload + rx_payload_got,
-+            rx_payload_len - rx_payload_got, 0);
-+        if(n < 0)
-+        {
-+          if(errno == EINTR)
-+            continue;
-+          if(errno == EAGAIN || errno == EWOULDBLOCK)
-+            goto drained;
-+          g_warning("wayfire-ws: IPC payload read error (%s), scheduling reconnect",
-+              g_strerror(errno));
-+          wf_ws_close_event_socket();
-+          wf_ws_schedule_reconnect();
-+          return G_SOURCE_REMOVE;
-+        }
-+        if(n == 0)
-+        {
-+          g_warning("wayfire-ws: IPC event channel closed mid-frame, scheduling reconnect");
-+          wf_ws_close_event_socket();
-+          wf_ws_schedule_reconnect();
-+          return G_SOURCE_REMOVE;
-+        }
-+        rx_payload_got += (gsize)n;
-       }
+-      }
 -      rx_payload_got += (gsize)n;
--    }
--
--    rx_payload[rx_payload_len] = '\0';
++      continue;
+     }
+
++    g_clear_handle_id(&frame_timeout, g_source_remove);
+     rx_payload[rx_payload_len] = '\0';
 -    {
 -      struct json_object *obj = json_tokener_parse(rx_payload);
 -      g_clear_pointer(&rx_payload, g_free);
 -      rx_len_got = 0;
 -      rx_payload_len = 0;
 -      rx_payload_got = 0;
- 
+-
 -      if(obj)
-+      rx_payload[rx_payload_len] = '\0';
-       {
+-      {
 -        wf_ws_dispatch_event(obj);
 -        json_object_put(obj);
-+        struct json_object *obj = json_tokener_parse(rx_payload);
-+        g_clear_pointer(&rx_payload, g_free);
-+        rx_len_got = 0;
-+        rx_payload_len = 0;
-+        rx_payload_got = 0;
-+
-+        if(obj)
-+        {
-+          wf_ws_dispatch_event(obj);
-+          json_object_put(obj);
-+        }
-+        if(event_fd < 0)
-+          return G_SOURCE_REMOVE;
-       }
-     }
+-      }
+-    }
++    struct json_object *obj = json_tokener_parse(rx_payload);
++    g_clear_pointer(&rx_payload, g_free);
++    rx_len_got = rx_payload_len = rx_payload_got = 0;
++    gboolean ok = wf_ws_handle_frame(obj);
++    json_object_put(obj);
++    if(!ok)
++      goto lost;
++    if(event_fd < 0)
++      return G_SOURCE_REMOVE;
++    frames++;
    }
-+
-+drained:
-+  if(cond & G_IO_HUP)
-+  {
-+    g_warning("wayfire-ws: IPC event channel hangup, scheduling reconnect");
-+    wf_ws_close_event_socket();
-+    wf_ws_schedule_reconnect();
-+    return G_SOURCE_REMOVE;
-+  }
-+
 +  return G_SOURCE_CONTINUE;
++
++lost:
++  wf_ws_disconnect("lost event stream or invalid reply");
++  return G_SOURCE_REMOVE;
  }
- 
+
  static void wf_ws_window_new_cb ( window_t *win, void *data )
-@@ -2146,6 +2238,7 @@
-   if(json)
-     json_object_put(json);
- 
-+  (void)wf_ws_refresh_keyboard_state();
-   wf_ws_apply_to_wintree();
-   wf_ws_notify_change();
+@@ -2093,61 +2362,8 @@
+
+ void wayfire_workspaces_refresh_now ( void )
+ {
+-  struct json_object *json;
+-  gint i;
+-
+   wf_ws_reload_names_if_needed(FALSE);
+-  if(!wf_sock_path)
+-    return;
+-
+-  json = wf_ws_oneshot_call("window-rules/list-outputs", NULL);
+-  if(json && json_object_is_type(json, json_type_array))
+-    for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      wf_output_upsert(json_object_array_get_idx(json, i));
+-  if(json)
+-    json_object_put(json);
+-
+-  json = wf_ws_oneshot_call("window-rules/list-wsets", NULL);
+-  if(json && json_object_is_type(json, json_type_array))
+-    for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
+-  if(json)
+-    json_object_put(json);
+-
+-  json = wf_ws_oneshot_call("window-rules/list-views", NULL);
+-  if(json && json_object_is_type(json, json_type_array))
+-  {
+-    GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
+-    GList *iter, *next;
+-
+-    for(i = 0; i < (gint)json_object_array_length(json); i++)
+-    {
+-      wf_ws_view_t *v = wf_view_upsert(
+-          json_object_array_get_idx(json, i), TRUE, TRUE);
+-      if(v)
+-      {
+-        v->geom_dirty = FALSE;
+-        g_hash_table_add(seen, GINT_TO_POINTER(v->id));
+-      }
+-    }
+-
+-    for(iter = wf_views; iter; iter = next)
+-    {
+-      wf_ws_view_t *v = iter->data;
+-      next = g_list_next(iter);
+-      if(!g_hash_table_contains(seen, GINT_TO_POINTER(v->id)))
+-      {
+-        wf_views = g_list_delete_link(wf_views, iter);
+-        wf_view_free(v);
+-      }
+-    }
+-    g_hash_table_destroy(seen);
+-  }
+-  if(json)
+-    json_object_put(json);
+-
+-  wf_ws_apply_to_wintree();
+-  wf_ws_notify_change();
++  wf_ws_refresh_topology();
  }
-@@ -2475,7 +2568,7 @@
+
+ gboolean wayfire_workspaces_switch_to ( const gchar *output_name,
+@@ -2475,7 +2691,7 @@
          G_CALLBACK(wf_ws_ini_changed_cb), NULL);
  }
- 
+
 -void wayfire_workspaces_init ( void )
-+static gboolean wf_ws_connect_event_socket ( gboolean is_reconnect )
++static void wf_ws_connect_event_socket ( void )
  {
    static const gchar *watch_events[] = {
      "view-mapped",
-@@ -2500,36 +2593,58 @@
+@@ -2500,109 +2716,67 @@
      "keyboard-modifier-state-changed",
      NULL
    };
 -  struct json_object *json, *events, *req, *info;
 -  gint i, flags;
-+  struct json_object *json, *events, *req, *info, *err_obj = NULL;
-+  gint i, flags, rcvbuf;
- 
+-
 -  if(!foreign_toplevel_is_active() || workspace_api_check())
 -    return;
-+  if(event_fd >= 0)
-+    return TRUE;
- 
--  wf_sock_path = wf_ws_find_socket();
++  struct json_object *events, *req;
++  gint i;
+
++  wf_ws_health("connecting");
++  g_free(wf_sock_path);
+   wf_sock_path = wf_ws_find_socket();
 -  if(!wf_sock_path)
 -    return;
-+  if(!wf_sock_path || !g_file_test(wf_sock_path, G_FILE_TEST_EXISTS))
-+  {
-+    gchar *fresh = wf_ws_find_socket();
-+    if(!fresh)
-+      return FALSE;
-+    g_free(wf_sock_path);
-+    wf_sock_path = fresh;
-+  }
- 
-   event_fd = wf_ws_connect_blocking(wf_sock_path, 500);
+-
+-  event_fd = wf_ws_connect_blocking(wf_sock_path, 500);
++  event_fd = wf_ws_connect(wf_sock_path, 0);
    if(event_fd < 0)
--  {
+   {
 -    g_clear_pointer(&wf_sock_path, g_free);
--    return;
--  }
-+    return FALSE;
- 
++    wf_ws_schedule_reconnect();
+     return;
+   }
++  event_chan = g_io_channel_unix_new(event_fd);
++  event_watch_id = g_io_add_watch(event_chan,
++      G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
+
 -  g_debug("wayfire-ws: connected to %s", wf_sock_path);
-+  rcvbuf = WF_WS_EVENT_RCVBUF;
-+  (void)setsockopt(event_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
- 
+-
 -  workspace_api_register(&wf_ws_workspace_api);
 -  if(!input_api_check())
 -    input_api_register(&wf_ws_input_api);
-+  g_debug("wayfire-ws: %sconnected to %s", is_reconnect ? "re" : "",
-+      wf_sock_path);
- 
-   /* 1. Bootstrap outputs */
-   if(wf_ws_send_req(event_fd, "window-rules/list-outputs", NULL) &&
-       (json = wf_ws_recv_blocking(event_fd)))
-   {
-     if(json_object_is_type(json, json_type_array))
-+    {
-+      GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-+      GList *iter, *next;
-+
-       for(i = 0; i < (gint)json_object_array_length(json); i++)
+-
+-  /* 1. Bootstrap outputs */
+-  if(wf_ws_send_req(event_fd, "window-rules/list-outputs", NULL) &&
+-      (json = wf_ws_recv_blocking(event_fd)))
+-  {
+-    if(json_object_is_type(json, json_type_array))
+-      for(i = 0; i < (gint)json_object_array_length(json); i++)
 -        wf_output_upsert(json_object_array_get_idx(json, i));
-+      {
-+        wf_ws_output_t *o = wf_output_upsert(json_object_array_get_idx(json, i));
-+        if(o)
-+          g_hash_table_add(seen, GINT_TO_POINTER(o->id));
-+      }
-+      for(iter = wf_outputs; iter; iter = next)
-+      {
-+        wf_ws_output_t *o = iter->data;
-+        next = g_list_next(iter);
-+        if(!g_hash_table_contains(seen, GINT_TO_POINTER(o->id)))
-+        {
-+          wf_outputs = g_list_delete_link(wf_outputs, iter);
-+          wf_output_free(o);
-+        }
-+      }
-+      g_hash_table_destroy(seen);
-+    }
-     json_object_put(json);
-   }
- 
-@@ -2538,8 +2653,29 @@
-       (json = wf_ws_recv_blocking(event_fd)))
-   {
-     if(json_object_is_type(json, json_type_array))
-+    {
-+      GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-+      GList *iter, *next;
-+
-       for(i = 0; i < (gint)json_object_array_length(json); i++)
+-    json_object_put(json);
+-  }
+-
+-  /* 2. Bootstrap workspace sets */
+-  if(wf_ws_send_req(event_fd, "window-rules/list-wsets", NULL) &&
+-      (json = wf_ws_recv_blocking(event_fd)))
+-  {
+-    if(json_object_is_type(json, json_type_array))
+-      for(i = 0; i < (gint)json_object_array_length(json); i++)
 -        wf_wset_upsert(json_object_array_get_idx(json, i), TRUE);
-+      {
-+        wf_ws_wset_t *w = wf_wset_upsert(
-+            json_object_array_get_idx(json, i), TRUE);
-+        if(w)
-+          g_hash_table_add(seen, GINT_TO_POINTER(w->index));
-+      }
-+      for(iter = wf_wsets; iter; iter = next)
-+      {
-+        wf_ws_wset_t *w = iter->data;
-+        next = g_list_next(iter);
-+        if(!g_hash_table_contains(seen, GINT_TO_POINTER(w->index)))
-+        {
-+          wf_wsets = g_list_delete_link(wf_wsets, iter);
-+          wf_wset_free(w);
-+        }
-+      }
-+      g_hash_table_destroy(seen);
-+    }
-     json_object_put(json);
-   }
- 
-@@ -2552,18 +2688,40 @@
-     json_object_put(json);
-   }
- 
+-    json_object_put(json);
+-  }
+-
+-  /* 3. Bootstrap focused output */
+-  if(wf_ws_send_req(event_fd, "window-rules/get-focused-output", NULL) &&
+-      (json = wf_ws_recv_blocking(event_fd)))
+-  {
+-    info = json_node_by_name(json, "info");
+-    wf_ws_handle_focused_output(info ? info : json);
+-    json_object_put(json);
+-  }
+-
 -  /* 4. Bootstrap mapped toplevel views and any currently open launcher */
-+  /* 4. Bootstrap mapped toplevel views and any currently open overlay */
-   if(wf_ws_send_req(event_fd, "window-rules/list-views", NULL) &&
-       (json = wf_ws_recv_blocking(event_fd)))
-   {
-     if(json_object_is_type(json, json_type_array))
-+    {
-+      GHashTable *seen = g_hash_table_new(g_direct_hash, g_direct_equal);
-+      GList *iter, *next;
-+
-       for(i = 0; i < (gint)json_object_array_length(json); i++)
-       {
+-  if(wf_ws_send_req(event_fd, "window-rules/list-views", NULL) &&
+-      (json = wf_ws_recv_blocking(event_fd)))
+-  {
+-    if(json_object_is_type(json, json_type_array))
+-      for(i = 0; i < (gint)json_object_array_length(json); i++)
+-      {
 -        struct json_object *v = json_object_array_get_idx(json, i);
 -        if(json_bool_by_name(v, "mapped", FALSE))
 -          wf_ws_track_launcher_view(v, TRUE);
 -        wf_view_upsert(v, TRUE, TRUE);
-+        struct json_object *v_obj = json_object_array_get_idx(json, i);
-+        wf_ws_view_t *v;
-+        if(json_bool_by_name(v_obj, "mapped", FALSE))
-+          wf_ws_track_launcher_view(v_obj, TRUE);
-+        v = wf_view_upsert(v_obj, TRUE, TRUE);
-+        if(v)
-+        {
-+          v->geom_dirty = FALSE;
-+          g_hash_table_add(seen, GINT_TO_POINTER(v->id));
-+        }
-+      }
-+      for(iter = wf_views; iter; iter = next)
-+      {
-+        wf_ws_view_t *v = iter->data;
-+        next = g_list_next(iter);
-+        if(!g_hash_table_contains(seen, GINT_TO_POINTER(v->id)))
-+        {
-+          wf_views = g_list_delete_link(wf_views, iter);
-+          wf_view_free(v);
-+        }
-       }
-+      g_hash_table_destroy(seen);
-+    }
-     json_object_put(json);
-   }
- 
-@@ -2584,10 +2742,22 @@
-   if(!wf_ws_send_req(event_fd, "window-rules/events/watch", req))
-   {
-     wf_ws_close_event_socket();
--    return;
-+    return FALSE;
-+  }
-+  if( !(json = wf_ws_recv_blocking(event_fd)) )
-+  {
-+    wf_ws_close_event_socket();
-+    return FALSE;
-   }
--  if( (json = wf_ws_recv_blocking(event_fd)) )
-+  if(json_object_object_get_ex(json, "error", &err_obj))
-+  {
-+    g_warning("wayfire-ws: events/watch failed: %s",
-+        json_object_get_string(err_obj));
-     json_object_put(json);
-+    wf_ws_close_event_socket();
-+    return FALSE;
-+  }
-+  json_object_put(json);
- 
-   /* Switch event_fd to non-blocking before adding to GLib main loop */
-   flags = fcntl(event_fd, F_GETFL, 0);
-@@ -2598,11 +2768,62 @@
-   event_watch_id = g_io_add_watch(event_chan,
-       G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
- 
-+  reconnect_delay_ms = WF_WS_RECONNECT_MIN_MS;
-+  wf_ws_apply_to_wintree();
-+  wf_ws_notify_change();
-+  return TRUE;
+-      }
+-    json_object_put(json);
+-  }
+-
+-  /* 4b. Bootstrap active keyboard layout state */
+-  if(wf_ws_send_req(event_fd, "wayfire/get-keyboard-state", NULL) &&
+-      (json = wf_ws_recv_blocking(event_fd)))
+-  {
+-    wf_ws_handle_keyboard_state(json);
+-    json_object_put(json);
+-  }
+-
+-  /* 5. Subscribe to real-time Wayfire IPC events */
+   events = json_object_new_array();
+   for(i = 0; watch_events[i]; i++)
+     json_object_array_add(events, json_object_new_string(watch_events[i]));
+   req = json_object_new_object();
+   json_object_object_add(req, "events", events);
+-  if(!wf_ws_send_req(event_fd, "window-rules/events/watch", req))
+-  {
+-    wf_ws_close_event_socket();
++  wf_ws_request(WF_WATCH, req);
 +}
 +
 +static gboolean wf_ws_reconnect_cb ( gpointer data )
 +{
 +  (void)data;
 +  reconnect_timer_id = 0;
-+  if(event_fd >= 0)
-+    return G_SOURCE_REMOVE;
-+  if(wf_ws_connect_event_socket(TRUE))
-+  {
-+    g_message("wayfire-ws: reconnected to Wayfire IPC event socket");
-+    return G_SOURCE_REMOVE;
-+  }
-+  wf_ws_schedule_reconnect();
++  if(event_fd < 0)
++    wf_ws_connect_event_socket();
 +  return G_SOURCE_REMOVE;
 +}
 +
@@ -598,26 +1115,33 @@
 +  guint delay;
 +
 +  if(!wf_ws_initialized || event_fd >= 0 || reconnect_timer_id)
-+    return;
-+
+     return;
+-  }
+-  if( (json = wf_ws_recv_blocking(event_fd)) )
+-    json_object_put(json);
+
+-  /* Switch event_fd to non-blocking before adding to GLib main loop */
+-  flags = fcntl(event_fd, F_GETFL, 0);
+-  if(flags >= 0)
+-    fcntl(event_fd, F_SETFL, flags | O_NONBLOCK);
++  wf_ws_health("disconnected");
 +  delay = reconnect_delay_ms;
 +  reconnect_delay_ms = MIN(reconnect_delay_ms * 2, WF_WS_RECONNECT_MAX_MS);
 +  reconnect_timer_id = g_timeout_add(delay, wf_ws_reconnect_cb, NULL);
 +}
-+
+
+-  event_chan = g_io_channel_unix_new(event_fd);
+-  event_watch_id = g_io_add_watch(event_chan,
+-      G_IO_IN | G_IO_HUP | G_IO_ERR, wf_ws_event_cb, NULL);
 +void wayfire_workspaces_init ( void )
 +{
 +  if(!foreign_toplevel_is_active() || workspace_api_check())
 +    return;
 +
-+  wf_sock_path = wf_ws_find_socket();
-+  if(!wf_sock_path)
-+    return;
-+
 +  workspace_api_register(&wf_ws_workspace_api);
 +  if(!input_api_check())
 +    input_api_register(&wf_ws_input_api);
-+
+
 +  wf_ws_initialized = TRUE;
    wintree_listener_register(&wf_ws_window_listener, NULL);
    wf_ws_reload_names_if_needed(TRUE);
@@ -625,11 +1149,7 @@
 -  wf_ws_apply_to_wintree();
 -  wf_ws_notify_change();
 +
-+  if(!wf_ws_connect_event_socket(FALSE))
-+  {
-+    g_warning("wayfire-ws: initial IPC event connection failed, scheduling reconnect");
-+    wf_ws_schedule_reconnect();
-+  }
++  wf_ws_connect_event_socket();
  }
- 
+
  GArray *wayfire_preview_views ( void )

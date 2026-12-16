@@ -2,7 +2,7 @@
 
 pkgname=kanso-flatpak
 pkgver=0.1.0
-pkgrel=19
+pkgrel=20
 pkgdesc='Kanso OS Native Flatpak & Flathub MIME/URI Handler, Acrylic Installer & Bundle Thumbnailer (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -26,12 +26,12 @@ makedepends=(
 )
 install='kanso-flatpak.install'
 source=('kanso-flatpak-src.tar.gz')
-sha256sums=('3ec8c10bdf158abe177d4404038ec7c784b3335d1edfeef0a601d0b63151b845')
+sha256sums=('c7b2f24e16351b7866727c789bc826cc068a069658e9145dd5e497eab3ba859f')
 
 prepare() {
   cd "${srcdir}/apps/kanso-flatpak"
   export RUSTUP_TOOLCHAIN=stable
-  find crates ../kanso-ui/src ../../configs -type f -exec touch {} +
+  find crates ../kanso-wayfire-ipc/src ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

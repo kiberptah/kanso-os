@@ -4,7 +4,6 @@ PartOf=graphical-session.target
 After=graphical-session.target
 ConditionUser=!@system
 ConditionEnvironment=WAYLAND_DISPLAY
-ConditionEnvironment=WAYFIRE_SOCKET
 ConditionFileIsExecutable=/usr/bin/kanso-settings
 StartLimitIntervalSec=60
 StartLimitBurst=5

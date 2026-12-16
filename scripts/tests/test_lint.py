@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -32,6 +33,31 @@ def _load_sync_pacman_conf():
 
 
 class TestLintGuards(unittest.TestCase):
+    def test_only_shared_client_can_issue_wayfire_watch_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lint, "REPO_ROOT", Path(tmp)):
+            apps = Path(tmp) / "apps"
+            client = apps / "kanso-wayfire-ipc/src/lib.rs"
+            app = apps / "sample/crates/sample-core/src/ipc.rs"
+            client.parent.mkdir(parents=True)
+            app.parent.mkdir(parents=True)
+            watch = 'const WATCH: &str = "window-rules/events/watch";'
+            client.write_text(watch)
+            app.write_text('/// Uses window-rules/events/watch via the shared client.\n'
+                           f'#[cfg(test)] mod server {{ {watch} }}\n'
+                           'const LIST: &str = "window-rules/list-views";\n')
+            check = lint.CHECKS["wayfire-ipc"]
+            res = lint.LintResult()
+            check(res, True)
+            self.assertEqual(res.errors, [])
+
+            with app.open("a") as source:
+                source.write('fn watch() { json!({"method": r#"window-rules/events/watch"#}); }\n')
+            with patch.object(sys, "stderr", io.StringIO()):
+                check(res, False)
+            self.assertEqual(len(res.errors), 1)
+            self.assertIn(str(app.relative_to(tmp)), res.errors[0])
+            self.assertIn("kanso-wayfire-ipc", res.errors[0])
+
     def test_require_isolation_before_nested_session_start(self) -> None:
         fixture = SCRIPTS_DIR / "tests" / "fixtures" / "session-commands.txt"
         commands = fixture.read_text(encoding="utf-8").splitlines()

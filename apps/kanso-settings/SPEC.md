@@ -95,3 +95,13 @@ fresh history when the device list returns.
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` in the Settings workspace. Run the layout test in a graphical session at 10 pt and 15 pt. Check the sidebar, all page anchors, control types, silent updates and the 820 × 560 minimum window.
 * Headless CLI verification: `kanso-settings --check`, `kanso-settings updates --check`, `kanso-settings appearance --dry-run`, `kanso-settings workspaces --dry-run`, `kanso-settings displays --dry-run`, `kanso-settings sound --dry-run`, `kanso-settings sound --diagnose --json`, `kanso-settings storage --list`, `kanso-settings storage --dry-run`, `kanso-settings language --dry-run`, and `kanso-settings time --status --dry-run` succeed with no `WAYLAND_DISPLAY` / `DISPLAY`.
 * Built package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE bleed.
+
+## Wayfire recovery
+
+The dedicated `watch-opacity` process subscribes through kanso-wayfire-ipc.
+After every acknowledged subscription it reapplies current policy to a fresh
+view list before publishing `ready` and its PID atomically in
+`$XDG_RUNTIME_DIR/kanso-opacity-watcher-wayfire.json`. A missing socket,
+lost stream or failed refresh triggers bounded retries within the same process.
+In isolation, disconnect the watcher, change the mapped views and reconnect.
+Check that opacity is restored without another focus event or process restart.

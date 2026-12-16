@@ -20,3 +20,16 @@ pub mod typography;
 pub mod updates;
 pub mod wallpaper;
 pub mod workspaces;
+
+fn wayfire_ipc_call(
+    sock_path: &std::path::Path,
+    method: &str,
+    data: Option<serde_json::Value>,
+) -> std::io::Result<serde_json::Value> {
+    kanso_wayfire_ipc::call(
+        sock_path,
+        method,
+        data.unwrap_or_else(|| serde_json::json!({})),
+        std::time::Duration::from_millis(250),
+    )
+}

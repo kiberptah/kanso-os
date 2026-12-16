@@ -9,6 +9,7 @@ Checks:
   5. icons    : Audits single-source-of-truth Kanso icon wrapper (configs/icons/theme.toml) & 100% *-symbolic coverage.
   6. scripts  : Verifies LF line endings, Bash strict headers, shellcheck, and in-memory Python syntax (no __pycache__).
   7. changes  : Validates .changes/ changelog fragment naming and non-empty content.
+  8. wayfire-ipc : Keeps Rust event subscriptions in the shared Wayfire client.
 """
 
 from __future__ import annotations
@@ -1476,8 +1477,29 @@ def check_ui(res: LintResult, _strict: bool) -> None:
         res.ok("Shared GTK foundation, component usage and documented exceptions verified")
 
 
+def check_wayfire_ipc(res: LintResult, _strict: bool) -> None:
+    """Keep the raw watch method in one crate. Recovery is tested at runtime."""
+    from ui_policy import production
+
+    apps = REPO_ROOT / "apps"
+    client = apps / "kanso-wayfire-ipc"
+    watch = "window-rules/events/watch"
+    had_error = False
+    for path in iter_repo_files(apps):
+        if path.suffix != ".rs" or path.is_relative_to(client):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if watch in text and watch in production(text):
+            res.error(f"{path.relative_to(REPO_ROOT)}: subscribe through kanso-wayfire-ipc "
+                      f"instead of calling {watch} directly")
+            had_error = True
+    if not had_error:
+        res.ok("Rust Wayfire event subscriptions use the shared client")
+
+
 CHECKS = {
     "ui": check_ui,
+    "wayfire-ipc": check_wayfire_ipc,
     "snapshot": check_snapshot,
     "deps": check_deps,
     "packages": check_packages,

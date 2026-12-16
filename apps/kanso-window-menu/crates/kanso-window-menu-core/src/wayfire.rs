@@ -1,85 +1,14 @@
 use crate::model::{detect_kanso_header, Rect, WindowMenuAction, WindowMenuTarget};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
-const IPC_IO_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Encode a JSON value into Wayfire's 4-byte little-endian length-prefixed IPC frame.
-pub fn encode_frame(payload: &Value) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(payload).map_err(|e| format!("encode JSON: {e}"))?;
-    let len = u32::try_from(body.len()).map_err(|_| "IPC payload too large".to_string())?;
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&body);
-    Ok(out)
-}
-
-/// Build the `window-rules/events/watch` subscription payload for the daemon.
-pub fn watch_events_request() -> Value {
-    json!({
-        "method": "window-rules/events/watch",
-        "data": {
-            "events": [
-                "view-show-window-menu",
-                "view-unmapped"
-            ]
-        }
-    })
-}
-
-/// Incremental non-blocking Wayfire IPC frame decoder.
-#[derive(Debug, Default)]
-pub struct FrameDecoder {
-    buf: Vec<u8>,
-}
-
-impl FrameDecoder {
-    pub fn new() -> Self {
-        Self { buf: Vec::new() }
-    }
-
-    pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    pub fn clear(&mut self) {
-        self.buf.clear();
-    }
-
-    /// Pop the next complete JSON message from the buffer, if available.
-    pub fn pop_message(&mut self) -> Result<Option<Value>, String> {
-        if self.buf.len() < 4 {
-            return Ok(None);
-        }
-
-        let len = u32::from_le_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
-        if len > MAX_FRAME_BYTES {
-            self.buf.clear();
-            return Err(format!("Wayfire IPC frame exceeds limit ({len} bytes)"));
-        }
-
-        if self.buf.len() < 4 + len {
-            return Ok(None);
-        }
-
-        let payload = self.buf[4..4 + len].to_vec();
-        self.buf.drain(..4 + len);
-        let value: Value =
-            serde_json::from_slice(&payload).map_err(|e| format!("decode Wayfire JSON: {e}"))?;
-        Ok(Some(value))
-    }
-}
+pub const MENU_EVENTS: &[&str] = &["view-show-window-menu", "view-unmapped"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WayfireEvent {
     ShowWindowMenu(WindowMenuTarget),
     ViewUnmapped { view_id: u64 },
-    Error(String),
-    Ack,
     Other,
 }
 
@@ -93,14 +22,7 @@ fn parse_rect(v: &Value) -> Option<Rect> {
 }
 
 pub fn parse_wayfire_message(msg: &Value) -> WayfireEvent {
-    if let Some(err) = msg.get("error").and_then(Value::as_str) {
-        return WayfireEvent::Error(err.to_string());
-    }
-
     let Some(event_name) = msg.get("event").and_then(Value::as_str) else {
-        if msg.get("result").and_then(Value::as_str) == Some("ok") {
-            return WayfireEvent::Ack;
-        }
         return WayfireEvent::Other;
     };
 
@@ -254,31 +176,14 @@ pub fn action_requests(target: &WindowMenuTarget, action: WindowMenuAction) -> V
 
 /// Send a single request to Wayfire IPC and return its JSON response.
 pub fn send_wayfire_request(sock_path: &Path, payload: &Value) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(sock_path)
-        .map_err(|e| format!("connect Wayfire socket {}: {e}", sock_path.display()))?;
-    let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
-
-    let frame = encode_frame(payload)?;
-    stream
-        .write_all(&frame)
-        .map_err(|e| format!("write Wayfire IPC frame: {e}"))?;
-
-    let mut header = [0u8; 4];
-    stream
-        .read_exact(&mut header)
-        .map_err(|e| format!("read Wayfire IPC header: {e}"))?;
-    let len = u32::from_le_bytes(header) as usize;
-    if len > MAX_FRAME_BYTES {
-        return Err(format!("Wayfire IPC response too large ({len} bytes)"));
-    }
-
-    let mut body = vec![0u8; len];
-    stream
-        .read_exact(&mut body)
-        .map_err(|e| format!("read Wayfire IPC body: {e}"))?;
-    let value: Value =
-        serde_json::from_slice(&body).map_err(|e| format!("parse Wayfire IPC response: {e}"))?;
+    let method = payload["method"].as_str().ok_or("missing Wayfire method")?;
+    let value = kanso_wayfire_ipc::call(
+        sock_path,
+        method,
+        payload["data"].clone(),
+        Duration::from_millis(500),
+    )
+    .map_err(|err| format!("{method}: {err}"))?;
     if let Some(err) = value.get("error").and_then(Value::as_str) {
         return Err(format!("Wayfire IPC error: {err}"));
     }
@@ -306,23 +211,31 @@ mod tests {
     fn frame_decoder_handles_partial_and_multi_frame_reads() {
         let m1 = json!({"result": "ok"});
         let m2 = json!({"event": "view-unmapped", "view": {"id": 99}});
-        let mut raw = encode_frame(&m1).unwrap();
-        raw.extend_from_slice(&encode_frame(&m2).unwrap());
-
-        let mut dec = FrameDecoder::new();
-        dec.push(&raw[..3]);
-        assert!(dec.pop_message().unwrap().is_none());
-
-        dec.push(&raw[3..]);
-        let p1 = dec.pop_message().unwrap().unwrap();
-        assert_eq!(parse_wayfire_message(&p1), WayfireEvent::Ack);
-
-        let p2 = dec.pop_message().unwrap().unwrap();
-        assert_eq!(
-            parse_wayfire_message(&p2),
-            WayfireEvent::ViewUnmapped { view_id: 99 }
-        );
-        assert!(dec.pop_message().unwrap().is_none());
+        use kanso_wayfire_ipc::{read_frame, write_frame};
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let body = serde_json::to_vec(&m1).unwrap();
+        let header = (body.len() as u32).to_le_bytes();
+        server.write_all(&header[..3]).unwrap();
+        let reader = std::thread::spawn(move || {
+            let ack = read_frame(&mut client).unwrap();
+            assert_eq!(ack, m1);
+            let event = read_frame(&mut client).unwrap();
+            assert_eq!(
+                parse_wayfire_message(&event),
+                WayfireEvent::ViewUnmapped { view_id: 99 }
+            );
+            assert_eq!(
+                read_frame(&mut client).unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+        });
+        server.write_all(&header[3..]).unwrap();
+        server.write_all(&body).unwrap();
+        write_frame(&mut server, &m2).unwrap();
+        drop(server);
+        reader.join().unwrap();
     }
 
     #[test]

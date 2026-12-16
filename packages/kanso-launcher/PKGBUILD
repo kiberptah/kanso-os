@@ -2,7 +2,7 @@
 
 pkgname=kanso-launcher
 pkgver=0.1.0
-pkgrel=71
+pkgrel=72
 pkgdesc='Kanso OS Taskbar-Attached Windows-Style Launcher (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -23,13 +23,13 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-launcher-src.tar.gz')
-sha256sums=('6ea20d27a1c04d15fd328d8ad715d4b093da9542aced6686af464755267cb691')
+sha256sums=('7047802018adac367eee960b8e3929f27d820a87d1d6af3cf986583e293e18a0')
 
 prepare() {
   cd "${srcdir}/apps/kanso-launcher"
   export RUSTUP_TOOLCHAIN=stable
   # Refresh the local crates after extracting the normalized source archive.
-  find crates ../kanso-ui/src ../../configs ../kanso-ipc/src -type f -exec touch {} +
+  find crates ../kanso-ui/src ../../configs ../kanso-ipc/src ../kanso-wayfire-ipc/src -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

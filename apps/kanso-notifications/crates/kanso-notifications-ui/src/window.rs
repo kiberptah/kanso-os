@@ -3,7 +3,6 @@ use crate::dbus::NotificationBus;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::style::{create_provider, reload_provider};
-use crate::wayfire::{query_layer_surface_cursor_pos, start_wayfire_monitor};
 use gtk::cairo::{Context, Operator, RectangleInt, Region};
 use gtk::gdk::{Cursor, Display, EventMask, Monitor, NotifyType};
 use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
@@ -33,7 +32,9 @@ use kanso_notifications_core::taskbar::{
     resolve_anchor_geometry, resolve_toast_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState,
     SurfaceRect, TaskbarEdge, TaskbarHints, ToastAnchorGeometry, WidgetAnchorHint,
 };
+use kanso_notifications_core::wayfire::{query_layer_surface_cursor_pos, watch_focus};
 use kanso_ui::{self as ui, Action, Toggle};
+use kanso_wayfire_ipc::{State, Update};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -164,7 +165,6 @@ struct DaemonState {
     widget_hint: Option<WidgetAnchorHint>,
     provider: kanso_ui::foundation::LiveStyle,
     last_center_output: Option<String>,
-    focused_output: Option<String>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
     center_scroll_max_h: i32,
     height_anim_id: Option<gtk::TickCallbackId>,
@@ -225,6 +225,7 @@ struct DaemonState {
     toast_tooltip_timer: Option<glib::SourceId>,
     toast_hover_guard_timer: Option<glib::SourceId>,
     in_toast_hover_guard: bool,
+    cursor_query_pending: bool,
     toast_timers: HashMap<u32, ToastTimerEntry>,
     toast_cards: HashMap<u32, GtkBox>,
     toast_reply_focused_ids: HashSet<u32>,
@@ -238,7 +239,6 @@ struct DaemonState {
     persist_timer: Option<glib::SourceId>,
     reload_timer: Option<glib::SourceId>,
     _monitors: Vec<FileMonitor>,
-    _wayfire_src: Option<glib::SourceId>,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -607,26 +607,6 @@ fn window_gdk_pointer_pos(window: &Window) -> Option<(f64, f64)> {
         return None;
     }
     Some((px, py))
-}
-
-/// Queries the authoritative pointer position inside `toast_window`.
-///
-/// Checks GDK's Wayland/X11 `wl_pointer` focus first (O(1), zero IPC when the pointer is
-/// already known to be elsewhere), and when GDK still claims pointer focus on `toast_window`,
-/// cross-checks Wayfire's real hardware cursor position against the mapped
-/// `kanso-notifications-toasts` layer-shell geometry so stale `wl_pointer` state can never
-/// leave a toast permanently stuck hovered/paused.
-fn toast_window_pointer_pos(toast_window: &Window) -> Option<(f64, f64)> {
-    let gdk_pos = window_gdk_pointer_pos(toast_window)?;
-    let alloc = toast_window.allocation();
-    match query_layer_surface_cursor_pos("kanso-notifications-toasts") {
-        Some(None) => None,
-        Some(Some((wx, wy))) => {
-            is_pointer_inside_card_bounds(wx, wy, 0, 0, alloc.width(), alloc.height())
-                .then_some((wx, wy))
-        }
-        None => Some(gdk_pos),
-    }
 }
 
 /// Tracks pointer crossing on a wrapping `EventBox` and toggles the `.hovered` CSS class
@@ -2058,7 +2038,7 @@ impl DaemonState {
         let output = self
             .last_center_output
             .as_deref()
-            .or(self.focused_output.as_deref());
+            .or(self.store.focused_output());
         let mon_h = active_monitor_height(output);
         let max_h = ((f64::from(mon_h) * self.config.center_max_height_ratio) as i32
             - HEADER_OVERHEAD_PX)
@@ -2374,7 +2354,7 @@ impl DaemonState {
             let effective_output = output
                 .map(str::to_owned)
                 .or_else(|| s.widget_hint.as_ref().and_then(|h| h.output.clone()))
-                .or_else(|| s.focused_output.clone());
+                .or_else(|| s.store.focused_output().map(str::to_owned));
             if layer_shell::is_supported() {
                 if effective_output != s.last_center_output {
                     let monitor = effective_output.as_deref().and_then(find_monitor_by_name);
@@ -2954,11 +2934,45 @@ fn clear_all_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
 /// like a screenshot `GtkDrawingArea` preview, expiry ring, or `GtkButton`) can never leave a
 /// toast permanently highlighted or paused on screen.
 fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
+    let mut state = state_rc.borrow_mut();
+    let Some(initial) = window_gdk_pointer_pos(&state.toast_window) else {
+        drop(state);
+        apply_toast_hover(state_rc, None);
+        return;
+    };
+    if state.cursor_query_pending {
+        return;
+    }
+    state.cursor_query_pending = true;
+    let weak = Rc::downgrade(state_rc);
+    glib::MainContext::default().spawn_local(async move {
+        let reply = gtk::gio::spawn_blocking(|| {
+            query_layer_surface_cursor_pos("kanso-notifications-toasts")
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(rc) = weak.upgrade() else { return };
+        let mut state = rc.borrow_mut();
+        state.cursor_query_pending = false;
+        // A newer GTK motion or leave supersedes any in-flight compositor reply.
+        if window_gdk_pointer_pos(&state.toast_window) != Some(initial) {
+            return;
+        }
+        let alloc = state.toast_window.allocation();
+        let pos = reply.unwrap_or(Some(initial)).filter(|&(x, y)| {
+            is_pointer_inside_card_bounds(x, y, 0, 0, alloc.width(), alloc.height())
+        });
+        drop(state);
+        apply_toast_hover(&rc, pos);
+    });
+}
+
+fn apply_toast_hover(state_rc: &Rc<RefCell<DaemonState>>, pointer_pos: Option<(f64, f64)>) {
     let (stale_ids, pointer_present) = {
         let Ok(mut s) = state_rc.try_borrow_mut() else {
             return;
         };
-        let pointer_pos = toast_window_pointer_pos(&s.toast_window);
         let mut rects: HashMap<u32, (i32, i32, i32, i32)> = HashMap::new();
         if pointer_pos.is_some() {
             for (&id, card) in &s.toast_cards {
@@ -3881,7 +3895,7 @@ fn build_notification_card(
                 let (px, py) = ev.position();
                 let pointer_left_window = rc
                     .try_borrow()
-                    .is_ok_and(|s| toast_window_pointer_pos(&s.toast_window).is_none());
+                    .is_ok_and(|s| window_gdk_pointer_pos(&s.toast_window).is_none());
                 if pointer_left_window
                     || should_treat_leave_as_exit(
                         ev.detail(),
@@ -4490,7 +4504,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
             s.store.overflow_toast_count(),
             s.toast_anchor.newest_at_bottom,
             s.config.toast_width_px,
-            s.focused_output.clone(),
+            s.store.focused_output().map(str::to_owned),
             s.config.follow_focused_monitor,
         )
     };
@@ -5467,7 +5481,6 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         widget_hint,
         provider,
         last_center_output: None,
-        focused_output: None,
         last_backdrop_input_shape: None,
         center_scroll_max_h: 640,
         height_anim_id: None,
@@ -5520,6 +5533,7 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         toast_tooltip_timer: None,
         toast_hover_guard_timer: None,
         in_toast_hover_guard: false,
+        cursor_query_pending: false,
         toast_timers: HashMap::new(),
         toast_cards: HashMap::new(),
         toast_reply_focused_ids: HashSet::new(),
@@ -5531,7 +5545,6 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         persist_timer: None,
         reload_timer: None,
         _monitors: Vec::new(),
-        _wayfire_src: None,
     }));
 
     state.borrow_mut().self_weak = Rc::downgrade(&state);
@@ -5738,7 +5751,7 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         let rc = state.clone();
         toast_window.connect_leave_notify_event(move |win, ev| {
             let (px, py) = ev.position();
-            if toast_window_pointer_pos(win).is_none()
+            if window_gdk_pointer_pos(win).is_none()
                 || should_treat_leave_as_exit(
                     ev.detail(),
                     px,
@@ -6137,22 +6150,25 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     };
     state.borrow_mut().bus = Some(bus);
 
-    // Start event-driven Wayfire IPC monitor
-    let wf_src = {
-        let weak = Rc::downgrade(&state);
-        start_wayfire_monitor(move |wf_state| {
-            let Some(rc) = weak.upgrade() else {
-                return;
-            };
+    let watch = watch_focus();
+    let weak = Rc::downgrade(&state);
+    let monitor = glib::MainContext::default().spawn_local(async move {
+        loop {
+            let update = watch.recv().await;
+            let Some(rc) = weak.upgrade() else { break };
             let mut s = rc.borrow_mut();
-            s.focused_output = wf_state.focused_output;
-            if s.store.set_fullscreen_active(wf_state.fullscreen_active) {
-                s.sync_center_header_and_banners();
+            let Some(update) = update else {
+                s.store
+                    .apply_wayfire_update(Update::State(State::Disconnected));
                 s.publish_state();
+                break;
+            };
+            if s.store.apply_wayfire_update(update) {
+                s.sync_center_header_and_banners();
             }
-        })
-    };
-    state.borrow_mut()._wayfire_src = wf_src;
+            s.publish_state();
+        }
+    });
 
     // Watch Unix IPC socket
     let listener_fd = listener.as_raw_fd();
@@ -6203,6 +6219,7 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
     });
 
     gtk::main();
+    monitor.abort();
 
     // Final synchronous flush of Active history on exit (Session Archive is dropped cleanly!)
     state.borrow_mut().hide_center_immediately();

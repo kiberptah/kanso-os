@@ -84,6 +84,7 @@ Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 ## 5. Automated Acceptance Contract
 
 * A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
+* Reuse the [Wayfire request transport](../kanso-wayfire-ipc/SPEC.md). After a dropped connection, retry a lookup or explicit focus request once. An unconfirmed close must never be replayed. The next action opens a fresh connection. An alternate home may only use its own runtime directory.
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-switcher`.
 * Headless CLI checks (`kanso-switcher check`, `kanso-switcher check --json`, `kanso-switcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.

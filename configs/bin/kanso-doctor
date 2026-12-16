@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -132,12 +133,46 @@ def ipc_status(path: Path, request: dict) -> tuple[int, dict]:
         raise ValueError("invalid IPC status response")
 
 
+def wayfire_check(name: str, state: object) -> Check:
+    # A quiet desktop can stay ready indefinitely. Only subscription changes
+    # affect this check, and none of them authorize a daemon restart.
+    if state == "ready":
+        return Check(name, "ok", "Wayfire subscription ready")
+    if state in ("connecting", "syncing"):
+        return Check(name, "warning", f"Wayfire subscription {state}")
+    if state == "disconnected":
+        return Check(name, "error", "Wayfire subscription disconnected")
+    return Check(name, "error", "Missing or invalid Wayfire subscription state")
+
+
+def wayfire_file_check(runtime: Path, unit: dict) -> Check:
+    """Read the last state transition for services without a control socket."""
+    name = unit["Id"]
+    path = runtime / (name.removesuffix(".service") + "-wayfire.json")
+    try:
+        with open(path, "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 4096:
+                raise ValueError("unexpected state file")
+            data = json.loads(src.read(4096))
+        if not isinstance(data, dict):
+            raise ValueError("unexpected state format")
+    except (OSError, ValueError, RecursionError):
+        return Check(name, "error", f"Cannot verify Wayfire subscription from {path.name}")
+    pid = data.get("pid")
+    if type(pid) is not int or pid <= 0 or str(pid) != unit.get("MainPID"):
+        return Check(name, "error", f"Stale Wayfire subscription owner in {path.name}")
+    return wayfire_check(name, data.get("state"))
+
+
 def daemon_check(runtime: Path, unit: dict) -> Check:
     name, active = unit["Id"], unit["ActiveState"]
     key = name.removeprefix("kanso-").removesuffix(".service")
     if active == "inactive" and unit.get("ConditionResult") == "no":
         return Check(name, "skip", "Unit conditions do not apply")
     if key not in IPC:
+        if active == "active" and key in {"sfwbar", "opacity-watcher"}:
+            return wayfire_file_check(runtime, unit)
         return Check(name, "ok" if active == "active" else "error", active)
     path = runtime / f"kanso-{key}.sock"
     try:
@@ -152,9 +187,12 @@ def daemon_check(runtime: Path, unit: dict) -> Check:
         return Check(name, "error", f"{active}, IPC {type(exc).__name__}", repair)
     if active != "active" or str(pid) != unit.get("MainPID"):
         return Check(name, "warning", "Responding outside its managed service")
-    if key == "window-menu" and (not isinstance(reply.get("status"), dict)
-                                 or not reply["status"].get("wayfire_connected")):
-        return Check(name, "warning", "Disconnected from Wayfire")
+    if key in {"notifications", "window-menu"}:
+        status = reply.get("state" if key == "notifications" else "status")
+        state = status.get("wayfire_state") if isinstance(status, dict) else None
+        if key == "window-menu" and state == "ready" and status.get("wayfire_connected") is not True:
+            return Check(name, "error", "Inconsistent Wayfire subscription state")
+        return wayfire_check(name, state)
     return Check(name, "ok", "Running and responding")
 
 

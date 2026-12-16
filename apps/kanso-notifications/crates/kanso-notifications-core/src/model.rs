@@ -1,5 +1,7 @@
 use crate::config::NotificationsConfig;
 use crate::markup::sanitize_notification_body;
+use crate::wayfire::Focus;
+use kanso_wayfire_ipc::{State, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -261,6 +263,10 @@ pub struct StateSnapshot {
     pub inhibited: bool,
     pub effective_dnd: bool,
     pub fullscreen_active: bool,
+    #[serde(default)]
+    pub wayfire_state: String,
+    #[serde(default)]
+    pub focused_output: Option<String>,
     pub inhibit_reasons: Vec<String>,
     pub visible_toast_count: usize,
     pub overflow_toast_count: usize,
@@ -299,7 +305,8 @@ pub struct NotificationStore {
     expanded_groups: HashSet<String>,
     center_visible: bool,
     dnd: bool,
-    fullscreen_active: bool,
+    wayfire_state: State,
+    focus: Focus,
     inhibitors: BTreeMap<String, InhibitorInfo>,
     config: NotificationsConfig,
 }
@@ -326,7 +333,8 @@ impl NotificationStore {
             expanded_groups: HashSet::new(),
             center_visible: false,
             dnd: false,
-            fullscreen_active: false,
+            wayfire_state: State::Connecting,
+            focus: Focus::default(),
             inhibitors: BTreeMap::new(),
             config: config.sanitized(),
         }
@@ -477,12 +485,23 @@ impl NotificationStore {
         self.dnd
     }
 
-    pub fn set_fullscreen_active(&mut self, active: bool) -> bool {
-        if self.fullscreen_active == active {
-            return false;
+    pub fn focused_output(&self) -> Option<&str> {
+        self.focus.output.as_deref()
+    }
+
+    /// Keep the last known fullscreen inhibitor during recovery. Replace the
+    /// entire view set before advertising a restored connection.
+    pub fn apply_wayfire_update(&mut self, update: Update<Focus>) -> bool {
+        let previous = self.focus.fullscreen_active();
+        match update {
+            Update::State(state) => self.wayfire_state = state,
+            Update::Ready(focus) => {
+                self.focus = focus;
+                self.wayfire_state = State::Ready;
+            }
+            Update::Event(event) => self.focus.apply_event(&event),
         }
-        self.fullscreen_active = active;
-        true
+        self.focus.fullscreen_active() != previous
     }
 
     pub fn inhibit(&mut self, id: &str, reason: &str) {
@@ -544,7 +563,7 @@ impl NotificationStore {
                 reasons.push(info.reason.clone());
             }
         }
-        if self.fullscreen_active && self.config.auto_dnd_fullscreen {
+        if self.focus.fullscreen_active() && self.config.auto_dnd_fullscreen {
             reasons.push("Fullscreen app".to_string());
         }
         reasons
@@ -1434,7 +1453,9 @@ impl NotificationStore {
             dnd: self.dnd,
             inhibited,
             effective_dnd: self.dnd || inhibited,
-            fullscreen_active: self.fullscreen_active,
+            fullscreen_active: self.focus.fullscreen_active(),
+            wayfire_state: self.wayfire_state.as_str().to_owned(),
+            focused_output: self.focus.output.clone(),
             inhibit_reasons,
             visible_toast_count: self.visible_toast_ids().len(),
             overflow_toast_count: self.overflow_toast_count(),
@@ -1650,7 +1671,12 @@ mod tests {
     #[test]
     fn fullscreen_auto_dnd_and_grouping_work_cleanly() {
         let mut store = NotificationStore::new(NotificationsConfig::default());
-        store.set_fullscreen_active(true);
+        let fullscreen = Focus::from_snapshot(
+            &serde_json::json!([{"id":1, "mapped":true, "fullscreen":true, "type":"toplevel"}]),
+            &serde_json::json!({"info":{"name":"DP-1"}}),
+        )
+        .unwrap();
+        assert!(store.apply_wayfire_update(Update::Ready(fullscreen)));
         let n1 = store.notify(sample_incoming("Telegram", "Msg 1", Urgency::Normal), 1_000);
         let n2 = store.notify(sample_incoming("Telegram", "Msg 2", Urgency::Normal), 2_000);
         let n3 = store.notify(sample_incoming("Firefox", "Done", Urgency::Normal), 3_000);
@@ -1667,6 +1693,15 @@ mod tests {
         assert!(!groups[1].expanded);
         assert!(store.toggle_group_expanded(&groups[1].group_key));
         assert!(store.build_center_groups()[1].expanded);
+
+        store.apply_wayfire_update(Update::State(State::Disconnected));
+        assert!(store.state_snapshot().effective_dnd);
+        assert_eq!(store.state_snapshot().wayfire_state, "disconnected");
+        assert!(store.apply_wayfire_update(Update::Ready(Focus::default())));
+        let snap = store.state_snapshot();
+        assert_eq!(snap.wayfire_state, "ready");
+        assert!(!snap.effective_dnd);
+        assert_eq!(snap.focused_output, None);
     }
 
     #[test]

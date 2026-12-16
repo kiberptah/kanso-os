@@ -13,9 +13,11 @@ fi
 # carries just the library sources, never the gallery or visual baselines.
 sources=("apps/$name"/{Cargo.toml,Cargo.lock,SPEC.md,crates} apps/kanso-ui/{Cargo.toml,src}
          configs/skel/.config/kanso/{tokens-dark,tokens-light,typography,extruded,geometry}.css)
-if grep -Eq '^[[:space:]]*kanso-ipc(\.[a-z_]+)?[[:space:]]*=' "$root/apps/$name"/crates/*/Cargo.toml; then
-    sources+=(apps/kanso-ipc/{Cargo.toml,src})
-fi
+for library in kanso-ipc kanso-wayfire-ipc; do
+    if grep -Eq "^[[:space:]]*${library}"'(\.[a-z_]+)?[[:space:]]*=' "$root/apps/$name"/crates/*/Cargo.toml; then
+        sources+=("apps/$library"/{Cargo.toml,src})
+    fi
+done
 case "$name" in
     kanso-settings) sources+=(apps/kanso-settings/{kanso-settings,kanso-bluetooth}.desktop) ;;
     kanso-studio) sources+=(apps/kanso-studio/kanso-studio.{desktop,svg}) ;;

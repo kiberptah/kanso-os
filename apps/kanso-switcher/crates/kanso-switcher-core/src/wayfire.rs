@@ -1,11 +1,12 @@
 use crate::config::WorkspaceFilter;
 use crate::model::{WindowEntry, WindowGeometry};
 use crate::paths::KansoSwitcherPaths;
+use kanso_wayfire_ipc as wayfire;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,64 +32,34 @@ pub struct WayfireIpc {
 
 impl WayfireIpc {
     pub fn connect(socket_path: &Path) -> Result<Self, String> {
-        let stream = UnixStream::connect(socket_path).map_err(|e| {
+        let stream = wayfire::connect(socket_path, Duration::from_millis(200)).map_err(|e| {
             format!(
                 "failed to connect to Wayfire IPC {}: {e}",
                 socket_path.display()
             )
         })?;
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
         Ok(Self { stream })
     }
 
-    pub fn call(&mut self, method: &str, data: Value) -> Result<Value, String> {
-        let payload = serde_json::to_vec(&json!({
-            "method": method,
-            "data": data,
-        }))
-        .map_err(|e| format!("failed to encode Wayfire IPC call {method}: {e}"))?;
-
-        let len_bytes = (payload.len() as u32).to_le_bytes();
-        self.stream
-            .write_all(&len_bytes)
-            .and_then(|()| self.stream.write_all(&payload))
-            .map_err(|e| format!("failed to write Wayfire IPC call {method}: {e}"))?;
-
-        let mut header = [0u8; 4];
-        self.stream
-            .read_exact(&mut header)
-            .map_err(|e| format!("failed to read Wayfire IPC response header for {method}: {e}"))?;
-        let resp_len = u32::from_le_bytes(header) as usize;
-        if resp_len > 16 * 1024 * 1024 {
-            return Err(format!("Wayfire IPC response too large ({resp_len} bytes)"));
-        }
-
-        let mut buf = vec![0u8; resp_len];
-        self.stream
-            .read_exact(&mut buf)
-            .map_err(|e| format!("failed to read Wayfire IPC response body for {method}: {e}"))?;
-
-        serde_json::from_slice::<Value>(&buf)
-            .map_err(|e| format!("failed to decode Wayfire IPC response JSON for {method}: {e}"))
+    pub fn call(&mut self, method: &str, data: Value) -> io::Result<Value> {
+        wayfire::request(&mut self.stream, method, data)
     }
 
     pub fn query_windows(
         &mut self,
         filter: WorkspaceFilter,
         include_minimized: bool,
-    ) -> Result<(Option<OutputInfo>, Vec<WindowEntry>), String> {
-        let focused_val = self.call("window-rules/get-focused-output", json!({})).ok();
-        let outputs_val = if filter == WorkspaceFilter::Current {
-            self.call("window-rules/list-outputs", json!({})).ok()
+    ) -> io::Result<(Option<OutputInfo>, Vec<WindowEntry>)> {
+        // Missing output metadata is allowed. A lost frame invalidates the
+        // stream, since a late response could belong to the previous request.
+        let focused =
+            parse_focused_output(&self.call("window-rules/get-focused-output", json!({}))?);
+        let outputs = if filter == WorkspaceFilter::Current {
+            parse_outputs(&self.call("window-rules/list-outputs", json!({}))?)
         } else {
-            None
+            Vec::new()
         };
         let views_val = self.call("window-rules/list-views", json!({}))?;
-
-        let focused = focused_val.as_ref().and_then(parse_focused_output);
-        let outputs = outputs_val.as_ref().map(parse_outputs).unwrap_or_default();
-
         let windows = filter_and_sort_views(
             &views_val,
             focused.as_ref(),
@@ -99,31 +70,28 @@ impl WayfireIpc {
         Ok((focused, windows))
     }
 
-    pub fn activate_window(&mut self, view_id: i64, was_minimized: bool) -> Result<(), String> {
+    fn request_focus(&mut self, view_id: i64, was_minimized: bool) -> io::Result<Value> {
         if was_minimized {
-            let _ = self.call(
+            self.call(
                 "wm-actions/set-minimized",
                 json!({ "id": view_id, "state": false }),
-            );
+            )?;
         }
-        let resp = self.call("window-rules/focus-view", json!({ "id": view_id }))?;
-        if let Some(err) = resp.get("error").and_then(Value::as_str) {
-            return Err(format!("window-rules/focus-view({view_id}) failed: {err}"));
-        }
-        Ok(())
+        self.call("window-rules/focus-view", json!({ "id": view_id }))
     }
 
     pub fn close_window(&mut self, view_id: i64) -> Result<CloseWindowOutcome, String> {
-        let resp = self.call("window-rules/close-view", json!({ "id": view_id }))?;
+        let resp = self
+            .call("window-rules/close-view", json!({ "id": view_id }))
+            .map_err(|e| format!("window-rules/close-view({view_id}) unconfirmed: {e}"))?;
         parse_close_view_response(view_id, &resp)
     }
 }
 
-/// Persistent, auto-reconnecting Wayfire IPC client that caches the resolved
-/// socket path and reuses a single live `UnixStream` across opens/commits/closes.
+/// Keep a warm stream for fast switching. Resolve the current display's
+/// socket again each time a fresh connection is needed.
 #[derive(Default)]
 pub struct WayfireIpcClient {
-    socket_path: Option<PathBuf>,
     conn: Option<WayfireIpc>,
 }
 
@@ -133,32 +101,36 @@ impl WayfireIpcClient {
     }
 
     pub fn warm_connect(&mut self, paths: &KansoSwitcherPaths) {
-        let _ = self.ensure_connected(paths, false);
+        let _ = self.ensure_connected(paths);
     }
 
-    fn ensure_connected(
-        &mut self,
-        paths: &KansoSwitcherPaths,
-        force_rediscover: bool,
-    ) -> Result<&mut WayfireIpc, String> {
-        if force_rediscover {
-            self.conn = None;
-            self.socket_path = None;
-        }
+    fn ensure_connected(&mut self, paths: &KansoSwitcherPaths) -> Result<&mut WayfireIpc, String> {
         if self.conn.is_none() {
-            let sock = match self.socket_path.clone() {
-                Some(p) if p.exists() => p,
-                _ => {
-                    let resolved = paths
-                        .wayfire_socket()
-                        .ok_or_else(|| "Wayfire IPC socket not found".to_string())?;
-                    self.socket_path = Some(resolved.clone());
-                    resolved
-                }
-            };
-            self.conn = Some(WayfireIpc::connect(&sock)?);
+            let path = paths
+                .wayfire_socket()
+                .ok_or_else(|| "Wayfire IPC socket not found".to_string())?;
+            self.conn = Some(WayfireIpc::connect(&path)?);
         }
         Ok(self.conn.as_mut().expect("connection established"))
+    }
+
+    // Only repeat lookups and explicit focus targets on a broken cached
+    // connection. A compositor rejection is a valid response, never a retry.
+    fn idempotent<T>(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+        request: impl Fn(&mut WayfireIpc) -> io::Result<T>,
+    ) -> Result<T, String> {
+        if let Some(conn) = &mut self.conn {
+            if let Ok(value) = request(conn) {
+                return Ok(value);
+            }
+            self.conn = None;
+        }
+        request(self.ensure_connected(paths)?).map_err(|err| {
+            self.conn = None;
+            format!("Wayfire IPC request failed: {err}")
+        })
     }
 
     pub fn query_windows(
@@ -167,21 +139,7 @@ impl WayfireIpcClient {
         filter: WorkspaceFilter,
         include_minimized: bool,
     ) -> Result<(Option<OutputInfo>, Vec<WindowEntry>), String> {
-        let had_existing = self.conn.is_some();
-        match self
-            .ensure_connected(paths, false)
-            .and_then(|ipc| ipc.query_windows(filter, include_minimized))
-        {
-            Ok(res) => Ok(res),
-            Err(_) if had_existing => self
-                .ensure_connected(paths, true)
-                .and_then(|ipc| ipc.query_windows(filter, include_minimized)),
-            Err(err) => {
-                self.conn = None;
-                self.socket_path = None;
-                Err(err)
-            }
-        }
+        self.idempotent(paths, |ipc| ipc.query_windows(filter, include_minimized))
     }
 
     pub fn activate_window(
@@ -190,23 +148,11 @@ impl WayfireIpcClient {
         view_id: i64,
         was_minimized: bool,
     ) -> Result<(), String> {
-        let had_existing = self.conn.is_some();
-        match self
-            .ensure_connected(paths, false)
-            .and_then(|ipc| ipc.activate_window(view_id, was_minimized))
-        {
-            Ok(()) => Ok(()),
-            Err(err) if had_existing && is_transport_error(&err) => self
-                .ensure_connected(paths, true)
-                .and_then(|ipc| ipc.activate_window(view_id, was_minimized)),
-            Err(err) => {
-                if is_transport_error(&err) {
-                    self.conn = None;
-                    self.socket_path = None;
-                }
-                Err(err)
-            }
+        let resp = self.idempotent(paths, |ipc| ipc.request_focus(view_id, was_minimized))?;
+        if let Some(err) = resp.get("error").and_then(Value::as_str) {
+            return Err(format!("window-rules/focus-view({view_id}) failed: {err}"));
         }
+        Ok(())
     }
 
     pub fn close_window(
@@ -214,30 +160,13 @@ impl WayfireIpcClient {
         paths: &KansoSwitcherPaths,
         view_id: i64,
     ) -> Result<CloseWindowOutcome, String> {
-        let had_existing = self.conn.is_some();
-        match self
-            .ensure_connected(paths, false)
-            .and_then(|ipc| ipc.close_window(view_id))
-        {
-            Ok(outcome) => Ok(outcome),
-            Err(err) if had_existing && is_transport_error(&err) => self
-                .ensure_connected(paths, true)
-                .and_then(|ipc| ipc.close_window(view_id)),
-            Err(err) => {
-                if is_transport_error(&err) {
-                    self.conn = None;
-                    self.socket_path = None;
-                }
-                Err(err)
-            }
+        // Even if its reply was lost, a close may already have reached the app.
+        let outcome = self.ensure_connected(paths)?.close_window(view_id);
+        if outcome.is_err() {
+            self.conn = None;
         }
+        outcome
     }
-}
-
-fn is_transport_error(err: &str) -> bool {
-    err.starts_with("failed to connect to Wayfire IPC")
-        || err.starts_with("failed to write Wayfire IPC")
-        || err.starts_with("failed to read Wayfire IPC")
 }
 
 pub fn parse_close_view_response(view_id: i64, resp: &Value) -> Result<CloseWindowOutcome, String> {
@@ -246,6 +175,9 @@ pub fn parse_close_view_response(view_id: i64, resp: &Value) -> Result<CloseWind
             return Ok(CloseWindowOutcome::AlreadyGone);
         }
         return Err(format!("window-rules/close-view({view_id}) failed: {err}"));
+    }
+    if resp["result"] != "ok" {
+        return Err(format!("window-rules/close-view({view_id}) unconfirmed"));
     }
     Ok(CloseWindowOutcome::Closed)
 }
@@ -456,6 +388,7 @@ fn parse_geometry(val: Option<&Value>) -> Option<WindowGeometry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
     fn sample_outputs() -> Vec<OutputInfo> {
         vec![OutputInfo {
@@ -579,6 +512,7 @@ mod tests {
         let err = parse_close_view_response(42, &json!({ "error": "permission denied" }))
             .expect_err("unexpected IPC error should fail");
         assert!(err.contains("window-rules/close-view(42)"));
+        assert!(parse_close_view_response(42, &json!({})).is_err());
     }
 
     #[test]
@@ -633,6 +567,7 @@ mod tests {
         let paths = KansoSwitcherPaths::new(Some(home.clone()));
         let rt_dir = paths.socket_path().parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&rt_dir).unwrap();
+        assert!(paths.wayfire_socket().is_none());
         let sock_path = rt_dir.join("wayfire-t-1.socket");
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).unwrap();
@@ -673,15 +608,32 @@ mod tests {
                     .write_all(&(resp.len() as u32).to_le_bytes())
                     .unwrap();
                 stream.write_all(&resp).unwrap();
+
+                // Drop the reply after accepting a close. Retrying it can
+                // dismiss a save prompt that the first request opened.
+                let close = wayfire::read_frame(&mut stream).unwrap();
+                assert_eq!(close["method"], "window-rules/close-view");
+                assert_eq!(close["data"]["id"], 13);
             }
+            let (mut stream, _) = listener.accept().unwrap();
+            let next = wayfire::read_frame(&mut stream).unwrap();
+            assert_eq!(next["method"], "window-rules/close-view");
+            assert_eq!(next["data"]["id"], 14);
+            wayfire::write_frame(&mut stream, &json!({"result":"ok"})).unwrap();
         });
 
         let mut client = WayfireIpcClient::new();
-        client.socket_path = Some(sock_path.clone());
+        client.warm_connect(&paths);
+        assert!(client.conn.is_some());
         client.activate_window(&paths, 10, false).unwrap();
         client.activate_window(&paths, 11, false).unwrap();
         // Server closed conn 1; client should seamlessly reconnect and succeed.
         client.activate_window(&paths, 12, false).unwrap();
+        assert!(client.close_window(&paths, 13).is_err());
+        assert_eq!(
+            client.close_window(&paths, 14),
+            Ok(CloseWindowOutcome::Closed)
+        );
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);

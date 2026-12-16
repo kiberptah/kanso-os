@@ -1,0 +1,14 @@
+[package]
+name = "kanso-wayfire-ipc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Headless Wayfire requests and recoverable event subscriptions for Kanso OS"
+
+[dependencies]
+async-channel = "2"
+serde_json = "1"
+socket2 = "0.6"
+
+[dev-dependencies]
+tempfile = "3"

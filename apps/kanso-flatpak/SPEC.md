@@ -71,3 +71,8 @@ for removal and data deletion starts unchecked. Run
 `confirmation_roles_match_the_default_action` in an isolated GTK session to
 check that the highlighted action matches the default for install, launch,
 update and repository previews.
+
+While a dialog is open, its Wayfire subscription recovers automatically and
+takes a fresh view snapshot on each connection. A dialog moved while offline
+keeps its new center during the next resize. Missing IPC must leave GTK
+responsive, and closing the dialog releases its watcher and command worker.

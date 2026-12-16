@@ -16,6 +16,21 @@ filesystems. The document check compares the D-Bus reply to the current
 runtime directory, the kernel mount table and the device of the accessible
 `by-app` directory. A successful D-Bus reply alone cannot prove readiness.
 
+For the taskbar, opacity watcher, notifications and window menu, the doctor
+also checks the Wayfire subscription. `connecting` and `syncing` produce
+warnings. `ready` means the watch was acknowledged and the subscriber
+finished restoring state. A disconnected subscription, missing state or
+stale owner produces an error. Subscribers retry automatically. These
+diagnostics never trigger a service restart, even with `--fix`.
+
+The doctor reads `state.wayfire_state` from the notifications status reply
+and `status.wayfire_state` from the window menu. The taskbar and opacity
+watcher publish `kanso-sfwbar-wayfire.json` and
+`kanso-opacity-watcher-wayfire.json` in `$XDG_RUNTIME_DIR`. Each file
+contains the process ID (`pid`) and subscription `state`. The process ID
+must match the service's `MainPID`. These files change on transitions,
+so a long period without desktop activity never expires a healthy watch.
+
 `kanso-doctor --fix` rechecks failures before making a single repair attempt,
 then verifies the result. It can restart the launcher, volume popup, window
 menu or switcher for a missing or refused socket. A portal that answers
@@ -82,3 +97,14 @@ launcher regression uses a headless Wayfire display, a private notification
 service and a stand-in for the systemd user manager. It verifies the real
 CLI and GTK daemon, working directory, action dispatch, socket ownership,
 stderr forwarding and notification content.
+
+## Exercise Wayfire recovery
+
+Run `make test-wayfire-ipc` with the patched Wayfire and sfwbar installed.
+To check a staged taskbar before installation, pass `SFWBAR=/path/to/sfwbar`.
+The target runs the [headless client tests](../apps/kanso-wayfire-ipc/SPEC.md),
+then tests the four Rust subscribers against a controlled endpoint. It also
+runs the real taskbar under headless Wayfire, switches layouts, interrupts
+the event stream and verifies ordered delivery to a paused subscriber.
+Each desktop test uses a disposable session. Run these checks when changing
+the shared protocol, a subscriber or the compositor's IPC handling.

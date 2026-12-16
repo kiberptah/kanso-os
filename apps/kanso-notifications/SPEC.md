@@ -33,7 +33,8 @@
      * **Right-click AND Middle-click (unified):** Perform the exact same **Archive** action across both floating toasts and Active Center cards/groups (and emit `NotificationClosed(Dismissed)` for live items). Inside the Session Archive view itself, Right-click and Middle-click are safe no-ops so permanent deletion always requires explicit `✕` or **Delete All**.
    * **Inline Reply on Toasts:** Clicking a reply input switches the toast window's `gtk-layer-shell` keyboard mode to `ON_DEMAND` (and pauses expiry) without stealing focus on arrival; submitting emits `NotificationReplied(id, text)` and restores `KeyboardMode::None`.
 5. **Fullscreen & Screen-Share Auto-DND (Inhibitors):**
-   * Event-driven Wayfire IPC monitor (`window-rules/events/watch`) detects mapped fullscreen toplevel views and automatically pauses non-critical popups while fullscreen (routing them quietly into the Center and updating the taskbar indicator), and tracks the currently focused output for multi-monitor toast placement.
+   * The [shared Wayfire watcher](../kanso-wayfire-ipc/SPEC.md) detects mapped fullscreen toplevel views and automatically pauses non-critical popups while fullscreen (routing them quietly into the Center and updating the taskbar indicator), and tracks the currently focused output for multi-monitor toast placement.
+   * On connection loss the last fullscreen inhibitor stays in effect until a replacement snapshot arrives. Each subscription must be acknowledged before reading mapped views and the focused output. The daemon publishes `wayfire_state = ready` only after applying both replies. The GTK thread handles neither handshake nor cursor socket I/O.
    * Reference-counted inhibitor IPC (`kanso-notifications inhibit --id screen-share --reason "Screen sharing"` / `uninhibit --id screen-share`) wired directly to `xdg-desktop-portal-wlr`'s `exec_before` / `exec_after` hooks suppresses popups automatically while screen-sharing, with a one-click **Resume** override inside the Notification Center.
 6. **Minimal Taskbar Indicator (`sfwbar`):**
    * Atomically publishes live state to `$XDG_RUNTIME_DIR/kanso-notifications-state.json` (plus NDJSON `watch` stream) with zero polling.
@@ -61,7 +62,7 @@
 | `kanso-notifications uninhibit --id <id> [--all]` | Release a popup inhibitor (or force-release all refs with `--all`). |
 | `kanso-notifications clear-inhibitors` | Clear all active manual/external inhibitors. |
 | `kanso-notifications reload` | Live-reload config, Acrylic CSS tokens, typography, and taskbar anchor geometry. |
-| `kanso-notifications status [--json]` | Report daemon reachability, visibility, unread/total/archive counts, DND, and active inhibitors. |
+| `kanso-notifications status [--json]` | Report daemon reachability, visibility, unread/total/archive counts, DND, active inhibitors, `wayfire_state` and `focused_output`. |
 | `kanso-notifications list [--json]` | Dump active notifications and grouped summary from the running daemon. |
 | `kanso-notifications watch [--json]` | Stream event-driven NDJSON state updates until disconnected (zero polling). |
 | `kanso-notifications check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, paths, theme mode, markup sanitizer, and taskbar/toast anchor geometry. |
@@ -81,6 +82,7 @@
 
 ## 4. Automated Acceptance Contract
 
+* `python3 scripts/test-wayfire-daemons.py` starts the daemon before the compositor socket appears, changes fullscreen state during synchronization, drops the connection, then verifies a replacement snapshot and subsequent events in an isolated session.
 * A duplicate daemon must leave the live IPC socket intact. A new owner may reclaim a refused socket after a crash. See [kanso-ipc](../kanso-ipc/SPEC.md).
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-notifications`.

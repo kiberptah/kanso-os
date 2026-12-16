@@ -3,7 +3,6 @@ mod dbus;
 mod extrude;
 mod layer_shell;
 mod style;
-mod wayfire;
 mod window;
 
 use clap::Parser;
