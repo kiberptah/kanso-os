@@ -52,21 +52,31 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
         ):
             self.assertIn(symbol, smooth_text)
 
-    def test_gtk3_css_styles_non_overlapping_arrows_and_protruding_tabs(self) -> None:
+    def test_gtk3_css_styles_non_overlapping_arrows_and_kanso_ui_tabs(self) -> None:
         css = GTK3_CSS.read_text(encoding="utf-8")
         self.assertNotIn(".kanso-thunar-titlebar", css)
         for snippet in (
+            ".thunar .sidebar,\n.thunar .sidebar:backdrop,\n.thunar .shortcuts-pane,\n.thunar .shortcuts-pane:backdrop {",
+            "border-top-width: 0;",
+            ".thunar .standard-view:not(:drop(active)) {",
+            "border-top-color: @kanso_border;",
+            ".thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {",
             ".thunar .kanso-pane-tab-bar {",
             "padding: 3px 4px 0 4px;",
-            "border-bottom: 1px solid @kanso_border;",
-            ".thunar .kanso-pane-tab {",
-            "min-height: 27px;",
-            "min-width: 112px;",
             "border-bottom: none;",
-            "border-radius: 8px 8px 0 0;",
+            "box-shadow: inset 0 -1px @kanso_border;",
+            ".thunar .kanso-pane-tab {",
+            "min-height: 30px;",
+            "min-width: 112px;",
+            "border: none;",
+            "border-radius: 10px 10px 0 0;",
             "transition: none;",
             ".thunar .kanso-pane-tab.active {",
-            "background-color: @kanso_tab_selected;",
+            "background-color: @kanso_accent_subtle;",
+            "box-shadow: inset 0 -2px @kanso_accent;",
+            ".thunar .kanso-pane-tab.active:backdrop {",
+            "background-color: @kanso_control_bg;",
+            "box-shadow: inset 0 -2px @kanso_accent_edge;",
             ".thunar .kanso-pane-tab.dragging,",
             ".thunar .kanso-pane-tab.active.dragging {",
             ".thunar button.kanso-pane-tab-arrow,",
@@ -75,6 +85,9 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             "margin-right: 4px;",
             ".thunar button.kanso-pane-tab-arrow-next {",
             "margin-left: 4px;",
+            ".thunar toolbar entry,",
+            "background-color: @kanso_bg_recessed;",
+            "box-shadow: inset 0 2px 3px @kanso_field_shadow, inset 0 -1px @kanso_top_bevel;",
         ):
             self.assertIn(snippet, css)
 

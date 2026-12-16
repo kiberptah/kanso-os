@@ -361,11 +361,25 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn(".thunar .shortcuts-pane treeview.view:hover:not(:drop(active))", gtk3_css)
         self.assertIn("border-bottom: 1px solid transparent;", gtk3_css)
         self.assertIn("background-clip: padding-box;", gtk3_css)
-        # Native Thunar per-pane notebook tabs stay compact and protrude from the bottom separator
+        # Thunar Places/Tree sidebar omits its top horizontal border while keeping the file view's separate top line
+        self.assertIn(".thunar .shortcuts-pane:backdrop {", gtk3_css)
+        self.assertIn("border-top-width: 0;", gtk3_css)
+        self.assertIn(".thunar .standard-view:not(:drop(active)) {", gtk3_css)
+        self.assertIn(".thunar .kanso-pane-tab-bar + notebook .standard-view:not(:drop(active)) {", gtk3_css)
+        # Thunar tabs match global Kanso UI flat-tint + 2px accent-underline tab style
+        self.assertIn("notebook > header.top {", gtk3_css)
         self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
-        self.assertIn("min-height: 27px;", gtk3_css)
-        self.assertIn("border-radius: 8px 8px 0 0;", gtk3_css)
+        self.assertIn("min-height: 30px;", gtk3_css)
+        self.assertIn("border-radius: 10px 10px 0 0;", gtk3_css)
+        self.assertIn("background-color: @kanso_accent_subtle;", gtk3_css)
+        self.assertIn("box-shadow: inset 0 -2px @kanso_accent;", gtk3_css)
         self.assertIn(".thunar notebook > header > tabs > tab button.flat {", gtk3_css)
+        # Thunar edited path / toolbar entry matches Kanso UI recessed .ku-entry text field style
+        self.assertIn(".thunar toolbar entry,", gtk3_css)
+        self.assertIn(".thunar toolbar entry:focus,", gtk3_css)
+        self.assertIn("background-color: @kanso_bg_recessed;", gtk3_css)
+        self.assertIn("box-shadow: inset 0 2px 3px @kanso_field_shadow, inset 0 -1px @kanso_top_bevel;", gtk3_css)
+        self.assertIn(".thunar toolbar entry selection,", gtk3_css)
 
         # Patched Thunar keeps per-folder highlight colors enabled while obeying the 1px CSS gap and translucent selection
         thunar_xml = (SKEL_DIR / ".config" / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml").read_text(
