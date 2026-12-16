@@ -1,0 +1,3 @@
+- **kanso-desktop-config (`0.1.0-207`), wayfire (`0.11.0-1.81`):** Harden stale document-mount notifications:
+  - Make hover-export commit and notification-eligibility check atomic under `hover_grant_session_t::commit_on_drop_ex()` so an export completing right at drop time can never suppress the warning.
+  - Record Wayfire's 60-second cooldown and `kanso-doctor --notify-stale-flatpaks` delivery status only when D-Bus notification delivery succeeds, fix out-of-order timestamp suppression in `stale_mount_notify_limiter_t`, move Wayfire stale-mount checks to a dedicated bounded single-worker queue independent of file-transfer relays, and simplify user-facing notification copy.

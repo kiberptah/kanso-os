@@ -15,10 +15,10 @@ index 26547b84..99a0e810 100644
  wlroots_base_version = '0.20'
 diff --git a/src/core/seat/portal-dnd.cpp b/src/core/seat/portal-dnd.cpp
 new file mode 100644
-index 00000000..b8514a45
+index 00000000..a57796c9
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.cpp
-@@ -0,0 +1,2345 @@
+@@ -0,0 +1,2365 @@
 +#include "portal-dnd.hpp"
 +
 +#include <atomic>
@@ -72,6 +72,7 @@ index 00000000..b8514a45
 +
 +std::atomic<int> g_active_relays{0};
 +stale_mount_notify_limiter_t g_stale_notify_limiter;
++stale_mount_notify_queue_t g_stale_notify_queue;
 +
 +struct receive_logger_state_t
 +{
@@ -917,13 +918,13 @@ index 00000000..b8514a45
 +    return *host_dev;
 +}
 +
-+void send_stale_mount_notification_sync(
++bool send_stale_mount_notification_sync(
 +    sd_bus *bus,
 +    const stale_mount_notification_spec_t& spec)
 +{
 +    if (!bus)
 +    {
-+        return;
++        return false;
 +    }
 +
 +    sd_bus_message *call  = nullptr;
@@ -1036,14 +1037,17 @@ index 00000000..b8514a45
 +        r = sd_bus_message_append_basic(call, 'i', &expire_timeout_ms);
 +    }
 +
++    bool delivered = false;
 +    if (r >= 0)
 +    {
-+        sd_bus_call(bus, call, NOTIFY_DBUS_TIMEOUT_USEC, &error, &reply);
++        const int call_rc = sd_bus_call(bus, call, NOTIFY_DBUS_TIMEOUT_USEC, &error, &reply);
++        delivered = (call_rc >= 0) && !sd_bus_error_is_set(&error);
 +    }
 +
 +    sd_bus_error_free(&error);
 +    sd_bus_message_unref(call);
 +    sd_bus_message_unref(reply);
++    return delivered;
 +}
 +#endif
 +
@@ -1100,7 +1104,7 @@ index 00000000..b8514a45
 +        ") has an outdated /run/flatpak/doc mount (", *sandbox_dev, " != ", host_dev,
 +        "); quit and reopen the app to restore file transfers");
 +
-+    if (!g_stale_notify_limiter.should_notify(
++    if (g_stale_notify_limiter.is_in_cooldown(
 +        static_cast<int64_t>(target_pid), target_app_id, monotonic_now_ms(),
 +        STALE_NOTIFY_COOLDOWN_MS))
 +    {
@@ -1124,26 +1128,42 @@ index 00000000..b8514a45
 +
 +    const std::string display_name = resolve_flatpak_display_name(target_app_id);
 +    const auto spec = build_stale_mount_notification(display_name, target_app_id);
-+    send_stale_mount_notification_sync(bus, spec);
++    if (send_stale_mount_notification_sync(bus, spec))
++    {
++        g_stale_notify_limiter.record_notified(
++            static_cast<int64_t>(target_pid), target_app_id, monotonic_now_ms(),
++            STALE_NOTIFY_COOLDOWN_MS);
++    }
++
 +    sd_bus_unref(bus);
 +#endif
 +}
 +
-+void spawn_notify_if_stale_document_mount(std::string app_id, pid_t pid)
++void enqueue_stale_mount_check(std::string app_id, pid_t pid)
 +{
-+    if (app_id.empty() || (pid <= 0))
++    if (!g_stale_notify_queue.enqueue(std::move(app_id), static_cast<int64_t>(pid)))
 +    {
 +        return;
 +    }
 +
 +    try
 +    {
-+        std::thread([app = std::move(app_id), pid] ()
++        std::thread([] ()
 +        {
-+            notify_if_stale_document_mount(app, pid);
++            sigset_t sigpipe_set;
++            sigemptyset(&sigpipe_set);
++            sigaddset(&sigpipe_set, SIGPIPE);
++            pthread_sigmask(SIG_BLOCK, &sigpipe_set, nullptr);
++
++            while (auto req = g_stale_notify_queue.pop_next())
++            {
++                notify_if_stale_document_mount(req->app_id, static_cast<pid_t>(req->pid));
++            }
 +        }).detach();
 +    } catch (...)
-+    {}
++    {
++        g_stale_notify_queue.mark_worker_failed_to_start();
++    }
 +}
 +
 +bool write_all_with_timeout(int fd, const char *data, std::size_t len, int timeout_ms)
@@ -1383,7 +1403,7 @@ index 00000000..b8514a45
 +        close(dst_write_fd);
 +        if (should_check_stale_mount && (target_pid > 0))
 +        {
-+            notify_if_stale_document_mount(target_app_id, target_pid);
++            enqueue_stale_mount_check(target_app_id, target_pid);
 +        }
 +
 +        return;
@@ -2244,9 +2264,9 @@ index 00000000..b8514a45
 +        {
 +            if (st->hover_session->app_id == drop_app)
 +            {
-+                notify_stale = st->hover_session->has_exported_docs();
-+                auto to_upgrade = st->hover_session->commit_on_drop();
-+                spawn_grant_write(drop_app, std::move(to_upgrade));
++                auto drop_commit = st->hover_session->commit_on_drop_ex();
++                notify_stale = drop_commit.had_exported_docs;
++                spawn_grant_write(drop_app, std::move(drop_commit.upgradable_doc_ids));
 +            } else
 +            {
 +                auto to_delete = st->hover_session->cancel_on_leave();
@@ -2258,7 +2278,7 @@ index 00000000..b8514a45
 +
 +        if (notify_stale && !drop_app.empty() && (drop_pid > 0))
 +        {
-+            spawn_notify_if_stale_document_mount(drop_app, drop_pid);
++            enqueue_stale_mount_check(drop_app, drop_pid);
 +        }
 +
 +        st->drop_app_id = std::move(drop_app);
@@ -2366,10 +2386,10 @@ index 00000000..b8514a45
 +} // namespace wf
 diff --git a/src/core/seat/portal-dnd.hpp b/src/core/seat/portal-dnd.hpp
 new file mode 100644
-index 00000000..0e79e2fb
+index 00000000..0d98648e
 --- /dev/null
 +++ b/src/core/seat/portal-dnd.hpp
-@@ -0,0 +1,1649 @@
+@@ -0,0 +1,1815 @@
 +#ifndef WF_SEAT_PORTAL_DND_HPP
 +#define WF_SEAT_PORTAL_DND_HPP
 +
@@ -2377,6 +2397,7 @@ index 00000000..0e79e2fb
 +#include <cctype>
 +#include <cstddef>
 +#include <cstdint>
++#include <deque>
 +#include <functional>
 +#include <mutex>
 +#include <optional>
@@ -2526,6 +2547,12 @@ index 00000000..0e79e2fb
 +    return out;
 +}
 +
++struct hover_drop_commit_t
++{
++    std::vector<std::string> upgradable_doc_ids;
++    bool had_exported_docs = false;
++};
++
 +/**
 + * Thread-safe lifecycle tracker for provisional read-only document-portal
 + * grants minted while dragging over a Flatpak window prior to drop.
@@ -2590,17 +2617,26 @@ index 00000000..0e79e2fb
 +    }
 +
 +    /**
-+     * Commit provisional hover grants on explicit user drop. Returns the
-+     * pending doc IDs that may be upgraded to read+write.
++     * Atomically commit provisional hover grants on explicit user drop and
++     * report whether any document-portal entries were exported prior to drop.
 +     */
-+    std::vector<std::string> commit_on_drop()
++    hover_drop_commit_t commit_on_drop_ex()
 +    {
 +        std::lock_guard<std::mutex> lock(mutex);
 +        committed = true;
 +        active    = false;
 +        std::vector<portal_created_doc_t> docs;
 +        docs.swap(pending_docs);
-+        return upgradable_doc_ids(docs);
++        return {upgradable_doc_ids(docs), exported_any};
++    }
++
++    /**
++     * Commit provisional hover grants on explicit user drop. Returns the
++     * pending doc IDs that may be upgraded to read+write.
++     */
++    std::vector<std::string> commit_on_drop()
++    {
++        return commit_on_drop_ex().upgradable_doc_ids;
 +    }
 +
 +    /**
@@ -3864,14 +3900,19 @@ index 00000000..0e79e2fb
 +        (!app_id.empty() ? std::string(app_id) : std::string("this app"));
 +    return {
 +        "Reopen " + label + " to receive files",
-+        label + " is using an older document portal mount. "
-+                "Quit and reopen it so drag-and-drop and file paste work."
++        "File access was interrupted. Fully quit " + label +
++            ", reopen it, and try again."
 +    };
 +}
 +
 +/**
 + * Thread-safe, bounded per-(pid, app_id) cooldown limiter so repeated file
 + * drops or pastes into a stale Flatpak sandbox do not spam notifications.
++ *
++ * Out-of-order timestamps (`now_ms < last_ms`) are treated as in-cooldown so
++ * concurrent callers cannot bypass suppression or regress the stored time.
++ * Callers check `is_in_cooldown()` before delivery and only call
++ * `record_notified()` once delivery actually succeeds.
 + */
 +struct stale_mount_notify_limiter_t
 +{
@@ -3879,6 +3920,45 @@ index 00000000..0e79e2fb
 +
 +    std::mutex mutex;
 +    std::unordered_map<std::string, uint64_t> last_notified_ms;
++
++    static bool within_cooldown(uint64_t last_ms, uint64_t now_ms, uint64_t cooldown_ms)
++    {
++        return (now_ms < last_ms) || ((now_ms - last_ms) < cooldown_ms);
++    }
++
++    bool is_in_cooldown(
++        int64_t pid,
++        std::string_view app_id,
++        uint64_t now_ms,
++        uint64_t cooldown_ms = 60000)
++    {
++        if ((pid <= 0) || app_id.empty())
++        {
++            return true;
++        }
++
++        const std::string key = std::to_string(pid) + ":" + std::string(app_id);
++        std::lock_guard<std::mutex> lock(mutex);
++
++        auto it = last_notified_ms.find(key);
++        return (it != last_notified_ms.end()) && within_cooldown(it->second, now_ms, cooldown_ms);
++    }
++
++    void record_notified(
++        int64_t pid,
++        std::string_view app_id,
++        uint64_t now_ms,
++        uint64_t cooldown_ms = 60000)
++    {
++        if ((pid <= 0) || app_id.empty())
++        {
++            return;
++        }
++
++        const std::string key = std::to_string(pid) + ":" + std::string(app_id);
++        std::lock_guard<std::mutex> lock(mutex);
++        record_locked(key, now_ms, cooldown_ms);
++    }
 +
 +    bool should_notify(
 +        int64_t pid,
@@ -3895,18 +3975,34 @@ index 00000000..0e79e2fb
 +        std::lock_guard<std::mutex> lock(mutex);
 +
 +        auto it = last_notified_ms.find(key);
-+        if ((it != last_notified_ms.end()) &&
-+            (now_ms >= it->second) &&
-+            ((now_ms - it->second) < cooldown_ms))
++        if ((it != last_notified_ms.end()) && within_cooldown(it->second, now_ms, cooldown_ms))
 +        {
 +            return false;
++        }
++
++        record_locked(key, now_ms, cooldown_ms);
++        return true;
++    }
++
++  private:
++    void record_locked(const std::string& key, uint64_t now_ms, uint64_t cooldown_ms)
++    {
++        auto existing = last_notified_ms.find(key);
++        if (existing != last_notified_ms.end())
++        {
++            if (now_ms > existing->second)
++            {
++                existing->second = now_ms;
++            }
++
++            return;
 +        }
 +
 +        if (last_notified_ms.size() >= MAX_ENTRIES)
 +        {
 +            for (auto cur = last_notified_ms.begin(); cur != last_notified_ms.end();)
 +            {
-+                if ((now_ms >= cur->second) && ((now_ms - cur->second) >= cooldown_ms))
++                if (!within_cooldown(cur->second, now_ms, cooldown_ms))
 +                {
 +                    cur = last_notified_ms.erase(cur);
 +                } else
@@ -3934,7 +4030,97 @@ index 00000000..0e79e2fb
 +        }
 +
 +        last_notified_ms[key] = now_ms;
-+        return true;
++    }
++};
++
++struct stale_mount_check_request_t
++{
++    std::string app_id;
++    int64_t pid = 0;
++
++    bool operator ==(const stale_mount_check_request_t& other) const
++    {
++        return (pid == other.pid) && (app_id == other.app_id);
++    }
++};
++
++/**
++ * Bounded, deduplicating work queue for stale-mount notification checks so
++ * file-transfer relays never block on D-Bus notifications and at most one
++ * background notification worker runs at a time.
++ */
++struct stale_mount_notify_queue_t
++{
++    static constexpr std::size_t MAX_PENDING = 16;
++
++    std::mutex mutex;
++    std::deque<stale_mount_check_request_t> pending;
++    std::optional<stale_mount_check_request_t> in_flight;
++    bool worker_running = false;
++
++    /**
++     * Queue `(app_id, pid)` if not already pending or in flight and capacity
++     * permits. Returns true iff the caller must launch the worker thread.
++     */
++    bool enqueue(std::string app_id, int64_t pid)
++    {
++        if ((pid <= 0) || app_id.empty())
++        {
++            return false;
++        }
++
++        stale_mount_check_request_t req{std::move(app_id), pid};
++        std::lock_guard<std::mutex> lock(mutex);
++
++        if (in_flight && (*in_flight == req))
++        {
++            return false;
++        }
++
++        for (const auto& item : pending)
++        {
++            if (item == req)
++            {
++                return false;
++            }
++        }
++
++        if (pending.size() >= MAX_PENDING)
++        {
++            return false;
++        }
++
++        pending.push_back(std::move(req));
++        if (!worker_running)
++        {
++            worker_running = true;
++            return true;
++        }
++
++        return false;
++    }
++
++    std::optional<stale_mount_check_request_t> pop_next()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        if (pending.empty())
++        {
++            in_flight.reset();
++            worker_running = false;
++            return std::nullopt;
++        }
++
++        stale_mount_check_request_t next = std::move(pending.front());
++        pending.pop_front();
++        in_flight = next;
++        return next;
++    }
++
++    void mark_worker_failed_to_start()
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        worker_running = false;
++        in_flight.reset();
 +    }
 +};
 +
@@ -4097,10 +4283,10 @@ index 2884e440..96329683 100644
 +test('Portal DnD test', portal_dnd)
 diff --git a/test/misc/portal-dnd-test.cpp b/test/misc/portal-dnd-test.cpp
 new file mode 100644
-index 00000000..96f92c0b
+index 00000000..306b565f
 --- /dev/null
 +++ b/test/misc/portal-dnd-test.cpp
-@@ -0,0 +1,676 @@
+@@ -0,0 +1,754 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -4729,24 +4915,42 @@ index 00000000..96f92c0b
 +
 +    auto spec = build_stale_mount_notification("Telegram", "org.telegram.desktop");
 +    CHECK(spec.summary == "Reopen Telegram to receive files");
-+    CHECK(spec.body.find("Telegram") != std::string::npos);
-+    CHECK(spec.body.find("Quit and reopen") != std::string::npos);
++    CHECK(spec.body == "File access was interrupted. Fully quit Telegram, reopen it, and try again.");
 +
 +    auto fallback = build_stale_mount_notification("", "org.telegram.desktop");
 +    CHECK(fallback.summary == "Reopen org.telegram.desktop to receive files");
++    CHECK(fallback.body ==
++        "File access was interrupted. Fully quit org.telegram.desktop, reopen it, and try again.");
 +}
 +
-+TEST_CASE("Stale mount notification cooldown limiter deduplicates and bounds memory")
++TEST_CASE("Stale mount notification cooldown limiter handles failures, out-of-order timestamps, and bounds memory")
 +{
 +    stale_mount_notify_limiter_t limiter;
 +
 +    CHECK_FALSE(limiter.should_notify(0, "org.telegram.desktop", 1000));
 +    CHECK_FALSE(limiter.should_notify(8316, "", 1000));
++    CHECK(limiter.is_in_cooldown(0, "org.telegram.desktop", 1000));
++    CHECK(limiter.is_in_cooldown(8316, "", 1000));
 +
-+    CHECK(limiter.should_notify(8316, "org.telegram.desktop", 1000, 60000));
-+    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 30000, 60000));
-+    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 60999, 60000));
-+    CHECK(limiter.should_notify(8316, "org.telegram.desktop", 61000, 60000));
++    // Failed delivery (no record_notified) must NOT burn cooldown
++    CHECK_FALSE(limiter.is_in_cooldown(8316, "org.telegram.desktop", 1000, 60000));
++    CHECK_FALSE(limiter.is_in_cooldown(8316, "org.telegram.desktop", 1005, 60000));
++
++    // Once delivery succeeds, cooldown applies
++    limiter.record_notified(8316, "org.telegram.desktop", 1005, 60000);
++    CHECK(limiter.is_in_cooldown(8316, "org.telegram.desktop", 30000, 60000));
++    CHECK(limiter.is_in_cooldown(8316, "org.telegram.desktop", 61004, 60000));
++    CHECK_FALSE(limiter.is_in_cooldown(8316, "org.telegram.desktop", 61005, 60000));
++
++    // Out-of-order concurrent timestamp (earlier than recorded) is suppressed and never regresses timestamp
++    CHECK(limiter.is_in_cooldown(8316, "org.telegram.desktop", 1000, 60000));
++    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 1000, 60000));
++    limiter.record_notified(8316, "org.telegram.desktop", 1000, 60000);
++    CHECK(limiter.is_in_cooldown(8316, "org.telegram.desktop", 61004, 60000));
++
++    // After cooldown expires, should_notify allows and updates timestamp
++    CHECK(limiter.should_notify(8316, "org.telegram.desktop", 61005, 60000));
++    CHECK_FALSE(limiter.should_notify(8316, "org.telegram.desktop", 61004, 60000));
 +
 +    // Different PID or app ID notifies independently
 +    CHECK(limiter.should_notify(9001, "org.telegram.desktop", 62000, 60000));
@@ -4762,18 +4966,78 @@ index 00000000..96f92c0b
 +    CHECK(limiter.last_notified_ms.size() <= stale_mount_notify_limiter_t::MAX_ENTRIES);
 +}
 +
-+TEST_CASE("Hover grant session tracks whether documents were actually exported")
++TEST_CASE("Hover grant session commits and reports exported docs atomically across drop races")
 +{
 +    hover_grant_session_t empty_session("org.telegram.desktop");
 +    CHECK_FALSE(empty_session.has_exported_docs());
 +    CHECK(empty_session.record_exported_docs({{"", true}}) == hover_record_action_t::KEEP_PENDING);
-+    CHECK_FALSE(empty_session.has_exported_docs());
-+    CHECK(empty_session.commit_on_drop().empty());
-+    CHECK_FALSE(empty_session.has_exported_docs());
++    auto empty_commit = empty_session.commit_on_drop_ex();
++    CHECK(empty_commit.upgradable_doc_ids.empty());
++    CHECK_FALSE(empty_commit.had_exported_docs);
 +
++    // Export finishes before drop: worker gets KEEP_PENDING, drop commit sees had_exported_docs == true
++    hover_grant_session_t pre_drop_session("org.telegram.desktop");
++    CHECK(pre_drop_session.record_exported_docs({{"docRW", true}}) ==
++        hover_record_action_t::KEEP_PENDING);
++    auto pre_commit = pre_drop_session.commit_on_drop_ex();
++    REQUIRE(pre_commit.upgradable_doc_ids.size() == 1);
++    CHECK(pre_commit.upgradable_doc_ids[0] == "docRW");
++    CHECK(pre_commit.had_exported_docs);
++
++    // Read-only export before drop still sets had_exported_docs even when upgradable_doc_ids is empty
 +    hover_grant_session_t ro_session("org.telegram.desktop");
 +    CHECK(ro_session.record_exported_docs({{"docRO", false}}) == hover_record_action_t::KEEP_PENDING);
-+    CHECK(ro_session.has_exported_docs());
-+    CHECK(ro_session.commit_on_drop().empty());
-+    CHECK(ro_session.has_exported_docs());
++    auto ro_commit = ro_session.commit_on_drop_ex();
++    CHECK(ro_commit.upgradable_doc_ids.empty());
++    CHECK(ro_commit.had_exported_docs);
++
++    // Drop happens before export finishes: drop commit sees false, worker gets UPGRADE_NOW
++    hover_grant_session_t post_drop_session("org.telegram.desktop");
++    auto post_commit = post_drop_session.commit_on_drop_ex();
++    CHECK(post_commit.upgradable_doc_ids.empty());
++    CHECK_FALSE(post_commit.had_exported_docs);
++    CHECK(post_drop_session.record_exported_docs({{"docLate", true}}) ==
++        hover_record_action_t::UPGRADE_NOW);
++    CHECK(post_drop_session.has_exported_docs());
++}
++
++TEST_CASE("Stale mount notification queue deduplicates, serializes, and bounds pending checks")
++{
++    stale_mount_notify_queue_t q;
++
++    CHECK_FALSE(q.enqueue("", 100));
++    CHECK_FALSE(q.enqueue("org.telegram.desktop", 0));
++
++    // First enqueue starts worker; duplicate pending entry does not re-queue or start another worker
++    CHECK(q.enqueue("org.telegram.desktop", 100));
++    CHECK_FALSE(q.enqueue("org.telegram.desktop", 100));
++    CHECK_FALSE(q.enqueue("com.google.Chrome", 200));
++
++    // Pop first item -> moves to in_flight; re-enqueuing in-flight item is deduplicated
++    auto first = q.pop_next();
++    REQUIRE(first.has_value());
++    CHECK(first->app_id == "org.telegram.desktop");
++    CHECK(first->pid == 100);
++    CHECK_FALSE(q.enqueue("org.telegram.desktop", 100));
++
++    auto second = q.pop_next();
++    REQUIRE(second.has_value());
++    CHECK(second->app_id == "com.google.Chrome");
++    CHECK(second->pid == 200);
++
++    // Draining resets worker_running so a subsequent enqueue starts a fresh worker
++    CHECK_FALSE(q.pop_next().has_value());
++    CHECK(q.enqueue("org.telegram.desktop", 100));
++
++    // Bounding: fill up to MAX_PENDING; additional distinct requests are dropped
++    for (int i = 0; i < 32; ++i)
++    {
++        q.enqueue("org.example.App", 1000 + i);
++    }
++
++    CHECK(q.pending.size() <= stale_mount_notify_queue_t::MAX_PENDING);
++
++    // Worker startup failure resets worker_running cleanly
++    q.mark_worker_failed_to_start();
++    CHECK_FALSE(q.worker_running);
 +}

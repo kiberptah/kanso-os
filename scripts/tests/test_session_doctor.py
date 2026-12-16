@@ -213,14 +213,18 @@ class DoctorTests(unittest.TestCase):
 
         summary_one, body_one = doctor.format_stale_flatpak_notification(["org.telegram.desktop"], [apps_dir])
         self.assertEqual(summary_one, "Reopen Telegram for file access")
-        self.assertIn("Telegram", body_one)
-        self.assertIn("Quit and reopen", body_one)
+        self.assertEqual(
+            body_one,
+            "File access was interrupted while Telegram was running. "
+            "Fully quit Telegram and reopen it so file dialogs and drag-and-drop work.",
+        )
 
         summary_two, body_two = doctor.format_stale_flatpak_notification(
             ["com.google.Chrome", "org.telegram.desktop"], [apps_dir]
         )
         self.assertEqual(summary_two, "Reopen apps for file access")
         self.assertIn("Google Chrome, Telegram", body_two)
+        self.assertIn("Fully quit and reopen", body_two)
 
         _, body_many = doctor.format_stale_flatpak_notification(
             ["a.App", "b.App", "c.App", "d.App", "e.App"], [apps_dir]
@@ -231,7 +235,7 @@ class DoctorTests(unittest.TestCase):
         with patch.object(doctor, "flatpak_instances", return_value=[]), \
              patch.object(doctor, "mount_table") as mounts, \
              patch.object(doctor, "send_notification") as notify:
-            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), [])
+            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), ([], True))
             mounts.assert_not_called()
             notify.assert_not_called()
 
@@ -242,7 +246,7 @@ class DoctorTests(unittest.TestCase):
              ]), \
              patch.object(doctor, "directory_device", return_value="0:67"), \
              patch.object(doctor, "send_notification") as notify:
-            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), [])
+            self.assertEqual(doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0), ([], True))
             notify.assert_not_called()
 
     def test_notify_stale_flatpaks_waits_for_portal_mount_and_notifies_once(self):
@@ -265,12 +269,39 @@ class DoctorTests(unittest.TestCase):
              }.get(app, app)), \
              patch.object(doctor, "send_notification", return_value=True) as notify, \
              patch.object(doctor.time, "sleep"):
-            stale = doctor.notify_stale_flatpaks(self.runtime, wait_seconds=1.0)
+            stale, delivered = doctor.notify_stale_flatpaks(self.runtime, wait_seconds=1.0)
             self.assertEqual(stale, ["com.google.Chrome", "org.telegram.desktop"])
+            self.assertTrue(delivered)
             notify.assert_called_once()
             summary, body = notify.call_args.args
             self.assertEqual(summary, "Reopen apps for file access")
             self.assertIn("Google Chrome, Telegram", body)
+
+    def test_notify_stale_flatpaks_reports_failure_when_notification_daemon_unavailable(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with patch.object(doctor, "flatpak_instances", return_value=[("org.telegram.desktop", "101")]), \
+             patch.object(doctor, "mount_table", side_effect=[
+                 {str(self.doc): ("fuse.portal", "0:67")},
+                 {"/run/flatpak/doc": ("fuse.portal", "0:96")},
+             ]), \
+             patch.object(doctor, "directory_device", return_value="0:67"), \
+             patch.object(doctor, "send_notification", return_value=False):
+            stale, delivered = doctor.notify_stale_flatpaks(self.runtime, wait_seconds=0)
+            self.assertEqual(stale, ["org.telegram.desktop"])
+            self.assertFalse(delivered)
+
+        buf = io.StringIO()
+        with patch.object(sys, "argv", ["kanso-doctor", "--notify-stale-flatpaks", "--json"]), \
+             patch.object(doctor, "notify_stale_flatpaks", return_value=(["org.telegram.desktop"], False)), \
+             redirect_stdout(buf):
+            rc = doctor.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            json.loads(buf.getvalue()),
+            {"ok": False, "stale": ["org.telegram.desktop"], "notified": []},
+        )
 
     def test_send_notification_never_autostarts_daemon(self):
         with patch.object(doctor, "command", return_value="u 1\n") as call:

@@ -299,8 +299,8 @@ def format_stale_flatpak_notification(apps: list[str], search_dirs: list[Path] |
         name = labels[0]
         return (
             f"Reopen {name} for file access",
-            f"The document portal restarted while {name} was running. "
-            "Quit and reopen it so drag-and-drop and file dialogs work.",
+            f"File access was interrupted while {name} was running. "
+            f"Fully quit {name} and reopen it so file dialogs and drag-and-drop work.",
         )
     if len(labels) <= 4:
         joined = ", ".join(labels)
@@ -308,8 +308,8 @@ def format_stale_flatpak_notification(apps: list[str], search_dirs: list[Path] |
         joined = f"{', '.join(labels[:3])}, and {len(labels) - 3} more"
     return (
         "Reopen apps for file access",
-        f"The document portal restarted while {joined} were running. "
-        "Quit and reopen them so drag-and-drop and file dialogs work.",
+        f"File access was interrupted while these apps were running: {joined}. "
+        "Fully quit and reopen them so file dialogs and drag-and-drop work.",
     )
 
 
@@ -331,13 +331,13 @@ def send_notification(summary: str, body: str) -> bool:
         return False
 
 
-def notify_stale_flatpaks(runtime: Path, *, wait_seconds: float = 2.0) -> list[str]:
+def notify_stale_flatpaks(runtime: Path, *, wait_seconds: float = 2.0) -> tuple[list[str], bool]:
     try:
         instances = flatpak_instances()
     except ERRORS:
-        return []
+        return [], True
     if not instances:
-        return []
+        return [], True
     # xdg-document-portal acquires its D-Bus name before finishing FUSE mount setup.
     # Wait briefly for the live fuse.portal mount to settle before comparing devices.
     doc_path = runtime / "doc"
@@ -352,17 +352,17 @@ def notify_stale_flatpaks(runtime: Path, *, wait_seconds: float = 2.0) -> list[s
         except ERRORS:
             pass
         if time.monotonic() >= deadline:
-            return []
+            return [], True
         time.sleep(0.05)
     try:
         stale = stale_flatpak_apps(runtime, table)
     except ERRORS:
-        return []
+        return [], True
     if not stale:
-        return []
+        return [], True
     summary, body = format_stale_flatpak_notification(stale)
-    send_notification(summary, body)
-    return stale
+    delivered = send_notification(summary, body)
+    return stale, delivered
 
 
 def other_mounts(runtime: Path, table: dict) -> list[Check]:
@@ -470,12 +470,15 @@ def main() -> int:
     args = parser.parse_args()
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     if args.notify_stale_flatpaks:
-        stale = notify_stale_flatpaks(runtime)
+        stale, delivered = notify_stale_flatpaks(runtime)
+        notified = stale if delivered else []
         if args.json:
-            print(json.dumps({"ok": True, "notified": stale}))
+            print(json.dumps({"ok": delivered, "stale": stale, "notified": notified}))
+        elif notified:
+            print("Notified stale document mounts: " + ", ".join(notified))
         elif stale:
-            print("Notified stale document mounts: " + ", ".join(stale))
-        return 0
+            print("Failed to notify stale document mounts: " + ", ".join(stale), file=sys.stderr)
+        return 0 if delivered else 1
     actions = []
     try:
         checks = [portal_check(runtime, activate=True)] if args.check_portal else inspect(runtime)
