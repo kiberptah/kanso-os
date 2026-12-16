@@ -1,0 +1,1 @@
+- Added the `Segmented controls` (`segments`) experiment page in Kanso Studio comparing the shared `kanso_ui::Segmented` baseline (`A`) against five flatter, tighter treatments (`B`–`F`, `9–10 px` outer corners sized to `36 px` / `30 px`) in a matrix and an interactive `In context` preview alongside `Cancel` and `Apply` buttons.

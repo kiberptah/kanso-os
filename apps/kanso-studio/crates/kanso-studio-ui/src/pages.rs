@@ -9,6 +9,7 @@ pub fn build(id: &str, editor: &TextBuffer) -> Box {
         "gradients" => crate::gradients::page(DEVICES),
         "toggles" => crate::toggles::page(),
         "sliders" => crate::sliders::page(),
+        "segments" => crate::segments::page(),
         "compare" => compare(),
         "foundations" => foundations(),
         "materials" => materials(),

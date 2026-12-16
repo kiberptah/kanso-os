@@ -88,7 +88,7 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 24 pages are grouped under Examples,
+Studio opens at Examples → Sound. The 25 pages are grouped under Examples,
 Foundations, Controls, Navigation, Surfaces and Experiments. Use the arrow
 keys across section boundaries. Headings are never selectable or Tab stops.
 The page IDs for Colors and spacing and Tabs and segments remain
@@ -495,3 +495,17 @@ the same handle on an `8 px` well. Switch the `A` / `B` segmented selector in
 the **In context** preview panel (defaulting to `A`) to evaluate each treatment
 across an interactive volume row with a live Mute toggle (`.ku-muted`), a
 center-marked Balance slider, and an unavailable disabled slider.
+
+## Segmented controls experiment
+
+Open `kanso-studio --page segments` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. `A · Current` renders the shared `kanso_ui::Segmented`
+default (`13 px / 9 px` rounded recessed well with glossy gradient, `1 px` lip
+and dark cast shadow), while `B`–`F` compare flatter, tighter alternatives
+(`9–10 px` outer corners, `6–7 px` inner corners, `36 px` standard and `30 px`
+compact heights) ranging from soft satin (`B`) and Cancel-matched top-lit
+buttons (`C`) to a slim Dropdown-bordered outline (`D`), pure flat tonal fill
+(`E`) and flat `@kanso_active` accent tint (`F`). Switch the `A`–`F` selector
+in the **In context** panel (defaulting to `C`) to inspect each treatment
+directly beside real `Cancel` (`Secondary`) and `Apply` (`Primary`) buttons,
+a compact two-way switcher, a disabled segment and an icon-only header switcher.

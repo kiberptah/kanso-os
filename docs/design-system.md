@@ -346,6 +346,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
+| `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Current) compared with flatter, tighter treatments (B–F) sized beside action buttons. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review
