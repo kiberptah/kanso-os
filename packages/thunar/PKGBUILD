@@ -61,9 +61,12 @@
 #     using ThunarWindow, including native menus, views, jobs and previews.
 #   - details-view-bottom-space.patch: leave a scrollable background target
 #     below the last row in Details view, including the file chooser.
+#   - details-view-header-hover.patch: ignore unpressed motion outside
+#     GtkTreeView's bin_window so hovering column headers (Name/Size/Type) does
+#     not spuriously prelight the first row.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.36
+pkgrel=1.37
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -107,6 +110,7 @@ source=(
   'tab-scroll-step-per-tab.patch'
   'kanso-chooser.patch'
   'details-view-bottom-space.patch'
+  'details-view-header-hover.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -130,6 +134,7 @@ sha256sums=(
   'cdfadadced7f149011f6b4442dfc526dc72e9f44c700b45bd5e0e6b0547df9b8'
   '9fba05a8c0905e28cc6066a15aec1c78ef92ccf82ed269585e88c78d7133a793'
   '47560ab349ee1cf247a68637f2316a20c87b9f0add6b7b59b50d0f1af5f3baa2'
+  '0aac4c581e0d2e8e5ddec6e3d7d72e6429cdb3b668a855591290b067633859fa'
   'fb75c2e6451609dde800586e731f62eb93d68658d016edcaf4144c46efd5a031'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -154,6 +159,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/tab-scroll-step-per-tab.patch"
   patch -Np1 -i "${srcdir}/kanso-chooser.patch"
   patch -Np1 -i "${srcdir}/details-view-bottom-space.patch"
+  patch -Np1 -i "${srcdir}/details-view-header-hover.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h} thunar/
   # Release tarballs ship generated bindings with the rebuild rule disabled.
   (cd thunar && gdbus-codegen --c-namespace Thunar --generate-c-code=thunar-dbus-service-infos thunar-dbus-service-infos.xml)

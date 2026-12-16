@@ -1,0 +1,38 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -218,6 +218,26 @@
+ 
+ 
+ 
++/* Ignore unpressed pointer motion outside bin_window (e.g. column header
++ * buttons), because GTK3's gtk_tree_view_motion passes header-local Y
++ * coordinates to row prelight and spuriously highlights the first row. */
++static gboolean
++thunar_details_view_motion_notify_event (GtkTreeView    *tree_view,
++                                         GdkEventMotion *event,
++                                         gpointer        user_data)
++{
++  GdkWindow *bin_window = gtk_tree_view_get_bin_window (tree_view);
++
++  if (bin_window != NULL
++      && event->window != bin_window
++      && (event->state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK | GDK_BUTTON3_MASK)) == 0)
++    return TRUE;
++
++  return FALSE;
++}
++
++
++
+ /* Give the native empty-space menu a target below the final row. Update
+  * the range after GtkTreeView measures its rows, before GtkScrolledWindow
+  * decides whether the list needs a scrollbar. */
+@@ -342,6 +362,8 @@
+                     G_CALLBACK (thunar_details_view_notify_model), details_view);
+   g_signal_connect (G_OBJECT (details_view->tree_view), "button-press-event",
+                     G_CALLBACK (thunar_details_view_button_press_event), details_view);
++  g_signal_connect (G_OBJECT (details_view->tree_view), "motion-notify-event",
++                    G_CALLBACK (thunar_details_view_motion_notify_event), NULL);
+   g_signal_connect (G_OBJECT (details_view->tree_view), "key-press-event",
+                     G_CALLBACK (thunar_details_view_key_press_event), details_view);
+   g_signal_connect (G_OBJECT (details_view->tree_view), "row-activated",
