@@ -438,6 +438,57 @@ def run():
     left_click(window, find(window, "Cancel", Atspi.Role.BUTTON))
     assert wait_for("Save accepts clicks after Properties", lambda: responses.get(handle))[0] == 1
 
+    # Clicking Save (or activating the filename entry) when a folder is selected
+    # must save directly in the currently open folder instead of opening that
+    # folder, including when a nested folder is selected in Search results.
+    def select_row(window, name):
+        cell = wait_for(name, lambda: find(window, name, Atspi.Role.TABLE_CELL))
+        _, row_idx, _ = Atspi.TableCell.get_position(cell)
+        table = cell
+        while table.get_role() == Atspi.Role.TABLE_CELL:
+            table = table.get_parent()
+        left_click(window, cell)
+        wait_for(f"{name} selected", lambda: Atspi.Table.is_row_selected(table, row_idx))
+        return cell
+
+    handle, window = ask("SaveFile", "SaveSelectedFolder", current_name=V("s", "draft.txt"))
+    select_row(window, child.name)
+    left_click(window, find(window, "Confirm", Atspi.Role.BUTTON))
+    code, result = wait_for("save button with folder selected", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(folder / "draft.txt").as_uri()], result
+
+    handle, window = ask("SaveFile", "SaveNameEnterSelectedFolder", current_name=V("s", "draft.txt"))
+    select_row(window, child.name)
+    entry = wait_for("name entry", lambda: find(window, "draft.txt", Atspi.Role.TEXT))
+    left_click(window, entry)
+    wait_for("name entry focused", lambda: entry.get_state_set().contains(Atspi.StateType.FOCUSED))
+    press("KEY_ENTER")
+    code, result = wait_for("name entry Enter with folder selected", lambda: responses.get(handle))
+    assert code == 0 and result["uris"] == [(folder / "draft.txt").as_uri()], result
+
+    nested = child / "NestedFolder"
+    nested.mkdir()
+    try:
+        handle, window = ask("SaveFile", "SaveSearchSelectedFolder", current_name=V("s", "draft.txt"))
+        press("KEY_LEFTCTRL", "KEY_F")
+        search = wait_for("search entry for folder", lambda: find(window, "Search: ", Atspi.Role.TEXT))
+        assert Atspi.EditableText.set_text_contents(search, "Search: NestedFolder")
+        select_row(window, nested.name)
+        left_click(window, find(window, "Confirm", Atspi.Role.BUTTON))
+        code, result = wait_for("save button with search folder selected", lambda: responses.get(handle))
+        assert code == 0 and result["uris"] == [(folder / "draft.txt").as_uri()], result
+    finally:
+        nested.rmdir()
+
+    # OpenFile (file mode) still navigates into a selected folder when clicking Open.
+    handle, window = ask("OpenFile", "OpenSelectedFolder")
+    select_row(window, child.name)
+    left_click(window, find(window, "Confirm", Atspi.Role.BUTTON))
+    wait_for("Open button entered selected folder", lambda: find(window, child.name, Atspi.Role.TOGGLE_BUTTON))
+    assert handle not in responses
+    click(window, "Cancel")
+    assert wait_for("cancel OpenSelectedFolder", lambda: responses.get(handle))[0] == 1
+
     # Enter opens an explicitly selected folder, then saves in the displayed
     # directory without requiring a click back in the filename entry.
     for route in ("Folder", "Places", "Parent"):

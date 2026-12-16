@@ -72,16 +72,20 @@ when resizing at the bottom. Short lists use the space they already have.
   sandboxed apps, opening is read-only unless the user allows editing.
   The desktop portal handles document export and permissions.
 * `SaveFile` accepts a suggested name or file, selects the stem for
-  editing and asks before replacement. After navigation, Enter or keypad
-  Enter in the listing saves in the displayed folder when nothing is
-  selected. Enter opens an explicitly selected folder. Going up a level
-  leaves the previous folder unselected. Typing printable characters while
-  focus is outside editable controls focuses the filename entry, selects
-  its stem to preserve the extension, and edits the filename instead of
-  starting GTK/Exo type-ahead search. Search is invoked via `Ctrl+F` or
-  the toolbar Search button and follows Thunar's own recursive search
-  behavior (opening a matched folder enters it, and overwriting a matched
-  file confirms its full path).
+  editing and asks before replacement. Clicking the Save button (or
+  activating the filename entry) saves in the currently open folder even
+  when a folder is selected in the listing instead of opening that
+  folder; only a single selected file redirects replacement to its own
+  directory (such as a recursive search match). After navigation, Enter
+  or keypad Enter in the listing saves in the displayed folder when
+  nothing is selected. Enter opens an explicitly selected folder. Going
+  up a level leaves the previous folder unselected. Typing printable
+  characters while focus is outside editable controls focuses the
+  filename entry, selects its stem to preserve the extension, and edits
+  the filename instead of starting GTK/Exo type-ahead search. Search is
+  invoked via `Ctrl+F` or the toolbar Search button and follows Thunar's
+  own recursive search behavior (opening a matched folder enters it, and
+  overwriting a matched file confirms its full path).
 * `SaveFiles` selects a directory and generates distinct names in request
   order, including for collisions within one batch.
 * In both save modes, a single folder's context menu starts with
@@ -104,8 +108,9 @@ preservation, unfocused typing to rename without invoking type-ahead search
 in Details and Icon views, filters and choices, `Ctrl+F` and toolbar-button
 recursive search, replacement, directory creation, multi-selection, batch
 collisions and independent cancellation. It also
-checks saving with Enter after folder, Places and breadcrumb navigation,
-exercises the native menus, copies a file into a folder, verifies preview
+checks saving in the currently open folder when clicking Save with a
+selected folder, saving with Enter after folder, Places and breadcrumb
+navigation, exercises the native menus, copies a file into a folder, verifies preview
 placement on maximize and restore, and closes a request during a menu.
 In small Save and file manager windows, it checks that the last item and
 the space below it open different menus after scrolling and resizing.

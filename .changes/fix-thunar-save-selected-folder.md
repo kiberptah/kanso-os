@@ -1,0 +1,1 @@
+- **Thunar** Clicking Save (or pressing Enter in the Name field) in the Save As dialog when a folder is selected now saves directly into the currently open folder instead of navigating into the selected folder first.

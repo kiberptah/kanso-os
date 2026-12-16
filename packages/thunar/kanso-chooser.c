@@ -69,6 +69,13 @@ selection (Chooser *c)
   return view ? thunar_view_get_selected_files (THUNAR_VIEW (view)) : NULL;
 }
 
+static gboolean
+is_container (ThunarFile *file)
+{
+  return thunar_file_is_directory (file) || thunar_file_is_mountable (file)
+         || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file));
+}
+
 /* Each tab owns the filter used by its model. A search job may outlive
  * the dialog, so model callbacks must never dereference a Chooser. */
 gboolean
@@ -76,8 +83,7 @@ kanso_chooser_matches (GObject *model, ThunarFile *file)
 {
   if (!kanso_chooser_mode)
     return TRUE;
-  if (thunar_file_is_directory (file) || thunar_file_is_mountable (file)
-      || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file)))
+  if (is_container (file))
     return TRUE;
   if (g_object_get_data (model, "kanso-directory"))
     return FALSE;
@@ -396,6 +402,17 @@ accept_selection (Chooser *c)
   g_autolist (GObject) files = thunar_g_list_copy_deep (selection (c));
   if (current (c) == NULL)
     return;
+  if (c->save)
+    {
+      /* Save targets the currently open folder even when a folder (or multiple
+       * items) is selected; only a single selected file redirects to its own
+       * directory (e.g. a nested search match or expanded Details row). */
+      g_autofree char *selected = (files && !files->next && !is_container (files->data))
+          ? local_path (files->data) : NULL;
+      g_autofree char *directory = selected ? g_path_get_dirname (selected) : local_path (current (c));
+      save_to_folder (c, directory);
+      return;
+    }
   if (files && files->next && !c->multiple)
     {
       message (c, c->directory ? _("Select one folder.") : _("Select one file."));
@@ -406,12 +423,10 @@ accept_selection (Chooser *c)
       thunar_window_set_current_directory (THUNAR_WINDOW (c->window), files->data);
       return;
     }
-  if (c->save || c->batch)
+  if (c->batch)
     {
-      ThunarFile *folder = c->batch && files ? files->data : current (c);
-      /* An expanded Details row may belong to a nested directory. */
-      g_autofree char *selected = c->save && files ? local_path (files->data) : NULL;
-      g_autofree char *directory = selected ? g_path_get_dirname (selected) : local_path (folder);
+      ThunarFile *folder = files ? files->data : current (c);
+      g_autofree char *directory = local_path (folder);
       save_to_folder (c, directory);
       return;
     }
@@ -472,7 +487,7 @@ selection_changed (GtkWidget *view, GParamSpec *pspec, GtkWidget *window)
   if (!c || gtk_widget_in_destruction (window) || view != kanso_window_view (window))
     return;
   GList *files = selection (c);
-  if (c->save && files && !files->next && !thunar_file_is_directory (files->data))
+  if (c->save && files && !files->next && !is_container (files->data))
     {
       const char *basename = thunar_file_get_basename (files->data);
       if (g_utf8_validate (basename, -1, NULL))
@@ -559,8 +574,7 @@ kanso_chooser_activate (GtkWidget *window)
   if (!files->next)
     {
       ThunarFile *file = files->data;
-      if (thunar_file_is_directory (file) || thunar_file_is_mountable (file)
-          || (thunar_file_is_shortcut (file) && !thunar_file_is_in_recent (file)))
+      if (is_container (file))
         return FALSE;
     }
   accept_selection (c);
