@@ -1,0 +1,525 @@
+--- a/thunar/thunar-clipboard-manager.c
++++ b/thunar/thunar-clipboard-manager.c
+@@ -33,8 +33,11 @@
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-clipboard-manager.h"
+ #include "thunar/thunar-dialogs.h"
++#include "thunar/thunar-folder.h"
+ #include "thunar/thunar-gobject-extensions.h"
++#include "thunar/thunar-job.h"
+ #include "thunar/thunar-private.h"
++#include "thunar/thunar-simple-job.h"
+ 
+ #include <libxfce4util/libxfce4util.h>
+ 
+@@ -82,6 +85,14 @@
+                                             GtkSelectionData *selection_data,
+                                             gpointer          user_data);
+ static void
++thunar_clipboard_manager_paste_targets_received (GtkClipboard     *clipboard,
++                                                 GtkSelectionData *selection_data,
++                                                 gpointer          user_data);
++static void
++thunar_clipboard_manager_image_contents_received (GtkClipboard     *clipboard,
++                                                  GtkSelectionData *selection_data,
++                                                  gpointer          user_data);
++static void
+ thunar_clipboard_manager_targets_received (GtkClipboard     *clipboard,
+                                            GtkSelectionData *selection_data,
+                                            gpointer          user_data);
+@@ -100,6 +111,31 @@
+ 
+ 
+ 
++typedef struct
++{
++  const gchar *mime_type;
++  const gchar *extension;
++} ThunarClipboardImageTarget;
++
++/* Priority-ordered raw image clipboard formats: prefer lossless / modern
++ * compressed formats over uncompressed BMP/TIFF when a source offers
++ * multiple encodings of the same image. */
++static const ThunarClipboardImageTarget clipboard_image_targets[] = {
++  { "image/png", "png" },
++  { "image/webp", "webp" },
++  { "image/jpeg", "jpg" },
++  { "image/gif", "gif" },
++  { "image/avif", "avif" },
++  { "image/jxl", "jxl" },
++  { "image/svg+xml", "svg" },
++  { "image/tiff", "tiff" },
++  { "image/bmp", "bmp" },
++  { "image/x-bmp", "bmp" },
++  { "image/x-MS-bmp", "bmp" },
++};
++
++
++
+ struct _ThunarClipboardManagerClass
+ {
+   GObjectClass __parent__;
+@@ -114,6 +150,7 @@
+   GtkClipboard *clipboard;
+   gboolean      can_paste;
+   GdkAtom       x_special_gnome_copied_files;
++  GdkAtom       image_atoms[G_N_ELEMENTS (clipboard_image_targets)];
+ 
+   gboolean files_cutted;
+   GList   *files;
+@@ -125,8 +162,20 @@
+   GFile                  *target_file;
+   GtkWidget              *widget;
+   GClosure               *new_files_closure;
++  guint                   image_candidates[G_N_ELEMENTS (clipboard_image_targets)];
++  guint                   n_image_candidates;
++  guint                   image_candidate_index;
+ } ThunarClipboardPasteRequest;
+ 
++typedef struct
++{
++  ThunarApplication *application;
++  GFile             *target_file;
++  GtkWidget         *widget;
++  gboolean           had_error;
++  gboolean           application_held;
++} ThunarClipboardImageJobData;
++
+ 
+ 
+ static const GtkTargetEntry clipboard_targets[] = {
+@@ -189,7 +238,11 @@
+ static void
+ thunar_clipboard_manager_init (ThunarClipboardManager *manager)
+ {
++  guint i;
++
+   manager->x_special_gnome_copied_files = gdk_atom_intern_static_string ("x-special/gnome-copied-files");
++  for (i = 0; i < G_N_ELEMENTS (clipboard_image_targets); ++i)
++    manager->image_atoms[i] = gdk_atom_intern_static_string (clipboard_image_targets[i].mime_type);
+ }
+ 
+ 
+@@ -299,6 +352,381 @@
+ 
+ 
+ 
++static gboolean
++thunar_clipboard_manager_is_image_target (ThunarClipboardManager *manager,
++                                          GdkAtom                 target)
++{
++  guint i;
++
++  for (i = 0; i < G_N_ELEMENTS (clipboard_image_targets); ++i)
++    if (manager->image_atoms[i] == target)
++      return TRUE;
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_clipboard_paste_request_free (ThunarClipboardPasteRequest *request)
++{
++  if (G_LIKELY (request->widget != NULL))
++    g_object_remove_weak_pointer (G_OBJECT (request->widget), (gpointer) &request->widget);
++  if (G_LIKELY (request->new_files_closure != NULL))
++    g_closure_unref (request->new_files_closure);
++  g_object_unref (G_OBJECT (request->manager));
++  g_object_unref (request->target_file);
++  g_slice_free (ThunarClipboardPasteRequest, request);
++}
++
++
++
++static void
++thunar_clipboard_image_job_data_free (gpointer user_data)
++{
++  ThunarClipboardImageJobData *job_data = user_data;
++
++  if (job_data->widget != NULL)
++    g_object_remove_weak_pointer (G_OBJECT (job_data->widget), (gpointer) &job_data->widget);
++  if (job_data->target_file != NULL)
++    g_object_unref (job_data->target_file);
++  if (job_data->application_held && job_data->application != NULL)
++    {
++      job_data->application_held = FALSE;
++      g_application_release (G_APPLICATION (job_data->application));
++    }
++  if (job_data->application != NULL)
++    g_object_unref (job_data->application);
++  g_slice_free (ThunarClipboardImageJobData, job_data);
++}
++
++
++
++static gboolean
++thunar_clipboard_manager_save_image_job (ThunarJob *job,
++                                         GArray    *param_values,
++                                         GError   **error)
++{
++  GFile             *target_dir;
++  const gchar       *extension;
++  GBytes            *bytes;
++  GCancellable      *cancellable;
++  GDateTime         *now;
++  gchar             *timestamp = NULL;
++  gchar             *filename = NULL;
++  GFile             *dest_file = NULL;
++  GFileOutputStream *stream = NULL;
++  GError            *err = NULL;
++  GError            *close_err = NULL;
++  const guint8      *raw_data;
++  gsize              raw_size = 0;
++  gsize              bytes_written = 0;
++  gboolean           write_ok;
++  gboolean           close_ok;
++  guint              suffix;
++  GList              file_list;
++
++  _thunar_return_val_if_fail (THUNAR_IS_JOB (job), FALSE);
++  _thunar_return_val_if_fail (param_values != NULL && param_values->len == 3, FALSE);
++
++  target_dir = g_value_get_object (&g_array_index (param_values, GValue, 0));
++  extension = g_value_get_string (&g_array_index (param_values, GValue, 1));
++  bytes = g_value_get_boxed (&g_array_index (param_values, GValue, 2));
++  cancellable = exo_job_get_cancellable (EXO_JOB (job));
++
++  now = g_date_time_new_now_local ();
++  if (G_LIKELY (now != NULL))
++    {
++      timestamp = g_date_time_format (now, "%Y%m%d-%H%M%S");
++      g_date_time_unref (now);
++    }
++  if (G_UNLIKELY (timestamp == NULL))
++    timestamp = g_strdup ("image");
++
++  for (suffix = 0; suffix < 1000; ++suffix)
++    {
++      if (exo_job_is_cancelled (EXO_JOB (job)))
++        break;
++
++      if (suffix == 0)
++        filename = g_strdup_printf ("clipboard-%s.%s", timestamp, extension);
++      else
++        filename = g_strdup_printf ("clipboard-%s-%u.%s", timestamp, suffix, extension);
++
++      dest_file = g_file_get_child (target_dir, filename);
++      stream = g_file_create (dest_file, G_FILE_CREATE_NONE, cancellable, &err);
++      if (stream != NULL)
++        break;
++
++      if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_EXISTS))
++        {
++          g_clear_error (&err);
++          g_clear_object (&dest_file);
++          g_clear_pointer (&filename, g_free);
++          continue;
++        }
++
++      break;
++    }
++
++  g_free (timestamp);
++  g_free (filename);
++
++  if (stream == NULL)
++    {
++      g_clear_object (&dest_file);
++      if (!exo_job_is_cancelled (EXO_JOB (job)))
++        {
++          if (err == NULL)
++            g_set_error_literal (&err, G_IO_ERROR, G_IO_ERROR_EXISTS,
++                                 _("Could not choose a unique filename for the pasted image"));
++          g_propagate_error (error, err);
++        }
++      else
++        {
++          g_clear_error (&err);
++        }
++      return FALSE;
++    }
++
++  raw_data = g_bytes_get_data (bytes, &raw_size);
++  write_ok = g_output_stream_write_all (G_OUTPUT_STREAM (stream),
++                                        raw_data, raw_size,
++                                        &bytes_written,
++                                        cancellable, &err);
++  close_ok = g_output_stream_close (G_OUTPUT_STREAM (stream),
++                                    cancellable, &close_err);
++  g_object_unref (stream);
++
++  if (!write_ok || !close_ok || bytes_written != raw_size)
++    {
++      g_file_delete (dest_file, NULL, NULL);
++      g_object_unref (dest_file);
++
++      if (!exo_job_is_cancelled (EXO_JOB (job)))
++        {
++          if (err != NULL)
++            {
++              g_clear_error (&close_err);
++              g_propagate_error (error, err);
++            }
++          else if (close_err != NULL)
++            {
++              g_propagate_error (error, close_err);
++            }
++          else
++            {
++              g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                                   _("Short write while saving clipboard image"));
++            }
++        }
++      else
++        {
++          g_clear_error (&err);
++          g_clear_error (&close_err);
++        }
++      return FALSE;
++    }
++
++  file_list.data = dest_file;
++  file_list.next = NULL;
++  file_list.prev = NULL;
++  thunar_job_new_files (job, &file_list);
++
++  g_object_unref (dest_file);
++  return TRUE;
++}
++
++
++
++static void
++thunar_clipboard_manager_save_image_error (ExoJob                      *job,
++                                           GError                      *error,
++                                           ThunarClipboardImageJobData *job_data)
++{
++  _thunar_return_if_fail (THUNAR_IS_JOB (job));
++  _thunar_return_if_fail (job_data != NULL);
++
++  job_data->had_error = TRUE;
++  thunar_dialogs_show_error (job_data->widget, error, _("Failed to paste image from clipboard"));
++}
++
++
++
++static void
++thunar_clipboard_manager_save_image_finished (ExoJob                      *job,
++                                              ThunarClipboardImageJobData *job_data)
++{
++  ThunarFile   *file;
++  ThunarFolder *folder;
++
++  _thunar_return_if_fail (THUNAR_IS_JOB (job));
++  _thunar_return_if_fail (job_data != NULL);
++
++  if (!job_data->had_error && job_data->target_file != NULL)
++    {
++      file = thunar_file_get (job_data->target_file, NULL);
++      if (file != NULL)
++        {
++          if (thunar_file_is_directory (file))
++            {
++              folder = thunar_folder_get_for_file (file);
++              if (folder != NULL)
++                {
++                  if (!thunar_folder_has_folder_monitor (folder))
++                    thunar_folder_reload (folder, FALSE);
++                  g_object_unref (folder);
++                }
++            }
++          g_object_unref (file);
++        }
++    }
++
++  if (job_data->application_held && job_data->application != NULL)
++    {
++      job_data->application_held = FALSE;
++      g_application_release (G_APPLICATION (job_data->application));
++    }
++}
++
++
++
++static void
++thunar_clipboard_manager_request_next_image (ThunarClipboardPasteRequest *request)
++{
++  guint target_idx;
++
++  _thunar_return_if_fail (request != NULL);
++  _thunar_return_if_fail (request->image_candidate_index < request->n_image_candidates);
++
++  target_idx = request->image_candidates[request->image_candidate_index];
++  gtk_clipboard_request_contents (request->manager->clipboard,
++                                  request->manager->image_atoms[target_idx],
++                                  thunar_clipboard_manager_image_contents_received,
++                                  request);
++}
++
++
++
++static void
++thunar_clipboard_manager_image_contents_received (GtkClipboard     *clipboard,
++                                                  GtkSelectionData *selection_data,
++                                                  gpointer          user_data)
++{
++  ThunarClipboardPasteRequest *request = user_data;
++  ThunarClipboardImageJobData *job_data;
++  const guchar                *raw_data;
++  gint                         raw_length;
++  guint                        target_idx;
++  GBytes                      *bytes;
++  ThunarJob                   *job;
++
++  raw_length = gtk_selection_data_get_length (selection_data);
++  raw_data = gtk_selection_data_get_data (selection_data);
++
++  if (raw_length <= 0 || raw_data == NULL)
++    {
++      request->image_candidate_index++;
++      if (request->image_candidate_index < request->n_image_candidates)
++        {
++          thunar_clipboard_manager_request_next_image (request);
++          return;
++        }
++
++      thunar_dialogs_show_error (request->widget, NULL, _("There is nothing on the clipboard to paste"));
++      thunar_clipboard_paste_request_free (request);
++      return;
++    }
++
++  target_idx = request->image_candidates[request->image_candidate_index];
++  bytes = g_bytes_new (raw_data, (gsize) raw_length);
++
++  job_data = g_slice_new0 (ThunarClipboardImageJobData);
++  job_data->application = thunar_application_get ();
++  job_data->target_file = g_object_ref (request->target_file);
++  job_data->widget = request->widget;
++  if (G_LIKELY (job_data->widget != NULL))
++    g_object_add_weak_pointer (G_OBJECT (job_data->widget), (gpointer) &job_data->widget);
++
++  if (job_data->application != NULL
++      && g_application_get_is_registered (G_APPLICATION (job_data->application)))
++    {
++      g_application_hold (G_APPLICATION (job_data->application));
++      job_data->application_held = TRUE;
++    }
++
++  job = thunar_simple_job_new (thunar_clipboard_manager_save_image_job, 3,
++                               G_TYPE_FILE, request->target_file,
++                               G_TYPE_STRING, clipboard_image_targets[target_idx].extension,
++                               G_TYPE_BYTES, bytes);
++  g_object_set_data_full (G_OBJECT (job), "kanso-clipboard-image-job-data",
++                          job_data, thunar_clipboard_image_job_data_free);
++
++  if (G_LIKELY (request->new_files_closure != NULL))
++    g_signal_connect_closure (job, "new-files", request->new_files_closure, FALSE);
++  g_signal_connect (G_OBJECT (job), "error",
++                    G_CALLBACK (thunar_clipboard_manager_save_image_error), job_data);
++  g_signal_connect (G_OBJECT (job), "finished",
++                    G_CALLBACK (thunar_clipboard_manager_save_image_finished), job_data);
++
++  exo_job_launch (EXO_JOB (job));
++  g_object_unref (job);
++  g_bytes_unref (bytes);
++
++  thunar_clipboard_paste_request_free (request);
++}
++
++
++
++static void
++thunar_clipboard_manager_paste_targets_received (GtkClipboard     *clipboard,
++                                                 GtkSelectionData *selection_data,
++                                                 gpointer          user_data)
++{
++  ThunarClipboardPasteRequest *request = user_data;
++  ThunarClipboardManager      *manager = request->manager;
++  GdkAtom                     *targets;
++  gint                         n_targets;
++  gint                         n;
++  guint                        i;
++
++  if (gtk_selection_data_get_targets (selection_data, &targets, &n_targets))
++    {
++      for (i = 0; i < G_N_ELEMENTS (clipboard_image_targets); ++i)
++        {
++          for (n = 0; n < n_targets; ++n)
++            {
++              if (targets[n] == manager->image_atoms[i])
++                {
++                  request->image_candidates[request->n_image_candidates++] = i;
++                  break;
++                }
++            }
++        }
++      g_free (targets);
++    }
++
++  if (request->n_image_candidates > 0)
++    {
++      if (!manager->can_paste)
++        {
++          manager->can_paste = TRUE;
++          g_signal_emit (manager, manager_signals[CHANGED], 0);
++          g_object_notify (G_OBJECT (manager), "can-paste");
++        }
++
++      request->image_candidate_index = 0;
++      thunar_clipboard_manager_request_next_image (request);
++      return;
++    }
++
++  /* tell the user that we cannot paste */
++  thunar_dialogs_show_error (request->widget, NULL, _("There is nothing on the clipboard to paste"));
++  thunar_clipboard_paste_request_free (request);
++}
++
++
++
+ static void
+ thunar_clipboard_manager_contents_received (GtkClipboard     *clipboard,
+                                             GtkSelectionData *selection_data,
+@@ -358,21 +786,17 @@
+         {
+           thunar_clipboard_manager_owner_changed (manager->clipboard, NULL, manager);
+         }
+-    }
+-  else
+-    {
+-      /* tell the user that we cannot paste */
+-      thunar_dialogs_show_error (request->widget, NULL, _("There is nothing on the clipboard to paste"));
++
++      thunar_clipboard_paste_request_free (request);
++      return;
+     }
+ 
+-  /* free the request */
+-  if (G_LIKELY (request->widget != NULL))
+-    g_object_remove_weak_pointer (G_OBJECT (request->widget), (gpointer) &request->widget);
+-  if (G_LIKELY (request->new_files_closure != NULL))
+-    g_closure_unref (request->new_files_closure);
+-  g_object_unref (G_OBJECT (request->manager));
+-  g_object_unref (request->target_file);
+-  g_slice_free (ThunarClipboardPasteRequest, request);
++  /* No copied/cut file list available: fall back to checking for a raw image
++   * format on the clipboard before reporting an empty clipboard. */
++  gtk_clipboard_request_contents (manager->clipboard,
++                                  gdk_atom_intern_static_string ("TARGETS"),
++                                  thunar_clipboard_manager_paste_targets_received,
++                                  request);
+ }
+ 
+ 
+@@ -398,7 +822,8 @@
+   if (gtk_selection_data_get_targets (selection_data, &targets, &n_targets))
+     {
+       for (n = 0; n < n_targets; ++n)
+-        if (targets[n] == manager->x_special_gnome_copied_files)
++        if (targets[n] == manager->x_special_gnome_copied_files
++            || thunar_clipboard_manager_is_image_target (manager, targets[n]))
+           {
+             manager->can_paste = TRUE;
+             break;
