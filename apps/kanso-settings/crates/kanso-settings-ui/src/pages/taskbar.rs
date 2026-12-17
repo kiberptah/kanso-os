@@ -467,6 +467,35 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         "",
         initial.show_notifications_button,
     );
+
+    let notif_link_row = GtkBox::new(Orientation::Horizontal, 8);
+    notif_link_row.set_hexpand(true);
+    notif_link_row.set_margin_bottom(2);
+
+    let open_notif_btn = Button::new();
+    open_notif_btn.set_halign(Align::Start);
+    open_notif_btn.set_valign(Align::Center);
+    kanso_ui::set_action(&open_notif_btn, kanso_ui::Action::Secondary);
+    let open_notif_box = GtkBox::new(Orientation::Horizontal, 6);
+    let open_notif_icon = Image::from_icon_name(
+        Some("preferences-system-notifications-symbolic"),
+        IconSize::Menu,
+    );
+    open_notif_icon.set_pixel_size(14);
+    let open_notif_lbl = Label::new(Some("Notification Settings"));
+    let open_notif_arrow = Image::from_icon_name(Some("go-next-symbolic"), IconSize::Menu);
+    open_notif_arrow.set_pixel_size(14);
+    open_notif_box.pack_start(&open_notif_icon, false, false, 0);
+    open_notif_box.pack_start(&open_notif_lbl, false, false, 0);
+    open_notif_box.pack_start(&open_notif_arrow, false, false, 0);
+    open_notif_btn.add(&open_notif_box);
+    open_notif_btn.connect_clicked(|_| {
+        crate::window::navigate_to_page("notifications");
+    });
+
+    notif_link_row.pack_start(&open_notif_btn, false, false, 0);
+    mod_card.pack_start(&notif_link_row, false, false, 0);
+
     let show_desktop = add_switch_row(
         &mod_card,
         "Show Desktop Corner",

@@ -65,6 +65,9 @@ pub struct NotificationsConfig {
     pub center_max_height_ratio: f64,
     pub toast_margin_px: i32,
     pub follow_focused_monitor: bool,
+    /// Automatically dismiss floating Kanso Screenshot toast banners once pasted
+    /// (keeping the notification available in Notification Center).
+    pub dismiss_screenshot_toast_on_paste: bool,
 }
 
 impl Default for NotificationsConfig {
@@ -92,6 +95,7 @@ impl Default for NotificationsConfig {
             center_max_height_ratio: 0.78,
             toast_margin_px: 12,
             follow_focused_monitor: true,
+            dismiss_screenshot_toast_on_paste: true,
         }
     }
 }
@@ -185,5 +189,14 @@ mod tests {
         assert!(cfg.persist_history);
         assert!(cfg.archive_enabled);
         assert_eq!(cfg.max_archive, 100);
+        assert!(cfg.dismiss_screenshot_toast_on_paste);
+
+        fs::write(
+            paths.notifications_config(),
+            r#"{"dismiss_screenshot_toast_on_paste": false}"#,
+        )
+        .unwrap();
+        let disabled = NotificationsConfig::load(&paths);
+        assert!(!disabled.dismiss_screenshot_toast_on_paste);
     }
 }

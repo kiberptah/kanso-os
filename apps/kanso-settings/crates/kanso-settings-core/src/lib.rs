@@ -9,6 +9,7 @@ pub mod ini;
 pub mod input;
 pub mod instance;
 pub mod language;
+pub mod notifications;
 pub mod paths;
 pub mod sound;
 pub mod storage;

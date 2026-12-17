@@ -2,8 +2,8 @@
 
 pkgname=kanso-screenshot-freeze
 pkgver=0.1.0
-pkgrel=3
-pkgdesc='Native zero-copy Wayland screen-freeze & region-crop helper for Kanso OS screenshots'
+pkgrel=4
+pkgdesc='Native zero-copy Wayland screen-freeze, region-crop, and clipboard-paste helpers for Kanso OS screenshots'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
@@ -17,8 +17,14 @@ makedepends=(
   'wayland-protocols'
   'wlr-protocols'
 )
-source=('kanso-screenshot-freeze.c')
-sha256sums=('52d12ac6369ec6b367e1d8bdcd68d0d92ee6b3bdd4547883bf23cc0814c896b8')
+source=(
+  'kanso-screenshot-freeze.c'
+  'kanso-screenshot-copy.c'
+)
+sha256sums=(
+  '52d12ac6369ec6b367e1d8bdcd68d0d92ee6b3bdd4547883bf23cc0814c896b8'
+  '238cb97f0192f2a60de27c085cbba280b351a1177e3f3ed91bde3915e065f16f'
+)
 
 build() {
   local wl_proto_dir wlr_proto_dir
@@ -45,6 +51,19 @@ build() {
     proto_srcs+=("${base}-protocol.c")
   done
 
+  local copy_proto_xmls=(
+    "${wl_proto_dir}/staging/ext-data-control/ext-data-control-v1.xml"
+    "${wlr_proto_dir}/unstable/wlr-data-control-unstable-v1.xml"
+  )
+
+  local copy_proto_srcs=()
+  for xml in "${copy_proto_xmls[@]}"; do
+    base="$(basename "${xml}" .xml)"
+    wayland-scanner client-header "${xml}" "${base}-client-protocol.h"
+    wayland-scanner private-code "${xml}" "${base}-protocol.c"
+    copy_proto_srcs+=("${base}-protocol.c")
+  done
+
   # shellcheck disable=SC2046
   gcc ${CFLAGS:-} ${CPPFLAGS:-} ${LDFLAGS:-} \
     -std=c11 -O2 -Wall -Wextra -Werror \
@@ -54,14 +73,28 @@ build() {
     "${proto_srcs[@]}" \
     -o "${srcdir}/build/kanso-screenshot-freeze" \
     $(pkg-config --libs wayland-client libpng) -lm
+
+  # shellcheck disable=SC2046
+  gcc ${CFLAGS:-} ${CPPFLAGS:-} ${LDFLAGS:-} \
+    -std=c11 -O2 -Wall -Wextra -Werror \
+    -I"${srcdir}/build" \
+    $(pkg-config --cflags wayland-client) \
+    "${srcdir}/kanso-screenshot-copy.c" \
+    "${copy_proto_srcs[@]}" \
+    -o "${srcdir}/build/kanso-screenshot-copy" \
+    $(pkg-config --libs wayland-client)
 }
 
 check() {
   "${srcdir}/build/kanso-screenshot-freeze" --check
   "${srcdir}/build/kanso-screenshot-freeze" --selftest
+  "${srcdir}/build/kanso-screenshot-copy" --check
+  "${srcdir}/build/kanso-screenshot-copy" --selftest
 }
 
 package() {
   install -Dm755 "${srcdir}/build/kanso-screenshot-freeze" \
     "${pkgdir}/usr/bin/kanso-screenshot-freeze"
+  install -Dm755 "${srcdir}/build/kanso-screenshot-copy" \
+    "${pkgdir}/usr/bin/kanso-screenshot-copy"
 }

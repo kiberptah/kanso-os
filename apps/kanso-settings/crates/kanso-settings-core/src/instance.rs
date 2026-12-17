@@ -186,6 +186,8 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
                 "storage" | "drives" | "disks" | "external-drives" | "automount" => {
                     "storage".to_string()
                 }
+                "notification" | "notifications" | "toasts" | "dnd" | "screenshot"
+                | "screenshots" => "notifications".to_string(),
                 other => other.to_string(),
             };
         let anchor_opt = if matches!(raw_page, "wallpaper" | "wallpapers") {
@@ -224,6 +226,11 @@ pub fn parse_page_target(raw: &str) -> (String, Option<String>) {
         "mixer" | "volume-mixer" | "app-volume" => ("sound".to_string(), Some("apps".to_string())),
         "storage" | "drives" | "disks" | "external-drives" | "automount" => {
             ("storage".to_string(), None)
+        }
+        "notification" | "notifications" | "toasts" => ("notifications".to_string(), None),
+        "dnd" | "do-not-disturb" => ("notifications".to_string(), Some("dnd".to_string())),
+        "screenshot" | "screenshots" => {
+            ("notifications".to_string(), Some("screenshots".to_string()))
         }
         _ => (trimmed, None),
     }
@@ -815,6 +822,18 @@ mod tests {
         assert_eq!(
             parse_page_target("mixer"),
             ("sound".to_string(), Some("apps".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("notifications"),
+            ("notifications".to_string(), None)
+        );
+        assert_eq!(
+            parse_page_target("screenshots"),
+            ("notifications".to_string(), Some("screenshots".to_string()))
+        );
+        assert_eq!(
+            parse_page_target("dnd"),
+            ("notifications".to_string(), Some("dnd".to_string()))
         );
         assert_eq!(
             parse_page_target("audio#hardware"),

@@ -19,6 +19,7 @@ WAYFIRE_INI = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
 DESKTOP_PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 FREEZE_PKGBUILD = REPO_ROOT / "packages" / "kanso-screenshot-freeze" / "PKGBUILD"
 FREEZE_SRC = REPO_ROOT / "packages" / "kanso-screenshot-freeze" / "kanso-screenshot-freeze.c"
+COPY_SRC = REPO_ROOT / "packages" / "kanso-screenshot-freeze" / "kanso-screenshot-copy.c"
 BUILD_REPO_SH = REPO_ROOT / "scripts" / "build-repo.sh"
 ARCHISO_PKGS = REPO_ROOT / "archiso" / "packages.x86_64"
 SLURP_PKGBUILD = REPO_ROOT / "packages" / "slurp" / "PKGBUILD"
@@ -42,9 +43,11 @@ class ScreenshotWorkflowTests(unittest.TestCase):
         slurp_exit: int = 0,
         freeze_exit: int = 0,
         freeze_payload: str = "FROZENPNG",
+        copy_exit: int = 0,
         no_freeze: bool = False,
         wayland_display: str | None = "wayland-test",
         notify_action: str = "",
+        notify_id: str = "42",
         activation_token: str = "",
     ) -> tuple[dict[str, str], Path]:
         stubs = tmp / "stubs"
@@ -99,10 +102,47 @@ data="$(cat)"
 printf 'wl-copy:%s:%s\\n' "$*" "$data" >> {str(log)!r}
 """,
         )
+        screenshot_copy = _make_exec(
+            stubs / "kanso-screenshot-copy",
+            f"""#!/usr/bin/env bash
+if [[ "${{1:-}}" == "--check" ]]; then
+  printf '[OK] stub-copy\\n'
+  exit 0
+fi
+file_path=""
+args=("$@")
+for ((i=0; i<${{#args[@]}}; i++)); do
+  if [[ "${{args[i]}}" == "--file" && $((i+1)) -lt ${{#args[@]}} ]]; then
+    file_path="${{args[i+1]}}"
+  fi
+done
+data=""
+if [[ -n "$file_path" && -f "$file_path" ]]; then
+  data="$(cat "$file_path")"
+fi
+printf 'screenshot-copy:%s:%s\\n' "$*" "$data" >> {str(log)!r}
+exit {copy_exit}
+""",
+        )
+        notifications = _make_exec(
+            stubs / "kanso-notifications",
+            f"""#!/usr/bin/env bash
+printf 'kanso-notifications:%s\\n' "$*" >> {str(log)!r}
+printf '{{"ok":true,"dismissed":0,"visible_toast_count":0}}\\n'
+""",
+        )
         notify_send = _make_exec(
             stubs / "notify-send",
             f"""#!/usr/bin/env bash
 printf 'notify-send:%s\\n' "$*" >> {str(log)!r}
+if [[ -n {notify_id!r} ]]; then
+  for arg in "$@"; do
+    if [[ "$arg" == --id-fd=* ]]; then
+      id_fd="${{arg#--id-fd=}}"
+      printf '%s\\n' {notify_id!r} >&"$id_fd" 2>/dev/null || true
+    fi
+  done
+fi
 if [[ -n {activation_token!r} ]]; then
   printf '%s' {activation_token!r} >&3
 fi
@@ -135,6 +175,8 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
                 "KANSO_SLURP_BIN": str(slurp),
                 "KANSO_GRIM_BIN": str(grim),
                 "KANSO_WL_COPY_BIN": str(wl_copy),
+                "KANSO_SCREENSHOT_COPY_BIN": str(screenshot_copy),
+                "KANSO_NOTIFICATIONS_BIN": str(notifications),
                 "KANSO_NOTIFY_SEND_BIN": str(notify_send),
                 "KANSO_SATTY_BIN": str(satty),
             }
@@ -158,10 +200,31 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             self.assertIn(" --output ", events)
             self.assertNotIn("grim:", events)
             self.assertNotIn("slurp:", events)
-            self.assertIn("wl-copy:-t image/png:FROZENPNG", events)
+            self.assertIn("screenshot-copy:", events)
+            self.assertIn("--mime image/png --notify-id-fd 5", events)
+            self.assertIn(":FROZENPNG", events)
+            self.assertNotIn("wl-copy:", events)
             self.assertIn("notify-send:", events)
+            self.assertIn("--id-fd=6", events)
             self.assertIn("-A default=Annotate", events)
             self.assertNotIn("satty:", events)
+
+    def test_region_screenshot_falls_back_to_wl_copy_when_native_copy_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env, log = self._build_env(Path(td), copy_exit=1, notify_action="")
+            proc = subprocess.run(
+                [str(SCREENSHOT_BIN), "region"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            events = log.read_text(encoding="utf-8")
+            self.assertIn("screenshot-copy:", events)
+            self.assertIn("wl-copy:-t image/png:FROZENPNG", events)
+            self.assertIn("notify-send:", events)
+            self.assertNotIn("--id-fd=", events)
 
     def test_region_screenshot_opens_satty_when_notification_clicked(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -179,7 +242,8 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             events = log.read_text(encoding="utf-8")
-            self.assertIn("wl-copy:-t image/png:FROZENPNG", events)
+            self.assertIn("screenshot-copy:", events)
+            self.assertIn(":FROZENPNG", events)
             self.assertIn("satty:token=kanso-tok-123:--filename ", events)
 
     def test_region_screenshot_freeze_cancel_exits_cleanly_without_fallback(self) -> None:
@@ -215,7 +279,8 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             self.assertIn("freeze:", events)
             self.assertIn("slurp:", events)
             self.assertIn("grim:-g 10,20 300x200 ", events)
-            self.assertIn("wl-copy:-t image/png:PNGDATA", events)
+            self.assertIn("screenshot-copy:", events)
+            self.assertIn(":PNGDATA", events)
 
     def test_region_screenshot_no_freeze_env_skips_freeze_and_cancel_works(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -260,7 +325,8 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             events = log.read_text(encoding="utf-8")
             self.assertNotIn("freeze:", events)
             self.assertIn("grim:", events)
-            self.assertIn("wl-copy:-t image/png:PNGDATA", events)
+            self.assertIn("screenshot-copy:", events)
+            self.assertIn(":PNGDATA", events)
             self.assertIn("notify-send:", events)
             self.assertNotIn("satty:", events)
 
@@ -296,9 +362,13 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
 
         src_bytes = FREEZE_SRC.read_bytes()
         digest = hashlib.sha256(src_bytes).hexdigest()
+        copy_bytes = COPY_SRC.read_bytes()
+        copy_digest = hashlib.sha256(copy_bytes).hexdigest()
         freeze_pkg = FREEZE_PKGBUILD.read_text(encoding="utf-8")
         self.assertIn("pkgname=kanso-screenshot-freeze", freeze_pkg)
         self.assertIn(digest, freeze_pkg)
+        self.assertIn(copy_digest, freeze_pkg)
+        self.assertIn("kanso-screenshot-copy", freeze_pkg)
         self.assertIn("'wayland'", freeze_pkg)
         self.assertIn("'libpng'", freeze_pkg)
 
@@ -338,6 +408,19 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
         )
         self.assertEqual(selftest.returncode, 0, selftest.stderr)
         self.assertIn("selftest passed", selftest.stdout)
+
+        copy_exe = shutil.which("kanso-screenshot-copy")
+        if copy_exe:
+            copy_check = subprocess.run(
+                [copy_exe, "--check"], env=env, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(copy_check.returncode, 0, copy_check.stderr)
+            self.assertIn("ext-data-control-v1", copy_check.stdout)
+            copy_selftest = subprocess.run(
+                [copy_exe, "--selftest"], env=env, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(copy_selftest.returncode, 0, copy_selftest.stderr)
+            self.assertIn("selftest passed", copy_selftest.stdout)
 
     def test_slurp_pkgbuild_and_right_click_cancel_patch_checksum(self) -> None:
         patch_bytes = SLURP_PATCH.read_bytes()

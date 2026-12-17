@@ -4858,11 +4858,13 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             state_rc.borrow_mut().publish_state();
             state_rc.borrow().status_response(false, false)
         }
-        IpcRequest::DismissToasts { app } => {
+        IpcRequest::DismissToasts { app, id, on_paste } => {
             let (dismissed_ids, outcome) = {
                 let mut s = state_rc.borrow_mut();
-                let (ids, outcome) = s.store.dismiss_toasts_to_center(
+                let (ids, outcome) = s.store.dismiss_toasts_for_request(
                     app.as_deref(),
+                    id,
+                    on_paste,
                     CloseReason::Dismissed,
                     now_epoch_ms(),
                 );

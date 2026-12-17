@@ -116,6 +116,12 @@ enum Commands {
     DismissToasts {
         #[arg(long)]
         app: Option<String>,
+        /// Target a specific notification ID instead of all matching toasts
+        #[arg(long)]
+        id: Option<u32>,
+        /// Honor the `dismiss_screenshot_toast_on_paste` setting before dismissing
+        #[arg(long)]
+        on_paste: bool,
         #[arg(long)]
         json: bool,
     },
@@ -529,8 +535,17 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Commands::DismissToasts { app, json: as_json } => {
-            match send_with_autostart(&paths, IpcRequest::DismissToasts { app }, false) {
+        Commands::DismissToasts {
+            app,
+            id,
+            on_paste,
+            json: as_json,
+        } => {
+            match send_with_autostart(
+                &paths,
+                IpcRequest::DismissToasts { app, id, on_paste },
+                false,
+            ) {
                 Ok(resp) => {
                     let dismissed = resp
                         .message

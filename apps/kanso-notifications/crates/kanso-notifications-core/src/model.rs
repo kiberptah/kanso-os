@@ -964,6 +964,24 @@ impl NotificationStore {
         reason: CloseReason,
         now_epoch_ms: u64,
     ) -> (Vec<u32>, RemovalOutcome) {
+        self.dismiss_toasts_for_request(app, None, false, reason, now_epoch_ms)
+    }
+
+    /// Dismisses matching floating toast banners into Active Center, optionally restricted
+    /// to a specific notification `id` and/or gated by the `dismiss_screenshot_toast_on_paste`
+    /// preference when `on_paste` is true.
+    pub fn dismiss_toasts_for_request(
+        &mut self,
+        app: Option<&str>,
+        target_id: Option<u32>,
+        on_paste: bool,
+        reason: CloseReason,
+        now_epoch_ms: u64,
+    ) -> (Vec<u32>, RemovalOutcome) {
+        if on_paste && !self.config.dismiss_screenshot_toast_on_paste {
+            return (Vec::new(), RemovalOutcome::default());
+        }
+
         let needle = match app {
             Some(raw) => {
                 let trimmed = raw.trim().to_ascii_lowercase();
@@ -980,6 +998,11 @@ impl NotificationStore {
             .iter()
             .copied()
             .filter(|id| {
+                if let Some(expected_id) = target_id {
+                    if *id != expected_id {
+                        return false;
+                    }
+                }
                 let Some(rec) = self.records.get(id) else {
                     return false;
                 };
@@ -1925,5 +1948,65 @@ mod tests {
         crit.expire_timeout_ms = 0;
         let out_crit = store.notify(crit, 4_000);
         assert_eq!(out_crit.timeout_ms, 0);
+    }
+
+    #[test]
+    fn dismiss_toasts_on_paste_targets_specific_id_and_honors_setting() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let shot1 = store.notify(
+            sample_incoming("Kanso Screenshot", "Screenshot 1", Urgency::Normal),
+            1_000,
+        );
+        let shot2 = store.notify(
+            sample_incoming("Kanso Screenshot", "Screenshot 2", Urgency::Normal),
+            2_000,
+        );
+        let chat = store.notify(sample_incoming("Telegram", "Ping", Urgency::Normal), 3_000);
+
+        // When enabled (default), on_paste dismisses only the targeted screenshot toast
+        // and leaves the notification alive in Active Center (no NotificationClosed).
+        let (dismissed, outcome) = store.dismiss_toasts_for_request(
+            Some("Kanso Screenshot"),
+            Some(shot1.id),
+            true,
+            CloseReason::Dismissed,
+            4_000,
+        );
+        assert_eq!(dismissed, vec![shot1.id]);
+        assert!(outcome.closed_dbus.is_empty());
+        assert_eq!(outcome.archived_count, 0);
+        assert!(!store.get(shot1.id).unwrap().toast_visible);
+        assert!(store.get(shot1.id).unwrap().in_center);
+        assert!(store.get(shot2.id).unwrap().toast_visible);
+        assert!(store.get(chat.id).unwrap().toast_visible);
+
+        // When disabled in config, on_paste leaves the toast untouched, while explicit
+        // non-paste dismissal (used before capturing a new screenshot) still works.
+        let cfg = NotificationsConfig {
+            dismiss_screenshot_toast_on_paste: false,
+            ..NotificationsConfig::default()
+        };
+        store.update_config(cfg, 4_500);
+
+        let (noop, _) = store.dismiss_toasts_for_request(
+            Some("Kanso Screenshot"),
+            Some(shot2.id),
+            true,
+            CloseReason::Dismissed,
+            5_000,
+        );
+        assert!(noop.is_empty());
+        assert!(store.get(shot2.id).unwrap().toast_visible);
+
+        let (manual, _) = store.dismiss_toasts_for_request(
+            Some("Kanso Screenshot"),
+            Some(shot2.id),
+            false,
+            CloseReason::Dismissed,
+            5_500,
+        );
+        assert_eq!(manual, vec![shot2.id]);
+        assert!(!store.get(shot2.id).unwrap().toast_visible);
+        assert!(store.get(shot2.id).unwrap().in_center);
     }
 }

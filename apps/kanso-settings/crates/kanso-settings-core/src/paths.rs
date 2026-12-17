@@ -81,6 +81,10 @@ impl KansoPaths {
         self.kanso_dir().join("storage.ini")
     }
 
+    pub fn notifications_json(&self) -> PathBuf {
+        self.kanso_dir().join("notifications.json")
+    }
+
     pub fn audio_routing_json(&self) -> PathBuf {
         if self.is_live_home() {
             if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {

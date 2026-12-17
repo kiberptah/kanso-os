@@ -31,6 +31,10 @@ use kanso_settings_core::language::{
     query_wayfire_keyboard_state, KeyboardLayoutEntry, LayoutSwitchShortcut, MeasurementOverride,
     PaperOverride, RegionFormatPreset, MAX_XKB_LAYOUTS,
 };
+use kanso_settings_core::notifications::{
+    apply_notifications_settings, load_notifications_settings, NotificationToastCorner,
+    MAX_TOAST_TIMEOUT_SECONDS, MAX_VISIBLE_TOASTS, MIN_TOAST_TIMEOUT_SECONDS, MIN_VISIBLE_TOASTS,
+};
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::sound::{
     apply_sound_preferences, format_balance, format_db, load_sound_preferences, query_live_sound,
@@ -697,6 +701,61 @@ enum Commands {
         quick_removal: Option<bool>,
     },
 
+    /// Headless notification banner, screenshot paste-dismiss, DND, and history preferences
+    Notifications {
+        /// Plan mutations without modifying notifications.json or reloading kanso-notifications
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Show current notification preferences
+        #[arg(long)]
+        status: bool,
+
+        /// Emit machine-readable JSON output for --status
+        #[arg(long)]
+        json: bool,
+
+        /// Automatically dismiss the floating Kanso Screenshot toast when pasted (true or false)
+        #[arg(long)]
+        dismiss_screenshot_toast_on_paste: Option<bool>,
+
+        /// Floating toast corner (bottom_right, top_right, bottom_left, top_left)
+        #[arg(long)]
+        toast_corner: Option<String>,
+
+        /// Maximum simultaneous floating banners (1 to 8)
+        #[arg(long)]
+        max_visible_toasts: Option<usize>,
+
+        /// Default duration in seconds for normal banners (2 to 30)
+        #[arg(long)]
+        timeout_seconds: Option<u32>,
+
+        /// Show floating banners on the focused monitor (true or false)
+        #[arg(long)]
+        follow_focused_monitor: Option<bool>,
+
+        /// Pause non-critical popups while fullscreen (true or false)
+        #[arg(long)]
+        auto_dnd_fullscreen: Option<bool>,
+
+        /// Pause non-critical popups while screen sharing (true or false)
+        #[arg(long)]
+        auto_dnd_screen_share: Option<bool>,
+
+        /// Allow critical alerts while Do Not Disturb is active (true or false)
+        #[arg(long)]
+        critical_bypasses_dnd: Option<bool>,
+
+        /// Persist active notification history across logins (true or false)
+        #[arg(long)]
+        persist_history: Option<bool>,
+
+        /// Enable in-memory Session Archive (true or false)
+        #[arg(long)]
+        archive_enabled: Option<bool>,
+    },
+
     /// Event-driven Wayfire IPC daemon keeping the focused window at 100% and dimming unfocused windows
     WatchOpacity,
 }
@@ -1048,6 +1107,38 @@ fn main() -> ExitCode {
                 json,
                 auto_mount,
                 quick_removal,
+            ),
+            Commands::Notifications {
+                dry_run,
+                status,
+                json,
+                dismiss_screenshot_toast_on_paste,
+                toast_corner,
+                max_visible_toasts,
+                timeout_seconds,
+                follow_focused_monitor,
+                auto_dnd_fullscreen,
+                auto_dnd_screen_share,
+                critical_bypasses_dnd,
+                persist_history,
+                archive_enabled,
+            } => run_notifications_cli(
+                &paths,
+                NotificationsCliArgs {
+                    dry_run,
+                    status,
+                    json,
+                    dismiss_screenshot_toast_on_paste,
+                    toast_corner,
+                    max_visible_toasts,
+                    timeout_seconds,
+                    follow_focused_monitor,
+                    auto_dnd_fullscreen,
+                    auto_dnd_screen_share,
+                    critical_bypasses_dnd,
+                    persist_history,
+                    archive_enabled,
+                },
             ),
             Commands::WatchOpacity => match run_opacity_watcher(&paths) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -3259,6 +3350,137 @@ fn run_storage_cli(
         }
         Err(err) => {
             eprintln!("error applying storage settings: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct NotificationsCliArgs {
+    dry_run: bool,
+    status: bool,
+    json: bool,
+    dismiss_screenshot_toast_on_paste: Option<bool>,
+    toast_corner: Option<String>,
+    max_visible_toasts: Option<usize>,
+    timeout_seconds: Option<u32>,
+    follow_focused_monitor: Option<bool>,
+    auto_dnd_fullscreen: Option<bool>,
+    auto_dnd_screen_share: Option<bool>,
+    critical_bypasses_dnd: Option<bool>,
+    persist_history: Option<bool>,
+    archive_enabled: Option<bool>,
+}
+
+fn run_notifications_cli(paths: &KansoPaths, args: NotificationsCliArgs) -> ExitCode {
+    let mut cfg = load_notifications_settings(paths);
+    let mutated = args.dismiss_screenshot_toast_on_paste.is_some()
+        || args.toast_corner.is_some()
+        || args.max_visible_toasts.is_some()
+        || args.timeout_seconds.is_some()
+        || args.follow_focused_monitor.is_some()
+        || args.auto_dnd_fullscreen.is_some()
+        || args.auto_dnd_screen_share.is_some()
+        || args.critical_bypasses_dnd.is_some()
+        || args.persist_history.is_some()
+        || args.archive_enabled.is_some();
+
+    if args.status && !mutated && !args.dry_run {
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
+        } else {
+            println!(
+                "toast_corner={} max_visible_toasts={} timeout_normal_ms={} follow_focused_monitor={} dismiss_screenshot_toast_on_paste={} auto_dnd_fullscreen={} auto_dnd_screen_share={} critical_bypasses_dnd={} persist_history={} archive_enabled={}",
+                cfg.toast_corner.as_str(),
+                cfg.max_visible_toasts,
+                cfg.timeout_normal_ms,
+                cfg.follow_focused_monitor,
+                cfg.dismiss_screenshot_toast_on_paste,
+                cfg.auto_dnd_fullscreen,
+                cfg.auto_dnd_screen_share,
+                cfg.critical_bypasses_dnd,
+                cfg.persist_history,
+                cfg.archive_enabled,
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if !mutated && !args.dry_run {
+        eprintln!(
+            "kanso-settings notifications: pass --status, --dry-run, or a preference flag such as --dismiss-screenshot-toast-on-paste <true|false> (or run `kanso-settings --page notifications` for GUI)."
+        );
+        return ExitCode::from(2);
+    }
+
+    if let Some(raw_corner) = args.toast_corner.as_deref() {
+        match NotificationToastCorner::from_key(raw_corner) {
+            Some(c) => cfg.toast_corner = c,
+            None => {
+                eprintln!(
+                    "invalid --toast-corner '{raw_corner}' (expected bottom_right, top_right, bottom_left, or top_left)"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if let Some(v) = args.max_visible_toasts {
+        if !(MIN_VISIBLE_TOASTS..=MAX_VISIBLE_TOASTS).contains(&v) {
+            eprintln!(
+                "--max-visible-toasts must be between {MIN_VISIBLE_TOASTS} and {MAX_VISIBLE_TOASTS}"
+            );
+            return ExitCode::from(2);
+        }
+        cfg.max_visible_toasts = v;
+    }
+    if let Some(secs) = args.timeout_seconds {
+        if !(MIN_TOAST_TIMEOUT_SECONDS..=MAX_TOAST_TIMEOUT_SECONDS).contains(&secs) {
+            eprintln!(
+                "--timeout-seconds must be between {MIN_TOAST_TIMEOUT_SECONDS} and {MAX_TOAST_TIMEOUT_SECONDS}"
+            );
+            return ExitCode::from(2);
+        }
+        cfg.timeout_normal_ms = secs * 1000;
+    }
+    if let Some(v) = args.follow_focused_monitor {
+        cfg.follow_focused_monitor = v;
+    }
+    if let Some(v) = args.dismiss_screenshot_toast_on_paste {
+        cfg.dismiss_screenshot_toast_on_paste = v;
+    }
+    if let Some(v) = args.auto_dnd_fullscreen {
+        cfg.auto_dnd_fullscreen = v;
+    }
+    if let Some(v) = args.auto_dnd_screen_share {
+        cfg.auto_dnd_screen_share = v;
+    }
+    if let Some(v) = args.critical_bypasses_dnd {
+        cfg.critical_bypasses_dnd = v;
+    }
+    if let Some(v) = args.persist_history {
+        cfg.persist_history = v;
+    }
+    if let Some(v) = args.archive_enabled {
+        cfg.archive_enabled = v;
+    }
+
+    match apply_notifications_settings(paths, &cfg, args.dry_run) {
+        Ok(report) => {
+            notify_daemon_reload_if_live(paths, args.dry_run);
+            for line in report.actions {
+                println!("{line}");
+            }
+            println!(
+                "[PASS] kanso-settings notifications {} (corner={}, max_toasts={}, timeout_ms={}, dismiss_screenshot_toast_on_paste={})",
+                if args.dry_run { "dry-run" } else { "applied" },
+                cfg.toast_corner.as_str(),
+                cfg.max_visible_toasts,
+                cfg.timeout_normal_ms,
+                cfg.dismiss_screenshot_toast_on_paste
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error applying notification settings: {err}");
             ExitCode::FAILURE
         }
     }

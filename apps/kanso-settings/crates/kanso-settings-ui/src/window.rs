@@ -1,8 +1,8 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, bluetooth, displays, fonts, input, language, scroll_to_widget, sound, storage,
-    taskbar, time, updates, utility, workspaces, BuiltPage, KansoClamp, MAIN_WINDOW_TITLE,
-    MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
+    appearance, bluetooth, displays, fonts, input, language, notifications, scroll_to_widget,
+    sound, storage, taskbar, time, updates, utility, workspaces, BuiltPage, KansoClamp,
+    MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -662,6 +662,7 @@ fn build_page_by_id(
         "fonts" => Some(fonts::build_fonts_page(paths.clone())),
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
         "workspaces" => Some(workspaces::build_workspaces_page(paths.clone())),
+        "notifications" => Some(notifications::build_notifications_page(paths.clone())),
         "displays" => Some(displays::build_displays_page(paths.clone())),
         "input" => Some(input::build_input_page(paths.clone())),
         "bluetooth" => Some(bluetooth::build_bluetooth_page()),
@@ -828,6 +829,11 @@ fn build_main_window(
         "preferences-desktop-multitasking-symbolic",
     );
     add("workspaces", "Workspaces", "view-grid-symbolic");
+    add(
+        "notifications",
+        "Notifications",
+        "preferences-system-notifications-symbolic",
+    );
     groups.push((nav_list.children().len() as i32, "Hardware & desktop"));
     add("displays", "Displays", "video-display-symbolic");
     add("input", "Input", "input-mouse-symbolic");
@@ -1336,6 +1342,7 @@ mod tests {
             "input" | "language" => &["ku-extruded", "ku-dropdown", "ku-switch"],
             "taskbar" => &["ku-scale", "ku-dropdown", "ku-switch"],
             "workspaces" => &["ku-segmented", "ku-scale", "ku-dropdown", "ku-switch"],
+            "notifications" => &["ku-scale", "ku-dropdown", "ku-switch"],
             "fonts" => &["ku-entry", "ku-dropdown"],
             "time" => &["ku-hero", "ku-switch", "ku-dropdown"],
             "updates" => &["ku-progress"],
@@ -1419,6 +1426,7 @@ mod tests {
             "fonts".into(),
             "taskbar".into(),
             "workspaces".into(),
+            "notifications".into(),
             "displays".into(),
             "input".into(),
             "sound".into(),
@@ -1519,6 +1527,15 @@ mod tests {
                     );
                 }
                 appearance::assert_wallpaper_undo_and_theme_sync();
+            }
+            if page_id == "notifications" {
+                let notif_page = &handle.pages.borrow()[page_id];
+                for anchor in ["toasts", "screenshots", "dnd", "history"] {
+                    assert!(
+                        notif_page.anchors[anchor].is_ancestor(&notif_page.scroller),
+                        "missing notifications#{anchor}"
+                    );
+                }
             }
             if page_id == "sound" {
                 assert_live_sound_controls(&handle.pages.borrow()[page_id]);

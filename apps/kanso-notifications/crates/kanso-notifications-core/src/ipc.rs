@@ -38,6 +38,10 @@ pub enum IpcRequest {
     DismissToasts {
         #[serde(default)]
         app: Option<String>,
+        #[serde(default)]
+        id: Option<u32>,
+        #[serde(default)]
+        on_paste: bool,
     },
     ArchiveList,
     ArchiveClear,
@@ -190,5 +194,32 @@ mod tests {
         assert_eq!(resp.state.total_count, 2);
         assert_eq!(resp.state.archive_count, 1);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn dismiss_toasts_request_defaults_optional_fields() {
+        let legacy: IpcRequest =
+            serde_json::from_str(r#"{"cmd":"dismiss_toasts","app":"Kanso Screenshot"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            IpcRequest::DismissToasts {
+                app: Some("Kanso Screenshot".to_owned()),
+                id: None,
+                on_paste: false,
+            }
+        );
+
+        let on_paste: IpcRequest = serde_json::from_str(
+            r#"{"cmd":"dismiss_toasts","app":"Kanso Screenshot","id":42,"on_paste":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            on_paste,
+            IpcRequest::DismissToasts {
+                app: Some("Kanso Screenshot".to_owned()),
+                id: Some(42),
+                on_paste: true,
+            }
+        );
     }
 }

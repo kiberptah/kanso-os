@@ -12,16 +12,21 @@ set -euo pipefail
 SLURP_BIN="${KANSO_SLURP_BIN:-slurp}"
 GRIM_BIN="${KANSO_GRIM_BIN:-grim}"
 WL_COPY_BIN="${KANSO_WL_COPY_BIN:-wl-copy}"
+COPY_BIN="${KANSO_SCREENSHOT_COPY_BIN:-kanso-screenshot-copy}"
 NOTIFY_SEND_BIN="${KANSO_NOTIFY_SEND_BIN:-notify-send}"
 NOTIFICATIONS_BIN="${KANSO_NOTIFICATIONS_BIN:-kanso-notifications}"
 SATTY_BIN="${KANSO_SATTY_BIN:-satty}"
 FREEZE_BIN="${KANSO_FREEZE_BIN:-kanso-screenshot-freeze}"
 NO_FREEZE="${KANSO_SCREENSHOT_NO_FREEZE:-0}"
 TOKEN_FILE=""
+ID_FIFO=""
 
-cleanup_token() {
+cleanup_temp() {
   if [[ -n "${TOKEN_FILE:-}" ]]; then
     rm -f "$TOKEN_FILE"
+  fi
+  if [[ -n "${ID_FIFO:-}" ]]; then
+    rm -f "$ID_FIFO"
   fi
 }
 
@@ -55,7 +60,7 @@ EOF
 check_deps() {
   local missing=0
   local bin
-  for bin in "$SLURP_BIN" "$GRIM_BIN" "$WL_COPY_BIN" "$NOTIFY_SEND_BIN" "$SATTY_BIN" "$FREEZE_BIN"; do
+  for bin in "$SLURP_BIN" "$GRIM_BIN" "$WL_COPY_BIN" "$COPY_BIN" "$NOTIFY_SEND_BIN" "$SATTY_BIN" "$FREEZE_BIN"; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       printf 'kanso-screenshot: missing required executable: %s\n' "$bin" >&2
       missing=1
@@ -64,6 +69,10 @@ check_deps() {
   if [[ "$missing" -eq 0 ]]; then
     if ! "$FREEZE_BIN" --check >/dev/null; then
       printf 'kanso-screenshot: freeze helper self-check failed: %s\n' "$FREEZE_BIN" >&2
+      missing=1
+    fi
+    if ! "$COPY_BIN" --check >/dev/null; then
+      printf 'kanso-screenshot: clipboard helper self-check failed: %s\n' "$COPY_BIN" >&2
       missing=1
     fi
   fi
@@ -152,24 +161,78 @@ main() {
     body="Full-screen capture copied to clipboard. Click to annotate in Satty."
   fi
 
-  "$WL_COPY_BIN" -t image/png < "$shot_file"
-
   TOKEN_FILE="$(mktemp "${shot_dir}/token.XXXXXX")"
-  trap cleanup_token EXIT
+  trap cleanup_temp EXIT
+
+  local copied=0
+  local use_id_fd=0
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v "$COPY_BIN" >/dev/null 2>&1; then
+    ID_FIFO="${shot_dir}/notify-id-$$.fifo"
+    rm -f "$ID_FIFO"
+    if mkfifo -m 600 "$ID_FIFO" 2>/dev/null; then
+      exec 4<>"$ID_FIFO"
+      exec 5<"$ID_FIFO"
+      exec 6>"$ID_FIFO"
+      exec 4>&-
+      rm -f "$ID_FIFO"
+      ID_FIFO=""
+
+      local copy_rc=0
+      (
+        exec 6>&-
+        "$COPY_BIN" \
+          --file "$shot_file" \
+          --mime image/png \
+          --notify-id-fd 5 \
+          --notifications-bin "$NOTIFICATIONS_BIN" \
+          --app "Kanso Screenshot"
+      ) || copy_rc=$?
+      exec 5>&-
+
+      if [[ "$copy_rc" -eq 0 ]]; then
+        copied=1
+        use_id_fd=1
+      else
+        exec 6>&-
+      fi
+    fi
+  fi
+
+  if [[ "$copied" -eq 0 ]]; then
+    "$WL_COPY_BIN" -t image/png < "$shot_file"
+  fi
 
   local action=""
-  action="$(
-    "$NOTIFY_SEND_BIN" \
-      -a "Kanso Screenshot" \
-      -n accessories-screenshot \
-      -h "string:image-path:${shot_file}" \
-      -t 3000 \
-      --activation-token-fd=3 \
-      -A "default=Annotate" \
-      "Screenshot copied" \
-      "$body" \
-      3>"$TOKEN_FILE" || true
-  )"
+  if [[ "$use_id_fd" -eq 1 ]]; then
+    action="$(
+      trap '' PIPE
+      "$NOTIFY_SEND_BIN" \
+        -a "Kanso Screenshot" \
+        -n accessories-screenshot \
+        -h "string:image-path:${shot_file}" \
+        -t 3000 \
+        --id-fd=6 \
+        --activation-token-fd=3 \
+        -A "default=Annotate" \
+        "Screenshot copied" \
+        "$body" \
+        3>"$TOKEN_FILE" || true
+    )"
+    exec 6>&-
+  else
+    action="$(
+      "$NOTIFY_SEND_BIN" \
+        -a "Kanso Screenshot" \
+        -n accessories-screenshot \
+        -h "string:image-path:${shot_file}" \
+        -t 3000 \
+        --activation-token-fd=3 \
+        -A "default=Annotate" \
+        "Screenshot copied" \
+        "$body" \
+        3>"$TOKEN_FILE" || true
+    )"
+  fi
 
   if [[ "$action" == "default" ]]; then
     local token=""
