@@ -1,0 +1,1211 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index c7db743..4464f13 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -29,6 +29,8 @@
+ #include "gui/label.h"
+ #include "gui/popup.h"
+ #include "gui/scaleimage.h"
++#include "gui/taskbaritem.h"
++#include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/tray.h"
+ #include "gui/traywidgetitem.h"
+@@ -2713,6 +2715,7 @@ static gboolean bar_leave_notify_event ( GtkWidget *self,
+ 
+   bartooltip_hide_for_bar(self);
+   bar_volume_osd_leave_for_bar(self);
++  winpreview_clear_suppressed_for_bar(self);
+ 
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
+@@ -3891,6 +3894,9 @@ static gboolean bar_button_release_event ( GtkWidget *self, GdkEventButton *ev )
+     bar_set_rmb_press_armed(FALSE);
+   }
+ 
++  if(ev->button == 1)
++    winpreview_left_button_release();
++
+   if(ev->button == 1 && priv->resize_active)
+   {
+     bar_resize_finish(self, TRUE);
+@@ -3979,6 +3985,7 @@ static gboolean bar_grab_broken_event ( GtkWidget *self,
+ 
+   bartooltip_hide();
+   bar_volume_osd_hide_for_bar(self);
++  winpreview_left_button_release();
+ 
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+@@ -4368,6 +4375,19 @@ static void bar_spawn_dismiss_cmd ( const gchar *const *argv )
+       NULL, NULL, NULL, NULL);
+ }
+ 
++static gboolean bar_is_taskbar_item_target ( GtkWidget *bar,
++    GtkWidget *target )
++{
++  GtkWidget *w;
++
++  for(w = target; w && w != bar; w = gtk_widget_get_parent(w))
++  {
++    if(IS_TASKBAR_POPUP(w) || IS_TASKBAR_ITEM(w))
++      return TRUE;
++  }
++  return FALSE;
++}
++
+ static void bar_capture_pressed_cb ( GtkGestureMultiPress *gesture,
+     gint n_press, gdouble x, gdouble y, GtkWidget *self )
+ {
+@@ -4388,6 +4408,10 @@ static void bar_capture_pressed_cb ( GtkGestureMultiPress *gesture,
+   target = ev ? gtk_get_event_widget((GdkEvent *)ev) : NULL;
+   button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+ 
++  /* Dismiss any lingering window preview when clicking non-taskbar bar targets. */
++  if((button == 1 || button == 2) && !bar_is_taskbar_item_target(self, target))
++    winpreview_hide_now();
++
+   /* Dismiss any open sfwbar widget popup (e.g. XCal calendar) unless
+    * left-clicking the popup's own trigger widget (which toggles it). */
+   popup_popdown_all_except((button == 1) ? target : NULL);
+diff --git a/src/gui/basewidget.c b/src/gui/basewidget.c
+index 0d899c0..9b9ab01 100644
+--- a/src/gui/basewidget.c
++++ b/src/gui/basewidget.c
+@@ -659,13 +659,20 @@ static gboolean base_widget_button_release_event ( GtkWidget *self,
+   if(ev->button == 3 && bar_is_audio_widget(self))
+     return FALSE;
+ 
+-  if(base_widget_action_exec(self, ev->button, (GdkEvent *)ev))
+   {
+-    if(ev->button == 2 && bar_is_audio_widget(self))
+-      bar_volume_osd_show(self);
+-    if(ev->button == 3)
+-      bar_set_rmb_press_armed(FALSE);
+-    return TRUE;
++    gboolean handled = base_widget_action_exec(self, ev->button, (GdkEvent *)ev);
++
++    if(ev->button == 1)
++      winpreview_left_button_release();
++
++    if(handled)
++    {
++      if(ev->button == 2 && bar_is_audio_widget(self))
++        bar_volume_osd_show(self);
++      if(ev->button == 3)
++        bar_set_rmb_press_armed(FALSE);
++      return TRUE;
++    }
+   }
+   return FALSE;
+ }
+diff --git a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+index 848c2b6..3c49b9f 100644
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -10,6 +10,8 @@
+ #include "gui/flowgrid.h"
+ #include "gui/flowitem.h"
+ #include "gui/taskbar-drag-ws.h"
++#include "gui/winpreview.h"
++#include "gui/winpreview-click.h"
+ 
+ G_DEFINE_TYPE_WITH_CODE (FlowGrid, flow_grid, BASE_WIDGET_TYPE,
+     G_ADD_PRIVATE(FlowGrid))
+@@ -60,7 +62,7 @@ typedef struct _FlowGridDragSlot {
+   GtkAllocation alloc;
+ } FlowGridDragSlot;
+ 
+-#define FLOW_GRID_DRAG_THRESHOLD 5.0
++#define FLOW_GRID_DRAG_THRESHOLD 10.0
+ #define FLOW_GRID_SWAP_HYSTERESIS 1.5
+ #define FLOW_GRID_SPRING_OMEGA 30.0
+ #define FLOW_GRID_CATCHUP_RATE 48.0
+@@ -1691,6 +1693,7 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+   if(priv->anim_items && g_hash_table_size(priv->anim_items) > 0)
+     flow_grid_anim_ensure_tick(self);
+   gtk_widget_queue_draw(self);
++  winpreview_left_button_release();
+ }
+ 
+ static void flow_grid_drag_cancel ( GtkWidget *self )
+@@ -1704,6 +1707,8 @@ static void flow_grid_drag_cancel ( GtkWidget *self )
+     flow_grid_drag_finish(self, FALSE);
+   else
+   {
++    if(priv->press_child || priv->press_src)
++      winpreview_left_button_release();
+     priv->press_child = NULL;
+     priv->press_src = NULL;
+   }
+@@ -1779,7 +1784,12 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+   {
+     gdouble dx = gx - priv->press_x;
+     gdouble dy = gy - priv->press_y;
+-    gint mode = flow_grid_peek_drag_mode(self);
++    gint mode;
++
++    if(!flow_grid_motion_can_start_drag(flow_grid_n_children(self)))
++      return FALSE;
++
++    mode = flow_grid_peek_drag_mode(self);
+ 
+     if(mode == FLOW_GRID_DRAG_HORIZ)
+     {
+diff --git a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+index 28f32a2..0321b9c 100644
+--- a/src/gui/taskbaritem.c
++++ b/src/gui/taskbaritem.c
+@@ -55,7 +55,7 @@ static gboolean taskbar_item_action_exec ( GtkWidget *self, gint slot,
+   {
+     if(slot == 1 || (slot == 2 && !base_widget_check_action_slot(shell, slot)))
+     {
+-      winpreview_hide_now();
++      winpreview_dismiss_for_click(base_widget_get_child(self));
+       app_info_launch_app(priv->pin_appid, priv->pin_desktop_id, FALSE);
+       return TRUE;
+     }
+@@ -80,7 +80,7 @@ static gboolean taskbar_item_action_exec ( GtkWidget *self, gint slot,
+   {
+     const gchar *appid = (priv->win->appid && *(priv->win->appid)) ?
+         priv->win->appid : wintree_appid_map_lookup(priv->win->title);
+-    winpreview_hide_now();
++    winpreview_dismiss_for_click(base_widget_get_child(self));
+     app_info_launch_app(appid, NULL, TRUE);
+     return TRUE;
+   }
+@@ -95,8 +95,10 @@ static gboolean taskbar_item_action_exec ( GtkWidget *self, gint slot,
+   {
+     if(slot == 3 && action)
+       winpreview_prepare_menu_handoff();
+-    else
++    else if(slot == 3)
+       winpreview_hide_now();
++    else
++      winpreview_dismiss_for_click(base_widget_get_child(self));
+   }
+ 
+   if(IS_TASKBAR_SHELL(shell))
+@@ -647,15 +649,45 @@ static void taskbar_item_unmap_cb ( GtkWidget *self, gpointer data )
+   g_return_if_fail(IS_TASKBAR_ITEM(self));
+   priv = taskbar_item_get_instance_private(TASKBAR_ITEM(self));
+   taskbar_item_cancel_leave_idle(priv);
++  if( (btn = base_widget_get_child(self)) )
++    winpreview_left_button_cancel(btn);
+   if(priv->hover_self || priv->hover_btn)
+   {
+     priv->hover_self = FALSE;
+     priv->hover_btn = FALSE;
+-    if( (btn = base_widget_get_child(self)) )
++    if(btn)
+       winpreview_hover_leave(btn);
+   }
+ }
+ 
++static gboolean taskbar_item_press_cb ( GtkWidget *widget,
++    GdkEventButton *ev, gpointer self )
++{
++  GtkWidget *btn;
++
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  if(!ev || ev->type != GDK_BUTTON_PRESS || ev->button != 1)
++    return FALSE;
++  if(gtk_get_event_widget((GdkEvent *)ev) != widget)
++    return FALSE;
++  if( (btn = base_widget_get_child(self)) )
++    winpreview_left_button_press(btn, (GdkEvent *)ev);
++  return FALSE;
++}
++
++static gboolean taskbar_item_grab_broken_cb ( GtkWidget *widget,
++    GdkEventGrabBroken *ev, gpointer self )
++{
++  GtkWidget *btn;
++
++  (void)widget;
++  (void)ev;
++  g_return_val_if_fail(IS_TASKBAR_ITEM(self), FALSE);
++  if( (btn = base_widget_get_child(self)) )
++    winpreview_left_button_cancel(btn);
++  return FALSE;
++}
++
+ static void taskbar_item_trigger_hover ( GtkWidget *self, GdkEvent *ev )
+ {
+   TaskbarItemPrivate *priv;
+@@ -814,6 +846,10 @@ static GtkWidget *taskbar_item_new_internal ( window_t *win,
+         G_CALLBACK(taskbar_item_motion_cb), self);
+     g_signal_connect(self, "leave-notify-event",
+         G_CALLBACK(taskbar_item_leave_cb), self);
++    g_signal_connect(self, "button-press-event",
++        G_CALLBACK(taskbar_item_press_cb), self);
++    g_signal_connect(self, "grab-broken-event",
++        G_CALLBACK(taskbar_item_grab_broken_cb), self);
+     g_signal_connect(self, "unmap",
+         G_CALLBACK(taskbar_item_unmap_cb), NULL);
+     g_signal_connect(button, "enter-notify-event",
+@@ -822,6 +858,10 @@ static GtkWidget *taskbar_item_new_internal ( window_t *win,
+         G_CALLBACK(taskbar_item_motion_cb), self);
+     g_signal_connect(button, "leave-notify-event",
+         G_CALLBACK(taskbar_item_leave_cb), self);
++    g_signal_connect(button, "button-press-event",
++        G_CALLBACK(taskbar_item_press_cb), self);
++    g_signal_connect(button, "grab-broken-event",
++        G_CALLBACK(taskbar_item_grab_broken_cb), self);
+     g_signal_connect(button, "drag-begin",
+         G_CALLBACK(taskbar_item_drag_begin_cb), self);
+     g_signal_connect_object(taskbar, "reorder-begin",
+diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+index e277103..f02c94d 100644
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -355,6 +355,7 @@ static void taskbar_popup_unmap_cb ( GtkWidget *self, gpointer data )
+   g_return_if_fail(IS_TASKBAR_POPUP(self));
+   priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
+   taskbar_popup_cancel_leave_idle(priv);
++  winpreview_left_button_cancel(priv->button);
+   if(priv->hover_self || priv->hover_btn)
+   {
+     priv->hover_self = FALSE;
+@@ -363,6 +364,34 @@ static void taskbar_popup_unmap_cb ( GtkWidget *self, gpointer data )
+   }
+ }
+ 
++static gboolean taskbar_popup_press_cb ( GtkWidget *widget,
++    GdkEventButton *event, gpointer self )
++{
++  TaskbarPopupPrivate *priv;
++
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  if(!event || event->type != GDK_BUTTON_PRESS || event->button != 1)
++    return FALSE;
++  if(gtk_get_event_widget((GdkEvent *)event) != widget)
++    return FALSE;
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  winpreview_left_button_press(priv->button, (GdkEvent *)event);
++  return FALSE;
++}
++
++static gboolean taskbar_popup_grab_broken_cb ( GtkWidget *widget,
++    GdkEventGrabBroken *event, gpointer self )
++{
++  TaskbarPopupPrivate *priv;
++
++  (void)widget;
++  (void)event;
++  g_return_val_if_fail(IS_TASKBAR_POPUP(self), FALSE);
++  priv = taskbar_popup_get_instance_private(TASKBAR_POPUP(self));
++  winpreview_left_button_cancel(priv->button);
++  return FALSE;
++}
++
+ static gboolean taskbar_popup_enter_cb ( GtkWidget *widget,
+     GdkEventCrossing *event, gpointer self )
+ {
+@@ -718,7 +747,7 @@ static gboolean taskbar_popup_action_exec ( GtkWidget *self, gint slot,
+     {
+       if(slot == 1 || (slot == 2 && !base_widget_check_action_slot(priv->shell, slot)))
+       {
+-        winpreview_hide_now();
++        winpreview_dismiss_for_click(priv->button);
+         app_info_launch_app(priv->appid, priv->desktop_id, FALSE);
+         return TRUE;
+       }
+@@ -742,12 +771,11 @@ static gboolean taskbar_popup_action_exec ( GtkWidget *self, gint slot,
+     wins = taskbar_popup_group_windows(wins, NULL);
+   if(g_list_next(wins) && slot == 1)
+   {
+-    GdkSeat *seat = ev ? gdk_device_get_seat(gdk_event_get_device(ev)) : NULL;
+-    winpreview_show_now(priv->button, priv->shell, wins, seat);
++    winpreview_toggle_for_click(priv->button, priv->shell, wins, ev);
+   }
+   else if(slot == 2 && !base_widget_check_action_slot(priv->shell, slot))
+   {
+-    winpreview_hide_now();
++    winpreview_dismiss_for_click(priv->button);
+     app_info_launch_app(priv->appid, priv->desktop_id, TRUE);
+   }
+   else if(base_widget_check_action_slot(priv->shell, slot))
+@@ -760,13 +788,15 @@ static gboolean taskbar_popup_action_exec ( GtkWidget *self, gint slot,
+       if(slot == 3)
+         winpreview_prepare_menu_handoff();
+       else
+-        winpreview_hide_now();
++        winpreview_dismiss_for_click(priv->button);
+       vm_run_action(action, self, (GdkEvent *)ev,
+           win?win:wintree_from_id(wintree_get_focus()), NULL,
+           base_widget_get_store(priv->shell), NULL);
+     }
+-    else
++    else if(slot == 3)
+       winpreview_hide_now();
++    else
++      winpreview_dismiss_for_click(priv->button);
+   }
+   g_list_free(wins);
+ 
+@@ -849,6 +879,10 @@ static GtkWidget *taskbar_popup_new_internal ( const gchar *appid,
+       G_CALLBACK(taskbar_popup_motion_cb), self);
+   g_signal_connect(self, "leave-notify-event",
+       G_CALLBACK(taskbar_popup_leave_cb), self);
++  g_signal_connect(self, "button-press-event",
++      G_CALLBACK(taskbar_popup_press_cb), self);
++  g_signal_connect(self, "grab-broken-event",
++      G_CALLBACK(taskbar_popup_grab_broken_cb), self);
+   g_signal_connect(self, "unmap",
+       G_CALLBACK(taskbar_popup_unmap_cb), NULL);
+   g_signal_connect(priv->button, "enter-notify-event",
+@@ -857,6 +891,10 @@ static GtkWidget *taskbar_popup_new_internal ( const gchar *appid,
+       G_CALLBACK(taskbar_popup_motion_cb), self);
+   g_signal_connect(priv->button, "leave-notify-event",
+       G_CALLBACK(taskbar_popup_leave_cb), self);
++  g_signal_connect(priv->button, "button-press-event",
++      G_CALLBACK(taskbar_popup_press_cb), self);
++  g_signal_connect(priv->button, "grab-broken-event",
++      G_CALLBACK(taskbar_popup_grab_broken_cb), self);
+   g_signal_connect(priv->popover, "grab-notify",
+       G_CALLBACK(taskbar_popup_grab_cb), self);
+ 
+diff --git a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+index 08e9e71..87158c6 100644
+--- a/src/gui/taskbarshell.c
++++ b/src/gui/taskbarshell.c
+@@ -694,8 +694,10 @@ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   active_ws = workspace_get_active(self);
+ 
+-  if(active_ws && priv->last_active_ws && active_ws != priv->last_active_ws &&
+-      priv->api_id != API_PAGER)
++  gboolean ws_changed = (active_ws && priv->last_active_ws &&
++      active_ws != priv->last_active_ws);
++
++  if(ws_changed && priv->api_id != API_PAGER)
+   {
+     gpointer prev_ws = priv->last_active_ws;
+     GtkWidget *drag_child = flow_grid_get_drag_child(self);
+@@ -740,7 +742,8 @@ static void taskbar_shell_ws_invalidate ( workspace_t *ws, GtkWidget *self )
+   if(active_ws)
+     priv->last_active_ws = active_ws;
+ 
+-  winpreview_hide_now();
++  if(ws_changed)
++    winpreview_hide_now();
+   taskbar_shell_invalidate(self);
+   flow_grid_update(self);
+   taskbar_shell_schedule_rect_sync(self);
+diff --git a/src/gui/winpreview-click.h b/src/gui/winpreview-click.h
+new file mode 100644
+index 0000000..cb8f99c
+--- /dev/null
++++ b/src/gui/winpreview-click.h
+@@ -0,0 +1,66 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Pure decision helpers for taskbar click preview toggling,
++ * hover suppression after explicit click dismissal, and FlowGrid drag starts.
++ */
++
++#ifndef __WINPREVIEW_CLICK_H__
++#define __WINPREVIEW_CLICK_H__
++
++#include <glib.h>
++
++typedef enum {
++  WINPREVIEW_CLICK_HIDE = 0,
++  WINPREVIEW_CLICK_SHOW,
++  WINPREVIEW_CLICK_REOPEN,
++  WINPREVIEW_CLICK_KEEP_OPEN,
++  WINPREVIEW_CLICK_KEEP_REVEAL,
++} winpreview_click_decision_t;
++
++static inline winpreview_click_decision_t winpreview_click_decide (
++    gboolean same_press_anchor,
++    gboolean press_was_open,
++    gboolean currently_open,
++    gboolean currently_closing_same,
++    gboolean reveal_pending_same )
++{
++  gboolean was_open = same_press_anchor ? press_was_open : currently_open;
++
++  if(was_open)
++    return WINPREVIEW_CLICK_HIDE;
++  if(currently_open)
++    return WINPREVIEW_CLICK_KEEP_OPEN;
++  if(currently_closing_same)
++    return WINPREVIEW_CLICK_REOPEN;
++  if(reveal_pending_same)
++    return WINPREVIEW_CLICK_KEEP_REVEAL;
++  return WINPREVIEW_CLICK_SHOW;
++}
++
++static inline gboolean winpreview_hover_should_ignore (
++    gconstpointer anchor,
++    gconstpointer suppressed_anchor,
++    gboolean left_button_pressed )
++{
++  if(!anchor)
++    return TRUE;
++  if(left_button_pressed)
++    return TRUE;
++  if(suppressed_anchor && suppressed_anchor == anchor)
++    return TRUE;
++  return FALSE;
++}
++
++static inline gboolean winpreview_should_abort_reveal_on_leave (
++    gboolean reveal_pending,
++    gboolean reveal_from_click )
++{
++  return reveal_pending && !reveal_from_click;
++}
++
++static inline gboolean flow_grid_motion_can_start_drag ( guint n_visible )
++{
++  return n_visible >= 2;
++}
++
++#endif
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+index 5f22a1a..3be5700 100644
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -21,6 +21,7 @@
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
+ #include "gui/winpreview.h"
++#include "gui/winpreview-click.h"
+ #include "gui/winpreview-gl.h"
+ #include "ipc/ext-capture.h"
+ #include "ipc/wayfire-workspaces.h"
+@@ -75,6 +76,10 @@ static GtkWidget *current_anchor;
+ static GtkWidget *current_shell;
+ static GtkWidget *current_bar;
+ static GtkWidget *hovered_anchor;
++static GtkWidget *suppressed_anchor;
++static GtkWidget *press_anchor;
++static gboolean press_was_open;
++static gboolean left_button_pressed;
+ static GtkWidget *pending_anchor;
+ static GtkWidget *pending_shell;
+ static GList *pending_uids;
+@@ -87,6 +92,8 @@ static guint reveal_timer;
+ static guint reveal_idle_id;
+ static gboolean reveal_pending;
+ static gboolean reveal_was_open;
++static gboolean reveal_from_click;
++static gboolean closing_by_click;
+ static GdkSeat *reveal_seat;
+ static gboolean pointer_in_popup;
+ static gboolean listener_registered;
+@@ -152,6 +159,9 @@ static gulong handoff_top_hide_hid;
+ static gulong handoff_after_paint_hid;
+ 
+ static gboolean winpreview_menu_is_open ( void );
++static gboolean winpreview_is_open_for ( GtkWidget *anchor );
++static void winpreview_hide_internal ( gboolean keep_other_hover );
++static void winpreview_schedule_hide ( guint delay_ms );
+ static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h );
+ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
+     gpointer data );
+@@ -726,6 +736,7 @@ static void winpreview_cancel_reveal ( void )
+   }
+   reveal_pending = FALSE;
+   reveal_was_open = FALSE;
++  reveal_from_click = FALSE;
+   reveal_seat = NULL;
+ }
+ 
+@@ -753,17 +764,19 @@ static gboolean winpreview_all_captures_ready ( void )
+ static void winpreview_reveal_now ( void )
+ {
+   gboolean was_open = reveal_was_open;
++  gboolean from_click = reveal_from_click;
+   GdkSeat *seat = reveal_seat;
+ 
+   winpreview_cancel_reveal();
+ 
+   if(!preview_win || !active_cards || !current_anchor ||
+       !gtk_widget_get_visible(current_anchor) ||
+-      (!hovered_anchor && !pointer_in_popup) ||
++      (!from_click && !hovered_anchor && !pointer_in_popup) ||
++      (!from_click && left_button_pressed) ||
+       gtk_grab_get_current() || winpreview_menu_is_open() ||
+       handoff_pending || right_button_pressed)
+   {
+-    winpreview_hide_now();
++    winpreview_hide_internal(FALSE);
+     return;
+   }
+ 
+@@ -788,6 +801,9 @@ static void winpreview_reveal_now ( void )
+   {
+     popup_show(current_anchor, preview_win, seat);
+   }
++
++  if(from_click && !hovered_anchor && !pointer_in_popup)
++    winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
+ }
+ 
+ static gboolean winpreview_reveal_idle_cb ( gpointer data )
+@@ -829,7 +845,7 @@ static void winpreview_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
+   (void)win;
+   (void)data;
+   if(!opened)
+-    winpreview_hide_now();
++    winpreview_hide_internal(TRUE);
+ }
+ 
+ static void winpreview_clear_bar_gap ( void )
+@@ -1130,17 +1146,25 @@ void winpreview_handoff_menu_shown ( GtkWidget *menu )
+     winpreview_handoff_complete();
+ }
+ 
+-void winpreview_hide_now ( void )
++static void winpreview_hide_internal ( gboolean keep_other_hover )
+ {
++  gboolean keep_hover = (keep_other_hover && hovered_anchor != NULL &&
++      hovered_anchor != suppressed_anchor);
++  gboolean keep_pending = (keep_other_hover && pending_anchor != NULL &&
++      pending_anchor != suppressed_anchor);
++
+   preview_rmb_press_armed = FALSE;
++  closing_by_click = FALSE;
+   winpreview_handoff_cancel();
+   winpreview_peek_revert();
+   session_orig_focus_uid = NULL;
+-  winpreview_clear_pending();
++  if(!keep_pending)
++    winpreview_clear_pending();
+   winpreview_cancel_hide();
+   winpreview_cancel_reveal();
+   winpreview_clear_bar_gap();
+-  set_weak_widget(&hovered_anchor, NULL);
++  if(!keep_hover)
++    set_weak_widget(&hovered_anchor, NULL);
+   set_weak_widget(&current_anchor, NULL);
+   set_weak_widget(&current_shell, NULL);
+   pointer_in_popup = FALSE;
+@@ -1156,10 +1180,19 @@ void winpreview_hide_now ( void )
+   winpreview_cancel_hide();
+ }
+ 
++void winpreview_hide_now ( void )
++{
++  winpreview_hide_internal(FALSE);
++}
++
+ void winpreview_anchor_destroyed ( GtkWidget *anchor )
+ {
+   if(!anchor)
+     return;
++  if(suppressed_anchor == anchor)
++    set_weak_widget(&suppressed_anchor, NULL);
++  if(press_anchor == anchor)
++    winpreview_left_button_release();
+   if(pending_anchor == anchor)
+     winpreview_clear_pending();
+   if(hovered_anchor == anchor)
+@@ -1457,6 +1490,8 @@ static void wl_ptr_button ( void *data, struct wl_pointer *ptr, uint32_t serial,
+     else
+       winpreview_right_button_release();
+   }
++  else if(button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED)
++    left_button_pressed = FALSE;
+ }
+ 
+ static void wl_ptr_axis ( void *data, struct wl_pointer *ptr, uint32_t time,
+@@ -1727,7 +1762,7 @@ static gboolean winpreview_handle_scroll ( GdkEventScroll *ev,
+ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     gpointer data )
+ {
+-  if(handoff_pending)
++  if(handoff_pending || closing_by_click)
+     return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+@@ -1748,7 +1783,7 @@ static gboolean preview_win_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+   pointer_in_popup = FALSE;
+-  if(winpreview_menu_is_open() || handoff_pending)
++  if(winpreview_menu_is_open() || handoff_pending || closing_by_click)
+     return FALSE;
+   if(!(scroll_pointer_locked && g_get_monotonic_time() < scroll_guard_until_us))
+   {
+@@ -1764,7 +1799,7 @@ static gboolean preview_win_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
+ static gboolean preview_win_press_cb ( GtkWidget *w, GdkEventButton *ev,
+     gpointer data )
+ {
+-  if(handoff_pending)
++  if(handoff_pending || closing_by_click)
+     return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
+   {
+@@ -1780,7 +1815,7 @@ static gboolean preview_win_click_cb ( GtkWidget *w, GdkEventButton *ev,
+ {
+   preview_card_t *card;
+ 
+-  if(handoff_pending || !ev ||
++  if(handoff_pending || closing_by_click || !ev ||
+       (ev->button != 1 && ev->button != 2 && ev->button != 3))
+     return FALSE;
+   if(ev->button == 3)
+@@ -2859,7 +2894,7 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     gpointer data )
+ {
+   preview_card_t *card = data;
+-  if(handoff_pending)
++  if(handoff_pending || closing_by_click)
+     return FALSE;
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+@@ -2889,7 +2924,7 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+     gpointer data )
+ {
+   preview_card_t *card = data;
+-  if(winpreview_menu_is_open() || handoff_pending)
++  if(winpreview_menu_is_open() || handoff_pending || closing_by_click)
+     return FALSE;
+   if(!card || !g_list_find(active_cards, card))
+     return FALSE;
+@@ -2920,7 +2955,7 @@ static gboolean preview_card_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
+   preview_card_t *card = data;
+   if(ev && ev->detail == GDK_NOTIFY_INFERIOR)
+     return FALSE;
+-  if(winpreview_menu_is_open() || handoff_pending)
++  if(winpreview_menu_is_open() || handoff_pending || closing_by_click)
+     return FALSE;
+   if(scroll_pointer_locked)
+     return FALSE;
+@@ -2933,7 +2968,7 @@ static gboolean preview_card_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
+ static gboolean preview_card_press_cb ( GtkWidget *w, GdkEventButton *ev,
+     gpointer data )
+ {
+-  if(handoff_pending)
++  if(handoff_pending || closing_by_click)
+     return FALSE;
+   if(ev && (ev->button == 1 || ev->button == 2 || ev->button == 3))
+   {
+@@ -2949,7 +2984,7 @@ static gboolean preview_card_click_cb ( GtkWidget *w, GdkEventButton *ev,
+ {
+   preview_card_t *card = data;
+ 
+-  if(handoff_pending || !ev)
++  if(handoff_pending || closing_by_click || !ev)
+     return FALSE;
+   if(ev->button == 3)
+   {
+@@ -2974,7 +3009,7 @@ static gboolean preview_card_scroll_cb ( GtkWidget *w, GdkEventScroll *ev,
+ static void preview_close_clicked_cb ( GtkButton *btn, gpointer data )
+ {
+   preview_card_t *card = data;
+-  if(handoff_pending)
++  if(handoff_pending || closing_by_click)
+     return;
+   if(card)
+   {
+@@ -3320,7 +3355,7 @@ static void winpreview_position_layer ( GtkWidget *anchor )
+ }
+ 
+ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+-    GList *uids, GdkSeat *seat )
++    GList *uids, GdkSeat *seat, gboolean from_click )
+ {
+   GList *iter;
+   gint dir, built = 0;
+@@ -3330,6 +3365,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   if(shell && flow_grid_is_dragging(shell))
+     return;
+ 
++  closing_by_click = FALSE;
+   winpreview_handoff_cancel();
+   winpreview_ensure_window();
+   winpreview_cancel_hide();
+@@ -3421,6 +3457,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+    * back after WINPREVIEW_REVEAL_TIMEOUT_MS if a window produces no frame). */
+   reveal_pending = TRUE;
+   reveal_was_open = was_open;
++  reveal_from_click = from_click;
+   reveal_seat = seat;
+   winpreview_start_captures();
+ 
+@@ -3431,13 +3468,47 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+         winpreview_reveal_timeout_cb, NULL);
+ }
+ 
++static gboolean winpreview_is_open_for ( GtkWidget *anchor )
++{
++  return (anchor != NULL && preview_win != NULL &&
++      gtk_widget_get_visible(preview_win) &&
++      !kanso_extrude_anim_is_closing(preview_win) &&
++      current_anchor == anchor && active_cards != NULL);
++}
++
+ static gboolean winpreview_is_shown_for ( GtkWidget *anchor )
+ {
+   return (anchor != NULL && preview_win != NULL &&
+-      (gtk_widget_get_visible(preview_win) || reveal_pending) &&
++      ((gtk_widget_get_visible(preview_win) &&
++        !kanso_extrude_anim_is_closing(preview_win)) || reveal_pending) &&
+       current_anchor == anchor && active_cards != NULL);
+ }
+ 
++static gboolean winpreview_cards_match_windows ( GList *windows )
++{
++  GList *citer = active_cards, *witer = windows;
++
++  while(citer && witer)
++  {
++    preview_card_t *card = citer->data;
++    window_t *win = witer->data;
++    if(!card || !win || card->win_uid != win->uid)
++      return FALSE;
++    citer = g_list_next(citer);
++    witer = g_list_next(witer);
++  }
++  return (citer == NULL && witer == NULL);
++}
++
++static void winpreview_sync_rmb_from_event ( GdkEvent *event )
++{
++  GdkModifierType state = 0;
++
++  if(event && gdk_event_get_state(event, &state) &&
++      !(state & GDK_BUTTON3_MASK))
++    right_button_pressed = FALSE;
++}
++
+ static gboolean winpreview_show_timer_cb ( gpointer data )
+ {
+   GtkWidget *anchor = pending_anchor;
+@@ -3450,10 +3521,11 @@ static gboolean winpreview_show_timer_cb ( gpointer data )
+   set_weak_widget(&pending_shell, NULL);
+   pending_seat = NULL;
+ 
+-  if(anchor && hovered_anchor == anchor && !gtk_grab_get_current() &&
++  if(anchor && hovered_anchor == anchor && anchor != suppressed_anchor &&
++      !left_button_pressed && !gtk_grab_get_current() &&
+       !winpreview_menu_is_open() && !handoff_pending &&
+       !right_button_pressed && !winpreview_is_shown_for(anchor))
+-    winpreview_present(anchor, shell, uids, seat);
++    winpreview_present(anchor, shell, uids, seat, FALSE);
+   g_list_free(uids);
+   return G_SOURCE_REMOVE;
+ }
+@@ -3472,7 +3544,11 @@ static GList *copy_window_uids ( GList *windows )
+ 
+ gboolean winpreview_is_hovered ( GtkWidget *anchor )
+ {
+-  if(!anchor || hovered_anchor != anchor)
++  if(!anchor)
++    return FALSE;
++  if(suppressed_anchor == anchor)
++    return TRUE;
++  if(hovered_anchor != anchor)
+     return FALSE;
+   if(show_timer != 0 && pending_anchor == anchor)
+     return TRUE;
+@@ -3485,7 +3561,7 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+   GdkSeat *seat = NULL;
+   GdkModifierType state = 0;
+   GList *uids;
+-  gboolean is_visible;
++  gboolean is_open;
+ 
+   if(!anchor || !windows)
+     return;
+@@ -3498,8 +3574,15 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+       return;
+     }
+     right_button_pressed = FALSE;
++    if(state & GDK_BUTTON1_MASK)
++    {
++      left_button_pressed = TRUE;
++      winpreview_clear_pending();
++      return;
++    }
++    left_button_pressed = FALSE;
+   }
+-  else if(right_button_pressed)
++  else if(right_button_pressed || left_button_pressed)
+     return;
+   if(gtk_grab_get_current() || winpreview_menu_is_open() || handoff_pending)
+     return;
+@@ -3509,20 +3592,40 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+     return;
+   }
+ 
++  if(suppressed_anchor && suppressed_anchor != anchor)
++    set_weak_widget(&suppressed_anchor, NULL);
++  if(winpreview_hover_should_ignore(anchor, suppressed_anchor,
++      left_button_pressed))
++    return;
++
+   set_weak_widget(&hovered_anchor, anchor);
+   winpreview_cancel_hide();
+ 
+-  is_visible = (preview_win != NULL &&
+-      (gtk_widget_get_visible(preview_win) || reveal_pending) &&
++  is_open = (preview_win != NULL &&
++      ((gtk_widget_get_visible(preview_win) &&
++        !kanso_extrude_anim_is_closing(preview_win)) || reveal_pending) &&
+       active_cards != NULL);
+-  if(is_visible && current_anchor == anchor)
++  if(preview_win != NULL && active_cards != NULL && current_anchor == anchor &&
++      (gtk_widget_get_visible(preview_win) || reveal_pending))
+   {
+-    winpreview_clear_pending();
+     if(!reveal_pending && kanso_extrude_anim_is_closing(preview_win))
+-      kanso_extrude_anim_open(preview_win,
+-          kanso_extrude_seam_from_pos(preview_dir),
+-          winpreview_extrude_open_done_cb, NULL);
+-    return;
++    {
++      if(!closing_by_click)
++      {
++        winpreview_clear_pending();
++        kanso_extrude_anim_open(preview_win,
++            kanso_extrude_seam_from_pos(preview_dir),
++            winpreview_extrude_open_done_cb, NULL);
++        return;
++      }
++      /* Click-initiated retraction is still playing after leave+re-enter:
++       * let it finish and schedule a normal hover delay instead of snapping open. */
++    }
++    else
++    {
++      winpreview_clear_pending();
++      return;
++    }
+   }
+   if(show_timer != 0 && pending_anchor == anchor)
+     return;
+@@ -3545,7 +3648,7 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+   pending_uids = uids;
+   pending_seat = seat;
+   show_timer = g_timeout_add(
+-      is_visible ? WINPREVIEW_SWITCH_DELAY_MS : WINPREVIEW_SHOW_DELAY_MS,
++      is_open ? WINPREVIEW_SWITCH_DELAY_MS : WINPREVIEW_SHOW_DELAY_MS,
+       winpreview_show_timer_cb, NULL);
+ }
+ 
+@@ -3554,6 +3657,9 @@ void winpreview_hover_leave ( GtkWidget *anchor )
+   if(!anchor)
+     return;
+ 
++  if(suppressed_anchor == anchor)
++    set_weak_widget(&suppressed_anchor, NULL);
++
+   if(pending_anchor == anchor)
+     winpreview_clear_pending();
+ 
+@@ -3564,12 +3670,166 @@ void winpreview_hover_leave ( GtkWidget *anchor )
+       !handoff_pending && preview_win)
+   {
+     if(reveal_pending)
+-      winpreview_hide_now();
+-    else if(gtk_widget_get_visible(preview_win))
++    {
++      if(winpreview_should_abort_reveal_on_leave(reveal_pending,
++          reveal_from_click))
++        winpreview_hide_now();
++    }
++    else if(gtk_widget_get_visible(preview_win) &&
++        !kanso_extrude_anim_is_closing(preview_win))
+       winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
+   }
+ }
+ 
++void winpreview_left_button_press ( GtkWidget *anchor, GdkEvent *event )
++{
++  winpreview_sync_rmb_from_event(event);
++  left_button_pressed = TRUE;
++  winpreview_clear_pending();
++  if(anchor && current_anchor == anchor)
++    winpreview_cancel_hide();
++  set_weak_widget(&press_anchor, anchor);
++  press_was_open = winpreview_is_open_for(anchor);
++}
++
++void winpreview_left_button_release ( void )
++{
++  left_button_pressed = FALSE;
++  set_weak_widget(&press_anchor, NULL);
++  press_was_open = FALSE;
++}
++
++void winpreview_left_button_cancel ( GtkWidget *anchor )
++{
++  if(!anchor || press_anchor == anchor)
++    winpreview_left_button_release();
++}
++
++void winpreview_dismiss_for_click ( GtkWidget *anchor )
++{
++  winpreview_left_button_release();
++  set_weak_widget(&suppressed_anchor, anchor);
++  winpreview_hide_now();
++}
++
++void winpreview_clear_suppressed_for_bar ( GtkWidget *bar )
++{
++  if(!bar || !suppressed_anchor)
++    return;
++  if(gtk_widget_get_ancestor(suppressed_anchor, GTK_TYPE_WINDOW) == bar)
++    set_weak_widget(&suppressed_anchor, NULL);
++}
++
++void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkEvent *event )
++{
++  gboolean same_press = (anchor != NULL && press_anchor == anchor);
++  gboolean was_open_at_press = press_was_open;
++  gboolean currently_open;
++  gboolean currently_closing_same;
++  gboolean reveal_pending_same;
++  winpreview_click_decision_t decision;
++  GdkSeat *seat = NULL;
++  GList *uids;
++
++  winpreview_sync_rmb_from_event(event);
++  winpreview_left_button_release();
++
++  if(!anchor || !windows || handoff_pending || right_button_pressed)
++    return;
++  if(winpreview_menu_is_open())
++    return;
++  if(shell && flow_grid_is_dragging(shell))
++    return;
++
++  currently_open = winpreview_is_open_for(anchor);
++  currently_closing_same = (preview_win != NULL &&
++      gtk_widget_get_visible(preview_win) &&
++      kanso_extrude_anim_is_closing(preview_win) &&
++      current_anchor == anchor && active_cards != NULL &&
++      winpreview_cards_match_windows(windows));
++  reveal_pending_same = (reveal_pending && current_anchor == anchor &&
++      active_cards != NULL);
++
++  decision = winpreview_click_decide(same_press, was_open_at_press,
++      currently_open, currently_closing_same, reveal_pending_same);
++
++  switch(decision)
++  {
++    case WINPREVIEW_CLICK_HIDE:
++      winpreview_clear_pending();
++      winpreview_cancel_hide();
++      winpreview_cancel_reveal();
++      set_weak_widget(&suppressed_anchor, anchor);
++      set_weak_widget(&hovered_anchor, NULL);
++      if(preview_win && use_layer_shell && gtk_widget_get_visible(preview_win))
++      {
++        closing_by_click = TRUE;
++        winpreview_peek_revert();
++        session_orig_focus_uid = NULL;
++        winpreview_snapshot_all_gl();
++        winpreview_detach_all_gl();
++        kanso_extrude_anim_close(preview_win,
++            kanso_extrude_seam_from_pos(preview_dir),
++            winpreview_extrude_close_done_cb, NULL);
++      }
++      else
++        winpreview_hide_now();
++      return;
++
++    case WINPREVIEW_CLICK_KEEP_OPEN:
++      set_weak_widget(&suppressed_anchor, NULL);
++      closing_by_click = FALSE;
++      winpreview_cancel_hide();
++      winpreview_clear_pending();
++      set_weak_widget(&hovered_anchor, anchor);
++      return;
++
++    case WINPREVIEW_CLICK_REOPEN:
++      set_weak_widget(&suppressed_anchor, NULL);
++      closing_by_click = FALSE;
++      winpreview_cancel_hide();
++      winpreview_clear_pending();
++      set_weak_widget(&hovered_anchor, anchor);
++      kanso_extrude_anim_open(preview_win,
++          kanso_extrude_seam_from_pos(preview_dir),
++          winpreview_extrude_open_done_cb, NULL);
++      winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
++          gtk_widget_get_allocated_height(preview_win));
++      return;
++
++    case WINPREVIEW_CLICK_KEEP_REVEAL:
++      set_weak_widget(&suppressed_anchor, NULL);
++      closing_by_click = FALSE;
++      reveal_from_click = TRUE;
++      winpreview_cancel_hide();
++      winpreview_clear_pending();
++      set_weak_widget(&hovered_anchor, anchor);
++      return;
++
++    case WINPREVIEW_CLICK_SHOW:
++    default:
++      break;
++  }
++
++  set_weak_widget(&suppressed_anchor, NULL);
++  closing_by_click = FALSE;
++  if(event)
++  {
++    GdkDevice *dev = gdk_event_get_device(event);
++    if(dev)
++      seat = gdk_device_get_seat(dev);
++  }
++  uids = copy_window_uids(windows);
++  if(!uids)
++    return;
++
++  winpreview_clear_pending();
++  set_weak_widget(&hovered_anchor, anchor);
++  winpreview_present(anchor, shell, uids, seat, TRUE);
++  g_list_free(uids);
++}
++
+ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+     GList *windows, GdkSeat *seat )
+ {
+@@ -3577,13 +3837,30 @@ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+ 
+   if(!anchor || !windows || handoff_pending || right_button_pressed)
+     return;
+-  if(winpreview_is_shown_for(anchor))
++  set_weak_widget(&suppressed_anchor, NULL);
++  closing_by_click = FALSE;
++  if(winpreview_is_open_for(anchor))
+   {
+     winpreview_cancel_hide();
+     winpreview_clear_pending();
+     set_weak_widget(&hovered_anchor, anchor);
+     return;
+   }
++  if(preview_win && gtk_widget_get_visible(preview_win) &&
++      kanso_extrude_anim_is_closing(preview_win) &&
++      current_anchor == anchor && active_cards != NULL &&
++      winpreview_cards_match_windows(windows))
++  {
++    winpreview_cancel_hide();
++    winpreview_clear_pending();
++    set_weak_widget(&hovered_anchor, anchor);
++    kanso_extrude_anim_open(preview_win,
++        kanso_extrude_seam_from_pos(preview_dir),
++        winpreview_extrude_open_done_cb, NULL);
++    winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
++        gtk_widget_get_allocated_height(preview_win));
++    return;
++  }
+   if(winpreview_menu_is_open())
+     return;
+   if(shell && flow_grid_is_dragging(shell))
+@@ -3594,6 +3871,6 @@ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+ 
+   winpreview_clear_pending();
+   set_weak_widget(&hovered_anchor, anchor);
+-  winpreview_present(anchor, shell, uids, seat);
++  winpreview_present(anchor, shell, uids, seat, TRUE);
+   g_list_free(uids);
+ }
+diff --git a/src/gui/winpreview.h b/src/gui/winpreview.h
+index b09774d..7001da5 100644
+--- a/src/gui/winpreview.h
++++ b/src/gui/winpreview.h
+@@ -19,6 +19,13 @@ gboolean winpreview_is_hovered ( GtkWidget *anchor );
+ void winpreview_anchor_destroyed ( GtkWidget *anchor );
+ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+     GList *windows, GdkSeat *seat );
++void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
++    GList *windows, GdkEvent *event );
++void winpreview_dismiss_for_click ( GtkWidget *anchor );
++void winpreview_left_button_press ( GtkWidget *anchor, GdkEvent *event );
++void winpreview_left_button_release ( void );
++void winpreview_left_button_cancel ( GtkWidget *anchor );
++void winpreview_clear_suppressed_for_bar ( GtkWidget *bar );
+ void winpreview_hide_now ( void );
+ void winpreview_right_button_press ( void );
+ void winpreview_right_button_release ( void );
+diff --git a/winpreview-click-test.c b/winpreview-click-test.c
+new file mode 100644
+index 0000000..5ba56d7
+--- /dev/null
++++ b/winpreview-click-test.c
+@@ -0,0 +1,77 @@
++#include "src/gui/winpreview-click.h"
++
++static void test_click_toggle_transitions ( void )
++{
++  /* 1. Hidden -> click shows */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, FALSE, FALSE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_SHOW);
++
++  /* 2. Visibly open at press -> click hides */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, TRUE, TRUE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_HIDE);
++
++  /* 3. Visibly open at press, closed externally mid-click -> stay hidden */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, TRUE, FALSE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_HIDE);
++
++  /* 4. Retracting/closing same anchor -> click reverses close and reopens */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, FALSE, FALSE, TRUE, FALSE),
++      ==, WINPREVIEW_CLICK_REOPEN);
++
++  /* 5. Async capture pending (not yet mapped) -> click keeps reveal alive */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, FALSE, FALSE, FALSE, TRUE),
++      ==, WINPREVIEW_CLICK_KEEP_REVEAL);
++
++  /* 6. Hidden at press, mapped right before release -> keep open (no flicker) */
++  g_assert_cmpint(
++      winpreview_click_decide(TRUE, FALSE, TRUE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_KEEP_OPEN);
++
++  /* 7. Fallback when press anchor was not tracked -> uses currently_open */
++  g_assert_cmpint(
++      winpreview_click_decide(FALSE, FALSE, TRUE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_HIDE);
++  g_assert_cmpint(
++      winpreview_click_decide(FALSE, TRUE, FALSE, FALSE, FALSE),
++      ==, WINPREVIEW_CLICK_SHOW);
++}
++
++static void test_hover_suppression_and_button_guard ( void )
++{
++  gpointer a = GINT_TO_POINTER(0x10);
++  gpointer b = GINT_TO_POINTER(0x20);
++
++  g_assert_true(winpreview_hover_should_ignore(NULL, NULL, FALSE));
++  g_assert_true(winpreview_hover_should_ignore(a, a, FALSE));
++  g_assert_false(winpreview_hover_should_ignore(b, a, FALSE));
++  g_assert_true(winpreview_hover_should_ignore(a, NULL, TRUE));
++  g_assert_true(winpreview_hover_should_ignore(b, a, TRUE));
++  g_assert_false(winpreview_hover_should_ignore(a, NULL, FALSE));
++}
++
++static void test_reveal_leave_and_single_icon_drag ( void )
++{
++  /* Hover-triggered pre-capture aborts on leave; click-triggered does not */
++  g_assert_true(winpreview_should_abort_reveal_on_leave(TRUE, FALSE));
++  g_assert_false(winpreview_should_abort_reveal_on_leave(TRUE, TRUE));
++  g_assert_false(winpreview_should_abort_reveal_on_leave(FALSE, FALSE));
++
++  /* Pointer motion only initiates reorder drag when >= 2 icons exist */
++  g_assert_false(flow_grid_motion_can_start_drag(0));
++  g_assert_false(flow_grid_motion_can_start_drag(1));
++  g_assert_true(flow_grid_motion_can_start_drag(2));
++  g_assert_true(flow_grid_motion_can_start_drag(5));
++}
++
++int main ( void )
++{
++  test_click_toggle_transitions();
++  test_hover_suppression_and_button_guard();
++  test_reveal_leave_and_single_icon_drag();
++  return 0;
++}
