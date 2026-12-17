@@ -1,0 +1,971 @@
+diff --git a/src/view/xwayland/xwayland-fullscreen-geometry.hpp b/src/view/xwayland/xwayland-fullscreen-geometry.hpp
+--- /dev/null
++++ b/src/view/xwayland/xwayland-fullscreen-geometry.hpp
+@@ -0,0 +1,216 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <optional>
++#include <wayfire/geometry.hpp>
++
++namespace wf
++{
++namespace xw
++{
++/**
++ * Maximum total border overhang (in output-local logical pixels per axis) for which
++ * an XWayland client's pre-fullscreen geometry is treated as an intentional off-screen
++ * window frame (for example, Wine/Proton borderless fullscreen windows that keep a 1px
++ * Win32 WS_BORDER at (-1, -1) with size (W + 2, H + 2), or thicker frames/captions).
++ */
++static constexpr double MAX_FULLSCREEN_BORDER_OVERHANG = 64.0;
++
++/**
++ * Compute the output-sized fullscreen rectangle of the workspace containing `geometry`,
++ * in output-local coordinates.
++ */
++inline wf::geometry_t get_fullscreen_workspace_rect(
++    const wf::geometry_t& geometry,
++    const wf::geometry_t& output_geometry)
++{
++    if ((output_geometry.width <= 0.0) || (output_geometry.height <= 0.0))
++    {
++        return output_geometry;
++    }
++
++    const double max_overhang_x = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, output_geometry.width * 0.25);
++    const double max_overhang_y = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, output_geometry.height * 0.25);
++
++    const double ws_x = (geometry.width <= output_geometry.width + max_overhang_x)
++        ? std::floor((geometry.x + geometry.width / 2.0) / output_geometry.width)
++        : std::round(geometry.x / output_geometry.width);
++    const double ws_y = (geometry.height <= output_geometry.height + max_overhang_y)
++        ? std::floor((geometry.y + geometry.height / 2.0) / output_geometry.height)
++        : std::round(geometry.y / output_geometry.height);
++
++    return wf::geometry_t{
++        ws_x * output_geometry.width,
++        ws_y * output_geometry.height,
++        output_geometry.width,
++        output_geometry.height,
++    };
++}
++
++/**
++ * Check whether `candidate` (in output-local coordinates) represents an intentional
++ * fullscreen border overhang: it completely covers `output_geometry`, has at least one
++ * negative off-screen origin coordinate to hide a non-client border, and stays within
++ * bounded frame overhang limits.
++ */
++inline bool is_fullscreen_border_overhang(
++    const wf::geometry_t& candidate,
++    const wf::geometry_t& output_geometry)
++{
++    if ((output_geometry.width <= 0.0) || (output_geometry.height <= 0.0))
++    {
++        return false;
++    }
++
++    constexpr double eps = 1e-6;
++    const double overhang_x = candidate.width - output_geometry.width;
++    const double overhang_y = candidate.height - output_geometry.height;
++    const double max_overhang_x = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, output_geometry.width * 0.25);
++    const double max_overhang_y = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, output_geometry.height * 0.25);
++
++    if ((overhang_x < -eps) || (overhang_y < -eps))
++    {
++        return false;
++    }
++
++    if ((overhang_x > max_overhang_x + eps) || (overhang_y > max_overhang_y + eps))
++    {
++        return false;
++    }
++
++    const bool covers_x = (candidate.x <= eps) &&
++        ((candidate.x + candidate.width) >= (output_geometry.width - eps));
++    const bool covers_y = (candidate.y <= eps) &&
++        ((candidate.y + candidate.height) >= (output_geometry.height - eps));
++    const bool has_offscreen_origin = (candidate.x < -eps) || (candidate.y < -eps);
++
++    return covers_x && covers_y && has_offscreen_origin;
++}
++
++/**
++ * Resolve one axis (X or Y) of a mapped fullscreen XWayland client's ConfigureRequest.
++ *
++ * When `requested_size <= output_size`, the window stays anchored at `workspace_origin`.
++ * When `requested_size > output_size`, an off-screen origin offset in
++ * `[output_size - requested_size, 0]` keeps the entire output covered while letting the
++ * client place non-client borders (such as Wine's 1px WS_BORDER) off-screen.
++ */
++inline double resolve_fullscreen_configure_axis(
++    double requested_pos,
++    double requested_size,
++    bool has_requested_pos,
++    double pending_pos,
++    double workspace_origin,
++    double output_size,
++    std::optional<double> hint_pos = std::nullopt,
++    double scale = 1.0)
++{
++    const double overhang = requested_size - output_size;
++    if ((output_size <= 0.0) || (overhang <= 0.0))
++    {
++        return workspace_origin;
++    }
++
++    const double min_offset = -overhang;
++    constexpr double eps = 1e-6;
++    auto in_range = [&] (double offset)
++    {
++        return (offset >= min_offset - eps) && (offset <= eps);
++    };
++
++    if (has_requested_pos)
++    {
++        // Prefer interpreting requested_pos relative to the view's workspace origin.
++        const double ws_offset = requested_pos - workspace_origin;
++        if (in_range(ws_offset))
++        {
++            return workspace_origin + std::clamp(ws_offset, min_offset, 0.0);
++        }
++
++        // X11 clients are unaware of Wayfire's virtual workspace offsets and often pass
++        // output-relative negative coordinates (e.g. -1) even when on another workspace.
++        if (in_range(requested_pos))
++        {
++            return workspace_origin + std::clamp(requested_pos, min_offset, 0.0);
++        }
++
++        // Reject arbitrary out-of-bounds moves while fullscreen by anchoring to workspace_origin.
++        return workspace_origin;
++    }
++
++    // Position was omitted in ConfigureRequest (resize-only): preserve an existing
++    // negative off-screen offset, otherwise honor a negative hint offset, or center
++    // the overhang symmetrically around the output.
++    const double prev_offset = pending_pos - workspace_origin;
++    if ((prev_offset < -eps) && in_range(prev_offset))
++    {
++        return workspace_origin + std::clamp(prev_offset, min_offset, 0.0);
++    }
++
++    if (hint_pos.has_value())
++    {
++        const double h_ws = *hint_pos - workspace_origin;
++        if ((h_ws < -eps) && in_range(h_ws))
++        {
++            return workspace_origin + std::clamp(h_ws, min_offset, 0.0);
++        }
++
++        if ((*hint_pos < -eps) && in_range(*hint_pos))
++        {
++            return workspace_origin + std::clamp(*hint_pos, min_offset, 0.0);
++        }
++    }
++
++    const double safe_scale = (scale > 0.0) ? scale : 1.0;
++    const double centered_offset = -std::floor(overhang * safe_scale / 2.0 + eps) / safe_scale;
++    return workspace_origin + std::clamp(centered_offset, min_offset, 0.0);
++}
++
++/**
++ * Return `workspace_rect` as a clip rectangle when a fullscreen view completely covers
++ * `workspace_rect` with a bounded off-screen border overhang, so the hidden border never
++ * bleeds onto adjacent workspaces or triggers false workspace visibility/focus.
++ */
++inline std::optional<wf::geometry_t> get_fullscreen_clip_rect(
++    const wf::geometry_t& view_geometry,
++    const wf::geometry_t& workspace_rect)
++{
++    if ((workspace_rect.width <= 0.0) || (workspace_rect.height <= 0.0))
++    {
++        return std::nullopt;
++    }
++
++    constexpr double eps = 1e-6;
++    const double overhang_x = view_geometry.width - workspace_rect.width;
++    const double overhang_y = view_geometry.height - workspace_rect.height;
++    const double max_overhang_x = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, workspace_rect.width * 0.25);
++    const double max_overhang_y = std::min(MAX_FULLSCREEN_BORDER_OVERHANG, workspace_rect.height * 0.25);
++
++    if ((overhang_x < -eps) || (overhang_y < -eps) ||
++        (overhang_x > max_overhang_x + eps) || (overhang_y > max_overhang_y + eps))
++    {
++        return std::nullopt;
++    }
++
++    const bool covers =
++        (view_geometry.x <= workspace_rect.x + eps) &&
++        (view_geometry.y <= workspace_rect.y + eps) &&
++        ((view_geometry.x + view_geometry.width) >= (workspace_rect.x + workspace_rect.width - eps)) &&
++        ((view_geometry.y + view_geometry.height) >= (workspace_rect.y + workspace_rect.height - eps));
++
++    const bool overhangs =
++        (view_geometry.x < workspace_rect.x - eps) ||
++        (view_geometry.y < workspace_rect.y - eps) ||
++        ((view_geometry.x + view_geometry.width) > (workspace_rect.x + workspace_rect.width + eps)) ||
++        ((view_geometry.y + view_geometry.height) > (workspace_rect.y + workspace_rect.height + eps));
++
++    if (covers && overhangs)
++    {
++        return workspace_rect;
++    }
++
++    return std::nullopt;
++}
++}
++}
+diff --git a/src/view/xwayland/xwayland-toplevel-view.hpp b/src/view/xwayland/xwayland-toplevel-view.hpp
+--- a/src/view/xwayland/xwayland-toplevel-view.hpp
++++ b/src/view/xwayland/xwayland-toplevel-view.hpp
+@@ -13,6 +13,7 @@
+ #include "wayfire/toplevel.hpp"
+ #include "wayfire/util.hpp"
+ #include "xwayland-view-base.hpp"
++#include "xwayland-fullscreen-geometry.hpp"
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/window-manager.hpp>
+ #include "xwayland-toplevel.hpp"
+@@ -31,6 +32,107 @@
+ 
+     wf::wl_listener_wrapper on_set_decorations;
+     std::shared_ptr<wf::xw::xwayland_toplevel_t> toplevel;
++    std::optional<wlr_box> last_client_configure_xwl;
++    bool client_configure_clamped_on_map = false;
++
++    double get_xwayland_geometry_scale()
++    {
++        if (!get_output())
++        {
++            return 1.0;
++        }
++
++        static wf::option_wrapper_t<bool> force_xwayland_scaling{"workarounds/force_xwayland_scaling"};
++        return force_xwayland_scaling ? get_output()->get_scale() : 1.0;
++    }
++
++    std::optional<wf::pointf_t> get_fullscreen_hint_origin()
++    {
++        if (last_client_configure_xwl.has_value())
++        {
++            wf::geometry_t g = wf::from_integer_box(*last_client_configure_xwl);
++            if (get_output())
++            {
++                g = wf::xw::calculate_wayfire_geometry(get_output(), g);
++            }
++
++            g = wf::expand_geometry_by_margins(g, toplevel->pending().margins);
++            return wf::pointf_t{g.x, g.y};
++        }
++
++        if (xw && xw->size_hints &&
++            (xw->size_hints->flags & (XCB_ICCCM_SIZE_HINT_US_POSITION | XCB_ICCCM_SIZE_HINT_P_POSITION)))
++        {
++            wf::geometry_t g{
++                (double)xw->size_hints->x,
++                (double)xw->size_hints->y,
++                0.0,
++                0.0,
++            };
++            if (get_output())
++            {
++                g = wf::xw::calculate_wayfire_geometry(get_output(), g);
++            }
++
++            return wf::pointf_t{
++                g.x - toplevel->pending().margins.left,
++                g.y - toplevel->pending().margins.top,
++            };
++        }
++
++        return std::nullopt;
++    }
++
++    std::optional<wf::geometry_t> get_matching_fullscreen_border_overhang()
++    {
++        if (!xw || !get_output())
++        {
++            return std::nullopt;
++        }
++
++        const auto og = get_output()->get_relative_geometry();
++        auto check_box = [&] (const wlr_box& box) -> std::optional<wf::geometry_t>
++        {
++            if ((box.width <= 0) || (box.height <= 0))
++            {
++                return std::nullopt;
++            }
++
++            wf::geometry_t g = wf::xw::calculate_wayfire_geometry(get_output(), wf::from_integer_box(box));
++            g = wf::expand_geometry_by_margins(g, toplevel->pending().margins);
++            if (wf::xw::is_fullscreen_border_overhang(g, og))
++            {
++                return g;
++            }
++
++            return std::nullopt;
++        };
++
++        if (last_client_configure_xwl.has_value())
++        {
++            const bool exact_match =
++                (last_client_configure_xwl->width == xw->width) &&
++                (last_client_configure_xwl->height == xw->height);
++            bool clamped_match = false;
++            if (client_configure_clamped_on_map)
++            {
++                const auto wa = get_output()->workarea->get_workarea();
++                const auto clamped_w = std::min<int>(last_client_configure_xwl->width, int(std::round(wa.width)));
++                const auto clamped_h = std::min<int>(last_client_configure_xwl->height, int(std::round(wa.height)));
++                clamped_match = (xw->width == clamped_w) && (xw->height == clamped_h);
++            }
++
++            if (exact_match || clamped_match)
++            {
++                if (auto g = check_box(*last_client_configure_xwl))
++                {
++                    return g;
++                }
++            }
++        }
++
++        return check_box(wlr_box{xw->x, xw->y, xw->width, xw->height});
++    }
+ 
+     wf::signal::connection_t<wf::output_configuration_changed_signal> output_geometry_changed =
+         [=] (wf::output_configuration_changed_signal *ev)
+@@ -40,6 +142,33 @@
+ 
+     void handle_client_configure(wlr_xwayland_surface_configure_event *ev) override
+     {
++        if ((ev->mask & XCB_CONFIG_WINDOW_X) && (ev->mask & XCB_CONFIG_WINDOW_Y))
++        {
++            last_client_configure_xwl = wlr_box{ev->x, ev->y, ev->width, ev->height};
++            client_configure_clamped_on_map = false;
++        } else if (last_client_configure_xwl.has_value())
++        {
++            if (ev->mask & XCB_CONFIG_WINDOW_X)
++            {
++                last_client_configure_xwl->x = ev->x;
++            }
++
++            if (ev->mask & XCB_CONFIG_WINDOW_Y)
++            {
++                last_client_configure_xwl->y = ev->y;
++            }
++
++            if (ev->mask & XCB_CONFIG_WINDOW_WIDTH)
++            {
++                last_client_configure_xwl->width = ev->width;
++            }
++
++            if (ev->mask & XCB_CONFIG_WINDOW_HEIGHT)
++            {
++                last_client_configure_xwl->height = ev->height;
++            }
++        }
++
+         wf::geometry_t configure_geometry = wf::from_integer_box(
+             wlr_box{ev->x, ev->y, ev->width, ev->height});
+         if (get_output())
+@@ -64,7 +193,7 @@
+             return;
+         }
+ 
+-        configure_request(configure_geometry);
++        configure_request(configure_geometry, ev->mask);
+     }
+ 
+     void update_decorated()
+@@ -78,14 +207,49 @@
+      * Handle a configure request for a mapped xwayland view.
+      *
+      * @param configure_geometry The desired geometry from the client request, in output-local coordinates.
++     * @param mask The XCB_CONFIG_WINDOW_* mask from the ConfigureRequest event.
+      */
+-    void configure_request(wf::geometry_t configure_geometry)
++    void configure_request(wf::geometry_t configure_geometry, uint16_t mask)
+     {
+         configure_geometry = wf::expand_geometry_by_margins(configure_geometry, toplevel->pending().margins);
+ 
+-        // If client is fullscreen or tiled, do not allow it to reposition itself.
++        // If client is fullscreen, do not allow arbitrary repositioning, but honor
++        // valid off-screen border offsets when the client intentionally sizes itself
++        // larger than the output (e.g. Wine borderless fullscreen with WS_BORDER).
++        if (pending_fullscreen())
++        {
++            const auto pending = get_pending_geometry();
++            if (get_output())
++            {
++                const auto og = get_output()->get_relative_geometry();
++                const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, og);
++                const auto hint    = get_fullscreen_hint_origin();
++                const double scale = get_xwayland_geometry_scale();
++                configure_geometry.x = wf::xw::resolve_fullscreen_configure_axis(
++                    configure_geometry.x, configure_geometry.width,
++                    (mask & XCB_CONFIG_WINDOW_X) != 0,
++                    pending.x, fs_rect.x, fs_rect.width,
++                    hint ? std::optional<double>{hint->x} : std::nullopt,
++                    scale);
++                configure_geometry.y = wf::xw::resolve_fullscreen_configure_axis(
++                    configure_geometry.y, configure_geometry.height,
++                    (mask & XCB_CONFIG_WINDOW_Y) != 0,
++                    pending.y, fs_rect.y, fs_rect.height,
++                    hint ? std::optional<double>{hint->y} : std::nullopt,
++                    scale);
++            } else
++            {
++                configure_geometry.x = pending.x;
++                configure_geometry.y = pending.y;
++            }
++
++            set_geometry(configure_geometry);
++            return;
++        }
++
++        // If client is tiled, do not allow it to reposition itself.
+         // Otherwise, we will make sure it remains on its original workspace.
+-        if (pending_fullscreen() || pending_tiled_edges())
++        if (pending_tiled_edges())
+         {
+             configure_geometry.x = get_pending_geometry().x;
+             configure_geometry.y = get_pending_geometry().y;
+@@ -162,7 +326,22 @@
+         });
+         on_request_fullscreen.set_callback([&] (void*)
+         {
+-            wf::get_core().default_wm->fullscreen_request({this}, get_output(), xw->fullscreen);
++            const bool want_fs = xw->fullscreen;
++            wf::get_core().default_wm->fullscreen_request({this}, get_output(), want_fs);
++            if (want_fs && pending_fullscreen() && get_output())
++            {
++                if (auto overhang = get_matching_fullscreen_border_overhang())
++                {
++                    const auto og = get_output()->get_relative_geometry();
++                    const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(get_pending_geometry(), og);
++                    set_geometry(wf::geometry_t{
++                        fs_rect.x + overhang->x,
++                        fs_rect.y + overhang->y,
++                        overhang->width,
++                        overhang->height,
++                    });
++                }
++            }
+         });
+         on_request_minimize.set_callback([&] (void *data)
+         {
+@@ -303,6 +482,11 @@
+             store_xw_geometry_unmapped();
+         }
+ 
++        if (!last_client_configure_xwl.has_value() && (xw->width > 0) && (xw->height > 0))
++        {
++            last_client_configure_xwl = wlr_box{xw->x, xw->y, xw->width, xw->height};
++        }
++
+         wf::geometry_t desired_geometry = {
+             (double)xw->x,
+             (double)xw->y,
+@@ -311,7 +495,20 @@
+         };
+ 
+         desired_geometry = wf::xw::calculate_wayfire_geometry(get_output(), desired_geometry);
+-        wf::adjust_view_pending_geometry_on_start_map(this, desired_geometry, map_fs, map_maximized);
++        const auto expanded_desired = wf::expand_geometry_by_margins(desired_geometry, toplevel->pending().margins);
++        if (map_fs && get_output() &&
++            wf::xw::is_fullscreen_border_overhang(expanded_desired, get_output()->get_relative_geometry()))
++        {
++            toplevel->pending().fullscreen = true;
++            toplevel->pending().geometry   = expanded_desired;
++            client_configure_clamped_on_map = false;
++        } else
++        {
++            wf::adjust_view_pending_geometry_on_start_map(this, desired_geometry, map_fs, map_maximized);
++            client_configure_clamped_on_map = (!map_fs && !map_maximized && get_output() &&
++                wf::xw::is_fullscreen_border_overhang(expanded_desired, get_output()->get_relative_geometry()));
++        }
++
+         wf::get_core().tx_manager->schedule_object(toplevel);
+     }
+ 
+diff --git a/src/view/toplevel-node.cpp b/src/view/toplevel-node.cpp
+--- a/src/view/toplevel-node.cpp
++++ b/src/view/toplevel-node.cpp
+@@ -1,8 +1,48 @@
+ #include "toplevel-node.hpp"
++#include "xwayland/xwayland-fullscreen-geometry.hpp"
+ #include "wayfire/view.hpp"
+ #include <wayfire/output.hpp>
++#include <wayfire/workspace-set.hpp>
+ #include <wayfire/unstable/wlr-view-keyboard-interaction.hpp>
+ 
++static std::optional<wf::geometry_t> get_fullscreen_clip_rect_for_view(
++    wayfire_toplevel_view view, bool use_pending = false)
++{
++    if (!view || !view->get_output())
++    {
++        return std::nullopt;
++    }
++
++    const bool is_fs = use_pending
++        ? view->toplevel()->pending().fullscreen
++        : view->toplevel()->current().fullscreen;
++    if (!is_fs)
++    {
++        return std::nullopt;
++    }
++
++    const auto og   = view->get_output()->get_relative_geometry();
++    const auto geom = use_pending ? view->get_pending_geometry() : view->get_geometry();
++    wf::geometry_t ws_rect;
++    if (!use_pending && view->get_wset())
++    {
++        auto wset = view->get_wset();
++        const auto cur_ws  = wset->get_current_workspace();
++        const auto view_ws = view->sticky ? cur_ws : wset->get_view_main_workspace(view);
++        ws_rect = wf::geometry_t{
++            (view_ws.x - cur_ws.x) * og.width,
++            (view_ws.y - cur_ws.y) * og.height,
++            og.width,
++            og.height,
++        };
++    } else
++    {
++        ws_rect = wf::xw::get_fullscreen_workspace_rect(geom, og);
++    }
++
++    return wf::xw::get_fullscreen_clip_rect(geom, ws_rect);
++}
++
+ wf::toplevel_view_node_t::toplevel_view_node_t(wayfire_toplevel_view view) : view_node_tag_t(view)
+ {
+     this->kb_interaction = std::make_unique<wlr_view_keyboard_interaction_t>(view);
+@@ -45,8 +85,14 @@
+     //
+     // NB: we refocus based on the pending geometry, because the new geometry might not have been applied
+     // immediately after switching workspaces.
++    auto view_geom = view->get_pending_geometry();
++    if (auto clip = get_fullscreen_clip_rect_for_view(view, true))
++    {
++        view_geom = *clip;
++    }
++
+     auto output_box = output->get_layout_geometry();
+-    auto view_box   = view->get_pending_geometry() + wf::origin(view->get_output()->get_layout_geometry());
++    auto view_box   = view_geom + wf::origin(view->get_output()->get_layout_geometry());
+ 
+     auto intersection = wf::geometry_intersection(output_box, view_box);
+     double area = 1.0 * intersection.width * intersection.height;
+@@ -87,6 +133,44 @@
+   public:
+     using translation_node_instance_t::translation_node_instance_t;
+ 
++    void schedule_instructions(std::vector<wf::scene::render_instruction_t>& instructions,
++        const wf::render_target_t& target, wf::regionf_t& damage) override
++    {
++        auto *tnode = dynamic_cast<wf::toplevel_view_node_t*>(self.get());
++        auto view   = tnode ? wf::toplevel_cast(tnode->get_view()) : nullptr;
++        if (auto clip = get_fullscreen_clip_rect_for_view(view))
++        {
++            wf::regionf_t child_damage = damage & *clip;
++            if (!child_damage.empty())
++            {
++                wf::regionf_t outside_damage = damage ^ child_damage;
++                wf::scene::translation_node_instance_t::schedule_instructions(
++                    instructions, target, child_damage);
++                damage = outside_damage | child_damage;
++            }
++
++            return;
++        }
++
++        wf::scene::translation_node_instance_t::schedule_instructions(instructions, target, damage);
++    }
++
++    void compute_visibility(wf::output_t *output, wf::regionf_t& visible) override
++    {
++        auto *tnode = dynamic_cast<wf::toplevel_view_node_t*>(self.get());
++        auto view   = tnode ? wf::toplevel_cast(tnode->get_view()) : nullptr;
++        if (auto clip = get_fullscreen_clip_rect_for_view(view))
++        {
++            wf::regionf_t child_visible   = visible & *clip;
++            wf::regionf_t outside_visible = visible ^ child_visible;
++            wf::scene::translation_node_instance_t::compute_visibility(output, child_visible);
++            visible = outside_visible | child_visible;
++            return;
++        }
++
++        wf::scene::translation_node_instance_t::compute_visibility(output, visible);
++    }
++
+     wf::scene::direct_scanout try_scanout(wf::output_t *output) override
+     {
+         wf::toplevel_view_node_t *tnode = dynamic_cast<wf::toplevel_view_node_t*>(self.get());
+@@ -148,7 +232,13 @@
+     if (view && view->is_mapped() && view->get_wlr_surface())
+     {
+         auto surf = view->get_wlr_surface();
+-        return wf::regionf_t{&surf->opaque_region} + get_offset();
++        wf::regionf_t opaque = wf::regionf_t{&surf->opaque_region} + get_offset();
++        if (auto clip = get_fullscreen_clip_rect_for_view(view))
++        {
++            opaque &= *clip;
++        }
++
++        return opaque;
+     }
+ 
+     return {};
+diff --git a/src/output/workspace-impl.cpp b/src/output/workspace-impl.cpp
+--- a/src/output/workspace-impl.cpp
++++ b/src/output/workspace-impl.cpp
+@@ -506,6 +506,11 @@
+             return false;
+         }
+ 
++        if (view->toplevel()->current().fullscreen)
++        {
++            return view->sticky || (get_view_main_workspace(view) == vp);
++        }
++
+         auto g = *workspace_geometry;
+         if (!view->sticky)
+         {
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -106,3 +106,11 @@
+     include_directories: tests_include_dirs,
+     install: false)
+ test('XWayland embedded focus test', xwayland_embedded_focus)
++
++xwayland_fullscreen_geometry = executable(
++    'xwayland-fullscreen-geometry-test',
++    'xwayland-fullscreen-geometry-test.cpp',
++    dependencies: [doctest, libwayfire],
++    include_directories: tests_include_dirs,
++    install: false)
++test('XWayland fullscreen geometry test', xwayland_fullscreen_geometry)
+diff --git a/test/misc/xwayland-fullscreen-geometry-test.cpp b/test/misc/xwayland-fullscreen-geometry-test.cpp
+--- /dev/null
++++ b/test/misc/xwayland-fullscreen-geometry-test.cpp
+@@ -0,0 +1,130 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "view/xwayland/xwayland-fullscreen-geometry.hpp"
++
++TEST_CASE("XWayland fullscreen border overhang geometry helpers")
++{
++    const wf::geometry_t output{0.0, 0.0, 1920.0, 1080.0};
++
++    SUBCASE("Helldivers 2 / Wine 1px WS_BORDER ConfigureRequest at (-1, -1, 1922, 1082)")
++    {
++        const wf::geometry_t pending{0.0, 0.0, 1920.0, 1080.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++        CHECK(fs_rect == output);
++
++        const double x = wf::xw::resolve_fullscreen_configure_axis(
++            -1.0, 1922.0, true, pending.x, fs_rect.x, fs_rect.width);
++        const double y = wf::xw::resolve_fullscreen_configure_axis(
++            -1.0, 1082.0, true, pending.y, fs_rect.y, fs_rect.height);
++        CHECK(x == doctest::Approx(-1.0));
++        CHECK(y == doctest::Approx(-1.0));
++    }
++
++    SUBCASE("Output-relative (-1, -1) maps onto non-active workspace origin")
++    {
++        const wf::geometry_t pending{0.0, 1080.0, 1920.0, 1080.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++        CHECK(fs_rect == wf::geometry_t{0.0, 1080.0, 1920.0, 1080.0});
++
++        const double x = wf::xw::resolve_fullscreen_configure_axis(
++            -1.0, 1922.0, true, pending.x, fs_rect.x, fs_rect.width);
++        const double y = wf::xw::resolve_fullscreen_configure_axis(
++            -1.0, 1082.0, true, pending.y, fs_rect.y, fs_rect.height);
++        CHECK(x == doctest::Approx(-1.0));
++        CHECK(y == doctest::Approx(1079.0));
++    }
++
++    SUBCASE("Asymmetric top caption + side border offset is preserved")
++    {
++        const wf::geometry_t pending{0.0, 0.0, 1920.0, 1080.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++
++        const double x = wf::xw::resolve_fullscreen_configure_axis(
++            -1.0, 1922.0, true, pending.x, fs_rect.x, fs_rect.width);
++        const double y = wf::xw::resolve_fullscreen_configure_axis(
++            -28.0, 1109.0, true, pending.y, fs_rect.y, fs_rect.height);
++        CHECK(x == doctest::Approx(-1.0));
++        CHECK(y == doctest::Approx(-28.0));
++        CHECK(wf::xw::is_fullscreen_border_overhang({-1.0, -28.0, 1922.0, 1109.0}, output));
++    }
++
++    SUBCASE("Shrinking from 1922x1082 back to 1920x1080 snaps origin back to (0, 0)")
++    {
++        const wf::geometry_t pending{-1.0, -1.0, 1922.0, 1082.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++        CHECK(fs_rect == output);
++
++        const double x = wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1920.0, true, pending.x, fs_rect.x, fs_rect.width);
++        const double y = wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1080.0, true, pending.y, fs_rect.y, fs_rect.height);
++        CHECK(x == doctest::Approx(0.0));
++        CHECK(y == doctest::Approx(0.0));
++    }
++
++    SUBCASE("Resize-only ConfigureRequest without X/Y centers symmetric overhang or honors negative hint")
++    {
++        const wf::geometry_t pending{0.0, 0.0, 1920.0, 1080.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++
++        // No hint (or zero hint from previous 0,0 window): centers to -1.
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1922.0, false, pending.x, fs_rect.x, fs_rect.width, 0.0) == doctest::Approx(-1.0));
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1082.0, false, pending.y, fs_rect.y, fs_rect.height, std::nullopt) == doctest::Approx(-1.0));
++
++        // Explicit negative hint (asymmetric top bar): honors hint.
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1109.0, false, pending.y, fs_rect.y, fs_rect.height, -28.0) == doctest::Approx(-28.0));
++
++        // Fractional HiDPI scale (1.5x) centers 2px physical overhang to -1/1.5 logical.
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            0.0, 1280.0 + 2.0 / 1.5, false, 0.0, 0.0, 1280.0, std::nullopt, 1.5)
++            == doctest::Approx(-1.0 / 1.5));
++    }
++
++    SUBCASE("Arbitrary out-of-bounds moves while fullscreen are rejected back to workspace origin")
++    {
++        const wf::geometry_t pending{0.0, 0.0, 1920.0, 1080.0};
++        const auto fs_rect = wf::xw::get_fullscreen_workspace_rect(pending, output);
++
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            200.0, 1922.0, true, pending.x, fs_rect.x, fs_rect.width) == doctest::Approx(0.0));
++        CHECK(wf::xw::resolve_fullscreen_configure_axis(
++            -50.0, 1922.0, true, pending.x, fs_rect.x, fs_rect.width) == doctest::Approx(0.0));
++    }
++
++    SUBCASE("is_fullscreen_border_overhang accepts bounded off-screen borders and rejects normal or huge windows")
++    {
++        CHECK(wf::xw::is_fullscreen_border_overhang({-1.0, -1.0, 1922.0, 1082.0}, output));
++        CHECK(wf::xw::is_fullscreen_border_overhang({-1.0, 0.0, 1922.0, 1080.0}, output));
++        CHECK_FALSE(wf::xw::is_fullscreen_border_overhang({0.0, 0.0, 1920.0, 1080.0}, output));
++        CHECK_FALSE(wf::xw::is_fullscreen_border_overhang({0.0, 0.0, 1922.0, 1082.0}, output));
++        CHECK_FALSE(wf::xw::is_fullscreen_border_overhang({-5.0, -5.0, 1922.0, 1082.0}, output));
++        CHECK_FALSE(wf::xw::is_fullscreen_border_overhang({-100.0, -100.0, 2560.0, 1440.0}, output));
++        CHECK_FALSE(wf::xw::is_fullscreen_border_overhang({3.0, 29.0, 200.0, 120.0}, output));
++    }
++
++    SUBCASE("get_fullscreen_clip_rect clips overhanging fullscreen views to their workspace only")
++    {
++        const auto clip = wf::xw::get_fullscreen_clip_rect({-1.0, -1.0, 1922.0, 1082.0}, output);
++        REQUIRE(clip.has_value());
++        CHECK(*clip == output);
++
++        // Exact output-sized fullscreen needs no clipping.
++        CHECK_FALSE(wf::xw::get_fullscreen_clip_rect({0.0, 0.0, 1920.0, 1080.0}, output).has_value());
++
++        // Displaced window (not covering workspace) is not clipped.
++        CHECK_FALSE(wf::xw::get_fullscreen_clip_rect({50.0, 0.0, 1922.0, 1082.0}, output).has_value());
++
++        // Oversized non-border window (> MAX_FULLSCREEN_BORDER_OVERHANG) is not clipped.
++        CHECK_FALSE(wf::xw::get_fullscreen_clip_rect({0.0, 0.0, 3840.0, 1080.0}, output).has_value());
++
++        // View on workspace (0, 0) while workspace (0, 1) is active clips to (0, -1080, 1920, 1080).
++        const wf::geometry_t prev_ws{0.0, -1080.0, 1920.0, 1080.0};
++        const auto off_clip = wf::xw::get_fullscreen_clip_rect({-1.0, -1081.0, 1922.0, 1082.0}, prev_ws);
++        REQUIRE(off_clip.has_value());
++        CHECK(*off_clip == prev_ws);
++    }
++}
+diff --git a/test/protocol/xwayland-fullscreen-test.cpp b/test/protocol/xwayland-fullscreen-test.cpp
+--- a/test/protocol/xwayland-fullscreen-test.cpp
++++ b/test/protocol/xwayland-fullscreen-test.cpp
+@@ -2,6 +2,7 @@
+ #include <doctest/doctest.h>
+ 
+ #include <chrono>
++#include <cstring>
+ #include <future>
+ #include <memory>
+ #include <xcb/xcb.h>
+@@ -10,15 +11,47 @@
+ #include <wayfire/signal-definitions.hpp>
+ #include <wayfire/toplevel-view.hpp>
+ #include <wayfire/window-manager.hpp>
++#include <wayfire/workspace-set.hpp>
+ 
+ #include "../support/headless-core-harness.hpp"
+ 
++namespace
++{
++xcb_atom_t intern_atom(xcb_connection_t *conn, const char *name)
++{
++    auto cookie = xcb_intern_atom(conn, 0, uint16_t(std::strlen(name)), name);
++    std::unique_ptr<xcb_intern_atom_reply_t, decltype(&free)> reply{
++        xcb_intern_atom_reply(conn, cookie, nullptr), free};
++    return reply ? reply->atom : xcb_atom_t(XCB_ATOM_NONE);
++}
++
++wf::geometry_t get_x11_geometry(xcb_connection_t *conn, xcb_window_t win)
++{
++    auto cookie = xcb_get_geometry(conn, win);
++    std::unique_ptr<xcb_get_geometry_reply_t, decltype(&free)> reply{
++        xcb_get_geometry_reply(conn, cookie, nullptr), free};
++    if (!reply)
++    {
++        return {0.0, 0.0, 0.0, 0.0};
++    }
++
++    return wf::geometry_t{
++        double(reply->x),
++        double(reply->y),
++        double(reply->width),
++        double(reply->height),
++    };
++}
++}
++
+ TEST_CASE("Xwayland fullscreen sets the output origin before a second client resize")
+ {
+     using namespace std::chrono_literals;
+     wf::test::headless_core_harness_t harness{
+         "[core]\n"
+         "plugins = grid\n"
++        "vwidth = 1\n"
++        "vheight = 2\n"
+         "xwayland = lazy\n"
+         "[grid]\n"
+         "type = resize\n"
+@@ -34,10 +67,13 @@
+     REQUIRE(client);
+     REQUIRE(xcb_connection_has_error(client.get()) == 0);
+ 
+-    wayfire_toplevel_view view;
++    std::vector<wayfire_toplevel_view> mapped_views;
+     wf::signal::connection_t<wf::view_mapped_signal> on_map = [&] (wf::view_mapped_signal *ev)
+     {
+-        view = wf::toplevel_cast(ev->view);
++        if (auto tv = wf::toplevel_cast(ev->view))
++        {
++            mapped_views.push_back(tv);
++        }
+     };
+     core.connect(&on_map);
+     auto *screen = xcb_setup_roots_iterator(xcb_get_setup(client.get())).data;
+@@ -48,7 +84,8 @@
+         XCB_CW_BACK_PIXEL, &screen->black_pixel);
+     xcb_map_window(client.get(), window);
+     xcb_flush(client.get());
+-    REQUIRE(harness.run_until([&] { return view != nullptr; }));
++    REQUIRE(harness.run_until([&] { return mapped_views.size() == 1; }));
++    wayfire_toplevel_view view = mapped_views[0];
+ 
+     auto *output = harness.output();
+     REQUIRE(output);
+@@ -67,8 +104,100 @@
+     REQUIRE(harness.run_until([&] { return view->toplevel()->current().fullscreen; }));
+     CHECK(view->get_geometry() == target);
+ 
++    // A fullscreen client with a 1px non-client border (e.g. Wine WS_BORDER) requests
++    // (-1, -1) at (W+2, H+2) so its border stays off-screen instead of appearing at (0, 0).
++    const wf::geometry_t bordered{-1.0, -1.0, target.width + 2.0, target.height + 2.0};
++    const uint32_t bordered_values[] = {
++        uint32_t(int32_t(-1)),
++        uint32_t(int32_t(-1)),
++        uint32_t(bordered.width),
++        uint32_t(bordered.height),
++    };
++    xcb_configure_window(client.get(), window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
++        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, bordered_values);
++    xcb_flush(client.get());
++    REQUIRE(harness.run_until([&] { return view->get_geometry() == bordered; }));
++    CHECK(get_x11_geometry(client.get(), window) == bordered);
++
++    // Its 1px overhang must not mark it visible on an adjacent workspace.
++    CHECK(output->wset()->view_visible_on(view, {0, 0}));
++    CHECK_FALSE(output->wset()->view_visible_on(view, {0, 1}));
++
++    // Returning to exact output size snaps the origin cleanly back to (0, 0).
++    xcb_configure_window(client.get(), window, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
++        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, values);
++    xcb_flush(client.get());
++    REQUIRE(harness.run_until([&] { return view->get_geometry() == target; }));
++
+     // The reverse transition should still animate back to the original rectangle.
+     core.default_wm->fullscreen_request(view, output, false);
+     CHECK(view->get_pending_geometry() == target);
+     CHECK(harness.run_until([&] { return view->get_geometry() == windowed; }));
++
++    // A client mapped with _NET_WM_STATE_FULLSCREEN and (-1, -1, W+2, H+2) keeps its
++    // off-screen border alignment immediately on map.
++    const xcb_atom_t net_wm_state = intern_atom(client.get(), "_NET_WM_STATE");
++    const xcb_atom_t net_wm_state_fs = intern_atom(client.get(), "_NET_WM_STATE_FULLSCREEN");
++    REQUIRE(net_wm_state != XCB_ATOM_NONE);
++    REQUIRE(net_wm_state_fs != XCB_ATOM_NONE);
++
++    const auto bordered_win = xcb_generate_id(client.get());
++    xcb_create_window(client.get(), XCB_COPY_FROM_PARENT, bordered_win, screen->root,
++        -1, -1, uint16_t(bordered.width), uint16_t(bordered.height), 0,
++        XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
++        XCB_CW_BACK_PIXEL, &screen->black_pixel);
++    xcb_flush(client.get());
++    // Let XWM process CreateNotify and select PropertyChange before setting _NET_WM_STATE.
++    harness.run_until([&] { return false; }, 10);
++    xcb_change_property(client.get(), XCB_PROP_MODE_REPLACE, bordered_win,
++        net_wm_state, XCB_ATOM_ATOM, 32, 1, &net_wm_state_fs);
++    xcb_map_window(client.get(), bordered_win);
++    xcb_flush(client.get());
++
++    REQUIRE(harness.run_until([&] { return mapped_views.size() == 2; }));
++    wayfire_toplevel_view bordered_map_view = mapped_views[1];
++    REQUIRE(harness.run_until([&] { return bordered_map_view->toplevel()->current().fullscreen; }));
++    CHECK(bordered_map_view->get_geometry() == bordered);
++    CHECK(get_x11_geometry(client.get(), bordered_win) == bordered);
++
++    // A client mapped at (-1, -1, W+2, H+2) before requesting _NET_WM_STATE_FULLSCREEN
++    // via ClientMessage also restores its off-screen border alignment on entering fullscreen.
++    const auto late_fs_win = xcb_generate_id(client.get());
++    xcb_create_window(client.get(), XCB_COPY_FROM_PARENT, late_fs_win, screen->root,
++        -1, -1, uint16_t(bordered.width), uint16_t(bordered.height), 0,
++        XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
++        XCB_CW_BACK_PIXEL, &screen->black_pixel);
++    xcb_map_window(client.get(), late_fs_win);
++    xcb_flush(client.get());
++    REQUIRE(harness.run_until([&] { return mapped_views.size() == 3; }));
++    wayfire_toplevel_view late_fs_view = mapped_views[2];
++
++    xcb_client_message_event_t msg{};
++    msg.response_type = XCB_CLIENT_MESSAGE;
++    msg.format = 32;
++    msg.window = late_fs_win;
++    msg.type   = net_wm_state;
++    msg.data.data32[0] = 1; // _NET_WM_STATE_ADD
++    msg.data.data32[1] = net_wm_state_fs;
++    xcb_send_event(client.get(), 0, screen->root,
++        XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
++        reinterpret_cast<const char*>(&msg));
++    xcb_flush(client.get());
++
++    REQUIRE(harness.run_until([&]
++    {
++        return late_fs_view->toplevel()->current().fullscreen &&
++               (late_fs_view->get_geometry() == bordered);
++    }));
++    CHECK(get_x11_geometry(client.get(), late_fs_win) == bordered);
++
++    // Switching to an adjacent workspace must not leak focus or opaque coverage from the
++    // 1px off-screen border overhang.
++    output->wset()->request_workspace({0, 1});
++    REQUIRE(harness.run_until([&]
++    {
++        return output->wset()->get_current_workspace() == wf::point_t{0, 1};
++    }));
++    CHECK_FALSE(output->wset()->view_visible_on(late_fs_view, {0, 1}));
++    CHECK(late_fs_view->get_surface_root_node()->keyboard_refocus(output).node == nullptr);
+ }
