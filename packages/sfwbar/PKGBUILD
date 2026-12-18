@@ -217,12 +217,16 @@
 #     .kanso-extruded popover (kanso-extruded-overflow) flush against the bar
 #     seam with live outline gap, transparent click-outside backdrop, Escape
 #     dismissal, window preview / context menu support, and live resize sync.
+#   - notifications-icon-scale.patch: switch the taskbar Notifications widget to
+#     the clean scalable kanso-notifications-symbolic / kanso-notifications-disabled-symbolic
+#     icons, size it at notif_icon_px (90% of icon_px) across static & live resize
+#     paths, and scale/anchor the unread accent badge dot to the allocated icon size.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.124
+pkgrel=1.125
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -311,6 +315,7 @@ source=(
   'taskbar-click-preview-toggle.patch'
   'bar-smooth-resize.patch'
   'taskbar-overflow.patch'
+  'notifications-icon-scale.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -367,6 +372,7 @@ sha256sums=(
   'dc5c9c18b54db8353a9d294acc7ab202220fcf4770ce06d4d35c9fb932536006'
   'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
   '0019d7472e9eb4a5ee860fa4d450f5354236c59b0acb9066819c8f137be90c48'
+  'e73924e261cef71aea70c20d3c9c411097c9dca53b869c8119b8f34f79d1ac43'
 )
 
 prepare() {
@@ -425,6 +431,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-click-preview-toggle.patch"
   patch -Np1 -i "${srcdir}/bar-smooth-resize.patch"
   patch -Np1 -i "${srcdir}/taskbar-overflow.patch"
+  patch -Np1 -i "${srcdir}/notifications-icon-scale.patch"
 }
 
 build() {

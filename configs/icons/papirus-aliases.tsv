@@ -11,3 +11,5 @@
 symbolic/categories	applications-accessories-symbolic	16x16/symbolic/categories/applications-utilities-symbolic.svg
 symbolic/apps	preferences-desktop-multitasking-symbolic	16x16/symbolic/actions/view-dual-symbolic.svg
 symbolic/apps	preferences-desktop-theme-symbolic	16x16/symbolic/apps/preferences-desktop-appearance-symbolic.svg
+symbolic/status	kanso-notifications-symbolic	16x16/symbolic/status/user-available-symbolic.svg
+symbolic/status	kanso-notifications-disabled-symbolic	16x16/symbolic/status/notifications-disabled-symbolic.svg

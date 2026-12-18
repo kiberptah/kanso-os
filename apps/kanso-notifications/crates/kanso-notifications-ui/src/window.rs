@@ -2269,7 +2269,7 @@ impl DaemonState {
                             .set_text("Non-critical popups are silenced and collected here.");
                     } else {
                         self.center_empty_icon.set_from_icon_name(
-                            Some("preferences-system-notifications-symbolic"),
+                            Some("kanso-notifications-symbolic"),
                             IconSize::Dialog,
                         );
                         self.center_empty_title.set_text("You're all caught up");
@@ -5301,10 +5301,8 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     center_empty_box
         .style_context()
         .add_class("kanso-notif-empty-box");
-    let center_empty_icon = Image::from_icon_name(
-        Some("preferences-system-notifications-symbolic"),
-        IconSize::Dialog,
-    );
+    let center_empty_icon =
+        Image::from_icon_name(Some("kanso-notifications-symbolic"), IconSize::Dialog);
     center_empty_icon.set_pixel_size(32);
     center_empty_icon.set_halign(Align::Center);
     center_empty_icon

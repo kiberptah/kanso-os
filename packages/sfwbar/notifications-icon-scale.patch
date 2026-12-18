@@ -1,0 +1,193 @@
+diff --git a/bar-resize-test.c b/bar-resize-test.c
+index 3361b57..cfec975 100644
+--- a/bar-resize-test.c
++++ b/bar-resize-test.c
+@@ -11,6 +11,7 @@ static void test_metrics_match_kanso_settings ( void )
+   g_assert_cmpint(m.thickness, ==, 28);
+   g_assert_cmpint(m.icon_px, ==, 14);
+   g_assert_cmpint(m.tray_icon_px, ==, 9);
++  g_assert_cmpint(m.notif_icon_px, ==, 13);
+   g_assert_true(m.compact);
+   g_assert_cmpint(m.compact_pad, ==, 2);
+   g_assert_cmpint(m.start_axis_pad, ==, 3);
+@@ -27,11 +28,19 @@ static void test_metrics_match_kanso_settings ( void )
+   g_assert_cmpint(m.compact_pad, ==, 4);
+   g_assert_cmpint(m.icon_px, ==, 18);
+   g_assert_cmpint(m.tray_icon_px, ==, 12);
++  g_assert_cmpint(m.notif_icon_px, ==, 16);
++
++  bar_resize_compute_metrics(49, &m);
++  g_assert_cmpint(m.thickness, ==, 49);
++  g_assert_cmpint(m.icon_px, ==, 33);
++  g_assert_cmpint(m.tray_icon_px, ==, 22);
++  g_assert_cmpint(m.notif_icon_px, ==, 30);
+ 
+   bar_resize_compute_metrics(53, &m);
+   g_assert_cmpint(m.thickness, ==, 53);
+   g_assert_cmpint(m.icon_px, ==, 37);
+   g_assert_cmpint(m.tray_icon_px, ==, 25);
++  g_assert_cmpint(m.notif_icon_px, ==, 33);
+   g_assert_cmpint(m.ws_half_icon_px, ==, 19);
+   g_assert_cmpint(m.ws_half_axis_pad, ==, 2);
+   g_assert_cmpint(m.show_desktop_line, ==, 23);
+@@ -40,6 +49,7 @@ static void test_metrics_match_kanso_settings ( void )
+   g_assert_cmpint(m.thickness, ==, 96);
+   g_assert_cmpint(m.icon_px, ==, 48);
+   g_assert_cmpint(m.tray_icon_px, ==, 32);
++  g_assert_cmpint(m.notif_icon_px, ==, 43);
+   g_assert_cmpint(m.show_desktop_line, ==, 32);
+ 
+   bar_resize_compute_metrics(140, &m);
+diff --git a/src/gui/bar-resize.h b/src/gui/bar-resize.h
+index 73efb03..e1c8c88 100644
+--- a/src/gui/bar-resize.h
++++ b/src/gui/bar-resize.h
+@@ -31,6 +31,7 @@ typedef struct {
+   gint thickness;
+   gint icon_px;
+   gint tray_icon_px;
++  gint notif_icon_px;
+   gint compact_pad;
+   gint start_axis_pad;
+   gint ws_half_icon_px;
+@@ -80,6 +81,7 @@ static inline void bar_resize_compute_metrics ( gint thickness,
+   out->thickness = thickness;
+   out->icon_px = CLAMP(thickness - 16, 14, 48);
+   out->tray_icon_px = MAX(1, (out->icon_px * 2 + 1) / 3);
++  out->notif_icon_px = MAX(out->tray_icon_px, (out->icon_px * 9 + 5) / 10);
+   out->compact = (thickness < 34);
+   out->compact_pad = out->compact ? 2 : 4;
+   out->start_axis_pad = out->compact_pad + 1;
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index e77f1ad..67bc0c9 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -1486,7 +1486,9 @@ static gboolean bar_is_notifications_btn ( GtkWidget *w )
+           "notifications_btn"))
+       return TRUE;
+     val = base_widget_get_value(parent);
+-    if(val && (g_strcmp0(val, "preferences-system-notifications-symbolic") == 0 ||
++    if(val && (g_strcmp0(val, "kanso-notifications-symbolic") == 0 ||
++        g_strcmp0(val, "kanso-notifications-disabled-symbolic") == 0 ||
++        g_strcmp0(val, "preferences-system-notifications-symbolic") == 0 ||
+         g_strcmp0(val, "notifications-disabled-symbolic") == 0))
+       return TRUE;
+   }
+@@ -1496,11 +1498,12 @@ static gboolean bar_is_notifications_btn ( GtkWidget *w )
+ static gboolean bar_notif_btn_draw_after_cb ( GtkWidget *btn, cairo_t *cr,
+     gpointer data )
+ {
+-  GtkAllocation alloc;
++  GtkAllocation alloc, child_alloc;
++  GtkWidget *child;
+   GtkStyleContext *ctx;
+   GdkRGBA accent = { 0.655, 0.545, 0.980, 1.0 };
+   GdkRGBA halo = { 0.086, 0.086, 0.086, 0.90 };
+-  gdouble cx, cy, r = 3.2;
++  gdouble icon_sz, cx, cy, r, halo_pad;
+ 
+   (void)data;
+   if(!btn || bar_notif_unread_count <= 0)
+@@ -1510,6 +1513,20 @@ static gboolean bar_notif_btn_draw_after_cb ( GtkWidget *btn, cairo_t *cr,
+   if(alloc.width < 12 || alloc.height < 12)
+     return FALSE;
+ 
++  child = gtk_bin_get_child(GTK_BIN(btn));
++  icon_sz = 0.0;
++  if(child && gtk_widget_get_visible(child))
++  {
++    gtk_widget_get_allocation(child, &child_alloc);
++    if(child_alloc.width >= 8 && child_alloc.height >= 8)
++      icon_sz = (gdouble)MIN(child_alloc.width, child_alloc.height);
++  }
++  if(icon_sz < 8.0)
++    icon_sz = (gdouble)MAX(12, MIN(alloc.width, alloc.height) - 8);
++
++  r = CLAMP(icon_sz * 0.125, 2.4, 4.4);
++  halo_pad = CLAMP(r * 0.42, 1.1, 1.8);
++
+   ctx = gtk_widget_get_style_context(btn);
+   if(ctx)
+   {
+@@ -1520,15 +1537,15 @@ static gboolean bar_notif_btn_draw_after_cb ( GtkWidget *btn, cairo_t *cr,
+       halo.alpha = 0.92;
+   }
+ 
+-  cx = floor(alloc.width * 0.5) + 7.0;
+-  cy = floor(alloc.height * 0.5) - 6.5;
+-  if(cx > alloc.width - r - 2.5)
+-    cx = alloc.width - r - 2.5;
+-  if(cy < r + 2.5)
+-    cy = r + 2.5;
++  cx = floor(alloc.width * 0.5) + icon_sz * 0.38;
++  cy = floor(alloc.height * 0.5) - icon_sz * 0.30;
++  if(cx > alloc.width - r - halo_pad - 1.0)
++    cx = alloc.width - r - halo_pad - 1.0;
++  if(cy < r + halo_pad + 1.0)
++    cy = r + halo_pad + 1.0;
+ 
+   cairo_save(cr);
+-  cairo_arc(cr, cx, cy, r + 1.4, 0, 2.0 * G_PI);
++  cairo_arc(cr, cx, cy, r + halo_pad, 0, 2.0 * G_PI);
+   cairo_set_source_rgba(cr, halo.red, halo.green, halo.blue, halo.alpha);
+   cairo_fill(cr);
+ 
+@@ -1559,8 +1576,8 @@ static void bar_sync_notifications_btn ( GtkWidget *w )
+   }
+ 
+   icon_name = (bar_notif_dnd || bar_notif_inhibited) ?
+-      "notifications-disabled-symbolic" :
+-      "preferences-system-notifications-symbolic";
++      "kanso-notifications-disabled-symbolic" :
++      "kanso-notifications-symbolic";
+   child = gtk_bin_get_child(GTK_BIN(w));
+   if(child && IS_SCALE_IMAGE(child))
+     scale_image_set_image(child, icon_name, NULL);
+@@ -3584,6 +3601,11 @@ static void bar_resize_walk_widgets ( GtkWidget *w, gpointer data )
+       child_ctx.img_h = ctx->vertical ?
+           ctx->metrics->ws_half_icon_px : ctx->metrics->icon_px;
+     }
++    else if(bar_is_notifications_btn(w))
++    {
++      child_ctx.img_w = ctx->metrics->notif_icon_px;
++      child_ctx.img_h = ctx->metrics->notif_icon_px;
++    }
+     else if(!g_strcmp0(name, "tray_item") || !g_strcmp0(name, "tray_active") ||
+         !g_strcmp0(name, "tray_attention") || !g_strcmp0(name, "tray_btn"))
+     {
+@@ -3741,6 +3763,9 @@ static void bar_commit_live_thickness_css ( GtkWidget *self,
+         "window.kanso-bar button#tray_btn image {\n"
+         "  min-width: %dpx; min-height: %dpx;\n"
+         "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
+         "window.kanso-bar button#start_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+         "  padding: %dpx %dpx; margin: 2px 1px;\n"
+@@ -3767,6 +3792,7 @@ static void bar_commit_live_thickness_css ( GtkWidget *self,
+         "}\n",
+         m->thickness, m->icon_px, m->icon_px, m->icon_px, m->ws_half_icon_px,
+         m->tray_icon_px, m->tray_icon_px,
++        m->notif_icon_px, m->notif_icon_px,
+         m->start_axis_pad, m->compact_pad, m->ws_half_axis_pad, m->compact_pad,
+         m->compact_pad, m->compact_pad, m->compact_pad, m->show_desktop_line);
+   }
+@@ -3789,6 +3815,9 @@ static void bar_commit_live_thickness_css ( GtkWidget *self,
+         "window.kanso-bar button#tray_btn image {\n"
+         "  min-width: %dpx; min-height: %dpx;\n"
+         "}\n"
++        "window.kanso-bar button#tray_btn.notifications_btn image {\n"
++        "  min-width: %dpx; min-height: %dpx;\n"
++        "}\n"
+         "window.kanso-bar button#start_btn,\n"
+         "window.kanso-bar button#quick_btn {\n"
+         "  padding: %dpx %dpx; margin: 1px 2px;\n"
+@@ -3815,6 +3844,7 @@ static void bar_commit_live_thickness_css ( GtkWidget *self,
+         "}\n",
+         m->thickness, m->icon_px, m->icon_px, m->ws_half_icon_px, m->icon_px,
+         m->tray_icon_px, m->tray_icon_px,
++        m->notif_icon_px, m->notif_icon_px,
+         m->compact_pad, m->start_axis_pad, m->compact_pad, m->ws_half_axis_pad,
+         m->compact_pad, m->compact_pad, m->compact_pad, m->show_desktop_line);
+   }

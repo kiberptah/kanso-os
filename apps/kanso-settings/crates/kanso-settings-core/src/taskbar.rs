@@ -1080,7 +1080,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
         out.push_str("  button {\n");
         out.push_str("    style = \"tray_btn\"\n");
         out.push_str("    class = \"notifications_btn\"\n");
-        out.push_str("    value = \"preferences-system-notifications-symbolic\"\n");
+        out.push_str("    value = \"kanso-notifications-symbolic\"\n");
         out.push_str("    tooltip = \"Notifications (Super+N)\"\n");
         out.push_str("    action[LeftClick] = Exec(\"kanso-notifications toggle\")\n");
         out.push_str("    action[MiddleClick] = Exec(\"kanso-notifications dnd toggle\")\n");
@@ -1126,6 +1126,7 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     };
     let icon_px = (thickness - 16).clamp(14, 48);
     let tray_icon_px = ((icon_px * 2 + 1) / 3).max(1);
+    let notif_icon_px = ((icon_px * 9 + 5) / 10).max(tray_icon_px);
     let compact_pad = if thickness < 34 { 2 } else { 4 };
     let start_axis_pad = compact_pad + 1;
     let icons_only = vertical || !cfg.show_labels;
@@ -1370,6 +1371,9 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     ));
     out.push_str(&format!(
         "button#tray_btn image {{\n  min-width: {tray_icon_px}px;\n  min-height: {tray_icon_px}px;\n  padding: 0px;\n  margin: 0px;\n  -GtkWidget-halign: center;\n  -GtkWidget-valign: center;\n}}\n\n"
+    ));
+    out.push_str(&format!(
+        "button#tray_btn.notifications_btn image {{\n  min-width: {notif_icon_px}px;\n  min-height: {notif_icon_px}px;\n}}\n\n"
     ));
 
     // Live graphical hover window previews & hover tooltips
@@ -2114,7 +2118,10 @@ mod tests {
                 clock_idx < notif_idx && notif_idx < showdesktop_idx,
                 "notifications widget must be placed after clock and before showdesktop"
             );
-            assert!(!rendered.contains("button#tray_btn.notifications_btn"));
+            assert!(rendered.contains("    value = \"kanso-notifications-symbolic\""));
+            assert!(rendered.contains(
+                "button#tray_btn.notifications_btn image {\n  min-width: 33px;\n  min-height: 33px;\n}"
+            ));
         }
     }
 

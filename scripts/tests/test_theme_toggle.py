@@ -526,6 +526,14 @@ class TestKansoThemeToggle(unittest.TestCase):
                         "symbolic/apps/preferences-desktop-theme-symbolic.svg",
                         f"../../../{symbolic_src}/16x16/symbolic/apps/preferences-desktop-appearance-symbolic.svg",
                     ),
+                    (
+                        "symbolic/status/kanso-notifications-symbolic.svg",
+                        f"../../../{symbolic_src}/16x16/symbolic/status/user-available-symbolic.svg",
+                    ),
+                    (
+                        "symbolic/status/kanso-notifications-disabled-symbolic.svg",
+                        f"../../../{symbolic_src}/16x16/symbolic/status/notifications-disabled-symbolic.svg",
+                    ),
                 ):
                     p = theme_dir / rel_svg
                     self.assertTrue(p.is_symlink(), f"Missing alias symlink: {p}")
