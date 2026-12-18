@@ -168,6 +168,7 @@ struct DaemonState {
     provider: kanso_ui::foundation::LiveStyle,
     last_center_output: Option<String>,
     last_backdrop_input_shape: Option<(i32, i32, SurfaceRect)>,
+    last_toast_input_shape: Option<Vec<(i32, i32, i32, i32)>>,
     center_scroll_max_h: i32,
     height_anim_id: Option<gtk::TickCallbackId>,
 
@@ -382,37 +383,85 @@ fn set_widget_cursor<W: WidgetExt>(widget: &W, name: Option<&str>) {
     }
 }
 
+fn is_motion_event_inside_widget(w: &EventBox, ev: &gtk::gdk::EventMotion) -> bool {
+    if !w.is_mapped() {
+        return false;
+    }
+    let (mx, my) = ev.position();
+    match (ev.window(), w.window()) {
+        (Some(ev_win), Some(w_win)) if ev_win != w_win => {
+            is_pointer_inside_card_bounds(mx, my, 0, 0, ev_win.width(), ev_win.height())
+        }
+        _ => is_pointer_inside_card_bounds(mx, my, 0, 0, w.allocated_width(), w.allocated_height()),
+    }
+}
+
 /// Event boxes own nested targets such as links, progress and action buttons.
 /// Keep the card cursor on the parent while crossing child GDK windows.
 fn attach_pointer_cursor(widget: &EventBox) {
-    widget.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
-    widget.connect_enter_notify_event(|w, _| {
-        set_widget_cursor(w, w.is_sensitive().then_some("pointer"));
-        glib::Propagation::Proceed
-    });
-    widget.connect_leave_notify_event(|w, ev| {
-        if ev.detail() != NotifyType::Inferior {
+    widget.add_events(
+        EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK
+            | EventMask::POINTER_MOTION_MASK,
+    );
+    let cursor_active = Rc::new(Cell::new(false));
+    {
+        let active = cursor_active.clone();
+        widget.connect_enter_notify_event(move |w, _| {
+            let want = w.is_sensitive();
+            set_widget_cursor(w, want.then_some("pointer"));
+            active.set(want);
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let active = cursor_active.clone();
+        widget.connect_motion_notify_event(move |w, ev| {
+            if !active.get() && w.is_sensitive() && is_motion_event_inside_widget(w, ev) {
+                set_widget_cursor(w, Some("pointer"));
+                active.set(true);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let active = cursor_active.clone();
+        widget.connect_leave_notify_event(move |w, ev| {
+            if ev.detail() != NotifyType::Inferior {
+                set_widget_cursor(w, None);
+                active.set(false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let active = cursor_active.clone();
+        widget.connect_state_flags_changed(move |w, old| {
+            let flags = w.state_flags();
+            if !w.is_sensitive() || (old ^ flags).contains(StateFlags::INSENSITIVE) {
+                let want = w.is_sensitive() && flags.contains(StateFlags::PRELIGHT);
+                set_widget_cursor(w, want.then_some("pointer"));
+                active.set(want);
+            } else if flags.contains(StateFlags::PRELIGHT) {
+                set_widget_cursor(w, Some("pointer"));
+                active.set(true);
+            }
+        });
+    }
+    {
+        let active = cursor_active.clone();
+        widget.connect_hide(move |w| {
             set_widget_cursor(w, None);
-        }
-        glib::Propagation::Proceed
-    });
-    widget.connect_state_flags_changed(|w, old| {
-        let flags = w.state_flags();
-        if !w.is_sensitive() || (old ^ flags).contains(StateFlags::INSENSITIVE) {
-            set_widget_cursor(
-                w,
-                (w.is_sensitive() && flags.contains(StateFlags::PRELIGHT)).then_some("pointer"),
-            );
-        } else if flags.contains(StateFlags::PRELIGHT) {
-            set_widget_cursor(w, Some("pointer"));
-        }
-    });
-    widget.connect_hide(|w| {
-        set_widget_cursor(w, None);
-    });
-    widget.connect_unmap(|w| {
-        set_widget_cursor(w, None);
-    });
+            active.set(false);
+        });
+    }
+    {
+        let active = cursor_active;
+        widget.connect_unmap(move |w| {
+            set_widget_cursor(w, None);
+            active.set(false);
+        });
+    }
 }
 
 fn is_pointer_inside_card_bounds(
@@ -613,20 +662,49 @@ fn window_gdk_pointer_pos(window: &Window) -> Option<(f64, f64)> {
     }
     let (_, px, py, _) = top_gdk.device_position_double(&pointer);
     let alloc = window.allocation();
-    if !is_pointer_inside_card_bounds(px, py, 0, 0, alloc.width(), alloc.height()) {
+    let w = if alloc.width() > 1 {
+        alloc.width()
+    } else {
+        top_gdk.width()
+    };
+    let h = if alloc.height() > 1 {
+        alloc.height()
+    } else {
+        top_gdk.height()
+    };
+    if !is_pointer_inside_card_bounds(px, py, 0, 0, w, h) {
         return None;
     }
     Some((px, py))
 }
 
-/// Tracks pointer crossing on a wrapping `EventBox` and toggles the `.hovered` CSS class
-/// on `target` (needed in GTK3 because `GtkBox` containers do not set `:hover`/`PRELIGHT`).
+/// Tracks pointer crossing and motion on a wrapping `EventBox` and toggles the `.hovered` CSS
+/// class on `target` (needed in GTK3 because `GtkBox` containers do not set `:hover`/`PRELIGHT`).
+/// Listening to `POINTER_MOTION_MASK` guarantees hover recovers immediately on the first motion
+/// event if a notification appeared directly under the pointer or an initial crossing was lost.
 fn attach_hover_class(event_box: &EventBox, target: &GtkBox) {
-    event_box.add_events(EventMask::ENTER_NOTIFY_MASK | EventMask::LEAVE_NOTIFY_MASK);
+    event_box.add_events(
+        EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK
+            | EventMask::POINTER_MOTION_MASK,
+    );
     {
         let target_enter = target.clone();
         event_box.connect_enter_notify_event(move |_, _| {
-            target_enter.style_context().add_class("hovered");
+            let ctx = target_enter.style_context();
+            if !ctx.has_class("hovered") {
+                ctx.add_class("hovered");
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let target_motion = target.clone();
+        event_box.connect_motion_notify_event(move |w, ev| {
+            let ctx = target_motion.style_context();
+            if !ctx.has_class("hovered") && is_motion_event_inside_widget(w, ev) {
+                ctx.add_class("hovered");
+            }
             glib::Propagation::Proceed
         });
     }
@@ -2262,6 +2340,34 @@ impl DaemonState {
         }
     }
 
+    fn sync_center_cards_hover(&self) {
+        let Some((px, py)) = window_gdk_pointer_pos(&self.center_window) else {
+            self.clear_center_cards_hover();
+            return;
+        };
+        for card in self.nav_cards.iter().flatten() {
+            if !card.is_mapped() {
+                continue;
+            }
+            let w = card.allocated_width();
+            let h = card.allocated_height();
+            if w <= 1 || h <= 1 {
+                continue;
+            }
+            let under_pointer = card
+                .translate_coordinates(&self.center_window, 0, 0)
+                .is_some_and(|(cx, cy)| is_pointer_inside_card_bounds(px, py, cx, cy, w, h));
+            if under_pointer {
+                let ctx = card.style_context();
+                if !ctx.has_class("hovered") {
+                    ctx.add_class("hovered");
+                }
+            } else {
+                clear_card_hover_visuals(card);
+            }
+        }
+    }
+
     fn stop_toast_hover_guard(&mut self) {
         if self.in_toast_hover_guard {
             return;
@@ -2489,27 +2595,40 @@ impl DaemonState {
         }
     }
 
-    fn update_toast_input_region(&self) {
+    fn reset_toast_input_region(&mut self) {
+        self.last_toast_input_shape = None;
+        self.toast_window.input_shape_combine_region(None);
+    }
+
+    fn update_toast_input_region(&mut self) {
         if !self.toast_window.is_mapped() {
             return;
         }
-        let region = Region::create();
+        let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
         for child in self.toast_stack_box.children() {
             if !child.is_visible() {
                 continue;
             }
             let alloc = child.allocation();
             if alloc.width() > 0 && alloc.height() > 0 {
-                let _ = region.union_rectangle(&RectangleInt::new(
-                    alloc.x(),
-                    alloc.y(),
-                    alloc.width(),
-                    alloc.height(),
-                ));
+                let (x, y) = child
+                    .translate_coordinates(&self.toast_window, 0, 0)
+                    .unwrap_or((alloc.x(), alloc.y()));
+                rects.push((x, y, alloc.width(), alloc.height()));
             }
+        }
+        if rects.is_empty() || self.last_toast_input_shape.as_ref() == Some(&rects) {
+            return;
+        }
+        let region = Region::create();
+        for &(x, y, w, h) in &rects {
+            let _ = region.union_rectangle(&RectangleInt::new(x, y, w, h));
         }
         if !region.is_empty() {
             self.toast_window.input_shape_combine_region(Some(&region));
+            self.last_toast_input_shape = Some(rects);
+            // Flush double-buffered wl_surface.set_input_region immediately on Wayland.
+            self.toast_window.queue_draw();
         }
     }
 
@@ -2694,6 +2813,7 @@ impl DaemonState {
             for child in s.toast_stack_box.children() {
                 s.toast_stack_box.remove(&child);
             }
+            s.reset_toast_input_region();
             s.toast_window.hide();
             s.update_toast_keyboard_mode();
 
@@ -3348,11 +3468,14 @@ fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
     if state.cursor_query_pending {
         return;
     }
+    let alloc = state.toast_window.allocation();
+    let expected_size =
+        (alloc.width() > 1 && alloc.height() > 1).then_some((alloc.width(), alloc.height()));
     state.cursor_query_pending = true;
     let weak = Rc::downgrade(state_rc);
     glib::MainContext::default().spawn_local(async move {
-        let reply = gtk::gio::spawn_blocking(|| {
-            query_layer_surface_cursor_pos("kanso-notifications-toasts")
+        let reply = gtk::gio::spawn_blocking(move || {
+            query_layer_surface_cursor_pos("kanso-notifications-toasts", expected_size)
         })
         .await
         .ok()
@@ -3374,7 +3497,7 @@ fn reconcile_toast_hover(state_rc: &Rc<RefCell<DaemonState>>) {
 }
 
 fn apply_toast_hover(state_rc: &Rc<RefCell<DaemonState>>, pointer_pos: Option<(f64, f64)>) {
-    let (stale_ids, pointer_present) = {
+    let (stale_ids, newly_hovered_ids) = {
         let Ok(mut s) = state_rc.try_borrow_mut() else {
             return;
         };
@@ -3398,15 +3521,28 @@ fn apply_toast_hover(state_rc: &Rc<RefCell<DaemonState>>, pointer_pos: Option<(f
             reset_window_cursor(&s.toast_window);
         }
 
-        // Always sync visual `.hovered` + `PRELIGHT` on every card, even if `entry.hovered`
-        // was already false.
+        // Bidirectionally sync `.hovered` + `PRELIGHT` on every mapped card: clear cards the
+        // pointer left, and highlight/pause cards already under the pointer (e.g. when a toast
+        // appears or rebuilds directly under the cursor without a fresh crossing event).
+        let mut newly_hovered_ids = Vec::new();
         for (&id, card) in &s.toast_cards {
-            let under_pointer = pointer_pos.is_some_and(|(px, py)| {
-                rects.get(&id).is_some_and(|&(cx, cy, cw, ch)| {
-                    is_pointer_inside_card_bounds(px, py, cx, cy, cw, ch)
-                })
-            });
-            if !under_pointer {
+            if let Some((px, py)) = pointer_pos {
+                let Some(&(cx, cy, cw, ch)) = rects.get(&id) else {
+                    // Card is still mapping/allocating; avoid falsely clearing hover mid-layout.
+                    continue;
+                };
+                if is_pointer_inside_card_bounds(px, py, cx, cy, cw, ch) {
+                    let ctx = card.style_context();
+                    if !ctx.has_class("hovered") {
+                        ctx.add_class("hovered");
+                    }
+                    if s.toast_timers.get(&id).is_some_and(|e| !e.hovered) {
+                        newly_hovered_ids.push(id);
+                    }
+                } else {
+                    clear_card_hover_visuals(card);
+                }
+            } else {
                 clear_card_hover_visuals(card);
             }
         }
@@ -3416,31 +3552,40 @@ fn apply_toast_hover(state_rc: &Rc<RefCell<DaemonState>>, pointer_pos: Option<(f
             .iter()
             .filter_map(|(&id, e)| e.hovered.then_some(id))
             .collect();
-        if hovered_ids.is_empty() {
-            if !s.has_any_toast_hover() {
-                s.stop_toast_hover_guard();
-            }
-            return;
-        }
-        let stale = stale_hovered_toast_ids(&hovered_ids, pointer_pos, &rects);
+        let stale: Vec<u32> = if hovered_ids.is_empty() {
+            Vec::new()
+        } else {
+            // Only treat a hovered card as stale if pointer left the window completely or its
+            // mapped geometry is known and no longer contains the pointer.
+            stale_hovered_toast_ids(&hovered_ids, pointer_pos, &rects)
+                .into_iter()
+                .filter(|id| {
+                    pointer_pos.is_none()
+                        || rects.contains_key(id)
+                        || !s.toast_cards.contains_key(id)
+                })
+                .collect()
+        };
         for &id in &stale {
             if let Some(card) = s.toast_cards.get(&id) {
                 clear_card_hover_visuals(card);
             }
         }
-        (stale, pointer_pos.is_some())
+        (stale, newly_hovered_ids)
     };
 
     for id in stale_ids {
         resume_toast_timer_if_idle(state_rc, id, Some(false), None);
     }
+    for id in newly_hovered_ids {
+        pause_toast_timer(state_rc, id, Some(true), None);
+    }
 
-    if !pointer_present {
-        if let Ok(mut s) = state_rc.try_borrow_mut() {
-            if !s.has_any_toast_hover() {
-                s.stop_toast_hover_guard();
-            }
-        }
+    let any_hover = state_rc.try_borrow().is_ok_and(|s| s.has_any_toast_hover());
+    if any_hover {
+        ensure_toast_hover_guard(state_rc);
+    } else if let Ok(mut s) = state_rc.try_borrow_mut() {
+        s.stop_toast_hover_guard();
     }
 }
 
@@ -4337,6 +4482,20 @@ fn build_notification_card(
         }
         {
             let rc = state_rc.clone();
+            event_box.connect_motion_notify_event(move |w, ev| {
+                if is_motion_event_inside_widget(w, ev) {
+                    let needs_pause = rc
+                        .try_borrow()
+                        .is_ok_and(|s| s.toast_timers.get(&id).is_some_and(|e| !e.hovered));
+                    if needs_pause {
+                        pause_toast_timer(&rc, id, Some(true), None);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let rc = state_rc.clone();
             let card_leave = card.clone();
             event_box.connect_leave_notify_event(move |w, ev| {
                 let (px, py) = ev.position();
@@ -5085,6 +5244,18 @@ fn rebuild_center_feed_with_layout(state_rc: &Rc<RefCell<DaemonState>>, update_l
     if update_layout && is_visible {
         animate_center_height(state_rc, from_win_h, None, CENTER_RESIZE_DURATION_MS);
     }
+    if is_visible {
+        let weak = Rc::downgrade(state_rc);
+        glib::idle_add_local_once(move || {
+            if let Some(rc) = weak.upgrade() {
+                if let Ok(s) = rc.try_borrow() {
+                    if s.store.is_center_visible() {
+                        s.sync_center_cards_hover();
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
@@ -5111,6 +5282,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
             s.toast_reply_focused_ids.clear();
             s.update_toast_keyboard_mode();
             reset_window_cursor(&s.toast_window);
+            s.reset_toast_input_region();
             s.toast_window.clone()
         };
         toast_win.hide();
@@ -5228,7 +5400,7 @@ fn sync_toast_window(state_rc: &Rc<RefCell<DaemonState>>) {
     let weak = Rc::downgrade(state_rc);
     glib::idle_add_local_once(move || {
         if let Some(rc) = weak.upgrade() {
-            if let Ok(s) = rc.try_borrow() {
+            if let Ok(mut s) = rc.try_borrow_mut() {
                 s.update_toast_input_region();
             }
             reconcile_toast_hover(&rc);
@@ -6113,6 +6285,7 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         provider,
         last_center_output: None,
         last_backdrop_input_shape: None,
+        last_toast_input_shape: None,
         center_scroll_max_h: 640,
         height_anim_id: None,
         backdrop: backdrop.clone(),
@@ -6395,9 +6568,38 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     {
         let rc = state.clone();
         toast_stack_box.connect_size_allocate(move |_, _| {
-            if let Ok(s) = rc.try_borrow() {
+            if let Ok(mut s) = rc.try_borrow_mut() {
                 s.update_toast_input_region();
             }
+        });
+    }
+    {
+        let rc = state.clone();
+        toast_window.connect_map(move |_| {
+            let weak = Rc::downgrade(&rc);
+            glib::idle_add_local_once(move || {
+                if let Some(rc2) = weak.upgrade() {
+                    if let Ok(mut s) = rc2.try_borrow_mut() {
+                        s.update_toast_input_region();
+                    }
+                    reconcile_toast_hover(&rc2);
+                }
+            });
+        });
+    }
+    {
+        let rc = state.clone();
+        center_window.connect_map(move |_| {
+            let weak = Rc::downgrade(&rc);
+            glib::idle_add_local_once(move || {
+                if let Some(rc2) = weak.upgrade() {
+                    if let Ok(s) = rc2.try_borrow() {
+                        if s.store.is_center_visible() {
+                            s.sync_center_cards_hover();
+                        }
+                    }
+                }
+            });
         });
     }
     {
@@ -7629,6 +7831,57 @@ mod tests {
             {
                 assert_eq!(rev.transition_duration(), 0);
             }
+            assert!(
+                s.last_toast_input_shape.is_some(),
+                "visible toast stack must publish an up-to-date input region"
+            );
+        }
+
+        // Bidirectional toast hover sync: pointer over a freshly shown card applies `.hovered`
+        // and pauses its timer even if no crossing event arrived; leaving clears both.
+        let target_toast = {
+            let s = state.borrow();
+            s.toast_cards
+                .iter()
+                .find_map(|(&id, card)| {
+                    if !card.is_mapped() {
+                        return None;
+                    }
+                    let (cx, cy) = card.translate_coordinates(&s.toast_window, 0, 0)?;
+                    let w = card.allocated_width();
+                    let h = card.allocated_height();
+                    (w > 1 && h > 1).then_some((
+                        id,
+                        f64::from(cx) + f64::from(w) * 0.5,
+                        f64::from(cy) + f64::from(h) * 0.5,
+                    ))
+                })
+                .expect("mapped toast card should have valid coordinates")
+        };
+        apply_toast_hover(&state, Some((target_toast.1, target_toast.2)));
+        {
+            let s = state.borrow();
+            let card = s.toast_cards.get(&target_toast.0).unwrap();
+            assert!(
+                card.style_context().has_class("hovered"),
+                "apply_toast_hover must highlight card under pointer"
+            );
+            assert!(
+                s.toast_timers
+                    .get(&target_toast.0)
+                    .is_some_and(|e| e.hovered),
+                "apply_toast_hover must pause timer for card under pointer"
+            );
+        }
+        apply_toast_hover(&state, None);
+        {
+            let s = state.borrow();
+            let card = s.toast_cards.get(&target_toast.0).unwrap();
+            assert!(!card.style_context().has_class("hovered"));
+            assert!(s
+                .toast_timers
+                .get(&target_toast.0)
+                .is_some_and(|e| !e.hovered));
         }
 
         // 8. 15pt layout fit check across Active & Archive views.

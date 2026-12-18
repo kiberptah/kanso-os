@@ -107,6 +107,7 @@ fn resolve_layer_surface_local_cursor(
     outputs_json: &Value,
     views_json: &Value,
     namespace: &str,
+    expected_size: Option<(i32, i32)>,
 ) -> Option<Option<(f64, f64)>> {
     let pos = cursor_json.get("pos")?;
     let cx = pos.get("x").and_then(Value::as_f64)?;
@@ -153,6 +154,16 @@ fn resolve_layer_surface_local_cursor(
             // Surface is still initializing; fall back to GDK rather than forcing a clear.
             return None;
         }
+        if let Some((ew, eh)) = expected_size {
+            if ew > 1
+                && eh > 1
+                && ((vw - f64::from(ew)).abs() > 2.0 || (vh - f64::from(eh)).abs() > 2.0)
+            {
+                // Compositor geometry is mid-resize or still reflects a previous toast;
+                // defer to GDK instead of clearing hover against stale bounds.
+                return None;
+            }
+        }
         found_mapped_view = true;
         let (ox, oy) = view
             .get("output-id")
@@ -175,7 +186,10 @@ fn resolve_layer_surface_local_cursor(
 /// - `None`: Wayfire IPC unavailable or geometry inconclusive (caller falls back to GDK).
 /// - `Some(None)`: Surface is unmapped or real hardware cursor is outside the surface.
 /// - `Some(Some((lx, ly)))`: Real hardware cursor position in surface-local coordinates.
-pub fn query_layer_surface_cursor_pos(namespace: &str) -> Option<Option<(f64, f64)>> {
+pub fn query_layer_surface_cursor_pos(
+    namespace: &str,
+    expected_size: Option<(i32, i32)>,
+) -> Option<Option<(f64, f64)>> {
     let mut stream = connect(&discover_socket()?, Duration::from_millis(40)).ok()?;
     let mut query = |method: &str| {
         write_frame(&mut stream, &json!({ "method": method, "data": {} })).ok()?;
@@ -185,7 +199,13 @@ pub fn query_layer_surface_cursor_pos(namespace: &str) -> Option<Option<(f64, f6
     let outputs_json = query("window-rules/list-outputs")?;
     let views_json = query("window-rules/list-views")?;
 
-    resolve_layer_surface_local_cursor(&cursor_json, &outputs_json, &views_json, namespace)
+    resolve_layer_surface_local_cursor(
+        &cursor_json,
+        &outputs_json,
+        &views_json,
+        namespace,
+        expected_size,
+    )
 }
 
 #[cfg(test)]
@@ -246,7 +266,8 @@ mod tests {
                 &inside,
                 &outputs,
                 &views,
-                "kanso-notifications-toasts"
+                "kanso-notifications-toasts",
+                Some((360, 180)),
             ),
             Some(Some((40.0, 50.0)))
         );
@@ -258,9 +279,24 @@ mod tests {
                 &outside,
                 &outputs,
                 &views,
-                "kanso-notifications-toasts"
+                "kanso-notifications-toasts",
+                Some((360, 180)),
             ),
             Some(None)
+        );
+
+        // Stale/mid-resize compositor geometry (e.g. previous 180px toast while GTK allocated 280px)
+        // -> None (inconclusive, defer to GDK rather than forcing a false hover clear)
+        let upper_new_toast = json!({ "result": "ok", "pos": { "x": 4148.0, "y": 1150.0 } });
+        assert_eq!(
+            resolve_layer_surface_local_cursor(
+                &upper_new_toast,
+                &outputs,
+                &views,
+                "kanso-notifications-toasts",
+                Some((360, 280)),
+            ),
+            None
         );
 
         // Unmapped surface (or not yet registered by compositor) -> None (inconclusive, defer to GDK)
@@ -278,7 +314,8 @@ mod tests {
                 &inside,
                 &outputs,
                 &unmapped,
-                "kanso-notifications-toasts"
+                "kanso-notifications-toasts",
+                None,
             ),
             None
         );
@@ -298,7 +335,8 @@ mod tests {
                 &inside,
                 &outputs,
                 &zero_size,
-                "kanso-notifications-toasts"
+                "kanso-notifications-toasts",
+                None,
             ),
             None
         );
