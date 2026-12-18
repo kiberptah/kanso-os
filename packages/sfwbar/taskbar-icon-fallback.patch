@@ -1,0 +1,111 @@
+--- a/src/gui/scaleimage.h
++++ b/src/gui/scaleimage.h
+@@ -34,6 +34,7 @@
+   GdkRGBA *shadow_color;
+   gboolean shadow_clip;
+   gboolean fallback;
++  gboolean application_icon;
+   gboolean symbolic;
+   gboolean symbolic_pref;
+   gchar *file;
+@@ -55,6 +56,7 @@
+ GType scale_image_get_type ( void );
+ gboolean scale_image_set_image ( GtkWidget *, const gchar *, gchar *);
+ GtkWidget *scale_image_new();
++GtkWidget *scale_image_new_application ( void );
+ int scale_image_update ( GtkWidget *widget );
+ gboolean scale_image_cache_insert ( gchar *name, GdkPixbuf *pb );
+ gboolean scale_image_cache_remove ( gchar *name );
+--- a/src/gui/scaleimage.c
++++ b/src/gui/scaleimage.c
+@@ -232,7 +232,14 @@
+   else
+     buf = NULL;
+ 
+-  if(!buf)
++  /* Keep the requested image for theme changes and retry on redraw. */
++  if(!buf && priv->application_icon)
++  {
++    buf = gtk_icon_theme_load_icon(priv->theme, "application-x-executable",
++        MIN(w, h), GTK_ICON_LOOKUP_USE_BUILTIN, NULL);
++    priv->symbolic = FALSE;
++  }
++  if(!buf && !priv->application_icon)
+   {
+     fallback = get_xdg_config_file("icons/misc/missing.svg", NULL);
+     if(fallback)
+@@ -545,6 +552,15 @@
+   return GTK_WIDGET(g_object_new(scale_image_get_type(), NULL));
+ }
+ 
++GtkWidget *scale_image_new_application ( void )
++{
++  GtkWidget *image = scale_image_new();
++  ScaleImagePrivate *priv = scale_image_get_instance_private(SCALE_IMAGE(image));
++
++  priv->application_icon = TRUE;
++  return image;
++}
++
+ static gboolean scale_image_set ( GtkWidget *self )
+ {
+   static gchar *exts[4] = {"", ".svg", ".png", ".xpm"};
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -627,7 +627,7 @@
+     gtk_widget_style_get(priv->button, "direction", &dir, NULL);
+     if(icons)
+     {
+-      priv->icon = scale_image_new();
++      priv->icon = scale_image_new_application();
+       gtk_grid_attach_next_to(GTK_GRID(box), priv->icon, NULL, dir, 1, 1);
+       taskbar_popup_set_icon_image(priv);
+     }
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -3162,7 +3162,7 @@
+   header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_widget_set_name(header, "taskbar_preview_header");
+ 
+-  icon = scale_image_new();
++  icon = scale_image_new_application();
+   gtk_widget_set_name(icon, "taskbar_preview_icon");
+   appid = (win->appid && *(win->appid)) ? win->appid :
+       wintree_appid_map_lookup(win->title);
+--- a/src/gui/taskbaritem.c
++++ b/src/gui/taskbaritem.c
+@@ -120,9 +120,22 @@
+ {
+   gchar *ptr, *tmp;
+ 
+-  if(!appid || scale_image_set_image(icon, appid, NULL))
+-    return;
+-  if( (ptr = strrchr(appid, '.')) &&
++  if(!appid || !*appid)
++  {
++    scale_image_set_image(icon, "application-x-executable", NULL);
++    return;
++  }
++  if(scale_image_set_image(icon, appid, NULL))
++    return;
++  /* Desktop entries may specify an absolute icon path or a different ID. */
++  tmp = app_info_get_icon_name(appid, NULL);
++  if(tmp && g_strcmp0(tmp, appid) && scale_image_set_image(icon, tmp, NULL))
++  {
++    g_free(tmp);
++    return;
++  }
++  g_free(tmp);
++  if( (ptr = strrchr(appid, '.')) && ptr[1] &&
+     scale_image_set_image(icon, ptr+1, NULL))
+     return;
+   if( (ptr = strchr(appid, ' ')) )
+@@ -511,7 +524,7 @@
+ 
+     if(icons)
+     {
+-      priv->icon = scale_image_new();
++      priv->icon = scale_image_new_application();
+       gtk_grid_attach_next_to(GTK_GRID(priv->box), priv->icon, NULL, dir, 1,1);
+       if(priv->win)
+         taskbar_item_set_image(priv->icon, priv->win->appid);
