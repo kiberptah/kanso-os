@@ -125,6 +125,36 @@ impl PinnedTileWidget {
     }
 }
 
+/// RAII owner for a floating drag-preview tile placed inside `drag_overlay_fixed`.
+/// Dropping it guarantees the widget is detached from its parent container even if
+/// drag state is overwritten or unwound early, preventing permanently orphaned ghosts.
+pub struct DragGhost {
+    widget: GtkBox,
+}
+
+impl DragGhost {
+    pub fn new(widget: GtkBox) -> Self {
+        Self { widget }
+    }
+
+    pub fn widget(&self) -> &GtkBox {
+        &self.widget
+    }
+}
+
+impl Drop for DragGhost {
+    fn drop(&mut self) {
+        if let Some(parent) = self
+            .widget
+            .parent()
+            .and_then(|p| p.downcast::<gtk::Container>().ok())
+        {
+            parent.remove(&self.widget);
+            parent.queue_draw();
+        }
+    }
+}
+
 /// Active drag session state for a tile on the pinned Start board.
 pub struct PinnedDragState {
     pub desktop_id: String,
@@ -146,7 +176,7 @@ pub struct PinnedDragState {
     pub dragging: bool,
     pub over_unpin_zone: bool,
     pub preview_plan: Option<GridDropPlan>,
-    pub ghost_widget: Option<GtkBox>,
+    pub ghost_widget: Option<DragGhost>,
 }
 
 /// Active drag session state for an app row dragged from the All Apps list toward
@@ -167,7 +197,7 @@ pub struct AppListDragState {
     pub dragging: bool,
     pub over_pinned: bool,
     pub preview_plan: Option<GridDropPlan>,
-    pub ghost_widget: Option<GtkBox>,
+    pub ghost_widget: Option<DragGhost>,
 }
 
 /// Builds a non-Metro, soft rounded Kanso Acrylic pinned tile widget.

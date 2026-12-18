@@ -3,15 +3,15 @@ use crate::launch::{launch_item, restart_item, spawn_detached};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
     build_context_menu_item, build_context_separator, build_danger_context_menu_item,
-    build_pinned_tile_widget, draw_pinned_grid_overlay, AppListDragState, IconCache,
+    build_pinned_tile_widget, draw_pinned_grid_overlay, AppListDragState, DragGhost, IconCache,
     PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
 use gtk::gdk::keys::constants as keys;
 use gtk::gdk::{
-    Cursor, Display, EventButton, EventMask, Gravity, ModifierType, Monitor, Rectangle, Screen,
-    ScrollDirection,
+    Cursor, Display, EventButton, EventMask, EventType, Gravity, ModifierType, Monitor, Rectangle,
+    Screen, ScrollDirection,
 };
 use gtk::gio::prelude::{FileExt, FileMonitorExt};
 use gtk::gio::{Cancellable, File as GioFile, FileMonitor, FileMonitorEvent, FileMonitorFlags};
@@ -199,7 +199,7 @@ impl LauncherDaemon {
             .style_context()
             .add_class("kanso-launcher-backdrop");
         apply_rgba_visual(&backdrop);
-        backdrop.add_events(EventMask::BUTTON_PRESS_MASK);
+        backdrop.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::BUTTON_RELEASE_MASK);
         backdrop.connect_draw(|_, cr| {
             cr.set_operator(Operator::Source);
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
@@ -228,7 +228,7 @@ impl LauncherDaemon {
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
         window.set_app_paintable(true);
-        window.add_events(EventMask::BUTTON_PRESS_MASK);
+        window.add_events(EventMask::BUTTON_PRESS_MASK | EventMask::BUTTON_RELEASE_MASK);
         window.style_context().add_class("kanso-launcher-window");
         apply_rgba_visual(&window);
         window.set_size_request(config.width_px, config.height_px);
@@ -649,6 +649,9 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             d.backdrop.connect_button_press_event(move |_, ev| {
+                if ev.event_type() != EventType::ButtonPress {
+                    return glib::Propagation::Stop;
+                }
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if ev.button() == 3 {
                         let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
@@ -667,13 +670,26 @@ impl LauncherDaemon {
                 glib::Propagation::Stop
             });
         }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.backdrop.connect_button_release_event(move |_, ev| {
+                if ev.button() == 1 {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.has_active_drag() {
+                            state.cancel_all_drags();
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
 
         // Right-clicking anywhere inside the launcher during an active drag cancels
         // the drag without opening any context menu.
         {
             let daemon_ref = Rc::clone(daemon);
             d.window.connect_button_press_event(move |_, ev| {
-                if ev.button() == 3 {
+                if ev.event_type() == EventType::ButtonPress && ev.button() == 3 {
                     let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                         if state.cancel_drag_for_right_click(button1_held) {
@@ -682,6 +698,47 @@ impl LauncherDaemon {
                     }
                 }
                 glib::Propagation::Proceed
+            });
+        }
+
+        // Fallback cleanup if a button-1 release reaches the toplevel without its
+        // drag-origin widget consuming it, or if GTK/Wayland breaks the pointer grab
+        // or unmaps the window mid-drag.
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_button_release_event(move |_, ev| {
+                if ev.button() == 1 {
+                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.has_active_drag() {
+                            state.cancel_all_drags();
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_grab_broken_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.has_active_drag() {
+                        let had_app_list_drag = state.app_list_drag.is_some();
+                        state.cancel_all_drags();
+                        if had_app_list_drag {
+                            state.suppress_cancelled_app_list_release = true;
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.window.connect_unmap(move |_| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    state.cancel_all_drags();
+                    state.clear_all_cursors();
+                }
             });
         }
 
@@ -781,6 +838,9 @@ impl LauncherDaemon {
                 if ev.button() != 3 {
                     return glib::Propagation::Proceed;
                 }
+                if ev.event_type() != EventType::ButtonPress {
+                    return glib::Propagation::Stop;
+                }
                 let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     if state.cancel_drag_for_right_click(button1_held) {
@@ -855,6 +915,9 @@ impl LauncherDaemon {
                 let daemon_ref = Rc::clone(daemon);
                 btn.connect_button_press_event(move |btn, ev| {
                     if ev.button() == 3 {
+                        if ev.event_type() != EventType::ButtonPress {
+                            return glib::Propagation::Stop;
+                        }
                         let button1_held = ev.state().contains(ModifierType::BUTTON1_MASK);
                         if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                             if state.cancel_drag_for_right_click(button1_held) {
@@ -919,6 +982,12 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             d.app_list.connect_button_press_event(move |list, ev| {
+                if ev.event_type() != EventType::ButtonPress {
+                    if ev.button() == 1 || ev.button() == 3 {
+                        return glib::Propagation::Stop;
+                    }
+                    return glib::Propagation::Proceed;
+                }
                 let (x, y) = ev.position();
                 if ev.button() == 1 {
                     let Some(row) = list.row_at_y(y as i32) else {
@@ -992,6 +1061,16 @@ impl LauncherDaemon {
         {
             let daemon_ref = Rc::clone(daemon);
             d.app_list.connect_popup_menu(move |list| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.has_active_drag() {
+                        let had_app_list_drag = state.app_list_drag.is_some();
+                        state.cancel_all_drags();
+                        if had_app_list_drag {
+                            state.suppress_cancelled_app_list_release = true;
+                        }
+                        return true;
+                    }
+                }
                 let target = {
                     let Ok(state) = daemon_ref.try_borrow() else {
                         return false;
@@ -1039,6 +1118,11 @@ impl LauncherDaemon {
                 let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                     return glib::Propagation::Proceed;
                 };
+                if state.app_list_drag.is_some()
+                    && (!state.visible || !ev.state().contains(ModifierType::BUTTON1_MASK))
+                {
+                    state.cancel_app_list_drag();
+                }
                 let (x, y) = ev.position();
                 if state.app_list_drag.is_none() {
                     let over_item = list.row_at_y(y as i32).is_some_and(|row| {
@@ -1081,6 +1165,21 @@ impl LauncherDaemon {
                 if let Ok(state) = daemon_ref.try_borrow() {
                     if !state.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
                         state.set_app_list_cursor(ev.window().as_ref(), None);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.app_list.connect_grab_broken_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.has_active_drag() {
+                        let had_app_list_drag = state.app_list_drag.is_some();
+                        state.cancel_all_drags();
+                        if had_app_list_drag {
+                            state.suppress_cancelled_app_list_release = true;
+                        }
                     }
                 }
                 glib::Propagation::Proceed
@@ -1145,6 +1244,12 @@ impl LauncherDaemon {
                 let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                     return glib::Propagation::Proceed;
                 };
+                if state.app_list_drag.is_some()
+                    && (!state.visible || !ev.state().contains(ModifierType::BUTTON1_MASK))
+                {
+                    state.cancel_app_list_drag();
+                    return glib::Propagation::Proceed;
+                }
                 if !state.app_list_drag.as_ref().is_some_and(|d| d.dragging) {
                     return glib::Propagation::Proceed;
                 }
@@ -1251,6 +1356,12 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.pinned_event_box
                 .connect_button_press_event(move |evbox, ev| {
+                    if ev.event_type() != EventType::ButtonPress {
+                        if ev.button() == 1 || ev.button() == 3 {
+                            return glib::Propagation::Stop;
+                        }
+                        return glib::Propagation::Proceed;
+                    }
                     let (x, y) = ev.position();
                     if ev.button() == 1 {
                         if let Ok(mut state) = daemon_ref.try_borrow_mut() {
@@ -1327,6 +1438,11 @@ impl LauncherDaemon {
                 .connect_motion_notify_event(move |evbox, ev| {
                     let (x, y) = ev.position();
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                        if state.pinned_drag.is_some()
+                            && (!state.visible || !ev.state().contains(ModifierType::BUTTON1_MASK))
+                        {
+                            state.cancel_pinned_drag();
+                        }
                         let (win_x, win_y) =
                             event_coords_in_window_f64(ev.window().as_ref(), (x, y), &state.window)
                                 .or_else(|| {
@@ -1411,6 +1527,17 @@ impl LauncherDaemon {
                         state.clear_pinned_hover();
                         state.dismiss_pinned_tooltip();
                         state.set_pinned_cursor(ev.window().as_ref(), None);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let daemon_ref = Rc::clone(daemon);
+            d.pinned_event_box.connect_grab_broken_event(move |_, _| {
+                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
+                    if state.has_active_drag() {
+                        state.cancel_all_drags();
                     }
                 }
                 glib::Propagation::Proceed
@@ -1541,6 +1668,10 @@ impl LauncherDaemon {
                     let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                         return false;
                     };
+                    if state.has_active_drag() {
+                        state.cancel_all_drags();
+                        return true;
+                    }
                     state.ensure_focused_pinned_tile();
                     state.set_menu_opener(Some(evbox.upcast_ref::<Widget>()));
                     state.focused_pinned_tile().map(|t| {
@@ -1592,6 +1723,12 @@ impl LauncherDaemon {
                 let Ok(mut state) = daemon_ref.try_borrow_mut() else {
                     return glib::Propagation::Proceed;
                 };
+                if state.pinned_drag.is_some()
+                    && (!state.visible || !ev.state().contains(ModifierType::BUTTON1_MASK))
+                {
+                    state.cancel_pinned_drag();
+                    return glib::Propagation::Proceed;
+                }
                 if state.pinned_drag.is_none() {
                     return glib::Propagation::Proceed;
                 }
@@ -1637,6 +1774,7 @@ impl LauncherDaemon {
                     if state.suppress_power_toggle.get() {
                         return;
                     }
+                    state.cancel_all_drags();
                     state.dismiss_all_tooltips();
                 }
                 if let Ok(state) = daemon_ref.try_borrow() {
@@ -1879,6 +2017,7 @@ impl LauncherDaemon {
         items: Vec<MenuItem>,
     ) {
         if let Ok(mut state) = daemon.try_borrow_mut() {
+            state.cancel_all_drags();
             state.dismiss_all_tooltips();
         }
         let Ok(state) = daemon.try_borrow() else {
@@ -2656,6 +2795,8 @@ impl LauncherDaemon {
             self.remove_drag_ghost(drag.ghost_widget);
             self.clear_app_list_drag_origin(drag.row_index);
         }
+        self.clear_drag_overlay();
+        self.clear_all_cursors();
         self.clear_drag_zone_classes();
         self.dismiss_pinned_tooltip();
         self.pinned_dirty = false;
@@ -2940,6 +3081,17 @@ impl LauncherDaemon {
         (gx.clamp(0, max_x), gy.clamp(0, max_y))
     }
 
+    fn clear_drag_overlay(&self) {
+        let children = self.drag_overlay_fixed.children();
+        if !children.is_empty() {
+            for child in children {
+                self.drag_overlay_fixed.remove(&child);
+            }
+            self.drag_overlay_fixed.queue_draw();
+            self.window.queue_draw();
+        }
+    }
+
     fn spawn_drag_ghost(
         &mut self,
         item: &LauncherItem,
@@ -2948,7 +3100,8 @@ impl LauncherDaemon {
         win_y: f64,
         offset_x: f64,
         offset_y: f64,
-    ) -> GtkBox {
+    ) -> DragGhost {
+        self.clear_drag_overlay();
         let icon_theme = IconTheme::default();
         let ghost = build_pinned_tile_widget(
             item,
@@ -2961,12 +3114,12 @@ impl LauncherDaemon {
         let (gx, gy) = self.clamp_ghost_pos(size, win_x, win_y, offset_x, offset_y);
         self.drag_overlay_fixed.put(&ghost, gx, gy);
         ghost.show_all();
-        ghost
+        DragGhost::new(ghost)
     }
 
     fn move_drag_ghost(
         &self,
-        ghost: &GtkBox,
+        ghost: &DragGhost,
         size: PinnedTileSize,
         win_x: f64,
         win_y: f64,
@@ -2974,12 +3127,13 @@ impl LauncherDaemon {
         offset_y: f64,
     ) {
         let (gx, gy) = self.clamp_ghost_pos(size, win_x, win_y, offset_x, offset_y);
-        self.drag_overlay_fixed.move_(ghost, gx, gy);
+        self.drag_overlay_fixed.move_(ghost.widget(), gx, gy);
     }
 
-    fn remove_drag_ghost(&self, ghost: Option<GtkBox>) {
-        if let Some(widget) = ghost {
-            self.drag_overlay_fixed.remove(&widget);
+    fn remove_drag_ghost(&self, ghost: Option<DragGhost>) {
+        drop(ghost);
+        if !self.has_active_drag() {
+            self.clear_drag_overlay();
         }
     }
 
@@ -3030,6 +3184,12 @@ impl LauncherDaemon {
     fn clear_app_list_drag_origin(&self, row_index: i32) {
         if let Some(row) = self.app_list.row_at_index(row_index) {
             row.style_context().remove_class("drag-origin");
+        }
+    }
+
+    fn clear_all_app_list_drag_origins(&self) {
+        for child in self.app_list.children() {
+            child.style_context().remove_class("drag-origin");
         }
     }
 
@@ -3205,7 +3365,10 @@ impl LauncherDaemon {
     }
 
     fn begin_pinned_pointer_press(&mut self, px: f64, py: f64, win_x: f64, win_y: f64) -> bool {
-        self.cancel_app_list_drag();
+        self.cancel_all_drags();
+        if !self.visible {
+            return false;
+        }
         let Some(tile) = self.hit_test_pinned_tile(px, py) else {
             return false;
         };
@@ -3282,7 +3445,7 @@ impl LauncherDaemon {
             self.unpin_banner.hide();
         }
         if let Some(ref ghost) = drag.ghost_widget {
-            set_css_class(ghost, "unpin-ready", over_unpin);
+            set_css_class(ghost.widget(), "unpin-ready", over_unpin);
         }
 
         if over_unpin {
@@ -3485,10 +3648,12 @@ impl LauncherDaemon {
     }
 
     fn begin_app_list_pointer_press(&mut self, row_index: i32, win_x: f64, win_y: f64) -> bool {
-        self.cancel_pinned_drag();
-        self.cancel_app_list_drag();
+        self.cancel_all_drags();
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
+        if !self.visible {
+            return false;
+        }
         let Some(Some(item)) = self.displayed_rows.get(row_index as usize).cloned() else {
             return false;
         };
@@ -3714,8 +3879,18 @@ impl LauncherDaemon {
     }
 
     fn cancel_all_drags(&mut self) {
+        let had_drag = self.has_active_drag();
+        let had_overlay = !self.drag_overlay_fixed.children().is_empty();
         self.cancel_pinned_drag();
         self.cancel_app_list_drag();
+        if had_drag || had_overlay {
+            self.clear_drag_overlay();
+            self.clear_drag_zone_classes();
+            self.clear_pinned_swap_targets();
+            self.clear_pinned_drag_origins();
+            self.clear_all_app_list_drag_origins();
+            self.clear_all_cursors();
+        }
     }
 
     fn schedule_debounced_refresh(&mut self) {
@@ -4043,6 +4218,10 @@ impl LauncherDaemon {
     }
 
     fn finish_hide(&mut self) {
+        self.cancel_all_drags();
+        self.clear_all_cursors();
+        self.suppress_cancelled_app_list_release = false;
+        self.suppress_app_row_activation = false;
         self.dismiss_all_tooltips();
         self.extrude_anim.cancel();
         self.publish_extruded_state(false);
@@ -4125,6 +4304,8 @@ impl LauncherDaemon {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
+        self.cancel_all_drags();
+        self.clear_all_cursors();
         self.close_popup_menus();
         self.suppress_cancelled_app_list_release = false;
         self.suppress_app_row_activation = false;
@@ -5395,7 +5576,7 @@ fn launcher_headings_wrap_and_stay_out_of_app_selection() {
 #[test]
 #[ignore = "requires a GTK display"]
 fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
-    use gtk::gdk::{self, EventType};
+    use gtk::gdk;
     use gtk::glib::translate::ToGlibPtr;
     kanso_ui::foundation::assert_isolated_session();
     gtk::init().unwrap();
@@ -5655,6 +5836,352 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         assert!(st.unpin_focused_pinned_tile());
         assert!(st.pinned_tiles.is_empty());
         assert!(!st.pinned_event_box.can_focus());
+        st.hide_immediately();
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn pinned_and_app_list_drag_ghosts_never_orphan_or_stick() {
+    use gtk::gdk;
+    use gtk::glib::translate::ToGlibPtr;
+    kanso_ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(false);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let apps_dir = tmp.path().join(".local/share/applications");
+    fs::create_dir_all(&apps_dir).unwrap();
+    fs::write(
+        apps_dir.join("alpha.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Alpha Browser\nExec=true\nIcon=applications-internet\nCategories=Network;\n",
+    )
+    .unwrap();
+    fs::write(
+        apps_dir.join("beta.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Beta Files\nExec=true\nIcon=system-file-manager\nCategories=System;\n",
+    )
+    .unwrap();
+
+    let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+    let mut cfg = LauncherConfig {
+        pinned_initialized: true,
+        ..LauncherConfig::default()
+    };
+    cfg.pinned_items = vec![
+        PinnedAppEntry {
+            desktop_id: "alpha.desktop".to_string(),
+            size: PinnedTileSize::Small,
+            grid_col: 0,
+            grid_row: 0,
+            free_x: 12,
+            free_y: 14,
+        },
+        PinnedAppEntry {
+            desktop_id: "beta.desktop".to_string(),
+            size: PinnedTileSize::Small,
+            grid_col: 1,
+            grid_row: 0,
+            free_x: 70,
+            free_y: 14,
+        },
+    ];
+    save_launcher_config(&paths, &cfg).unwrap();
+
+    let daemon = LauncherDaemon::new(paths);
+    let flush = || {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    };
+
+    daemon.borrow_mut().show(None, None, None);
+    flush();
+
+    let tile_center = {
+        let st = daemon.borrow();
+        let tile = &st.pinned_tiles[0];
+        (
+            f64::from(tile.x) + f64::from(tile.side_px) * 0.5,
+            f64::from(tile.y) + f64::from(tile.side_px) * 0.5,
+        )
+    };
+
+    let send_button = |widget: &Widget,
+                       event_type: EventType,
+                       button: u32,
+                       x: f64,
+                       y: f64,
+                       state: ModifierType| {
+        let target = widget.window().expect("mapped widget GdkWindow");
+        let pointer = target.display().default_seat().unwrap().pointer();
+        let mut event = gdk::Event::new(event_type);
+        event.set_device(pointer.as_ref());
+        let b = event.downcast_mut::<gdk::EventButton>().unwrap().as_mut();
+        b.window = target.to_glib_full();
+        b.button = button;
+        b.x = x;
+        b.y = y;
+        b.state = state.bits();
+        let _ = widget.event(&event);
+        flush();
+    };
+
+    let send_motion = |widget: &Widget, x: f64, y: f64, state: ModifierType| {
+        let target = widget.window().expect("mapped widget GdkWindow");
+        let pointer = target.display().default_seat().unwrap().pointer();
+        let mut event = gdk::Event::new(EventType::MotionNotify);
+        event.set_device(pointer.as_ref());
+        let m = event.downcast_mut::<gdk::EventMotion>().unwrap().as_mut();
+        m.window = target.to_glib_full();
+        m.x = x;
+        m.y = y;
+        m.state = state.bits();
+        let _ = widget.event(&event);
+        flush();
+    };
+
+    let send_grab_broken = |widget: &Widget| {
+        let target = widget.window().expect("mapped widget GdkWindow");
+        let pointer = target.display().default_seat().unwrap().pointer();
+        let mut event = gdk::Event::new(EventType::GrabBroken);
+        event.set_device(pointer.as_ref());
+        let g = event
+            .downcast_mut::<gdk::EventGrabBroken>()
+            .unwrap()
+            .as_mut();
+        g.window = target.to_glib_full();
+        g.keyboard = 0;
+        g.implicit = 1;
+        g.grab_window = std::ptr::null_mut();
+        let _ = widget.event(&event);
+        flush();
+    };
+
+    let pinned_widget: Widget = daemon.borrow().pinned_event_box.clone().upcast();
+    let app_list_widget: Widget = daemon.borrow().app_list.clone().upcast();
+
+    // 1. Overwriting an active pinned drag via a second press must never leak its ghost.
+    {
+        let mut st = daemon.borrow_mut();
+        assert!(st.begin_pinned_pointer_press(
+            tile_center.0,
+            tile_center.1,
+            tile_center.0 + 320.0,
+            tile_center.1 + 80.0
+        ));
+        assert!(st.handle_pinned_pointer_motion(
+            tile_center.0 + 18.0,
+            tile_center.1 + 12.0,
+            tile_center.0 + 338.0,
+            tile_center.1 + 92.0
+        ));
+        assert_eq!(st.drag_overlay_fixed.children().len(), 1);
+        assert!(st.pinned_tiles[0]
+            .widget
+            .style_context()
+            .has_class("drag-origin"));
+
+        // Second press on the tile cancels the previous drag and removes its ghost.
+        assert!(st.begin_pinned_pointer_press(
+            tile_center.0,
+            tile_center.1,
+            tile_center.0 + 320.0,
+            tile_center.1 + 80.0
+        ));
+        assert!(st.drag_overlay_fixed.children().is_empty());
+        assert!(!st.pinned_tiles[0]
+            .widget
+            .style_context()
+            .has_class("drag-origin"));
+
+        // Start dragging again, then press empty board space -> previous ghost still cleared.
+        assert!(st.handle_pinned_pointer_motion(
+            tile_center.0 + 18.0,
+            tile_center.1 + 12.0,
+            tile_center.0 + 338.0,
+            tile_center.1 + 92.0
+        ));
+        assert_eq!(st.drag_overlay_fixed.children().len(), 1);
+        assert!(!st.begin_pinned_pointer_press(320.0, 320.0, 640.0, 400.0));
+        assert!(st.pinned_drag.is_none());
+        assert!(st.drag_overlay_fixed.children().is_empty());
+    }
+
+    // 2. Direct Drop of PinnedDragState (RAII DragGhost) detaches the ghost automatically.
+    {
+        let mut st = daemon.borrow_mut();
+        assert!(st.begin_pinned_pointer_press(
+            tile_center.0,
+            tile_center.1,
+            tile_center.0 + 320.0,
+            tile_center.1 + 80.0
+        ));
+        assert!(st.handle_pinned_pointer_motion(
+            tile_center.0 + 16.0,
+            tile_center.1 - 14.0,
+            tile_center.0 + 336.0,
+            tile_center.1 + 66.0
+        ));
+        assert_eq!(st.drag_overlay_fixed.children().len(), 1);
+        drop(st.pinned_drag.take());
+        assert!(st.drag_overlay_fixed.children().is_empty());
+        st.clear_pinned_drag_origins();
+    }
+
+    // 3. Synthetic GDK_2BUTTON_PRESS arriving after drag motion must not reset or orphan the ghost.
+    send_button(
+        &pinned_widget,
+        EventType::ButtonPress,
+        1,
+        tile_center.0,
+        tile_center.1,
+        ModifierType::empty(),
+    );
+    send_motion(
+        &pinned_widget,
+        tile_center.0 + 16.0,
+        tile_center.1 - 14.0,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert_eq!(daemon.borrow().drag_overlay_fixed.children().len(), 1);
+    assert!(daemon
+        .borrow()
+        .pinned_drag
+        .as_ref()
+        .is_some_and(|d| d.dragging));
+
+    send_button(
+        &pinned_widget,
+        EventType::DoubleButtonPress,
+        1,
+        tile_center.0,
+        tile_center.1,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert_eq!(
+        daemon.borrow().drag_overlay_fixed.children().len(),
+        1,
+        "DoubleButtonPress must not orphan or duplicate the active drag ghost"
+    );
+    assert!(daemon
+        .borrow()
+        .pinned_drag
+        .as_ref()
+        .is_some_and(|d| d.dragging));
+
+    send_button(
+        &pinned_widget,
+        EventType::ButtonRelease,
+        1,
+        tile_center.0 + 16.0,
+        tile_center.1 - 14.0,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert!(daemon.borrow().pinned_drag.is_none());
+    assert!(daemon.borrow().drag_overlay_fixed.children().is_empty());
+    assert!(!daemon.borrow().pinned_tiles[0]
+        .widget
+        .style_context()
+        .has_class("drag-origin"));
+
+    // 4. Pointer motion with BUTTON1_MASK released cancels a stale pinned drag cleanly.
+    send_button(
+        &pinned_widget,
+        EventType::ButtonPress,
+        1,
+        tile_center.0,
+        tile_center.1,
+        ModifierType::empty(),
+    );
+    send_motion(
+        &pinned_widget,
+        tile_center.0 + 18.0,
+        tile_center.1 + 14.0,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert_eq!(daemon.borrow().drag_overlay_fixed.children().len(), 1);
+    send_motion(
+        &pinned_widget,
+        tile_center.0 + 24.0,
+        tile_center.1 + 18.0,
+        ModifierType::empty(),
+    );
+    assert!(daemon.borrow().pinned_drag.is_none());
+    assert!(daemon.borrow().drag_overlay_fixed.children().is_empty());
+
+    // 5. grab-broken-event cancels an active pinned drag and removes its ghost.
+    send_button(
+        &pinned_widget,
+        EventType::ButtonPress,
+        1,
+        tile_center.0,
+        tile_center.1,
+        ModifierType::empty(),
+    );
+    send_motion(
+        &pinned_widget,
+        tile_center.0 + 18.0,
+        tile_center.1 + 14.0,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert_eq!(daemon.borrow().drag_overlay_fixed.children().len(), 1);
+    send_grab_broken(&pinned_widget);
+    assert!(daemon.borrow().pinned_drag.is_none());
+    assert!(daemon.borrow().drag_overlay_fixed.children().is_empty());
+
+    // 6. Stale app-list drag also cancels cleanly on motion without BUTTON1_MASK.
+    let first_row_y = {
+        let st = daemon.borrow();
+        let row = st.first_selectable_app_row().expect("selectable app row");
+        let alloc = row.allocation();
+        f64::from(alloc.y()) + f64::from(alloc.height()) * 0.5
+    };
+    send_button(
+        &app_list_widget,
+        EventType::ButtonPress,
+        1,
+        32.0,
+        first_row_y,
+        ModifierType::empty(),
+    );
+    send_motion(
+        &app_list_widget,
+        52.0,
+        first_row_y + 12.0,
+        ModifierType::BUTTON1_MASK,
+    );
+    assert_eq!(daemon.borrow().drag_overlay_fixed.children().len(), 1);
+    send_motion(
+        &app_list_widget,
+        60.0,
+        first_row_y + 16.0,
+        ModifierType::empty(),
+    );
+    assert!(daemon.borrow().app_list_drag.is_none());
+    assert!(daemon.borrow().drag_overlay_fixed.children().is_empty());
+
+    // 7. Hidden launcher refuses drags, and hide/show sweep any stray overlay child.
+    {
+        let mut st = daemon.borrow_mut();
+        let stray = GtkBox::new(Orientation::Vertical, 0);
+        st.drag_overlay_fixed.put(&stray, 20, 20);
+        stray.show();
+        assert_eq!(st.drag_overlay_fixed.children().len(), 1);
+        st.hide(false);
+        assert!(st.drag_overlay_fixed.children().is_empty());
+        assert!(!st.begin_pinned_pointer_press(
+            tile_center.0,
+            tile_center.1,
+            tile_center.0 + 320.0,
+            tile_center.1 + 80.0
+        ));
+        let stray2 = GtkBox::new(Orientation::Vertical, 0);
+        st.drag_overlay_fixed.put(&stray2, 30, 30);
+        stray2.show();
+        st.show(None, None, None);
+        assert!(st.drag_overlay_fixed.children().is_empty());
         st.hide_immediately();
     }
 }

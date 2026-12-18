@@ -1,0 +1,6 @@
+- **`kanso-launcher` (`0.1.0-75`):** Prevent dragged pinned-tile and app-list ghost icons from ever getting orphaned or stuck in the drag overlay across reopens:
+  - Cancel any prior drag cleanly inside `begin_pinned_pointer_press` (fixing the direct leak when a press overwrote `pinned_drag` without detaching its previous ghost widget) and refuse starting new drags while the launcher is hidden or retracting.
+  - Wrap floating drag-preview widgets in an RAII `DragGhost` guard that detaches from `drag_overlay_fixed` on `Drop`, and sweep `drag_overlay_fixed` in `spawn_drag_ghost`, `cancel_all_drags`, `rebuild_pinned_board`, `finish_hide`, and `show`.
+  - Ignore synthetic `DoubleButtonPress` / `TripleButtonPress` events in launcher button-press handlers so fast double-click-drags cannot reset or orphan an active drag ghost.
+  - Cancel stale drags automatically when pointer motion or scroll arrives without `BUTTON1_MASK`, on `grab-broken-event`, on window `unmap`, or on fallback button-1 release on the window/backdrop.
+  - Add isolated Wayland GTK regression tests covering overwritten presses, `DragGhost` drop cleanup, `DoubleButtonPress` during drag, missing release (`!BUTTON1_MASK`), `grab-broken-event`, and hide/show overlay sweeps.
