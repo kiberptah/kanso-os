@@ -3,7 +3,7 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, IconLookupFlags, IconTheme, Image, Label, MenuItem, Orientation,
+    Align, Box as GtkBox, IconLookupFlags, IconTheme, Image, Label, Menu, MenuItem, Orientation,
     SeparatorMenuItem, StyleContext,
 };
 use kanso_launcher_core::config::PinnedTileSize;
@@ -308,6 +308,25 @@ fn build_context_menu_item_inner(
     hbox.pack_start(&icon, false, false, 0);
     hbox.pack_start(&label, true, true, 0);
     item.add(&hbox);
+    item
+}
+
+/// Builds a crisp Acrylic context-menu item that opens a styled submenu popup.
+pub fn build_context_submenu_item(
+    icon_name: &str,
+    label_text: &str,
+    items: Vec<MenuItem>,
+) -> MenuItem {
+    let submenu = Menu::new();
+    submenu.set_reserve_toggle_size(false);
+    submenu.style_context().add_class("kanso-context-menu");
+    for child in items {
+        submenu.append(&child);
+    }
+    submenu.show_all();
+
+    let item = build_context_menu_item(icon_name, label_text, false);
+    item.set_submenu(Some(&submenu));
     item
 }
 

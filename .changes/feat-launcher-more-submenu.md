@@ -1,0 +1,1 @@
+- **Kanso Launcher:** Move **Use XWayland** into a **More** submenu in app row and pinned tile right-click context menus. Omit the **More** submenu on managed entries where no extra actions apply.

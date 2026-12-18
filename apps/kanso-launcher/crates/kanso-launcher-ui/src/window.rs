@@ -2,9 +2,9 @@ use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRU
 use crate::launch::{cancel_pending_focus, launch_item, restart_item, spawn_detached, spawn_item};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
-    build_context_menu_item, build_context_separator, build_danger_context_menu_item,
-    build_pinned_tile_widget, draw_pinned_grid_overlay, AppListDragState, DragGhost, IconCache,
-    PinnedDragState, PinnedTileWidget,
+    build_context_menu_item, build_context_separator, build_context_submenu_item,
+    build_danger_context_menu_item, build_pinned_tile_widget, draw_pinned_grid_overlay,
+    AppListDragState, DragGhost, IconCache, PinnedDragState, PinnedTileWidget,
 };
 use crate::style::{create_provider, reload_provider, AppliedStyleState};
 use gtk::cairo::{Operator, RectangleInt, Region};
@@ -2258,6 +2258,18 @@ impl LauncherDaemon {
         Some(toggle)
     }
 
+    fn more_menu_item(daemon: &Rc<RefCell<Self>>, item: &LauncherItem) -> Option<MenuItem> {
+        let items: Vec<MenuItem> = Self::xwayland_menu_item(daemon, item).into_iter().collect();
+        if items.is_empty() {
+            return None;
+        }
+        Some(build_context_submenu_item(
+            "view-more-symbolic",
+            "More",
+            items,
+        ))
+    }
+
     fn show_app_row_context_menu(
         daemon: &Rc<RefCell<Self>>,
         source: &Widget,
@@ -2323,9 +2335,13 @@ impl LauncherDaemon {
             });
         }
 
-        let mut menu_items = vec![open_item, restart_menu_item];
-        menu_items.extend(Self::xwayland_menu_item(daemon, &item));
-        menu_items.extend([build_context_separator().upcast(), pin_item]);
+        let mut menu_items = vec![
+            open_item,
+            restart_menu_item,
+            build_context_separator().upcast(),
+            pin_item,
+        ];
+        menu_items.extend(Self::more_menu_item(daemon, &item));
 
         // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
@@ -2473,15 +2489,16 @@ impl LauncherDaemon {
             });
         }
 
-        let mut menu_items = vec![open_item, restart_menu_item];
-        menu_items.extend(Self::xwayland_menu_item(daemon, &item));
-        menu_items.extend([
+        let mut menu_items = vec![
+            open_item,
+            restart_menu_item,
             build_context_separator().upcast(),
             big_item,
             small_item,
             build_context_separator().upcast(),
             unpin_item,
-        ]);
+        ];
+        menu_items.extend(Self::more_menu_item(daemon, &item));
 
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
@@ -5784,7 +5801,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         );
     }
 
-    // A change from an app row also updates matching pinned tiles and persists.
+    // Use XWayland lives under More on both app rows and pinned tiles, updates both views, and persists.
     for enabled in [true, false] {
         let item = {
             let st = daemon.borrow();
@@ -5804,7 +5821,16 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                     .clone()
             }
         };
-        let toggle = LauncherDaemon::xwayland_menu_item(&daemon, &item).unwrap();
+        let more = LauncherDaemon::more_menu_item(&daemon, &item).unwrap();
+        let submenu = more
+            .submenu()
+            .and_then(|s| s.downcast::<Menu>().ok())
+            .expect("More item should attach a submenu");
+        assert!(!submenu.must_reserve_toggle_size());
+        assert!(submenu.style_context().has_class("kanso-context-menu"));
+        let children = submenu.children();
+        assert_eq!(children.len(), 1);
+        let toggle = children[0].clone().downcast::<MenuItem>().unwrap();
         assert_eq!(toggle.style_context().has_class("active"), !enabled);
         toggle.activate();
         flush();
@@ -5830,6 +5856,92 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                 enabled && app.id == "alpha.desktop"
             );
         }
+    }
+
+    // Managed entries omit the More submenu rather than showing an empty one.
+    {
+        let mut managed = daemon
+            .borrow()
+            .displayed_rows
+            .iter()
+            .flatten()
+            .find(|i| i.id == "alpha.desktop")
+            .unwrap()
+            .clone();
+        if let LaunchAction::ExecCommand { display, .. } = &mut managed.action {
+            *display = DisplayMode::Managed;
+        }
+        assert!(LauncherDaemon::more_menu_item(&daemon, &managed).is_none());
+    }
+
+    // Verify show_app_row_context_menu and show_pinned_tile_context_menu place More
+    // in the top-level menu with Use XWayland inside its submenu (not at top level).
+    {
+        let item = daemon
+            .borrow()
+            .displayed_rows
+            .iter()
+            .flatten()
+            .find(|i| i.id == "alpha.desktop")
+            .unwrap()
+            .clone();
+        let source = daemon.borrow().window.clone().upcast::<Widget>();
+        let menu_label = |w: &Widget| -> Option<String> {
+            let mi = w.downcast_ref::<MenuItem>()?;
+            let child = mi.child()?;
+            let hbox = child.downcast_ref::<GtkBox>()?;
+            hbox.children()
+                .into_iter()
+                .find_map(|c| c.downcast::<Label>().ok().map(|l| l.text().to_string()))
+        };
+
+        LauncherDaemon::show_app_row_context_menu(&daemon, &source, 16.0, 16.0, item.clone());
+        let app_children = daemon.borrow().context_menu.children();
+        let app_labels: Vec<Option<String>> = app_children.iter().map(menu_label).collect();
+        assert!(!app_labels
+            .iter()
+            .any(|l| l.as_deref() == Some("Use XWayland")));
+        let app_more = app_children
+            .iter()
+            .find(|w| menu_label(w).as_deref() == Some("More"))
+            .and_then(|w| w.downcast_ref::<MenuItem>())
+            .and_then(|mi| mi.submenu())
+            .and_then(|s| s.downcast::<Menu>().ok())
+            .expect("app row context menu should have More submenu");
+        assert!(app_more
+            .children()
+            .iter()
+            .any(|w| menu_label(w).as_deref() == Some("Use XWayland")));
+        daemon.borrow().close_popup_menus();
+        flush();
+
+        LauncherDaemon::show_pinned_tile_context_menu(
+            &daemon,
+            &source,
+            16.0,
+            16.0,
+            item.id.clone(),
+            item,
+            PinnedTileSize::Big,
+        );
+        let tile_children = daemon.borrow().context_menu.children();
+        let tile_labels: Vec<Option<String>> = tile_children.iter().map(menu_label).collect();
+        assert!(!tile_labels
+            .iter()
+            .any(|l| l.as_deref() == Some("Use XWayland")));
+        let tile_more = tile_children
+            .iter()
+            .find(|w| menu_label(w).as_deref() == Some("More"))
+            .and_then(|w| w.downcast_ref::<MenuItem>())
+            .and_then(|mi| mi.submenu())
+            .and_then(|s| s.downcast::<Menu>().ok())
+            .expect("pinned tile context menu should have More submenu");
+        assert!(tile_more
+            .children()
+            .iter()
+            .any(|w| menu_label(w).as_deref() == Some("Use XWayland")));
+        daemon.borrow().close_popup_menus();
+        flush();
     }
 
     // Grid toggle flips pinned_grid_enabled cleanly.
