@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PKGBUILD_PATH = REPO_ROOT / "packages/sfwbar/PKGBUILD"
 PATCH_PATH = REPO_ROOT / "packages/sfwbar/taskbar-overflow.patch"
 WAYFIRE_INI_PATH = REPO_ROOT / "configs/skel/.config/wayfire.ini"
+SFWBAR_CONFIG_PATH = REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config"
 
 
 def extract_added_file(patch_text: str, rel_path: str) -> str:
@@ -49,22 +50,41 @@ class TaskbarOverflowTests(unittest.TestCase):
         self.assertIn("GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT", patch)
         self.assertIn("GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP", patch)
         self.assertIn("FLOW_GRID_CLASS(kclass)->limit = FALSE;", patch)
-        # Layer 2: extruded overflow button, popover, backdrop, live resize sync
+        # Layer 2: dual-pool (tray-first default / apps-first option) smooth extruded overflow
         self.assertIn('"kanso-extruded-overflow"', patch)
         self.assertIn('"kanso-overflow-backdrop"', patch)
         self.assertIn("taskbar_overflow_compute_plan", patch)
-        self.assertIn("taskbar_overflow_sync_tree", patch)
+        self.assertIn("taskbar_overflow_compute_dual_plan", patch)
+        self.assertIn("TASKBAR_OVERFLOW_MODE_TRAY", patch)
+        self.assertIn("TASKBAR_OVERFLOW_MODE_APPS", patch)
+        self.assertIn("BAR_OVERFLOW", patch)
+        self.assertIn("bar_set_overflow_mode_all", patch)
+        self.assertIn("barmenu_popup_overflow", patch)
+        self.assertIn('"Hide on overflow"', patch)
         self.assertIn("taskbar_overflow_ensure_button_attached", patch)
         self.assertIn("grid_insert_after", patch)
         self.assertIn("taskbar_overflow_icon_draw_cb", patch)
         self.assertIn("GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE", patch)
         self.assertIn("bar_set_outline_gap(ov->bar, ov->win", patch)
+        # Single-surface popover: never reintroduce GtkScrolledWindow sub-GdkWindow inside overflow
+        # and never call css_widget_cascade(ov->win, ...) which prematurely shows hidden children
+        overflow_c = extract_added_file(patch, "src/gui/taskbaroverflow.c")
+        self.assertNotIn("gtk_scrolled_window_new", overflow_c)
+        self.assertNotIn("css_widget_cascade(ov->win", overflow_c)
+        self.assertIn("ov->applied_valid", overflow_c)
+        self.assertIn(".ov-hidden", overflow_c)
 
-    def test_wayfire_ini_excludes_overflow_overlays_from_decor_and_fade(self) -> None:
+    def test_default_sfwbar_config_sets_tray_overflow_mode(self) -> None:
+        cfg = SFWBAR_CONFIG_PATH.read_text(encoding="utf-8")
+        self.assertIn('  overflow = "tray"\n', cfg)
+
+    def test_wayfire_ini_excludes_overflow_overlays_from_decor_blur_and_fade(self) -> None:
         wf = configparser.ConfigParser(interpolation=None, strict=False)
         wf.read_string(WAYFIRE_INI_PATH.read_text(encoding="utf-8"))
+        blur = wf["blur"]["blur_by_default"]
         ignore = wf["pixdecor"]["ignore_views"]
         fade = wf["animate"]["fade_enabled_for"]
+        self.assertIn('!(app_id is "kanso-overflow-backdrop")', blur)
         for app_id in ("kanso-extruded-overflow", "kanso-overflow-backdrop"):
             self.assertIn(f'app_id is "{app_id}"', ignore)
             self.assertIn(f'!(app_id is "{app_id}")', fade)

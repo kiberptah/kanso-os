@@ -117,6 +117,40 @@ impl TaskbarMonitorMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TaskbarOverflowMode {
+    #[default]
+    Tray,
+    Apps,
+}
+
+impl TaskbarOverflowMode {
+    pub const ALL: &'static [TaskbarOverflowMode] =
+        &[TaskbarOverflowMode::Tray, TaskbarOverflowMode::Apps];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarOverflowMode::Tray => "tray",
+            TaskbarOverflowMode::Apps => "apps",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarOverflowMode::Tray => "Tray icons",
+            TaskbarOverflowMode::Apps => "Taskbar apps",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().trim_matches('"').to_ascii_lowercase().as_str() {
+            "tray" | "tray-icons" | "tray_icons" => Some(TaskbarOverflowMode::Tray),
+            "apps" | "taskbar-apps" | "taskbar_apps" | "windows" => Some(TaskbarOverflowMode::Apps),
+            _ => None,
+        }
+    }
+}
+
 pub const TASKBAR_MIN_THICKNESS_PX: i32 = 28;
 pub const TASKBAR_MAX_THICKNESS_PX: i32 = 96;
 
@@ -269,6 +303,7 @@ pub struct TaskbarConfig {
     // Position & geometry
     pub edge: TaskbarEdge,
     pub locked: bool,
+    pub overflow_mode: TaskbarOverflowMode,
     pub thickness_px: i32,
     pub size_percent: i32,
     pub margin_px: i32,
@@ -315,6 +350,7 @@ impl Default for TaskbarConfig {
         Self {
             edge: TaskbarEdge::Bottom,
             locked: true,
+            overflow_mode: TaskbarOverflowMode::Tray,
             thickness_px: 53,
             size_percent: 100,
             margin_px: 0,
@@ -661,6 +697,11 @@ pub fn parse_sfwbar_config(raw: &str, fallback_font: &str) -> TaskbarConfig {
                         cfg.locked = b;
                     }
                 }
+                "overflow" => {
+                    if let Some(mode) = TaskbarOverflowMode::parse(val) {
+                        cfg.overflow_mode = mode;
+                    }
+                }
                 "layer" => {
                     if let Some(l) = TaskbarLayer::parse(val) {
                         cfg.layer = l;
@@ -937,6 +978,10 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(&format!("  edge = \"{}\"\n", cfg.edge.as_str()));
     out.push_str(&format!("  layer = \"{}\"\n", cfg.layer.as_str()));
     out.push_str(&format!("  locked = {}\n", cfg.locked));
+    out.push_str(&format!(
+        "  overflow = \"{}\"\n",
+        cfg.overflow_mode.as_str()
+    ));
     out.push_str(&format!(
         "  css = \"* {{ -GtkWidget-direction: {flow_dir}; }}\"\n"
     ));
@@ -1756,6 +1801,7 @@ mod tests {
         let custom = TaskbarConfig {
             edge: TaskbarEdge::Top,
             locked: false,
+            overflow_mode: TaskbarOverflowMode::Apps,
             thickness_px: 72,
             size_percent: 85,
             margin_px: 8,
@@ -2553,5 +2599,34 @@ mod tests {
         assert!(!parsed_hidden.show_workspace_switcher);
         assert!(parsed_hidden.workspace_scroll_wrap);
         assert!(!TaskbarConfig::default().workspace_scroll_wrap);
+    }
+
+    #[test]
+    fn overflow_mode_defaults_to_tray_and_roundtrips() {
+        assert_eq!(
+            TaskbarConfig::default().overflow_mode,
+            TaskbarOverflowMode::Tray
+        );
+        let rendered_default = render_sfwbar_config(&TaskbarConfig::default());
+        assert!(rendered_default.contains("  overflow = \"tray\"\n"));
+        assert_eq!(
+            parse_sfwbar_config(&rendered_default, "Google Sans").overflow_mode,
+            TaskbarOverflowMode::Tray
+        );
+
+        let apps_cfg = TaskbarConfig {
+            overflow_mode: TaskbarOverflowMode::Apps,
+            ..TaskbarConfig::default()
+        };
+        let rendered_apps = render_sfwbar_config(&apps_cfg);
+        assert!(rendered_apps.contains("  overflow = \"apps\"\n"));
+        assert_eq!(parse_sfwbar_config(&rendered_apps, "Google Sans"), apps_cfg);
+
+        // Legacy configs omitting `overflow = ...` default cleanly to Tray.
+        let legacy = rendered_default.replace("  overflow = \"tray\"\n", "");
+        assert_eq!(
+            parse_sfwbar_config(&legacy, "Google Sans").overflow_mode,
+            TaskbarOverflowMode::Tray
+        );
     }
 }

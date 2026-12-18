@@ -86,6 +86,7 @@ window.kanso-floating-bar.kanso-floating-v button#showdesktop {
 
 grid#cal_popup_grid:not(.kanso-extruded),
 box#taskbar_preview_box:not(.kanso-extruded),
+box#taskbar_overflow_box:not(.kanso-extruded),
 grid#taskbar_group,
 box#bar_tooltip:not(.kanso-extruded),
 menu#taskbar_menu:not(.kanso-extruded) {

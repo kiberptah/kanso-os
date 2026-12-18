@@ -10,7 +10,8 @@ use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::taskbar::{
     apply_taskbar_config, load_taskbar_config, restart_sfwbar, TaskbarConfig, TaskbarEdge,
-    TaskbarLayer, TaskbarMonitorMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
+    TaskbarLayer, TaskbarMonitorMode, TaskbarOverflowMode, TASKBAR_MAX_THICKNESS_PX,
+    TASKBAR_MIN_THICKNESS_PX,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,6 +23,7 @@ struct TaskbarPageSettings {
     edge: TaskbarEdge,
     monitor_mode: TaskbarMonitorMode,
     layer: TaskbarLayer,
+    overflow_mode: TaskbarOverflowMode,
     thickness_px: i32,
     size_percent: i32,
     margin_px: i32,
@@ -54,6 +56,7 @@ impl TaskbarPageSettings {
             edge: cfg.edge,
             monitor_mode: cfg.monitor_mode,
             layer: cfg.layer,
+            overflow_mode: cfg.overflow_mode,
             thickness_px: cfg.thickness_px,
             size_percent: cfg.size_percent,
             margin_px: cfg.margin_px,
@@ -83,6 +86,7 @@ impl TaskbarPageSettings {
         cfg.edge = self.edge;
         cfg.monitor_mode = self.monitor_mode;
         cfg.layer = self.layer;
+        cfg.overflow_mode = self.overflow_mode;
         cfg.thickness_px = self.thickness_px;
         cfg.size_percent = self.size_percent;
         cfg.margin_px = self.margin_px;
@@ -123,6 +127,7 @@ struct TaskbarHandles {
     edge_dd: DropdownButton,
     monitor_dd: DropdownButton,
     layer_dd: DropdownButton,
+    overflow_dd: DropdownButton,
     thickness: EditableSlider,
     size_pct: EditableSlider,
     margin: EditableSlider,
@@ -280,6 +285,20 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     );
     layer_ctrl.pack_start(&layer_dd.button, false, false, 0);
     layout_card.pack_start(&layer_row, false, false, 0);
+
+    let (overflow_row, overflow_ctrl) = make_setting_row(
+        "Hide on Overflow",
+        "When the taskbar runs out of room, move these items into the overflow menu first while keeping system widgets visible.",
+    );
+    let overflow_dd = DropdownButton::new(
+        &[
+            TaskbarOverflowMode::Tray.label(),
+            TaskbarOverflowMode::Apps.label(),
+        ],
+        initial.overflow_mode.label(),
+    );
+    overflow_ctrl.pack_start(&overflow_dd.button, false, false, 0);
+    layout_card.pack_start(&overflow_row, false, false, 0);
 
     let defaults = TaskbarConfig::default();
     let thickness = EditableSlider::add_row(
@@ -517,6 +536,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         edge_dd,
         monitor_dd,
         layer_dd,
+        overflow_dd,
         thickness,
         size_pct,
         margin,
@@ -691,6 +711,22 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             }
             if let Some(&layer) = TaskbarLayer::ALL.get(idx) {
                 state.borrow_mut().layer = layer;
+                schedule();
+                record();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        handles.overflow_dd.connect_selected(move |idx, _| {
+            if suppress.get() {
+                return;
+            }
+            if let Some(&mode) = TaskbarOverflowMode::ALL.get(idx) {
+                state.borrow_mut().overflow_mode = mode;
                 schedule();
                 record();
             }
@@ -1014,6 +1050,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarPageSettings, suppress: &Rc<Cel
     h.edge_dd.set_label_quiet(cfg.edge.label());
     h.monitor_dd.set_label_quiet(cfg.monitor_mode.label());
     h.layer_dd.set_label_quiet(cfg.layer.label());
+    h.overflow_dd.set_label_quiet(cfg.overflow_mode.label());
     h.thickness.set_value_quiet(cfg.thickness_px as f64);
     h.size_pct.set_value_quiet(cfg.size_percent as f64);
     h.margin.set_value_quiet(cfg.margin_px as f64);
@@ -1062,6 +1099,7 @@ mod tests {
 
         let mut bar = TaskbarPageSettings::from_taskbar(&tb);
         bar.edge = TaskbarEdge::Top;
+        bar.overflow_mode = TaskbarOverflowMode::Apps;
         bar.thickness_px = 42;
         bar.font_size_px = 14;
         bar.show_clock = false;
@@ -1069,6 +1107,7 @@ mod tests {
         bar.apply_into(&mut tb);
 
         assert_eq!(tb.edge, TaskbarEdge::Top);
+        assert_eq!(tb.overflow_mode, TaskbarOverflowMode::Apps);
         assert_eq!(tb.thickness_px, 42);
         assert_eq!(tb.font_size_px, 14);
         assert!(!tb.show_clock);

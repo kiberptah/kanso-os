@@ -50,7 +50,7 @@ use kanso_settings_core::storage::{
 };
 use kanso_settings_core::taskbar::{
     apply_taskbar_config_with_restart, load_taskbar_config, TaskbarEdge, TaskbarLayer,
-    TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
+    TaskbarOverflowMode, TASKBAR_MAX_THICKNESS_PX, TASKBAR_MIN_THICKNESS_PX,
 };
 use kanso_settings_core::time::{
     discover_timezones, query_system_time_status, score_timezone_search_match,
@@ -360,6 +360,10 @@ enum Commands {
         /// Override gap between taskbar app buttons in pixels (0 to 10, default 2)
         #[arg(long)]
         app_spacing: Option<i32>,
+
+        /// Choose which items move into the overflow menu first (tray or apps; default tray)
+        #[arg(long)]
+        overflow: Option<String>,
     },
 
     /// Headless Wayland display inspection, EDID auto-scaling, and kanshi profile verification
@@ -923,6 +927,7 @@ fn main() -> ExitCode {
                 auto_hide,
                 preview_size,
                 app_spacing,
+                overflow,
             } => run_taskbar_cli(
                 &paths,
                 dry_run,
@@ -934,6 +939,7 @@ fn main() -> ExitCode {
                 auto_hide,
                 preview_size,
                 app_spacing,
+                overflow,
             ),
             Commands::Displays {
                 list,
@@ -1786,6 +1792,7 @@ fn run_taskbar_cli(
     auto_hide: Option<i32>,
     preview_size: Option<i32>,
     app_spacing: Option<i32>,
+    overflow: Option<String>,
 ) -> ExitCode {
     let mut cfg = load_taskbar_config(paths);
     if let Some(edge_str) = edge {
@@ -1817,6 +1824,13 @@ fn run_taskbar_cli(
     if let Some(px) = app_spacing {
         cfg.app_spacing_px = px.clamp(0, 10);
     }
+    if let Some(ov_str) = overflow {
+        let Some(parsed) = TaskbarOverflowMode::parse(&ov_str) else {
+            eprintln!("error: invalid --overflow '{ov_str}' (expected tray or apps)");
+            return ExitCode::from(2);
+        };
+        cfg.overflow_mode = parsed;
+    }
 
     match apply_taskbar_config_with_restart(paths, &cfg, dry_run, restart) {
         Ok(actions) => {
@@ -1825,10 +1839,11 @@ fn run_taskbar_cli(
                 println!("{line}");
             }
             println!(
-                "[PASS] kanso-settings taskbar {} (edge={}, locked={}, thickness={}px, layer={}, auto_hide={}ms, app_spacing={}px, preview_width={}px)",
+                "[PASS] kanso-settings taskbar {} (edge={}, locked={}, overflow={}, thickness={}px, layer={}, auto_hide={}ms, app_spacing={}px, preview_width={}px)",
                 if dry_run { "dry-run" } else { "applied" },
                 cfg.edge.as_str(),
                 cfg.locked,
+                cfg.overflow_mode.as_str(),
                 cfg.thickness_px,
                 cfg.layer.as_str(),
                 cfg.auto_hide_ms,

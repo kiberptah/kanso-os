@@ -211,12 +211,16 @@
 #     during drag with clean single workarea commit on release).
 #   - taskbar-overflow.patch: strictly clamp the bar layout to monitor bounds
 #     via cross-axis GtkRevealer transitions, reserve full space for system
-#     widgets (Tray limit = FALSE, start/workspaces/tray/clock/notifications/
-#     showdesktop always on screen), and dynamically move excess taskbar app
-#     icons into a compact '⋯' overflow button that extrudes a docked
-#     .kanso-extruded popover (kanso-extruded-overflow) flush against the bar
-#     seam with live outline gap, transparent click-outside backdrop, Escape
-#     dismissal, window preview / context menu support, and live resize sync.
+#     widgets (Tray limit = FALSE, start/workspaces/audio/language/clock/
+#     notifications/showdesktop always on screen), and coordinate dual-pool
+#     overflow across SNI tray icons and taskbar app icons (defaulting to
+#     hiding SNI tray icons first via Bar `overflow = "tray"` or switching to
+#     `overflow = "apps"` via taskbar context menu / right-click on '⋯' /
+#     kanso-settings) inside a single-surface .kanso-extruded popover
+#     (kanso-extruded-overflow) flush against the bar seam with live outline
+#     gap, cached layer-shell geometry, transparent click-outside backdrop,
+#     Escape dismissal, window preview / context menu support, and live resize
+#     sync.
 #   - notifications-icon-scale.patch: switch the taskbar Notifications widget to
 #     the clean scalable kanso-notifications-symbolic / kanso-notifications-disabled-symbolic
 #     icons, size it at notif_icon_px (90% of icon_px) across static & live resize
@@ -226,7 +230,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.125
+pkgrel=1.126
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -371,7 +375,7 @@ sha256sums=(
   '43f28b59a1d3adeebcd152e982ce7f53c1f0138c1aa7345534a98bbd881d99a2'
   'dc5c9c18b54db8353a9d294acc7ab202220fcf4770ce06d4d35c9fb932536006'
   'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
-  '0019d7472e9eb4a5ee860fa4d450f5354236c59b0acb9066819c8f137be90c48'
+  '927933b409e09f7ecc918c98ca2e35ce90cb1f7681a3353f5edb4518b821907a'
   'e73924e261cef71aea70c20d3c9c411097c9dca53b869c8119b8f34f79d1ac43'
 )
 

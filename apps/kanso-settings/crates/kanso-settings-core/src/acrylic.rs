@@ -1566,6 +1566,7 @@ window.kanso-floating-bar.kanso-floating-v button#showdesktop {{\n\
 \n\
 grid#cal_popup_grid:not(.kanso-extruded),\n\
 box#taskbar_preview_box:not(.kanso-extruded),\n\
+box#taskbar_overflow_box:not(.kanso-extruded),\n\
 grid#taskbar_group,\n\
 box#bar_tooltip:not(.kanso-extruded),\n\
 menu#taskbar_menu:not(.kanso-extruded) {{\n\
