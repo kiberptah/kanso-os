@@ -1,0 +1,1 @@
+- **Taskbar (`sfwbar` 1.0_beta17-1.128)**: Prevented clicking a multi-window taskbar icon from hiding its window previews until the extrusion animation has fully extended plus a 300ms grace period (and kept in-flight multi-window hover reveals alive across left-button press) so accidental clicks cannot dismiss previews while or immediately after they appear.
