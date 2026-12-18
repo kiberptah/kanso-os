@@ -55,9 +55,16 @@ class TestThunarSidebarRecentAndCollapsiblePatch(unittest.TestCase):
 
         # Collapsible categories with left-side down/sideways symbolic triangles
         self.assertIn("THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON", text)
+        self.assertIn("THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_CATEGORY_ICON", text)
         self.assertIn("THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED", text)
         self.assertIn('"pan-down-symbolic"', text)
         self.assertIn('"pan-end-symbolic"', text)
+        self.assertIn('"user-bookmarks-symbolic"', text)
+        self.assertIn('"document-open-recent-symbolic"', text)
+        self.assertIn('"drive-multidisk-symbolic"', text)
+        self.assertIn('"network-server-symbolic"', text)
+        self.assertIn('g_themed_icon_new ("text-x-generic")', text)
+        self.assertIn('"xpad", 0, "width", 34', text)
         self.assertIn("thunar_shortcuts_model_is_group_collapsed", text)
         self.assertIn("thunar_shortcuts_model_toggle_group_collapsed", text)
 

@@ -45,7 +45,7 @@ index cbc8be9..765c3f6 100644
     * ThunarPreferences:hidden-devices:
     *
 diff --git a/thunar/thunar-shortcuts-model.c b/thunar/thunar-shortcuts-model.c
-index d90b7d2..2175de5 100644
+index d90b7d2..3491b6a 100644
 --- a/thunar/thunar-shortcuts-model.c
 +++ b/thunar/thunar-shortcuts-model.c
 @@ -48,6 +48,7 @@
@@ -263,7 +263,7 @@ index d90b7d2..2175de5 100644
      case PROP_FILE_SIZE_BINARY:
        model->file_size_binary = g_value_get_boolean (value);
        break;
-@@ -657,6 +759,12 @@ thunar_shortcuts_model_get_column_type (GtkTreeModel *tree_model,
+@@ -657,6 +759,15 @@ thunar_shortcuts_model_get_column_type (GtkTreeModel *tree_model,
  
      case THUNAR_SHORTCUTS_MODEL_COLUMN_HIDDEN:
        return G_TYPE_BOOLEAN;
@@ -271,12 +271,15 @@ index d90b7d2..2175de5 100644
 +    case THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON:
 +      return G_TYPE_STRING;
 +
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_CATEGORY_ICON:
++      return G_TYPE_STRING;
++
 +    case THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED:
 +      return G_TYPE_BOOLEAN;
      }
  
    _thunar_assert_not_reached ();
-@@ -749,7 +857,12 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+@@ -749,7 +860,12 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
  
      case THUNAR_SHORTCUTS_MODEL_COLUMN_VISIBLE:
        g_value_init (value, G_TYPE_BOOLEAN);
@@ -290,7 +293,7 @@ index d90b7d2..2175de5 100644
        break;
  
      case THUNAR_SHORTCUTS_MODEL_COLUMN_NAME:
-@@ -770,7 +883,16 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+@@ -770,7 +886,16 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
  
      case THUNAR_SHORTCUTS_MODEL_COLUMN_TOOLTIP:
        g_value_init (value, G_TYPE_STRING);
@@ -308,7 +311,7 @@ index d90b7d2..2175de5 100644
          {
            /* get Unix device path */
            if (shortcut->device != NULL)
-@@ -939,6 +1061,25 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+@@ -939,6 +1064,47 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
        g_value_set_boolean (value, FALSE);
        break;
  
@@ -326,6 +329,28 @@ index d90b7d2..2175de5 100644
 +        }
 +      break;
 +
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_CATEGORY_ICON:
++      g_value_init (value, G_TYPE_STRING);
++      switch (shortcut->group)
++        {
++        case THUNAR_SHORTCUT_GROUP_PLACES_HEADER:
++          g_value_set_static_string (value, "user-bookmarks-symbolic");
++          break;
++        case THUNAR_SHORTCUT_GROUP_RECENT_HEADER:
++          g_value_set_static_string (value, "document-open-recent-symbolic");
++          break;
++        case THUNAR_SHORTCUT_GROUP_DEVICES_HEADER:
++          g_value_set_static_string (value, "drive-multidisk-symbolic");
++          break;
++        case THUNAR_SHORTCUT_GROUP_NETWORK_HEADER:
++          g_value_set_static_string (value, "network-server-symbolic");
++          break;
++        default:
++          g_value_set_static_string (value, NULL);
++          break;
++        }
++      break;
++
 +    case THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED:
 +      g_value_init (value, G_TYPE_BOOLEAN);
 +      g_value_set_boolean (value, !shortcut->hidden);
@@ -334,14 +359,14 @@ index d90b7d2..2175de5 100644
      default:
        _thunar_assert_not_reached ();
      }
-@@ -1315,22 +1456,36 @@ thunar_shortcuts_model_shortcut_places (ThunarShortcutsModel *model)
+@@ -1315,22 +1481,36 @@ thunar_shortcuts_model_shortcut_places (ThunarShortcutsModel *model)
        shortcut->hidden = thunar_shortcuts_model_get_hidden (model, shortcut);
        thunar_shortcuts_model_add_shortcut (model, shortcut);
      }
 +}
++
  
 -  /* append the recent icon if browsing recent is supported */
-+
 +
 +static void
 +thunar_shortcuts_model_shortcut_recent_places (ThunarShortcutsModel *model)
@@ -364,10 +389,11 @@ index d90b7d2..2175de5 100644
 +      shortcut->default_name = g_strdup (_("Recent Files"));
        shortcut->tooltip = g_strdup (_("Browse recently used files"));
        shortcut->location = thunar_g_file_new_for_recent ();
-       shortcut->gicon = g_themed_icon_new ("document-open-recent");
+-      shortcut->gicon = g_themed_icon_new ("document-open-recent");
 -      shortcut->default_sort_id = 3;
 -      shortcut->name = thunar_shortcuts_model_get_custom_name (model, shortcut);
 -      shortcut->sort_id = thunar_shortcuts_model_compute_place_sort_id (model, shortcut);
++      shortcut->gicon = g_themed_icon_new ("text-x-generic");
        shortcut->hidden = thunar_shortcuts_model_get_hidden (model, shortcut);
        thunar_shortcuts_model_add_shortcut (model, shortcut);
      }
@@ -377,7 +403,7 @@ index d90b7d2..2175de5 100644
  }
  
  
-@@ -1355,7 +1510,27 @@ thunar_shortcut_group_section_rank (ThunarShortcutGroup group)
+@@ -1355,7 +1535,27 @@ thunar_shortcut_group_section_rank (ThunarShortcutGroup group)
      return 0;
    if ((group & THUNAR_SHORTCUT_GROUP_PLACES_ITEMS) != 0)
      return 1;
@@ -406,7 +432,7 @@ index d90b7d2..2175de5 100644
  }
  
  
-@@ -1641,7 +1816,8 @@ thunar_shortcuts_model_places_end_index (ThunarShortcutsModel *model)
+@@ -1641,7 +1841,8 @@ thunar_shortcuts_model_places_end_index (ThunarShortcutsModel *model)
    for (lp = model->shortcuts, idx = 0; lp != NULL; lp = lp->next, idx++)
      {
        ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
@@ -416,7 +442,7 @@ index d90b7d2..2175de5 100644
          return idx;
      }
  
-@@ -1737,7 +1913,8 @@ thunar_shortcuts_model_reset_builtin_position (ThunarShortcutsModel *model,
+@@ -1737,7 +1938,8 @@ thunar_shortcuts_model_reset_builtin_position (ThunarShortcutsModel *model,
  
  
  static gboolean
@@ -426,7 +452,7 @@ index d90b7d2..2175de5 100644
  {
    GList *lp;
  
-@@ -1746,7 +1923,7 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
+@@ -1746,7 +1948,7 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
    for (lp = model->shortcuts; lp != NULL; lp = lp->next)
      {
        ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
@@ -435,7 +461,7 @@ index d90b7d2..2175de5 100644
          return shortcut->hidden;
      }
  
-@@ -1755,6 +1932,268 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
+@@ -1755,6 +1957,268 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
  
  
  
@@ -704,7 +730,7 @@ index d90b7d2..2175de5 100644
  static gboolean
  thunar_shortcuts_model_get_hidden (ThunarShortcutsModel *model,
                                     ThunarShortcut       *shortcut)
-@@ -1835,9 +2274,16 @@ thunar_shortcuts_model_add_shortcut_with_path (ThunarShortcutsModel *model,
+@@ -1835,9 +2299,16 @@ thunar_shortcuts_model_add_shortcut_with_path (ThunarShortcutsModel *model,
        /* enable monitoring for the file */
        thunar_file_watch (shortcut->file);
  
@@ -724,7 +750,7 @@ index d90b7d2..2175de5 100644
      }
  
    if (path == NULL)
-@@ -2314,25 +2760,34 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
+@@ -2314,25 +2785,34 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
  {
    GtkTreeIter  iter;
    GList       *lp;
@@ -763,7 +789,7 @@ index d90b7d2..2175de5 100644
              }
  
            if (shortcut->gicon == NULL)
-@@ -2350,10 +2805,19 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
+@@ -2350,10 +2830,19 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
            path = gtk_tree_path_new_from_indices (idx, -1);
            gtk_tree_model_row_changed (GTK_TREE_MODEL (model), path, &iter);
            gtk_tree_path_free (path);
@@ -785,7 +811,7 @@ index d90b7d2..2175de5 100644
  }
  
  
-@@ -2366,6 +2830,9 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+@@ -2366,6 +2855,9 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
    GList       *lp;
    gint         idx;
    GtkTreePath *path;
@@ -795,7 +821,7 @@ index d90b7d2..2175de5 100644
  
    _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
    _thunar_return_if_fail (THUNAR_IS_FILE (file));
-@@ -2387,6 +2854,7 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+@@ -2387,6 +2879,7 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
              {
                g_object_unref (shortcut->location);
                shortcut->location = g_object_ref (g_file);
@@ -803,7 +829,7 @@ index d90b7d2..2175de5 100644
              }
  
            /* generate an iterator for the path */
-@@ -2397,16 +2865,26 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+@@ -2397,16 +2890,26 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
            gtk_tree_model_row_changed (GTK_TREE_MODEL (model), path, &iter);
            gtk_tree_path_free (path);
  
@@ -834,7 +860,7 @@ index d90b7d2..2175de5 100644
  }
  
  
-@@ -2417,11 +2895,14 @@ thunar_shortcut_free (ThunarShortcut       *shortcut,
+@@ -2417,11 +2920,14 @@ thunar_shortcut_free (ThunarShortcut       *shortcut,
  {
    if (G_LIKELY (shortcut->file != NULL))
      {
@@ -853,7 +879,7 @@ index d90b7d2..2175de5 100644
      }
  
    if (G_LIKELY (shortcut->device != NULL))
-@@ -2506,19 +2987,17 @@ thunar_shortcuts_model_busy_timeout_destroyed (gpointer data)
+@@ -2506,19 +3012,17 @@ thunar_shortcuts_model_busy_timeout_destroyed (gpointer data)
  ThunarShortcutsModel *
  thunar_shortcuts_model_get_default (void)
  {
@@ -878,7 +904,7 @@ index d90b7d2..2175de5 100644
  }
  
  
-@@ -2595,7 +3074,9 @@ thunar_shortcuts_model_iter_for_file (ThunarShortcutsModel *model,
+@@ -2595,7 +3099,9 @@ thunar_shortcuts_model_iter_for_file (ThunarShortcutsModel *model,
      {
        shortcut = lp->data;
  
@@ -889,7 +915,7 @@ index d90b7d2..2175de5 100644
          continue;
  
        /* check if we have a location that matches */
-@@ -2664,16 +3145,21 @@ thunar_shortcuts_model_drop_possible (ThunarShortcutsModel *model,
+@@ -2664,16 +3170,21 @@ thunar_shortcuts_model_drop_possible (ThunarShortcutsModel *model,
    if (G_LIKELY (shortcut == NULL))
      return FALSE;
  
@@ -915,7 +941,7 @@ index d90b7d2..2175de5 100644
      return TRUE;
  
    return FALSE;
-@@ -3130,3 +3616,338 @@ thunar_shortcuts_model_set_hidden (ThunarShortcutsModel *model,
+@@ -3130,3 +3641,338 @@ thunar_shortcuts_model_set_hidden (ThunarShortcutsModel *model,
    /* header visibility */
    thunar_shortcuts_model_header_visibility (model);
  }
@@ -1255,19 +1281,20 @@ index d90b7d2..2175de5 100644
 +  thunar_shortcuts_model_emit_section_changed (model, mask);
 +}
 diff --git a/thunar/thunar-shortcuts-model.h b/thunar/thunar-shortcuts-model.h
-index 6cb278f..b7f5bb0 100644
+index 6cb278f..633dd3e 100644
 --- a/thunar/thunar-shortcuts-model.h
 +++ b/thunar/thunar-shortcuts-model.h
-@@ -53,6 +53,8 @@ typedef enum
+@@ -53,6 +53,9 @@ typedef enum
    THUNAR_SHORTCUTS_MODEL_COLUMN_BUSY,
    THUNAR_SHORTCUTS_MODEL_COLUMN_BUSY_PULSE,
    THUNAR_SHORTCUTS_MODEL_COLUMN_HIDDEN,
 +  THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON,
++  THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_CATEGORY_ICON,
 +  THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED,
    THUNAR_SHORTCUTS_MODEL_N_COLUMNS,
  } ThunarShortcutsModelColumn;
  
-@@ -62,17 +64,21 @@ typedef enum
+@@ -62,17 +65,21 @@ typedef enum
                                         | THUNAR_SHORTCUT_GROUP_DEVICES_MOUNTS)
  #define THUNAR_SHORTCUT_GROUP_PLACES_BUILTINS (THUNAR_SHORTCUT_GROUP_PLACES_COMPUTER \
                                                 | THUNAR_SHORTCUT_GROUP_PLACES_DEFAULT \
@@ -1290,7 +1317,7 @@ index 6cb278f..b7f5bb0 100644
                                        | THUNAR_SHORTCUT_GROUP_NETWORK_HEADER)
  
  enum _ThunarShortcutGroup
-@@ -81,7 +87,7 @@ enum _ThunarShortcutGroup
+@@ -81,7 +88,7 @@ enum _ThunarShortcutGroup
    THUNAR_SHORTCUT_GROUP_PLACES_HEADER = (1 << 0),    /* places header */
    THUNAR_SHORTCUT_GROUP_PLACES_COMPUTER = (1 << 1),  /* computer */
    THUNAR_SHORTCUT_GROUP_PLACES_DEFAULT = (1 << 2),   /* home and desktop */
@@ -1299,7 +1326,7 @@ index 6cb278f..b7f5bb0 100644
    THUNAR_SHORTCUT_GROUP_PLACES_TRASH = (1 << 4),     /* trash */
    THUNAR_SHORTCUT_GROUP_PLACES_BOOKMARKS = (1 << 5), /* gtk-bookmarks */
  
-@@ -95,6 +101,11 @@ enum _ThunarShortcutGroup
+@@ -95,6 +102,11 @@ enum _ThunarShortcutGroup
    THUNAR_SHORTCUT_GROUP_NETWORK_HEADER = (1 << 10),  /* network header */
    THUNAR_SHORTCUT_GROUP_NETWORK_DEFAULT = (1 << 11), /* browse network */
    THUNAR_SHORTCUT_GROUP_NETWORK_MOUNTS = (1 << 12),  /* remote ThunarDevices */
@@ -1311,7 +1338,7 @@ index 6cb278f..b7f5bb0 100644
  };
  
  
-@@ -141,6 +152,25 @@ void
+@@ -141,6 +153,25 @@ void
  thunar_shortcuts_model_set_hidden (ThunarShortcutsModel *model,
                                     GtkTreePath          *path,
                                     gboolean              hidden);
@@ -1338,7 +1365,7 @@ index 6cb278f..b7f5bb0 100644
  G_END_DECLS;
  
 diff --git a/thunar/thunar-shortcuts-view.c b/thunar/thunar-shortcuts-view.c
-index 15762d1..87df800 100644
+index 15762d1..94f73ce 100644
 --- a/thunar/thunar-shortcuts-view.c
 +++ b/thunar/thunar-shortcuts-view.c
 @@ -151,6 +151,15 @@ static gboolean
@@ -1377,20 +1404,32 @@ index 15762d1..87df800 100644
  
    /* drop site support */
    guint  drop_data_ready : 1; /* whether the drop data was received already */
-@@ -353,14 +364,26 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
+@@ -353,22 +364,46 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
    view->queue_resize_signal_id = g_signal_connect_swapped (G_OBJECT (view->preferences), "notify::shortcuts-icon-size",
                                                             G_CALLBACK (gtk_tree_view_column_queue_resize), column);
  
 -  /* header */
-+  /* header disclosure triangle (left of category name) */
++  /* header disclosure triangle (left of category icon) */
 +  renderer = g_object_new (GTK_TYPE_CELL_RENDERER_PIXBUF,
 +                           "stock-size", GTK_ICON_SIZE_MENU,
-+                           "xpad", 2,
++                           "xpad", 0,
 +                           "ypad", 4,
 +                           NULL);
 +  gtk_tree_view_column_pack_start (column, renderer, FALSE);
 +  gtk_tree_view_column_set_attributes (column, renderer,
 +                                       "icon-name", THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON,
++                                       "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER,
++                                       NULL);
++
++  /* header category icon (between disclosure triangle and category name) */
++  renderer = g_object_new (GTK_TYPE_CELL_RENDERER_PIXBUF,
++                           "stock-size", GTK_ICON_SIZE_MENU,
++                           "xpad", 1,
++                           "ypad", 4,
++                           NULL);
++  gtk_tree_view_column_pack_start (column, renderer, FALSE);
++  gtk_tree_view_column_set_attributes (column, renderer,
++                                       "icon-name", THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_CATEGORY_ICON,
 +                                       "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER,
 +                                       NULL);
 +
@@ -1407,7 +1446,17 @@ index 15762d1..87df800 100644
    gtk_tree_view_column_set_attributes (column, renderer,
                                         "text", THUNAR_SHORTCUTS_MODEL_COLUMN_NAME,
                                         "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER,
-@@ -396,9 +419,9 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
+                                        NULL);
+ 
+-  /* separator for indent */
++  /* separator for tree-style indent (aligns child item icons beneath category title) */
+   renderer = gtk_cell_renderer_text_new ();
+-  g_object_set (G_OBJECT (renderer), "xpad", 6, NULL);
++  g_object_set (G_OBJECT (renderer), "xpad", 0, "width", 34, NULL);
+   gtk_tree_view_column_pack_start (column, renderer, FALSE);
+   gtk_tree_view_column_set_attributes (column, renderer,
+                                        "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_ITEM,
+@@ -396,9 +431,9 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
    g_signal_connect_swapped (G_OBJECT (view->preferences), "notify::misc-symbolic-icons-in-sidepane", G_CALLBACK (gtk_widget_queue_draw), view);
  
    /* allocate the text renderer (ellipsizing as required, but "File System" must fit) */
@@ -1420,7 +1469,7 @@ index 15762d1..87df800 100644
    g_signal_connect (G_OBJECT (renderer), "edited", G_CALLBACK (thunar_shortcuts_view_renamed), view);
    gtk_tree_view_column_pack_start (column, renderer, TRUE);
    gtk_tree_view_column_set_attributes (column, renderer,
-@@ -599,13 +622,47 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
+@@ -599,13 +634,47 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
    gboolean             button_clicked;
    gint                 icon_width, column_width;
  
@@ -1471,7 +1520,7 @@ index 15762d1..87df800 100644
  
    /* let the widget process the event first (handles focussing and scrolling) */
    result = (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->button_press_event) (widget, event);
-@@ -630,31 +687,53 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
+@@ -630,31 +699,53 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
          }
        else if (event->button == 1 || event->button == 2)
          {
@@ -1519,7 +1568,9 @@ index 15762d1..87df800 100644
 +                button_clicked = event->x >= column_width - icon_width - (view->padding_enabled ? 16 : 3);
 +              else
 +                button_clicked = event->x <= icon_width + (view->padding_enabled ? 16 : 3);
-+
+ 
+-          /* remember the button as pressed and handle it in the release handler */
+-          view->pressed_button = event->button;
 +              if (event->button == 1 && button_clicked)
 +                {
 +                  /* check if that shortcut actually has an eject button */
@@ -1533,16 +1584,14 @@ index 15762d1..87df800 100644
 +                }
 +              else
 +                gtk_tree_view_set_cursor (GTK_TREE_VIEW (widget), path, gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0), FALSE);
- 
--          /* remember the button as pressed and handle it in the release handler */
--          view->pressed_button = event->button;
++
 +              /* remember the button as pressed and handle it in the release handler */
 +              view->pressed_button = event->button;
 +            }
          }
  
        /* release the path */
-@@ -681,8 +760,35 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
+@@ -681,8 +772,35 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
    /* check if we have an event matching the pressed button state */
    if (G_LIKELY (view->pressed_button == (gint) event->button))
      {
@@ -1579,7 +1628,7 @@ index 15762d1..87df800 100644
          {
            thunar_shortcuts_view_eject (view);
          }
-@@ -707,6 +813,7 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
+@@ -707,6 +825,7 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
    /* reset the pressed button state */
    view->pressed_button = -1;
    view->pressed_eject_button = 0;
@@ -1587,7 +1636,7 @@ index 15762d1..87df800 100644
  
    /* call the parent's release event handler */
    return (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->button_release_event) (widget, event);
-@@ -748,6 +855,7 @@ thunar_shortcuts_view_drag_begin (GtkWidget      *widget,
+@@ -748,6 +867,7 @@ thunar_shortcuts_view_drag_begin (GtkWidget      *widget,
  
    /* reset the pressed button state */
    view->pressed_button = -1;
@@ -1595,7 +1644,7 @@ index 15762d1..87df800 100644
  
    /* call the parent's drag_begin() handler */
    if (GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin != NULL)
-@@ -1157,11 +1265,34 @@ thunar_shortcuts_view_row_activated (GtkTreeView       *tree_view,
+@@ -1157,11 +1277,34 @@ thunar_shortcuts_view_row_activated (GtkTreeView       *tree_view,
                                       GtkTreeViewColumn *column)
  {
    ThunarShortcutsView *view = THUNAR_SHORTCUTS_VIEW (tree_view);
@@ -1630,7 +1679,7 @@ index 15762d1..87df800 100644
    /* open the selected shortcut */
    thunar_shortcuts_view_open (view, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY);
  }
-@@ -1221,10 +1352,12 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+@@ -1221,10 +1364,12 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
    GtkWidget          *mi;
    gchar              *label;
    GtkTreeSelection   *selection;
@@ -1644,7 +1693,7 @@ index 15762d1..87df800 100644
  
    /* unselect the items */
    selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
-@@ -1244,7 +1377,7 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+@@ -1244,7 +1389,7 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
        gtk_tree_model_get (GTK_TREE_MODEL (child_model), &iter,
                            THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
                            THUNAR_SHORTCUTS_MODEL_COLUMN_NAME, &label,
@@ -1653,7 +1702,7 @@ index 15762d1..87df800 100644
                            -1);
  
        if ((group & THUNAR_SHORTCUT_GROUP_HEADER) != 0)
-@@ -1254,6 +1387,8 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+@@ -1254,6 +1399,8 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
              mask = THUNAR_SHORTCUT_GROUP_DEVICES;
            else if ((group & THUNAR_SHORTCUT_GROUP_PLACES) != 0)
              mask = THUNAR_SHORTCUT_GROUP_PLACES;
@@ -1662,7 +1711,7 @@ index 15762d1..87df800 100644
            else if ((group & THUNAR_SHORTCUT_GROUP_NETWORK) != 0)
              mask = THUNAR_SHORTCUT_GROUP_NETWORK;
            else
-@@ -1266,12 +1401,18 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+@@ -1266,12 +1413,18 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
  
            submenu = gtk_menu_new ();
            gtk_menu_item_set_submenu (GTK_MENU_ITEM (mi), submenu);
@@ -1682,7 +1731,7 @@ index 15762d1..87df800 100644
            g_object_set_data_full (G_OBJECT (mi), I_ ("thunar-shortcuts-row"),
                                    gtk_tree_row_reference_new (child_model, path),
                                    (GDestroyNotify) gtk_tree_row_reference_free);
-@@ -1285,6 +1426,19 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+@@ -1285,6 +1438,19 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
      }
    while (gtk_tree_model_iter_next (child_model, &iter));
  
@@ -1702,7 +1751,7 @@ index 15762d1..87df800 100644
    gtk_tree_path_free (path);
  
    /* run the menu (taking over the floating reference on menu) */
-@@ -1302,13 +1456,14 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+@@ -1302,13 +1468,14 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
    GtkTreePath  *path;
    ThunarFile   *file;
    GtkWidget    *item;
@@ -1724,7 +1773,7 @@ index 15762d1..87df800 100644
  
    /* check if this is an item menu or a header menu */
    gtk_tree_model_get (model, iter, THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header, -1);
-@@ -1329,6 +1484,7 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+@@ -1329,6 +1496,7 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
                        THUNAR_SHORTCUTS_MODEL_COLUMN_DEVICE, &device,
                        THUNAR_SHORTCUTS_MODEL_COLUMN_LOCATION, &location,
                        THUNAR_SHORTCUTS_MODEL_COLUMN_MUTABLE, &mutable,
@@ -1732,7 +1781,7 @@ index 15762d1..87df800 100644
                        -1);
  
    context_menu = g_object_new (THUNAR_TYPE_MENU, "menu-type", THUNAR_MENU_TYPE_CONTEXT_SHORTCUTS_VIEW,
-@@ -1416,6 +1572,39 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+@@ -1416,6 +1584,39 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
                                (GDestroyNotify) gtk_tree_row_reference_free);
      }
  
@@ -1772,7 +1821,7 @@ index 15762d1..87df800 100644
    thunar_gtk_menu_hide_accel_labels (GTK_MENU (context_menu));
    gtk_widget_show_all (GTK_WIDGET (context_menu));
    window = gtk_widget_get_toplevel (GTK_WIDGET (view));
-@@ -1432,11 +1621,87 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+@@ -1432,11 +1633,87 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
      g_object_unref (G_OBJECT (file));
    if (G_UNLIKELY (device != NULL))
      g_object_unref (G_OBJECT (device));
@@ -1860,7 +1909,7 @@ index 15762d1..87df800 100644
  static gboolean
  thunar_shortcuts_view_remove_activated (ThunarShortcutsView *view,
                                          GtkWidget           *item)
-@@ -1485,7 +1750,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+@@ -1485,7 +1762,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
    GtkTreeViewColumn   *column;
    GtkCellRenderer     *renderer;
    GtkTreePath         *path;
@@ -1868,7 +1917,7 @@ index 15762d1..87df800 100644
  
    row = g_object_get_data (G_OBJECT (item), I_ ("thunar-shortcuts-row"));
    path = gtk_tree_row_reference_get_path (row);
-@@ -1493,8 +1757,7 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+@@ -1493,8 +1769,7 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
      {
        /* determine the text renderer */
        column = gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0);
@@ -1878,7 +1927,7 @@ index 15762d1..87df800 100644
  
        /* make sure the text renderer is editable */
        g_object_set (G_OBJECT (renderer), "editable", TRUE, NULL);
-@@ -1508,7 +1771,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+@@ -1508,7 +1783,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
  
        /* cleanup */
        gtk_tree_path_free (path);

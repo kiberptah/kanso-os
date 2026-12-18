@@ -160,15 +160,22 @@ Apply it to native Thunar windows and to file operations inside the chooser.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar
   displays categories in order **Places** -> **Recent** -> **Devices**
   -> **Network**. **Recent** pins **Recent Files** (`recent:///`,
-  replacing the former `Recent` entry in Places) on top and lists up to 8
+  replacing the former `Recent` entry in Places, using the outline page
+  `text-x-generic` icon) on top and lists up to 8
   most-recently-visited folders below it (persisted via Xfconf
   `recent-places`, excluding virtual schemes, with `Add to Places`, `Remove
   from Recent`, and `Clear Recent` context actions). Every
-  category header has a left-side symbolic disclosure triangle pointing down
+  category header shows a left-side symbolic disclosure triangle pointing down
   (`pan-down-symbolic`) when expanded and sideways (`pan-end-symbolic`) when
-  collapsed; clicking a header toggles collapse/expand cleanly and persists
-  state via Xfconf `collapsed-shortcut-groups` without altering right-click
-  visibility checkmarks.
+  collapsed, followed by a symbolic category icon (`user-bookmarks-symbolic`
+  for **Places**, `document-open-recent-symbolic` for **Recent**,
+  `drive-multidisk-symbolic` for **Devices**, and `network-server-symbolic`
+  for **Network**) before the bold category title; child items underneath are
+  indented one step to the right of the category icon (aligned beneath the
+  category title like files inside a folder). Clicking a header toggles
+  collapse/expand cleanly and persists state via Xfconf
+  `collapsed-shortcut-groups` without altering right-click visibility
+  checkmarks.
 
 ## Verification
 
