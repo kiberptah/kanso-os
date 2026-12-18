@@ -1,0 +1,900 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index f090689..713d424 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -2755,6 +2755,75 @@ static void bar_sensor_unref_event ( GtkWidget *self )
+         (GSourceFunc)bar_sensor_hide, self);
+ }
+ 
++static gboolean bar_event_to_bar_coords ( GtkWidget *self, GdkEvent *ev,
++    gdouble *out_x, gdouble *out_y );
++
++static void bar_cancel_resize_bridge_leave ( BarPrivate *priv )
++{
++  if(priv && priv->resize_bridge_leave_idle)
++  {
++    g_source_remove(priv->resize_bridge_leave_idle);
++    priv->resize_bridge_leave_idle = 0;
++  }
++}
++
++static gboolean bar_resize_bridge_leave_idle_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  BarPrivate *priv;
++
++  g_return_val_if_fail(IS_BAR(self), G_SOURCE_REMOVE);
++  priv = bar_get_instance_private(BAR(self));
++  priv->resize_bridge_leave_idle = 0;
++  if(!priv->pointer_in_resize_win)
++    winpreview_resize_bridge_leave(self);
++  return G_SOURCE_REMOVE;
++}
++
++static void bar_schedule_resize_bridge_leave ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->resize_bridge_leave_idle)
++    priv->resize_bridge_leave_idle = g_idle_add_full(GDK_PRIORITY_EVENTS + 1,
++        bar_resize_bridge_leave_idle_cb, self, NULL);
++}
++
++static void bar_clear_resize_bridge_now ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  gboolean had;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  had = priv->pointer_in_resize_win || priv->resize_bridge_leave_idle != 0;
++  priv->pointer_in_resize_win = FALSE;
++  bar_cancel_resize_bridge_leave(priv);
++  if(had)
++    winpreview_resize_bridge_leave(self);
++}
++
++gboolean bar_is_pointer_in_resize_handle ( GtkWidget *self,
++    gdouble *out_x, gdouble *out_y )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return FALSE;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->pointer_in_resize_win || priv->locked ||
++      !priv->resize_handle_shown || priv->resize_active || priv->drag_active)
++    return FALSE;
++  if(out_x)
++    *out_x = priv->resize_ptr_x;
++  if(out_y)
++    *out_y = priv->resize_ptr_y;
++  return TRUE;
++}
++
+ static gboolean bar_leave_notify_event ( GtkWidget *self,
+     GdkEventCrossing *event )
+ {
+@@ -2763,11 +2832,23 @@ static gboolean bar_leave_notify_event ( GtkWidget *self,
+   g_return_val_if_fail(IS_BAR(self), TRUE);
+   priv = bar_get_instance_private(BAR(self));
+ 
++  if(priv->resize_win && event->window == priv->resize_win)
++  {
++    priv->pointer_in_resize_win = FALSE;
++    bar_schedule_resize_bridge_leave(self);
++    return TRUE;
++  }
++
+   if(event->detail==GDK_NOTIFY_INFERIOR ||
+-      (priv->resize_win && event->window == priv->resize_win) ||
+       priv->resize_active || priv->drag_active)
+     return TRUE;
+ 
++  if(priv->pointer_in_resize_win)
++  {
++    priv->pointer_in_resize_win = FALSE;
++    bar_schedule_resize_bridge_leave(self);
++  }
++
+   bartooltip_hide_for_bar(self);
+   bar_volume_osd_leave_for_bar(self);
+   winpreview_clear_suppressed_for_bar(self);
+@@ -2824,6 +2905,21 @@ static gboolean bar_enter_notify_event ( GtkWidget *self,
+   g_return_val_if_fail(IS_BAR(self),FALSE);
+   priv = bar_get_instance_private(BAR(self));
+ 
++  if(priv->resize_win && event && event->window == priv->resize_win)
++  {
++    gdouble bx, by;
++    if(!priv->resize_active && !priv->drag_active &&
++        !(event->state & (GDK_BUTTON1_MASK | GDK_BUTTON3_MASK)) &&
++        bar_event_to_bar_coords(self, (GdkEvent *)event, &bx, &by))
++    {
++      bar_cancel_resize_bridge_leave(priv);
++      priv->pointer_in_resize_win = TRUE;
++      priv->resize_ptr_x = bx;
++      priv->resize_ptr_y = by;
++      winpreview_resize_bridge_motion(self, bx, by);
++    }
++  }
++
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
+       GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
+@@ -3161,6 +3257,7 @@ static void bar_update_resize_handle ( GtkWidget *self )
+       gdk_window_hide(priv->resize_win);
+       priv->resize_handle_shown = FALSE;
+     }
++    bar_clear_resize_bridge_now(self);
+     return;
+   }
+ 
+@@ -3173,6 +3270,7 @@ static void bar_update_resize_handle ( GtkWidget *self )
+       gdk_window_hide(priv->resize_win);
+       priv->resize_handle_shown = FALSE;
+     }
++    bar_clear_resize_bridge_now(self);
+     return;
+   }
+ 
+@@ -4657,6 +4755,22 @@ static gboolean bar_motion_notify_event ( GtkWidget *self, GdkEventMotion *ev )
+     return TRUE;
+   }
+ 
++  if(!priv->resize_active && !priv->drag_candidate && !priv->drag_active &&
++      priv->resize_win && ev->window == priv->resize_win)
++  {
++    if(!(ev->state & (GDK_BUTTON1_MASK | GDK_BUTTON3_MASK)) &&
++        bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    {
++      bar_cancel_resize_bridge_leave(priv);
++      priv->pointer_in_resize_win = TRUE;
++      priv->resize_ptr_x = bx;
++      priv->resize_ptr_y = by;
++      winpreview_resize_bridge_motion(self, bx, by);
++    }
++    else
++      bar_clear_resize_bridge_now(self);
++  }
++
+   return FALSE;
+ }
+ 
+@@ -4771,6 +4885,7 @@ static gboolean bar_grab_broken_event ( GtkWidget *self,
+     taskbar_overflow_close_for_bar(self);
+   bar_volume_osd_hide_for_bar(self);
+   winpreview_left_button_release();
++  bar_clear_resize_bridge_now(self);
+ 
+   if(priv->resize_active)
+     bar_resize_finish(self, FALSE);
+@@ -4862,6 +4977,7 @@ static void bar_unrealize ( GtkWidget *self )
+   bar_resize_cancel_sync(priv);
+   bar_rect_detach_clock(priv);
+ 
++  bar_clear_resize_bridge_now(self);
+   if(priv->resize_win)
+   {
+     gdk_window_set_user_data(priv->resize_win, NULL);
+@@ -4922,6 +5038,7 @@ static void bar_destroy ( GtkWidget *self )
+   bar_resize_cancel_sync(priv);
+   bar_rect_detach_clock(priv);
+   bar_drop_preview_hide(self);
++  bar_clear_resize_bridge_now(self);
+   if(priv->resize_win)
+   {
+     gdk_window_set_user_data(priv->resize_win, NULL);
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+index f66940e..3881d73 100644
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -77,6 +77,9 @@ struct _BarPrivate {
+   gint resize_compact_mode;
+   gint resize_handle_x, resize_handle_y, resize_handle_w, resize_handle_h;
+   gboolean resize_handle_shown;
++  gboolean pointer_in_resize_win;
++  gdouble resize_ptr_x, resize_ptr_y;
++  guint resize_bridge_leave_idle;
+   gboolean drag_candidate;
+   gboolean drag_active;
+   gdouble drag_press_x, drag_press_y;
+@@ -160,6 +163,8 @@ GtkWidget *bar_get_ebox ( GtkWidget *self );
+ gboolean bar_is_floating ( GtkWidget *self );
+ gboolean bar_is_busy ( GtkWidget *self );
+ gboolean bar_is_resizing ( GtkWidget *self );
++gboolean bar_is_pointer_in_resize_handle ( GtkWidget *self,
++    gdouble *out_x, gdouble *out_y );
+ guint64 bar_get_geometry_gen ( GtkWidget *self );
+ void bar_adopt_tray_widgets ( GtkWidget *self );
+ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+diff --git a/src/gui/css.c b/src/gui/css.c
+index b213d62..6a6c7ce 100644
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -398,7 +398,11 @@ static void css_custom_handle ( GtkWidget *widget )
+ 
+   gtk_widget_style_get(widget, "visible", &state, NULL);
+   if(state)
+-    gtk_widget_show(widget);
++  {
++    if(!(GTK_IS_WINDOW(widget) &&
++        g_object_get_data(G_OBJECT(widget), "kanso-manual-visibility")))
++      gtk_widget_show(widget);
++  }
+   else
+   {
+     if(GTK_IS_WINDOW(widget))
+diff --git a/src/gui/winpreview-hover.h b/src/gui/winpreview-hover.h
+new file mode 100644
+index 0000000..c9ce2c6
+--- /dev/null
++++ b/src/gui/winpreview-hover.h
+@@ -0,0 +1,97 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Pure hover-bridge and sizing helpers for taskbar window previews.
++ */
++
++#ifndef __WINPREVIEW_HOVER_H__
++#define __WINPREVIEW_HOVER_H__
++
++#include <glib.h>
++
++#define WINPREVIEW_BRIDGE_PAD_PX 2.0
++
++/* Return TRUE if pointer coordinate along the bar's main axis lies within the
++ * active hover corridor on the unlocked bar's inner resize handle:
++ *  - Always covers the anchor button's axis span (with small margin padding).
++ *  - When a preview is visible or pre-capturing for that anchor, expands to
++ *    the union of the anchor span and the preview's bar-local span so diagonal
++ *    pointer movement from the icon into any preview card (or back) never
++ *    falsely drops hover across the 5px resize strip. */
++static inline gboolean winpreview_point_in_bridge_corridor (
++    gdouble ptr_axis,
++    gdouble anchor_start,
++    gdouble anchor_end,
++    gboolean has_preview,
++    gdouble preview_start,
++    gdouble preview_end )
++{
++  gdouble lo, hi;
++
++  if(anchor_end < anchor_start)
++  {
++    gdouble tmp = anchor_start;
++    anchor_start = anchor_end;
++    anchor_end = tmp;
++  }
++
++  lo = anchor_start;
++  hi = anchor_end;
++
++  if(has_preview)
++  {
++    if(preview_end < preview_start)
++    {
++      gdouble tmp = preview_start;
++      preview_start = preview_end;
++      preview_end = tmp;
++    }
++    if(preview_end > preview_start)
++    {
++      if(preview_start < lo)
++        lo = preview_start;
++      if(preview_end > hi)
++        hi = preview_end;
++    }
++  }
++
++  return (ptr_axis >= lo - WINPREVIEW_BRIDGE_PAD_PX &&
++      ptr_axis <= hi + WINPREVIEW_BRIDGE_PAD_PX);
++}
++
++/* Decide whether leaving `anchor` while the pointer entered the owning bar's
++ * inner resize handle should be bridged (preserving active hover/pending/open
++ * preview state) rather than treated as leaving the taskbar. */
++static inline gboolean winpreview_should_bridge_resize_leave (
++    gboolean anchor_mapped,
++    gboolean anchor_suppressed,
++    gboolean button_held,
++    gboolean bar_busy,
++    gboolean pointer_in_resize,
++    gboolean in_corridor )
++{
++  if(!anchor_mapped || anchor_suppressed || button_held || bar_busy)
++    return FALSE;
++  return pointer_in_resize && in_corridor;
++}
++
++/* Decide whether pointer entry/motion on the bar's inner resize handle (or
++ * leaving preview_win straight onto the resize handle) should adopt an already
++ * open or revealing preview so the strip between icon and preview never acts
++ * as a hover dead-zone. */
++static inline gboolean winpreview_should_adopt_resize_bridge (
++    gboolean has_active_preview,
++    gboolean has_hovered_anchor,
++    gboolean pointer_in_popup,
++    gboolean anchor_suppressed,
++    gboolean closing_by_click,
++    gboolean button_held,
++    gboolean bar_busy,
++    gboolean in_corridor )
++{
++  if(!has_active_preview || has_hovered_anchor || pointer_in_popup ||
++      anchor_suppressed || closing_by_click || button_held || bar_busy)
++    return FALSE;
++  return in_corridor;
++}
++
++#endif
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+index 5aef029..f0dc2d6 100644
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -24,6 +24,7 @@
+ #include "gui/winpreview.h"
+ #include "gui/winpreview-click.h"
+ #include "gui/winpreview-gl.h"
++#include "gui/winpreview-hover.h"
+ #include "ipc/ext-capture.h"
+ #include "ipc/wayfire-workspaces.h"
+ #include "vm/vm.h"
+@@ -53,6 +54,7 @@ typedef struct _preview_card {
+   GList *children;
+   gpointer win_uid;
+   gboolean orig_minimized;
++  gboolean minimized_state;
+   gboolean gl_failed;
+   gboolean thumb_drawn;
+   gboolean reveal_done;
+@@ -77,6 +79,7 @@ static GtkWidget *current_anchor;
+ static GtkWidget *current_shell;
+ static GtkWidget *current_bar;
+ static GtkWidget *hovered_anchor;
++static GtkWidget *resize_bridge_anchor;
+ static GtkWidget *suppressed_anchor;
+ static GtkWidget *press_anchor;
+ static gboolean press_was_open;
+@@ -166,6 +169,9 @@ static void winpreview_schedule_hide ( guint delay_ms );
+ static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h );
+ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
+     gpointer data );
++static gboolean winpreview_try_adopt_resize_bridge ( GtkWidget *bar,
++    gdouble bx, gdouble by );
++static void winpreview_hover_leave_direct ( GtkWidget *anchor );
+ 
+ static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
+ {
+@@ -178,6 +184,16 @@ static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
+     g_object_add_weak_pointer(G_OBJECT(*slot), (gpointer *)slot);
+ }
+ 
++static void winpreview_handoff_from_resize_bridge_to_popup ( void )
++{
++  if(resize_bridge_anchor)
++  {
++    if(hovered_anchor == resize_bridge_anchor)
++      set_weak_widget(&hovered_anchor, NULL);
++    set_weak_widget(&resize_bridge_anchor, NULL);
++  }
++}
++
+ static void winpreview_wl_flush ( void )
+ {
+   GdkDisplay *disp = gdk_display_get_default();
+@@ -795,8 +811,7 @@ static void winpreview_reveal_now ( void )
+      * (never during pre-capture setup in winpreview_present()). */
+     css_widget_cascade(preview_win, NULL);
+     gtk_widget_show(preview_win);
+-    winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
+-        gtk_widget_get_allocated_height(preview_win));
++    winpreview_update_bar_gap(0, 0);
+   }
+   else
+   {
+@@ -1044,6 +1059,7 @@ static gboolean winpreview_handoff_draw_cb ( GtkWidget *w, cairo_t *cr,
+ void winpreview_right_button_press ( void )
+ {
+   right_button_pressed = TRUE;
++  set_weak_widget(&resize_bridge_anchor, NULL);
+   winpreview_clear_pending();
+ }
+ 
+@@ -1165,7 +1181,12 @@ static void winpreview_hide_internal ( gboolean keep_other_hover )
+   winpreview_cancel_reveal();
+   winpreview_clear_bar_gap();
+   if(!keep_hover)
++  {
+     set_weak_widget(&hovered_anchor, NULL);
++    set_weak_widget(&resize_bridge_anchor, NULL);
++  }
++  else if(resize_bridge_anchor && resize_bridge_anchor != hovered_anchor)
++    set_weak_widget(&resize_bridge_anchor, NULL);
+   set_weak_widget(&current_anchor, NULL);
+   set_weak_widget(&current_shell, NULL);
+   pointer_in_popup = FALSE;
+@@ -1198,6 +1219,8 @@ void winpreview_anchor_destroyed ( GtkWidget *anchor )
+     winpreview_clear_pending();
+   if(hovered_anchor == anchor)
+     set_weak_widget(&hovered_anchor, NULL);
++  if(resize_bridge_anchor == anchor)
++    set_weak_widget(&resize_bridge_anchor, NULL);
+   if(current_anchor == anchor)
+     winpreview_hide_now();
+ }
+@@ -1766,6 +1789,7 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+ {
+   if(handoff_pending || closing_by_click)
+     return FALSE;
++  winpreview_handoff_from_resize_bridge_to_popup();
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+   if(preview_win && kanso_extrude_anim_is_closing(preview_win))
+@@ -1794,7 +1818,14 @@ static gboolean preview_win_leave_cb ( GtkWidget *w, GdkEventCrossing *ev,
+     winpreview_peek_revert();
+   }
+   if(!hovered_anchor)
++  {
++    gdouble bx, by;
++    if(current_bar && IS_BAR(current_bar) &&
++        bar_is_pointer_in_resize_handle(current_bar, &bx, &by) &&
++        winpreview_try_adopt_resize_bridge(current_bar, bx, by))
++      return FALSE;
+     winpreview_schedule_hide(WINPREVIEW_HIDE_DELAY_MS);
++  }
+   return FALSE;
+ }
+ 
+@@ -1881,28 +1912,31 @@ static void winpreview_wintree_invalidate_cb ( window_t *win, void *data )
+           focused_uid != NULL && preview_card_contains(card, focused_uid));
+     if(card->win_uid == win->uid)
+     {
++      gboolean is_min = ((win->state & WS_MINIMIZED) != 0);
+       if(card->title_lbl && win->title &&
+           g_strcmp0(gtk_label_get_text(GTK_LABEL(card->title_lbl)), win->title))
+         gtk_label_set_text(GTK_LABEL(card->title_lbl), win->title);
+       if(card->card_box)
+-        css_set_class(card->card_box, "minimized",
+-            (win->state & WS_MINIMIZED) != 0);
+-      if(card->gl_view && !card->gl_failed)
++        css_set_class(card->card_box, "minimized", is_min);
++      if(card->minimized_state != is_min)
+       {
+-        const ext_capture_dmabuf_t *dmabuf;
+-        winpreview_gl_view_set_opacity(card->gl_view,
+-            (win->state & WS_MINIMIZED) ? 0.85 : 1.0);
+-        if(card->capture &&
+-            (dmabuf = ext_capture_get_latest_dmabuf(card->capture)))
++        card->minimized_state = is_min;
++        if(card->gl_view && !card->gl_failed)
+         {
+-          if(winpreview_gl_view_has_presented(card->gl_view))
+-            winpreview_gl_view_present(card->gl_view, dmabuf);
+-          else if(preview_win && kanso_extrude_anim_is_active(preview_win))
++          const ext_capture_dmabuf_t *dmabuf;
++          winpreview_gl_view_set_opacity(card->gl_view, is_min ? 0.85 : 1.0);
++          if(card->capture &&
++              (dmabuf = ext_capture_get_latest_dmabuf(card->capture)))
+           {
+-            gint tw, th, scale;
+-            preview_card_resolve_snap_dims(card, &tw, &th, &scale);
+-            if(preview_card_update_gl_snapshot(card, dmabuf, tw, th, scale))
+-              gtk_widget_queue_draw(preview_win);
++            if(winpreview_gl_view_has_presented(card->gl_view))
++              winpreview_gl_view_present(card->gl_view, dmabuf);
++            else if(preview_win && kanso_extrude_anim_is_active(preview_win))
++            {
++              gint tw, th, scale;
++              preview_card_resolve_snap_dims(card, &tw, &th, &scale);
++              if(preview_card_update_gl_snapshot(card, dmabuf, tw, th, scale))
++                gtk_widget_queue_draw(preview_win);
++            }
+           }
+         }
+       }
+@@ -2473,6 +2507,8 @@ static void winpreview_ensure_window ( void )
+   gtk_widget_set_app_paintable(preview_win, TRUE);
+ 
+   gtk_widget_set_name(preview_win, "taskbar_preview");
++  g_object_set_data(G_OBJECT(preview_win), "kanso-manual-visibility",
++      GINT_TO_POINTER(1));
+   gtk_window_set_decorated(GTK_WINDOW(preview_win), FALSE);
+   gtk_window_set_resizable(GTK_WINDOW(preview_win), FALSE);
+   gtk_window_set_accept_focus(GTK_WINDOW(preview_win), FALSE);
+@@ -2695,7 +2731,7 @@ static gboolean preview_thumb_draw_cb ( GtkWidget *area, cairo_t *cr,
+         return TRUE;
+       }
+     }
+-    else if(preview_win &&
++    if(preview_win &&
+         (kanso_extrude_anim_is_active(preview_win) || card->gl_snapshot))
+     {
+       gint scale = MAX(1, gtk_widget_get_scale_factor(preview_win));
+@@ -2898,6 +2934,7 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+   preview_card_t *card = data;
+   if(handoff_pending || closing_by_click)
+     return FALSE;
++  winpreview_handoff_from_resize_bridge_to_popup();
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+   if(preview_win && kanso_extrude_anim_is_closing(preview_win))
+@@ -2938,6 +2975,7 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+   if(winpreview_wl_pointer_on_preview() &&
+       winpreview_card_at(wl_ptr_x, wl_ptr_y) != card)
+     return FALSE;
++  winpreview_handoff_from_resize_bridge_to_popup();
+   pointer_in_popup = TRUE;
+   winpreview_cancel_hide();
+   if(preview_win && kanso_extrude_anim_is_closing(preview_win))
+@@ -3043,6 +3081,7 @@ static void winpreview_add_card ( window_t *win, GArray *family )
+     }
+   }
+   card->orig_minimized = ((win->state & WS_MINIMIZED) != 0);
++  card->minimized_state = card->orig_minimized;
+ 
+   card->event_box = gtk_event_box_new();
+   gtk_event_box_set_visible_window(GTK_EVENT_BOX(card->event_box), FALSE);
+@@ -3282,11 +3321,19 @@ static void winpreview_position_layer ( GtkWidget *anchor )
+ 
+   preview_dir = bar_get_toplevel_dir(anchor);
+   winpreview_set_docked_classes(preview_win, preview_dir, IS_BAR(bar_win));
+-  css_widget_cascade(preview_box, NULL);
++  css_widget_cascade(preview_win, NULL);
+ 
+-  gtk_widget_get_preferred_size(preview_box, NULL, &pop_req);
+-  pop_w = pop_req.width;
+-  pop_h = pop_req.height;
++  gtk_widget_get_preferred_size(preview_win, NULL, &pop_req);
++  pop_w = MAX(1, pop_req.width);
++  pop_h = MAX(1, pop_req.height);
++  gtk_window_set_default_size(GTK_WINDOW(preview_win), pop_w, pop_h);
++  gtk_window_resize(GTK_WINDOW(preview_win), pop_w, pop_h);
++  if(gtk_widget_get_realized(preview_win) && !gtk_widget_get_mapped(preview_win))
++  {
++    GdkWindow *gwin = gtk_widget_get_window(preview_win);
++    if(gwin)
++      gdk_window_resize(gwin, pop_w, pop_h);
++  }
+ 
+   winpreview_reset_scroll_state();
+ 
+@@ -3440,7 +3487,6 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   set_weak_widget(&current_anchor, anchor);
+   set_weak_widget(&current_shell, shell);
+   gtk_widget_show_all(preview_box);
+-  gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
+   g_debug("winpreview: present %d card(s) on anchor %p (layer=%d)",
+       built, (void *)anchor, use_layer_shell);
+ 
+@@ -3448,11 +3494,13 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   {
+     /* Defer css_widget_cascade(preview_win, NULL) until winpreview_reveal_now()
+      * because sfwbar's custom CSS cascade calls gtk_widget_show() on the
+-     * toplevel window; winpreview_position_layer() already cascades preview_box. */
++     * toplevel window; winpreview_position_layer() already cascades preview_box
++     * and resizes preview_win to its exact preferred size. */
+     winpreview_position_layer(anchor);
+   }
+   else
+   {
++    gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
+     winpreview_clear_bar_gap();
+     winpreview_set_docked_classes(preview_win, preview_dir, FALSE);
+   }
+@@ -3553,6 +3601,8 @@ gboolean winpreview_is_hovered ( GtkWidget *anchor )
+     return FALSE;
+   if(suppressed_anchor == anchor)
+     return TRUE;
++  if(resize_bridge_anchor == anchor)
++    return FALSE;
+   if(hovered_anchor != anchor)
+     return FALSE;
+   if(show_timer != 0 && pending_anchor == anchor)
+@@ -3560,6 +3610,121 @@ gboolean winpreview_is_hovered ( GtkWidget *anchor )
+   return winpreview_is_shown_for(anchor);
+ }
+ 
++static gboolean winpreview_anchor_in_resize_corridor ( GtkWidget *anchor,
++    GtkWidget *bar, gdouble bx, gdouble by )
++{
++  gint ax = 0, ay = 0, aw, ah, dir;
++  gboolean vertical, has_preview;
++  gdouble ptr_axis, anchor_start, anchor_end;
++  gdouble preview_start = 0.0, preview_end = 0.0;
++
++  if(!anchor || !bar || !IS_BAR(bar) || !gtk_widget_get_mapped(anchor))
++    return FALSE;
++  if(gtk_widget_get_ancestor(anchor, GTK_TYPE_WINDOW) != bar)
++    return FALSE;
++  if(!gtk_widget_translate_coordinates(anchor, bar, 0, 0, &ax, &ay))
++    return FALSE;
++
++  aw = MAX(1, gtk_widget_get_allocated_width(anchor));
++  ah = MAX(1, gtk_widget_get_allocated_height(anchor));
++  dir = bar_get_edge(bar);
++  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++
++  ptr_axis = vertical ? by : bx;
++  anchor_start = vertical ? (gdouble)ay : (gdouble)ax;
++  anchor_end = anchor_start + (gdouble)(vertical ? ah : aw);
++
++  has_preview = (preview_win != NULL && active_cards != NULL &&
++      current_anchor == anchor && current_bar == bar &&
++      (reveal_pending || gtk_widget_get_visible(preview_win)));
++  if(has_preview)
++  {
++    gint alloc_span = 0, span;
++    if(gtk_widget_get_visible(preview_win))
++      alloc_span = vertical ? gtk_widget_get_allocated_height(preview_win) :
++          gtk_widget_get_allocated_width(preview_win);
++    span = (alloc_span > 2) ? alloc_span : preview_est_span;
++    if(span > 2)
++    {
++      preview_start = (gdouble)((preview_base_margin + preview_scroll_shift) -
++          preview_bar_axis_origin);
++      preview_end = preview_start + (gdouble)span;
++    }
++    else
++      has_preview = FALSE;
++  }
++
++  return winpreview_point_in_bridge_corridor(ptr_axis,
++      anchor_start, anchor_end, has_preview, preview_start, preview_end);
++}
++
++static gboolean winpreview_try_adopt_resize_bridge ( GtkWidget *bar,
++    gdouble bx, gdouble by )
++{
++  gboolean has_active, in_corridor;
++
++  if(!bar || !IS_BAR(bar) || !current_anchor || current_bar != bar)
++    return FALSE;
++
++  has_active = (preview_win != NULL && active_cards != NULL &&
++      (reveal_pending || gtk_widget_get_visible(preview_win)));
++  in_corridor = has_active &&
++      winpreview_anchor_in_resize_corridor(current_anchor, bar, bx, by);
++
++  if(!winpreview_should_adopt_resize_bridge(has_active,
++      hovered_anchor != NULL, pointer_in_popup,
++      suppressed_anchor == current_anchor, closing_by_click,
++      left_button_pressed || right_button_pressed, bar_is_busy(bar),
++      in_corridor))
++    return FALSE;
++
++  set_weak_widget(&resize_bridge_anchor, current_anchor);
++  set_weak_widget(&hovered_anchor, current_anchor);
++  winpreview_cancel_hide();
++  if(!reveal_pending && preview_win &&
++      kanso_extrude_anim_is_closing(preview_win))
++    kanso_extrude_anim_open(preview_win,
++        kanso_extrude_seam_from_pos(preview_dir),
++        winpreview_extrude_open_done_cb, NULL);
++  return TRUE;
++}
++
++void winpreview_resize_bridge_motion ( GtkWidget *bar,
++    gdouble bx, gdouble by )
++{
++  if(!bar || !IS_BAR(bar))
++    return;
++
++  if(resize_bridge_anchor)
++  {
++    if(gtk_widget_get_ancestor(resize_bridge_anchor, GTK_TYPE_WINDOW) == bar &&
++        !bar_is_busy(bar) && !left_button_pressed && !right_button_pressed &&
++        winpreview_anchor_in_resize_corridor(resize_bridge_anchor, bar, bx, by))
++    {
++      winpreview_cancel_hide();
++      return;
++    }
++    winpreview_resize_bridge_leave(bar);
++    return;
++  }
++
++  (void)winpreview_try_adopt_resize_bridge(bar, bx, by);
++}
++
++void winpreview_resize_bridge_leave ( GtkWidget *bar )
++{
++  GtkWidget *old_anchor;
++
++  if(!resize_bridge_anchor)
++    return;
++  if(bar && gtk_widget_get_ancestor(resize_bridge_anchor, GTK_TYPE_WINDOW) != bar)
++    return;
++
++  old_anchor = resize_bridge_anchor;
++  set_weak_widget(&resize_bridge_anchor, NULL);
++  winpreview_hover_leave_direct(old_anchor);
++}
++
+ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+     GList *windows, GdkEvent *event )
+ {
+@@ -3603,6 +3768,7 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+       left_button_pressed))
+     return;
+ 
++  set_weak_widget(&resize_bridge_anchor, NULL);
+   set_weak_widget(&hovered_anchor, anchor);
+   winpreview_cancel_hide();
+ 
+@@ -3657,7 +3823,7 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+       winpreview_show_timer_cb, NULL);
+ }
+ 
+-void winpreview_hover_leave ( GtkWidget *anchor )
++static void winpreview_hover_leave_direct ( GtkWidget *anchor )
+ {
+   if(!anchor)
+     return;
+@@ -3686,10 +3852,47 @@ void winpreview_hover_leave ( GtkWidget *anchor )
+   }
+ }
+ 
++void winpreview_hover_leave ( GtkWidget *anchor )
++{
++  GtkWidget *bar;
++  gdouble bx = 0.0, by = 0.0;
++  gboolean pointer_in_resize = FALSE, in_corridor = FALSE;
++
++  if(!anchor)
++    return;
++
++  bar = gtk_widget_get_ancestor(anchor, GTK_TYPE_WINDOW);
++  if(bar && IS_BAR(bar) &&
++      (hovered_anchor == anchor || pending_anchor == anchor ||
++        current_anchor == anchor))
++  {
++    pointer_in_resize = bar_is_pointer_in_resize_handle(bar, &bx, &by);
++    if(pointer_in_resize)
++      in_corridor = winpreview_anchor_in_resize_corridor(anchor, bar, bx, by);
++    if(winpreview_should_bridge_resize_leave(
++        gtk_widget_get_mapped(anchor),
++        suppressed_anchor == anchor,
++        left_button_pressed || right_button_pressed,
++        bar_is_busy(bar),
++        pointer_in_resize,
++        in_corridor))
++    {
++      set_weak_widget(&resize_bridge_anchor, anchor);
++      return;
++    }
++  }
++
++  if(resize_bridge_anchor == anchor)
++    set_weak_widget(&resize_bridge_anchor, NULL);
++
++  winpreview_hover_leave_direct(anchor);
++}
++
+ void winpreview_left_button_press ( GtkWidget *anchor, GdkEvent *event )
+ {
+   winpreview_sync_rmb_from_event(event);
+   left_button_pressed = TRUE;
++  set_weak_widget(&resize_bridge_anchor, NULL);
+   winpreview_clear_pending();
+   if(anchor && current_anchor == anchor)
+     winpreview_cancel_hide();
+diff --git a/src/gui/winpreview.h b/src/gui/winpreview.h
+index 7001da5..33933bf 100644
+--- a/src/gui/winpreview.h
++++ b/src/gui/winpreview.h
+@@ -15,6 +15,9 @@
+ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+     GList *windows, GdkEvent *event );
+ void winpreview_hover_leave ( GtkWidget *anchor );
++void winpreview_resize_bridge_motion ( GtkWidget *bar,
++    gdouble bx, gdouble by );
++void winpreview_resize_bridge_leave ( GtkWidget *bar );
+ gboolean winpreview_is_hovered ( GtkWidget *anchor );
+ void winpreview_anchor_destroyed ( GtkWidget *anchor );
+ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+diff --git a/winpreview-hover-test.c b/winpreview-hover-test.c
+new file mode 100644
+index 0000000..31d7961
+--- /dev/null
++++ b/winpreview-hover-test.c
+@@ -0,0 +1,97 @@
++#include "src/gui/winpreview-hover.h"
++
++static void test_corridor_anchor_only ( void )
++{
++  /* Anchor icon at y=124..170 with no open preview yet (show_timer running) */
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      140.0, 124.0, 170.0, FALSE, 0.0, 0.0));
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      122.0, 124.0, 170.0, FALSE, 0.0, 0.0));
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      172.0, 124.0, 170.0, FALSE, 0.0, 0.0));
++  g_assert_false(winpreview_point_in_bridge_corridor(
++      121.0, 124.0, 170.0, FALSE, 0.0, 0.0));
++  g_assert_false(winpreview_point_in_bridge_corridor(
++      173.0, 124.0, 170.0, FALSE, 0.0, 0.0));
++}
++
++static void test_corridor_with_multi_card_preview ( void )
++{
++  /* Anchor icon y=124..170, 2-card preview spans y=0..332:
++   * diagonal movement toward card 1 (y=60) or card 2 (y=260) stays bridged. */
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      60.0, 124.0, 170.0, TRUE, 0.0, 332.0));
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      260.0, 124.0, 170.0, TRUE, 0.0, 332.0));
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      0.0, 124.0, 170.0, TRUE, 0.0, 332.0));
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      334.0, 124.0, 170.0, TRUE, 0.0, 332.0));
++  /* Moving far down the bar onto empty space drops the bridge */
++  g_assert_false(winpreview_point_in_bridge_corridor(
++      400.0, 124.0, 170.0, TRUE, 0.0, 332.0));
++  /* Reversed bounds are normalized cleanly */
++  g_assert_true(winpreview_point_in_bridge_corridor(
++      150.0, 170.0, 124.0, TRUE, 332.0, 0.0));
++}
++
++static void test_bridge_leave_guards ( void )
++{
++  /* Normal leave onto unlocked bar's resize strip inside corridor -> bridge */
++  g_assert_true(winpreview_should_bridge_resize_leave(
++      TRUE, FALSE, FALSE, FALSE, TRUE, TRUE));
++  /* Unmapped anchor (e.g. closed or moved to overflow) -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      FALSE, FALSE, FALSE, FALSE, TRUE, TRUE));
++  /* Click-suppressed anchor -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      TRUE, TRUE, FALSE, FALSE, TRUE, TRUE));
++  /* Mouse button held (click/drag/resize) -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      TRUE, FALSE, TRUE, FALSE, TRUE, TRUE));
++  /* Bar actively resizing or dragging -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      TRUE, FALSE, FALSE, TRUE, TRUE, TRUE));
++  /* Pointer did not enter resize handle -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      TRUE, FALSE, FALSE, FALSE, FALSE, TRUE));
++  /* Pointer on resize handle outside corridor -> never bridge */
++  g_assert_false(winpreview_should_bridge_resize_leave(
++      TRUE, FALSE, FALSE, FALSE, TRUE, FALSE));
++}
++
++static void test_adopt_resize_bridge_guards ( void )
++{
++  /* Moving from preview back onto resize strip inside corridor -> adopt */
++  g_assert_true(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE));
++  /* No open preview (user aimed directly at resize border) -> do not adopt */
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE));
++  /* Already hovering an anchor or still inside popup -> do not adopt */
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE));
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE));
++  /* Click-dismissed / closing-by-click / button held / bar busy -> do not adopt */
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, TRUE));
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, TRUE));
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, TRUE));
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE));
++  /* Outside corridor -> do not adopt */
++  g_assert_false(winpreview_should_adopt_resize_bridge(
++      TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE));
++}
++
++int main ( void )
++{
++  test_corridor_anchor_only();
++  test_corridor_with_multi_card_preview();
++  test_bridge_leave_guards();
++  test_adopt_resize_bridge_guards();
++  return 0;
++}

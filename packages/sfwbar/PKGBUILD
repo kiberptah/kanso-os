@@ -225,12 +225,20 @@
 #     the clean scalable kanso-notifications-symbolic / kanso-notifications-disabled-symbolic
 #     icons, size it at notif_icon_px (90% of icon_px) across static & live resize
 #     paths, and scale/anchor the unread accent badge dot to the allocated icon size.
+#   - preview-hover-stability.patch: bridge hover/reveal/open window previews
+#     across unlocked taskbar inner-edge resize handles so resting on or crossing
+#     the 5px resize strip never aborts pre-capture or closes/resets previews,
+#     resize preview_win to its computed preferred size before mapping so
+#     layer-shell surfaces never flash at stale dimensions when switching between
+#     single- and multi-window previews, mark preview_win manual-visibility in CSS
+#     cascades, keep GL snapshots visible until live subsurface presentation, and
+#     skip redundant GL re-renders on title-only window updates.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.126
+pkgrel=1.127
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -320,6 +328,7 @@ source=(
   'bar-smooth-resize.patch'
   'taskbar-overflow.patch'
   'notifications-icon-scale.patch'
+  'preview-hover-stability.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -377,6 +386,7 @@ sha256sums=(
   'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
   '927933b409e09f7ecc918c98ca2e35ce90cb1f7681a3353f5edb4518b821907a'
   'e73924e261cef71aea70c20d3c9c411097c9dca53b869c8119b8f34f79d1ac43'
+  '2a2114526d7252ddf4f67a460f3f6b8b3c1a582b7d60f5aacd0634b508fd12a2'
 )
 
 prepare() {
@@ -436,6 +446,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/bar-smooth-resize.patch"
   patch -Np1 -i "${srcdir}/taskbar-overflow.patch"
   patch -Np1 -i "${srcdir}/notifications-icon-scale.patch"
+  patch -Np1 -i "${srcdir}/preview-hover-stability.patch"
 }
 
 build() {
@@ -459,6 +470,8 @@ check() {
   ./bar-resize-test
   cc -Wall -Werror taskbar-overflow-test.c -o taskbar-overflow-test $(pkg-config --cflags --libs glib-2.0)
   ./taskbar-overflow-test
+  cc -Wall -Wextra -Werror winpreview-hover-test.c -o winpreview-hover-test $(pkg-config --cflags --libs glib-2.0)
+  ./winpreview-hover-test
 }
 
 package() {
