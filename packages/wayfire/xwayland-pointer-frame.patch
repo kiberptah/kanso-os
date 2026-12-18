@@ -1,0 +1,20 @@
+--- a/src/view/wlr-surface-pointer-interaction.hpp
++++ b/src/view/wlr-surface-pointer-interaction.hpp
+@@ -369,6 +369,17 @@
+             // We defocus only if our surface is still focused on the seat (or active drag).
+             LOGC(POINTER, "notify clear focus from ", surface,
+                 " grab=", (int)grab);
++#if WF_HAS_XWAYLAND
++            // Xwayland queues relative motion until wl_pointer.frame. Once it
++            // sees leave it ignores frames without focus, so the pending delta
++            // can move the pointer again after enter on a different X window.
++            // Finish the old window's frame while it still has pointer focus.
++            if ((seat->pointer_state.focused_surface == surface) && !seat->drag &&
++                !wlr_seat_pointer_has_grab(seat) && wlr_xwayland_surface_try_from_wlr_surface(surface))
++            {
++                wlr_seat_pointer_notify_frame(seat);
++            }
++#endif
+             wlr_seat_pointer_notify_clear_focus(seat);
+         } else
+         {

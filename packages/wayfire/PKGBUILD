@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.84
+pkgrel=1.85
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -85,6 +85,7 @@ source=(
   'switcher-mutual-cancel.patch'
   'scale-app-icons.patch'
   'xwayland-fullscreen-border-overhang.patch'
+  'xwayland-pointer-frame.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -125,6 +126,7 @@ b2sums=(
   '21ea782e22a152692d84de33530fb3b46a2f0f7b4e999e5a6ce5838b48716eb7f51ca2f954bbc8f56ec406d2e31f0cb937b28ec65a4714819599043ca08dc125'
   'd85a9030299c884ff5a38ffeecf51369d4ce895b2fe7693e8c4d567644f368a89626ce90fa1e7ea75a6356ed67a5d5d3171d705cfb0b4ab023eaffac8a74bc4a'
   '07083220b201f90c4ab040a4390f45660538eee08d0430acfeb1a454c7168ef152b386100ff8ada3b2c075f8342f4f8e97ba94936369f29ac0636c3cc5c6e21b'
+  '5d58f9f50dcf16bda91e496520a875d41c46cdfea2e01d77e3f3a3ae29e07fde25bf4f4c8c5afa90d3a5902705ff51728377d8bde22c9dfed58bc84e23cf22e7'
 )
 
 prepare() {
@@ -236,6 +238,9 @@ prepare() {
 
   # Preserve valid off-screen border offsets (e.g. Wine WS_BORDER at (-1, -1) with W+2 x H+2) for fullscreen XWayland clients and clip the hidden overhang to the view's workspace
   patch -Np1 -i "${srcdir}/xwayland-fullscreen-border-overhang.patch"
+
+  # Keep relative motion from the previous X11 surface out of popup clicks.
+  patch -Np1 -i "${srcdir}/xwayland-pointer-frame.patch"
 }
 
 build() {

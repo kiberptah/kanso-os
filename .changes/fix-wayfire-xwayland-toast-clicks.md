@@ -1,0 +1,1 @@
+- Fix missed clicks on Steam desktop notifications and other Xwayland pop-ups when moving between windows. Wayfire now finishes pending pointer motion before leaving the previous X11 surface.

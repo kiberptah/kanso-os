@@ -19,11 +19,11 @@ export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=gles2
 export WLR_RENDER_DRM_DEVICE="${WLR_RENDER_DRM_DEVICE:-/dev/dri/renderD128}"
 cat > "$tmp/wayfire.ini" <<'INI'
 [core]
-plugins = autostart pixdecor
+plugins = autostart pixdecor ipc stipc
 xwayland = true
 [autostart]
 autostart_wf_shell = false
-display = echo "$DISPLAY" > "$XDG_RUNTIME_DIR/display"
+display = echo "$DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/display"
 INI
 
 "${1:-wayfire}" -d -c "$tmp/wayfire.ini" > "$tmp/log" 2>&1 &
@@ -37,9 +37,38 @@ if [[ ! -s "$tmp/display" ]] || ! grep -q 'libpixdecor.so' "/proc/$pid/maps"; th
     tail -30 "$tmp/log" >&2
     exit 1
 fi
-DISPLAY=$(<"$tmp/display")
+read -r DISPLAY WAYFIRE_SOCKET < "$tmp/display"
 [[ $DISPLAY =~ ^:[0-9]+$ ]]
-export DISPLAY
-timeout 10 "$tmp/popup"
+[[ -S $WAYFIRE_SOCKET ]]
+export DISPLAY WAYFIRE_SOCKET
+timeout 15 python3 - "$tmp/popup" "$(dirname "$0")/../../configs/bin/kanso-kill-app" <<'PYTHON'
+import os
+import runpy
+import subprocess
+import sys
+import time
+
+ipc = runpy.run_path(sys.argv[2])["wayfire_ipc_call"]
+
+
+def send(method, **data):
+    reply = ipc(os.environ["WAYFIRE_SOCKET"], "stipc/" + method, data)
+    if reply != {"result": "ok"}:
+        raise RuntimeError(f"{method} failed: {reply}")
+
+
+with subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True) as client:
+    x, y = map(int, client.stdout.readline().split())
+    send("move_cursor", x=300, y=250)
+    if client.stdout.readline().strip() != "source":
+        raise RuntimeError("Pointer never entered the first X11 window")
+    # One movement only. Another motion would correct the stale coordinates.
+    send("move_cursor", x=x, y=y)
+    time.sleep(0.1)
+    for button in ("BTN_LEFT", "BTN_MIDDLE", "BTN_RIGHT"):
+        for mode in ("press", "release"):
+            send("feed_button", combo=button, mode=mode)
+    sys.exit(client.wait())
+PYTHON
 kill -0 "$pid"
-echo "PASS: Xwayland preserved all five popup positions with pixdecor loaded."
+echo "PASS: Xwayland preserved all five popup positions and delivered all three buttons to the toast child."
