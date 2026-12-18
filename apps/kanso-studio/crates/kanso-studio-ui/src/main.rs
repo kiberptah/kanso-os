@@ -7,6 +7,7 @@ mod focus;
 mod gradients;
 mod indicators;
 mod layouts;
+mod menus;
 mod navigation;
 mod pages;
 mod progress;
@@ -119,6 +120,7 @@ const SECTIONS: &[(&str, &[Page])] = &[
             ("toggles", "view-pin-symbolic", "Toggle buttons"),
             ("sliders", "multimedia-equalizer-symbolic", "Sliders"),
             ("segments", "view-paged-symbolic", "Segmented controls"),
+            ("menus", "open-menu-symbolic", "Context menus"),
             ("lab", "applications-development-symbolic", "CSS lab"),
         ],
     ),
@@ -573,7 +575,7 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 25);
+        assert_eq!(pages().count(), 26);
         let mut ids = std::collections::HashSet::new();
         for (page, _, _) in pages() {
             assert!(ids.insert(page), "duplicate page {page}");
@@ -955,6 +957,9 @@ mod tests {
             }
             if id == "segments" {
                 segments::verify(&view);
+            }
+            if id == "menus" {
+                menus::verify(&view);
             }
             if id == "feedback" {
                 feedback::verify(&view);

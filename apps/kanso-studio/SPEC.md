@@ -88,7 +88,7 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 25 pages are grouped under Examples,
+Studio opens at Examples → Sound. The 26 pages are grouped under Examples,
 Foundations, Controls, Navigation, Surfaces and Experiments. Use the arrow
 keys across section boundaries. Headings are never selectable or Tab stops.
 The page IDs for Colors and spacing and Tabs and segments remain
@@ -510,3 +510,15 @@ retains the earlier `13 px / 9 px` volumetric keycap for comparison. Switch the
 each treatment directly beside real `Cancel` (`Secondary`) and `Apply`
 (`Primary`) buttons, a compact two-way switcher, a disabled segment and an
 icon-only header switcher.
+
+## Context menus experiment
+
+Open `kanso-studio --page menus` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. Compare `A · Current` (36 px row pitch, current GTK3
+overlay) side by side with tighter rhythms (`B · Balanced` 30 px, `C · Snug`
+26 px default, `D · Classic` 24 px matching previous `adw-gtk3` density),
+full-bleed bands (`E · Edge-to-edge` 26 px) and a Thunar-focused top
+quick-action strip (`F · Quick bar`). Toggle `vs Current` and `App + Shell`
+to evaluate a compact file-manager menu next to Kanso's short shell menu, and
+click **Open popup** or right-click the stage to test each variant as a real
+Wayfire-blurred `GtkMenu` with a cascading `Open With` submenu.

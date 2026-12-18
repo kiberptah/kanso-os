@@ -378,6 +378,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
+| `menus` | Experiment | Context menu density and structure comparisons against current GTK3 (A · 36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

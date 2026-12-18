@@ -808,3 +808,252 @@ scale.ku-scale.horizontal.slider-slim-8 slider {
     padding: 0;
     border-radius: 8px;
 }
+
+/* Context menu density & structure experiments (A: current GTK3, B–D: tighter, E: flush, F: quick bar) */
+.ku-panel.menus-preview { padding: 12px 16px; }
+.ku-segmented.ku-compact.menus-picker .ku-segmented-strip button.ku-button.ku-compact {
+    min-width: 32px;
+    padding: 1px 6px;
+}
+.menus-stage {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: @kanso_bg_recessed;
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border;
+}
+
+window.studio-menu-window.popup,
+window.studio-menu-window.popup decoration {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.studio-menu-card,
+menu.studio-menu-popup {
+    background-color: @kanso_bg_popover;
+    background-image: none;
+    border: 1px solid @kanso_shell_outline;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    color: @kanso_fg;
+    margin: 0;
+    padding: 6px;
+}
+.studio-menu-card {
+    min-width: 236px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 3px 8px alpha(@kanso_shadow, 0.45);
+}
+.narrow .studio-menu-card {
+    min-width: 212px;
+}
+
+.studio-menu-card button.ku-button.studio-menu-item,
+menu.studio-menu-popup menuitem {
+    min-width: 40px;
+    min-height: 26px;
+    padding: 4px 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    box-shadow: none;
+    text-shadow: none;
+    color: @kanso_fg;
+    font-weight: 400;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.studio-menu-card button.ku-button.studio-menu-item:hover,
+menu.studio-menu-popup menuitem:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+.studio-menu-card button.ku-button.studio-menu-item:active,
+menu.studio-menu-popup menuitem:active {
+    background-color: @kanso_pressed;
+    box-shadow: none;
+    color: @kanso_fg;
+}
+.studio-menu-card button.ku-button.studio-menu-item:disabled,
+.studio-menu-card button.ku-button.studio-menu-item:disabled:hover,
+menu.studio-menu-popup menuitem:disabled,
+menu.studio-menu-popup menuitem:disabled:hover {
+    background-color: transparent;
+    color: @kanso_fg_disabled;
+    box-shadow: none;
+}
+.studio-menu-card button.ku-button.studio-menu-item:disabled label,
+.studio-menu-card button.ku-button.studio-menu-item:disabled image,
+menu.studio-menu-popup menuitem:disabled label,
+menu.studio-menu-popup menuitem:disabled image {
+    color: @kanso_fg_disabled;
+}
+.studio-menu-card button.ku-button.studio-menu-item.studio-menu-danger:hover,
+.studio-menu-card button.ku-button.studio-menu-quick-btn.studio-menu-danger:hover,
+menu.studio-menu-popup menuitem.studio-menu-danger:hover {
+    background-color: @kanso_urgent_subtle;
+    color: @kanso_fg;
+}
+.studio-menu-card button.ku-button.studio-menu-item.studio-menu-danger:active,
+.studio-menu-card button.ku-button.studio-menu-quick-btn.studio-menu-danger:active,
+menu.studio-menu-popup menuitem.studio-menu-danger:active {
+    background-color: @kanso_urgent_hover;
+    color: @kanso_fg;
+}
+.studio-menu-card button.ku-button.studio-menu-item.studio-menu-danger:hover .studio-menu-icon,
+.studio-menu-card button.ku-button.studio-menu-quick-btn.studio-menu-danger:hover .studio-menu-icon,
+menu.studio-menu-popup menuitem.studio-menu-danger:hover .studio-menu-icon {
+    color: @kanso_urgent;
+}
+
+.studio-menu-icon,
+.studio-menu-arrow,
+.studio-menu-accel {
+    color: @kanso_fg_muted;
+}
+.studio-menu-card button.ku-button.studio-menu-item:hover .studio-menu-icon,
+.studio-menu-card button.ku-button.studio-menu-item:hover .studio-menu-arrow,
+menu.studio-menu-popup menuitem:hover .studio-menu-icon,
+menu.studio-menu-popup menuitem:hover arrow {
+    color: @kanso_fg;
+}
+
+.studio-menu-check {
+    min-width: 14px;
+    min-height: 14px;
+    border-radius: 5px;
+    border: 1px solid @kanso_control_edge;
+    background-color: @kanso_bg_recessed;
+    color: transparent;
+}
+.studio-menu-check.checked {
+    background-color: @kanso_accent;
+    border-color: @kanso_accent;
+    color: @kanso_accent_fg;
+}
+.studio-menu-check image { color: inherit; }
+
+.studio-menu-card separator.studio-menu-sep,
+menu.studio-menu-popup separator {
+    background-color: @kanso_border;
+    background-image: none;
+    min-height: 1px;
+    margin: 4px 8px;
+}
+
+/* B · Balanced (30 px pitch) */
+.studio-menu-card.menu-balanced,
+menu.studio-menu-popup.menu-balanced {
+    padding: 5px;
+    border-radius: 10px;
+}
+.studio-menu-card.menu-balanced button.ku-button.studio-menu-item,
+menu.studio-menu-popup.menu-balanced menuitem {
+    min-height: 22px;
+    padding: 3px 9px;
+    margin: 1px 0;
+    border-radius: 7px;
+}
+.studio-menu-card.menu-balanced separator.studio-menu-sep,
+menu.studio-menu-popup.menu-balanced separator {
+    margin: 3px 6px;
+}
+
+/* C · Snug (26 px pitch, concentric 10 / 6 px radii, zero row gap) */
+.studio-menu-card.menu-snug,
+menu.studio-menu-popup.menu-snug,
+.studio-menu-card.menu-quickbar,
+menu.studio-menu-popup.menu-quickbar {
+    padding: 4px;
+    border-radius: 10px;
+}
+.studio-menu-card.menu-snug button.ku-button.studio-menu-item,
+menu.studio-menu-popup.menu-snug menuitem,
+.studio-menu-card.menu-quickbar button.ku-button.studio-menu-item,
+menu.studio-menu-popup.menu-quickbar menuitem {
+    min-height: 20px;
+    padding: 3px 8px;
+    margin: 0;
+    border-radius: 6px;
+}
+.studio-menu-card.menu-snug separator.studio-menu-sep,
+menu.studio-menu-popup.menu-snug separator,
+.studio-menu-card.menu-quickbar separator.studio-menu-sep,
+menu.studio-menu-popup.menu-quickbar separator {
+    margin: 3px 6px;
+}
+
+/* D · Classic (24 px pitch, previous adw-gtk3 height) */
+.studio-menu-card.menu-classic,
+menu.studio-menu-popup.menu-classic {
+    padding: 4px;
+    border-radius: 9px;
+}
+.studio-menu-card.menu-classic button.ku-button.studio-menu-item,
+menu.studio-menu-popup.menu-classic menuitem {
+    min-height: 18px;
+    padding: 3px 7px;
+    margin: 0;
+    border-radius: 5px;
+}
+.studio-menu-card.menu-classic separator.studio-menu-sep,
+menu.studio-menu-popup.menu-classic separator {
+    margin: 3px 4px;
+}
+
+/* E · Edge-to-edge (26 px pitch, full-bleed hover bands) */
+.studio-menu-card.menu-flush,
+menu.studio-menu-popup.menu-flush {
+    padding: 4px 0;
+    border-radius: 10px;
+}
+.studio-menu-card.menu-flush button.ku-button.studio-menu-item,
+menu.studio-menu-popup.menu-flush menuitem {
+    min-height: 20px;
+    padding: 3px 12px;
+    margin: 0;
+    border-radius: 0;
+}
+.studio-menu-card.menu-flush separator.studio-menu-sep,
+menu.studio-menu-popup.menu-flush separator {
+    margin: 3px 0;
+}
+
+/* F · Quick bar strip (Cut / Copy / Paste / Rename / Trash icons above Snug rows) */
+.studio-menu-quickbar { padding: 0; }
+.studio-menu-card button.ku-button.studio-menu-quick-btn,
+menu.studio-menu-popup menuitem.studio-menu-quick-item {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    margin: 0;
+    border-radius: 6px;
+    background-color: transparent;
+    box-shadow: none;
+}
+.studio-menu-card button.ku-button.studio-menu-quick-btn:hover,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:hover {
+    background-color: @kanso_hover;
+}
+.studio-menu-card button.ku-button.studio-menu-quick-btn:active,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:active {
+    background-color: @kanso_pressed;
+    box-shadow: none;
+}
+.studio-menu-card button.ku-button.studio-menu-quick-btn:disabled,
+.studio-menu-card button.ku-button.studio-menu-quick-btn:disabled:hover,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:disabled,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:disabled:hover {
+    background-color: transparent;
+    box-shadow: none;
+}
+.studio-menu-card button.ku-button.studio-menu-quick-btn:disabled .studio-menu-icon,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:disabled .studio-menu-icon {
+    color: @kanso_fg_disabled;
+}
+.studio-menu-card button.ku-button.studio-menu-quick-btn:hover .studio-menu-icon,
+menu.studio-menu-popup menuitem.studio-menu-quick-item:hover .studio-menu-icon {
+    color: @kanso_fg;
+}
