@@ -1,3 +1,5 @@
+mod activation;
+pub use activation::{cancel_pending_focus, launch_item};
 mod restart;
 pub use restart::restart_item;
 
@@ -16,7 +18,7 @@ use std::time::{Duration, Instant};
 
 const STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
-pub fn launch_item(item: &LauncherItem) -> Result<(), String> {
+pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
     match &item.action {
         LaunchAction::ExecCommand { argv, working_dir } => {
             let flatpak = build_restart_match_spec(item).flatpak_id.is_some();

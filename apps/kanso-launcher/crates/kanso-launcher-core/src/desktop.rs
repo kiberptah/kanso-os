@@ -1,5 +1,6 @@
 use crate::category::{map_xdg_categories, StandardCategory};
 use crate::model::{LaunchAction, LauncherItem};
+use crate::restart::{build_restart_match_spec, RestartMatchSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -217,7 +218,17 @@ pub fn resolve_desktop_action(item: &LauncherItem, action: &str) -> Option<Launc
     {
         return None;
     }
-    let group = section_values(&text, &format!("Desktop Action {action}"))?;
+    action_item(item, &text, &entry, action)
+}
+
+fn action_item(
+    item: &LauncherItem,
+    text: &str,
+    entry: &HashMap<String, String>,
+    action: &str,
+) -> Option<LauncherItem> {
+    let path = item.desktop_path.as_ref()?;
+    let group = section_values(text, &format!("Desktop Action {action}"))?;
     let argv = parse_exec_command(
         &unescape_desktop_string(group.get("Exec")?),
         &item.title,
@@ -231,6 +242,52 @@ pub fn resolve_desktop_action(item: &LauncherItem, action: &str) -> Option<Launc
     };
     *args = argv;
     Some(app)
+}
+
+/// Read hints and action arguments from the same desktop file on the launch worker.
+pub struct WindowHints {
+    pub identity: RestartMatchSpec,
+    pub single: bool,
+    pub new_window: Option<LauncherItem>,
+}
+
+pub fn window_hints(item: &LauncherItem) -> WindowHints {
+    let text = item
+        .desktop_path
+        .as_ref()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let entry = section_values(&text, "Desktop Entry").unwrap_or_default();
+    let new_window = entry.get("Actions").and_then(|actions| {
+        split_list(actions)
+            .iter()
+            .filter(|id| {
+                id.eq_ignore_ascii_case("new-window") || id.eq_ignore_ascii_case("new-empty-window")
+            })
+            .find_map(|id| action_item(item, &text, &entry, id))
+    });
+    // These aliases are for focus only. Never widen the set of windows
+    // that Restart may close.
+    let mut identity = build_restart_match_spec(item);
+    if let Some(class) = entry.get("StartupWMClass").filter(|s| !s.is_empty()) {
+        identity
+            .app_ids
+            .push(unescape_desktop_string(class).to_ascii_lowercase());
+    }
+    if identity
+        .exec_names
+        .iter()
+        .any(|name| name == "kanso-settings")
+    {
+        identity.app_ids.push("org.kansoos.settings".into());
+    }
+    WindowHints {
+        identity,
+        single: item.id == "kanso-settings.desktop"
+            || is_true(entry.get("SingleMainWindow"))
+            || is_true(entry.get("X-GNOME-SingleWindow")),
+        new_window,
+    }
 }
 
 fn parse_desktop_file(
@@ -629,6 +686,35 @@ mod tests {
         );
         assert!(resolve_desktop_action(item, "private").is_none());
         assert!(resolve_desktop_action(item, "missing").is_none());
+    }
+
+    #[test]
+    fn focus_hints_are_scoped_to_the_entry_and_public_window_actions() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("editor.desktop");
+        let entry =
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nStartupWMClass=Writer\n";
+        fs::write(&path, format!("{entry}SingleMainWindow=true\nActions=new-private-window;\n[Desktop Action new-window]\nExec=unlisted\n")).unwrap();
+        let index =
+            crate::provider::LauncherIndex::build(&[tmp.path().into()], &Default::default());
+        let item = &index.items[0];
+        let hints = window_hints(item);
+        assert!(hints.single && hints.new_window.is_none());
+        assert!(hints.identity.app_ids.contains(&"writer".into()));
+        assert!(!build_restart_match_spec(item)
+            .app_ids
+            .contains(&"writer".into()));
+
+        fs::write(&path, format!("{entry}Actions=New-Empty-Window;\n[Desktop Action New-Empty-Window]\nExec=editor --empty\n")).unwrap();
+        let hints = window_hints(item);
+        assert!(!hints.single);
+        assert_eq!(
+            hints.new_window.unwrap().action,
+            LaunchAction::ExecCommand {
+                argv: vec!["editor".into(), "--empty".into()],
+                working_dir: None,
+            }
+        );
     }
 
     #[test]

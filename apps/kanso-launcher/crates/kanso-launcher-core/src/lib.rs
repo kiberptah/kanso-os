@@ -1,3 +1,4 @@
+pub mod activation;
 pub mod category;
 pub mod config;
 pub mod desktop;

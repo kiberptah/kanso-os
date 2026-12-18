@@ -55,12 +55,25 @@ def exercise(binaries: Path, runtime: Path):
         f"Exec={runtime}/test-fail PRIVATE_ARG\nActions=new-window;\n\n"
         f"[Desktop Action new-window]\nName=New Window\nExec={runtime}/test-good\n"
     )
+    for name, hints in {
+        "Single": "SingleMainWindow=true",
+        "Unknown": "",
+        "Ignored": "Actions=new-window;\n[Desktop Action new-window]\n"
+                   f"Exec={runtime}/no-window IgnoredAction",
+        "Multi": "Actions=new-window;\n[Desktop Action new-window]\n"
+                 "Exec=foot --app-id=probe-app sleep 25",
+    }.items():
+        (applications / f"test-{name}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nStartupWMClass=Probe-App\n"
+            f"Exec={runtime}/no-window {name}\n{hints}\n"
+        )
     # The disposable D-Bus has no systemd user manager. Preserve the argv
     # boundary and inherit stderr exactly as a successful scope launch would.
     for name, body in {
         "systemd-run": 'test "$1" = --user && test "$2" = --scope || exit 44\n'
                        'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
         "test-fail": "echo PRIVATE_STDERR >&2\necho failed >> calls\nexit 9",
+        "no-window": f'echo "$1" >> {runtime}/activations',
         "test-good": "echo action >> calls",
     }.items():
         helper = runtime / name
@@ -101,6 +114,7 @@ def exercise(binaries: Path, runtime: Path):
             assert "PRIVATE_STDERR" in log.read_text()
             client("launch", desktop, "--action", "new-window")
             wait_for(lambda: (runtime / "calls").read_text() == "failed\naction\n")
+            exercise_activation(client, runtime)
             client("quit")
             assert proc.wait(timeout=4) == 0
             assert received() and len(messages) == 1
@@ -187,18 +201,79 @@ def exercise(binaries: Path, runtime: Path):
     print("PASS launcher IPC, socket ownership, desktop actions and sanitized startup failure")
 
 
+def exercise_activation(client, runtime):
+    from test_sfwbar_wayfire_session import call, connect
+
+    calls = runtime / "activations"
+    with connect(os.environ["WAYFIRE_SOCKET"]) as control:
+        def windows():
+            return [v for v in call(control, "window-rules/list-views")
+                    if v["app-id"] == "probe-app" and v["mapped"]]
+
+        def minimized():
+            call(control, "wm-actions/set-minimized", id=original, state=True)
+            wait_for(lambda: windows()[0]["minimized"])
+
+        def restored():
+            return any(v["id"] == original and not v["minimized"] and v["activated"]
+                       for v in windows())
+
+        # The cold launch must use Exec even with a new-window action.
+        client("launch", "test-Multi.desktop")
+        wait_for(lambda: calls.exists() and calls.read_text() == "Multi\n")
+        with subprocess.Popen(["foot", "--app-id=probe-app", "sleep", "25"]) as first:
+            try:
+                original = wait_for(windows)[0]["id"]
+                minimized()
+                client("launch", "test-Single.desktop")
+                wait_for(restored)
+                time.sleep(0.15)
+                assert calls.read_text() == "Multi\n"
+                minimized()
+                # Click the search result in the actual layer-shell launcher.
+                client("show")
+                panel = wait_for(lambda: next((v["geometry"] for v in call(
+                    control, "window-rules/list-views"
+                ) if v["app-id"] == "kanso-launcher" and v["mapped"]), None))
+                time.sleep(0.3)
+                for char in "UNKNOWN":
+                    for pressed in (True, False):
+                        call(control, "stipc/feed_key", key=f"KEY_{char}", state=pressed)
+                time.sleep(0.15)
+                call(control, "stipc/move_cursor", x=panel["x"] + 135, y=panel["y"] + 134)
+                time.sleep(0.05)
+                call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+                wait_for(restored)
+                assert calls.read_text() == "Multi\nUnknown\n"
+                minimized()
+                client("launch", "test-Ignored.desktop")
+                wait_for(restored)
+                assert calls.read_text() == "Multi\nUnknown\nIgnoredAction\n"
+                client("launch", "test-Multi.desktop")
+                wait_for(lambda: any(v["id"] != original and v["activated"] for v in windows()))
+                time.sleep(0.75)
+                assert len(windows()) == 2 and not restored()
+                assert calls.read_text() == "Multi\nUnknown\nIgnoredAction\n"
+                print("PASS cold launch, single-window restore, search click, ignored action and new window")
+            finally:
+                first.terminate()
+
+
 def main():
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]).resolve()
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
         raise RuntimeError("run inside scripts/run-isolated-session.py")
     conf = runtime / "headless.ini"
-    conf.write_text("[core]\nplugins = autostart\nxwayland = false\n"
+    conf.write_text("[core]\nplugins = autostart ipc ipc-rules wm-actions stipc\nxwayland = false\n"
                     "[autostart]\nautostart_wf_shell = false\n")
-    env = dict(os.environ, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="gles2",
+    os.environ["WAYFIRE_SOCKET"] = str(runtime / "control.sock")
+    env = dict(os.environ, _WAYFIRE_SOCKET=os.environ["WAYFIRE_SOCKET"], WLR_BACKENDS="headless",
+               WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="gles2",
                WLR_RENDER_DRM_DEVICE=os.getenv("WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128"))
     compositor = subprocess.Popen(["wayfire", "-d", "-c", conf], env=env, stdout=subprocess.DEVNULL)
     try:
         display = wait_for(lambda: next((s for s in runtime.glob("wayland-*") if s.is_socket()), None))
+        wait_for(Path(os.environ["WAYFIRE_SOCKET"]).is_socket)
         os.environ["WAYLAND_DISPLAY"] = display.name
         exercise(Path(sys.argv[1]).resolve(strict=True), runtime)
     finally:

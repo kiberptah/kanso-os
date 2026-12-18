@@ -1,5 +1,5 @@
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRUDE_OPEN_MS};
-use crate::launch::{launch_item, restart_item, spawn_detached};
+use crate::launch::{cancel_pending_focus, launch_item, restart_item, spawn_detached, spawn_item};
 use crate::layer_shell::{self, Edge, KeyboardMode};
 use crate::pinned_ui::{
     build_context_menu_item, build_context_separator, build_danger_context_menu_item,
@@ -1751,7 +1751,7 @@ impl LauncherDaemon {
             });
         }
 
-        // Left utility rail: Settings button launches Kanso Settings detached.
+        // Use the same activation policy as the Settings tile when indexed.
         {
             let daemon_ref = Rc::clone(daemon);
             d.settings_btn.connect_clicked(move |_| {
@@ -1759,8 +1759,19 @@ impl LauncherDaemon {
                     state.close_popup_menus();
                     state.hide(false);
                 }
-                let argv = settings_command();
-                if let Err(err) = spawn_detached(&argv, None) {
+                let settings = daemon_ref.try_borrow().ok().and_then(|state| {
+                    state
+                        .index
+                        .items
+                        .iter()
+                        .find(|item| item.id == "kanso-settings.desktop")
+                        .cloned()
+                });
+                let result = match settings {
+                    Some(item) => launch_item(&item),
+                    None => spawn_detached(&settings_command(), None),
+                };
+                if let Err(err) = result {
                     eprintln!("[kanso-launcher] {err}");
                 }
             });
@@ -4284,6 +4295,7 @@ impl LauncherDaemon {
     }
 
     fn show(&mut self, output: Option<&str>, requested_category: Option<&str>, mode: Option<&str>) {
+        cancel_pending_focus();
         // Mutual exclusion: dismiss sibling Kanso taskbar/shell popups if open.
         send_sibling_hide(&self.paths.volume_socket_path());
         send_sibling_hide(&self.paths.notifications_socket_path());
@@ -5042,7 +5054,7 @@ impl LauncherDaemon {
                 let item = self.index.items.iter().find(|item| item.id == desktop_id);
                 let result = item.and_then(|item| match action {
                     Some(action) => {
-                        resolve_desktop_action(item, &action).map(|app| launch_item(&app))
+                        resolve_desktop_action(item, &action).map(|app| spawn_item(&app))
                     }
                     None => Some(launch_item(item)),
                 });

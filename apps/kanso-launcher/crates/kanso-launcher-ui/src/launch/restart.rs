@@ -1,4 +1,4 @@
-use super::{launch_item, notify_failure};
+use super::{notify_failure, spawn_item};
 use gtk::glib::find_program_in_path;
 use kanso_launcher_core::model::{LaunchAction, LauncherItem};
 use kanso_launcher_core::restart::{
@@ -45,7 +45,7 @@ pub fn restart_item(item: LauncherItem) {
                 notify_failure(&item.title, reason);
             } else {
                 // Launch failures have their own journal entry and notification.
-                let _ = launch_item(&item);
+                let _ = spawn_item(&item);
             }
         })
     {
@@ -313,7 +313,7 @@ fn scan_user_processes(read_appimage_env: bool) -> Check<Vec<ProcSnapshot>> {
         .collect())
 }
 
-fn read_process(pid: u32, read_appimage_env: bool) -> Option<ProcSnapshot> {
+pub(super) fn read_process(pid: u32, read_appimage_env: bool) -> Option<ProcSnapshot> {
     let path = PathBuf::from(format!("/proc/{pid}"));
     // SAFETY: geteuid has no preconditions.
     if pid <= 1 || fs::metadata(&path).ok()?.uid() != unsafe { libc::geteuid() } {
