@@ -209,12 +209,20 @@
 #     shadow blur skipped, synchronous square taskbar button sizing, 1pt drag
 #     font stepping, deferred minimize-rect sync, and frozen exclusive zone
 #     during drag with clean single workarea commit on release).
+#   - taskbar-overflow.patch: strictly clamp the bar layout to monitor bounds
+#     via cross-axis GtkRevealer transitions, reserve full space for system
+#     widgets (Tray limit = FALSE, start/workspaces/tray/clock/notifications/
+#     showdesktop always on screen), and dynamically move excess taskbar app
+#     icons into a compact '⋯' overflow button that extrudes a docked
+#     .kanso-extruded popover (kanso-extruded-overflow) flush against the bar
+#     seam with live outline gap, transparent click-outside backdrop, Escape
+#     dismissal, window preview / context menu support, and live resize sync.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.122
+pkgrel=1.123
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -302,6 +310,7 @@ source=(
   'volume-osd-external-sync.patch'
   'taskbar-click-preview-toggle.patch'
   'bar-smooth-resize.patch'
+  'taskbar-overflow.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -357,6 +366,7 @@ sha256sums=(
   '43f28b59a1d3adeebcd152e982ce7f53c1f0138c1aa7345534a98bbd881d99a2'
   'dc5c9c18b54db8353a9d294acc7ab202220fcf4770ce06d4d35c9fb932536006'
   'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
+  'fea081e0e7902aaa1089aae17d7b9ea3ea8ca172bf138209d49ed0fbbe21a55e'
 )
 
 prepare() {
@@ -414,6 +424,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/volume-osd-external-sync.patch"
   patch -Np1 -i "${srcdir}/taskbar-click-preview-toggle.patch"
   patch -Np1 -i "${srcdir}/bar-smooth-resize.patch"
+  patch -Np1 -i "${srcdir}/taskbar-overflow.patch"
 }
 
 build() {
@@ -435,6 +446,8 @@ check() {
   ./winpreview-click-test
   cc -Wall -Werror bar-resize-test.c -o bar-resize-test $(pkg-config --cflags --libs glib-2.0) -lm
   ./bar-resize-test
+  cc -Wall -Werror taskbar-overflow-test.c -o taskbar-overflow-test $(pkg-config --cflags --libs glib-2.0)
+  ./taskbar-overflow-test
 }
 
 package() {

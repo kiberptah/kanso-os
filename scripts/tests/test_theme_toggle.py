@@ -658,6 +658,8 @@ class TestKansoThemeToggle(unittest.TestCase):
             "sfwbar-preview",
             "sfwbar-volume-osd",
             "kanso-extruded-tooltip",
+            "kanso-extruded-overflow",
+            "kanso-overflow-backdrop",
             "kanso-launcher",
             "kanso-launcher-backdrop",
             "kanso-switcher",

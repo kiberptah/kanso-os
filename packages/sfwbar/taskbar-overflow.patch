@@ -1,0 +1,3423 @@
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -122,6 +122,7 @@
+     'src/gui/taskbar.c',
+     'src/gui/taskbaritem.c',
+     'src/gui/taskbarmenu.c',
++    'src/gui/taskbaroverflow.c',
+     'src/gui/taskbarpager.c',
+     'src/gui/taskbarpin.c',
+     'src/gui/taskbarpopup.c',
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -30,6 +30,7 @@
+ #include "gui/popup.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbaroverflow.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/tray.h"
+@@ -798,6 +799,8 @@
+     bar_volume_osd_hide_for_bar(self);
+   if(owner && owner != bartooltip_get_window())
+     bartooltip_hide_for_bar(self);
++  if(owner && !taskbar_overflow_is_window(owner))
++    taskbar_overflow_close_for_bar(self);
+ 
+   priv->outline_gap_active = TRUE;
+   priv->outline_gap_owner = owner;
+@@ -1973,6 +1976,8 @@
+   if(bar_launcher_overlay_active == active)
+     return;
+   bar_launcher_overlay_active = active;
++  if(active)
++    taskbar_overflow_close_all_now();
+   if(!active)
+     bar_ext_extruded_clear_id("kanso-extruded-launcher.json");
+ 
+@@ -2010,6 +2015,8 @@
+   if(bar_notifications_active == active)
+     return;
+   bar_notifications_active = active;
++  if(active)
++    taskbar_overflow_close_all_now();
+   if(!active)
+     bar_ext_extruded_clear_id("kanso-extruded-notifications.json");
+ 
+@@ -2047,6 +2054,8 @@
+   if(bar_calendar_active == active)
+     return;
+   bar_calendar_active = active;
++  if(active)
++    taskbar_overflow_close_all_now();
+   if(!active)
+     bar_ext_extruded_clear_id("kanso-extruded-calendar.json");
+ 
+@@ -2498,7 +2507,10 @@
+     return;
+   bar_volume_overlay_active = active;
+   if(active)
++  {
+     bar_volume_osd_hide();
++    taskbar_overflow_close_all_now();
++  }
+   else
+     bar_clear_volume_popup_geometry();
+ 
+@@ -2612,6 +2624,34 @@
+     gtk_revealer_set_reveal_child(revealer, FALSE);
+ }
+ 
++static void bar_sync_revealer_transition ( GtkWidget *self, gint dir )
++{
++  BarPrivate *priv;
++  GtkRevealerTransitionType ttype;
++
++  g_return_if_fail(IS_BAR(self));
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->revealer)
++    return;
++
++  /* Always use the cross-axis slide transition (with duration 0 when auto-hide
++   * transitions are off). GTK3's GtkRevealer in TRANSITION_TYPE_NONE allocates
++   * its child at full natural height/width instead of clamping to monitor span,
++   * pushing trailing widgets (tray/clock/notifications/showdesktop) off-screen. */
++  if(dir == GTK_POS_TOP)
++    ttype = GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN;
++  else if(dir == GTK_POS_BOTTOM)
++    ttype = GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP;
++  else if(dir == GTK_POS_LEFT)
++    ttype = GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT;
++  else
++    ttype = GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT;
++
++  gtk_revealer_set_transition_duration(priv->revealer,
++      (guint)MAX(0, priv->sensor_transition));
++  gtk_revealer_set_transition_type(priv->revealer, ttype);
++}
++
+ static void bar_reveal ( GtkWidget *self )
+ {
+   BarPrivate *priv;
+@@ -2623,23 +2663,8 @@
+   gtk_revealer_set_reveal_child(priv->revealer, FALSE);
+   gtk_widget_show(self);
+ 
+-  gtk_widget_style_get(self, "direction", &dir, NULL);
+-
+-  if(!priv->sensor_transition)
+-    gtk_revealer_set_transition_type(priv->revealer,
+-      GTK_REVEALER_TRANSITION_TYPE_NONE);
+-  else if(dir == GTK_POS_TOP)
+-    gtk_revealer_set_transition_type(priv->revealer,
+-      GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+-  else if(dir == GTK_POS_BOTTOM)
+-    gtk_revealer_set_transition_type(priv->revealer,
+-      GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
+-  else if(dir == GTK_POS_LEFT)
+-    gtk_revealer_set_transition_type(priv->revealer,
+-      GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT);
+-  else if(dir == GTK_POS_RIGHT)
+-    gtk_revealer_set_transition_type(priv->revealer,
+-      GTK_REVEALER_TRANSITION_TYPE_SLIDE_LEFT);
++  dir = bar_get_edge(self);
++  bar_sync_revealer_transition(self, dir);
+   gtk_revealer_set_reveal_child(priv->revealer, TRUE);
+ }
+ 
+@@ -3344,6 +3369,88 @@
+   return MAX(1, thick);
+ }
+ 
++gint bar_get_length_px ( GtkWidget *self )
++{
++  gint dir;
++  gboolean horizontal;
++
++  if(!self || !IS_BAR(self))
++    return 0;
++  dir = bar_get_edge(self);
++  horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  return bar_compute_length_px(self, horizontal);
++}
++
++gint bar_get_target_thickness_px ( GtkWidget *self )
++{
++  gint dir;
++  gboolean horizontal;
++
++  if(!self || !IS_BAR(self))
++    return 0;
++  dir = bar_get_edge(self);
++  horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  return bar_compute_target_thickness(self, horizontal);
++}
++
++gint bar_get_inner_thickness_px ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  GtkBorder ebox_margin = { 0, 0, 0, 0 };
++  gint dir, thick;
++  gboolean vertical;
++
++  if(!self || !IS_BAR(self))
++    return 0;
++  priv = bar_get_instance_private(BAR(self));
++  dir = bar_get_edge(self);
++  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++  thick = bar_compute_target_thickness(self, !vertical);
++  if(thick <= 1)
++    thick = vertical ?
++        gtk_widget_get_allocated_width(self) :
++        gtk_widget_get_allocated_height(self);
++  if(priv->ebox)
++  {
++    GtkStyleContext *ectx = gtk_widget_get_style_context(priv->ebox);
++    gtk_style_context_get_margin(ectx, gtk_style_context_get_state(ectx),
++        &ebox_margin);
++  }
++  return MAX(2, thick - (vertical ?
++      (ebox_margin.left + ebox_margin.right) :
++      (ebox_margin.top + ebox_margin.bottom)));
++}
++
++GtkWidget *bar_get_box ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return NULL;
++  priv = bar_get_instance_private(BAR(self));
++  return priv->box;
++}
++
++GtkWidget *bar_get_ebox ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return NULL;
++  priv = bar_get_instance_private(BAR(self));
++  return priv->ebox;
++}
++
++gboolean bar_is_floating ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return FALSE;
++  priv = bar_get_instance_private(BAR(self));
++  return (priv->margin > 0) || !priv->full_size;
++}
++
+ static void bar_sync_size_request ( GtkWidget *self, gboolean resize_window )
+ {
+   BarPrivate *priv;
+@@ -3585,6 +3692,9 @@
+ 
+   label_fit_refresh_tree(bar, metrics->thickness);
+ 
++  if(priv->box)
++    taskbar_overflow_sync_tree(priv->box, metrics->thickness, bar_inner);
++
+   gtk_widget_set_size_request(GTK_WIDGET(priv->revealer),
+       horizontal ? len : 1, horizontal ? 1 : len);
+   gtk_widget_set_size_request(bar,
+@@ -4295,6 +4405,9 @@
+   }
+ 
+   bartooltip_hide();
++  if(!bar_is_named_target(self, gtk_get_event_widget((GdkEvent *)ev),
++        "taskbar_overflow_btn"))
++    taskbar_overflow_close_for_bar(self);
+ 
+   /* Right-click mid-drag/resize cancels cleanly */
+   if(ev->button == 3 && (priv->resize_active || priv->drag_active))
+@@ -4327,6 +4440,7 @@
+       return FALSE;
+ 
+     winpreview_hide_now();
++    taskbar_overflow_close_all_now();
+     bar_sensor_cancel_hide(self);
+     bar_ensure_cursors(self);
+     bar_resize_cancel_sync(priv);
+@@ -4420,6 +4534,7 @@
+ 
+       priv->drag_active = TRUE;
+       winpreview_hide_now();
++      taskbar_overflow_close_all_now();
+       bar_sensor_cancel_hide(self);
+       bar_ensure_cursors(self);
+       if(gtk_widget_get_window(self))
+@@ -4546,6 +4661,9 @@
+   priv = bar_get_instance_private(BAR(self));
+ 
+   bartooltip_hide();
++  if(!bar_is_named_target(self, gtk_get_event_widget((GdkEvent *)ev),
++        "taskbar_overflow_btn"))
++    taskbar_overflow_close_for_bar(self);
+   bar_volume_osd_hide_for_bar(self);
+   winpreview_left_button_release();
+ 
+@@ -4618,6 +4736,7 @@
+ 
+   priv = bar_get_instance_private(BAR(self));
+   bar_clear_outline_gap(self, NULL);
++  taskbar_overflow_close_for_bar(self);
+   bartooltip_hide_for_bar(self);
+   bar_volume_osd_hide_for_bar(self);
+   if(priv->resize_active)
+@@ -4674,6 +4793,7 @@
+ 
+   priv = bar_get_instance_private(BAR(self));
+   bar_clear_outline_gap(self, NULL);
++  taskbar_overflow_close_for_bar(self);
+   bartooltip_hide_for_bar(self);
+   bar_volume_osd_hide_for_bar(self);
+   if(priv->resize_active)
+@@ -4810,6 +4930,7 @@
+     gtk_orientable_set_orientation(GTK_ORIENTABLE(priv->box),
+         (dir==GTK_POS_TOP || dir==GTK_POS_BOTTOM)?
+         GTK_ORIENTATION_HORIZONTAL:GTK_ORIENTATION_VERTICAL);
++    bar_sync_revealer_transition(self, dir);
+     priv->dir = dir;
+     trigger_emit("bar-direction");
+   }
+@@ -5520,7 +5641,13 @@
+ 
+   gtk_widget_style_get(toplevel, "direction", &toplevel_dir, NULL);
+   if(!IS_BAR(toplevel))
++  {
++    gint ov_edge = GPOINTER_TO_INT(
++        g_object_get_data(G_OBJECT(toplevel), "kanso-overflow-edge"));
++    if(ov_edge > 0)
++      return ov_edge - 1;
+     return toplevel_dir;
++  }
+ 
+   priv = bar_get_instance_private(BAR(toplevel));
+   if(priv->overrides & BAR_OVERRIDE_EDGE)
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -146,6 +146,12 @@
+ void bar_set_locked ( GtkWidget *self, gboolean locked );
+ void bar_set_locked_all ( gboolean locked );
+ gint bar_get_edge ( GtkWidget *self );
++gint bar_get_length_px ( GtkWidget *self );
++gint bar_get_target_thickness_px ( GtkWidget *self );
++gint bar_get_inner_thickness_px ( GtkWidget *self );
++GtkWidget *bar_get_box ( GtkWidget *self );
++GtkWidget *bar_get_ebox ( GtkWidget *self );
++gboolean bar_is_floating ( GtkWidget *self );
+ gboolean bar_is_busy ( GtkWidget *self );
+ gboolean bar_is_resizing ( GtkWidget *self );
+ guint64 bar_get_geometry_gen ( GtkWidget *self );
+diff --git a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -425,7 +425,7 @@
+   g_return_if_fail(ctx && IS_FLOW_GRID(ctx->self));
+   priv = flow_grid_get_instance_private(FLOW_GRID(ctx->self));
+ 
+-  if(!g_list_find(priv->children, widget))
++  if(widget != priv->overflow_widget && !g_list_find(priv->children, widget))
+   {
+     gtk_container_remove(GTK_CONTAINER(priv->grid), widget);
+     ctx->changed = TRUE;
+@@ -490,6 +490,8 @@
+     priv->top_child = NULL;
+   if(priv->anim_items)
+     g_hash_table_remove(priv->anim_items, child);
++  if(priv->overflow_remove_cb)
++    priv->overflow_remove_cb(self, child, priv->overflow_data);
+   priv->children = g_list_remove(priv->children, child);
+   g_object_unref(child);
+   flow_grid_invalidate(self);
+@@ -535,9 +537,9 @@
+ {
+   FlowGridPrivate *priv;
+   FlowGridPruneCtx prune_ctx;
+-  GList *iter;
+-  gint count, i, dim, axis_cols;
+-  gboolean grid_changed = FALSE;
++  GList *iter, *active_items = NULL, *overflow_items = NULL, *detached_ov = NULL;
++  gint count, i, dim, axis_cols, vis_limit, total_slots;
++  gboolean grid_changed = FALSE, show_ov = FALSE;
+ 
+   g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+@@ -562,43 +564,137 @@
+   {
+     flow_item_update(iter->data);
+     if(flow_item_get_active(iter->data))
++    {
++      active_items = g_list_prepend(active_items, iter->data);
+       count++;
++    }
+   }
++  active_items = g_list_reverse(active_items);
++
++  vis_limit = count;
++  if(priv->overflow_prepare_cb)
++  {
++    gint lim = priv->overflow_prepare_cb(self, active_items,
++        priv->live_ov_thickness, priv->live_ov_inner_thick,
++        priv->overflow_data);
++    if(lim >= 0 && lim < count)
++      vis_limit = lim;
++  }
++  show_ov = (priv->overflow_widget != NULL && vis_limit < count);
++  total_slots = vis_limit + (show_ov ? 1 : 0);
+ 
+   axis_cols = (priv->primary_axis == FLOW_GRID_AXIS_COLS ||
+      (priv->primary_axis == FLOW_GRID_AXIS_DEFAULT && priv->rows>0));
+ 
+   if(axis_cols)
+-    dim = priv->rows>0? priv->rows : (count/priv->cols) + !!(count%priv->cols);
++    dim = priv->rows>0? priv->rows :
++        (total_slots/priv->cols) + !!(total_slots%priv->cols);
+   else
+-    dim = priv->cols>0? priv->cols : (count/priv->rows) + !!(count%priv->rows);
++    dim = priv->cols>0? priv->cols :
++        (total_slots/priv->rows) + !!(total_slots%priv->rows);
++  if(dim < 1)
++    dim = 1;
+ 
+   i = 0;
+   for(iter=priv->children; iter; iter=g_list_next(iter))
+-    if(flow_item_get_active(iter->data))
++  {
++    GtkWidget *child = GTK_WIDGET(iter->data);
++    if(flow_item_get_active(child))
++    {
++      if(i < vis_limit)
++      {
++        GtkWidget *cur_parent = gtk_widget_get_parent(child);
++        if(cur_parent && cur_parent != priv->grid)
++        {
++          g_object_ref(child);
++          gtk_container_remove(GTK_CONTAINER(cur_parent), child);
++          if(priv->overflow_restore_cb)
++            priv->overflow_restore_cb(self, child, priv->overflow_data);
++          flow_grid_child_position(GTK_GRID(priv->grid), child,
++              axis_cols? i/dim : i%dim, axis_cols? i%dim : i/dim);
++          g_object_unref(child);
++          grid_changed = TRUE;
++        }
++        else if(flow_grid_child_position(GTK_GRID(priv->grid), child,
++            axis_cols? i/dim : i%dim, axis_cols? i%dim : i/dim))
++          grid_changed = TRUE;
++        i++;
++      }
++      else
++      {
++        if(gtk_widget_get_parent(child) == priv->grid)
++        {
++          if(taskbar_drag_should_cancel_on_remove(priv->drag_active,
++                priv->drag_src, child))
++            flow_grid_drag_cancel(self);
++          else if(!priv->drag_active && priv->press_child == child)
++          {
++            priv->press_child = NULL;
++            priv->press_src = NULL;
++          }
++          if(priv->top_child == child)
++            priv->top_child = NULL;
++          if(priv->anim_items)
++            g_hash_table_remove(priv->anim_items, child);
++          g_object_ref(child);
++          gtk_container_remove(GTK_CONTAINER(priv->grid), child);
++          detached_ov = g_list_prepend(detached_ov, child);
++          grid_changed = TRUE;
++        }
++        overflow_items = g_list_prepend(overflow_items, child);
++      }
++    }
++    else
++    {
++      if(gtk_widget_get_parent(child) == priv->grid)
++      {
++        if(taskbar_drag_should_cancel_on_remove(priv->drag_active,
++              priv->drag_src, child))
++          flow_grid_drag_cancel(self);
++        else if(!priv->drag_active && priv->press_child == child)
++        {
++          priv->press_child = NULL;
++          priv->press_src = NULL;
++        }
++        if(priv->top_child == child)
++          priv->top_child = NULL;
++        if(priv->anim_items)
++          g_hash_table_remove(priv->anim_items, child);
++        gtk_container_remove(GTK_CONTAINER(priv->grid), child);
++        grid_changed = TRUE;
++      }
++      else if(priv->overflow_remove_cb)
++        priv->overflow_remove_cb(self, child, priv->overflow_data);
++    }
++  }
++
++  if(priv->overflow_widget)
++  {
++    if(show_ov)
+     {
+-      if(flow_grid_child_position(GTK_GRID(priv->grid), iter->data,
++      if(flow_grid_child_position(GTK_GRID(priv->grid), priv->overflow_widget,
+           axis_cols? i/dim : i%dim, axis_cols? i%dim : i/dim))
+         grid_changed = TRUE;
++      gtk_widget_show(priv->overflow_widget);
+       i++;
+     }
+-    else if(gtk_widget_get_parent(iter->data) == priv->grid)
++    else if(gtk_widget_get_parent(priv->overflow_widget) == priv->grid)
+     {
+-      if(taskbar_drag_should_cancel_on_remove(priv->drag_active,
+-            priv->drag_src, iter->data))
+-        flow_grid_drag_cancel(self);
+-      else if(!priv->drag_active && priv->press_child == iter->data)
+-      {
+-        priv->press_child = NULL;
+-        priv->press_src = NULL;
+-      }
+-      if(priv->top_child == iter->data)
+-        priv->top_child = NULL;
+-      if(priv->anim_items)
+-        g_hash_table_remove(priv->anim_items, iter->data);
+-      gtk_container_remove(GTK_CONTAINER(priv->grid), iter->data);
++      g_object_ref(priv->overflow_widget);
++      gtk_container_remove(GTK_CONTAINER(priv->grid), priv->overflow_widget);
++      gtk_widget_hide(priv->overflow_widget);
++      g_object_unref(priv->overflow_widget);
+       grid_changed = TRUE;
+     }
++  }
++
++  overflow_items = g_list_reverse(overflow_items);
++  if(priv->overflow_sync_cb)
++    priv->overflow_sync_cb(self, overflow_items, priv->overflow_data);
++
++  g_list_free_full(detached_ov, g_object_unref);
++  g_list_free(overflow_items);
++  g_list_free(active_items);
+ 
+   for(;i<dim; i++)
+   {
+@@ -620,6 +716,37 @@
+   return TRUE;
+ }
+ 
++void flow_grid_set_overflow_handler ( GtkWidget *self,
++    GtkWidget *overflow_widget,
++    gint (*prepare_cb)( GtkWidget *, GList *, gint, gint, gpointer ),
++    void (*sync_cb)( GtkWidget *, GList *, gpointer ),
++    void (*restore_cb)( GtkWidget *, GtkWidget *, gpointer ),
++    void (*remove_cb)( GtkWidget *, GtkWidget *, gpointer ),
++    gpointer data )
++{
++  FlowGridPrivate *priv;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  priv->overflow_widget = overflow_widget;
++  priv->overflow_prepare_cb = prepare_cb;
++  priv->overflow_sync_cb = sync_cb;
++  priv->overflow_restore_cb = restore_cb;
++  priv->overflow_remove_cb = remove_cb;
++  priv->overflow_data = data;
++}
++
++void flow_grid_set_live_overflow_metrics ( GtkWidget *self,
++    gint live_thickness, gint live_inner_thick )
++{
++  FlowGridPrivate *priv;
++
++  g_return_if_fail(IS_FLOW_GRID(self));
++  priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  priv->live_ov_thickness = live_thickness;
++  priv->live_ov_inner_thick = live_inner_thick;
++}
++
+ guint flow_grid_n_children ( GtkWidget *self )
+ {
+   FlowGridPrivate *priv;
+@@ -1733,6 +1860,7 @@
+ 
+   child = g_object_get_data(G_OBJECT(src), "flow-item-child");
+   if(!child || !flow_grid_child_is_visible(child) ||
++      gtk_widget_get_parent(child) != priv->grid ||
+       flow_grid_n_children(self) <
+         (guint)taskbar_drag_min_slot_count(priv->allow_single_drag))
+     return FALSE;
+@@ -1785,8 +1913,15 @@
+     gdouble dx = gx - priv->press_x;
+     gdouble dy = gy - priv->press_y;
+     gint mode;
++    guint grid_visible = 0;
++    GList *giter;
++
++    for(giter = priv->children; giter; giter = g_list_next(giter))
++      if(flow_grid_child_is_visible(giter->data) &&
++          gtk_widget_get_parent(giter->data) == priv->grid)
++        grid_visible++;
+ 
+-    if(!flow_grid_motion_can_start_drag(flow_grid_n_children(self)))
++    if(!flow_grid_motion_can_start_drag(grid_visible))
+       return FALSE;
+ 
+     mode = flow_grid_peek_drag_mode(self);
+diff --git a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+--- a/src/gui/flowgrid.h
++++ b/src/gui/flowgrid.h
+@@ -76,6 +76,18 @@
+   GtkWidget *top_child;
+   guint anim_tick_id;
+   gint64 anim_last_time;
++  GtkWidget *overflow_widget;
++  gint live_ov_thickness;
++  gint live_ov_inner_thick;
++  gint (*overflow_prepare_cb)( GtkWidget *self, GList *active_items,
++      gint live_thickness, gint live_inner_thick, gpointer data );
++  void (*overflow_sync_cb)( GtkWidget *self, GList *overflow_items,
++      gpointer data );
++  void (*overflow_restore_cb)( GtkWidget *self, GtkWidget *child,
++      gpointer data );
++  void (*overflow_remove_cb)( GtkWidget *self, GtkWidget *child,
++      gpointer data );
++  gpointer overflow_data;
+ };
+ 
+ GType flow_grid_get_type ( void );
+@@ -104,5 +116,14 @@
+ void flow_grid_children_order ( GtkWidget *self, GtkWidget *ref,
+     GtkWidget *child, gboolean after );
+ void flow_grid_set_children_order ( GtkWidget *self, GList *ordered );
++void flow_grid_set_overflow_handler ( GtkWidget *self,
++    GtkWidget *overflow_widget,
++    gint (*prepare_cb)( GtkWidget *, GList *, gint, gint, gpointer ),
++    void (*sync_cb)( GtkWidget *, GList *, gpointer ),
++    void (*restore_cb)( GtkWidget *, GtkWidget *, gpointer ),
++    void (*remove_cb)( GtkWidget *, GtkWidget *, gpointer ),
++    gpointer data );
++void flow_grid_set_live_overflow_metrics ( GtkWidget *self,
++    gint live_thickness, gint live_inner_thick );
+ 
+ #endif
+diff --git a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+--- a/src/gui/taskbaritem.c
++++ b/src/gui/taskbaritem.c
+@@ -10,6 +10,7 @@
+ #include "gui/flowgrid.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbaroverflow.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/winpreview.h"
+@@ -57,6 +58,7 @@
+     {
+       winpreview_dismiss_for_click(base_widget_get_child(self));
+       app_info_launch_app(priv->pin_appid, priv->pin_desktop_id, FALSE);
++      taskbar_overflow_close_all_animated();
+       return TRUE;
+     }
+     if(slot == 3 && base_widget_check_action_slot(shell, slot))
+@@ -82,6 +84,7 @@
+         priv->win->appid : wintree_appid_map_lookup(priv->win->title);
+     winpreview_dismiss_for_click(base_widget_get_child(self));
+     app_info_launch_app(appid, NULL, TRUE);
++    taskbar_overflow_close_all_animated();
+     return TRUE;
+   }
+ 
+@@ -107,6 +110,9 @@
+   vm_run_action(action, self, ev, priv->win, NULL,
+       base_widget_get_store(priv->taskbar), NULL);
+ 
++  if(slot == 1 || slot == 2)
++    taskbar_overflow_close_all_animated();
++
+   return TRUE;
+ }
+ 
+@@ -338,6 +344,8 @@
+   }
+   if(!gtk_widget_get_ancestor(button, GTK_TYPE_WINDOW))
+     return;
++  if(taskbar_overflow_widget_is_in_popover(button))
++    return;
+ 
+   gtk_style_context_get_margin(gtk_widget_get_style_context(button),
+       gtk_widget_get_state_flags(button), &margin);
+diff --git a/src/gui/taskbarmenu.c b/src/gui/taskbarmenu.c
+--- a/src/gui/taskbarmenu.c
++++ b/src/gui/taskbarmenu.c
+@@ -15,6 +15,7 @@
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
+ #include "gui/taskbarmenu.h"
++#include "gui/taskbaroverflow.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+@@ -85,6 +86,7 @@
+   {
+     wintree_focus(uid);
+     taskbar_menu_wl_flush();
++    taskbar_overflow_close_all_animated();
+   }
+ }
+ 
+@@ -95,6 +97,7 @@
+   if(!ctx)
+     return;
+   app_info_launch_app(ctx->appid, ctx->desktop_id, ctx->new_window);
++  taskbar_overflow_close_all_animated();
+ }
+ 
+ static void taskbar_menu_pin_cb ( GtkMenuItem *item, gpointer data )
+diff --git a/src/gui/taskbaroverflow.c b/src/gui/taskbaroverflow.c
+--- /dev/null
++++ b/src/gui/taskbaroverflow.c
+@@ -0,0 +1,1837 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Extruded Taskbar Overflow Button & Docked Popover for sfwbar.
++ *
++ * Keeps trailing/system bar widgets (tray, audio, language, clock,
++ * notifications, show desktop) strictly on screen by computing the exact
++ * available taskbar budget and moving excess TaskbarPopup/TaskbarItem widgets
++ * into a compact '⋯' trigger that extrudes a .kanso-extruded popover flush
++ * against the taskbar seam (with continuous Wayfire pre-panel Acrylic blur,
++ * live Cairo outline cutout, and transparent click-outside backdrop).
++ */
++
++#include <string.h>
++#include <cairo.h>
++#include <gtk-layer-shell.h>
++#include "window.h"
++#include "gui/bar.h"
++#include "gui/bar-resize.h"
++#include "gui/bartooltip.h"
++#include "gui/basewidget.h"
++#include "gui/css.h"
++#include "gui/extrude.h"
++#include "gui/flowgrid.h"
++#include "gui/flowitem.h"
++#include "gui/label.h"
++#include "gui/scaleimage.h"
++#include "gui/taskbaritem.h"
++#include "gui/taskbaroverflow.h"
++#include "gui/taskbar-overflow-math.h"
++#include "gui/taskbarpopup.h"
++#include "gui/taskbarshell.h"
++#include "gui/winpreview.h"
++
++#define TASKBAR_OVERFLOW_FLOATING_GAP_PX 6
++
++struct _TaskbarOverflow {
++  GtkWidget *shell;       /* weak ref to owning TaskbarShell */
++  GtkWidget *bar;         /* weak ref to enclosing Bar */
++  GtkWidget *layout_grid; /* weak ref to parent GtkGrid (grid#layout) */
++  gulong layout_alloc_hid;
++
++  GtkWidget *btn;         /* compact '⋯' GtkButton placed in FlowGrid */
++  GtkWidget *btn_icon;    /* ScaleImage inside ov->btn */
++  gboolean btn_press_armed;
++
++  GtkWidget *win;         /* layer-shell popover window (kanso-extruded-overflow) */
++  GtkWidget *box;         /* .kanso-extruded container */
++  GtkWidget *scroll;      /* GtkScrolledWindow */
++  GtkWidget *grid;        /* GtkGrid holding overflowed FlowItems */
++  GtkWidget *backdrop;    /* transparent click-outside backdrop */
++
++  gboolean open;
++  gboolean use_layer_shell;
++  gint edge;
++  gboolean floating;
++  gint overflow_count;
++  gint last_avail_px;
++  gint last_inner_thick;
++  gint last_vis_count;
++  gint last_total_count;
++  gint last_btn_span;
++  gint last_btn_icon_px;
++  gint pop_axis_margin;
++  gint pop_cross_margin;
++  gint pop_est_w;
++  gint pop_est_h;
++  gint mon_w;
++  gint mon_h;
++  gint bar_mon_x;
++  gint bar_mon_y;
++  gint bar_mon_w;
++  gint bar_mon_h;
++  guint recompute_idle;
++};
++
++static GList *overflow_instances;
++static GtkCssProvider *overflow_css_provider;
++
++static void taskbar_overflow_position_and_update ( TaskbarOverflow *ov,
++    gboolean animate_open );
++static void taskbar_overflow_update_backdrop_cutout ( TaskbarOverflow *ov );
++static void taskbar_overflow_update_bar_gap ( TaskbarOverflow *ov,
++    gint alloc_w, gint alloc_h );
++
++static void taskbar_overflow_ensure_css ( GtkWidget *widget )
++{
++  GdkScreen *screen;
++
++  if(overflow_css_provider || !widget)
++    return;
++  screen = gtk_widget_get_screen(widget);
++  if(!screen)
++    return;
++
++  overflow_css_provider = gtk_css_provider_new();
++  gtk_css_provider_load_from_data(overflow_css_provider,
++      "button#taskbar_overflow_btn {\n"
++      "  background-color: transparent;\n"
++      "  background-image: none;\n"
++      "  border: 1px solid transparent;\n"
++      "  border-radius: 8px;\n"
++      "  box-shadow: none;\n"
++      "  outline-style: none;\n"
++      "  min-width: 0px;\n"
++      "  min-height: 0px;\n"
++      "  padding: 2px;\n"
++      "  margin: 1px;\n"
++      "  color: @kanso_fg;\n"
++      "  transition: background-color 120ms ease-out, border-color 120ms ease-out;\n"
++      "}\n"
++      "button#taskbar_overflow_btn image {\n"
++      "  min-width: 16px;\n"
++      "  min-height: 16px;\n"
++      "  padding: 0px;\n"
++      "  margin: 0px;\n"
++      "  -ScaleImage-symbolic: true;\n"
++      "  -GtkWidget-halign: center;\n"
++      "  -GtkWidget-valign: center;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-bottom:hover {\n"
++      "  background-color: @kanso_subtle_hover;\n"
++      "  border-color: @kanso_subtle_border;\n"
++      "  box-shadow: inset 0 -2px 0 @kanso_border_hi;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-top:hover {\n"
++      "  background-color: @kanso_subtle_hover;\n"
++      "  border-color: @kanso_subtle_border;\n"
++      "  box-shadow: inset 0 2px 0 @kanso_border_hi;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-left:hover {\n"
++      "  background-color: @kanso_subtle_hover;\n"
++      "  border-color: @kanso_subtle_border;\n"
++      "  box-shadow: inset 2px 0 0 @kanso_border_hi;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-right:hover {\n"
++      "  background-color: @kanso_subtle_hover;\n"
++      "  border-color: @kanso_subtle_border;\n"
++      "  box-shadow: inset -2px 0 0 @kanso_border_hi;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-bottom.active,\n"
++      "button#taskbar_overflow_btn.ov-edge-bottom:active {\n"
++      "  background-color: @kanso_hover;\n"
++      "  border-color: @kanso_border;\n"
++      "  box-shadow: inset 0 -2px 0 @kanso_bar_indicator;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-top.active,\n"
++      "button#taskbar_overflow_btn.ov-edge-top:active {\n"
++      "  background-color: @kanso_hover;\n"
++      "  border-color: @kanso_border;\n"
++      "  box-shadow: inset 0 2px 0 @kanso_bar_indicator;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-left.active,\n"
++      "button#taskbar_overflow_btn.ov-edge-left:active {\n"
++      "  background-color: @kanso_hover;\n"
++      "  border-color: @kanso_border;\n"
++      "  box-shadow: inset 2px 0 0 @kanso_bar_indicator;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.ov-edge-right.active,\n"
++      "button#taskbar_overflow_btn.ov-edge-right:active {\n"
++      "  background-color: @kanso_hover;\n"
++      "  border-color: @kanso_border;\n"
++      "  box-shadow: inset -2px 0 0 @kanso_bar_indicator;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.has-focused:not(.active):not(:hover) {\n"
++      "  background-color: @kanso_subtle_hover;\n"
++      "  border-color: @kanso_subtle_border;\n"
++      "}\n"
++      "button#taskbar_overflow_btn.urgent {\n"
++      "  background-color: @kanso_urgent_subtle;\n"
++      "  border-color: @kanso_urgent_edge;\n"
++      "}\n"
++      "window#taskbar_overflow,\n"
++      "window#taskbar_overflow_backdrop {\n"
++      "  background-color: transparent;\n"
++      "  background-image: none;\n"
++      "  border: none;\n"
++      "  border-radius: 0px;\n"
++      "  box-shadow: none;\n"
++      "  margin: 0px;\n"
++      "  padding: 0px;\n"
++      "  min-width: 0px;\n"
++      "  min-height: 0px;\n"
++      "}\n"
++      "box#taskbar_overflow_box {\n"
++      "  padding: 6px;\n"
++      "}\n"
++      "box#taskbar_overflow_box:not(.kanso-extruded) {\n"
++      "  background-color: @kanso_bg_popover;\n"
++      "  border: 1px solid @kanso_shell_outline;\n"
++      "  border-radius: 10px;\n"
++      "  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n"
++      "}\n"
++      "scrolledwindow#taskbar_overflow_scroll,\n"
++      "scrolledwindow#taskbar_overflow_scroll viewport,\n"
++      "grid#taskbar_overflow_grid {\n"
++      "  background-color: transparent;\n"
++      "  background-image: none;\n"
++      "  border: none;\n"
++      "  box-shadow: none;\n"
++      "}\n"
++      "window#taskbar_overflow button#taskbar_item,\n"
++      "window#taskbar_overflow button#taskbar_popup {\n"
++      "  padding: 4px;\n"
++      "  margin: 0px;\n"
++      "  border-radius: 8px;\n"
++      "  -GtkWidget-halign: fill;\n"
++      "  -GtkWidget-valign: fill;\n"
++      "  -GtkWidget-hexpand: false;\n"
++      "  -GtkWidget-vexpand: false;\n"
++      "}\n"
++      "window#taskbar_overflow.ov-icons-only button#taskbar_item image,\n"
++      "window#taskbar_overflow.ov-icons-only button#taskbar_popup image {\n"
++      "  min-width: 28px;\n"
++      "  min-height: 28px;\n"
++      "}\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_item,\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_popup {\n"
++      "  min-width: 200px;\n"
++      "  min-height: 32px;\n"
++      "  padding: 6px 10px;\n"
++      "}\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_item grid,\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_popup grid {\n"
++      "  -GtkWidget-halign: start;\n"
++      "}\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_item image,\n"
++      "window#taskbar_overflow.ov-labels button#taskbar_popup image {\n"
++      "  min-width: 18px;\n"
++      "  min-height: 18px;\n"
++      "  margin-right: 8px;\n"
++      "}\n",
++      -1, NULL);
++  gtk_style_context_add_provider_for_screen(screen,
++      GTK_STYLE_PROVIDER(overflow_css_provider),
++      GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++}
++
++static GtkWidget *taskbar_overflow_child_button ( GtkWidget *child )
++{
++  GtkWidget *inner;
++
++  if(!child || !GTK_IS_WIDGET(child))
++    return NULL;
++  inner = IS_BASE_WIDGET(child) ? base_widget_get_child(child) : child;
++  if(inner && GTK_IS_BUTTON(inner))
++    return inner;
++  return NULL;
++}
++
++static void taskbar_overflow_clear_scale_live ( GtkWidget *w, gpointer data )
++{
++  (void)data;
++  if(!w)
++    return;
++  if(IS_SCALE_IMAGE(w))
++  {
++    scale_image_set_live_size(w, 0, 0);
++    return;
++  }
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), taskbar_overflow_clear_scale_live,
++        NULL);
++}
++
++static void taskbar_overflow_set_scale_live ( GtkWidget *w, gpointer data )
++{
++  gint px = GPOINTER_TO_INT(data);
++
++  if(!w)
++    return;
++  if(IS_SCALE_IMAGE(w))
++  {
++    scale_image_set_live_size(w, px, px);
++    return;
++  }
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), taskbar_overflow_set_scale_live,
++        data);
++}
++
++static void taskbar_overflow_update_btn_edge_classes ( TaskbarOverflow *ov,
++    gint edge )
++{
++  if(!ov || !ov->btn)
++    return;
++  css_set_class(ov->btn, "ov-edge-bottom", edge == GTK_POS_BOTTOM);
++  css_set_class(ov->btn, "ov-edge-top", edge == GTK_POS_TOP);
++  css_set_class(ov->btn, "ov-edge-left", edge == GTK_POS_LEFT);
++  css_set_class(ov->btn, "ov-edge-right", edge == GTK_POS_RIGHT);
++}
++
++static void taskbar_overflow_sync_btn_metrics ( TaskbarOverflow *ov,
++    gint bar_thickness, gint bar_inner_thick, gboolean vertical )
++{
++  BarResizeMetrics m;
++  gint btn_span, icon_px, want_w, want_h;
++
++  if(!ov || !ov->btn)
++    return;
++
++  bar_resize_compute_metrics(bar_thickness > 0 ? bar_thickness : 48, &m);
++  btn_span = taskbar_overflow_button_span_px(
++      bar_inner_thick > 0 ? bar_inner_thick : m.thickness);
++  icon_px = taskbar_overflow_button_icon_px(m.icon_px);
++
++  if(vertical)
++  {
++    gtk_widget_set_hexpand(ov->btn, TRUE);
++    gtk_widget_set_vexpand(ov->btn, FALSE);
++    want_w = -1;
++    want_h = btn_span;
++  }
++  else
++  {
++    gtk_widget_set_hexpand(ov->btn, FALSE);
++    gtk_widget_set_vexpand(ov->btn, TRUE);
++    want_w = btn_span;
++    want_h = -1;
++  }
++
++  ov->last_btn_span = btn_span;
++  ov->last_btn_icon_px = icon_px;
++  {
++    gint cw = -1, ch = -1;
++    gtk_widget_get_size_request(ov->btn, &cw, &ch);
++    if(cw != want_w || ch != want_h)
++      gtk_widget_set_size_request(ov->btn, want_w, want_h);
++  }
++  if(ov->btn_icon)
++    scale_image_set_live_size(ov->btn_icon, icon_px, icon_px);
++}
++
++static gint taskbar_overflow_css_axis_extras ( GtkWidget *w, gboolean vertical,
++    gboolean include_margin )
++{
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GtkBorder margin = { 0, 0, 0, 0 };
++  GtkBorder border = { 0, 0, 0, 0 };
++  GtkBorder padding = { 0, 0, 0, 0 };
++  gint sum = 0;
++
++  if(!w || !GTK_IS_WIDGET(w))
++    return 0;
++
++  ctx = gtk_widget_get_style_context(w);
++  state = gtk_style_context_get_state(ctx);
++  if(include_margin)
++    gtk_style_context_get_margin(ctx, state, &margin);
++  gtk_style_context_get_border(ctx, state, &border);
++  gtk_style_context_get_padding(ctx, state, &padding);
++
++  if(vertical)
++    sum = margin.top + margin.bottom + border.top + border.bottom +
++        padding.top + padding.bottom;
++  else
++    sum = margin.left + margin.right + border.left + border.right +
++        padding.left + padding.right;
++  return MAX(0, sum);
++}
++
++static gboolean taskbar_overflow_widget_is_spacer ( GtkWidget *sib,
++    gboolean vertical )
++{
++  GtkWidget *inner;
++  gboolean expands;
++
++  if(!sib || !GTK_IS_WIDGET(sib))
++    return FALSE;
++
++  expands = vertical ?
++      gtk_widget_get_vexpand(sib) : gtk_widget_get_hexpand(sib);
++  inner = IS_BASE_WIDGET(sib) ? base_widget_get_child(sib) : sib;
++  if(!expands && inner)
++    expands = vertical ?
++        gtk_widget_get_vexpand(inner) : gtk_widget_get_hexpand(inner);
++  if(!expands)
++    return FALSE;
++
++  if(inner && GTK_IS_LABEL(inner))
++  {
++    const gchar *txt = gtk_label_get_text(GTK_LABEL(inner));
++    return (!txt || !*txt);
++  }
++  return FALSE;
++}
++
++static gint taskbar_overflow_compute_avail_px ( TaskbarOverflow *ov,
++    gboolean vertical )
++{
++  GtkWidget *bar, *ebox, *bar_box, *layout_grid, *box_ancestor;
++  GList *children, *iter;
++  gint total_len, avail, layout_spacing = 0, vis_siblings = 0;
++
++  if(!ov || !ov->shell)
++    return -1;
++
++  bar = gtk_widget_get_ancestor(ov->shell, BAR_TYPE);
++  if(!bar || !IS_BAR(bar))
++    return -1;
++  if(!gtk_widget_get_realized(bar))
++    return -1;
++
++  total_len = bar_get_length_px(bar);
++  if(total_len <= 1)
++    return -1;
++
++  avail = total_len;
++  avail -= taskbar_overflow_css_axis_extras(bar, vertical, FALSE);
++  if( (ebox = bar_get_ebox(bar)) )
++    avail -= taskbar_overflow_css_axis_extras(ebox, vertical, TRUE);
++
++  bar_box = bar_get_box(bar);
++  layout_grid = gtk_widget_get_parent(ov->shell);
++  if(!layout_grid || !GTK_IS_CONTAINER(layout_grid))
++    return -1;
++
++  /* Subtract other top-level bar boxes (center/end) inside priv->box. */
++  if(bar_box && GTK_IS_CONTAINER(bar_box))
++  {
++    avail -= taskbar_overflow_css_axis_extras(bar_box, vertical, TRUE);
++    box_ancestor = layout_grid;
++    while(box_ancestor && gtk_widget_get_parent(box_ancestor) != bar_box)
++      box_ancestor = gtk_widget_get_parent(box_ancestor);
++
++    children = gtk_container_get_children(GTK_CONTAINER(bar_box));
++    for(iter = children; iter; iter = g_list_next(iter))
++    {
++      GtkWidget *sib = GTK_WIDGET(iter->data);
++      gint s_min = 0, s_nat = 0;
++      if(sib == box_ancestor || !gtk_widget_get_visible(sib))
++        continue;
++      if(vertical)
++        gtk_widget_get_preferred_height(sib, &s_min, &s_nat);
++      else
++        gtk_widget_get_preferred_width(sib, &s_min, &s_nat);
++      avail -= MAX(s_min, s_nat);
++    }
++    g_list_free(children);
++    if(box_ancestor && box_ancestor != layout_grid)
++      avail -= taskbar_overflow_css_axis_extras(box_ancestor, vertical, TRUE);
++  }
++
++  avail -= taskbar_overflow_css_axis_extras(layout_grid, vertical, TRUE);
++  if(GTK_IS_GRID(layout_grid))
++    layout_spacing = vertical ?
++        (gint)gtk_grid_get_row_spacing(GTK_GRID(layout_grid)) :
++        (gint)gtk_grid_get_column_spacing(GTK_GRID(layout_grid));
++
++  children = gtk_container_get_children(GTK_CONTAINER(layout_grid));
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *sib = GTK_WIDGET(iter->data);
++    gint s_min = 0, s_nat = 0, take;
++
++    if(sib == ov->shell || !gtk_widget_get_visible(sib))
++      continue;
++
++    if(vertical)
++      gtk_widget_get_preferred_height(sib, &s_min, &s_nat);
++    else
++      gtk_widget_get_preferred_width(sib, &s_min, &s_nat);
++
++    if(taskbar_overflow_widget_is_spacer(sib, vertical))
++      take = s_min;
++    else
++      take = MAX(s_min, s_nat);
++
++    avail -= take;
++    vis_siblings++;
++  }
++  g_list_free(children);
++
++  if(layout_spacing > 0 && vis_siblings > 0)
++    avail -= layout_spacing * vis_siblings;
++
++  avail -= taskbar_overflow_css_axis_extras(ov->shell, vertical, TRUE);
++  return MAX(0, avail);
++}
++
++static gint taskbar_overflow_measure_item_span ( TaskbarOverflow *ov,
++    GtkWidget *child, gboolean vertical, gboolean labels,
++    gint bar_thickness, gint bar_inner_thick )
++{
++  GtkWidget *btn = taskbar_overflow_child_button(child);
++  GtkWidget *bar_grid = base_widget_get_child(ov->shell);
++
++  if(!labels)
++  {
++    BarResizeMetrics m;
++    GtkBorder margin = { 0, 0, 0, 0 };
++    gint cross_margin, axis_margin, sq_span, min_span;
++
++    if(btn)
++      gtk_style_context_get_margin(gtk_widget_get_style_context(btn),
++          gtk_widget_get_state_flags(btn), &margin);
++
++    if(vertical)
++    {
++      cross_margin = margin.left + margin.right;
++      axis_margin = margin.top + margin.bottom;
++    }
++    else
++    {
++      cross_margin = margin.top + margin.bottom;
++      axis_margin = margin.left + margin.right;
++    }
++
++    bar_resize_compute_metrics(bar_thickness > 0 ? bar_thickness : 48, &m);
++    sq_span = taskbar_overflow_square_item_span(
++        bar_inner_thick > 0 ? bar_inner_thick : m.thickness,
++        cross_margin, axis_margin);
++    min_span = m.icon_px + 2 * (m.compact_pad + 1) + axis_margin;
++    return MAX(sq_span, min_span);
++  }
++
++  /* Labels mode: measure real bar size when attached on bar and cache it per
++   * bar thickness so moving into the overflow list never oscillates. */
++  if(child && gtk_widget_get_parent(child) == bar_grid)
++  {
++    gint c_min = 0, c_nat = 0, span;
++    if(vertical)
++      gtk_widget_get_preferred_height(child, &c_min, &c_nat);
++    else
++      gtk_widget_get_preferred_width(child, &c_min, &c_nat);
++    span = MAX(24, MAX(c_min, c_nat));
++    g_object_set_data(G_OBJECT(child), "kanso-ov-bar-span",
++        GINT_TO_POINTER(span));
++    g_object_set_data(G_OBJECT(child), "kanso-ov-bar-thick",
++        GINT_TO_POINTER(bar_thickness));
++    return span;
++  }
++
++  if(child)
++  {
++    gint cached_thick = GPOINTER_TO_INT(
++        g_object_get_data(G_OBJECT(child), "kanso-ov-bar-thick"));
++    gint cached_span = GPOINTER_TO_INT(
++        g_object_get_data(G_OBJECT(child), "kanso-ov-bar-span"));
++    if(cached_span > 0 && cached_thick == bar_thickness)
++      return cached_span;
++
++    gint c_min = 0, c_nat = 0;
++    if(vertical)
++      gtk_widget_get_preferred_height(child, &c_min, &c_nat);
++    else
++      gtk_widget_get_preferred_width(child, &c_min, &c_nat);
++    return MAX(24, MAX(c_min, c_nat));
++  }
++
++  return MAX(24, bar_inner_thick);
++}
++
++static void taskbar_overflow_detach_layout ( TaskbarOverflow *ov )
++{
++  if(!ov)
++    return;
++  if(ov->layout_grid)
++  {
++    if(ov->layout_alloc_hid &&
++        g_signal_handler_is_connected(ov->layout_grid, ov->layout_alloc_hid))
++      g_signal_handler_disconnect(ov->layout_grid, ov->layout_alloc_hid);
++    g_object_remove_weak_pointer(G_OBJECT(ov->layout_grid),
++        (gpointer *)&ov->layout_grid);
++    ov->layout_grid = NULL;
++  }
++  ov->layout_alloc_hid = 0;
++  if(ov->bar)
++  {
++    g_object_remove_weak_pointer(G_OBJECT(ov->bar), (gpointer *)&ov->bar);
++    ov->bar = NULL;
++  }
++}
++
++static void taskbar_overflow_layout_alloc_cb ( GtkWidget *layout_grid,
++    GtkAllocation *alloc, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)layout_grid;
++  (void)alloc;
++  if(!ov || !ov->shell || flow_grid_is_dragging(ov->shell))
++    return;
++  taskbar_overflow_schedule_recompute(ov);
++}
++
++static void taskbar_overflow_ensure_watched ( TaskbarOverflow *ov )
++{
++  GtkWidget *bar, *layout_grid;
++
++  if(!ov || !ov->shell)
++    return;
++
++  bar = gtk_widget_get_ancestor(ov->shell, BAR_TYPE);
++  layout_grid = gtk_widget_get_parent(ov->shell);
++
++  if(bar != ov->bar || layout_grid != ov->layout_grid)
++  {
++    taskbar_overflow_detach_layout(ov);
++    if(bar && IS_BAR(bar))
++    {
++      ov->bar = bar;
++      g_object_add_weak_pointer(G_OBJECT(bar), (gpointer *)&ov->bar);
++    }
++    if(layout_grid && GTK_IS_WIDGET(layout_grid))
++    {
++      ov->layout_grid = layout_grid;
++      g_object_add_weak_pointer(G_OBJECT(layout_grid),
++          (gpointer *)&ov->layout_grid);
++      ov->layout_alloc_hid = g_signal_connect_after(layout_grid,
++          "size-allocate", G_CALLBACK(taskbar_overflow_layout_alloc_cb), ov);
++    }
++  }
++}
++
++/* ── Popover Window & Backdrop ────────────────────────────────────────────── */
++
++static gboolean taskbar_overflow_transparent_draw_cb ( GtkWidget *win,
++    cairo_t *cr, gpointer data )
++{
++  (void)win;
++  (void)data;
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++  return FALSE;
++}
++
++static gboolean taskbar_overflow_backdrop_draw_cb ( GtkWidget *win,
++    cairo_t *cr, gpointer data )
++{
++  (void)win;
++  (void)data;
++  cairo_save(cr);
++  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++  cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++  cairo_paint(cr);
++  cairo_restore(cr);
++  return TRUE;
++}
++
++static gboolean taskbar_overflow_backdrop_press_cb ( GtkWidget *backdrop,
++    GdkEventButton *ev, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)backdrop;
++  (void)ev;
++  if(!ov || !ov->open)
++    return FALSE;
++  if(ov->win && window_ref_check(ov->win))
++    return FALSE;
++  taskbar_overflow_close_animated(ov);
++  return TRUE;
++}
++
++static void taskbar_overflow_backdrop_alloc_cb ( GtkWidget *backdrop,
++    GtkAllocation *alloc, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)backdrop;
++  (void)alloc;
++  if(ov && ov->open)
++    taskbar_overflow_update_backdrop_cutout(ov);
++}
++
++static gboolean taskbar_overflow_win_key_press_cb ( GtkWidget *win,
++    GdkEventKey *ev, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)win;
++  if(!ov || !ev)
++    return FALSE;
++  if(ev->keyval == GDK_KEY_Escape)
++  {
++    taskbar_overflow_close_animated(ov);
++    return TRUE;
++  }
++  return FALSE;
++}
++
++static void taskbar_overflow_win_alloc_cb ( GtkWidget *win,
++    GtkAllocation *alloc, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)win;
++  if(!ov || !ov->open || !alloc)
++    return;
++  if(alloc->width > 1 && alloc->height > 1)
++  {
++    ov->pop_est_w = alloc->width;
++    ov->pop_est_h = alloc->height;
++    taskbar_overflow_update_bar_gap(ov, alloc->width, alloc->height);
++    taskbar_overflow_update_backdrop_cutout(ov);
++  }
++}
++
++static void taskbar_overflow_ensure_windows ( TaskbarOverflow *ov )
++{
++  GdkScreen *screen;
++  GdkVisual *visual;
++
++  if(!ov || ov->win)
++    return;
++
++  ov->use_layer_shell = gtk_layer_is_supported();
++
++  /* 1. Transparent click-outside backdrop */
++  ov->backdrop = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++  gtk_widget_set_name(ov->backdrop, "taskbar_overflow_backdrop");
++  gtk_window_set_decorated(GTK_WINDOW(ov->backdrop), FALSE);
++  gtk_window_set_resizable(GTK_WINDOW(ov->backdrop), FALSE);
++  gtk_window_set_skip_taskbar_hint(GTK_WINDOW(ov->backdrop), TRUE);
++  gtk_window_set_skip_pager_hint(GTK_WINDOW(ov->backdrop), TRUE);
++  gtk_window_set_accept_focus(GTK_WINDOW(ov->backdrop), FALSE);
++  gtk_widget_set_app_paintable(ov->backdrop, TRUE);
++  if( (screen = gtk_widget_get_screen(ov->backdrop)) &&
++      (visual = gdk_screen_get_rgba_visual(screen)) )
++    gtk_widget_set_visual(ov->backdrop, visual);
++  gtk_widget_add_events(ov->backdrop, GDK_BUTTON_PRESS_MASK);
++  g_signal_connect(ov->backdrop, "draw",
++      G_CALLBACK(taskbar_overflow_backdrop_draw_cb), ov);
++  g_signal_connect(ov->backdrop, "button-press-event",
++      G_CALLBACK(taskbar_overflow_backdrop_press_cb), ov);
++  g_signal_connect_after(ov->backdrop, "size-allocate",
++      G_CALLBACK(taskbar_overflow_backdrop_alloc_cb), ov);
++
++  if(ov->use_layer_shell)
++  {
++    gtk_layer_init_for_window(GTK_WINDOW(ov->backdrop));
++    gtk_layer_set_namespace(GTK_WINDOW(ov->backdrop), "kanso-overflow-backdrop");
++    gtk_layer_set_layer(GTK_WINDOW(ov->backdrop), GTK_LAYER_SHELL_LAYER_OVERLAY);
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(ov->backdrop), 0);
++#if GTK_LAYER_VER_MINOR > 5
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->backdrop),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->backdrop), FALSE);
++#endif
++    gtk_layer_set_anchor(GTK_WINDOW(ov->backdrop), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->backdrop), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->backdrop), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->backdrop), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++  }
++
++  /* 2. Extruded overflow popover window */
++  ov->win = gtk_window_new(ov->use_layer_shell ?
++      GTK_WINDOW_TOPLEVEL : GTK_WINDOW_POPUP);
++  gtk_widget_set_name(ov->win, "taskbar_overflow");
++  gtk_window_set_decorated(GTK_WINDOW(ov->win), FALSE);
++  gtk_window_set_resizable(GTK_WINDOW(ov->win), FALSE);
++  gtk_window_set_skip_taskbar_hint(GTK_WINDOW(ov->win), TRUE);
++  gtk_window_set_skip_pager_hint(GTK_WINDOW(ov->win), TRUE);
++  gtk_widget_set_app_paintable(ov->win, TRUE);
++  if( (screen = gtk_widget_get_screen(ov->win)) &&
++      (visual = gdk_screen_get_rgba_visual(screen)) )
++    gtk_widget_set_visual(ov->win, visual);
++  g_object_set_data(G_OBJECT(ov->win), "kanso-overflow-win",
++      GINT_TO_POINTER(1));
++
++  if(ov->use_layer_shell)
++  {
++    gtk_layer_init_for_window(GTK_WINDOW(ov->win));
++    gtk_layer_set_namespace(GTK_WINDOW(ov->win), "kanso-extruded-overflow");
++    gtk_layer_set_layer(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(ov->win), -1);
++#if GTK_LAYER_VER_MINOR > 5
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->win),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->win), FALSE);
++#endif
++  }
++
++  ov->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_name(ov->box, "taskbar_overflow_box");
++  gtk_container_add(GTK_CONTAINER(ov->win), ov->box);
++
++  ov->scroll = gtk_scrolled_window_new(NULL, NULL);
++  gtk_widget_set_name(ov->scroll, "taskbar_overflow_scroll");
++  gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(ov->scroll),
++      GTK_SHADOW_NONE);
++  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ov->scroll),
++      GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  gtk_scrolled_window_set_propagate_natural_width(
++      GTK_SCROLLED_WINDOW(ov->scroll), TRUE);
++  gtk_scrolled_window_set_propagate_natural_height(
++      GTK_SCROLLED_WINDOW(ov->scroll), TRUE);
++  gtk_box_pack_start(GTK_BOX(ov->box), ov->scroll, TRUE, TRUE, 0);
++
++  ov->grid = gtk_grid_new();
++  gtk_widget_set_name(ov->grid, "taskbar_overflow_grid");
++  gtk_grid_set_row_spacing(GTK_GRID(ov->grid), 2);
++  gtk_grid_set_column_spacing(GTK_GRID(ov->grid), 2);
++  gtk_container_add(GTK_CONTAINER(ov->scroll), ov->grid);
++
++  gtk_widget_show(ov->grid);
++  gtk_widget_show(ov->scroll);
++  gtk_widget_show(ov->box);
++
++  gtk_widget_add_events(ov->win, GDK_KEY_PRESS_MASK);
++  g_signal_connect(ov->win, "draw",
++      G_CALLBACK(taskbar_overflow_transparent_draw_cb), ov);
++  kanso_extrude_anim_attach_surface(ov->win, ov->box);
++  g_signal_connect(ov->win, "key-press-event",
++      G_CALLBACK(taskbar_overflow_win_key_press_cb), ov);
++  g_signal_connect_after(ov->win, "size-allocate",
++      G_CALLBACK(taskbar_overflow_win_alloc_cb), ov);
++
++  taskbar_overflow_ensure_css(ov->win);
++}
++
++static void taskbar_overflow_clear_bar_gap ( TaskbarOverflow *ov )
++{
++  if(!ov)
++    return;
++  if(ov->bar && IS_BAR(ov->bar) && ov->win)
++    bar_clear_outline_gap(ov->bar, ov->win);
++}
++
++static void taskbar_overflow_update_bar_gap ( TaskbarOverflow *ov,
++    gint alloc_w, gint alloc_h )
++{
++  gint span, start, end;
++  gboolean vertical;
++
++  if(!ov || !ov->open || !ov->win || !ov->bar || !IS_BAR(ov->bar))
++    return;
++  if(ov->floating || !ov->use_layer_shell)
++    return;
++
++  vertical = (ov->edge == GTK_POS_LEFT || ov->edge == GTK_POS_RIGHT);
++  span = vertical ?
++      ((alloc_h > 2) ? alloc_h : ov->pop_est_h) :
++      ((alloc_w > 2) ? alloc_w : ov->pop_est_w);
++  if(span <= 2)
++    return;
++
++  start = ov->pop_axis_margin - (vertical ? ov->bar_mon_y : ov->bar_mon_x);
++  end = start + span;
++  bar_set_outline_gap(ov->bar, ov->win, start, end);
++}
++
++static void taskbar_overflow_update_backdrop_cutout ( TaskbarOverflow *ov )
++{
++  gint bw, bh;
++  gint pop_mon_x = 0, pop_mon_y = 0, pw, ph;
++  cairo_region_t *reg;
++  cairo_rectangle_int_t full, r;
++  TaskbarOverflowRect cut;
++
++  if(!ov || !ov->backdrop || !ov->open)
++    return;
++
++  bw = gtk_widget_get_allocated_width(ov->backdrop);
++  bh = gtk_widget_get_allocated_height(ov->backdrop);
++  if(bw <= 1 || bh <= 1)
++    return;
++
++  pw = MAX(1, ov->win && gtk_widget_get_allocated_width(ov->win) > 1 ?
++      gtk_widget_get_allocated_width(ov->win) : ov->pop_est_w);
++  ph = MAX(1, ov->win && gtk_widget_get_allocated_height(ov->win) > 1 ?
++      gtk_widget_get_allocated_height(ov->win) : ov->pop_est_h);
++
++  switch(ov->edge)
++  {
++    case GTK_POS_TOP:
++      pop_mon_x = ov->pop_axis_margin;
++      pop_mon_y = ov->pop_cross_margin;
++      break;
++    case GTK_POS_LEFT:
++      pop_mon_x = ov->pop_cross_margin;
++      pop_mon_y = ov->pop_axis_margin;
++      break;
++    case GTK_POS_RIGHT:
++      pop_mon_x = MAX(0, ov->mon_w - ov->pop_cross_margin - pw);
++      pop_mon_y = ov->pop_axis_margin;
++      break;
++    default: /* GTK_POS_BOTTOM */
++      pop_mon_x = ov->pop_axis_margin;
++      pop_mon_y = MAX(0, ov->mon_h - ov->pop_cross_margin - ph);
++      break;
++  }
++
++  full.x = 0;
++  full.y = 0;
++  full.width = bw;
++  full.height = bh;
++  reg = cairo_region_create_rectangle(&full);
++
++  if(taskbar_overflow_cutout_in_backdrop(ov->edge, ov->mon_w, ov->mon_h,
++        bw, bh, pop_mon_x, pop_mon_y, pw, ph, &cut))
++  {
++    r.x = cut.x;
++    r.y = cut.y;
++    r.width = cut.w;
++    r.height = cut.h;
++    cairo_region_subtract_rectangle(reg, &r);
++  }
++
++  if(taskbar_overflow_cutout_in_backdrop(ov->edge, ov->mon_w, ov->mon_h,
++        bw, bh, ov->bar_mon_x, ov->bar_mon_y, ov->bar_mon_w, ov->bar_mon_h,
++        &cut))
++  {
++    r.x = cut.x;
++    r.y = cut.y;
++    r.width = cut.w;
++    r.height = cut.h;
++    cairo_region_subtract_rectangle(reg, &r);
++  }
++
++  gtk_widget_input_shape_combine_region(ov->backdrop, reg);
++  if(gtk_widget_get_window(ov->backdrop))
++    gdk_window_input_shape_combine_region(gtk_widget_get_window(ov->backdrop),
++        reg, 0, 0);
++  cairo_region_destroy(reg);
++}
++
++static void taskbar_overflow_close_finish ( TaskbarOverflow *ov )
++{
++  if(!ov)
++    return;
++  if(ov->win)
++  {
++    kanso_extrude_anim_cancel(ov->win);
++    if(ov->use_layer_shell)
++    {
++#if GTK_LAYER_VER_MINOR > 5
++      gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->win),
++          GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++      gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->win), FALSE);
++#endif
++    }
++  }
++  ov->open = FALSE;
++  if(ov->btn)
++    css_set_active_source(ov->btn, CSS_ACTIVE_SRC_POPUP, FALSE);
++  taskbar_overflow_clear_bar_gap(ov);
++  if(ov->win && gtk_widget_get_visible(ov->win))
++  {
++    window_collapse_popups(ov->win);
++    gtk_widget_hide(ov->win);
++  }
++  if(ov->backdrop && gtk_widget_get_visible(ov->backdrop))
++    gtk_widget_hide(ov->backdrop);
++  if(ov->win && ov->use_layer_shell)
++  {
++#if GTK_LAYER_VER_MINOR > 5
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->win),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->win), FALSE);
++#endif
++  }
++  if(ov->bar && IS_BAR(ov->bar) && ov->win)
++    window_unref(ov->win, ov->bar);
++}
++
++static void taskbar_overflow_close_done_cb ( GtkWidget *win, gboolean opened,
++    gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)win;
++  if(!opened && ov)
++    taskbar_overflow_close_finish(ov);
++}
++
++void taskbar_overflow_close_now ( TaskbarOverflow *ov )
++{
++  if(!ov)
++    return;
++  if(!ov->open && (!ov->win || !gtk_widget_get_visible(ov->win)))
++    return;
++  winpreview_hide_now();
++  taskbar_overflow_close_finish(ov);
++}
++
++void taskbar_overflow_close_animated ( TaskbarOverflow *ov )
++{
++  if(!ov || !ov->open)
++    return;
++  winpreview_hide_now();
++  if(ov->btn)
++    css_set_active_source(ov->btn, CSS_ACTIVE_SRC_POPUP, FALSE);
++  if(ov->backdrop && gtk_widget_get_visible(ov->backdrop))
++    gtk_widget_hide(ov->backdrop);
++  if(ov->win && ov->use_layer_shell)
++  {
++#if GTK_LAYER_VER_MINOR > 5
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->win),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++#else
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->win), FALSE);
++#endif
++  }
++  if(ov->win && gtk_widget_get_visible(ov->win) &&
++      gtk_widget_get_mapped(ov->win))
++  {
++    if(kanso_extrude_anim_is_closing(ov->win))
++      return;
++    kanso_extrude_anim_close(ov->win,
++        kanso_extrude_seam_from_pos(ov->edge),
++        taskbar_overflow_close_done_cb, ov);
++    return;
++  }
++  taskbar_overflow_close_finish(ov);
++}
++
++void taskbar_overflow_close_for_bar ( GtkWidget *bar )
++{
++  GList *iter;
++
++  if(!bar)
++    return;
++  for(iter = overflow_instances; iter; iter = g_list_next(iter))
++  {
++    TaskbarOverflow *ov = iter->data;
++    if(ov && ov->bar == bar && ov->open)
++      taskbar_overflow_close_now(ov);
++  }
++}
++
++void taskbar_overflow_close_all_animated ( void )
++{
++  GList *iter;
++
++  for(iter = overflow_instances; iter; iter = g_list_next(iter))
++  {
++    TaskbarOverflow *ov = iter->data;
++    if(ov && ov->open)
++      taskbar_overflow_close_animated(ov);
++  }
++}
++
++void taskbar_overflow_close_all_now ( void )
++{
++  GList *iter;
++
++  for(iter = overflow_instances; iter; iter = g_list_next(iter))
++  {
++    TaskbarOverflow *ov = iter->data;
++    if(ov && ov->open)
++      taskbar_overflow_close_now(ov);
++  }
++}
++
++static void taskbar_overflow_position_and_update ( TaskbarOverflow *ov,
++    gboolean animate_open )
++{
++  GtkWidget *bar;
++  GdkDisplay *disp;
++  GdkMonitor *mon = NULL;
++  GdkRectangle mon_geo = { 0, 0, 1920, 1080 };
++  GtkRequisition pop_req = { 0, 0 };
++  gint bar_w, bar_h, bar_x = 0, bar_y = 0;
++  gint bar_m_top = 0, bar_m_bot = 0, bar_m_left = 0, bar_m_right = 0;
++  gint ax = 0, ay = 0, btn_x, btn_y, btn_w, btn_h;
++  gint pop_w, pop_h, max_scroll_h;
++  gboolean a_left = FALSE, a_right = FALSE, a_top = FALSE, a_bot = FALSE;
++  gboolean vertical, floating, flush_start = FALSE, flush_end = FALSE;
++  KansoExtrudeSeam seam;
++
++  if(!ov || !ov->win || !ov->shell || !ov->btn)
++    return;
++  bar = gtk_widget_get_ancestor(ov->shell, BAR_TYPE);
++  if(!bar || !IS_BAR(bar))
++    return;
++
++  disp = gdk_display_get_default();
++  if(gtk_layer_is_layer_window(GTK_WINDOW(bar)))
++  {
++    mon = gtk_layer_get_monitor(GTK_WINDOW(bar));
++    a_left = gtk_layer_get_anchor(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_LEFT);
++    a_right = gtk_layer_get_anchor(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_RIGHT);
++    a_top = gtk_layer_get_anchor(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_TOP);
++    a_bot = gtk_layer_get_anchor(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_top = gtk_layer_get_margin(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_TOP);
++    bar_m_bot = gtk_layer_get_margin(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_BOTTOM);
++    bar_m_left = gtk_layer_get_margin(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_LEFT);
++    bar_m_right = gtk_layer_get_margin(GTK_WINDOW(bar), GTK_LAYER_SHELL_EDGE_RIGHT);
++  }
++  if(!mon && disp && gtk_widget_get_window(bar))
++    mon = gdk_display_get_monitor_at_window(disp, gtk_widget_get_window(bar));
++  if(!mon && disp)
++    mon = gdk_display_get_primary_monitor(disp);
++  if(!mon && disp)
++    mon = gdk_display_get_monitor(disp, 0);
++  if(mon)
++    gdk_monitor_get_geometry(mon, &mon_geo);
++
++  ov->mon_w = MAX(1, mon_geo.width);
++  ov->mon_h = MAX(1, mon_geo.height);
++  ov->edge = bar_get_edge(bar);
++  ov->floating = bar_is_floating(bar);
++  floating = ov->floating;
++  vertical = (ov->edge == GTK_POS_LEFT || ov->edge == GTK_POS_RIGHT);
++  seam = kanso_extrude_seam_from_pos(ov->edge);
++
++  g_object_set_data(G_OBJECT(ov->win), "kanso-overflow-edge",
++      GINT_TO_POINTER(ov->edge + 1));
++
++  bar_w = MAX(1, gtk_widget_get_allocated_width(bar));
++  bar_h = MAX(1, gtk_widget_get_allocated_height(bar));
++
++  if(a_left && a_right)
++    bar_x = bar_m_left;
++  else if(a_left)
++    bar_x = bar_m_left;
++  else if(a_right)
++    bar_x = ov->mon_w - bar_m_right - bar_w;
++  else
++    bar_x = (ov->mon_w - bar_w) / 2;
++
++  if(a_top && a_bot)
++    bar_y = bar_m_top;
++  else if(a_top)
++    bar_y = bar_m_top;
++  else if(a_bot)
++    bar_y = ov->mon_h - bar_m_bot - bar_h;
++  else
++    bar_y = (ov->mon_h - bar_h) / 2;
++
++  ov->bar_mon_x = bar_x;
++  ov->bar_mon_y = bar_y;
++  ov->bar_mon_w = bar_w;
++  ov->bar_mon_h = bar_h;
++
++  gtk_widget_translate_coordinates(ov->btn, bar, 0, 0, &ax, &ay);
++  btn_x = bar_x + ax;
++  btn_y = bar_y + ay;
++  btn_w = MAX(1, gtk_widget_get_allocated_width(ov->btn));
++  btn_h = MAX(1, gtk_widget_get_allocated_height(ov->btn));
++
++  max_scroll_h = CLAMP((ov->mon_h * 60) / 100, 120, MAX(120, ov->mon_h - 64));
++  gtk_scrolled_window_set_max_content_height(
++      GTK_SCROLLED_WINDOW(ov->scroll), max_scroll_h);
++
++  kanso_extrude_apply_classes(ov->box, ov->win, seam, TRUE, FALSE, floating);
++  css_set_class(ov->box, "flush-left", FALSE);
++  css_set_class(ov->box, "flush-right", FALSE);
++  css_set_class(ov->box, "flush-top", FALSE);
++  css_set_class(ov->box, "flush-bottom", FALSE);
++  css_widget_cascade(ov->win, NULL);
++
++  gtk_widget_get_preferred_size(ov->box, NULL, &pop_req);
++  pop_w = MAX(1, pop_req.width);
++  pop_h = MAX(1, pop_req.height);
++  ov->pop_est_w = pop_w;
++  ov->pop_est_h = pop_h;
++
++  if(ov->use_layer_shell)
++  {
++    gint gap = floating ? TASKBAR_OVERFLOW_FLOATING_GAP_PX : 0;
++
++    gtk_layer_set_monitor(GTK_WINDOW(ov->backdrop), mon);
++    gtk_layer_set_monitor(GTK_WINDOW(ov->win), mon);
++
++    gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++    gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP, 0);
++    gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
++    gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
++    gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++
++    if(vertical)
++    {
++      taskbar_overflow_compute_popover_axis_pos(btn_y, btn_h, pop_h,
++          ov->mon_h, !floating, &ov->pop_axis_margin,
++          &flush_start, &flush_end);
++      css_set_class(ov->box, "flush-top", flush_start);
++      css_set_class(ov->box, "flush-bottom", flush_end);
++      gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP,
++          ov->pop_axis_margin);
++
++      if(ov->edge == GTK_POS_LEFT)
++      {
++        ov->pop_cross_margin = bar_m_left + bar_w + gap;
++        gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT,
++            ov->pop_cross_margin);
++      }
++      else
++      {
++        ov->pop_cross_margin = bar_m_right + bar_w + gap;
++        gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_RIGHT,
++            ov->pop_cross_margin);
++      }
++    }
++    else
++    {
++      taskbar_overflow_compute_popover_axis_pos(btn_x, btn_w, pop_w,
++          ov->mon_w, !floating, &ov->pop_axis_margin,
++          &flush_start, &flush_end);
++      css_set_class(ov->box, "flush-left", flush_start);
++      css_set_class(ov->box, "flush-right", flush_end);
++      gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++      gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_LEFT,
++          ov->pop_axis_margin);
++
++      if(ov->edge == GTK_POS_TOP)
++      {
++        ov->pop_cross_margin = bar_m_top + bar_h + gap;
++        gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_TOP,
++            ov->pop_cross_margin);
++      }
++      else
++      {
++        ov->pop_cross_margin = bar_m_bot + bar_h + gap;
++        gtk_layer_set_anchor(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(ov->win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++            ov->pop_cross_margin);
++      }
++    }
++  }
++
++  gtk_window_resize(GTK_WINDOW(ov->win), pop_w, pop_h);
++
++  if(animate_open)
++  {
++    ov->open = TRUE;
++    css_set_active_source(ov->btn, CSS_ACTIVE_SRC_POPUP, TRUE);
++    window_ref(bar, ov->win);
++    if(ov->use_layer_shell)
++    {
++#if GTK_LAYER_VER_MINOR > 5
++      gtk_layer_set_keyboard_mode(GTK_WINDOW(ov->win),
++          GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
++#else
++      gtk_layer_set_keyboard_interactivity(GTK_WINDOW(ov->win), TRUE);
++#endif
++      gtk_widget_show(ov->backdrop);
++    }
++    kanso_extrude_anim_open(ov->win, seam, NULL, NULL);
++    gtk_widget_show(ov->win);
++  }
++  taskbar_overflow_update_bar_gap(ov, pop_w, pop_h);
++  taskbar_overflow_update_backdrop_cutout(ov);
++}
++
++static void taskbar_overflow_toggle ( TaskbarOverflow *ov )
++{
++  GList *iter;
++
++  if(!ov || !ov->shell || ov->overflow_count <= 0)
++    return;
++
++  if(ov->open)
++  {
++    taskbar_overflow_close_animated(ov);
++    return;
++  }
++
++  /* Close any other open overflow popover / hover preview / tooltip first. */
++  winpreview_hide_now();
++  bartooltip_hide();
++  for(iter = overflow_instances; iter; iter = g_list_next(iter))
++  {
++    TaskbarOverflow *other = iter->data;
++    if(other && other != ov && other->open)
++      taskbar_overflow_close_now(other);
++  }
++
++  taskbar_overflow_ensure_windows(ov);
++  taskbar_overflow_position_and_update(ov, TRUE);
++}
++
++/* ── Trigger Button Events ────────────────────────────────────────────────── */
++
++static gboolean taskbar_overflow_btn_press_cb ( GtkWidget *btn,
++    GdkEventButton *ev, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)btn;
++  if(!ov || !ev || ev->type != GDK_BUTTON_PRESS)
++    return FALSE;
++  bartooltip_hide();
++  if(ev->button == 1)
++  {
++    ov->btn_press_armed = TRUE;
++    return TRUE;
++  }
++  if(ev->button == 3 && ov->open)
++  {
++    taskbar_overflow_close_animated(ov);
++    return TRUE;
++  }
++  return FALSE;
++}
++
++static gboolean taskbar_overflow_btn_release_cb ( GtkWidget *btn,
++    GdkEventButton *ev, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)btn;
++  if(!ov || !ev)
++    return FALSE;
++  if(ev->button == 1)
++  {
++    gboolean armed = ov->btn_press_armed;
++    ov->btn_press_armed = FALSE;
++    if(armed)
++    {
++      GtkAllocation alloc;
++      gtk_widget_get_allocation(btn, &alloc);
++      if(ev->x >= 0 && ev->y >= 0 &&
++          ev->x <= alloc.width && ev->y <= alloc.height)
++        taskbar_overflow_toggle(ov);
++    }
++    return TRUE;
++  }
++  return FALSE;
++}
++
++static gboolean taskbar_overflow_btn_enter_cb ( GtkWidget *btn,
++    GdkEventCrossing *ev, gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  (void)btn;
++  (void)ev;
++  if(ov && !ov->open)
++    winpreview_hide_now();
++  return FALSE;
++}
++
++/* ── Public API & FlowGrid Integration ────────────────────────────────────── */
++
++TaskbarOverflow *taskbar_overflow_new ( GtkWidget *shell )
++{
++  TaskbarOverflow *ov;
++
++  g_return_val_if_fail(IS_TASKBAR_SHELL(shell), NULL);
++
++  ov = g_new0(TaskbarOverflow, 1);
++  ov->shell = shell;
++  g_object_add_weak_pointer(G_OBJECT(shell), (gpointer *)&ov->shell);
++  ov->edge = GTK_POS_BOTTOM;
++  ov->last_avail_px = -1;
++  ov->last_inner_thick = -1;
++  ov->last_vis_count = -1;
++  ov->last_total_count = -1;
++
++  ov->btn = gtk_button_new();
++  g_object_ref_sink(ov->btn);
++  gtk_widget_set_name(ov->btn, "taskbar_overflow_btn");
++  gtk_widget_set_focus_on_click(ov->btn, FALSE);
++  gtk_widget_set_halign(ov->btn, GTK_ALIGN_FILL);
++  gtk_widget_set_valign(ov->btn, GTK_ALIGN_FILL);
++  gtk_widget_add_events(ov->btn, GDK_BUTTON_PRESS_MASK |
++      GDK_BUTTON_RELEASE_MASK | GDK_ENTER_NOTIFY_MASK);
++
++  ov->btn_icon = scale_image_new();
++  scale_image_set_image(ov->btn_icon, "view-more-horizontal-symbolic", NULL);
++  gtk_widget_set_halign(ov->btn_icon, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign(ov->btn_icon, GTK_ALIGN_CENTER);
++  gtk_container_add(GTK_CONTAINER(ov->btn), ov->btn_icon);
++  gtk_widget_show(ov->btn_icon);
++
++  g_signal_connect(ov->btn, "button-press-event",
++      G_CALLBACK(taskbar_overflow_btn_press_cb), ov);
++  g_signal_connect(ov->btn, "button-release-event",
++      G_CALLBACK(taskbar_overflow_btn_release_cb), ov);
++  g_signal_connect(ov->btn, "enter-notify-event",
++      G_CALLBACK(taskbar_overflow_btn_enter_cb), ov);
++
++  taskbar_overflow_ensure_css(ov->btn);
++  overflow_instances = g_list_prepend(overflow_instances, ov);
++  return ov;
++}
++
++void taskbar_overflow_destroy ( TaskbarOverflow *ov )
++{
++  if(!ov)
++    return;
++
++  overflow_instances = g_list_remove(overflow_instances, ov);
++  if(ov->recompute_idle)
++  {
++    g_source_remove(ov->recompute_idle);
++    ov->recompute_idle = 0;
++  }
++  taskbar_overflow_close_finish(ov);
++  taskbar_overflow_detach_layout(ov);
++
++  if(ov->grid)
++  {
++    GList *children = gtk_container_get_children(GTK_CONTAINER(ov->grid));
++    GList *iter;
++    for(iter = children; iter; iter = g_list_next(iter))
++    {
++      GtkWidget *c = GTK_WIDGET(iter->data);
++      g_object_ref(c);
++      gtk_container_remove(GTK_CONTAINER(ov->grid), c);
++      g_object_unref(c);
++    }
++    g_list_free(children);
++  }
++
++  g_clear_pointer(&ov->win, gtk_widget_destroy);
++  g_clear_pointer(&ov->backdrop, gtk_widget_destroy);
++  ov->box = NULL;
++  ov->scroll = NULL;
++  ov->grid = NULL;
++
++  if(ov->btn)
++  {
++    GtkWidget *parent = gtk_widget_get_parent(ov->btn);
++    if(parent)
++      gtk_container_remove(GTK_CONTAINER(parent), ov->btn);
++    gtk_widget_destroy(ov->btn);
++    g_object_unref(ov->btn);
++    ov->btn = NULL;
++    ov->btn_icon = NULL;
++  }
++
++  if(ov->shell)
++  {
++    g_object_remove_weak_pointer(G_OBJECT(ov->shell), (gpointer *)&ov->shell);
++    ov->shell = NULL;
++  }
++  g_free(ov);
++}
++
++GtkWidget *taskbar_overflow_get_button ( TaskbarOverflow *ov )
++{
++  return ov ? ov->btn : NULL;
++}
++
++GtkWidget *taskbar_overflow_get_window ( TaskbarOverflow *ov )
++{
++  return ov ? ov->win : NULL;
++}
++
++gint taskbar_overflow_get_count ( TaskbarOverflow *ov )
++{
++  return ov ? ov->overflow_count : 0;
++}
++
++gint taskbar_overflow_prepare ( TaskbarOverflow *ov, GList *active_items,
++    gint live_thickness, gint live_inner_thick )
++{
++  GtkWidget *bar, *grid;
++  GList *iter;
++  gint n_items, dir, avail_px, spacing_px = 0, tracks = 1;
++  gint bar_thick, bar_inner, btn_span;
++  gint rows = 0, cols = 0;
++  gboolean vertical, labels = FALSE;
++  gint *sizes;
++  gint i;
++  TaskbarOverflowPlan plan;
++
++  if(!ov || !ov->shell)
++    return -1;
++
++  taskbar_overflow_ensure_watched(ov);
++  bar = ov->bar;
++  if(!bar || !IS_BAR(bar))
++    return -1;
++
++  /* Do not reshuffle overflow while the user is actively dragging to reorder. */
++  if(flow_grid_is_dragging(ov->shell))
++    return ov->last_vis_count;
++
++  dir = bar_get_edge(bar);
++  vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++  ov->edge = dir;
++  taskbar_overflow_update_btn_edge_classes(ov, dir);
++
++  bar_thick = (live_thickness > 0) ?
++      live_thickness : bar_get_target_thickness_px(bar);
++  bar_inner = (live_inner_thick > 0) ?
++      live_inner_thick : bar_get_inner_thickness_px(bar);
++  taskbar_overflow_sync_btn_metrics(ov, bar_thick, bar_inner, vertical);
++
++  avail_px = taskbar_overflow_compute_avail_px(ov, vertical);
++  if(avail_px < 0)
++    return -1;
++
++  n_items = (gint)g_list_length(active_items);
++  ov->last_avail_px = avail_px;
++  ov->last_inner_thick = bar_inner;
++  ov->last_total_count = n_items;
++
++  if(n_items <= 0)
++  {
++    ov->last_vis_count = -1;
++    return -1;
++  }
++
++  g_object_get(G_OBJECT(ov->shell), "labels", &labels,
++      "rows", &rows, "cols", &cols, NULL);
++  tracks = vertical ? MAX(1, cols) : MAX(1, rows);
++
++  grid = base_widget_get_child(ov->shell);
++  if(grid && GTK_IS_GRID(grid))
++  {
++    gint style_sp = 0;
++    gtk_widget_style_get(grid,
++        vertical ? "row-spacing" : "column-spacing", &style_sp, NULL);
++    spacing_px = MAX(style_sp, vertical ?
++        (gint)gtk_grid_get_row_spacing(GTK_GRID(grid)) :
++        (gint)gtk_grid_get_column_spacing(GTK_GRID(grid)));
++  }
++
++  btn_span = taskbar_overflow_button_span_px(bar_inner);
++  sizes = g_new(gint, n_items);
++  for(iter = active_items, i = 0; iter && i < n_items;
++      iter = g_list_next(iter), i++)
++  {
++    sizes[i] = taskbar_overflow_measure_item_span(ov, GTK_WIDGET(iter->data),
++        vertical, labels, bar_thick, bar_inner);
++  }
++
++  taskbar_overflow_compute_plan(sizes, n_items, avail_px, spacing_px,
++      btn_span, tracks, &plan);
++  g_free(sizes);
++
++  if(!plan.show_button)
++  {
++    ov->last_vis_count = -1;
++    return -1;
++  }
++
++  ov->last_vis_count = plan.visible_count;
++  return plan.visible_count;
++}
++
++void taskbar_overflow_restore_child ( TaskbarOverflow *ov, GtkWidget *child )
++{
++  GtkWidget *btn;
++  gboolean icons = TRUE, labels = FALSE;
++
++  if(!ov || !ov->shell || !child)
++    return;
++
++  btn = taskbar_overflow_child_button(child);
++  g_object_get(G_OBJECT(ov->shell), "icons", &icons, "labels", &labels, NULL);
++
++  if(btn)
++  {
++    gtk_widget_set_size_request(btn, -1, -1);
++    if(ov->bar && IS_BAR(ov->bar) && bar_is_resizing(ov->bar))
++    {
++      BarResizeMetrics m;
++      bar_resize_compute_metrics(bar_get_target_thickness_px(ov->bar), &m);
++      taskbar_overflow_set_scale_live(btn, GINT_TO_POINTER(m.icon_px));
++    }
++    else
++      taskbar_overflow_clear_scale_live(btn, NULL);
++    taskbar_button_set_square_sync(btn, icons && !labels);
++    if(icons && !labels && ov->bar && IS_BAR(ov->bar))
++    {
++      gint dir = bar_get_edge(ov->bar);
++      gboolean vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
++      gint bar_inner = bar_get_inner_thickness_px(ov->bar);
++      if(bar_inner > 1)
++        taskbar_button_sync_square_for_thickness(btn, bar_inner, vertical);
++    }
++  }
++}
++
++void taskbar_overflow_sync_items ( TaskbarOverflow *ov, GList *overflow_items )
++{
++  GList *iter, *cur_children;
++  gint count, cols = 0, rows = 0, idx = 0;
++  gboolean vertical, labels = FALSE, any_urgent = FALSE, any_focused = FALSE;
++  gint bar_thick, tile_px = 42, icon_px = 28;
++  BarResizeMetrics m;
++
++  if(!ov || !ov->shell)
++    return;
++
++  count = (gint)g_list_length(overflow_items);
++  ov->overflow_count = count;
++
++  if(count <= 0)
++  {
++    if(ov->grid)
++    {
++      cur_children = gtk_container_get_children(GTK_CONTAINER(ov->grid));
++      for(iter = cur_children; iter; iter = g_list_next(iter))
++        gtk_container_remove(GTK_CONTAINER(ov->grid), GTK_WIDGET(iter->data));
++      g_list_free(cur_children);
++    }
++    if(ov->btn)
++    {
++      css_set_class(ov->btn, "urgent", FALSE);
++      css_set_class(ov->btn, "has-focused", FALSE);
++      gtk_widget_set_has_tooltip(ov->btn, FALSE);
++    }
++    if(ov->open)
++      taskbar_overflow_close_now(ov);
++    return;
++  }
++
++  taskbar_overflow_ensure_windows(ov);
++  g_object_get(G_OBJECT(ov->shell), "labels", &labels, NULL);
++  vertical = (ov->edge == GTK_POS_LEFT || ov->edge == GTK_POS_RIGHT);
++
++  bar_thick = (ov->bar && IS_BAR(ov->bar)) ?
++      bar_get_target_thickness_px(ov->bar) : 48;
++  bar_resize_compute_metrics(bar_thick > 0 ? bar_thick : 48, &m);
++  icon_px = taskbar_overflow_popover_icon_px(m.icon_px);
++  tile_px = taskbar_overflow_popover_tile_px(m.icon_px);
++
++  css_set_class(ov->win, "ov-labels", labels);
++  css_set_class(ov->win, "ov-icons-only", !labels);
++  gtk_grid_set_column_homogeneous(GTK_GRID(ov->grid), !labels);
++  gtk_grid_set_row_homogeneous(GTK_GRID(ov->grid), !labels);
++
++  taskbar_overflow_popover_grid_dims(count, vertical, labels, &cols, &rows);
++  if(cols < 1)
++    cols = 1;
++
++  /* Prune any widget in ov->grid that is no longer in overflow_items. */
++  cur_children = gtk_container_get_children(GTK_CONTAINER(ov->grid));
++  for(iter = cur_children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *w = GTK_WIDGET(iter->data);
++    if(!g_list_find(overflow_items, w))
++      gtk_container_remove(GTK_CONTAINER(ov->grid), w);
++  }
++  g_list_free(cur_children);
++
++  /* Attach/position every overflowed item cleanly in ov->grid. */
++  for(iter = overflow_items, idx = 0; iter; iter = g_list_next(iter), idx++)
++  {
++    GtkWidget *child = GTK_WIDGET(iter->data);
++    GtkWidget *cur_parent = gtk_widget_get_parent(child);
++    GtkWidget *btn = taskbar_overflow_child_button(child);
++    gint col = idx % cols;
++    gint row = idx / cols;
++
++    if(btn)
++    {
++      GtkStyleContext *bctx = gtk_widget_get_style_context(btn);
++      if(gtk_style_context_has_class(bctx, "urgent"))
++        any_urgent = TRUE;
++      if(gtk_style_context_has_class(bctx, "focused") ||
++          gtk_style_context_has_class(bctx, "active"))
++        any_focused = TRUE;
++
++      taskbar_button_set_square_sync(btn, FALSE);
++      if(!labels)
++      {
++        gtk_widget_set_size_request(btn, tile_px, tile_px);
++        taskbar_overflow_set_scale_live(btn, GINT_TO_POINTER(icon_px));
++      }
++      else
++      {
++        gtk_widget_set_size_request(btn, -1, -1);
++        taskbar_overflow_clear_scale_live(btn, NULL);
++      }
++    }
++
++    if(cur_parent != ov->grid)
++    {
++      g_object_ref(child);
++      if(cur_parent)
++        gtk_container_remove(GTK_CONTAINER(cur_parent), child);
++      gtk_grid_attach(GTK_GRID(ov->grid), child, col, row, 1, 1);
++      g_object_unref(child);
++    }
++    else
++    {
++      gint cur_c = -1, cur_r = -1;
++      gtk_container_child_get(GTK_CONTAINER(ov->grid), child,
++          "left-attach", &cur_c, "top-attach", &cur_r, NULL);
++      if(cur_c != col || cur_r != row)
++        gtk_container_child_set(GTK_CONTAINER(ov->grid), child,
++            "left-attach", col, "top-attach", row,
++            "width", 1, "height", 1, NULL);
++    }
++    gtk_widget_show_all(child);
++  }
++
++  if(ov->btn)
++  {
++    gchar *tip = g_strdup_printf("More apps (%d)", count);
++    css_set_class(ov->btn, "urgent", any_urgent);
++    css_set_class(ov->btn, "has-focused", any_focused);
++    gtk_widget_set_has_tooltip(ov->btn, TRUE);
++    gtk_widget_set_tooltip_text(ov->btn, tip);
++    g_free(tip);
++  }
++
++  css_widget_cascade(ov->grid, NULL);
++
++  if(ov->open)
++    taskbar_overflow_position_and_update(ov, FALSE);
++}
++
++void taskbar_overflow_remove_child ( TaskbarOverflow *ov, GtkWidget *child )
++{
++  if(!ov || !ov->grid || !child)
++    return;
++  if(gtk_widget_get_parent(child) == ov->grid)
++    gtk_container_remove(GTK_CONTAINER(ov->grid), child);
++}
++
++gboolean taskbar_overflow_contains_child ( TaskbarOverflow *ov,
++    GtkWidget *child )
++{
++  if(!ov || !ov->grid || !child)
++    return FALSE;
++  return gtk_widget_get_parent(child) == ov->grid;
++}
++
++gboolean taskbar_overflow_widget_is_in_popover ( GtkWidget *widget )
++{
++  GtkWidget *top;
++
++  if(!widget || !GTK_IS_WIDGET(widget))
++    return FALSE;
++  top = gtk_widget_get_ancestor(widget, GTK_TYPE_WINDOW);
++  if(!top)
++    return FALSE;
++  return g_object_get_data(G_OBJECT(top), "kanso-overflow-win") != NULL;
++}
++
++gboolean taskbar_overflow_is_window ( GtkWidget *win )
++{
++  GList *iter;
++
++  if(!win)
++    return FALSE;
++  for(iter = overflow_instances; iter; iter = g_list_next(iter))
++  {
++    TaskbarOverflow *ov = iter->data;
++    if(ov && (ov->win == win || ov->backdrop == win))
++      return TRUE;
++  }
++  return FALSE;
++}
++
++static gboolean taskbar_overflow_recompute_idle_cb ( gpointer data )
++{
++  TaskbarOverflow *ov = data;
++
++  if(!ov)
++    return G_SOURCE_REMOVE;
++  ov->recompute_idle = 0;
++  taskbar_overflow_recompute_now(ov, 0, 0);
++  return G_SOURCE_REMOVE;
++}
++
++void taskbar_overflow_schedule_recompute ( TaskbarOverflow *ov )
++{
++  if(!ov || !ov->shell || ov->recompute_idle)
++    return;
++  ov->recompute_idle = g_idle_add_full(GDK_PRIORITY_REDRAW - 5,
++      taskbar_overflow_recompute_idle_cb, ov, NULL);
++}
++
++void taskbar_overflow_recompute_now ( TaskbarOverflow *ov,
++    gint live_thickness, gint live_inner_thick )
++{
++  GtkWidget *bar;
++  gint avail_px, bar_inner;
++  gboolean vertical;
++
++  if(!ov || !ov->shell)
++    return;
++  if(flow_grid_is_dragging(ov->shell))
++    return;
++
++  taskbar_overflow_ensure_watched(ov);
++  bar = ov->bar;
++  if(!bar || !IS_BAR(bar) || !gtk_widget_get_realized(bar))
++    return;
++
++  vertical = (bar_get_edge(bar) == GTK_POS_LEFT ||
++      bar_get_edge(bar) == GTK_POS_RIGHT);
++  bar_inner = (live_inner_thick > 0) ?
++      live_inner_thick : bar_get_inner_thickness_px(bar);
++  avail_px = taskbar_overflow_compute_avail_px(ov, vertical);
++  if(avail_px < 0)
++    return;
++
++  if(live_thickness <= 0 &&
++      avail_px == ov->last_avail_px &&
++      bar_inner == ov->last_inner_thick &&
++      ov->edge == bar_get_edge(bar))
++    return;
++
++  flow_grid_set_live_overflow_metrics(ov->shell, live_thickness,
++      live_inner_thick);
++  flow_grid_invalidate(ov->shell);
++  flow_grid_update(ov->shell);
++  flow_grid_set_live_overflow_metrics(ov->shell, 0, 0);
++}
++
++typedef struct {
++  gint thickness;
++  gint bar_inner_thick;
++} TaskbarOverflowTreeCtx;
++
++static void taskbar_overflow_sync_tree_cb ( GtkWidget *w, gpointer data )
++{
++  TaskbarOverflowTreeCtx *ctx = data;
++
++  if(!w)
++    return;
++  if(IS_TASKBAR_SHELL(w))
++  {
++    taskbar_shell_sync_overflow_now(w, ctx->thickness, ctx->bar_inner_thick);
++    return;
++  }
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), taskbar_overflow_sync_tree_cb, ctx);
++}
++
++void taskbar_overflow_sync_tree ( GtkWidget *root, gint thickness,
++    gint bar_inner_thick )
++{
++  TaskbarOverflowTreeCtx ctx;
++
++  if(!root)
++    return;
++  ctx.thickness = thickness;
++  ctx.bar_inner_thick = bar_inner_thick;
++  taskbar_overflow_sync_tree_cb(root, &ctx);
++}
+diff --git a/src/gui/taskbaroverflow.h b/src/gui/taskbaroverflow.h
+--- /dev/null
++++ b/src/gui/taskbaroverflow.h
+@@ -0,0 +1,54 @@
++#ifndef __TASKBAROVERFLOW_H__
++#define __TASKBAROVERFLOW_H__
++
++#include <gtk/gtk.h>
++
++typedef struct _TaskbarOverflow TaskbarOverflow;
++
++TaskbarOverflow *taskbar_overflow_new ( GtkWidget *shell );
++void taskbar_overflow_destroy ( TaskbarOverflow *ov );
++
++GtkWidget *taskbar_overflow_get_button ( TaskbarOverflow *ov );
++GtkWidget *taskbar_overflow_get_window ( TaskbarOverflow *ov );
++gint taskbar_overflow_get_count ( TaskbarOverflow *ov );
++
++/* Called inside flow_grid_update() right after updating active child states
++ * so FlowGrid gets the exact visible limit before attaching children. */
++gint taskbar_overflow_prepare ( TaskbarOverflow *ov, GList *active_items,
++    gint live_thickness, gint live_inner_thick );
++
++/* Called inside flow_grid_update() with the active children beyond
++ * visible_count; moves them into the overflow popover grid and prunes stale
++ * children. */
++void taskbar_overflow_sync_items ( TaskbarOverflow *ov, GList *overflow_items );
++
++/* Called right before a child returns from overflow onto the bar grid. */
++void taskbar_overflow_restore_child ( TaskbarOverflow *ov, GtkWidget *child );
++
++/* Remove a child immediately if it currently lives inside the overflow grid. */
++void taskbar_overflow_remove_child ( TaskbarOverflow *ov, GtkWidget *child );
++
++/* Schedule a coalesced recompute when bar geometry / sibling sizes change. */
++void taskbar_overflow_schedule_recompute ( TaskbarOverflow *ov );
++
++/* Force an immediate recompute (e.g. during VSync live thickness drag). */
++void taskbar_overflow_recompute_now ( TaskbarOverflow *ov,
++    gint live_thickness, gint live_inner_thick );
++
++/* Walk a bar subtree and sync all TaskbarShell overflow layouts synchronously. */
++void taskbar_overflow_sync_tree ( GtkWidget *root, gint thickness,
++    gint bar_inner_thick );
++
++/* Queries & lifecycle helpers. */
++gboolean taskbar_overflow_contains_child ( TaskbarOverflow *ov,
++    GtkWidget *child );
++gboolean taskbar_overflow_widget_is_in_popover ( GtkWidget *widget );
++gboolean taskbar_overflow_is_window ( GtkWidget *win );
++
++void taskbar_overflow_close_animated ( TaskbarOverflow *ov );
++void taskbar_overflow_close_now ( TaskbarOverflow *ov );
++void taskbar_overflow_close_for_bar ( GtkWidget *bar );
++void taskbar_overflow_close_all_animated ( void );
++void taskbar_overflow_close_all_now ( void );
++
++#endif
+diff --git a/src/gui/taskbar-overflow-math.h b/src/gui/taskbar-overflow-math.h
+--- /dev/null
++++ b/src/gui/taskbar-overflow-math.h
+@@ -0,0 +1,266 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Pure taskbar overflow layout & popover positioning math.
++ * Kept free of GTK/Wayland runtime dependencies so unit tests can verify
++ * every edge, track count, spacing, clamping, and backdrop cutout case.
++ */
++
++#ifndef __TASKBAR_OVERFLOW_MATH_H__
++#define __TASKBAR_OVERFLOW_MATH_H__
++
++#include <glib.h>
++
++typedef struct {
++  gint visible_count;
++  gint overflow_count;
++  gboolean show_button;
++  gint used_px;
++} TaskbarOverflowPlan;
++
++typedef struct {
++  gint x;
++  gint y;
++  gint w;
++  gint h;
++} TaskbarOverflowRect;
++
++/* Compact overflow trigger length along the bar's main axis. */
++static inline gint taskbar_overflow_button_span_px ( gint bar_inner_thick )
++{
++  if(bar_inner_thick < 1)
++    bar_inner_thick = 1;
++  return CLAMP((bar_inner_thick * 2) / 3, 24, 42);
++}
++
++/* Symbolic icon size inside the overflow trigger button (matches tray scale). */
++static inline gint taskbar_overflow_button_icon_px ( gint bar_icon_px )
++{
++  if(bar_icon_px < 1)
++    bar_icon_px = 16;
++  return CLAMP((bar_icon_px * 2 + 1) / 3, 14, 24);
++}
++
++/* Icon size inside the extruded overflow popover (balanced across 28..96px bars). */
++static inline gint taskbar_overflow_popover_icon_px ( gint bar_icon_px )
++{
++  if(bar_icon_px < 1)
++    bar_icon_px = 24;
++  return CLAMP(bar_icon_px, 24, 34);
++}
++
++/* Square tile size inside the extruded overflow popover (icon-only mode). */
++static inline gint taskbar_overflow_popover_tile_px ( gint bar_icon_px )
++{
++  return taskbar_overflow_popover_icon_px(bar_icon_px) + 12;
++}
++
++/* Deterministic bar-axis span of a square icon-only taskbar button. */
++static inline gint taskbar_overflow_square_item_span ( gint bar_inner_thick,
++    gint cross_margin, gint axis_margin )
++{
++  gint vis_cross = MAX(1, bar_inner_thick - MAX(0, cross_margin));
++  return vis_cross + MAX(0, axis_margin);
++}
++
++/* Helper: total main-axis pixels required for `n_slots` items across `tracks`
++ * cross-axis tracks, where the last slot can optionally be `tail_px`. */
++static inline gint taskbar_overflow_measure_slots ( const gint *item_sizes,
++    gint n_items, gboolean include_tail, gint tail_px, gint spacing_px,
++    gint tracks )
++{
++  gint total_slots = n_items + (include_tail ? 1 : 0);
++  gint slices, s, total = 0;
++
++  if(total_slots <= 0)
++    return 0;
++  if(tracks < 1)
++    tracks = 1;
++  if(spacing_px < 0)
++    spacing_px = 0;
++
++  slices = (total_slots + tracks - 1) / tracks;
++  for(s = 0; s < slices; s++)
++  {
++    gint t, slice_max = 0;
++    for(t = 0; t < tracks; t++)
++    {
++      gint idx = s * tracks + t;
++      gint sz;
++      if(idx >= total_slots)
++        break;
++      if(include_tail && idx == n_items)
++        sz = MAX(1, tail_px);
++      else
++        sz = MAX(1, item_sizes[idx]);
++      if(sz > slice_max)
++        slice_max = sz;
++    }
++    if(s > 0)
++      total += spacing_px;
++    total += slice_max;
++  }
++  return total;
++}
++
++/* Compute how many taskbar items fit directly on the bar and how many must
++ * move into the overflow popover so trailing/system widgets stay on screen. */
++static inline void taskbar_overflow_compute_plan ( const gint *item_sizes,
++    gint n_items, gint avail_px, gint spacing_px, gint button_px, gint tracks,
++    TaskbarOverflowPlan *out )
++{
++  gint full_used, vis, best_vis, best_used;
++
++  if(!out)
++    return;
++
++  out->visible_count = 0;
++  out->overflow_count = 0;
++  out->show_button = FALSE;
++  out->used_px = 0;
++
++  if(!item_sizes || n_items <= 0)
++    return;
++
++  if(tracks < 1)
++    tracks = 1;
++  if(spacing_px < 0)
++    spacing_px = 0;
++  if(button_px < 1)
++    button_px = 1;
++  if(avail_px < 0)
++    avail_px = 0;
++
++  full_used = taskbar_overflow_measure_slots(item_sizes, n_items, FALSE, 0,
++      spacing_px, tracks);
++  if(full_used <= avail_px)
++  {
++    out->visible_count = n_items;
++    out->overflow_count = 0;
++    out->show_button = FALSE;
++    out->used_px = full_used;
++    return;
++  }
++
++  best_vis = 0;
++  best_used = button_px;
++
++  if(tracks == 1)
++  {
++    gint cur = button_px;
++    for(vis = 0; vis < n_items - 1; vis++)
++    {
++      gint delta = MAX(1, item_sizes[vis]) + spacing_px;
++      if(cur + delta <= avail_px)
++      {
++        cur += delta;
++        best_vis = vis + 1;
++        best_used = cur;
++      }
++      else
++        break;
++    }
++  }
++  else
++  {
++    for(vis = 1; vis < n_items; vis++)
++    {
++      gint need = taskbar_overflow_measure_slots(item_sizes, vis, TRUE,
++          button_px, spacing_px, tracks);
++      if(need <= avail_px)
++      {
++        best_vis = vis;
++        best_used = need;
++      }
++      else
++        break;
++    }
++  }
++
++  out->visible_count = best_vis;
++  out->overflow_count = n_items - best_vis;
++  out->show_button = TRUE;
++  out->used_px = best_used;
++}
++
++/* Compute grid columns and rows for the extruded overflow popover. */
++static inline void taskbar_overflow_popover_grid_dims ( gint overflow_count,
++    gboolean vertical_bar, gboolean labels, gint *out_cols, gint *out_rows )
++{
++  gint cols = 0, rows = 0;
++
++  if(overflow_count > 0)
++  {
++    if(labels)
++    {
++      cols = 1;
++      rows = overflow_count;
++    }
++    else
++    {
++      gint max_cols = vertical_bar ? 4 : 5;
++      cols = CLAMP(overflow_count, 1, max_cols);
++      rows = (overflow_count + cols - 1) / cols;
++    }
++  }
++
++  if(out_cols)
++    *out_cols = cols;
++  if(out_rows)
++    *out_rows = rows;
++}
++
++/* Compute popover start margin along the bar's main axis, clamped within the
++ * monitor span, plus flush-to-screen-edge booleans for docked corner radii. */
++static inline void taskbar_overflow_compute_popover_axis_pos (
++    gint anchor_start, gint anchor_span, gint pop_span, gint mon_span,
++    gboolean docked, gint *out_margin,
++    gboolean *out_flush_start, gboolean *out_flush_end )
++{
++  gint max_margin = MAX(0, mon_span - MAX(0, pop_span));
++  gint centered = anchor_start + (anchor_span - pop_span) / 2;
++  gint margin = CLAMP(centered, 0, max_margin);
++
++  if(out_margin)
++    *out_margin = margin;
++  if(out_flush_start)
++    *out_flush_start = (docked && margin <= 0);
++  if(out_flush_end)
++    *out_flush_end = (docked && pop_span > 0 && (margin + pop_span) >= mon_span);
++}
++
++/* Map a monitor-space rectangle into the backdrop's surface-local coordinates
++ * (clamped to [0, backdrop_w] x [0, backdrop_h]) for input-region cutouts. */
++static inline gboolean taskbar_overflow_cutout_in_backdrop (
++    gint bar_edge, gint mon_w, gint mon_h,
++    gint backdrop_w, gint backdrop_h,
++    gint rect_mon_x, gint rect_mon_y, gint rect_w, gint rect_h,
++    TaskbarOverflowRect *out )
++{
++  gint origin_x = 0, origin_y = 0;
++  gint x0, y0, x1, y1;
++
++  if(!out || backdrop_w <= 0 || backdrop_h <= 0 || rect_w <= 0 || rect_h <= 0)
++    return FALSE;
++
++  /* GTK_POS_LEFT=0, GTK_POS_RIGHT=1, GTK_POS_TOP=2, GTK_POS_BOTTOM=3 */
++  if(bar_edge == 0)
++    origin_x = MAX(0, mon_w - backdrop_w);
++  else if(bar_edge == 2)
++    origin_y = MAX(0, mon_h - backdrop_h);
++
++  x0 = CLAMP(rect_mon_x - origin_x, 0, backdrop_w);
++  y0 = CLAMP(rect_mon_y - origin_y, 0, backdrop_h);
++  x1 = CLAMP(rect_mon_x + rect_w - origin_x, 0, backdrop_w);
++  y1 = CLAMP(rect_mon_y + rect_h - origin_y, 0, backdrop_h);
++
++  if(x1 <= x0 || y1 <= y0)
++    return FALSE;
++
++  out->x = x0;
++  out->y = y0;
++  out->w = x1 - x0;
++  out->h = y1 - y0;
++  return TRUE;
++}
++
++#endif
+diff --git a/src/gui/taskbarpopup.c b/src/gui/taskbarpopup.c
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -9,6 +9,7 @@
+ #include "gui/css.h"
+ #include "gui/filter.h"
+ #include "gui/flowgrid.h"
++#include "gui/taskbaroverflow.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+@@ -749,6 +750,7 @@
+       {
+         winpreview_dismiss_for_click(priv->button);
+         app_info_launch_app(priv->appid, priv->desktop_id, FALSE);
++        taskbar_overflow_close_all_animated();
+         return TRUE;
+       }
+       if(slot == 3 && base_widget_check_action_slot(priv->shell, slot))
+@@ -771,12 +773,15 @@
+     wins = taskbar_popup_group_windows(wins, NULL);
+   if(g_list_next(wins) && slot == 1)
+   {
++    if(!taskbar_overflow_widget_is_in_popover(priv->button))
++      taskbar_overflow_close_all_now();
+     winpreview_toggle_for_click(priv->button, priv->shell, wins, ev);
+   }
+   else if(slot == 2 && !base_widget_check_action_slot(priv->shell, slot))
+   {
+     winpreview_dismiss_for_click(priv->button);
+     app_info_launch_app(priv->appid, priv->desktop_id, TRUE);
++    taskbar_overflow_close_all_animated();
+   }
+   else if(base_widget_check_action_slot(priv->shell, slot))
+   {
+@@ -792,11 +797,17 @@
+       vm_run_action(action, self, (GdkEvent *)ev,
+           win?win:wintree_from_id(wintree_get_focus()), NULL,
+           base_widget_get_store(priv->shell), NULL);
++      if(slot == 1 || slot == 2)
++        taskbar_overflow_close_all_animated();
+     }
+     else if(slot == 3)
+       winpreview_hide_now();
+     else
++    {
+       winpreview_dismiss_for_click(priv->button);
++      if(slot == 1 || slot == 2)
++        taskbar_overflow_close_all_animated();
++    }
+   }
+   g_list_free(wins);
+ 
+diff --git a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+--- a/src/gui/taskbarshell.c
++++ b/src/gui/taskbarshell.c
+@@ -131,7 +131,15 @@
+       }
+     }
+ 
+-    if(!wins || !target || !gtk_widget_get_mapped(target))
++    if(!wins)
++      continue;
++
++    /* If this item is currently tucked inside the overflow popover, anchor
++     * its minimize/restore animation cleanly to the bar's '⋯' overflow button. */
++    if(priv->overflow && taskbar_overflow_contains_child(priv->overflow, child))
++      target = taskbar_overflow_get_button(priv->overflow);
++
++    if(!target || !gtk_widget_get_mapped(target))
+     {
+       g_list_free(wins);
+       continue;
+@@ -219,8 +227,17 @@
+ 
+ static void taskbar_shell_bar_geom_cb ( GtkWidget *bar, gpointer data )
+ {
++  GtkWidget *self = GTK_WIDGET(data);
++  TaskbarShellPrivate *priv;
++
+   (void)bar;
+-  taskbar_shell_schedule_rect_sync(GTK_WIDGET(data));
++  if(IS_TASKBAR_SHELL(self))
++  {
++    priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++    if(priv->overflow)
++      taskbar_overflow_schedule_recompute(priv->overflow);
++  }
++  taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+ static void taskbar_shell_grid_alloc_cb ( GtkWidget *grid,
+@@ -242,6 +259,8 @@
+     priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+     if(!priv->last_active_ws && (active_ws = workspace_get_active(self)))
+       priv->last_active_ws = active_ws;
++    if(priv->overflow)
++      taskbar_overflow_schedule_recompute(priv->overflow);
+   }
+   taskbar_shell_schedule_rect_sync(self);
+ }
+@@ -297,6 +316,12 @@
+     g_source_remove(priv->timer_h);
+     priv->timer_h = 0;
+   }
++  if(priv->overflow)
++  {
++    flow_grid_set_overflow_handler(self, NULL, NULL, NULL, NULL, NULL, NULL);
++    taskbar_overflow_destroy(priv->overflow);
++    priv->overflow = NULL;
++  }
+   g_clear_pointer(&priv->css, g_free);
+   g_clear_pointer(&priv->style, g_bytes_unref);
+   g_clear_pointer(&priv->drag_window_uids, g_list_free);
+@@ -966,6 +991,73 @@
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
++static gint taskbar_shell_ov_prepare_cb ( GtkWidget *self, GList *active_items,
++    gint live_thickness, gint live_inner_thick, gpointer data )
++{
++  TaskbarShellPrivate *priv;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return -1;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER || !priv->overflow)
++    return -1;
++  return taskbar_overflow_prepare(priv->overflow, active_items,
++      live_thickness, live_inner_thick);
++}
++
++static void taskbar_shell_ov_sync_cb ( GtkWidget *self, GList *overflow_items,
++    gpointer data )
++{
++  TaskbarShellPrivate *priv;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->overflow)
++    taskbar_overflow_sync_items(priv->overflow, overflow_items);
++}
++
++static void taskbar_shell_ov_restore_cb ( GtkWidget *self, GtkWidget *child,
++    gpointer data )
++{
++  TaskbarShellPrivate *priv;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->overflow)
++    taskbar_overflow_restore_child(priv->overflow, child);
++}
++
++static void taskbar_shell_ov_remove_cb ( GtkWidget *self, GtkWidget *child,
++    gpointer data )
++{
++  TaskbarShellPrivate *priv;
++
++  (void)data;
++  if(!IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->overflow)
++    taskbar_overflow_remove_child(priv->overflow, child);
++}
++
++void taskbar_shell_sync_overflow_now ( GtkWidget *self, gint thickness,
++    gint bar_inner_thick )
++{
++  TaskbarShellPrivate *priv;
++
++  if(!self || !IS_TASKBAR_SHELL(self))
++    return;
++  priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->api_id == API_PAGER || !priv->overflow)
++    return;
++  taskbar_overflow_recompute_now(priv->overflow, thickness, bar_inner_thick);
++}
++
+ static void taskbar_shell_drag_end_cb ( GtkWidget *self, gpointer data )
+ {
+   TaskbarShellPrivate *priv;
+@@ -976,6 +1068,8 @@
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   g_clear_pointer(&priv->drag_window_uids, g_list_free);
+   priv->drag_child = NULL;
++  if(priv->overflow)
++    taskbar_overflow_schedule_recompute(priv->overflow);
+   taskbar_shell_schedule_rect_sync(self);
+ }
+ 
+@@ -987,6 +1081,15 @@
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
+   priv->get_taskbar = taskbar_get_taskbar;
+   priv->api_id = API_NONE;
++  priv->overflow = taskbar_overflow_new(GTK_WIDGET(self));
++  if(priv->overflow)
++    flow_grid_set_overflow_handler(GTK_WIDGET(self),
++        taskbar_overflow_get_button(priv->overflow),
++        taskbar_shell_ov_prepare_cb,
++        taskbar_shell_ov_sync_cb,
++        taskbar_shell_ov_restore_cb,
++        taskbar_shell_ov_remove_cb,
++        NULL);
+   flow_grid_set_allow_single_drag(GTK_WIDGET(self), TRUE);
+   priv->timer_h = g_timeout_add(100, (GSourceFunc)flow_grid_update, self);
+   priv->title_width = -1;
+diff --git a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
+--- a/src/gui/taskbarshell.h
++++ b/src/gui/taskbarshell.h
+@@ -2,6 +2,7 @@
+ #define __TASKBARSHELL_H__
+ 
+ #include "taskbar.h"
++#include "taskbaroverflow.h"
+ 
+ #define TASKBAR_SHELL_TYPE          (taskbar_shell_get_type())
+ #define TASKBAR_SHELL(obj)          (G_TYPE_CHECK_INSTANCE_CAST((obj), TASKBAR_SHELL_TYPE, TaskbarShell))
+@@ -42,6 +43,7 @@
+   gpointer last_active_ws;
+   GtkWidget *drag_child;
+   GList *drag_window_uids;
++  TaskbarOverflow *overflow;
+ };
+ 
+ GType taskbar_shell_get_type ( void );
+@@ -50,6 +52,8 @@
+ void taskbar_shell_invalidate ( GtkWidget *self );
+ void taskbar_shell_sync_pin_order ( GtkWidget *self );
+ void taskbar_shell_sync_minimize_rects_now ( GtkWidget *self );
++void taskbar_shell_sync_overflow_now ( GtkWidget *self, gint thickness,
++    gint bar_inner_thick );
+ gboolean taskbar_shell_check_filter ( GtkWidget *self, window_t *win );
+ 
+ #endif
+diff --git a/src/gui/tray.c b/src/gui/tray.c
+--- a/src/gui/tray.c
++++ b/src/gui/tray.c
+@@ -341,6 +341,7 @@
+   GTK_WIDGET_CLASS(kclass)->destroy = tray_destroy;
+   BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
+   BASE_WIDGET_CLASS(kclass)->mirror = tray_mirror;
++  FLOW_GRID_CLASS(kclass)->limit = FALSE;
+   sni_init();
+ }
+ 
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -20,6 +20,7 @@
+ #include "gui/popup.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbaroverflow.h"
+ #include "gui/winpreview.h"
+ #include "gui/winpreview-click.h"
+ #include "gui/winpreview-gl.h"
+@@ -1276,6 +1277,7 @@
+       wintree_minimize(old_min_uid);
+     winpreview_wl_flush();
+     winpreview_hide_now();
++    taskbar_overflow_close_all_animated();
+     return TRUE;
+   }
+   if(button == 2)
+@@ -3297,48 +3299,51 @@
+   gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
+   gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
+ 
+-  switch(preview_dir)
+   {
+-    case GTK_POS_TOP:
+-      preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
+-          0, MAX(0, mon_geo.width - pop_w));
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          bar_m_top + bar_h);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          preview_base_margin);
+-      break;
+-    case GTK_POS_LEFT:
+-      preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
+-          0, MAX(0, mon_geo.height - pop_h));
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          bar_m_left + bar_w);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          preview_base_margin);
+-      break;
+-    case GTK_POS_RIGHT:
+-      preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
+-          0, MAX(0, mon_geo.height - pop_h));
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
+-          bar_m_right + bar_w);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-          preview_base_margin);
+-      break;
+-    default:
+-      preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
+-          0, MAX(0, mon_geo.width - pop_w));
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-      gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
+-          bar_m_bot + bar_h);
+-      gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-          preview_base_margin);
+-      break;
++    gint cross_gap = IS_BAR(bar_win) ? 0 : 6;
++    switch(preview_dir)
++    {
++      case GTK_POS_TOP:
++        preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
++            0, MAX(0, mon_geo.width - pop_w));
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++            bar_m_top + bar_h + cross_gap);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            preview_base_margin);
++        break;
++      case GTK_POS_LEFT:
++        preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
++            0, MAX(0, mon_geo.height - pop_h));
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            bar_m_left + bar_w + cross_gap);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++            preview_base_margin);
++        break;
++      case GTK_POS_RIGHT:
++        preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
++            0, MAX(0, mon_geo.height - pop_h));
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
++            bar_m_right + bar_w + cross_gap);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++            preview_base_margin);
++        break;
++      default:
++        preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
++            0, MAX(0, mon_geo.width - pop_w));
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++            bar_m_bot + bar_h + cross_gap);
++        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++            preview_base_margin);
++        break;
++    }
+   }
+ 
+   preview_bar_axis_origin =
+diff --git a/taskbar-overflow-test.c b/taskbar-overflow-test.c
+--- /dev/null
++++ b/taskbar-overflow-test.c
+@@ -0,0 +1,204 @@
++#include <assert.h>
++#include <stdio.h>
++#include "src/gui/taskbar-overflow-math.h"
++
++static void test_exact_fit_and_single_track_overflow ( void )
++{
++  TaskbarOverflowPlan plan;
++  gint sizes[10];
++  gint i;
++
++  for(i = 0; i < 10; i++)
++    sizes[i] = 50;
++
++  /* Empty list: nothing shown, no overflow button. */
++  taskbar_overflow_compute_plan(sizes, 0, 500, 2, 34, 1, &plan);
++  assert(plan.visible_count == 0);
++  assert(plan.overflow_count == 0);
++  assert(!plan.show_button);
++  assert(plan.used_px == 0);
++
++  /* 10 items * 50 + 9 * 2 = 518px -> exact fit at 518px. */
++  taskbar_overflow_compute_plan(sizes, 10, 518, 2, 34, 1, &plan);
++  assert(plan.visible_count == 10);
++  assert(plan.overflow_count == 0);
++  assert(!plan.show_button);
++  assert(plan.used_px == 518);
++
++  /* 1px tighter (517px) -> must reserve 34px button + 2px spacing.
++   * 9 items + btn = 9*52 + 34 = 502 <= 517 -> 9 visible, 1 overflow. */
++  taskbar_overflow_compute_plan(sizes, 10, 517, 2, 34, 1, &plan);
++  assert(plan.visible_count == 9);
++  assert(plan.overflow_count == 1);
++  assert(plan.show_button);
++  assert(plan.used_px == 502);
++  assert(plan.used_px <= 517);
++
++  /* Tight vertical bar widened to 88px (buttons 86px, overflow btn 42px):
++   * avail = 300px, spacing = 2px:
++   * 2 items + btn = 2*(86+2) + 42 = 218 <= 300;
++   * 3 items + btn = 3*(86+2) + 42 = 306 > 300 -> 2 visible, 8 overflow. */
++  for(i = 0; i < 10; i++)
++    sizes[i] = 86;
++  taskbar_overflow_compute_plan(sizes, 10, 300, 2, 42, 1, &plan);
++  assert(plan.visible_count == 2);
++  assert(plan.overflow_count == 8);
++  assert(plan.show_button);
++  assert(plan.used_px == 218);
++
++  /* Extreme tiny avail (avail < button_px): 0 visible, all 10 in overflow. */
++  taskbar_overflow_compute_plan(sizes, 10, 20, 2, 42, 1, &plan);
++  assert(plan.visible_count == 0);
++  assert(plan.overflow_count == 10);
++  assert(plan.show_button);
++  assert(plan.used_px == 42);
++}
++
++static void test_variable_width_labels_and_multitrack ( void )
++{
++  TaskbarOverflowPlan plan;
++  gint widths[] = { 120, 180, 90, 200, 150 };
++
++  /* All 5 fit at 120+180+90+200+150 + 4*2 = 748px. */
++  taskbar_overflow_compute_plan(widths, 5, 748, 2, 34, 1, &plan);
++  assert(plan.visible_count == 5 && !plan.show_button && plan.used_px == 748);
++
++  /* At 450px: item0(120)+2 + item1(180)+2 + item2(90)+2 + btn(34) = 430 <= 450;
++   * adding item3(200)+2 = 632 > 450 -> 3 visible, 2 overflow. */
++  taskbar_overflow_compute_plan(widths, 5, 450, 2, 34, 1, &plan);
++  assert(plan.visible_count == 3);
++  assert(plan.overflow_count == 2);
++  assert(plan.show_button);
++  assert(plan.used_px == 430);
++
++  /* Multi-track (2 columns): 6 items of 50px = 3 rows = 154px exact. */
++  gint grid6[] = { 50, 50, 50, 50, 50, 50 };
++  taskbar_overflow_compute_plan(grid6, 6, 154, 2, 34, 2, &plan);
++  assert(plan.visible_count == 6 && !plan.show_button && plan.used_px == 154);
++
++  /* At 120px with 2 tracks: 2 rows = 102px holds 3 visible + 1 overflow button! */
++  taskbar_overflow_compute_plan(grid6, 6, 120, 2, 34, 2, &plan);
++  assert(plan.visible_count == 3);
++  assert(plan.overflow_count == 3);
++  assert(plan.show_button);
++  assert(plan.used_px == 102);
++}
++
++static void test_monotonic_across_thickness_resize ( void )
++{
++  gint thick;
++  gint prev_vis = 20;
++
++  /* As bar thickness grows 28..96px on a fixed 600px bar (with 200px reserved
++   * for start/tray/clock), visible count must stay monotonic non-increasing
++   * and used_px must never exceed avail_px once at least 1 icon fits. */
++  for(thick = 28; thick <= 96; thick++)
++  {
++    gint sizes[20];
++    TaskbarOverflowPlan plan;
++    gint i, item_span, btn_span, avail = 400;
++
++    item_span = taskbar_overflow_square_item_span(thick - 1, 2, 0);
++    btn_span = taskbar_overflow_button_span_px(thick - 1);
++    assert(btn_span >= 24 && btn_span <= 42);
++    for(i = 0; i < 20; i++)
++      sizes[i] = item_span;
++
++    taskbar_overflow_compute_plan(sizes, 20, avail, 2, btn_span, 1, &plan);
++    assert(plan.visible_count <= prev_vis);
++    assert(plan.visible_count + plan.overflow_count == 20);
++    assert(plan.used_px <= avail);
++    prev_vis = plan.visible_count;
++  }
++}
++
++static void test_popover_grid_and_positioning ( void )
++{
++  gint cols = 0, rows = 0;
++  gint margin = 0;
++  gboolean fstart = FALSE, fend = FALSE;
++
++  taskbar_overflow_popover_grid_dims(0, TRUE, FALSE, &cols, &rows);
++  assert(cols == 0 && rows == 0);
++
++  /* Vertical bar icon-only: up to 4 columns. */
++  taskbar_overflow_popover_grid_dims(3, TRUE, FALSE, &cols, &rows);
++  assert(cols == 3 && rows == 1);
++  taskbar_overflow_popover_grid_dims(7, TRUE, FALSE, &cols, &rows);
++  assert(cols == 4 && rows == 2);
++
++  /* Horizontal bar icon-only: up to 5 columns. */
++  taskbar_overflow_popover_grid_dims(5, FALSE, FALSE, &cols, &rows);
++  assert(cols == 5 && rows == 1);
++  taskbar_overflow_popover_grid_dims(11, FALSE, FALSE, &cols, &rows);
++  assert(cols == 5 && rows == 3);
++
++  /* Labels mode: always 1 column. */
++  taskbar_overflow_popover_grid_dims(6, FALSE, TRUE, &cols, &rows);
++  assert(cols == 1 && rows == 6);
++
++  /* Centered within monitor, neither edge flush. */
++  taskbar_overflow_compute_popover_axis_pos(300, 34, 120, 1080, TRUE,
++      &margin, &fstart, &fend);
++  assert(margin == 257 && !fstart && !fend);
++
++  /* Clamped near top/left corner -> flush_start. */
++  taskbar_overflow_compute_popover_axis_pos(10, 34, 120, 1080, TRUE,
++      &margin, &fstart, &fend);
++  assert(margin == 0 && fstart && !fend);
++
++  /* Clamped near bottom/right corner -> flush_end. */
++  taskbar_overflow_compute_popover_axis_pos(1040, 34, 120, 1080, TRUE,
++      &margin, &fstart, &fend);
++  assert(margin == 960 && !fstart && fend);
++
++  /* Floating bar never sets flush corner masks. */
++  taskbar_overflow_compute_popover_axis_pos(10, 34, 120, 1080, FALSE,
++      &margin, &fstart, &fend);
++  assert(margin == 0 && !fstart && !fend);
++}
++
++static void test_backdrop_cutouts ( void )
++{
++  TaskbarOverflowRect cut;
++
++  /* RIGHT bar (edge=1): mon 1920x1080, bar 51px -> backdrop 1869x1080 at x=0. */
++  assert(taskbar_overflow_cutout_in_backdrop(1, 1920, 1080, 1869, 1080,
++      1669, 300, 200, 100, &cut));
++  assert(cut.x == 1669 && cut.y == 300 && cut.w == 200 && cut.h == 100);
++
++  /* LEFT bar (edge=0): mon 1920x1080, bar 51px -> backdrop 1869x1080 starts at x=51. */
++  assert(taskbar_overflow_cutout_in_backdrop(0, 1920, 1080, 1869, 1080,
++      51, 300, 200, 100, &cut));
++  assert(cut.x == 0 && cut.y == 300 && cut.w == 200 && cut.h == 100);
++
++  /* TOP bar (edge=2): mon 1920x1080, bar 53px -> backdrop 1920x1027 starts at y=53. */
++  assert(taskbar_overflow_cutout_in_backdrop(2, 1920, 1080, 1920, 1027,
++      400, 53, 240, 60, &cut));
++  assert(cut.x == 400 && cut.y == 0 && cut.w == 240 && cut.h == 60);
++
++  /* BOTTOM bar (edge=3): mon 1920x1080, bar 53px -> backdrop 1920x1027 at y=0. */
++  assert(taskbar_overflow_cutout_in_backdrop(3, 1920, 1080, 1920, 1027,
++      400, 967, 240, 60, &cut));
++  assert(cut.x == 400 && cut.y == 967 && cut.w == 240 && cut.h == 60);
++
++  /* Auto-hide RIGHT bar: backdrop spans full 1920x1080, bar cutout is [1869..1920]. */
++  assert(taskbar_overflow_cutout_in_backdrop(1, 1920, 1080, 1920, 1080,
++      1869, 0, 51, 1080, &cut));
++  assert(cut.x == 1869 && cut.y == 0 && cut.w == 51 && cut.h == 1080);
++
++  /* Bar rect outside docked backdrop workarea returns FALSE cleanly. */
++  assert(!taskbar_overflow_cutout_in_backdrop(1, 1920, 1080, 1869, 1080,
++      1869, 0, 51, 1080, &cut));
++}
++
++int main ( void )
++{
++  test_exact_fit_and_single_track_overflow();
++  test_variable_width_labels_and_multitrack();
++  test_monotonic_across_thickness_resize();
++  test_popover_grid_and_positioning();
++  test_backdrop_cutouts();
++  printf("taskbar-overflow-test: all assertions passed\n");
++  return 0;
++}
