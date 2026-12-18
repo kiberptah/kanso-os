@@ -35,7 +35,7 @@ pub const ACCENT_CIRCLE_SIZE: i32 = 26;
 const CANVAS_W: i32 = 272;
 const CANVAS_H: i32 = 156;
 const CANVAS_H_WITH_WALLPAPER: i32 = 136;
-const WALLPAPER_PREVIEW_H: i32 = 94;
+const WALLPAPER_PREVIEW_H: i32 = 116;
 const WALLPAPER_DECODE_MAX_W: i32 = 272;
 const WALLPAPER_DECODE_MAX_H: i32 = 180;
 const SLIDER_PAD: f64 = 8.0;
@@ -334,13 +334,11 @@ struct WallpaperPickerPart {
     error_msg: RefCell<Option<String>>,
     request_gen: Cell<u64>,
     swatches: RefCell<Vec<ExtractedSwatch>>,
-    hovered_swatch: Cell<Option<usize>>,
     preview_cursor: Cell<Option<(f64, f64)>>,
     preview_hovered: Cell<bool>,
     preview_area: DrawingArea,
     algo_buttons: Vec<(Button, PaletteAlgorithm)>,
     algo_desc_lbl: Label,
-    swatch_info_lbl: Label,
     swatch_buttons: Vec<Button>,
     swatch_areas: Vec<DrawingArea>,
     empty_lbl: Label,
@@ -671,7 +669,7 @@ impl ColorPickerButton {
 
             let source_stack = Stack::new();
             source_stack.set_transition_type(StackTransitionType::None);
-            source_stack.set_homogeneous(false);
+            source_stack.set_homogeneous(true);
 
             let custom_page = GtkBox::new(Orientation::Vertical, 10);
             custom_page.pack_start(&sv_canvas, false, false, 0);
@@ -884,7 +882,6 @@ impl ColorPickerButton {
             for da in &wp.swatch_areas {
                 da.queue_draw();
             }
-            self.refresh_swatch_info_label(wp);
         }
 
         let mode = self.theme_mode.get();
@@ -922,31 +919,6 @@ impl ColorPickerButton {
         self.syncing.set(false);
     }
 
-    fn refresh_swatch_info_label(&self, wp: &WallpaperPickerPart) {
-        let swatches = wp.swatches.borrow();
-        if let Some(idx) = wp.hovered_swatch.get() {
-            if let Some(sw) = swatches.get(idx) {
-                wp.swatch_info_lbl
-                    .set_text(&format!("{} · {}", sw.label, sw.color.to_hex_upper()));
-                return;
-            }
-        }
-        let cur_rgb = self.state.borrow().rgb;
-        if let Some(matched) = swatches.iter().find(|sw| sw.color.to_rgb_u8() == cur_rgb) {
-            wp.swatch_info_lbl.set_text(&format!(
-                "{} · {}",
-                matched.label,
-                matched.color.to_hex_upper()
-            ));
-        } else if wp.loading.get() {
-            wp.swatch_info_lbl.set_text("Extracting…");
-        } else if swatches.is_empty() {
-            wp.swatch_info_lbl.set_text("");
-        } else {
-            wp.swatch_info_lbl.set_text("Click a swatch");
-        }
-    }
-
     fn sync_wallpaper_swatches_ui(&self, wp: &WallpaperPickerPart) {
         let swatches = wp.swatches.borrow();
         let has_swatches = !swatches.is_empty();
@@ -978,8 +950,6 @@ impl ColorPickerButton {
             wp.empty_lbl.set_text(&msg);
             wp.empty_lbl.set_visible(true);
         }
-        drop(swatches);
-        self.refresh_swatch_info_label(wp);
     }
 
     fn recompute_wallpaper_swatches_from_cache(&self, wp: &WallpaperPickerPart) {
@@ -1308,17 +1278,9 @@ impl ColorPickerButton {
                 });
             }
             {
-                let picker = self.clone();
                 let wp_ref = wp.clone();
-                btn.connect_state_flags_changed(move |b, _| {
-                    let hovered = b.state_flags().contains(StateFlags::PRELIGHT);
-                    if hovered {
-                        wp_ref.hovered_swatch.set(Some(idx));
-                    } else if wp_ref.hovered_swatch.get() == Some(idx) {
-                        wp_ref.hovered_swatch.set(None);
-                    }
+                btn.connect_state_flags_changed(move |_, _| {
                     wp_ref.swatch_areas[idx].queue_draw();
-                    picker.refresh_swatch_info_label(&wp_ref);
                 });
             }
         }
@@ -1653,45 +1615,34 @@ fn build_wallpaper_picker_page(
     let algo_desc_lbl = Label::new(Some(initial_algo.summary()));
     algo_desc_lbl.style_context().add_class("kanso-caption");
     algo_desc_lbl.style_context().add_class("kanso-muted");
-    algo_desc_lbl.set_halign(Align::Start);
+    algo_desc_lbl.set_halign(Align::Fill);
+    algo_desc_lbl.set_hexpand(true);
     algo_desc_lbl.set_xalign(0.0);
     algo_desc_lbl.set_ellipsize(EllipsizeMode::End);
+    algo_desc_lbl.set_width_chars(1);
+    algo_desc_lbl.set_max_width_chars(1);
     algo_desc_lbl.set_tooltip_text(Some(initial_algo.tooltip()));
     page.pack_start(&algo_desc_lbl, false, false, 0);
 
-    // 3. Extracted Palette Swatches Row
-    let swatch_hdr = GtkBox::new(Orientation::Horizontal, 6);
-    let swatch_title = Label::new(Some("Extracted Colors"));
-    swatch_title.style_context().add_class("kanso-caption");
-    swatch_title.style_context().add_class("kanso-muted");
-    swatch_title.set_halign(Align::Start);
-    swatch_title.set_xalign(0.0);
-
-    let swatch_info_lbl = Label::new(Some(""));
-    swatch_info_lbl.style_context().add_class("kanso-caption");
-    swatch_info_lbl.style_context().add_class("kanso-muted");
-    swatch_info_lbl.style_context().add_class("kanso-monospace");
-    swatch_info_lbl.set_halign(Align::End);
-    swatch_info_lbl.set_xalign(1.0);
-    swatch_info_lbl.set_ellipsize(EllipsizeMode::End);
-    swatch_info_lbl.set_hexpand(true);
-
-    swatch_hdr.pack_start(&swatch_title, false, false, 0);
-    swatch_hdr.pack_end(&swatch_info_lbl, true, true, 0);
-    page.pack_start(&swatch_hdr, false, false, 0);
-
+    // 3. Extracted Palette Swatches Row (fixed outer size so swatch count never resizes popover)
     let swatch_row = GtkBox::new(Orientation::Horizontal, 10);
     swatch_row.set_halign(Align::Center);
     swatch_row.set_valign(Align::Center);
+    swatch_row.set_margin_top(2);
     swatch_row.set_size_request(-1, ACCENT_CIRCLE_SIZE + 2);
 
     let empty_lbl = Label::new(Some("Analyzing current wallpaper…"));
     empty_lbl.style_context().add_class("kanso-caption");
     empty_lbl.style_context().add_class("kanso-muted");
-    empty_lbl.set_halign(Align::Center);
+    empty_lbl.set_halign(Align::Fill);
+    empty_lbl.set_hexpand(true);
+    empty_lbl.set_xalign(0.5);
+    empty_lbl.set_ellipsize(EllipsizeMode::End);
+    empty_lbl.set_width_chars(1);
+    empty_lbl.set_max_width_chars(1);
     empty_lbl.set_no_show_all(true);
     empty_lbl.set_visible(false);
-    swatch_row.pack_start(&empty_lbl, false, false, 0);
+    swatch_row.pack_start(&empty_lbl, true, true, 0);
 
     let mut swatch_buttons = Vec::with_capacity(DEFAULT_MAX_SWATCHES);
     let mut swatch_areas = Vec::with_capacity(DEFAULT_MAX_SWATCHES);
@@ -1728,13 +1679,11 @@ fn build_wallpaper_picker_page(
         error_msg: RefCell::new(None),
         request_gen: Cell::new(0),
         swatches: RefCell::new(Vec::new()),
-        hovered_swatch: Cell::new(None),
         preview_cursor: Cell::new(None),
         preview_hovered: Cell::new(false),
         preview_area: preview_area.clone(),
         algo_buttons,
         algo_desc_lbl,
-        swatch_info_lbl,
         swatch_buttons,
         swatch_areas,
         empty_lbl,
@@ -1871,6 +1820,13 @@ pub(crate) fn assert_picker_edits() {
         .as_ref()
         .expect("accent picker must include wallpaper tab");
 
+    let pop_root = accent_picker
+        .widgets
+        .popover
+        .child()
+        .expect("popover content root");
+    let custom_size = (pop_root.preferred_width(), pop_root.preferred_height());
+
     // Switching to Wallpaper tab triggers async decode without mutating active accent color.
     wp_part.source_seg.select(1);
     assert_eq!(
@@ -1897,8 +1853,13 @@ pub(crate) fn assert_picker_edits() {
         0,
         "opening Wallpaper tab must not mutate accent color"
     );
+    let baseline_size = (pop_root.preferred_width(), pop_root.preferred_height());
+    assert_eq!(
+        baseline_size, custom_size,
+        "switching between Custom and Wallpaper tabs must not resize the color popover"
+    );
 
-    // Clicking every popular algorithm updates swatches without mutating accent color.
+    // Clicking every popular algorithm updates swatches without mutating accent color or resizing popover.
     for (btn, algo) in &wp_part.algo_buttons {
         btn.clicked();
         assert_eq!(wp_part.algorithm.get(), *algo);
@@ -1906,6 +1867,11 @@ pub(crate) fn assert_picker_edits() {
         assert!(
             !wp_part.swatches.borrow().is_empty(),
             "{algo:?} must extract at least one swatch"
+        );
+        assert_eq!(
+            (pop_root.preferred_width(), pop_root.preferred_height()),
+            baseline_size,
+            "switching to {algo:?} must not resize the color popover"
         );
     }
     assert_eq!(

@@ -1,0 +1,1 @@
+Remove the redundant `Extracted Colors` / `Click a swatch` header labels from the Wallpaper accent color picker popover and lock label/stack sizing so switching tabs or algorithms never resizes the popover.

@@ -66,12 +66,12 @@ impl PaletteAlgorithm {
 
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::MaterialYou => "Perceptual hue & chroma scoring adapted for UI accents",
-            Self::Vibrant => "Android Palette profiles (Vibrant, Light, Dark, Muted)",
-            Self::KMeans => "Dominant wallpaper clusters in perceptual OKLab space",
-            Self::MedianCut => "Color Thief (MMCQ) balanced box-splitting palette",
-            Self::Octree => "RGB tree quantization preserving crisp highlights",
-            Self::ChromaPeaks => "Saliency-weighted vivid accent peaks from focal colors",
+            Self::MaterialYou => "HCT hue & chroma scoring for UI accents",
+            Self::Vibrant => "Android Palette Vibrant & Muted moods",
+            Self::KMeans => "Dominant clusters in perceptual OKLab",
+            Self::MedianCut => "Color Thief (MMCQ) box-splitting palette",
+            Self::Octree => "RGB tree preserving crisp highlights",
+            Self::ChromaPeaks => "Vivid accent peaks weighted by chroma",
         }
     }
 
