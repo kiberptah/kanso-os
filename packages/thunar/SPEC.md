@@ -137,7 +137,12 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   templates in Create Document menus and create dialogs resolve their icon and
   MIME type from their filename extension instead of `application/x-zerosize`,
   while **Empty File** uses the blank `application-x-zerosize` icon when
-  provided by the active icon theme.
+  provided by the active icon theme. In the Create Document dialog for
+  templates with an extension (such as `Text File.txt`), the editable text
+  entry holds only the filename stem and the extension (e.g. `.txt`) is
+  displayed as a read-only dimmed label to the right of the entry (re-attached
+  on confirm without duplicating it if typed), while **Empty File** and
+  **Create New Folder** keep a single unrestricted text field.
 * **Details (List) view file dragging:** `ThunarDetailsView` keeps GTK's
   `gtk-site-data` drag-source handlers synchronized with `ExoTreeView`'s
   internal rubber-band block flag so a missed `button-release-event` (such as
@@ -152,13 +157,13 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   drags, `thunar_standard_view_button_release_event` only consumes button-3
   releases, and `thunar_standard_view_drag_begin` flushes any throttled
   selection update before snapshotting dragged URIs.
-* **Sidebar Recent Places and collapsible categories:** The shortcuts sidebar
-  displays categories in order **Places** -> **Recent Places** -> **Devices**
-  -> **Network**. **Recent Places** pins **Recent Files** (`recent:///`,
+* **Sidebar Recent and collapsible categories:** The shortcuts sidebar
+  displays categories in order **Places** -> **Recent** -> **Devices**
+  -> **Network**. **Recent** pins **Recent Files** (`recent:///`,
   replacing the former `Recent` entry in Places) on top and lists up to 8
   most-recently-visited folders below it (persisted via Xfconf
   `recent-places`, excluding virtual schemes, with `Add to Places`, `Remove
-  from Recent Places`, and `Clear Recent Places` context actions). Every
+  from Recent`, and `Clear Recent` context actions). Every
   category header has a left-side symbolic disclosure triangle pointing down
   (`pan-down-symbolic`) when expanded and sideways (`pan-end-symbolic`) when
   collapsed; clicking a header toggles collapse/expand cleanly and persists

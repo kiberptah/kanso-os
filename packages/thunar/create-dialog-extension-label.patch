@@ -1,0 +1,160 @@
+diff --git a/thunar/thunar-dialogs.c b/thunar/thunar-dialogs.c
+index 3428bf1..d4088cc 100644
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -97,8 +97,12 @@ thunar_dialogs_show_create (gpointer     parent,
+   GtkWidget         *label;
+   GtkWidget         *grid;
+   GtkWidget         *image;
++  GtkWidget         *ext_label = NULL;
+   XfceFilenameInput *filename_input;
++  GtkEntry          *entry;
+   GIcon             *icon = NULL;
++  gchar             *stem = NULL;
++  const gchar       *locked_ext = NULL;
+   gint               row = 0;
+ 
+   _thunar_return_val_if_fail (parent == NULL || GDK_IS_SCREEN (parent) || GTK_IS_WIDGET (parent), NULL);
+@@ -106,6 +110,19 @@ thunar_dialogs_show_create (gpointer     parent,
+   /* parse the parent window and screen */
+   screen = thunar_util_parse_parent (parent, &window);
+ 
++  /* For file templates with a known extension, keep the extension out of the
++   * editable entry and show it as a read-only label to the right instead. */
++  if (filename != NULL
++      && g_strcmp0 (content_type, "inode/directory") != 0)
++    {
++      const gchar *ext = thunar_util_str_get_extension (filename);
++      if (ext != NULL && ext > filename)
++        {
++          stem = g_strndup (filename, (gsize) (ext - filename));
++          locked_ext = ext;
++        }
++    }
++
+   /* create a new dialog window */
+   dialog = gtk_dialog_new_with_buttons (title,
+                                         window,
+@@ -117,7 +134,7 @@ thunar_dialogs_show_create (gpointer     parent,
+ 
+   gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
+   gtk_dialog_set_response_sensitive (GTK_DIALOG (dialog), GTK_RESPONSE_OK, FALSE);
+-  gtk_window_set_default_size (GTK_WINDOW (dialog), 300, -1);
++  gtk_window_set_default_size (GTK_WINDOW (dialog), locked_ext != NULL ? 340 : 300, -1);
+ 
+   grid = gtk_grid_new ();
+   gtk_grid_set_column_spacing (GTK_GRID (grid), 6);
+@@ -142,13 +159,16 @@ thunar_dialogs_show_create (gpointer     parent,
+     }
+ 
+   label = g_object_new (GTK_TYPE_LABEL, "label", _("Enter the name:"), "xalign", 0.0f, "hexpand", TRUE, NULL);
+-  gtk_grid_attach (GTK_GRID (grid), label, 1, row, 1, 1);
++  gtk_grid_attach (GTK_GRID (grid), label, 1, row, locked_ext != NULL ? 2 : 1, 1);
+   gtk_widget_show (label);
+ 
+   /* set up the widget for entering the filename */
+-  filename_input = g_object_new (XFCE_TYPE_FILENAME_INPUT, "original-filename", filename, NULL);
++  filename_input = g_object_new (XFCE_TYPE_FILENAME_INPUT,
++                                 "original-filename", stem != NULL ? stem : filename,
++                                 NULL);
++  entry = xfce_filename_input_get_entry (filename_input);
+   gtk_widget_set_hexpand (GTK_WIDGET (filename_input), TRUE);
+-  gtk_widget_set_valign (GTK_WIDGET (filename_input), GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (GTK_WIDGET (filename_input), locked_ext != NULL ? GTK_ALIGN_START : GTK_ALIGN_CENTER);
+ 
+   /* connect to signals so that the sensitivity of the Create button is updated according to whether there
+    * is a valid file name entered */
+@@ -161,15 +181,42 @@ thunar_dialogs_show_create (gpointer     parent,
+   row++;
+ 
+   gtk_grid_attach (GTK_GRID (grid), GTK_WIDGET (filename_input), 1, row, 1, 1);
+-  thunar_gtk_label_set_a11y_relation (GTK_LABEL (label),
+-                                      GTK_WIDGET (xfce_filename_input_get_entry (filename_input)));
++  thunar_gtk_label_set_a11y_relation (GTK_LABEL (label), GTK_WIDGET (entry));
+   gtk_widget_show_all (GTK_WIDGET (filename_input));
+ 
++  if (locked_ext != NULL)
++    {
++      GtkSizeGroup *size_group;
++
++      ext_label = gtk_label_new (locked_ext);
++      gtk_label_set_xalign (GTK_LABEL (ext_label), 0.0f);
++      gtk_label_set_yalign (GTK_LABEL (ext_label), 0.5f);
++      gtk_widget_set_valign (ext_label, GTK_ALIGN_START);
++      gtk_widget_set_margin_end (ext_label, 4);
++      gtk_style_context_add_class (gtk_widget_get_style_context (ext_label), "dim-label");
++      gtk_grid_attach (GTK_GRID (grid), ext_label, 2, row, 1, 1);
++      gtk_widget_show (ext_label);
++
++      /* keep the extension label vertically centered on the entry row even if validation text appears below */
++      size_group = gtk_size_group_new (GTK_SIZE_GROUP_VERTICAL);
++      gtk_size_group_add_widget (size_group, GTK_WIDGET (entry));
++      gtk_size_group_add_widget (size_group, ext_label);
++      g_object_unref (size_group);
++    }
++
+   /* ensure that the sensitivity of the Create button is set correctly */
+   xfce_filename_input_check (filename_input);
+ 
+-  /* select the filename without the extension */
+-  thunar_dialogs_select_filename (GTK_WIDGET (xfce_filename_input_get_entry (filename_input)));
++  /* select the editable name portion */
++  if (locked_ext != NULL)
++    {
++      gtk_widget_grab_focus (GTK_WIDGET (entry));
++      gtk_editable_select_region (GTK_EDITABLE (entry), 0, -1);
++    }
++  else
++    {
++      thunar_dialogs_select_filename (GTK_WIDGET (entry));
++    }
+ 
+   if (screen != NULL)
+     gtk_window_set_screen (GTK_WINDOW (dialog), screen);
+@@ -182,21 +229,43 @@ thunar_dialogs_show_create (gpointer     parent,
+ 
+   if (gtk_dialog_run (GTK_DIALOG (dialog)) == GTK_RESPONSE_OK)
+     {
++      const gchar *entered;
++      gchar       *final_filename;
++
+       /* determine the chosen filename */
+-      filename = xfce_filename_input_get_text (filename_input);
++      entered = xfce_filename_input_get_text (filename_input);
++      if (locked_ext != NULL)
++        {
++          gsize entered_len = strlen (entered);
++          gsize ext_len = strlen (locked_ext);
++
++          if (entered_len > ext_len
++              && g_ascii_strcasecmp (entered + entered_len - ext_len, locked_ext) == 0)
++            final_filename = g_strdup (entered);
++          else
++            final_filename = g_strconcat (entered, locked_ext, NULL);
++        }
++      else
++        {
++          final_filename = g_strdup (entered);
++        }
+ 
+       /* convert the UTF-8 filename to the local file system encoding */
+-      name = g_filename_from_utf8 (filename, -1, NULL, NULL, &error);
++      name = g_filename_from_utf8 (final_filename, -1, NULL, NULL, &error);
+       if (G_UNLIKELY (name == NULL))
+         {
+           /* display an error message */
+-          thunar_dialogs_show_error (dialog, error, _("Cannot convert filename \"%s\" to the local encoding"), filename);
++          thunar_dialogs_show_error (dialog, error, _("Cannot convert filename \"%s\" to the local encoding"), final_filename);
+ 
+           /* release the error */
+           g_error_free (error);
+         }
++
++      g_free (final_filename);
+     }
+ 
++  g_free (stem);
++
+   /* destroy the dialog */
+   gtk_widget_destroy (dialog);
+ 

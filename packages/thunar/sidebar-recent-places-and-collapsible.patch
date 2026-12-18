@@ -351,7 +351,7 @@ index d90b7d2..2175de5 100644
 +  /* add the recent places heading */
 +  shortcut = g_slice_new0 (ThunarShortcut);
 +  shortcut->group = THUNAR_SHORTCUT_GROUP_RECENT_HEADER;
-+  shortcut->name = g_strdup (_("Recent Places"));
++  shortcut->name = g_strdup (_("Recent"));
 +  thunar_shortcuts_model_add_shortcut (model, shortcut);
 +
 +  /* add Recent Files on top of Recent Places if recent:/// is supported */
@@ -1692,7 +1692,7 @@ index 15762d1..87df800 100644
 +      gtk_menu_shell_append (GTK_MENU_SHELL (recent_submenu), mi);
 +      gtk_widget_show (mi);
 +
-+      mi = gtk_menu_item_new_with_mnemonic (_("_Clear Recent Places"));
++      mi = gtk_menu_item_new_with_mnemonic (_("_Clear Recent"));
 +      g_signal_connect_swapped (G_OBJECT (mi), "activate",
 +                                G_CALLBACK (thunar_shortcuts_view_clear_recent_activated), child_model);
 +      gtk_menu_shell_append (GTK_MENU_SHELL (recent_submenu), mi);
@@ -1755,7 +1755,7 @@ index 15762d1..87df800 100644
 +          gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);
 +        }
 +
-+      item = gtk_menu_item_new_with_mnemonic (_("_Remove from Recent Places"));
++      item = gtk_menu_item_new_with_mnemonic (_("_Remove from Recent"));
 +      g_object_set_data_full (G_OBJECT (item), I_ ("thunar-shortcuts-row"),
 +                              gtk_tree_row_reference_new (model, path),
 +                              (GDestroyNotify) gtk_tree_row_reference_free);
@@ -1763,7 +1763,7 @@ index 15762d1..87df800 100644
 +                                G_CALLBACK (thunar_shortcuts_view_remove_recent_activated), model);
 +      gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);
 +
-+      item = gtk_menu_item_new_with_mnemonic (_("_Clear Recent Places"));
++      item = gtk_menu_item_new_with_mnemonic (_("_Clear Recent"));
 +      g_signal_connect_swapped (G_OBJECT (item), "activate",
 +                                G_CALLBACK (thunar_shortcuts_view_clear_recent_activated), child_model);
 +      gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);

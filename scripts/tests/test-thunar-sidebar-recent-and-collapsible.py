@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Thunar's Recent Places sidebar category and collapsible headers on headless Wayfire.
+"""Exercise Thunar's Recent sidebar category and collapsible headers on headless Wayfire.
 
 Usage: scripts/tests/test-thunar-sidebar-recent-and-collapsible.py [path-to-thunar] [--screenshots-dir DIR]
 Requires Kanso's Wayfire, python-gobject, xfconf-query, grim (optional for screenshots), and AT-SPI.
@@ -217,7 +217,7 @@ def find_shortcuts_tree(window):
                 lbl = cell_label(c)
                 if lbl:
                     names.append(lbl)
-        if any(x in names for x in ("Places", "Recent Places", "Devices", "Network")):
+        if any(x in names for x in ("Places", "Recent", "Devices", "Network")):
             return tree
     return None
 
@@ -240,7 +240,7 @@ def section_rows(window, header: str) -> list[str]:
         return []
     start = rows.index(header) + 1
     end = len(rows)
-    for stop in ("Places", "Recent Places", "Devices", "Network"):
+    for stop in ("Places", "Recent", "Devices", "Network"):
         if stop == header:
             continue
         if stop in rows[start:]:
@@ -253,7 +253,7 @@ def find_sidebar_cell(window, name: str, *, after_header: str | None = None):
     if not tree:
         return None
     in_section = after_header is None
-    headers = {"Places", "Recent Places", "Devices", "Network"}
+    headers = {"Places", "Recent", "Devices", "Network"}
     for i in range(tree.get_child_count()):
         c = tree.get_child_at_index(i)
         if not c or c.get_role() != Atspi.Role.TABLE_CELL:
@@ -383,7 +383,7 @@ def find_thunar_window(desktop, title_substr: str):
 def launch_thunar(thunar_bin: str, desktop, directory: Path, **extra_env):
     proc = launch(thunar_bin, str(directory), NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals", **extra_env)
     win = wait_for("Thunar window", lambda: find_thunar_window(desktop, directory.name))
-    wait_for("sidebar loaded", lambda: "Recent Places" in sidebar_rows(win))
+    wait_for("sidebar loaded", lambda: "Recent" in sidebar_rows(win))
     return proc, win
 
 
@@ -421,17 +421,17 @@ def main():
 
     proc, win = launch_thunar(args.thunar_bin, desktop, home)
 
-    # 1. Category order: Places -> Recent Places -> Devices -> Network
+    # 1. Category order: Places -> Recent -> Devices -> Network
     rows = sidebar_rows(win)
-    headers = [r for r in rows if r in ("Places", "Recent Places", "Devices", "Network")]
-    assert headers == ["Places", "Recent Places", "Devices", "Network"], (headers, rows)
+    headers = [r for r in rows if r in ("Places", "Recent", "Devices", "Network")]
+    assert headers == ["Places", "Recent", "Devices", "Network"], (headers, rows)
 
-    # Recent moved out of Places into Recent Places as "Recent Files" on top
+    # Recent moved out of Places into its own Recent category with "Recent Files" on top
     places = section_rows(win, "Places")
     assert "Recent" not in places and "Recent Files" not in places, places
     assert places == ["Computer", home_name, "Desktop", "Trash", "Downloads"], places
 
-    recent = section_rows(win, "Recent Places")
+    recent = section_rows(win, "Recent")
     assert recent[0] == "Recent Files", recent
     assert recent == ["Recent Files", home_name], recent
 
@@ -439,60 +439,60 @@ def main():
     for folder in ("Alpha", "Beta", "Gamma"):
         navigate_via_location_bar(win, home / folder)
         wait_for(
-            f"{folder} top of Recent Places",
-            lambda f=folder: section_rows(win, "Recent Places")[:2] == ["Recent Files", f],
+            f"{folder} top of Recent",
+            lambda f=folder: section_rows(win, "Recent")[:2] == ["Recent Files", f],
         )
-    assert section_rows(win, "Recent Places") == ["Recent Files", "Gamma", "Beta", "Alpha", home_name], (
-        section_rows(win, "Recent Places")
+    assert section_rows(win, "Recent") == ["Recent Files", "Gamma", "Beta", "Alpha", home_name], (
+        section_rows(win, "Recent")
     )
 
-    # 3. Clicking Recent Files opens recent:/// and displays recently used files without polluting Recent Places
-    click_sidebar_cell(win, "Recent Files", after_header="Recent Places")
+    # 3. Clicking Recent Files opens recent:/// and displays recently used files without polluting Recent
+    click_sidebar_cell(win, "Recent Files", after_header="Recent")
     wait_for("Recent Files view opened", lambda: "Recent" in (win.get_name() or ""))
     wait_for(
         "sample-recent-doc.txt listed in Recent Files",
         lambda: find(win, "sample-recent-doc.txt", Atspi.Role.TABLE_CELL) is not None
         or find(win, "sample-recent-doc.txt", Atspi.Role.ICON) is not None,
     )
-    assert section_rows(win, "Recent Places") == ["Recent Files", "Gamma", "Beta", "Alpha", home_name]
+    assert section_rows(win, "Recent") == ["Recent Files", "Gamma", "Beta", "Alpha", home_name]
 
-    # 4. Clicking Alpha inside Recent Places opens Alpha and moves Alpha to top of Recent Places (no duplicates)
-    click_sidebar_cell(win, "Alpha", after_header="Recent Places")
-    wait_for("Alpha opened from Recent Places", lambda: "Alpha" in (win.get_name() or ""))
+    # 4. Clicking Alpha inside Recent opens Alpha and moves Alpha to top of Recent (no duplicates)
+    click_sidebar_cell(win, "Alpha", after_header="Recent")
+    wait_for("Alpha opened from Recent", lambda: "Alpha" in (win.get_name() or ""))
     wait_for(
-        "Alpha promoted to top of Recent Places",
-        lambda: section_rows(win, "Recent Places") == ["Recent Files", "Alpha", "Gamma", "Beta", home_name],
+        "Alpha promoted to top of Recent",
+        lambda: section_rows(win, "Recent") == ["Recent Files", "Alpha", "Gamma", "Beta", home_name],
     )
 
-    # Visiting Trash or Computer does not pollute Recent Places
+    # Visiting Trash or Computer does not pollute Recent
     click_sidebar_cell(win, "Trash", after_header="Places")
     wait_for("Trash opened", lambda: "Trash" in (win.get_name() or ""))
-    assert section_rows(win, "Recent Places") == ["Recent Files", "Alpha", "Gamma", "Beta", home_name]
+    assert section_rows(win, "Recent") == ["Recent Files", "Alpha", "Gamma", "Beta", home_name]
 
-    # 5. Recent Places context menu: Add to Places, Remove from Recent Places, Clear Recent Places
-    menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent Places")
+    # 5. Recent context menu: Add to Places, Remove from Recent, Clear Recent
+    menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent")
     assert find(menu, "Add to Places", Atspi.Role.MENU_ITEM), "Missing Add to Places"
-    assert find(menu, "Remove from Recent Places", Atspi.Role.MENU_ITEM), "Missing Remove from Recent Places"
-    assert find(menu, "Clear Recent Places", Atspi.Role.MENU_ITEM), "Missing Clear Recent Places"
+    assert find(menu, "Remove from Recent", Atspi.Role.MENU_ITEM), "Missing Remove from Recent"
+    assert find(menu, "Clear Recent", Atspi.Role.MENU_ITEM), "Missing Clear Recent"
     assert find(menu, "Remove Shortcut", Atspi.Role.MENU_ITEM) is None, "Unexpected Remove Shortcut on Recent item"
     click_menu_item(menu, "Add to Places")
     wait_for("Alpha added to Places", lambda: "Alpha" in section_rows(win, "Places"))
 
     # Now Alpha is already in Places -> Add to Places should be omitted
-    menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent Places")
+    menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent")
     assert find(menu, "Add to Places", Atspi.Role.MENU_ITEM) is None, "Duplicate Add to Places offered"
-    click_menu_item(menu, "Remove from Recent Places")
-    wait_for("Alpha removed from Recent Places", lambda: "Alpha" not in section_rows(win, "Recent Places"))
-    assert section_rows(win, "Recent Places") == ["Recent Files", "Gamma", "Beta", home_name]
+    click_menu_item(menu, "Remove from Recent")
+    wait_for("Alpha removed from Recent", lambda: "Alpha" not in section_rows(win, "Recent"))
+    assert section_rows(win, "Recent") == ["Recent Files", "Gamma", "Beta", home_name]
 
     # 6. Cap at 8 MRU visited folders
     for folder in ("Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Alpha"):
         navigate_via_location_bar(win, home / folder)
         wait_for(
             f"{folder} recorded",
-            lambda f=folder: section_rows(win, "Recent Places")[:2] == ["Recent Files", f],
+            lambda f=folder: section_rows(win, "Recent")[:2] == ["Recent Files", f],
         )
-    recent_capped = section_rows(win, "Recent Places")
+    recent_capped = section_rows(win, "Recent")
     assert recent_capped[0] == "Recent Files", recent_capped
     assert len(recent_capped) == 1 + 8, f"Expected Recent Files + 8 folders, got {recent_capped}"
     assert recent_capped[1:] == ["Alpha", "Iota", "Theta", "Eta", "Zeta", "Epsilon", "Delta", "Gamma"], recent_capped
@@ -537,22 +537,22 @@ def main():
     assert set(xfconf_list("/collapsed-shortcut-groups")) == {"devices", "network"}
     take_screenshot(args.screenshots_dir, "sidebar-dark-mixed.png")
 
-    # Also test rapid click-click on Recent Places (now that sidebar fits without scroll shift)
-    rcell = wait_for("Recent Places header", lambda: find_sidebar_cell(win, "Recent Places"))
+    # Also test rapid click-click on Recent (now that sidebar fits without scroll shift)
+    rcell = wait_for("Recent header", lambda: find_sidebar_cell(win, "Recent"))
     rx, ry = cell_point(win, rcell, x_frac=0.35, y_frac=0.5)
     wayfire("stipc/move_cursor", x=rx, y=ry)
     time.sleep(0.05)
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
     time.sleep(0.06)
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="full")
-    wait_for("Recent Places re-expanded after rapid click-click", lambda: "Recent Files" in section_rows(win, "Recent Places"))
+    wait_for("Recent re-expanded after rapid click-click", lambda: "Recent Files" in section_rows(win, "Recent"))
     assert set(xfconf_list("/collapsed-shortcut-groups")) == {"devices", "network"}
 
-    # Collapse and re-expand Recent Places via single clicks
-    click_sidebar_cell(win, "Recent Places")
-    wait_for("Recent Places collapsed", lambda: section_rows(win, "Recent Places") == [])
-    click_sidebar_cell(win, "Recent Places")
-    wait_for("Recent Places re-expanded", lambda: section_rows(win, "Recent Places") == recent_capped)
+    # Collapse and re-expand Recent via single clicks
+    click_sidebar_cell(win, "Recent")
+    wait_for("Recent collapsed", lambda: section_rows(win, "Recent") == [])
+    click_sidebar_cell(win, "Recent")
+    wait_for("Recent re-expanded", lambda: section_rows(win, "Recent") == recent_capped)
 
     # 8. Inline Rename Shortcut still works cleanly (verifying view->text_renderer)
     rename_menu = right_click_sidebar_cell(win, "Downloads", after_header="Places")
@@ -571,20 +571,20 @@ def main():
 
     assert section_rows(win, "Devices") == [], f"Devices did not persist collapsed: {sidebar_rows(win)}"
     assert section_rows(win, "Network") == [], f"Network did not persist collapsed: {sidebar_rows(win)}"
-    assert section_rows(win, "Recent Places") == recent_capped, (
-        section_rows(win, "Recent Places"), recent_capped
+    assert section_rows(win, "Recent") == recent_capped, (
+        section_rows(win, "Recent"), recent_capped
     )
     take_screenshot(args.screenshots_dir, "sidebar-light-mixed.png")
 
-    # 10. Clear Recent Places removes visited folders while keeping Recent Files on top
-    clear_menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent Places")
-    click_menu_item(clear_menu, "Clear Recent Places")
-    wait_for("Recent Places cleared", lambda: section_rows(win, "Recent Places") == ["Recent Files"])
+    # 10. Clear Recent removes visited folders while keeping Recent Files on top
+    clear_menu = right_click_sidebar_cell(win, "Alpha", after_header="Recent")
+    click_menu_item(clear_menu, "Clear Recent")
+    wait_for("Recent cleared", lambda: section_rows(win, "Recent") == ["Recent Files"])
     assert xfconf_list("/recent-places") == []
 
     quit_proc(proc)
     print(
-        "PASS: Thunar Recent Places category (with Recent Files on top, MRU visited folders, "
+        "PASS: Thunar Recent category (with Recent Files on top, MRU visited folders, "
         "context actions, cap=8, restart persistence) and collapsible sidebar categories with "
         "left-side disclosure triangles verified."
     )

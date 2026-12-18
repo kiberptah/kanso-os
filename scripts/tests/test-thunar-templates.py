@@ -7,14 +7,17 @@ Verifies:
 2. Right-clicking empty space in Thunar -> Create Document lists Text File.txt
    (plus any user-added 0-byte templates like Notes.md) and Empty File with no
    GTK/GLib criticals (G_DEBUG=fatal-criticals).
-3. Activating Text File.txt opens the Create Document dialog with the stem
-   selected (preserving the .txt extension), creating a clean 0-byte .txt file.
-4. Repeated creation increments the default filename cleanly (Text File.txt ->
-   Text File 1.txt) and Empty File continues to work.
+3. Activating Text File.txt opens the Create Document dialog with only the stem
+   in the editable text field (fully selected) and ".txt" shown as a non-editable
+   label to its right, creating a clean 0-byte .txt file (and avoiding duplicate
+   ".txt.txt" if the user explicitly types ".txt").
+4. Repeated creation increments the stem cleanly ("Text File" -> "Text File 1")
+   with ".txt" beside it, and Empty File keeps an unrestricted single entry.
 
-Usage: scripts/tests/test-thunar-templates.py [path-to-thunar]
+Usage: scripts/tests/test-thunar-templates.py [path-to-thunar] [--screenshots-dir DIR]
 """
 
+import argparse
 import importlib.util
 import os
 from pathlib import Path
@@ -29,8 +32,6 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/"))
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
-        raise SystemExit(__doc__)
     if str(RUNTIME) != os.environ.get("KANSO_ISOLATED_SESSION") or not RUNTIME.match("/tmp/kanso-test-*/run"):
         raise SystemExit(
             subprocess.call(
@@ -218,12 +219,18 @@ def open_create_document_submenu(win, desktop):
 
 
 def main() -> int:
-    thunar = sys.argv[1] if len(sys.argv) == 2 else "/usr/bin/thunar"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("thunar_bin", nargs="?", default="/usr/bin/thunar")
+    parser.add_argument("--screenshots-dir", type=Path, default=None)
+    args = parser.parse_args()
+    thunar = args.thunar_bin
     os.environ.update(GDK_BACKEND="wayland", GIO_USE_VOLUME_MONITOR="unix")
     config = Path(os.environ["XDG_CONFIG_HOME"])
     skel = ROOT / "configs/skel/.config"
-    for folder in ("gtk-3.0", "xfce4"):
-        shutil.copytree(skel / folder, config / folder)
+    for folder in ("gtk-3.0", "xfce4", "kanso"):
+        src = skel / folder
+        if src.exists():
+            shutil.copytree(src, config / folder)
 
     seed_templates(config)
     work = Path.home() / "Work"
@@ -293,36 +300,62 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             lambda: find(app, 'Create Document from template "Text File.txt"', Atspi.Role.DIALOG),
         )
         entry = wait_for("filename entry", lambda: find(dlg, None, Atspi.Role.TEXT))
-        assert Atspi.Text.get_text(entry, 0, -1) == "Text File.txt"
-        # Stem "Text File" (0..9) must be selected so typing preserves ".txt".
+        ext_lbl = wait_for(".txt extension label", lambda: find(dlg, ".txt", Atspi.Role.LABEL))
+        # Editable entry contains only the stem (extension sits as a read-only label to its right).
+        assert Atspi.Text.get_text(entry, 0, -1) == "Text File", Atspi.Text.get_text(entry, 0, -1)
         sel = Atspi.Text.get_selection(entry, 0)
         assert (sel.start_offset, sel.end_offset) == (0, len("Text File")), (sel.start_offset, sel.end_offset)
+        entry_box = Atspi.Component.get_extents(entry, Atspi.CoordType.WINDOW)
+        lbl_box = Atspi.Component.get_extents(ext_lbl, Atspi.CoordType.WINDOW)
+        assert lbl_box.x >= entry_box.x + entry_box.width, (entry_box, lbl_box)
 
-        for key in ("KEY_N", "KEY_O", "KEY_T", "KEY_E", "KEY_S", "KEY_ENTER"):
+        if args.screenshots_dir is not None:
+            args.screenshots_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["grim", str(args.screenshots_dir / "create-text-file-dialog.png")], check=True)
+
+        for key in ("KEY_M", "KEY_Y", "KEY_SPACE", "KEY_F", "KEY_I", "KEY_L", "KEY_E", "KEY_ENTER"):
             press(key)
-        wait_for("notes.txt created", lambda: (work / "notes.txt").is_file())
-        assert (work / "notes.txt").read_bytes() == b""
+        wait_for("my file.txt created", lambda: (work / "my file.txt").is_file())
+        assert (work / "my file.txt").read_bytes() == b""
 
-        # 2. Default acceptance creates Text File.txt, then Text File 1.txt.
-        for expected in ("Text File.txt", "Text File 1.txt"):
+        # Typing ".txt" explicitly must not produce "already.txt.txt".
+        submenu = open_create_document_submenu(win, desktop)
+        wait_for("Text File.txt for dedup", lambda: find(submenu, "Text File.txt", Atspi.Role.MENU_ITEM))
+        activate_menu_item_keyboard(submenu, "Text File.txt")
+        dlg = wait_for(
+            "dialog for dedup",
+            lambda: find(app, 'Create Document from template "Text File.txt"', Atspi.Role.DIALOG),
+        )
+        for key in (
+            "KEY_A", "KEY_L", "KEY_R", "KEY_E", "KEY_A", "KEY_D", "KEY_Y",
+            "KEY_DOT", "KEY_T", "KEY_X", "KEY_T", "KEY_ENTER",
+        ):
+            press(key)
+        wait_for("already.txt created", lambda: (work / "already.txt").is_file())
+        assert not (work / "already.txt.txt").exists()
+
+        # 2. Default acceptance creates Text File.txt, then Text File 1.txt (entry shows stem only).
+        for expected_stem, expected_file in (("Text File", "Text File.txt"), ("Text File 1", "Text File 1.txt")):
             submenu = open_create_document_submenu(win, desktop)
-            wait_for(f"Text File.txt for {expected}", lambda: find(submenu, "Text File.txt", Atspi.Role.MENU_ITEM))
+            wait_for(f"Text File.txt for {expected_file}", lambda: find(submenu, "Text File.txt", Atspi.Role.MENU_ITEM))
             activate_menu_item_keyboard(submenu, "Text File.txt")
             dlg = wait_for(
-                f"dialog for {expected}",
+                f"dialog for {expected_file}",
                 lambda: find(app, 'Create Document from template "Text File.txt"', Atspi.Role.DIALOG),
             )
             entry = wait_for("entry", lambda: find(dlg, None, Atspi.Role.TEXT))
-            assert Atspi.Text.get_text(entry, 0, -1) == expected
+            assert Atspi.Text.get_text(entry, 0, -1) == expected_stem, Atspi.Text.get_text(entry, 0, -1)
+            assert find(dlg, ".txt", Atspi.Role.LABEL) is not None
             press("KEY_ENTER")
-            wait_for(f"{expected} created", lambda: (work / expected).is_file())
-            assert (work / expected).read_bytes() == b""
+            wait_for(f"{expected_file} created", lambda: (work / expected_file).is_file())
+            assert (work / expected_file).read_bytes() == b""
 
-        # 3. Empty File still creates New Empty File cleanly.
+        # 3. Empty File keeps an unrestricted single entry with no locked extension label.
         submenu = open_create_document_submenu(win, desktop)
         wait_for("Empty File item", lambda: find(submenu, "Empty File", Atspi.Role.MENU_ITEM))
         activate_menu_item_keyboard(submenu, "Empty File")
         dlg = wait_for("New Empty File dialog", lambda: find(app, "New Empty File...", Atspi.Role.DIALOG))
+        assert find(dlg, ".txt", Atspi.Role.LABEL) is None
         press("KEY_ENTER")
         wait_for("New Empty File created", lambda: (work / "New Empty File").is_file())
         assert (work / "New Empty File").read_bytes() == b""

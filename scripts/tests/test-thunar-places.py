@@ -187,7 +187,7 @@ def places_rows(window) -> list[str]:
         return []
     start = rows.index("Places") + 1
     end = len(rows)
-    for stop in ("Recent Places", "Devices", "Network"):
+    for stop in ("Recent", "Devices", "Network"):
         if stop in rows[start:]:
             end = min(end, rows.index(stop, start))
     return rows[start:end]
@@ -357,7 +357,7 @@ def main():
 
     proc, win = launch_thunar(thunar_bin, desktop, home)
 
-    # 1. Initial Places order (Recent now lives under Recent Places as Recent Files)
+    # 1. Initial Places order (Recent now lives in its own category with Recent Files on top)
     initial = places_rows(win)
     expected_initial = ["Computer", home_name, "Desktop", "Trash", "Downloads", "Projects"]
     assert initial == expected_initial, (initial, expected_initial)
@@ -509,14 +509,14 @@ def main():
     assert Atspi.Action.do_action(trash_chk, 0)
     wait_for("Places header & Trash restored", lambda: places_rows(win) == ["Trash"])
 
-    # 12. Dropping below last Places item when Recent Places, Devices, and Network are all hidden
+    # 12. Dropping below last Places item when Recent, Devices, and Network are all hidden
     _, places_sub = open_visibility_places_submenu(win, "Places")
     comp_chk = wait_for("Computer check", lambda: find(places_sub, "Computer", Atspi.Role.CHECK_MENU_ITEM))
     assert Atspi.Action.do_action(comp_chk, 0)
     wait_for("Computer reset above Trash", lambda: places_rows(win) == ["Computer", "Trash"])
     order_two = places_rows(win)
 
-    for section in ("Recent Places", "Devices", "Network"):
+    for section in ("Recent", "Devices", "Network"):
         while section in sidebar_rows(win):
             menu = right_click_cell(win, section)
             sec_sub = wait_for(f"{section} submenu", lambda s=section: find(menu, s, Atspi.Role.MENU))
@@ -530,17 +530,17 @@ def main():
                 assert Atspi.Action.do_action(target_item, 0)
                 wait_for(f"{target_name} hidden", lambda n=target_name: n not in sidebar_rows(win))
                 continue
-            clear_item = find(sec_sub, "Clear Recent Places", Atspi.Role.MENU_ITEM)
+            clear_item = find(sec_sub, "Clear Recent", Atspi.Role.MENU_ITEM)
             if clear_item is not None:
                 assert Atspi.Action.do_action(clear_item, 0)
-                wait_for("Recent Places cleared and hidden", lambda: "Recent Places" not in sidebar_rows(win))
+                wait_for("Recent cleared and hidden", lambda: "Recent" not in sidebar_rows(win))
                 continue
             press("KEY_ESC")
             break
     assert sidebar_rows(win) == ["Places", *order_two], sidebar_rows(win)
 
     drag_sidebar_row(win, order_two[0], order_two[1], 0.85)
-    wait_for("swapped with no Recent Places/Devices/Network", lambda: places_rows(win) == [order_two[1], order_two[0]])
+    wait_for("swapped with no Recent/Devices/Network", lambda: places_rows(win) == [order_two[1], order_two[0]])
 
     quit_proc(proc)
     print("PASS: Thunar unified Places reordering, external top drop, deletion, restoration, renaming, restart persistence, and live chooser sync.")

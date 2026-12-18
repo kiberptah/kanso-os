@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 THUNAR_DIR = REPO_ROOT / "packages" / "thunar"
 THUNAR_PKGBUILD = THUNAR_DIR / "PKGBUILD"
 TEMPLATE_ICON_PATCH = THUNAR_DIR / "template-zerosize-icon.patch"
+CREATE_EXT_LABEL_PATCH = THUNAR_DIR / "create-dialog-extension-label.patch"
 DESKTOP_PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 TEXT_TEMPLATE = REPO_ROOT / "configs" / "templates" / "Text File.txt"
 
@@ -44,6 +45,26 @@ class TestThunarTemplates(unittest.TestCase):
             "gtk_icon_theme_lookup_by_gicon_for_scale",
             'gtk_icon_theme_has_icon (icon_theme, "application-x-zerosize")',
             '"application/x-zerosize"',
+        ):
+            self.assertIn(snippet, patch_text)
+
+    def test_pkgbuild_includes_and_verifies_create_dialog_extension_label_patch(self) -> None:
+        self.assertTrue(CREATE_EXT_LABEL_PATCH.is_file(), f"Missing {CREATE_EXT_LABEL_PATCH}")
+        pkgbuild = THUNAR_PKGBUILD.read_text(encoding="utf-8")
+        digest = hashlib.sha256(CREATE_EXT_LABEL_PATCH.read_bytes()).hexdigest()
+
+        self.assertIn("'create-dialog-extension-label.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/create-dialog-extension-label.patch"', pkgbuild)
+        self.assertIn(f"'{digest}'", pkgbuild)
+
+        patch_text = CREATE_EXT_LABEL_PATCH.read_text(encoding="utf-8")
+        for snippet in (
+            "thunar_util_str_get_extension (filename)",
+            'g_strcmp0 (content_type, "inode/directory") != 0',
+            "gtk_label_new (locked_ext)",
+            '"dim-label"',
+            "gtk_size_group_new (GTK_SIZE_GROUP_VERTICAL)",
+            "g_ascii_strcasecmp",
         ):
             self.assertIn(snippet, patch_text)
 

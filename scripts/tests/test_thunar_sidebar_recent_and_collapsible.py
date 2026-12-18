@@ -43,11 +43,11 @@ class TestThunarSidebarRecentAndCollapsiblePatch(unittest.TestCase):
         self.assertIn('"recent-places"', text)
         self.assertIn('"collapsed-shortcut-groups"', text)
 
-        # Recent Places section with Recent Files pinned on top + visited folders
+        # Recent section with Recent Files pinned on top + visited folders
         self.assertIn("THUNAR_SHORTCUT_GROUP_RECENT_HEADER", text)
         self.assertIn("THUNAR_SHORTCUT_GROUP_RECENT_FILES", text)
         self.assertIn("THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS", text)
-        self.assertIn('_("Recent Places")', text)
+        self.assertIn('_("Recent")', text)
         self.assertIn('_("Recent Files")', text)
         self.assertIn("thunar_shortcuts_model_record_recent_folder_default", text)
         self.assertIn("thunar_shortcuts_model_remove_recent", text)
@@ -65,10 +65,10 @@ class TestThunarSidebarRecentAndCollapsiblePatch(unittest.TestCase):
         self.assertIn("view->text_renderer", text)
         self.assertIn("-      renderer = g_list_nth_data (renderers, 3);", text)
 
-        # Context menu actions for Recent Places entries
+        # Context menu actions for Recent entries
         self.assertIn('_("_Add to Places")', text)
-        self.assertIn('_("_Remove from Recent Places")', text)
-        self.assertIn('_("_Clear Recent Places")', text)
+        self.assertIn('_("_Remove from Recent")', text)
+        self.assertIn('_("_Clear Recent")', text)
 
 
 if __name__ == "__main__":
