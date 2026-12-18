@@ -56,6 +56,7 @@
 ---
 
 ## 4. Automated Acceptance Contract
+* Use the themed `system-software-install` icon for the desktop entry, window and installation fallback. Prefer the application’s own artwork in the dialog.
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-flatpak`.
 * Headless unit & integration tests verify `.flatpakref`, `.flatpakrepo`, real `.flatpak` single-file bundles (built via `ostree` + `flatpak build-bundle`), `flatpak+https://` & `appstream://` URI parsing/validation, Flathub API JSON parsing, sandbox permission classification, PTY progress parsing, and `.flatpak` thumbnail PNG rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.

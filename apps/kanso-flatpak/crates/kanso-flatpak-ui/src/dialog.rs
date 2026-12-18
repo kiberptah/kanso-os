@@ -41,6 +41,7 @@ use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tempfile::Builder;
+const INSTALLER_ICON: &str = "system-software-install";
 
 const OUTER_MARGIN_TOP: i32 = 16;
 const OUTER_MARGIN_BOTTOM: i32 = 20;
@@ -1000,11 +1001,7 @@ fn populate_app_confirm_state(
         matches!((ex.version.as_deref(), app.version.as_deref()), (Some(a), Some(b)) if a == b)
     });
 
-    shell.set_icon(build_icon_widget(
-        app.icon.as_ref(),
-        72,
-        "software-update-available-symbolic",
-    ));
+    shell.set_icon(build_icon_widget(app.icon.as_ref(), 72, INSTALLER_ICON));
     let title_text = match app.version.as_deref().filter(|v| !v.trim().is_empty()) {
         Some(ver) => format!("{}  v{}", app.display_name, ver.trim_start_matches('v')),
         None => app.display_name.clone(),
@@ -1989,7 +1986,7 @@ fn build_kanso_dialog_window(
     window.set_role("kanso-flatpak");
     window.set_position(WindowPosition::Center);
     window.set_resizable(false);
-    window.set_icon_name(Some("software-update-available-symbolic"));
+    window.set_icon_name(Some(INSTALLER_ICON));
     window.style_context().add_class("ku-prompt");
     window.style_context().add_class("kanso-flatpak-window");
 
@@ -2344,7 +2341,7 @@ fn load_tinted_symbolic_pixbuf(
     Some(pb)
 }
 
-fn build_icon_widget(loaded: Option<&LoadedIcon>, size_px: i32, fallback_symbolic: &str) -> Image {
+fn build_icon_widget(loaded: Option<&LoadedIcon>, size_px: i32, fallback_icon: &str) -> Image {
     if let Some(icon) = loaded {
         if let Ok(mut tmp) = Builder::new()
             .prefix("kanso-flatpak-preview-")
@@ -2358,23 +2355,23 @@ fn build_icon_widget(loaded: Option<&LoadedIcon>, size_px: i32, fallback_symboli
             }
         }
     }
-    fallback_symbolic_image(fallback_symbolic, size_px)
+    fallback_icon_image(fallback_icon, size_px)
 }
 
 fn build_icon_for_installed(
     exported_path: Option<&std::path::Path>,
     size_px: i32,
-    fallback_symbolic: &str,
+    fallback_icon: &str,
 ) -> Image {
     if let Some(p) = exported_path.filter(|p| p.is_file()) {
         if let Ok(pb) = Pixbuf::from_file_at_scale(p, size_px, size_px, true) {
             return Image::from_pixbuf(Some(&pb));
         }
     }
-    fallback_symbolic_image(fallback_symbolic, size_px)
+    fallback_icon_image(fallback_icon, size_px)
 }
 
-fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
+fn fallback_icon_image(name: &str, size_px: i32) -> Image {
     let img = Image::from_icon_name(Some(name), IconSize::Dialog);
     img.set_pixel_size((size_px * 2 / 3).max(24));
     img

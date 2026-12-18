@@ -57,6 +57,7 @@
 ---
 
 ## 4. Automated Acceptance Contract
+* Use the themed `system-software-install` icon for the desktop entry, window and installation fallback. Prefer the application’s own artwork in the dialog.
 
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across `apps/kanso-appimage`.
 * Headless unit & integration tests build real ELF + SquashFS Type 2 test bundles via `mksquashfs` and verify safe offset detection, `.desktop`/icon extraction (including symlinked `.DirIcon`), install/update/uninstall/prune lifecycles, and PNG thumbnail rendering with `WAYLAND_DISPLAY` and `DISPLAY` unset.

@@ -19,6 +19,7 @@ use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 use tempfile::Builder;
+const INSTALLER_ICON: &str = "system-software-install";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenDialogChoice {
@@ -89,7 +90,7 @@ pub fn show_open_dialog(
     let icon_badge = GtkBox::new(Orientation::Vertical, 0);
     icon_badge.set_valign(Align::Start);
     icon_badge.style_context().add_class("ku-app-icon");
-    let icon_widget = build_icon_widget(input.icon, 72, "applications-other-symbolic");
+    let icon_widget = build_icon_widget(input.icon, 72, INSTALLER_ICON);
     icon_badge.pack_start(&icon_widget, false, false, 0);
 
     let text_col = GtkBox::new(Orientation::Vertical, 4);
@@ -503,7 +504,7 @@ fn build_kanso_dialog_window(title: &str, width: i32) -> Window {
     window.set_resizable(false);
     window.set_default_size(width, -1);
     window.set_size_request(width, -1);
-    window.set_icon_name(Some("applications-other-symbolic"));
+    window.set_icon_name(Some(INSTALLER_ICON));
     window.style_context().add_class("ku-prompt");
 
     if let Some(screen) = gtk::prelude::WidgetExt::screen(&window) {
@@ -517,7 +518,7 @@ fn build_kanso_dialog_window(title: &str, width: i32) -> Window {
 fn build_icon_widget(
     extracted: Option<&ExtractedIcon>,
     size_px: i32,
-    fallback_symbolic: &str,
+    fallback_icon: &str,
 ) -> Image {
     if let Some(icon) = extracted {
         if let Ok(mut tmp) = Builder::new()
@@ -532,19 +533,19 @@ fn build_icon_widget(
             }
         }
     }
-    fallback_symbolic_image(fallback_symbolic, size_px)
+    fallback_icon_image(fallback_icon, size_px)
 }
 
-fn build_icon_from_path(path: Option<&Path>, size_px: i32, fallback_symbolic: &str) -> Image {
+fn build_icon_from_path(path: Option<&Path>, size_px: i32, fallback_icon: &str) -> Image {
     if let Some(p) = path.filter(|p| p.is_file()) {
         if let Ok(pb) = Pixbuf::from_file_at_scale(p, size_px, size_px, true) {
             return Image::from_pixbuf(Some(&pb));
         }
     }
-    fallback_symbolic_image(fallback_symbolic, size_px)
+    fallback_icon_image(fallback_icon, size_px)
 }
 
-fn fallback_symbolic_image(name: &str, size_px: i32) -> Image {
+fn fallback_icon_image(name: &str, size_px: i32) -> Image {
     let img = Image::from_icon_name(Some(name), IconSize::Dialog);
     img.set_pixel_size((size_px * 2 / 3).max(24));
     img

@@ -46,6 +46,7 @@ class TestNativeFlatpakIntegration(unittest.TestCase):
         self.assertEqual(entry.get("Type"), "Application")
         self.assertEqual(entry.get("NoDisplay"), "true")
         self.assertIn("kanso-flatpak open %u", entry.get("Exec", ""))
+        self.assertEqual(entry.get("Icon"), "system-software-install")
         mimes = {m for m in entry.get("MimeType", "").split(";") if m}
         for mime in EXPECTED_FLATPAK_HANDLERS:
             self.assertIn(mime, mimes)
