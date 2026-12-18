@@ -11,6 +11,7 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PKGBUILD_PATH = REPO_ROOT / "packages/sfwbar/PKGBUILD"
 PATCH_PATH = REPO_ROOT / "packages/sfwbar/taskbar-overflow.patch"
+INSTANT_RMB_PATCH_PATH = REPO_ROOT / "packages/sfwbar/overflow-instant-context-menu.patch"
 WAYFIRE_INI_PATH = REPO_ROOT / "configs/skel/.config/wayfire.ini"
 SFWBAR_CONFIG_PATH = REPO_ROOT / "configs/skel/.config/sfwbar/sfwbar.config"
 
@@ -42,6 +43,30 @@ class TaskbarOverflowTests(unittest.TestCase):
         self.assertIn("./taskbar-overflow-test", pkgbuild)
         digest = hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()
         self.assertIn(f"'{digest}'", pkgbuild)
+        self.assertIn("'overflow-instant-context-menu.patch'", pkgbuild)
+        self.assertIn(
+            'patch -Np1 -i "${srcdir}/overflow-instant-context-menu.patch"',
+            pkgbuild,
+        )
+        rmb_digest = hashlib.sha256(INSTANT_RMB_PATCH_PATH.read_bytes()).hexdigest()
+        self.assertIn(f"'{rmb_digest}'", pkgbuild)
+
+    def test_instant_context_menu_patch_guards_grab_leave_and_avoids_glycin(self) -> None:
+        patch = INSTANT_RMB_PATCH_PATH.read_text(encoding="utf-8")
+        # Never strip layer-shell keyboard interactivity on grab-induced leave or active popup
+        self.assertIn("GDK_CROSSING_GRAB", patch)
+        self.assertIn("GDK_CROSSING_GTK_GRAB", patch)
+        self.assertIn("if(!window_ref_check(self))", patch)
+        # Keep press-opened overflow menu open across the opening button-3 release
+        self.assertIn("kanso-rmb-opened-on-press", patch)
+        # Use symbolic settings icon in BARMENU_MODE_OVERFLOW (avoids synchronous glycin spawn)
+        self.assertIn('"preferences-system-symbolic"', patch)
+        self.assertIn("barmenu_wl_flush();", patch)
+        # Eliminate 2 blank dead frames on unmapped extrude open
+        self.assertIn("KANSO_EXTRUDE_FRAME_US", patch)
+        # Forward screen-edge right-clicks beside '⋯' directly to the overflow quick menu
+        self.assertIn("bar_event_hits_overflow_edge", patch)
+        self.assertIn("taskbar_overflow_handle_rmb_press", patch)
 
     def test_patch_contains_bar_clamp_tray_protection_and_extruded_overflow(self) -> None:
         patch = PATCH_PATH.read_text(encoding="utf-8")

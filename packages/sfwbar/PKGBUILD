@@ -238,12 +238,21 @@
 #     300ms grace period (and keep in-flight multi-window hover reveals alive on
 #     left-button press) so accidental clicks never dismiss previews while or
 #     immediately after they appear.
+#   - overflow-instant-context-menu.patch: make right-clicking the taskbar '⋯'
+#     overflow trigger open its quick menu instantaneously on button press by
+#     ignoring grab-induced GDK_CROSSING_GRAB leaves on the parent layer surface
+#     (preventing Wayfire from dismissing press-opened xdg_popups), keeping
+#     press-opened menus open across the opening button-3 release (even >500ms)
+#     while preserving 2nd-click dismiss, using symbolic preferences-system-symbolic
+#     to avoid synchronous glycin-image-rs spawns, seeding Frame 0 extrusion so
+#     the very first Wayland buffer is visible, flushing Wayland immediately, and
+#     forwarding screen-edge right-clicks beside '⋯'.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.128
+pkgrel=1.129
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -335,6 +344,7 @@ source=(
   'notifications-icon-scale.patch'
   'preview-hover-stability.patch'
   'preview-click-hide-guard.patch'
+  'overflow-instant-context-menu.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -394,6 +404,7 @@ sha256sums=(
   'e73924e261cef71aea70c20d3c9c411097c9dca53b869c8119b8f34f79d1ac43'
   '2a2114526d7252ddf4f67a460f3f6b8b3c1a582b7d60f5aacd0634b508fd12a2'
   '7a4863c89eb7b02f39bcbe111bdb20d57484cfc6e0a3aa5debd609372fb7f9d1'
+  '9b96dd33dd09e83832872a08d43fb5d02bf4ea4665c454cccf49fe657d5b2674'
 )
 
 prepare() {
@@ -455,6 +466,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/notifications-icon-scale.patch"
   patch -Np1 -i "${srcdir}/preview-hover-stability.patch"
   patch -Np1 -i "${srcdir}/preview-click-hide-guard.patch"
+  patch -Np1 -i "${srcdir}/overflow-instant-context-menu.patch"
 }
 
 build() {

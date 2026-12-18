@@ -1,0 +1,312 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index 713d424..c990856 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -645,6 +645,7 @@ static gboolean bar_menu_rmb_outside_release_cb ( GtkWidget *menu,
+   if(pending_btn > 0 && (gint)ev->button == pending_btn)
+   {
+     g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++    g_object_set_data(G_OBJECT(menu), "kanso-rmb-opened-on-press", NULL);
+     g_object_set_data(G_OBJECT(menu), "kanso-menu-inside-press", NULL);
+     if(pending_btn == 3)
+     {
+@@ -658,6 +659,19 @@ static gboolean bar_menu_rmb_outside_release_cb ( GtkWidget *menu,
+     return TRUE;
+   }
+ 
++  /* Menus opened directly on right-button press (such as the taskbar overflow
++   * trigger quick menu) must stay open when that opening button-3 click is
++   * released outside the menu, even after a long hold (>500ms). */
++  if(ev->button == 3 &&
++      g_object_get_data(G_OBJECT(menu), "kanso-rmb-opened-on-press"))
++  {
++    g_object_set_data(G_OBJECT(menu), "kanso-rmb-opened-on-press", NULL);
++    bar_set_rmb_press_armed(FALSE);
++    winpreview_right_button_release();
++    if(!bar_menu_event_is_inside(menu, ev))
++      return TRUE;
++  }
++
+   if(ref && ref->toplevel && kanso_extrude_anim_is_closing(ref->toplevel))
+     return TRUE;
+ 
+@@ -712,6 +726,7 @@ static void bar_menu_rmb_dismiss_clear_cb ( GtkWidget *menu, gpointer data )
+   if(menu)
+   {
+     g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++    g_object_set_data(G_OBJECT(menu), "kanso-rmb-opened-on-press", NULL);
+     g_object_set_data(G_OBJECT(menu), "kanso-menu-inside-press", NULL);
+   }
+ }
+@@ -722,6 +737,7 @@ void bar_menu_bind_rmb_release_dismiss ( GtkWidget *menu )
+     return;
+ 
+   g_object_set_data(G_OBJECT(menu), "kanso-rmb-dismiss-pending", NULL);
++  g_object_set_data(G_OBJECT(menu), "kanso-rmb-opened-on-press", NULL);
+   g_object_set_data(G_OBJECT(menu), "kanso-menu-inside-press", NULL);
+   if(g_object_get_data(G_OBJECT(menu), "kanso-rmb-release-bound"))
+     return;
+@@ -2840,6 +2856,8 @@ static gboolean bar_leave_notify_event ( GtkWidget *self,
+   }
+ 
+   if(event->detail==GDK_NOTIFY_INFERIOR ||
++      event->mode == GDK_CROSSING_GRAB ||
++      event->mode == GDK_CROSSING_GTK_GRAB ||
+       priv->resize_active || priv->drag_active)
+     return TRUE;
+ 
+@@ -2853,12 +2871,18 @@ static gboolean bar_leave_notify_event ( GtkWidget *self,
+   bar_volume_osd_leave_for_bar(self);
+   winpreview_clear_suppressed_for_bar(self);
+ 
++  /* Never drop keyboard interactivity on the parent layer surface while a
++   * child xdg_popup / bar menu is mapped; doing so triggers a layer
++   * reconfigure that causes Wayfire to immediately dismiss the popup. */
++  if(!window_ref_check(self))
++  {
+ #if GTK_LAYER_VER_MINOR > 5
+-  gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
+-      GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(self),
++        GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+ #else
+-  gtk_layer_set_keyboard_interactivity(GTK_WINDOW(self), FALSE);
++    gtk_layer_set_keyboard_interactivity(GTK_WINDOW(self), FALSE);
+ #endif
++  }
+ 
+   if(priv->show_handle)
+   {
+@@ -4587,6 +4611,56 @@ static void bar_drag_cancel ( GtkWidget *self )
+   priv->drag_target_edge = priv->drag_start_edge;
+ }
+ 
++static gboolean bar_event_hits_overflow_edge ( GtkWidget *self,
++    GdkEvent *ev, gdouble *out_bx, gdouble *out_by )
++{
++  BarPrivate *priv;
++  GtkWidget *btn;
++  gdouble bx = 0.0, by = 0.0;
++  gint ax = 0, ay = 0, aw = 0, ah = 0, edge;
++
++  if(!self || !IS_BAR(self) || !ev)
++    return FALSE;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->overflow)
++    return FALSE;
++  if(priv->resize_win && ev->any.window == priv->resize_win)
++    return FALSE;
++  if(!bar_is_empty_target(self, gtk_get_event_widget(ev)))
++    return FALSE;
++
++  btn = taskbar_overflow_get_button(priv->overflow);
++  if(!btn || !gtk_widget_get_visible(btn) || !gtk_widget_get_mapped(btn))
++    return FALSE;
++  if(!bar_event_to_bar_coords(self, ev, &bx, &by))
++    return FALSE;
++  if(!gtk_widget_translate_coordinates(btn, self, 0, 0, &ax, &ay))
++    return FALSE;
++
++  aw = gtk_widget_get_allocated_width(btn);
++  ah = gtk_widget_get_allocated_height(btn);
++  if(aw <= 0 || ah <= 0)
++    return FALSE;
++
++  edge = bar_get_edge(self);
++  if(edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT)
++  {
++    if(by < (gdouble)ay || by >= (gdouble)(ay + ah))
++      return FALSE;
++  }
++  else
++  {
++    if(bx < (gdouble)ax || bx >= (gdouble)(ax + aw))
++      return FALSE;
++  }
++
++  if(out_bx)
++    *out_bx = bx;
++  if(out_by)
++    *out_by = by;
++  return TRUE;
++}
++
+ static gboolean bar_button_press_event ( GtkWidget *self, GdkEventButton *ev )
+ {
+   BarPrivate *priv;
+@@ -4598,6 +4672,16 @@ static gboolean bar_button_press_event ( GtkWidget *self, GdkEventButton *ev )
+   if(ev->type != GDK_BUTTON_PRESS)
+     return FALSE;
+ 
++  if(ev->button == 3 && !priv->resize_active && !priv->drag_active &&
++      bar_event_hits_overflow_edge(self, (GdkEvent *)ev, &bx, &by))
++  {
++    winpreview_right_button_press();
++    bar_set_rmb_press_armed(FALSE);
++    taskbar_overflow_handle_rmb_press(priv->overflow, (GdkEvent *)ev,
++        (gint)llround(bx), (gint)llround(by));
++    return TRUE;
++  }
++
+   if(ev->button == 3)
+   {
+     winpreview_right_button_press();
+diff --git a/src/gui/barmenu.c b/src/gui/barmenu.c
+index 99628c6..f693e8a 100644
+--- a/src/gui/barmenu.c
++++ b/src/gui/barmenu.c
+@@ -1111,8 +1111,8 @@ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+     gtk_widget_set_name(sep, "taskbar_menu_sep");
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+ 
+-    item = barmenu_make_item("preferences-system",
+-        "preferences-system-symbolic", FALSE, "Taskbar settings");
++    item = barmenu_make_item("preferences-system-symbolic",
++        NULL, TRUE, "Taskbar settings");
+     g_signal_connect(G_OBJECT(item), "activate",
+         G_CALLBACK(barmenu_settings_cb), NULL);
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+@@ -1184,6 +1184,9 @@ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+   bar_dock_menu_bind(bar, menu);
+   bar_dock_menu_set_anchor(menu, anchor_widget);
+   bar_menu_bind_rmb_release_dismiss(menu);
++  if(event && event->type == GDK_BUTTON_PRESS && event->button.button == 3)
++    g_object_set_data(G_OBJECT(menu), "kanso-rmb-opened-on-press",
++        GINT_TO_POINTER(1));
+   gtk_widget_show_all(menu);
+   css_widget_cascade(menu, NULL);
+   gtk_widget_queue_resize(menu);
+@@ -1218,6 +1221,7 @@ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+   gtk_menu_popup_at_rect(GTK_MENU(menu), bar_win, &rect,
+       wanchor, manchor, event);
+   winpreview_handoff_menu_shown(menu);
++  barmenu_wl_flush();
+ }
+ 
+ void barmenu_popup ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+diff --git a/src/gui/extrude.c b/src/gui/extrude.c
+index b7fa327..1a8e4a5 100644
+--- a/src/gui/extrude.c
++++ b/src/gui/extrude.c
+@@ -10,6 +10,7 @@
+ #include "gui/extrude.h"
+ 
+ #define KANSO_EXTRUDE_ANIM_KEY "kanso-extrude-anim-state"
++#define KANSO_EXTRUDE_FRAME_US 16667
+ 
+ typedef enum {
+   EXTRUDE_PHASE_IDLE_OPEN = 0,
+@@ -313,7 +314,15 @@ static gboolean extrude_anim_tick_cb ( GtkWidget *widget,
+ 
+   now_us = g_get_monotonic_time();
+   if(anim->start_us <= 0)
+-    anim->start_us = now_us;
++  {
++    /* If the initial unmapped paint already rendered 1 frame of extrusion,
++     * advance start_us by 2 frames on the first VSync tick so Frame 1 never
++     * stalls on Frame 0 (or at progress == 0). */
++    gint64 lead_us = (anim->phase == EXTRUDE_PHASE_OPENING &&
++        anim->start_progress <= 0.001 && anim->progress > 0.001) ?
++        (2 * KANSO_EXTRUDE_FRAME_US) : KANSO_EXTRUDE_FRAME_US;
++    anim->start_us = now_us - lead_us;
++  }
+ 
+   t = (anim->duration_us > 0) ?
+       ((gdouble)(now_us - anim->start_us) / (gdouble)anim->duration_us) : 1.0;
+@@ -550,6 +559,14 @@ static void extrude_anim_start ( GtkWidget *win, KansoExtrudeSeam seam,
+   anim->target_progress = target_p;
+   anim->start_us = gtk_widget_get_mapped(win) ? g_get_monotonic_time() : 0;
+   anim->duration_us = (gint64)dur_ms * 1000;
++  /* Seed unmapped open animations with 1 frame of extrusion so the very first
++   * committed Wayland buffer is visibly emerging instead of 100% transparent. */
++  if(opening && start_p <= 0.001 && anim->start_us == 0 &&
++      anim->duration_us > 0)
++  {
++    gdouble t0 = (gdouble)KANSO_EXTRUDE_FRAME_US / (gdouble)anim->duration_us;
++    anim->progress = CLAMP(ease_out_cubic(t0), 0.18, 0.35);
++  }
+   anim->done_cb = on_done;
+   anim->done_data = user_data;
+ 
+diff --git a/src/gui/taskbaroverflow.c b/src/gui/taskbaroverflow.c
+index 2b9b09d..6918d85 100644
+--- a/src/gui/taskbaroverflow.c
++++ b/src/gui/taskbaroverflow.c
+@@ -20,7 +20,9 @@
+ 
+ #include <string.h>
+ #include <cairo.h>
++#include <gdk/gdkwayland.h>
+ #include <gtk-layer-shell.h>
++#include <wayland-client.h>
+ #include "window.h"
+ #include "gui/bar.h"
+ #include "gui/barmenu.h"
+@@ -1787,6 +1789,8 @@ static void taskbar_overflow_position_and_update ( TaskbarOverflow *ov,
+     }
+     kanso_extrude_anim_open(ov->win, seam, NULL, NULL);
+     gtk_widget_show(ov->win);
++    if(disp && GDK_IS_WAYLAND_DISPLAY(disp))
++      wl_display_flush(gdk_wayland_display_get_wl_display(disp));
+   }
+ 
+   if(animate_open || margin_changed || size_changed)
+@@ -1831,6 +1835,19 @@ static void taskbar_overflow_toggle ( TaskbarOverflow *ov )
+ 
+ /* ── Trigger Button Events ────────────────────────────────────────────────── */
+ 
++void taskbar_overflow_handle_rmb_press ( TaskbarOverflow *ov,
++    GdkEvent *ev, gint bar_x, gint bar_y )
++{
++  if(!ov)
++    return;
++  bartooltip_hide();
++  winpreview_hide_now();
++  if(ov->open)
++    taskbar_overflow_close_now(ov);
++  if(ov->bar && IS_BAR(ov->bar) && ov->btn)
++    barmenu_popup_overflow(ov->bar, ov->btn, ev, bar_x, bar_y);
++}
++
+ static gboolean taskbar_overflow_btn_press_cb ( GtkWidget *btn,
+     GdkEventButton *ev, gpointer data )
+ {
+@@ -1846,15 +1863,11 @@ static gboolean taskbar_overflow_btn_press_cb ( GtkWidget *btn,
+   }
+   if(ev->button == 3)
+   {
+-    if(ov->open)
+-      taskbar_overflow_close_now(ov);
++    gint bx = 0, by = 0;
+     if(ov->bar && IS_BAR(ov->bar))
+-    {
+-      gint bx = 0, by = 0;
+       gtk_widget_translate_coordinates(btn, ov->bar,
+           (gint)ev->x, (gint)ev->y, &bx, &by);
+-      barmenu_popup_overflow(ov->bar, btn, (GdkEvent *)ev, bx, by);
+-    }
++    taskbar_overflow_handle_rmb_press(ov, (GdkEvent *)ev, bx, by);
+     return TRUE;
+   }
+   return FALSE;
+@@ -1881,6 +1894,8 @@ static gboolean taskbar_overflow_btn_release_cb ( GtkWidget *btn,
+     }
+     return TRUE;
+   }
++  if(ev->button == 3)
++    return TRUE;
+   return FALSE;
+ }
+ 
+diff --git a/src/gui/taskbaroverflow.h b/src/gui/taskbaroverflow.h
+index 71020e6..a39c753 100644
+--- a/src/gui/taskbaroverflow.h
++++ b/src/gui/taskbaroverflow.h
+@@ -30,5 +30,7 @@ void taskbar_overflow_close_now ( TaskbarOverflow *ov );
+ void taskbar_overflow_close_for_bar ( GtkWidget *bar );
+ void taskbar_overflow_close_all_animated ( void );
+ void taskbar_overflow_close_all_now ( void );
++void taskbar_overflow_handle_rmb_press ( TaskbarOverflow *ov,
++    GdkEvent *ev, gint bar_x, gint bar_y );
+ 
+ #endif
