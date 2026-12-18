@@ -1,3 +1,4 @@
+use crate::glint::{self, GlintOptions};
 use crate::pages::{make_section, make_setting_row, UndoFooter};
 use gdk::prelude::GdkContextExt;
 use gtk::cairo;
@@ -47,6 +48,20 @@ struct DecodedPayload {
     orig_width: i32,
     orig_height: i32,
     format_name: String,
+}
+
+impl DecodedPayload {
+    fn into_cached(self) -> (PathBuf, CachedWallpaper) {
+        (
+            self.path,
+            CachedWallpaper {
+                pixbuf: self.pixels.map(DecodedPixels::into_pixbuf),
+                orig_width: self.orig_width,
+                orig_height: self.orig_height,
+                format_name: self.format_name,
+            },
+        )
+    }
 }
 
 struct DecodedPixels {
@@ -417,16 +432,8 @@ where
                     match rx.try_recv() {
                         Ok(payload) => {
                             inflight.borrow_mut().remove(&payload.path);
-                            let pb = payload.pixels.map(DecodedPixels::into_pixbuf);
-                            cache.borrow_mut().insert(
-                                payload.path,
-                                CachedWallpaper {
-                                    pixbuf: pb,
-                                    orig_width: payload.orig_width,
-                                    orig_height: payload.orig_height,
-                                    format_name: payload.format_name,
-                                },
-                            );
+                            let (path, thumbnail) = payload.into_cached();
+                            cache.borrow_mut().insert(path, thumbnail);
                             updated = true;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
@@ -459,6 +466,13 @@ where
     let rebuild_strip_slot: RebuildSlot = Rc::new(RefCell::new(None));
     let on_applied: OnWallpaperAppliedFn = Rc::new(on_applied);
 
+    // Supersede a slow import if the user changes the selection or leaves the page.
+    let import_generation = Rc::new(Cell::new(0u64));
+    {
+        let generation = import_generation.clone();
+        section.connect_unmap(move |_| generation.set(generation.get().wrapping_add(1)));
+    }
+
     let apply_selection: ApplySelectionFn = {
         let paths = paths.clone();
         let current_wp = current_wp.clone();
@@ -468,7 +482,14 @@ where
         let on_applied = on_applied.clone();
         let refresh_fit_buttons = refresh_fit_buttons.clone();
         let rebuild_strip_slot = rebuild_strip_slot.clone();
-        Rc::new(move |wp: &Path, fit: WallpaperFit, record: bool| {
+        let generation = import_generation.clone();
+        let tile_handles = tile_handles.clone();
+        let gradient_handle = gradient_handle.clone();
+        let current_mode = current_mode.clone();
+        let strip_box = strip_box.clone();
+        let hadj = hadj.clone();
+        Rc::new(move |wp: &Path, fit: WallpaperFit, reveal: bool| {
+            generation.set(generation.get().wrapping_add(1));
             match apply_wallpaper_with_fit(&paths, wp, fit, false) {
                 Ok(_) => {
                     *current_wp.borrow_mut() = wp.to_path_buf();
@@ -482,8 +503,25 @@ where
                     if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
                         rebuild();
                     }
-                    if record {
-                        on_applied(wp, fit, grad_snapshot);
+                    on_applied(wp, fit, grad_snapshot);
+                    if reveal {
+                        let canvas = if wp
+                            == paths.gradient_wallpaper(current_mode.get() == ThemeMode::Dark)
+                        {
+                            gradient_handle
+                                .borrow()
+                                .as_ref()
+                                .map(|tile| tile.canvas.clone())
+                        } else {
+                            tile_handles
+                                .borrow()
+                                .iter()
+                                .find(|tile| tile.path == wp)
+                                .map(|tile| tile.canvas.clone())
+                        };
+                        if let Some(canvas) = canvas {
+                            reveal_thumbnail(&canvas, &strip_box, &hadj);
+                        }
                     }
                     footer.set_status_ok(&format!(
                         "Applied wallpaper: {} ({}).",
@@ -509,7 +547,9 @@ where
         let on_applied = on_applied.clone();
         let refresh_fit_buttons = refresh_fit_buttons.clone();
         let rebuild_strip_slot = rebuild_strip_slot.clone();
+        let generation = import_generation.clone();
         Rc::new(move || {
+            generation.set(generation.get().wrapping_add(1));
             let mode = current_mode.get();
             let accent = current_accent.get();
             let fit = *current_fit.borrow();
@@ -562,40 +602,89 @@ where
         })
     };
 
-    let open_chooser: Rc<dyn Fn(&gtk::Widget)> = {
+    // All imports use the same decoder and the normal selection/Undo path.
+    let import_images: Rc<dyn Fn(Vec<PathBuf>)> = {
         let paths = paths.clone();
-        let current_wp = current_wp.clone();
         let current_fit = current_fit.clone();
         let library = library.clone();
         let apply_selection = apply_selection.clone();
-        let rebuild_strip_slot = rebuild_strip_slot.clone();
+        let cache = cache.clone();
+        let footer = footer.clone();
+        let generation = import_generation.clone();
+        Rc::new(move |images| {
+            let Some(first) = images.first().cloned() else {
+                return;
+            };
+            let id = generation.get().wrapping_add(1);
+            generation.set(id);
+            let generation = generation.clone();
+            let paths = paths.clone();
+            let current_fit = current_fit.clone();
+            let library = library.clone();
+            let apply_selection = apply_selection.clone();
+            let cache = cache.clone();
+            let footer = footer.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let decoded = gtk::gio::spawn_blocking(move || {
+                    is_supported_wallpaper_file(&first).then(|| decode_wallpaper_off_thread(&first))
+                })
+                .await;
+                if generation.get() != id {
+                    return;
+                }
+                let Some(payload) = decoded.ok().flatten().filter(|p| p.pixels.is_some()) else {
+                    footer.set_status_warn(
+                        "Could not read this wallpaper. Choose a supported image file.",
+                    );
+                    return;
+                };
+                let (path, thumbnail) = payload.into_cached();
+                cache.borrow_mut().insert(path.clone(), thumbnail);
+                {
+                    let mut lib = library.borrow_mut();
+                    let mut changed = false;
+                    for extra in images.iter().skip(1).rev() {
+                        if is_supported_wallpaper_file(extra) {
+                            changed |= lib.remember(&paths, extra);
+                        }
+                    }
+                    if changed {
+                        if let Err(err) = lib.save(&paths, false) {
+                            footer.set_status_warn(&format!("Wallpaper error: {err}"));
+                            return;
+                        }
+                    }
+                }
+                let fit = *current_fit.borrow();
+                apply_selection(&path, fit, true);
+            });
+        })
+    };
+
+    let actions = gtk::gio::SimpleActionGroup::new();
+    let set = gtk::gio::SimpleAction::new("set", Some(&PathBuf::static_variant_type()));
+    {
+        let import_images = import_images.clone();
+        set.connect_activate(move |_, value| {
+            if let Some(path) = value.and_then(|v| v.get::<PathBuf>()) {
+                import_images(vec![path]);
+            }
+        });
+    }
+    actions.add_action(&set);
+    section.insert_action_group("wallpaper", Some(&actions));
+
+    let open_chooser: Rc<dyn Fn(&gtk::Widget)> = {
+        let paths = paths.clone();
+        let current_wp = current_wp.clone();
+        let import_images = import_images.clone();
         Rc::new(move |anchor: &gtk::Widget| {
             let parent_win = anchor.toplevel().and_then(|w| w.downcast::<Window>().ok());
             let initial_dir = initial_chooser_dir(&paths, &current_wp.borrow());
-            let picked = run_preview_file_chooser(parent_win.as_ref(), initial_dir.as_deref());
-            if picked.is_empty() {
-                return;
-            }
-            let mut lib_changed = false;
-            {
-                let mut lib = library.borrow_mut();
-                for extra in picked.iter().skip(1).rev() {
-                    if is_supported_wallpaper_file(extra) && lib.remember(&paths, extra) {
-                        lib_changed = true;
-                    }
-                }
-                if lib_changed {
-                    let _ = lib.save(&paths, false);
-                }
-            }
-            if let Some(first) = picked.first() {
-                let fit = *current_fit.borrow();
-                apply_selection(first, fit, true);
-            } else if lib_changed {
-                if let Some(rebuild) = rebuild_strip_slot.borrow().as_ref() {
-                    rebuild();
-                }
-            }
+            import_images(run_preview_file_chooser(
+                parent_win.as_ref(),
+                initial_dir.as_deref(),
+            ));
         })
     };
 
@@ -691,7 +780,7 @@ where
                         let apply_selection = apply_selection.clone();
                         move || {
                             let fit = *current_fit.borrow();
-                            apply_selection(&path, fit, true);
+                            apply_selection(&path, fit, false);
                         }
                     },
                     if !entry.builtin {
@@ -748,7 +837,7 @@ where
                 return;
             }
             let wp = current_wp.borrow().clone();
-            apply_selection(&wp, fit, true);
+            apply_selection(&wp, fit, false);
         });
     }
 
@@ -782,11 +871,7 @@ where
         });
     }
     {
-        let paths = paths.clone();
         let drop_hover = drop_hover.clone();
-        let current_fit = current_fit.clone();
-        let library = library.clone();
-        let apply_selection = apply_selection.clone();
         let footer = footer.clone();
         presets_row.connect_drag_data_received(move |host, _, _, _, data, _, _| {
             drop_hover.set(false);
@@ -808,20 +893,7 @@ where
                 return;
             }
 
-            {
-                let mut lib = library.borrow_mut();
-                let mut changed = false;
-                for extra in valid.iter().skip(1).rev() {
-                    if lib.remember(&paths, extra) {
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let _ = lib.save(&paths, false);
-                }
-            }
-            let fit = *current_fit.borrow();
-            apply_selection(&valid[0], fit, true);
+            import_images(valid);
         });
     }
 
@@ -841,6 +913,7 @@ where
                   mode: ThemeMode,
                   accent: RgbaColor,
                   gradient_override: Option<&GradientWallpaperState>| {
+                import_generation.set(import_generation.get().wrapping_add(1));
                 *current_wp.borrow_mut() = wp.to_path_buf();
                 *current_fit.borrow_mut() = fit;
                 current_mode.set(mode);
@@ -891,6 +964,30 @@ where
         sync_fn,
         sync_theme_fn,
     }
+}
+
+fn reveal_thumbnail(canvas: &DrawingArea, strip: &GtkBox, adjustment: &gtk::Adjustment) {
+    // New tiles need an allocation before their position in the strip is known.
+    let strip = strip.downgrade();
+    let adjustment = adjustment.clone();
+    canvas.add_tick_callback(move |canvas, _| {
+        if canvas.allocated_width() <= 1 {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some(strip) = strip.upgrade() {
+            if let Some((x, _)) = canvas.translate_coordinates(&strip, 0, 0) {
+                let center = f64::from(x) + f64::from(canvas.allocated_width()) / 2.0;
+                adjustment.set_value(center - adjustment.page_size() / 2.0);
+            }
+        }
+        glib::ControlFlow::Break
+    });
+    glint::trigger_with_options(
+        canvas,
+        GlintOptions::default()
+            .with_corner_radius(8.0)
+            .with_intensity(1.8),
+    );
 }
 
 fn build_strip_nav_button(icon_name: &str, description: &str) -> Button {

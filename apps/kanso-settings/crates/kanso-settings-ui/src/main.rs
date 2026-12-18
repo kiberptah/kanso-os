@@ -87,6 +87,10 @@ struct Cli {
     #[arg(long)]
     page: Option<String>,
 
+    /// Open Appearance, add a local image and apply it with the current wallpaper fit
+    #[arg(long, value_name = "IMAGE", conflicts_with_all = ["page", "check"])]
+    set_wallpaper: Option<String>,
+
     /// Override home directory (useful for isolated testing)
     #[arg(long, global = true)]
     home: Option<PathBuf>,
@@ -798,8 +802,7 @@ fn main() -> ExitCode {
                 paths,
                 LaunchOptions {
                     daemon_mode: true,
-                    show_on_start,
-                    requested_page: page.or(cli.page),
+                    initial: show_on_start.then(|| ActivateRequest::show(page.or(cli.page))),
                 },
             ),
             Commands::Hide => {
@@ -1182,18 +1185,29 @@ fn main() -> ExitCode {
         return run_headless_check(&paths);
     }
 
+    let request = if let Some(image) = cli.set_wallpaper {
+        match std::path::absolute(image) {
+            Ok(path) => ActivateRequest::set_wallpaper(path),
+            Err(err) => {
+                eprintln!("Invalid wallpaper path: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        ActivateRequest::show(cli.page)
+    };
+
     if cli.no_daemon {
         return window::launch_gui(
             paths,
             LaunchOptions {
                 daemon_mode: false,
-                show_on_start: true,
-                requested_page: cli.page,
+                initial: Some(request),
             },
         );
     }
 
-    show_or_autostart_daemon(&paths, cli.home.as_ref(), cli.page)
+    show_or_autostart_daemon(&paths, cli.home.as_ref(), request)
 }
 
 /// Instant open path: asks an already-running `kanso-settings daemon` to unhide/focus over
@@ -1202,9 +1216,8 @@ fn main() -> ExitCode {
 fn show_or_autostart_daemon(
     paths: &KansoPaths,
     home_override: Option<&PathBuf>,
-    page: Option<String>,
+    req: ActivateRequest,
 ) -> ExitCode {
-    let req = ActivateRequest::show(page.clone());
     if let Ok(resp) = send_instance_command(paths, &req, Duration::from_secs(2)) {
         if resp.ok {
             return ExitCode::SUCCESS;
@@ -1237,8 +1250,7 @@ fn show_or_autostart_daemon(
         paths.clone(),
         LaunchOptions {
             daemon_mode: true,
-            show_on_start: true,
-            requested_page: page,
+            initial: Some(req),
         },
     )
 }

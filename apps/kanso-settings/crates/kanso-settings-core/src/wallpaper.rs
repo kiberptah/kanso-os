@@ -1017,6 +1017,13 @@ pub fn apply_wallpaper_with_fit(
     fit: WallpaperFit,
     dry_run: bool,
 ) -> io::Result<Vec<String>> {
+    // The lock screen stores this path as a single configuration line.
+    if wallpaper.to_str().is_none_or(|s| s.contains(['\n', '\r'])) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid wallpaper filename",
+        ));
+    }
     if !dry_run && !wallpaper.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -1331,6 +1338,12 @@ mod tests {
         let hypr = fs::read_to_string(paths.hyprlock_conf()).unwrap();
         assert!(hypr.contains(&format!("path = {}", custom.display())));
         assert_eq!(WallpaperLibrary::load(&paths).custom, vec![custom]);
+
+        let multiline = tmp.path().join("a\npath = b.png");
+        fs::write(&multiline, b"png").unwrap();
+        assert!(apply_wallpaper_with_fit(&paths, &multiline, WallpaperFit::Crop, false).is_err());
+        assert_eq!(fs::read_to_string(paths.hyprlock_conf()).unwrap(), hypr);
+        assert_eq!(read_wallpaper_fit(&paths), WallpaperFit::Fit);
     }
 
     #[test]

@@ -1,0 +1,82 @@
+--- a/plugins/thunar-wallpaper/twp-provider.c
++++ b/plugins/thunar-wallpaper/twp-provider.c
+@@ -42,6 +42,21 @@
+ twp_menu_provider_init (ThunarxMenuProviderIface *iface);
+ static void
+ twp_provider_finalize (GObject *object);
++static gboolean
++twp_use_kanso_settings (void)
++{
++  const gchar *desktop = g_getenv ("XDG_CURRENT_DESKTOP");
++  g_auto (GStrv) names = g_strsplit (desktop != NULL ? desktop : "", ":", -1);
++
++  for (guint i = 0; names[i] != NULL; ++i)
++    if (g_ascii_strcasecmp (names[i], "wayfire") == 0)
++      return TRUE;
++
++  return FALSE;
++}
++
++
++
+ static GList *
+ twp_provider_get_file_menu_items (ThunarxMenuProvider *menu_provider,
+                                   GtkWidget           *window,
+@@ -145,11 +160,26 @@
+           /* get the mime type of the file */
+           mime_type = thunarx_file_info_get_mime_type (files->data);
+ 
+-          if (g_str_has_prefix (mime_type, "image/")
+-              && (thunarx_file_info_has_mime_type (files->data, "image/jpeg")
+-                  || thunarx_file_info_has_mime_type (files->data, "image/png")
+-                  || thunarx_file_info_has_mime_type (files->data, "image/svg+xml")
+-                  || thunarx_file_info_has_mime_type (files->data, "image/svg+xml-compressed")))
++          gboolean supported;
++          if (twp_use_kanso_settings ())
++            {
++              /* Match the image formats offered by Kanso Settings. */
++              supported = g_str_equal (mime_type, "image/jpeg")
++                          || g_str_equal (mime_type, "image/png")
++                          || g_str_equal (mime_type, "image/webp")
++                          || g_str_equal (mime_type, "image/gif")
++                          || g_str_equal (mime_type, "image/bmp")
++                          || g_str_equal (mime_type, "image/tiff")
++                          || g_str_equal (mime_type, "image/qoi");
++            }
++          else
++            supported = g_str_has_prefix (mime_type, "image/")
++                        && (thunarx_file_info_has_mime_type (files->data, "image/jpeg")
++                            || thunarx_file_info_has_mime_type (files->data, "image/png")
++                            || thunarx_file_info_has_mime_type (files->data, "image/svg+xml")
++                            || thunarx_file_info_has_mime_type (files->data, "image/svg+xml-compressed"));
++
++          if (supported)
+             {
+               item = thunarx_menu_item_new ("Twp::setwallpaper", _("Set as wallpaper"), NULL, "preferences-desktop-wallpaper");
+               g_signal_connect (item, "activate", G_CALLBACK (twp_action_set_wallpaper), files->data);
+@@ -209,6 +239,25 @@
+       return;
+     }
+ 
++  if (twp_use_kanso_settings ())
++    {
++      g_autoptr (GError) error = NULL;
++      gchar *argv[] = { "kanso-settings", "--set-wallpaper", file_name, NULL };
++
++      if (file_name == NULL || !g_utf8_validate (file_name, -1, NULL)
++          || !g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error))
++        {
++          GtkWidget *dialog = gtk_message_dialog_new (GTK_WINDOW (main_window), GTK_DIALOG_DESTROY_WITH_PARENT,
++                                                      GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s",
++                                                      error != NULL ? error->message : _("Invalid image path"));
++          g_signal_connect_swapped (dialog, "response", G_CALLBACK (gtk_widget_destroy), dialog);
++          gtk_widget_show (dialog);
++        }
++      g_free (file_name);
++      g_free (file_uri);
++      return;
++    }
++
+   workspace = twp_get_active_workspace_number (screen);
+   n_monitors = gdk_display_get_n_monitors (display);
+ 

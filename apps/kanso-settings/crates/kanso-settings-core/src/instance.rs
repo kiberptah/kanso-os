@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_ACTIVATE_TIMEOUT: Duration = Duration::from_millis(2500);
-const MAX_IPC_LINE_BYTES: u64 = 4096;
+const MAX_IPC_LINE_BYTES: u64 = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,6 +34,9 @@ pub struct ActivateRequest {
     /// or defaults to `"appearance"` when reopening from hidden daemon state.
     #[serde(default)]
     pub page: Option<String>,
+    /// Kept separate from the case-insensitive page and anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<PathBuf>,
 }
 
 impl ActivateRequest {
@@ -41,6 +44,14 @@ impl ActivateRequest {
         Self {
             action: InstanceAction::Show,
             page: normalize_page_arg(page),
+            wallpaper: None,
+        }
+    }
+
+    pub fn set_wallpaper(path: PathBuf) -> Self {
+        Self {
+            wallpaper: Some(path),
+            ..Self::show(Some("wallpaper".into()))
         }
     }
 
@@ -48,6 +59,7 @@ impl ActivateRequest {
         Self {
             action: InstanceAction::Hide,
             page: None,
+            wallpaper: None,
         }
     }
 
@@ -55,6 +67,7 @@ impl ActivateRequest {
         Self {
             action: InstanceAction::Reload,
             page: None,
+            wallpaper: None,
         }
     }
 
@@ -62,6 +75,7 @@ impl ActivateRequest {
         Self {
             action: InstanceAction::Status,
             page: None,
+            wallpaper: None,
         }
     }
 
@@ -69,6 +83,7 @@ impl ActivateRequest {
         Self {
             action: InstanceAction::Quit,
             page: None,
+            wallpaper: None,
         }
     }
 }
@@ -649,6 +664,13 @@ mod tests {
         // Legacy clients omitting `action` default to `Show`.
         let legacy: ActivateRequest = serde_json::from_str(r#"{"page":"fonts"}"#).unwrap();
         assert_eq!(legacy, ActivateRequest::show(Some("fonts".to_string())));
+
+        let image = PathBuf::from("/Pictures/L'été #1 (日).PNG");
+        let request = ActivateRequest::set_wallpaper(image.clone());
+        let decoded: ActivateRequest =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(decoded.page.as_deref(), Some("wallpaper"));
+        assert_eq!(decoded.wallpaper, Some(image));
 
         let tmp = TempDir::new().unwrap();
         let lock = tmp.path().join("settings.lock");

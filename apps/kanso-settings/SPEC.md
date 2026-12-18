@@ -82,6 +82,19 @@ The brand tooltip includes the configured snapshot date when available.
 * Never embed GNOME Control Center, KDE System Settings, PackageKit, Discover, or GNOME Software backends.
 * Never perform partial Pacman upgrades (`pacman -Sy <pkg>`).
 
+## Wallpaper imports
+
+`kanso-settings --set-wallpaper IMAGE` opens Appearance at Wallpaper in the
+resident window, starting Settings if needed. Like **Add image** and a drop,
+it applies the first image with the current fit and records the original
+path in the library. Keep the source file in place. Reusing a path promotes
+its existing entry. After decoding, scroll the selected thumbnail into view
+and sweep a glint across that image once when GTK animations are enabled.
+
+In isolation, start with the strip scrolled to its far end. Import a local
+photo twice, verify a single entry and check Undo and Redo. A missing or
+undecodable image must show a warning and preserve the previous selection.
+
 ## Sound interaction checks
 
 In Dark and Light, check a single output, split stereo pairs, an active

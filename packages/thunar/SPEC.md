@@ -111,6 +111,15 @@ when resizing at the bottom. Short lists use the space they already have.
   caller. Accepted destinations must resolve to local file URIs, including
   accessible GVfs mounts. The calling application writes the files.
 
+## Set as wallpaper
+
+In a Wayfire session the wallpaper plugin opens `kanso-settings
+--set-wallpaper IMAGE` for one local JPEG, PNG, WebP, GIF, BMP, TIFF or
+QOI image. Pass the filename as one argument. Keep other desktops' handlers.
+In an isolated session, use a filename containing spaces and an apostrophe.
+Verify that the context action opens Appearance, applies the image and
+highlights its thumbnail. Repeat with Settings already running.
+
 ## File operations
 
 Follow the [user file safety policy](../../docs/design-system.md#user-file-safety).

@@ -19,8 +19,8 @@ use kanso_settings_core::acrylic::{
     InitialWindowGeometry, OutputWorkarea,
 };
 use kanso_settings_core::instance::{
-    acquire_or_notify, normalize_page_arg, parse_page_target, serve_single_connection,
-    ActivateRequest, ActivateResponse, InstanceAcquisition, InstanceAction,
+    acquire_or_notify, parse_page_target, serve_single_connection, ActivateRequest,
+    ActivateResponse, InstanceAcquisition, InstanceAction,
 };
 use kanso_settings_core::paths::KansoPaths;
 use kanso_settings_core::tools::UTILITY_CATEGORIES;
@@ -40,10 +40,8 @@ use std::time::Duration;
 pub struct LaunchOptions {
     /// When true, closing the window hides it in memory for instant re-opening.
     pub daemon_mode: bool,
-    /// When true, map and present the window immediately on startup.
-    pub show_on_start: bool,
-    /// Optional page ID (`appearance`, `fonts`, `taskbar`, `input`, `updates`, ...).
-    pub requested_page: Option<String>,
+    /// A hidden resident daemon starts without a request.
+    pub initial: Option<ActivateRequest>,
 }
 
 struct MainWindowHandle {
@@ -179,12 +177,12 @@ impl MainWindowHandle {
         self.stack.set_visible_child_name(&target);
     }
 
-    fn show_and_present(&self, requested_page: Option<&str>) {
+    fn show_and_present(&self, request: ActivateRequest) {
         // Refresh @kanso_* tokens in case Dark/Light mode or accent changed while hidden.
         style::reload_provider(&self.css_provider, &self.paths);
 
         let was_visible = self.visible.get();
-        let (target, anchor_id) = match requested_page {
+        let (target, anchor_id) = match request.page.as_deref() {
             Some(p) => self.resolve_page_target(p),
             None if !was_visible => ("appearance".to_string(), None),
             None => (self.active_page.borrow().clone(), None),
@@ -302,10 +300,17 @@ impl MainWindowHandle {
                 }
             });
 
-            glint::trigger_with_options(
-                &target_widget,
-                GlintOptions::default().with_delay_ms(if was_visible { 110 } else { 220 }),
-            );
+            if let Some(image) = request.wallpaper {
+                // The strip reveals and highlights the decoded thumbnail itself.
+                if let Some(group) = target_widget.action_group("wallpaper") {
+                    group.activate_action("set", Some(&image.to_variant()));
+                }
+            } else {
+                glint::trigger_with_options(
+                    &target_widget,
+                    GlintOptions::default().with_delay_ms(if was_visible { 110 } else { 220 }),
+                );
+            }
         }
     }
 
@@ -333,8 +338,7 @@ struct UiActivationState {
     app: Application,
     hold_guard: Rc<RefCell<Option<ApplicationHoldGuard>>>,
     active_window: Rc<RefCell<Option<Rc<MainWindowHandle>>>>,
-    pending_show: Rc<Cell<bool>>,
-    pending_page: Rc<RefCell<Option<String>>>,
+    pending: Rc<RefCell<Option<ActivateRequest>>>,
     shutting_down: Arc<AtomicBool>,
 }
 
@@ -344,11 +348,10 @@ thread_local! {
 
 /// Navigates the active Kanso Settings window to `<page>` or `<page>#<anchor>` with optional glint.
 pub fn navigate_to_page(target: &str) {
-    let target = target.to_string();
     ACTIVE_UI_STATE.with(|slot| {
         if let Some(state) = slot.borrow().as_ref() {
             if let Some(handle) = state.active_window.borrow().as_ref() {
-                handle.show_and_present(Some(&target));
+                handle.show_and_present(ActivateRequest::show(Some(target.to_string())));
             }
         }
     });
@@ -369,18 +372,12 @@ pub fn mark_page_dirty(page_id: &str) {
 }
 
 pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
-    let requested_page = normalize_page_arg(opts.requested_page);
-    let existing_req = if opts.show_on_start {
-        ActivateRequest::show(requested_page.clone())
-    } else {
-        ActivateRequest::status()
-    };
-
+    let existing_req = opts.initial.clone().unwrap_or_else(ActivateRequest::status);
     let mut guard = match acquire_or_notify(&paths, existing_req) {
         Ok(InstanceAcquisition::Primary(guard)) => Some(guard),
         Ok(InstanceAcquisition::ActivatedExisting) => return ExitCode::SUCCESS,
         Ok(InstanceAcquisition::AlreadyRunningUnresponsive { existing_pid }) => {
-            if opts.show_on_start {
+            if opts.initial.is_some() {
                 if let Some(pid) = existing_pid {
                     if present_process_view(pid, MAIN_WINDOW_TITLE).unwrap_or(false) {
                         return ExitCode::SUCCESS;
@@ -405,8 +402,7 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
     let app = Application::new(Some("org.kansoos.Settings"), ApplicationFlags::NON_UNIQUE);
     let hold_guard: Rc<RefCell<Option<ApplicationHoldGuard>>> = Rc::new(RefCell::new(None));
     let active_window: Rc<RefCell<Option<Rc<MainWindowHandle>>>> = Rc::new(RefCell::new(None));
-    let pending_show = Rc::new(Cell::new(opts.show_on_start));
-    let pending_page: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(requested_page));
+    let pending = Rc::new(RefCell::new(opts.initial));
     let shutting_down = Arc::new(AtomicBool::new(false));
     let visible_shared = Arc::new(AtomicBool::new(false));
     let active_page_shared = Arc::new(Mutex::new("appearance".to_string()));
@@ -416,8 +412,7 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
             app: app.clone(),
             hold_guard: Rc::clone(&hold_guard),
             active_window: Rc::clone(&active_window),
-            pending_show: Rc::clone(&pending_show),
-            pending_page: Rc::clone(&pending_page),
+            pending: Rc::clone(&pending),
             shutting_down: Arc::clone(&shutting_down),
         });
     });
@@ -495,7 +490,7 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
                                     if let Some(handle) = state.active_window.borrow().as_ref() {
                                         handle.hide_window();
                                     } else {
-                                        state.pending_show.set(false);
+                                        state.pending.borrow_mut().take();
                                     }
                                     ActivateResponse::ok_status(false, None)
                                 });
@@ -524,14 +519,11 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
                                     }
                                     let handle = state.active_window.borrow().clone();
                                     if let Some(handle) = handle {
-                                        handle.show_and_present(req.page.as_deref());
+                                        handle.show_and_present(req);
                                         let cur = handle.active_page.borrow().clone();
                                         ActivateResponse::ok_status(true, Some(cur))
                                     } else {
-                                        state.pending_show.set(true);
-                                        if let Some(page) = req.page {
-                                            *state.pending_page.borrow_mut() = Some(page);
-                                        }
+                                        *state.pending.borrow_mut() = Some(req);
                                         ActivateResponse::ok()
                                     }
                                 });
@@ -555,16 +547,18 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
     {
         let active_window = Rc::clone(&active_window);
         let hold_guard = Rc::clone(&hold_guard);
-        let pending_show = Rc::clone(&pending_show);
-        let pending_page = Rc::clone(&pending_page);
+        let pending = Rc::clone(&pending);
         let shutting_down = Arc::clone(&shutting_down);
         let visible_shared = Arc::clone(&visible_shared);
         let active_page_shared = Arc::clone(&active_page_shared);
         let daemon_mode = opts.daemon_mode;
         app.connect_activate(move |app| {
             if let Some(existing) = active_window.borrow().as_ref() {
-                let page = pending_page.borrow_mut().take();
-                existing.show_and_present(page.as_deref());
+                let request = pending
+                    .borrow_mut()
+                    .take()
+                    .unwrap_or_else(|| ActivateRequest::show(None));
+                existing.show_and_present(request);
                 return;
             }
 
@@ -600,14 +594,12 @@ pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
                 });
             }
 
-            let should_show = pending_show.replace(false);
-            let initial = pending_page.borrow_mut().take();
+            let initial = pending.borrow_mut().take();
 
             *active_window.borrow_mut() = Some(Rc::clone(&handle));
 
-            if should_show {
-                let target = initial.unwrap_or_else(|| "appearance".to_string());
-                handle.show_and_present(Some(&target));
+            if let Some(request) = initial {
+                handle.show_and_present(request);
             } else {
                 // Hidden resident daemon: pre-build ONLY the lightweight default "appearance"
                 // page on idle so the very first click on Settings opens in <10 ms while heavy
@@ -1401,6 +1393,138 @@ mod tests {
         assert!(changes.borrow().is_empty());
         menu.button.set_active(Some(0));
         assert_eq!(*changes.borrow(), [(0, "HDMI".to_owned())]);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn wallpaper_request_reveals_only_the_imported_image_and_supports_undo() {
+        use kanso_settings_core::acrylic::read_current_wallpaper;
+        use kanso_settings_core::wallpaper::{
+            encode_png_rgb, read_wallpaper_fit, WallpaperFit, WallpaperLibrary,
+        };
+        use std::time::Instant;
+
+        fn wait_for(condition: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !condition() {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for wallpaper UI"
+                );
+                glib::MainContext::default().iteration(false);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        fn glints(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut found = Vec::new();
+            if glint::is_active(widget) {
+                found.push(widget.clone());
+            }
+            if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+                for child in container.children() {
+                    found.extend(glints(&child));
+                }
+            }
+            found
+        }
+
+        kanso_ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(true);
+        let app = Application::new(
+            Some("org.kansoos.Settings.WallpaperTest"),
+            ApplicationFlags::NON_UNIQUE,
+        );
+        app.register(gtk::gio::Cancellable::NONE).unwrap();
+        let root = std::env::temp_dir().join(format!("wallpaper-{}", std::process::id()));
+        let paths = KansoPaths::new(root.join("home"), root.join("sys"));
+        fs::create_dir_all(paths.kanso_dir()).unwrap();
+        fs::create_dir_all(paths.hyprlock_conf().parent().unwrap()).unwrap();
+        let png = encode_png_rgb(2, 2, &[100; 12]);
+        let old = root.join("old.png");
+        let image = root.join("L'été #1 (日).PNG");
+        for path in [&old, &image] {
+            fs::write(path, &png).unwrap();
+        }
+        fs::write(paths.hyprlock_conf(), format!("path = {}\n", old.display())).unwrap();
+        fs::write(paths.appearance_ini(), "[wallpaper]\nfit = fit\n").unwrap();
+        let mut library = WallpaperLibrary::load(&paths);
+        for i in 0..8 {
+            let path = root.join(format!("photo-{i}.png"));
+            fs::write(&path, &png).unwrap();
+            library.remember(&paths, &path);
+        }
+        library.save(&paths, false).unwrap();
+
+        let handle = build_main_window(
+            &app,
+            paths.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new("appearance".into())),
+        );
+        handle.show_and_present(ActivateRequest::show(None));
+        let page = &handle.pages.borrow()["appearance"];
+        let section = &page.anchors["wallpaper"];
+        let undo = page.undo.clone().unwrap();
+        let strip = page.anchors["wallpaper-presets"]
+            .clone()
+            .downcast::<GtkBox>()
+            .unwrap()
+            .children()[0]
+            .clone()
+            .downcast::<gtk::Overlay>()
+            .unwrap()
+            .child()
+            .unwrap()
+            .downcast::<ScrolledWindow>()
+            .unwrap();
+        let adj = strip.hadjustment();
+        wait_for(|| adj.upper() > adj.page_size() && adj.page_size() > 1.0);
+        adj.set_value(adj.upper());
+        handle.show_and_present(ActivateRequest::set_wallpaper(image.clone()));
+        wait_for(|| !glints(section).is_empty() && adj.value() < 1.0);
+        let highlights = glints(section);
+        assert_eq!(highlights.len(), 1);
+        let canvas = &highlights[0];
+        assert!(canvas.is::<gtk::DrawingArea>());
+        let button = canvas.parent().unwrap();
+        assert!(button.style_context().has_class("ku-current"));
+        assert!(button.tooltip_text().unwrap().contains("L'été"));
+        assert_eq!(read_current_wallpaper(&paths), image);
+        assert_eq!(read_wallpaper_fit(&paths), WallpaperFit::Fit);
+        wait_for(|| glints(section).is_empty());
+        handle.show_and_present(ActivateRequest::set_wallpaper(image.clone()));
+        wait_for(|| glint::is_active(canvas));
+        assert_eq!(
+            WallpaperLibrary::load(&paths)
+                .custom
+                .iter()
+                .filter(|p| **p == image)
+                .count(),
+            1
+        );
+        assert!(undo.undo());
+        assert_eq!(read_current_wallpaper(&paths), old);
+        assert!(undo.redo());
+        assert_eq!(read_current_wallpaper(&paths), image);
+        assert_eq!(fs::read(&image).unwrap(), png);
+
+        let broken = root.join("broken.png");
+        fs::write(&broken, b"not an image").unwrap();
+        handle.show_and_present(ActivateRequest::set_wallpaper(broken.clone()));
+        wait_for(|| count_class(&page.root, "kanso-status-warn") > 0);
+        assert_eq!(read_current_wallpaper(&paths), image);
+        assert!(!WallpaperLibrary::load(&paths).custom.contains(&broken));
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        handle.show_and_present(ActivateRequest::set_wallpaper(old.clone()));
+        wait_for(|| read_current_wallpaper(&paths) == old);
+        assert!(glints(section).is_empty());
+        handle.hide_window();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
