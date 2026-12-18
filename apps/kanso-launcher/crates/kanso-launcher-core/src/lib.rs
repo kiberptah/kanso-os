@@ -2,6 +2,7 @@ pub mod activation;
 pub mod category;
 pub mod config;
 pub mod desktop;
+pub mod display;
 pub mod ipc;
 pub mod model;
 pub mod paths;

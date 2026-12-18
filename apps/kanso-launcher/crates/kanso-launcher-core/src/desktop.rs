@@ -1,4 +1,5 @@
 use crate::category::{map_xdg_categories, StandardCategory};
+use crate::display::DisplayMode;
 use crate::model::{LaunchAction, LauncherItem};
 use crate::restart::{build_restart_match_spec, RestartMatchSpec};
 use serde::{Deserialize, Serialize};
@@ -229,17 +230,27 @@ fn action_item(
 ) -> Option<LauncherItem> {
     let path = item.desktop_path.as_ref()?;
     let group = section_values(text, &format!("Desktop Action {action}"))?;
+    let terminal = is_true(entry.get("Terminal"));
     let argv = parse_exec_command(
         &unescape_desktop_string(group.get("Exec")?),
         &item.title,
         item.icon.as_deref(),
         path,
-        is_true(entry.get("Terminal")),
+        terminal,
     )?;
     let mut app = item.clone();
-    let LaunchAction::ExecCommand { argv: args, .. } = &mut app.action else {
+    let LaunchAction::ExecCommand {
+        argv: args,
+        display,
+        ..
+    } = &mut app.action
+    else {
         return None;
     };
+    // A desktop action can use a different executable, including a sandbox wrapper.
+    if *display == DisplayMode::Xwayland {
+        *display = DisplayMode::for_command(&argv, terminal, item.flatpak_id.is_some(), true);
+    }
     *args = argv;
     Some(app)
 }
@@ -682,10 +693,54 @@ mod tests {
                     .map(String::from)
                     .to_vec(),
                 working_dir: Some("/tmp".to_string()),
+                display: Default::default(),
             }
         );
         assert!(resolve_desktop_action(item, "private").is_none());
         assert!(resolve_desktop_action(item, "missing").is_none());
+    }
+
+    #[test]
+    fn compatibility_follows_the_desktop_id_and_preserves_the_restart_target() {
+        use crate::config::LauncherConfig;
+        use crate::provider::LauncherIndex;
+        let tmp = TempDir::new().unwrap();
+        for id in ["editor.desktop", "Editor.desktop"] {
+            fs::write(tmp.path().join(id),
+                "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nActions=new-window;sandbox;\n[Desktop Action new-window]\nExec=editor --new\n[Desktop Action sandbox]\nExec=flatpak run org.test.Editor\n"
+            ).unwrap();
+        }
+        let dirs = [tmp.path().into()];
+        let mut cfg = LauncherConfig::default();
+        let original = LauncherIndex::build(&dirs, &cfg);
+        cfg.xwayland_apps.insert("editor.desktop".into());
+        let index = LauncherIndex::build(&dirs, &cfg);
+        for item in &index.items {
+            let before = original.items.iter().find(|i| i.id == item.id).unwrap();
+            assert_eq!(
+                build_restart_match_spec(before),
+                build_restart_match_spec(item)
+            );
+            let expected = if item.id == "editor.desktop" {
+                DisplayMode::Xwayland
+            } else {
+                DisplayMode::Automatic
+            };
+            for app in [item, &window_hints(item).new_window.unwrap()] {
+                assert!(
+                    matches!(app.action, LaunchAction::ExecCommand { display, .. } if display == expected)
+                );
+            }
+            let sandbox = resolve_desktop_action(item, "sandbox").unwrap();
+            assert!(!matches!(
+                sandbox.action,
+                LaunchAction::ExecCommand {
+                    display: DisplayMode::Xwayland,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(index.items.len(), 2);
     }
 
     #[test]
@@ -713,6 +768,7 @@ mod tests {
             LaunchAction::ExecCommand {
                 argv: vec!["editor".into(), "--empty".into()],
                 working_dir: None,
+                display: Default::default(),
             }
         );
     }

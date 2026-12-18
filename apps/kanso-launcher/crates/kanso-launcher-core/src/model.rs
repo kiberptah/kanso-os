@@ -20,6 +20,8 @@ pub enum LaunchAction {
     ExecCommand {
         argv: Vec<String>,
         working_dir: Option<String>,
+        #[serde(default)]
+        display: crate::display::DisplayMode,
     },
     /// Reserved for future calculator & clipboard history providers.
     CopyText { text: String },

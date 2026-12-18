@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use kanso_launcher_core::category::CategoryId;
 use kanso_launcher_core::config::load_launcher_config;
+use kanso_launcher_core::display::{xwayland_available, DisplayMode};
 use kanso_launcher_core::ipc::{send_connected, send_request, IpcRequest, LAUNCH_UNHANDLED};
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
@@ -80,6 +81,13 @@ enum Commands {
         desktop_id: String,
         #[arg(long)]
         action: Option<String>,
+    },
+
+    /// Run a standalone X11-capable app under XWayland, without changing launcher preferences
+    #[command(name = "xwayland")]
+    Xwayland {
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<std::ffi::OsString>,
     },
 
     /// Reload config, Kanso Acrylic CSS tokens, taskbar anchor, and .desktop index
@@ -162,6 +170,18 @@ fn main() -> ExitCode {
         ),
         Some(Commands::Launch { desktop_id, action }) => {
             run_launch(&paths.socket_path(), desktop_id, action)
+        }
+        Some(Commands::Xwayland { command }) => {
+            if !xwayland_available() {
+                eprintln!("[kanso-launcher] XWayland needs a session with DISPLAY set.");
+                return ExitCode::FAILURE;
+            }
+            let mut child = Command::new(&command[0]);
+            child.args(&command[1..]);
+            DisplayMode::Xwayland.apply(&mut child);
+            let err = child.exec();
+            eprintln!("[kanso-launcher] Could not start the application under XWayland: {err}");
+            ExitCode::FAILURE
         }
         Some(Commands::Hide) => match send_request(&paths.socket_path(), &IpcRequest::Hide) {
             Ok(_) => ExitCode::SUCCESS,

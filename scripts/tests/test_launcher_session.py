@@ -95,6 +95,21 @@ def exercise(binaries: Path, runtime: Path):
             context.iteration(False)
         return bool(messages)
 
+    # Direct launches preserve argv and never send executable paths over launcher IPC.
+    # The probe only inspects the environment and needs no actual X server.
+    client("xwayland", "--", "true", expected=1)
+    probe = subprocess.run(
+        [binaries / "kanso-launcher", "xwayland", "--", sys.executable, "-c",
+         "import json, os, sys; print(json.dumps([os.getenv(k) for k in "
+         "('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'GDK_BACKEND')] + sys.argv[1:]))",
+         "two words", "--dry-run", "$HOME"],
+        env=dict(env, DISPLAY="test-only", WAYLAND_SOCKET="7"), capture_output=True,
+        timeout=5, check=True,
+    )
+    assert json.loads(probe.stdout) == ["test-only", None, None, "x11", "two words", "--dry-run", "$HOME"]
+    assert not (runtime / "kanso-launcher.sock").exists()
+    print("PASS standalone XWayland environment, missing display and argument boundaries")
+
     client("launch", desktop, expected=3)
     log = runtime / "stderr"
     with log.open("w") as stderr:

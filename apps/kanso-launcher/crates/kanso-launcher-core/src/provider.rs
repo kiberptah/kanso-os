@@ -73,6 +73,12 @@ impl LauncherIndex {
                 added_epoch_secs: app.added_epoch_secs,
                 modified_epoch_secs: app.modified_epoch_secs,
                 action: LaunchAction::ExecCommand {
+                    display: crate::display::DisplayMode::for_command(
+                        &argv,
+                        app.terminal,
+                        app.flatpak_id.is_some(),
+                        cfg.xwayland_apps.contains(&app.desktop_id),
+                    ),
                     argv,
                     working_dir: app.working_dir.clone(),
                 },

@@ -1,6 +1,7 @@
 use crate::paths::KansoLauncherPaths;
 use crate::taskbar::TaskbarEdge;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 
@@ -156,6 +157,9 @@ pub struct LauncherConfig {
     pub anchor_mode: AnchorMode,
     pub layout_mode: LayoutMode,
     pub custom_categories: Vec<CustomCategoryConfig>,
+    /// Exact desktop IDs whose GUI should prefer XWayland on the next launch.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub xwayland_apps: BTreeSet<String>,
     pub free_positions: Vec<FreeCanvasItemPosition>,
     pub features: FeatureFlags,
 }
@@ -181,6 +185,7 @@ impl Default for LauncherConfig {
             anchor_mode: AnchorMode::FollowTaskbar,
             layout_mode: LayoutMode::Grid,
             custom_categories: Vec::new(),
+            xwayland_apps: BTreeSet::new(),
             free_positions: Vec::new(),
             features: FeatureFlags::default(),
         }
@@ -358,7 +363,9 @@ mod tests {
         assert_eq!(default_cfg.layout_mode, LayoutMode::Grid);
         assert_eq!(default_cfg.edge_gap_px, 0);
 
+        assert!(default_cfg.xwayland_apps.is_empty());
         let mut custom = default_cfg;
+        custom.xwayland_apps.insert("example.desktop".into());
         custom.width_px = 760;
         custom.default_grouping = AppGroupingMode::Categories;
         custom.pinned_grid_enabled = false;
@@ -389,6 +396,7 @@ mod tests {
 
         let reloaded = load_launcher_config(&paths);
         assert_eq!(reloaded.width_px, 760);
+        assert_eq!(reloaded.xwayland_apps, custom.xwayland_apps);
         assert_eq!(reloaded.default_grouping, AppGroupingMode::Categories);
         assert!(!reloaded.pinned_grid_enabled);
         assert!(reloaded.pinned_initialized);

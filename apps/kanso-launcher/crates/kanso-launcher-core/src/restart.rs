@@ -690,6 +690,7 @@ mod tests {
             action: LaunchAction::ExecCommand {
                 argv: argv.iter().map(|s| (*s).to_string()).collect(),
                 working_dir: None,
+                display: Default::default(),
             },
         }
     }

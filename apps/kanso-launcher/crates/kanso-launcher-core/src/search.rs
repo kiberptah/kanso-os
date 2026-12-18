@@ -179,6 +179,7 @@ mod tests {
             action: LaunchAction::ExecCommand {
                 argv: vec!["true".to_string()],
                 working_dir: None,
+                display: Default::default(),
             },
         }
     }

@@ -5,6 +5,7 @@ pub use restart::restart_item;
 
 use gtk::glib::variant::ToVariant;
 use gtk::{gio, glib};
+use kanso_launcher_core::display::{xwayland_available, DisplayMode};
 use kanso_launcher_core::model::{LaunchAction, LauncherItem};
 use kanso_launcher_core::power::resolve_power_command;
 use kanso_launcher_core::restart::build_restart_match_spec;
@@ -20,9 +21,13 @@ const STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
 pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
     match &item.action {
-        LaunchAction::ExecCommand { argv, working_dir } => {
+        LaunchAction::ExecCommand {
+            argv,
+            working_dir,
+            display,
+        } => {
             let flatpak = build_restart_match_spec(item).flatpak_id.is_some();
-            spawn_observed(argv, working_dir.as_deref(), &item.title, flatpak)
+            spawn_observed(argv, working_dir.as_deref(), &item.title, flatpak, *display)
         }
         LaunchAction::CopyText { .. } => {
             Err("clipboard/copy actions are planned for a future milestone".to_string())
@@ -52,7 +57,7 @@ fn display_label(title: &str) -> String {
 }
 
 /// Never include an argument, a path or a line of third-party stderr in a notification.
-fn notify_failure(title: &str, message: &'static str) {
+pub(super) fn notify_failure(title: &str, message: &'static str) {
     let label = display_label(title);
     eprintln!("[kanso-launcher] {label}: {message}");
     glib::idle_add_once(move || {
@@ -92,7 +97,7 @@ pub fn spawn_detached(argv: &[String], working_dir: Option<&str>) -> Result<(), 
         .and_then(|cmd| Path::new(cmd).file_name())
         .and_then(|name| name.to_str())
         .unwrap_or("Application");
-    spawn_observed(argv, working_dir, name, false)
+    spawn_observed(argv, working_dir, name, false, DisplayMode::Automatic)
 }
 
 fn spawn_observed(
@@ -100,9 +105,10 @@ fn spawn_observed(
     working_dir: Option<&str>,
     title: &str,
     flatpak: bool,
+    display: DisplayMode,
 ) -> Result<(), String> {
     let label = display_label(title);
-    let child = spawn_child(argv, working_dir, &label).map_err(|err| {
+    let child = spawn_child(argv, working_dir, &label, display).map_err(|err| {
         notify_failure(
             &label,
             "Could not start the application. Check that it is installed.",
@@ -136,13 +142,22 @@ fn observe_child(child: Child, mut on_exit: impl FnMut(ExitStatus, Duration) + S
     });
 }
 
-fn spawn_child(argv: &[String], working_dir: Option<&str>, label: &str) -> std::io::Result<Child> {
+fn spawn_child(
+    argv: &[String],
+    working_dir: Option<&str>,
+    label: &str,
+    display: DisplayMode,
+) -> std::io::Result<Child> {
     let Some(program) = argv.first().filter(|s| !s.is_empty()) else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     };
     let freetype_props = read_freetype_properties_from_env_d();
     let locale_env = read_locale_env_from_env_d();
     let spawn = |cmd: &mut Command| {
+        // Without an X display, keep the original Wayland environment usable.
+        if xwayland_available() {
+            display.apply(cmd);
+        }
         apply_workdir(cmd, working_dir);
         apply_freetype_env(cmd, freetype_props.as_deref());
         apply_locale_env(cmd, locale_env.as_deref());

@@ -28,8 +28,9 @@ use kanso_launcher_core::config::{
     PinnedTileSize,
 };
 use kanso_launcher_core::desktop::{fingerprint_app_dirs, resolve_desktop_action};
+use kanso_launcher_core::display::DisplayMode;
 use kanso_launcher_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse, LAUNCH_UNHANDLED};
-use kanso_launcher_core::model::LauncherItem;
+use kanso_launcher_core::model::{LaunchAction, LauncherItem};
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
     apply_drag_scroll_delta, apply_free_move, apply_grid_drop, classify_drop_zone,
@@ -2209,6 +2210,54 @@ impl LauncherDaemon {
         );
     }
 
+    fn xwayland_menu_item(daemon: &Rc<RefCell<Self>>, item: &LauncherItem) -> Option<MenuItem> {
+        let LaunchAction::ExecCommand { display, .. } = &item.action else {
+            return None;
+        };
+        if *display == DisplayMode::Managed {
+            return None;
+        }
+        let enabled = *display == DisplayMode::Xwayland;
+        let toggle = build_context_menu_item(
+            if enabled {
+                "object-select-symbolic"
+            } else {
+                "video-display-symbolic"
+            },
+            "Use XWayland",
+            enabled,
+        );
+        toggle.set_tooltip_text(Some(
+            "Try X11 if this app fails to hide in the tray. Quit and reopen the app to apply.",
+        ));
+        let daemon = Rc::downgrade(daemon);
+        let id = item.id.clone();
+        let title = item.title.clone();
+        toggle.connect_activate(move |_| {
+            let Some(daemon) = daemon.upgrade() else {
+                return;
+            };
+            let Ok(mut state) = daemon.try_borrow_mut() else {
+                return;
+            };
+            state.close_popup_menus();
+            let mut config = state.config.clone();
+            if enabled {
+                config.xwayland_apps.remove(&id);
+            } else {
+                config.xwayland_apps.insert(id.clone());
+            }
+            if let Err(err) = save_launcher_config(&state.paths, &config) {
+                eprintln!("[kanso-launcher] failed to save display preference: {err}");
+                crate::launch::notify_failure(&title, "Could not save the XWayland preference.");
+                return;
+            }
+            state.apply_disk_sync(true, false, false, false, false);
+            state.rebuild_dirty_views_if_visible();
+        });
+        Some(toggle)
+    }
+
     fn show_app_row_context_menu(
         daemon: &Rc<RefCell<Self>>,
         source: &Widget,
@@ -2274,12 +2323,9 @@ impl LauncherDaemon {
             });
         }
 
-        let mut menu_items: Vec<MenuItem> = vec![
-            open_item,
-            restart_menu_item,
-            build_context_separator().upcast(),
-            pin_item,
-        ];
+        let mut menu_items = vec![open_item, restart_menu_item];
+        menu_items.extend(Self::xwayland_menu_item(daemon, &item));
+        menu_items.extend([build_context_separator().upcast(), pin_item]);
 
         // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
@@ -2427,15 +2473,15 @@ impl LauncherDaemon {
             });
         }
 
-        let mut menu_items: Vec<MenuItem> = vec![
-            open_item,
-            restart_menu_item,
+        let mut menu_items = vec![open_item, restart_menu_item];
+        menu_items.extend(Self::xwayland_menu_item(daemon, &item));
+        menu_items.extend([
             build_context_separator().upcast(),
             big_item,
             small_item,
             build_context_separator().upcast(),
             unpin_item,
-        ];
+        ]);
 
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
@@ -4072,7 +4118,9 @@ impl LauncherDaemon {
                 if new_config.show_descriptions != self.config.show_descriptions {
                     self.apps_dirty = true;
                 }
-                if new_config.custom_categories != self.config.custom_categories {
+                if new_config.custom_categories != self.config.custom_categories
+                    || new_config.xwayland_apps != self.config.xwayland_apps
+                {
                     config_requires_reindex = true;
                 }
                 if geom_changed
@@ -5734,6 +5782,54 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
             daemon.borrow().active_grouping,
             AppGroupingMode::Alphabetical
         );
+    }
+
+    // A change from an app row also updates matching pinned tiles and persists.
+    for enabled in [true, false] {
+        let item = {
+            let st = daemon.borrow();
+            if enabled {
+                st.displayed_rows
+                    .iter()
+                    .flatten()
+                    .find(|i| i.id == "alpha.desktop")
+                    .unwrap()
+                    .clone()
+            } else {
+                st.pinned_tiles
+                    .iter()
+                    .find(|t| t.desktop_id == "alpha.desktop")
+                    .unwrap()
+                    .item
+                    .clone()
+            }
+        };
+        let toggle = LauncherDaemon::xwayland_menu_item(&daemon, &item).unwrap();
+        assert_eq!(toggle.style_context().has_class("active"), !enabled);
+        toggle.activate();
+        flush();
+        let st = daemon.borrow();
+        let saved = load_launcher_config(&st.paths);
+        assert_eq!(saved.xwayland_apps.contains("alpha.desktop"), enabled);
+        assert_eq!(saved.pinned_items, cfg.pinned_items);
+        for app in st
+            .index
+            .items
+            .iter()
+            .chain(st.displayed_rows.iter().flatten())
+            .chain(st.pinned_tiles.iter().map(|t| &t.item))
+        {
+            assert_eq!(
+                matches!(
+                    app.action,
+                    LaunchAction::ExecCommand {
+                        display: DisplayMode::Xwayland,
+                        ..
+                    }
+                ),
+                enabled && app.id == "alpha.desktop"
+            );
+        }
     }
 
     // Grid toggle flips pinned_grid_enabled cleanly.
