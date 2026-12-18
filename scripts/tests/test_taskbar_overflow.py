@@ -54,6 +54,9 @@ class TaskbarOverflowTests(unittest.TestCase):
         self.assertIn('"kanso-overflow-backdrop"', patch)
         self.assertIn("taskbar_overflow_compute_plan", patch)
         self.assertIn("taskbar_overflow_sync_tree", patch)
+        self.assertIn("taskbar_overflow_ensure_button_attached", patch)
+        self.assertIn("grid_insert_after", patch)
+        self.assertIn("taskbar_overflow_icon_draw_cb", patch)
         self.assertIn("GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE", patch)
         self.assertIn("bar_set_outline_gap(ov->bar, ov->win", patch)
 

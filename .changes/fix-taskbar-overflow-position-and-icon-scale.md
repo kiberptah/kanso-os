@@ -1,0 +1,2 @@
+- Dock the sfwbar taskbar overflow `⋯` button immediately before the trailing bar widgets (after the flexible spacer) instead of attaching it after the last visible app icon.
+- Replace the fixed-size `view-more-horizontal-symbolic` overflow trigger icon with a crisp vector-drawn `⋯` glyph and button span that scale smoothly with taskbar thickness across 28–96 px bars.
