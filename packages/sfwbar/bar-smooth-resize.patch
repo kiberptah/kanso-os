@@ -1,0 +1,2136 @@
+diff --git a/bar-resize-test.c b/bar-resize-test.c
+new file mode 100644
+index 0000000..3361b57
+--- /dev/null
++++ b/bar-resize-test.c
+@@ -0,0 +1,194 @@
++/* Unit tests for Kanso OS smooth taskbar edge-drag resize state machine. */
++
++#include "src/gui/bar-resize.h"
++#include <stdio.h>
++
++static void test_metrics_match_kanso_settings ( void )
++{
++  BarResizeMetrics m;
++
++  bar_resize_compute_metrics(20, &m);
++  g_assert_cmpint(m.thickness, ==, 28);
++  g_assert_cmpint(m.icon_px, ==, 14);
++  g_assert_cmpint(m.tray_icon_px, ==, 9);
++  g_assert_true(m.compact);
++  g_assert_cmpint(m.compact_pad, ==, 2);
++  g_assert_cmpint(m.start_axis_pad, ==, 3);
++  g_assert_cmpint(m.ws_half_icon_px, ==, 10);
++  g_assert_cmpint(m.ws_half_axis_pad, ==, 1);
++  g_assert_cmpint(m.show_desktop_line, ==, 12);
++
++  bar_resize_compute_metrics(33, &m);
++  g_assert_true(m.compact);
++  g_assert_cmpint(m.compact_pad, ==, 2);
++
++  bar_resize_compute_metrics(34, &m);
++  g_assert_false(m.compact);
++  g_assert_cmpint(m.compact_pad, ==, 4);
++  g_assert_cmpint(m.icon_px, ==, 18);
++  g_assert_cmpint(m.tray_icon_px, ==, 12);
++
++  bar_resize_compute_metrics(53, &m);
++  g_assert_cmpint(m.thickness, ==, 53);
++  g_assert_cmpint(m.icon_px, ==, 37);
++  g_assert_cmpint(m.tray_icon_px, ==, 25);
++  g_assert_cmpint(m.ws_half_icon_px, ==, 19);
++  g_assert_cmpint(m.ws_half_axis_pad, ==, 2);
++  g_assert_cmpint(m.show_desktop_line, ==, 23);
++
++  bar_resize_compute_metrics(96, &m);
++  g_assert_cmpint(m.thickness, ==, 96);
++  g_assert_cmpint(m.icon_px, ==, 48);
++  g_assert_cmpint(m.tray_icon_px, ==, 32);
++  g_assert_cmpint(m.show_desktop_line, ==, 32);
++
++  bar_resize_compute_metrics(140, &m);
++  g_assert_cmpint(m.thickness, ==, 96);
++}
++
++static void test_top_and_left_coalesce_per_frame ( void )
++{
++  BarResizeState st;
++  gint next = 0;
++
++  /* Top edge: bar height 53, grab at y=51 (grab_offset=2). */
++  bar_resize_state_begin(&st, BAR_RESIZE_EDGE_TOP, 53, 51.0,
++      BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  g_assert_false(bar_resize_edge_needs_origin_sync(st.edge));
++
++  /* High-frequency mouse burst within a single VSync interval coalesces. */
++  g_assert_true(bar_resize_state_pointer_motion(&st, 55.0));
++  g_assert_true(bar_resize_state_pointer_motion(&st, 62.0));
++  g_assert_true(bar_resize_state_pointer_motion(&st, 78.0));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 80);
++  g_assert_false(bar_resize_state_commit_sent(&st, 80));
++  g_assert_false(st.sync_pending);
++  g_assert_false(bar_resize_state_begin_frame(&st, &next));
++
++  /* Clamping to [28, 96] on left edge. */
++  bar_resize_state_begin(&st, BAR_RESIZE_EDGE_LEFT, 53, 51.0,
++      BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  g_assert_true(bar_resize_state_pointer_motion(&st, 150.0));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 96);
++  g_assert_true(bar_resize_state_pointer_motion(&st, 5.0));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 28);
++}
++
++static void test_right_edge_wire_sync_and_tail_catchup ( void )
++{
++  BarResizeState st;
++  gint next = 0;
++  gdouble screen_w = 1920.0;
++  gdouble cursor_x, surface_x;
++
++  /* Right edge: bar width 53 (surface_x=1867), grab 2px inside inner edge. */
++  surface_x = screen_w - 53.0;
++  cursor_x = surface_x + 2.0;
++  bar_resize_state_begin(&st, BAR_RESIZE_EDGE_RIGHT, 53, cursor_x - surface_x,
++      BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  g_assert_true(bar_resize_edge_needs_origin_sync(st.edge));
++
++  /* Drag left 20px (grow to 73) in one burst. */
++  cursor_x -= 20.0;
++  g_assert_true(bar_resize_state_pointer_motion(&st, cursor_x - surface_x));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 73);
++
++  /* Commit sent -> sync pending. */
++  g_assert_true(bar_resize_state_commit_sent(&st, 73));
++  g_assert_true(st.sync_pending);
++
++  /* Stale pre-move motion arrives while commit is in flight: ignored for frame scheduling. */
++  cursor_x -= 5.0; /* user keeps dragging another 5px to target 78 */
++  g_assert_false(bar_resize_state_pointer_motion(&st, cursor_x - surface_x));
++  g_assert_false(bar_resize_state_begin_frame(&st, &next));
++
++  /* Compositor moves surface to width 73 and sends post-move motion before sync_done. */
++  surface_x = screen_w - 73.0;
++  g_assert_false(bar_resize_state_pointer_motion(&st, cursor_x - surface_x));
++
++  /* wl_callback.done arrives -> catches up to 78 immediately without needing more motion! */
++  g_assert_true(bar_resize_state_sync_done(&st, 73, TRUE, cursor_x - surface_x));
++  g_assert_false(st.sync_pending);
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 78);
++
++  /* Commit 78; user stopped moving; compositor sends post-move motion at grab_offset (2.0). */
++  g_assert_true(bar_resize_state_commit_sent(&st, 78));
++  surface_x = screen_w - 78.0;
++  g_assert_false(bar_resize_state_pointer_motion(&st, cursor_x - surface_x));
++  /* Zero oscillation when cursor hasn't moved further. */
++  g_assert_false(bar_resize_state_sync_done(&st, 78, TRUE, cursor_x - surface_x));
++  g_assert_false(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(bar_resize_state_finish_target(&st, TRUE), ==, 78);
++}
++
++static void test_bottom_edge_full_range_and_cancel ( void )
++{
++  BarResizeState st;
++  gint next = 0;
++  gdouble screen_h = 1080.0;
++  gdouble surface_y = screen_h - 53.0;
++  gdouble cursor_y = surface_y + 2.0;
++
++  bar_resize_state_begin(&st, BAR_RESIZE_EDGE_BOTTOM, 53, cursor_y - surface_y,
++      BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++
++  /* Drag smoothly all the way past old 61px ceiling to 96px. */
++  for(gint step = 1; step <= 43; step++)
++  {
++    cursor_y -= 1.0;
++    g_assert_true(bar_resize_state_pointer_motion(&st, cursor_y - surface_y));
++    g_assert_true(bar_resize_state_begin_frame(&st, &next));
++    g_assert_cmpint(next, ==, 53 + step);
++    g_assert_true(bar_resize_state_commit_sent(&st, next));
++    surface_y = screen_h - (gdouble)next;
++    g_assert_false(bar_resize_state_pointer_motion(&st, cursor_y - surface_y));
++    g_assert_false(bar_resize_state_sync_done(&st, next, TRUE,
++        cursor_y - surface_y));
++  }
++  g_assert_cmpint(st.current_thick, ==, 96);
++
++  /* Pending motion right before release is honored on commit, discarded on cancel. */
++  cursor_y += 10.0;
++  g_assert_true(bar_resize_state_pointer_motion(&st, cursor_y - surface_y));
++  g_assert_cmpint(bar_resize_state_finish_target(&st, TRUE), ==, 86);
++  g_assert_cmpint(bar_resize_state_finish_target(&st, FALSE), ==, 53);
++}
++
++static void test_no_sync_when_actual_unchanged_or_no_wire_motion ( void )
++{
++  BarResizeState st;
++  gint next = 0;
++
++  bar_resize_state_begin(&st, BAR_RESIZE_EDGE_RIGHT, 34, 2.0, 28, 96);
++  /* Drag inward asking for 28, but child layout clamps actual allocated width at 34. */
++  g_assert_true(bar_resize_state_pointer_motion(&st, 8.0));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 28);
++  /* Actual stayed 34 == committed 34 -> no surface move occurred -> no sync wait! */
++  g_assert_false(bar_resize_state_commit_sent(&st, 34));
++  g_assert_false(st.sync_pending);
++
++  /* If compositor didn't send synthetic motion during sync, don't misread stale coord. */
++  g_assert_true(bar_resize_state_pointer_motion(&st, -10.0));
++  g_assert_true(bar_resize_state_begin_frame(&st, &next));
++  g_assert_cmpint(next, ==, 46);
++  g_assert_true(bar_resize_state_commit_sent(&st, 46));
++  g_assert_false(bar_resize_state_sync_done(&st, 46, TRUE, -10.0));
++  g_assert_cmpint(st.committed_thick, ==, 46);
++}
++
++int main ( void )
++{
++  test_metrics_match_kanso_settings();
++  test_top_and_left_coalesce_per_frame();
++  test_right_edge_wire_sync_and_tail_catchup();
++  test_bottom_edge_full_range_and_cancel();
++  test_no_sync_when_actual_unchanged_or_no_wire_motion();
++  printf("bar-resize-test: all assertions passed\n");
++  return 0;
++}
+diff --git a/src/gui/bar-resize.h b/src/gui/bar-resize.h
+new file mode 100644
+index 0000000..73efb03
+--- /dev/null
++++ b/src/gui/bar-resize.h
+@@ -0,0 +1,277 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Pure taskbar edge-drag resize state machine and layout metrics.
++ * Kept free of GTK/Wayland runtime dependencies so unit tests can verify every
++ * edge, clamping, commit-sync, and tail-motion case directly.
++ */
++
++#ifndef __BAR_RESIZE_H__
++#define __BAR_RESIZE_H__
++
++#include <glib.h>
++#include <math.h>
++
++#ifndef BAR_MIN_THICKNESS_PX
++#define BAR_MIN_THICKNESS_PX 28
++#endif
++
++#ifndef BAR_MAX_THICKNESS_PX
++#define BAR_MAX_THICKNESS_PX 96
++#endif
++
++/* Matches GtkPositionType enum values (LEFT=0, RIGHT=1, TOP=2, BOTTOM=3). */
++typedef enum {
++  BAR_RESIZE_EDGE_LEFT   = 0,
++  BAR_RESIZE_EDGE_RIGHT  = 1,
++  BAR_RESIZE_EDGE_TOP    = 2,
++  BAR_RESIZE_EDGE_BOTTOM = 3,
++} BarResizeEdge;
++
++typedef struct {
++  gint thickness;
++  gint icon_px;
++  gint tray_icon_px;
++  gint compact_pad;
++  gint start_axis_pad;
++  gint ws_half_icon_px;
++  gint ws_half_axis_pad;
++  gint show_desktop_line;
++  gboolean compact;
++} BarResizeMetrics;
++
++typedef struct {
++  gboolean active;
++  gint edge;
++  gint min_thick;
++  gint max_thick;
++  gint start_thick;
++  gint committed_thick;
++  gint current_thick;
++  gint inflight_thick;
++  gint pending_thick;
++  gboolean has_pending;
++  gboolean sync_pending;
++  gboolean motion_during_sync;
++  gdouble grab_offset;
++  gdouble last_coord;
++  gboolean has_last_coord;
++} BarResizeState;
++
++static inline gboolean bar_resize_edge_is_vertical ( gint edge )
++{
++  return (edge == BAR_RESIZE_EDGE_LEFT || edge == BAR_RESIZE_EDGE_RIGHT);
++}
++
++static inline gboolean bar_resize_edge_needs_origin_sync ( gint edge )
++{
++  return (edge == BAR_RESIZE_EDGE_RIGHT || edge == BAR_RESIZE_EDGE_BOTTOM);
++}
++
++/* Matches apps/kanso-settings/crates/kanso-settings-core/src/taskbar.rs. */
++static inline void bar_resize_compute_metrics ( gint thickness,
++    BarResizeMetrics *out )
++{
++  gint sd_line;
++
++  if(!out)
++    return;
++
++  thickness = CLAMP(thickness, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++  out->thickness = thickness;
++  out->icon_px = CLAMP(thickness - 16, 14, 48);
++  out->tray_icon_px = MAX(1, (out->icon_px * 2 + 1) / 3);
++  out->compact = (thickness < 34);
++  out->compact_pad = out->compact ? 2 : 4;
++  out->start_axis_pad = out->compact_pad + 1;
++  out->ws_half_icon_px = MAX(10, (out->icon_px + 1) / 2);
++  out->ws_half_axis_pad = MAX(1, out->start_axis_pad / 2);
++
++  sd_line = CLAMP((thickness * 42) / 100, 12, 32);
++  if((sd_line % 2) != (thickness % 2))
++    sd_line = (sd_line < 32) ? (sd_line + 1) : (sd_line - 1);
++  out->show_desktop_line = sd_line;
++}
++
++static inline void bar_resize_state_reset ( BarResizeState *st )
++{
++  if(!st)
++    return;
++  st->active = FALSE;
++  st->has_pending = FALSE;
++  st->sync_pending = FALSE;
++  st->motion_during_sync = FALSE;
++  st->has_last_coord = FALSE;
++}
++
++static inline void bar_resize_state_begin ( BarResizeState *st, gint edge,
++    gint start_thick, gdouble grab_coord, gint min_thick, gint max_thick )
++{
++  if(!st)
++    return;
++
++  if(min_thick < 1)
++    min_thick = BAR_MIN_THICKNESS_PX;
++  if(max_thick < min_thick)
++    max_thick = BAR_MAX_THICKNESS_PX;
++  if(start_thick < 1)
++    start_thick = min_thick;
++
++  st->active = TRUE;
++  st->edge = edge;
++  st->min_thick = min_thick;
++  st->max_thick = max_thick;
++  st->start_thick = start_thick;
++  st->committed_thick = start_thick;
++  st->current_thick = start_thick;
++  st->inflight_thick = start_thick;
++  st->pending_thick = start_thick;
++  st->has_pending = FALSE;
++  st->sync_pending = FALSE;
++  st->motion_during_sync = FALSE;
++  st->last_coord = grab_coord;
++  st->has_last_coord = TRUE;
++
++  if(edge == BAR_RESIZE_EDGE_TOP || edge == BAR_RESIZE_EDGE_LEFT)
++    st->grab_offset = (gdouble)start_thick - grab_coord;
++  else
++    st->grab_offset = grab_coord;
++}
++
++static inline gint bar_resize_state_compute_desired ( const BarResizeState *st,
++    gdouble coord )
++{
++  gdouble raw;
++
++  if(!st)
++    return BAR_MIN_THICKNESS_PX;
++
++  if(st->edge == BAR_RESIZE_EDGE_TOP || st->edge == BAR_RESIZE_EDGE_LEFT)
++    raw = coord + st->grab_offset;
++  else
++    raw = (gdouble)st->committed_thick - coord + st->grab_offset;
++
++  return CLAMP((gint)llround(raw), st->min_thick, st->max_thick);
++}
++
++static inline gboolean bar_resize_state_pointer_motion ( BarResizeState *st,
++    gdouble coord )
++{
++  gint desired;
++
++  if(!st || !st->active)
++    return FALSE;
++
++  st->last_coord = coord;
++  st->has_last_coord = TRUE;
++
++  if(st->sync_pending)
++  {
++    st->motion_during_sync = TRUE;
++    return FALSE;
++  }
++
++  desired = bar_resize_state_compute_desired(st, coord);
++  st->pending_thick = desired;
++  st->has_pending = TRUE;
++  return (desired != st->current_thick);
++}
++
++static inline gboolean bar_resize_state_begin_frame ( BarResizeState *st,
++    gint *out_thick )
++{
++  if(!st || !st->active || st->sync_pending || !st->has_pending)
++    return FALSE;
++
++  st->has_pending = FALSE;
++  if(st->pending_thick == st->current_thick)
++    return FALSE;
++
++  st->current_thick = st->pending_thick;
++  if(!bar_resize_edge_needs_origin_sync(st->edge))
++    st->committed_thick = st->current_thick;
++  if(out_thick)
++    *out_thick = st->current_thick;
++  return TRUE;
++}
++
++/* Called right after wl_surface.commit() on the frame that resized the bar.
++ * Returns TRUE if caller must arm a Wayland sync round-trip before trusting
++ * subsequent surface-local coordinates. */
++static inline gboolean bar_resize_state_commit_sent ( BarResizeState *st,
++    gint actual_thick )
++{
++  gint eff;
++
++  if(!st || !st->active)
++    return FALSE;
++
++  eff = (actual_thick > 0) ? actual_thick : st->current_thick;
++  if(!bar_resize_edge_needs_origin_sync(st->edge))
++  {
++    st->committed_thick = eff;
++    return FALSE;
++  }
++
++  if(eff == st->committed_thick)
++    return FALSE;
++
++  st->inflight_thick = eff;
++  st->sync_pending = TRUE;
++  st->motion_during_sync = FALSE;
++  return TRUE;
++}
++
++/* Called when wl_display_sync completes (or times out). When has_wire_coord
++ * is TRUE, wire_coord is the latest wl_pointer coordinate observed in wire
++ * order before wl_callback.done (guaranteed post-move on Wayfire), allowing
++ * immediate catch-up of any cursor motion that arrived during the commit. */
++static inline gboolean bar_resize_state_sync_done ( BarResizeState *st,
++    gint actual_thick, gboolean has_wire_coord, gdouble wire_coord )
++{
++  gint eff, desired;
++  gboolean had_motion;
++
++  if(!st || !st->active)
++    return FALSE;
++
++  had_motion = st->motion_during_sync;
++  st->sync_pending = FALSE;
++  st->motion_during_sync = FALSE;
++
++  eff = (actual_thick > 0) ? actual_thick : st->inflight_thick;
++  if(eff > 0)
++    st->committed_thick = eff;
++
++  if(!has_wire_coord || !had_motion)
++    return FALSE;
++
++  st->last_coord = wire_coord;
++  st->has_last_coord = TRUE;
++
++  desired = bar_resize_state_compute_desired(st, wire_coord);
++  if(desired != st->current_thick)
++  {
++    st->pending_thick = desired;
++    st->has_pending = TRUE;
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
++static inline gint bar_resize_state_finish_target ( const BarResizeState *st,
++    gboolean commit )
++{
++  if(!st)
++    return BAR_MIN_THICKNESS_PX;
++
++  if(!commit)
++    return st->start_thick;
++
++  if(!st->sync_pending && st->has_pending)
++    return st->pending_thick;
++
++  return st->current_thick;
++}
++
++#endif
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index 4464f13..0a32d80 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -95,12 +95,18 @@ static gboolean bar_notif_dnd;
+ static gboolean bar_notif_inhibited;
+ static gchar *bar_notif_tooltip;
+ static GtkCssProvider *bar_live_resize_provider;
++static GtkCssProvider *bar_compact_css_provider;
+ static GtkCssProvider *bar_outline_css_provider;
++static GtkWidget *bar_active_resize_bar;
+ static gboolean bar_rmb_press_armed;
+ static struct wl_pointer *bar_wl_pointer;
+ static struct wl_surface *bar_wl_ptr_surface;
+ static gdouble bar_wl_ptr_x;
+ static gdouble bar_wl_ptr_y;
++static void bar_resize_on_wl_motion ( GtkWidget *self );
++static void bar_resize_maybe_complete_deferred_ezone ( GtkWidget *self,
++    gint alloc_w, gint alloc_h );
++static void bar_sync_size_request ( GtkWidget *self, gboolean resize_window );
+ extern GtkApplication *application;
+ 
+ typedef struct {
+@@ -209,6 +215,8 @@ static void bar_wl_ptr_motion ( void *data, struct wl_pointer *ptr,
+   (void)time;
+   bar_wl_ptr_x = wl_fixed_to_double(sx);
+   bar_wl_ptr_y = wl_fixed_to_double(sy);
++  if(bar_active_resize_bar)
++    bar_resize_on_wl_motion(bar_active_resize_bar);
+ }
+ 
+ static void bar_wl_ptr_button ( void *data, struct wl_pointer *ptr,
+@@ -294,6 +302,8 @@ static void bar_wl_ptr_warp ( void *data, struct wl_pointer *ptr,
+   (void)ptr;
+   bar_wl_ptr_x = wl_fixed_to_double(sx);
+   bar_wl_ptr_y = wl_fixed_to_double(sy);
++  if(bar_active_resize_bar)
++    bar_resize_on_wl_motion(bar_active_resize_bar);
+ }
+ #endif
+ 
+@@ -1937,7 +1947,8 @@ static void bar_apply_effective_layer ( GtkWidget *self )
+   g_return_if_fail(IS_BAR(self));
+   priv = bar_get_instance_private(BAR(self));
+   if((bar_launcher_overlay_active || bar_notifications_active ||
+-        bar_volume_overlay_active || bar_calendar_active) &&
++        bar_volume_overlay_active || bar_calendar_active ||
++        bar_active_resize_bar != NULL) &&
+       priv->layer < GTK_LAYER_SHELL_LAYER_TOP)
+     target = GTK_LAYER_SHELL_LAYER_TOP;
+   else
+@@ -2656,6 +2667,7 @@ static void bar_sensor_hide_complete ( GtkWidget *self )
+   gtk_container_remove(GTK_CONTAINER(self), gtk_bin_get_child(GTK_BIN(self)));
+   gtk_container_add(GTK_CONTAINER(self), priv->sensor);
+   priv->sensor_state = FALSE;
++  bar_sync_size_request(self, TRUE);
+   bar_update_resize_handle(self);
+   g_signal_handlers_disconnect_by_func(priv->revealer,
+       bar_sensor_hide_complete, self);
+@@ -2756,6 +2768,7 @@ static void bar_sensor_show_bar ( GtkWidget *self )
+     gtk_container_add(GTK_CONTAINER(self), GTK_WIDGET(priv->ebox));
+   }
+   
++  bar_sync_size_request(self, FALSE);
+   bar_reveal(self);
+   bar_update_resize_handle(self);
+ }
+@@ -3026,7 +3039,11 @@ static void bar_update_resize_handle ( GtkWidget *self )
+   if(!gtk_widget_get_mapped(self) || priv->locked ||
+       (priv->sensor_timeout && !priv->sensor_state))
+   {
+-    gdk_window_hide(priv->resize_win);
++    if(priv->resize_handle_shown)
++    {
++      gdk_window_hide(priv->resize_win);
++      priv->resize_handle_shown = FALSE;
++    }
+     return;
+   }
+ 
+@@ -3034,7 +3051,11 @@ static void bar_update_resize_handle ( GtkWidget *self )
+   alloc_h = gtk_widget_get_allocated_height(self);
+   if(alloc_w < 2 || alloc_h < 2)
+   {
+-    gdk_window_hide(priv->resize_win);
++    if(priv->resize_handle_shown)
++    {
++      gdk_window_hide(priv->resize_win);
++      priv->resize_handle_shown = FALSE;
++    }
+     return;
+   }
+ 
+@@ -3071,14 +3092,49 @@ static void bar_update_resize_handle ( GtkWidget *self )
+       break;
+   }
+ 
++  w = MAX(1, w);
++  h = MAX(1, h);
++  if(priv->resize_handle_shown &&
++      priv->resize_handle_x == x && priv->resize_handle_y == y &&
++      priv->resize_handle_w == w && priv->resize_handle_h == h)
++    return;
++
++  priv->resize_handle_x = x;
++  priv->resize_handle_y = y;
++  priv->resize_handle_w = w;
++  priv->resize_handle_h = h;
++  priv->resize_handle_shown = TRUE;
++
+   bar_ensure_cursors(self);
+-  gdk_window_move_resize(priv->resize_win, x, y, MAX(1, w), MAX(1, h));
++  gdk_window_move_resize(priv->resize_win, x, y, w, h);
+   gdk_window_set_cursor(priv->resize_win,
+       horizontal ? priv->cursor_ns : priv->cursor_ew);
+   gdk_window_show(priv->resize_win);
+   gdk_window_raise(priv->resize_win);
+ }
+ 
++gboolean bar_is_resizing ( GtkWidget *self )
++{
++  if(bar_active_resize_bar)
++    return TRUE;
++  if(self && IS_BAR(self))
++  {
++    BarPrivate *priv = bar_get_instance_private(BAR(self));
++    return priv->resize_active;
++  }
++  return FALSE;
++}
++
++static gint bar_get_allocated_thickness ( GtkWidget *self )
++{
++  gint dir = bar_get_edge(self);
++  if(dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT)
++    return gtk_widget_get_allocated_width(self);
++  return gtk_widget_get_allocated_height(self);
++}
++
++static void bar_resize_request_frame ( GtkWidget *self );
++
+ static void bar_resize_cancel_sync ( BarPrivate *priv )
+ {
+   if(priv->resize_paint_hid && priv->resize_clock)
+@@ -3097,26 +3153,33 @@ static void bar_resize_cancel_sync ( BarPrivate *priv )
+     g_source_remove(priv->resize_sync_timer);
+     priv->resize_sync_timer = 0;
+   }
+-  priv->resize_sync_pending = FALSE;
++  priv->resize_state.sync_pending = FALSE;
+ }
+ 
+-static void bar_resize_complete_sync ( GtkWidget *self )
++static void bar_resize_complete_sync ( GtkWidget *self,
++    gboolean allow_wire_catchup )
+ {
+   BarPrivate *priv;
+-  gint dir, actual;
++  gint actual;
++  gboolean has_wire = FALSE;
++  gdouble wire_x = 0.0, wire_y = 0.0, wire_coord = 0.0;
+ 
+   if(!self || !IS_BAR(self))
+     return;
+   priv = bar_get_instance_private(BAR(self));
+ 
+   bar_resize_cancel_sync(priv);
+-  dir = bar_get_edge(self);
+-  if(dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT)
+-    actual = gtk_widget_get_allocated_width(self);
+-  else
+-    actual = gtk_widget_get_allocated_height(self);
+-  if(actual > 0)
+-    priv->resize_committed_thick = actual;
++  actual = bar_get_allocated_thickness(self);
++  if(allow_wire_catchup && bar_wl_pointer_on_bar(self, &wire_x, &wire_y))
++  {
++    has_wire = TRUE;
++    wire_coord = bar_resize_edge_is_vertical(priv->resize_state.edge) ?
++        wire_x : wire_y;
++  }
++
++  if(bar_resize_state_sync_done(&priv->resize_state, actual,
++        has_wire, wire_coord))
++    bar_resize_request_frame(self);
+ }
+ 
+ static void bar_resize_sync_done_cb ( void *data, struct wl_callback *cb,
+@@ -3141,7 +3204,7 @@ static void bar_resize_sync_done_cb ( void *data, struct wl_callback *cb,
+   else if(cb)
+     wl_callback_destroy(cb);
+ 
+-  bar_resize_complete_sync(self);
++  bar_resize_complete_sync(self, TRUE);
+ }
+ 
+ static const struct wl_callback_listener bar_resize_sync_listener = {
+@@ -3157,7 +3220,7 @@ static gboolean bar_resize_sync_timeout_cb ( gpointer data )
+     return G_SOURCE_REMOVE;
+   priv = bar_get_instance_private(BAR(self));
+   priv->resize_sync_timer = 0;
+-  bar_resize_complete_sync(self);
++  bar_resize_complete_sync(self, FALSE);
+   return G_SOURCE_REMOVE;
+ }
+ 
+@@ -3167,6 +3230,7 @@ static void bar_resize_after_paint_cb ( GdkFrameClock *clock, gpointer data )
+   BarPrivate *priv;
+   GdkDisplay *disp;
+   struct wl_display *wl_disp;
++  gint actual;
+ 
+   if(!self || !IS_BAR(self))
+     return;
+@@ -3179,6 +3243,13 @@ static void bar_resize_after_paint_cb ( GdkFrameClock *clock, gpointer data )
+     priv->resize_clock = NULL;
+   }
+ 
++  if(!priv->resize_active)
++    return;
++
++  actual = bar_get_allocated_thickness(self);
++  if(!bar_resize_state_commit_sent(&priv->resize_state, actual))
++    return;
++
+   disp = gtk_widget_get_display(self);
+   if(disp && GDK_IS_WAYLAND_DISPLAY(disp) &&
+       (wl_disp = gdk_wayland_display_get_wl_display(disp)))
+@@ -3189,29 +3260,38 @@ static void bar_resize_after_paint_cb ( GdkFrameClock *clock, gpointer data )
+     wl_callback_add_listener(priv->resize_sync_cb,
+         &bar_resize_sync_listener, self);
+     wl_display_flush(wl_disp);
++    if(priv->resize_sync_timer)
++      g_source_remove(priv->resize_sync_timer);
++    priv->resize_sync_timer = g_timeout_add(60,
++        bar_resize_sync_timeout_cb, self);
+   }
+   else
+-    bar_resize_complete_sync(self);
++    bar_resize_complete_sync(self, FALSE);
+ }
+ 
+-static void bar_resize_arm_sync ( GtkWidget *self )
++static void bar_resize_arm_after_paint ( GtkWidget *self )
+ {
+   BarPrivate *priv;
+   GdkFrameClock *clock;
+ 
+   priv = bar_get_instance_private(BAR(self));
+-  bar_resize_cancel_sync(priv);
+-  priv->resize_sync_pending = TRUE;
+-
+   clock = gtk_widget_get_frame_clock(self);
+-  if(clock)
++  if(!clock)
++    return;
++
++  if(priv->resize_paint_hid && priv->resize_clock == clock)
++    return;
++
++  if(priv->resize_paint_hid && priv->resize_clock)
+   {
+-    priv->resize_clock = clock;
+-    priv->resize_paint_hid = g_signal_connect(clock, "after-paint",
+-        G_CALLBACK(bar_resize_after_paint_cb), self);
++    g_signal_handler_disconnect(priv->resize_clock, priv->resize_paint_hid);
++    priv->resize_paint_hid = 0;
+   }
+-  priv->resize_sync_timer = g_timeout_add(60,
+-      bar_resize_sync_timeout_cb, self);
++  priv->resize_clock = clock;
++  /* Connect AFTER so GDK Wayland's on_frame_clock_after_paint commits the
++   * resized wl_surface first before we send wl_display_sync(). */
++  priv->resize_paint_hid = g_signal_connect_after(clock, "after-paint",
++      G_CALLBACK(bar_resize_after_paint_cb), self);
+ }
+ 
+ static gint bar_compute_length_px ( GtkWidget *self, gboolean horizontal )
+@@ -3240,50 +3320,297 @@ static gint bar_compute_length_px ( GtkWidget *self, gboolean horizontal )
+   return MAX(1, size);
+ }
+ 
+-static void bar_apply_live_thickness_one ( GtkWidget *bar, gint thickness )
++static gint bar_compute_target_thickness ( GtkWidget *self,
++    gboolean horizontal )
+ {
+   BarPrivate *priv;
+-  GList *iter;
+-  gint dir, len;
++  GtkStyleContext *ctx;
++  gint thick = 0;
++
++  priv = bar_get_instance_private(BAR(self));
++  ctx = gtk_widget_get_style_context(self);
++
++  if(gtk_style_context_has_class(ctx, "sensor") ||
++      (priv->sensor && gtk_bin_get_child(GTK_BIN(self)) == priv->sensor) ||
++      (priv->sensor_timeout && !priv->sensor_state))
++    return 1;
++
++  thick = GPOINTER_TO_INT(
++      g_object_get_data(G_OBJECT(self), "kanso-live-thickness"));
++  if(thick <= 0)
++    gtk_style_context_get(ctx, gtk_style_context_get_state(ctx),
++        horizontal ? "min-height" : "min-width", &thick, NULL);
++
++  return MAX(1, thick);
++}
++
++static void bar_sync_size_request ( GtkWidget *self, gboolean resize_window )
++{
++  BarPrivate *priv;
++  gint dir, len, thick;
+   gboolean horizontal;
+ 
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->current_monitor)
++    return;
++
++  dir = bar_get_edge(self);
++  horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  len = bar_compute_length_px(self, horizontal);
++  thick = bar_compute_target_thickness(self, horizontal);
++
++  gtk_widget_set_size_request(GTK_WIDGET(priv->revealer),
++      horizontal ? len : 1, horizontal ? 1 : len);
++  gtk_widget_set_size_request(self,
++      horizontal ? len : thick, horizontal ? thick : len);
++  if(resize_window)
++    gtk_window_resize(GTK_WINDOW(self),
++        horizontal ? len : thick, horizontal ? thick : len);
++}
++
++static void bar_ensure_compact_css ( void )
++{
++  GdkScreen *screen;
++
++  if(bar_compact_css_provider)
++    return;
++  screen = gdk_screen_get_default();
++  if(!screen)
++    return;
++
++  bar_compact_css_provider = gtk_css_provider_new();
++  gtk_css_provider_load_from_data(bar_compact_css_provider,
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#start_btn,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#quick_btn { padding: 3px 2px; margin: 2px 1px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#workspace_btn { padding: 1px 2px; margin: 2px 1px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#tray_item,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#tray_active,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#tray_attention,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#tray_btn { padding: 2px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact grid#taskbar button,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#taskbar_item,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-compact button#taskbar_popup { padding-left: 2px; padding-right: 2px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#start_btn,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#quick_btn { padding: 5px 4px; margin: 2px 1px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#workspace_btn { padding: 2px 4px; margin: 2px 1px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#tray_item,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#tray_active,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#tray_attention,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#tray_btn { padding: 4px; }\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular grid#taskbar button,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#taskbar_item,\n"
++      "window.kanso-bar.kanso-resize-v.kanso-resize-regular button#taskbar_popup { padding-left: 4px; padding-right: 4px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#start_btn,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#quick_btn { padding: 2px 3px; margin: 1px 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#workspace_btn { padding: 2px 1px; margin: 1px 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#tray_item,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#tray_active,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#tray_attention,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#tray_btn { padding: 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact grid#taskbar button,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#taskbar_item,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-compact button#taskbar_popup { padding-top: 2px; padding-bottom: 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#start_btn,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#quick_btn { padding: 4px 5px; margin: 1px 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#workspace_btn { padding: 4px 2px; margin: 1px 2px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#tray_item,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#tray_active,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#tray_attention,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#tray_btn { padding: 4px; }\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular grid#taskbar button,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#taskbar_item,\n"
++      "window.kanso-bar.kanso-resize-h.kanso-resize-regular button#taskbar_popup { padding-top: 4px; padding-bottom: 4px; }\n",
++      -1, NULL);
++  gtk_style_context_add_provider_for_screen(screen,
++      GTK_STYLE_PROVIDER(bar_compact_css_provider),
++      GTK_STYLE_PROVIDER_PRIORITY_USER + 2);
++}
++
++typedef struct {
++  const BarResizeMetrics *metrics;
++  gboolean vertical;
++  gboolean clear_live_sizes;
++  gint bar_inner_thick;
++  gint img_w;
++  gint img_h;
++} BarLiveWalkCtx;
++
++static void bar_resize_walk_widgets ( GtkWidget *w, gpointer data )
++{
++  BarLiveWalkCtx *ctx = data;
++  BarLiveWalkCtx child_ctx;
++
++  if(!w)
++    return;
++
++  if(IS_SCALE_IMAGE(w))
++  {
++    if(ctx->clear_live_sizes)
++      scale_image_set_live_size(w, 0, 0);
++    else if(ctx->img_w > 0 && ctx->img_h > 0)
++      scale_image_set_live_size(w, ctx->img_w, ctx->img_h);
++    return;
++  }
++
++  child_ctx = *ctx;
++  if(GTK_IS_BUTTON(w))
++  {
++    const gchar *name = gtk_widget_get_name(w);
++    if(!g_strcmp0(name, "start_btn") || !g_strcmp0(name, "quick_btn"))
++    {
++      child_ctx.img_w = ctx->metrics->icon_px;
++      child_ctx.img_h = ctx->metrics->icon_px;
++    }
++    else if(!g_strcmp0(name, "taskbar_item") || !g_strcmp0(name, "taskbar_popup"))
++    {
++      child_ctx.img_w = ctx->metrics->icon_px;
++      child_ctx.img_h = ctx->metrics->icon_px;
++      taskbar_button_sync_square_for_thickness(w, ctx->bar_inner_thick,
++          ctx->vertical);
++    }
++    else if(!g_strcmp0(name, "workspace_btn"))
++    {
++      child_ctx.img_w = ctx->vertical ?
++          ctx->metrics->icon_px : ctx->metrics->ws_half_icon_px;
++      child_ctx.img_h = ctx->vertical ?
++          ctx->metrics->ws_half_icon_px : ctx->metrics->icon_px;
++    }
++    else if(!g_strcmp0(name, "tray_item") || !g_strcmp0(name, "tray_active") ||
++        !g_strcmp0(name, "tray_attention") || !g_strcmp0(name, "tray_btn"))
++    {
++      child_ctx.img_w = ctx->metrics->tray_icon_px;
++      child_ctx.img_h = ctx->metrics->tray_icon_px;
++    }
++    else if(!g_strcmp0(name, "showdesktop"))
++    {
++      child_ctx.img_w = 0;
++      child_ctx.img_h = 0;
++    }
++  }
++
++  if(GTK_IS_CONTAINER(w))
++    gtk_container_forall(GTK_CONTAINER(w), bar_resize_walk_widgets, &child_ctx);
++}
++
++static void bar_resize_clear_compact_classes ( GtkWidget *bar )
++{
++  BarPrivate *priv;
++  GtkStyleContext *ctx;
++
+   if(!bar || !IS_BAR(bar))
+     return;
+   priv = bar_get_instance_private(BAR(bar));
++  priv->resize_compact_mode = -1;
++  ctx = gtk_widget_get_style_context(bar);
++  if(gtk_style_context_has_class(ctx, "kanso-resize-compact"))
++    gtk_style_context_remove_class(ctx, "kanso-resize-compact");
++  if(gtk_style_context_has_class(ctx, "kanso-resize-regular"))
++    gtk_style_context_remove_class(ctx, "kanso-resize-regular");
++  if(gtk_style_context_has_class(ctx, "kanso-resize-v"))
++    gtk_style_context_remove_class(ctx, "kanso-resize-v");
++  if(gtk_style_context_has_class(ctx, "kanso-resize-h"))
++    gtk_style_context_remove_class(ctx, "kanso-resize-h");
++}
++
++static void bar_apply_live_thickness_one ( GtkWidget *bar,
++    const BarResizeMetrics *metrics, gboolean clear_live_sizes,
++    gboolean queue_full_redraw )
++{
++  BarPrivate *priv;
++  GList *iter;
++  gint dir, len, bar_inner;
++  gboolean horizontal, vertical;
++  GtkBorder ebox_margin = { 0, 0, 0, 0 };
++  BarLiveWalkCtx walk;
++
++  if(!bar || !IS_BAR(bar) || !metrics)
++    return;
++  priv = bar_get_instance_private(BAR(bar));
+   dir = bar_get_edge(bar);
+   horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
++  vertical = !horizontal;
+   len = bar_compute_length_px(bar, horizontal);
+ 
+   g_object_set_data(G_OBJECT(bar), "kanso-live-thickness",
+-      GINT_TO_POINTER(thickness));
+-  label_fit_refresh_tree(bar, thickness);
++      GINT_TO_POINTER(metrics->thickness));
++
++  if(clear_live_sizes)
++    bar_resize_clear_compact_classes(bar);
++  else
++  {
++    gint want_mode = metrics->compact ? 1 : 0;
++    if(priv->resize_compact_mode != want_mode)
++    {
++      GtkStyleContext *ctx = gtk_widget_get_style_context(bar);
++      bar_ensure_compact_css();
++      priv->resize_compact_mode = want_mode;
++      css_set_class(bar, "kanso-resize-v", vertical);
++      css_set_class(bar, "kanso-resize-h", horizontal);
++      if(want_mode)
++      {
++        if(gtk_style_context_has_class(ctx, "kanso-resize-regular"))
++          gtk_style_context_remove_class(ctx, "kanso-resize-regular");
++        if(!gtk_style_context_has_class(ctx, "kanso-resize-compact"))
++          gtk_style_context_add_class(ctx, "kanso-resize-compact");
++      }
++      else
++      {
++        if(gtk_style_context_has_class(ctx, "kanso-resize-compact"))
++          gtk_style_context_remove_class(ctx, "kanso-resize-compact");
++        if(!gtk_style_context_has_class(ctx, "kanso-resize-regular"))
++          gtk_style_context_add_class(ctx, "kanso-resize-regular");
++      }
++    }
++  }
++
++  if(priv->ebox)
++  {
++    GtkStyleContext *ectx = gtk_widget_get_style_context(priv->ebox);
++    gtk_style_context_get_margin(ectx, gtk_style_context_get_state(ectx),
++        &ebox_margin);
++  }
++  bar_inner = MAX(2, metrics->thickness -
++      (vertical ? (ebox_margin.left + ebox_margin.right) :
++                  (ebox_margin.top + ebox_margin.bottom)));
++
++  memset(&walk, 0, sizeof(walk));
++  walk.metrics = metrics;
++  walk.vertical = vertical;
++  walk.clear_live_sizes = clear_live_sizes;
++  walk.bar_inner_thick = bar_inner;
++  if(priv->box)
++    bar_resize_walk_widgets(priv->box, &walk);
+ 
++  label_fit_refresh_tree(bar, metrics->thickness);
++
++  gtk_widget_set_size_request(GTK_WIDGET(priv->revealer),
++      horizontal ? len : 1, horizontal ? 1 : len);
++  gtk_widget_set_size_request(bar,
++      horizontal ? len : metrics->thickness,
++      horizontal ? metrics->thickness : len);
+   gtk_window_resize(GTK_WINDOW(bar),
+-      horizontal ? len : thickness,
+-      horizontal ? thickness : len);
+-  gtk_widget_queue_resize(bar);
++      horizontal ? len : metrics->thickness,
++      horizontal ? metrics->thickness : len);
++  if(queue_full_redraw)
++    gtk_widget_queue_draw(bar);
+ 
+   for(iter = priv->mirror_children; iter; iter = g_list_next(iter))
+-    bar_apply_live_thickness_one(iter->data, thickness);
++    bar_apply_live_thickness_one(iter->data, metrics, clear_live_sizes,
++        queue_full_redraw);
+ }
+ 
+-static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
++static void bar_commit_live_thickness_css ( GtkWidget *self,
++    const BarResizeMetrics *m )
+ {
+-  gint dir, icon_px, tray_icon_px, compact_pad, start_axis_pad;
+-  gint ws_half_icon_px, ws_half_axis_pad;
++  gint dir;
+   gboolean vertical;
+   gchar *css;
+   GdkScreen *screen;
+ 
+-  thickness = CLAMP(thickness, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
+   dir = bar_get_edge(self);
+   vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
+-  icon_px = CLAMP(thickness - 16, 14, 48);
+-  tray_icon_px = MAX(1, (icon_px * 2 + 1) / 3);
+-  compact_pad = (thickness < 34) ? 2 : 4;
+-  start_axis_pad = compact_pad + 1;
+-  ws_half_icon_px = MAX(10, (icon_px + 1) / 2);
+-  ws_half_axis_pad = MAX(1, start_axis_pad / 2);
+ 
+   if(vertical)
+   {
+@@ -3312,6 +3639,8 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+         "  padding: %dpx %dpx; margin: 2px 1px;\n"
+         "}\n"
+         "window.kanso-bar button#tray_item,\n"
++        "window.kanso-bar button#tray_active,\n"
++        "window.kanso-bar button#tray_attention,\n"
+         "window.kanso-bar button#tray_btn {\n"
+         "  padding: %dpx;\n"
+         "}\n"
+@@ -3319,11 +3648,17 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+         "window.kanso-bar button#taskbar_item,\n"
+         "window.kanso-bar button#taskbar_popup {\n"
+         "  padding-left: %dpx; padding-right: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#showdesktop,\n"
++        "window.kanso-bar button#showdesktop:focus,\n"
++        "window.kanso-bar button#showdesktop:hover,\n"
++        "window.kanso-bar button#showdesktop:active {\n"
++        "  background-size: %dpx 1px;\n"
+         "}\n",
+-        thickness, icon_px, icon_px, icon_px, ws_half_icon_px,
+-        tray_icon_px, tray_icon_px,
+-        start_axis_pad, compact_pad, ws_half_axis_pad, compact_pad,
+-        compact_pad, compact_pad, compact_pad);
++        m->thickness, m->icon_px, m->icon_px, m->icon_px, m->ws_half_icon_px,
++        m->tray_icon_px, m->tray_icon_px,
++        m->start_axis_pad, m->compact_pad, m->ws_half_axis_pad, m->compact_pad,
++        m->compact_pad, m->compact_pad, m->compact_pad, m->show_desktop_line);
+   }
+   else
+   {
+@@ -3352,6 +3687,8 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+         "  padding: %dpx %dpx; margin: 1px 2px;\n"
+         "}\n"
+         "window.kanso-bar button#tray_item,\n"
++        "window.kanso-bar button#tray_active,\n"
++        "window.kanso-bar button#tray_attention,\n"
+         "window.kanso-bar button#tray_btn {\n"
+         "  padding: %dpx;\n"
+         "}\n"
+@@ -3359,11 +3696,17 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+         "window.kanso-bar button#taskbar_item,\n"
+         "window.kanso-bar button#taskbar_popup {\n"
+         "  padding-top: %dpx; padding-bottom: %dpx;\n"
++        "}\n"
++        "window.kanso-bar button#showdesktop,\n"
++        "window.kanso-bar button#showdesktop:focus,\n"
++        "window.kanso-bar button#showdesktop:hover,\n"
++        "window.kanso-bar button#showdesktop:active {\n"
++        "  background-size: 1px %dpx;\n"
+         "}\n",
+-        thickness, icon_px, icon_px, ws_half_icon_px, icon_px,
+-        tray_icon_px, tray_icon_px,
+-        compact_pad, start_axis_pad, compact_pad, ws_half_axis_pad,
+-        compact_pad, compact_pad, compact_pad);
++        m->thickness, m->icon_px, m->icon_px, m->ws_half_icon_px, m->icon_px,
++        m->tray_icon_px, m->tray_icon_px,
++        m->compact_pad, m->start_axis_pad, m->compact_pad, m->ws_half_axis_pad,
++        m->compact_pad, m->compact_pad, m->compact_pad, m->show_desktop_line);
+   }
+ 
+   screen = gdk_screen_get_default();
+@@ -3377,6 +3720,16 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+   if(bar_live_resize_provider)
+     gtk_css_provider_load_from_data(bar_live_resize_provider, css, -1, NULL);
+   g_free(css);
++}
++
++static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness,
++    gboolean commit_css, gboolean clear_live_sizes, gboolean queue_full_redraw )
++{
++  BarResizeMetrics metrics;
++
++  bar_resize_compute_metrics(thickness, &metrics);
++  if(commit_css)
++    bar_commit_live_thickness_css(self, &metrics);
+ 
+   if(bar_list)
+   {
+@@ -3384,10 +3737,229 @@ static void bar_apply_live_thickness_all ( GtkWidget *self, gint thickness )
+     gpointer key, val;
+     g_hash_table_iter_init(&iter, bar_list);
+     while(g_hash_table_iter_next(&iter, &key, &val))
+-      bar_apply_live_thickness_one(val, thickness);
++      bar_apply_live_thickness_one(val, &metrics, clear_live_sizes,
++          queue_full_redraw);
+   }
+   else
+-    bar_apply_live_thickness_one(self, thickness);
++    bar_apply_live_thickness_one(self, &metrics, clear_live_sizes,
++        queue_full_redraw);
++}
++
++static void bar_resize_apply_ezone_restore_now ( GtkWidget *bar )
++{
++  BarPrivate *priv;
++
++  if(!bar || !IS_BAR(bar))
++    return;
++  priv = bar_get_instance_private(BAR(bar));
++  priv->resize_ezone_defer_restore = FALSE;
++  priv->resize_ezone_defer_target = 0;
++  if(priv->resize_ezone_defer_timer)
++  {
++    g_source_remove(priv->resize_ezone_defer_timer);
++    priv->resize_ezone_defer_timer = 0;
++  }
++  if(!priv->resize_ezone_frozen)
++    return;
++
++  priv->resize_ezone_frozen = FALSE;
++  if(gtk_layer_is_layer_window(GTK_WINDOW(bar)))
++  {
++    if(!priv->ezone || !g_ascii_strcasecmp(priv->ezone, "auto"))
++      gtk_layer_auto_exclusive_zone_enable(GTK_WINDOW(bar));
++    else
++      gtk_layer_set_exclusive_zone(GTK_WINDOW(bar),
++          MAX(-1, str_ascii_toll(priv->ezone, NULL, 10)));
++#if GTK_LAYER_VER_MINOR >= 9 || GTK_LAYER_VER_MAJOR > 0
++    gtk_layer_try_force_commit(GTK_WINDOW(bar));
++#endif
++  }
++}
++
++static gboolean bar_resize_ezone_defer_timeout_cb ( gpointer data )
++{
++  GtkWidget *bar = data;
++  BarPrivate *priv;
++
++  if(!bar || !IS_BAR(bar))
++    return G_SOURCE_REMOVE;
++  priv = bar_get_instance_private(BAR(bar));
++  priv->resize_ezone_defer_timer = 0;
++  bar_resize_apply_ezone_restore_now(bar);
++  return G_SOURCE_REMOVE;
++}
++
++static void bar_resize_maybe_complete_deferred_ezone ( GtkWidget *self,
++    gint alloc_w, gint alloc_h )
++{
++  BarPrivate *priv;
++  gint dir, actual;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->resize_ezone_defer_restore)
++    return;
++
++  dir = bar_get_edge(self);
++  actual = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT) ? alloc_w : alloc_h;
++  if(priv->resize_ezone_defer_target <= 0 ||
++      actual == priv->resize_ezone_defer_target)
++  {
++    /* Defer until after gtk-layer-shell's size-allocate signal handlers
++     * update its cached surface size so auto-exclusive-zone never emits a
++     * stale pre-revert size. */
++    priv->resize_ezone_defer_restore = FALSE;
++    if(priv->resize_ezone_defer_timer)
++      g_source_remove(priv->resize_ezone_defer_timer);
++    priv->resize_ezone_defer_timer = g_idle_add_full(GDK_PRIORITY_REDRAW + 5,
++        bar_resize_ezone_defer_timeout_cb, self, NULL);
++  }
++}
++
++static void bar_resize_freeze_one ( GtkWidget *bar, gint start_thick )
++{
++  BarPrivate *priv;
++  GList *iter;
++
++  if(!bar || !IS_BAR(bar))
++    return;
++  priv = bar_get_instance_private(BAR(bar));
++  priv->resize_compact_mode = (start_thick < 34) ? 1 : 0;
++  if(priv->resize_ezone_defer_timer)
++  {
++    g_source_remove(priv->resize_ezone_defer_timer);
++    priv->resize_ezone_defer_timer = 0;
++  }
++  priv->resize_ezone_defer_restore = FALSE;
++  if(!priv->resize_ezone_frozen &&
++      gtk_layer_is_layer_window(GTK_WINDOW(bar)) &&
++      gtk_layer_auto_exclusive_zone_is_enabled(GTK_WINDOW(bar)))
++  {
++    gint cur_zone = gtk_layer_get_exclusive_zone(GTK_WINDOW(bar));
++    priv->resize_ezone_frozen = TRUE;
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(bar), cur_zone);
++  }
++  bar_apply_effective_layer(bar);
++
++  for(iter = priv->mirror_children; iter; iter = g_list_next(iter))
++    bar_resize_freeze_one(iter->data, start_thick);
++}
++
++static void bar_resize_unfreeze_one ( GtkWidget *bar, gint final_thick )
++{
++  BarPrivate *priv;
++  GList *iter;
++  gint actual;
++
++  if(!bar || !IS_BAR(bar))
++    return;
++  priv = bar_get_instance_private(BAR(bar));
++  bar_apply_effective_layer(bar);
++  if(priv->resize_ezone_frozen)
++  {
++    actual = bar_get_allocated_thickness(bar);
++    if(actual == final_thick || final_thick <= 0)
++      bar_resize_apply_ezone_restore_now(bar);
++    else
++    {
++      priv->resize_ezone_defer_restore = TRUE;
++      priv->resize_ezone_defer_target = final_thick;
++      if(priv->resize_ezone_defer_timer)
++        g_source_remove(priv->resize_ezone_defer_timer);
++      priv->resize_ezone_defer_timer = g_timeout_add(120,
++          bar_resize_ezone_defer_timeout_cb, bar);
++    }
++  }
++  bar_bump_geometry_gen(bar);
++
++  for(iter = priv->mirror_children; iter; iter = g_list_next(iter))
++    bar_resize_unfreeze_one(iter->data, final_thick);
++}
++
++static void bar_resize_freeze_all ( GtkWidget *self, gint start_thick )
++{
++  if(bar_list)
++  {
++    GHashTableIter iter;
++    gpointer key, val;
++    g_hash_table_iter_init(&iter, bar_list);
++    while(g_hash_table_iter_next(&iter, &key, &val))
++      bar_resize_freeze_one(val, start_thick);
++  }
++  else
++    bar_resize_freeze_one(self, start_thick);
++}
++
++static void bar_resize_unfreeze_all ( GtkWidget *self, gint final_thick )
++{
++  if(bar_list)
++  {
++    GHashTableIter iter;
++    gpointer key, val;
++    g_hash_table_iter_init(&iter, bar_list);
++    while(g_hash_table_iter_next(&iter, &key, &val))
++      bar_resize_unfreeze_one(val, final_thick);
++  }
++  else
++    bar_resize_unfreeze_one(self, final_thick);
++}
++
++static gboolean bar_resize_tick_cb ( GtkWidget *self,
++    GdkFrameClock *clock, gpointer data )
++{
++  BarPrivate *priv;
++  gint next_thick = 0;
++
++  (void)clock;
++  (void)data;
++  if(!self || !IS_BAR(self))
++    return G_SOURCE_REMOVE;
++
++  priv = bar_get_instance_private(BAR(self));
++  priv->resize_tick_id = 0;
++  if(!priv->resize_active)
++    return G_SOURCE_REMOVE;
++
++  if(bar_resize_state_begin_frame(&priv->resize_state, &next_thick))
++  {
++    bar_apply_live_thickness_all(self, next_thick, FALSE, FALSE, FALSE);
++    if(bar_resize_edge_needs_origin_sync(priv->resize_state.edge))
++      bar_resize_arm_after_paint(self);
++  }
++
++  return G_SOURCE_REMOVE;
++}
++
++static void bar_resize_request_frame ( GtkWidget *self )
++{
++  BarPrivate *priv;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->resize_active || priv->resize_tick_id)
++    return;
++  priv->resize_tick_id = gtk_widget_add_tick_callback(self,
++      bar_resize_tick_cb, NULL, NULL);
++}
++
++static void bar_resize_on_wl_motion ( GtkWidget *self )
++{
++  BarPrivate *priv;
++  gdouble wx = 0.0, wy = 0.0, coord;
++
++  if(!self || !IS_BAR(self))
++    return;
++  priv = bar_get_instance_private(BAR(self));
++  if(!priv->resize_active)
++    return;
++  if(!bar_wl_pointer_on_bar(self, &wx, &wy))
++    return;
++
++  coord = bar_resize_edge_is_vertical(priv->resize_state.edge) ? wx : wy;
++  if(bar_resize_state_pointer_motion(&priv->resize_state, coord))
++    bar_resize_request_frame(self);
+ }
+ 
+ static void bar_resize_finish ( GtkWidget *self, gboolean commit )
+@@ -3401,22 +3973,37 @@ static void bar_resize_finish ( GtkWidget *self, gboolean commit )
+   if(!priv->resize_active)
+     return;
+ 
++  if(priv->resize_tick_id)
++  {
++    gtk_widget_remove_tick_callback(self, priv->resize_tick_id);
++    priv->resize_tick_id = 0;
++  }
+   bar_resize_cancel_sync(priv);
+-  final_thick = priv->resize_current_thick;
+-  start_thick = priv->resize_start_thick;
++
++  final_thick = bar_resize_state_finish_target(&priv->resize_state, commit);
++  start_thick = priv->resize_state.start_thick;
+   priv->resize_active = FALSE;
++  bar_resize_state_reset(&priv->resize_state);
++  if(bar_active_resize_bar == self)
++    bar_active_resize_bar = NULL;
+ 
+   if(gtk_widget_get_window(self))
+     gdk_window_set_cursor(gtk_widget_get_window(self), NULL);
+ 
+-  if(!commit)
++  scale_image_set_live_resize(FALSE);
++  if(commit)
+   {
++    bar_apply_live_thickness_all(self, final_thick,
++        (final_thick != start_thick), TRUE, TRUE);
+     if(final_thick != start_thick)
+-      bar_apply_live_thickness_all(self, start_thick);
++      barmenu_persist_thickness(final_thick);
++  }
++  else
++  {
++    bar_apply_live_thickness_all(self, start_thick, FALSE, TRUE, TRUE);
+   }
+-  else if(final_thick != start_thick)
+-    barmenu_persist_thickness(final_thick);
+ 
++  bar_resize_unfreeze_all(self, final_thick);
+   bar_update_resize_handle(self);
+ }
+ 
+@@ -3729,35 +4316,33 @@ static gboolean bar_button_press_event ( GtkWidget *self, GdkEventButton *ev )
+     gboolean horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
+     gint alloc_w = gtk_widget_get_allocated_width(self);
+     gint alloc_h = gtk_widget_get_allocated_height(self);
++    gint start_thick = horizontal ? alloc_h : alloc_w;
++    gdouble grab_coord;
+ 
+-    if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++    if(bar_wl_pointer_on_bar(self, &bx, &by))
++      grab_coord = horizontal ? by : bx;
++    else if(bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
++      grab_coord = horizontal ? by : bx;
++    else
+       return FALSE;
+ 
+     winpreview_hide_now();
+     bar_sensor_cancel_hide(self);
+     bar_ensure_cursors(self);
+     bar_resize_cancel_sync(priv);
+-
+-    priv->resize_active = TRUE;
+-    priv->resize_start_thick = horizontal ? alloc_h : alloc_w;
+-    priv->resize_committed_thick = priv->resize_start_thick;
+-    priv->resize_current_thick = priv->resize_start_thick;
+-    switch(dir)
++    if(priv->resize_tick_id)
+     {
+-      case GTK_POS_TOP:
+-        priv->resize_grab_offset = (gdouble)alloc_h - by;
+-        break;
+-      case GTK_POS_LEFT:
+-        priv->resize_grab_offset = (gdouble)alloc_w - bx;
+-        break;
+-      case GTK_POS_RIGHT:
+-        priv->resize_grab_offset = bx;
+-        break;
+-      default: /* GTK_POS_BOTTOM */
+-        priv->resize_grab_offset = by;
+-        break;
++      gtk_widget_remove_tick_callback(self, priv->resize_tick_id);
++      priv->resize_tick_id = 0;
+     }
+ 
++    priv->resize_active = TRUE;
++    bar_active_resize_bar = self;
++    bar_resize_state_begin(&priv->resize_state, dir, start_thick, grab_coord,
++        BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
++    scale_image_set_live_resize(TRUE);
++    bar_resize_freeze_all(self, start_thick);
++
+     if(gtk_widget_get_window(self))
+       gdk_window_set_cursor(gtk_widget_get_window(self),
+           horizontal ? priv->cursor_ns : priv->cursor_ew);
+@@ -3793,47 +4378,24 @@ static gboolean bar_motion_notify_event ( GtkWidget *self, GdkEventMotion *ev )
+ 
+   if(priv->resize_active)
+   {
+-    gint dir, desired;
++    gdouble coord;
+ 
+     if(!(ev->state & GDK_BUTTON1_MASK))
+     {
+       bar_resize_finish(self, TRUE);
+       return FALSE;
+     }
+-    if(priv->resize_sync_pending)
++    /* On Wayland, bar_wl_ptr_motion drives resize in exact wire order with
++     * wl_callback.done so stale queued GDK motion events never mix with a
++     * post-commit surface origin. Fall back to GDK motion only otherwise. */
++    if(bar_wl_pointer_on_bar(self, NULL, NULL))
+       return TRUE;
+     if(!bar_event_to_bar_coords(self, (GdkEvent *)ev, &bx, &by))
+       return TRUE;
+ 
+-    dir = bar_get_edge(self);
+-    switch(dir)
+-    {
+-      case GTK_POS_TOP:
+-        desired = (gint)llround(by + priv->resize_grab_offset);
+-        break;
+-      case GTK_POS_LEFT:
+-        desired = (gint)llround(bx + priv->resize_grab_offset);
+-        break;
+-      case GTK_POS_RIGHT:
+-        desired = (gint)llround((gdouble)priv->resize_committed_thick -
+-            bx + priv->resize_grab_offset);
+-        break;
+-      default: /* GTK_POS_BOTTOM */
+-        desired = (gint)llround((gdouble)priv->resize_committed_thick -
+-            by + priv->resize_grab_offset);
+-        break;
+-    }
+-
+-    desired = CLAMP(desired, BAR_MIN_THICKNESS_PX, BAR_MAX_THICKNESS_PX);
+-    if(desired != priv->resize_current_thick)
+-    {
+-      priv->resize_current_thick = desired;
+-      bar_apply_live_thickness_all(self, desired);
+-      if(dir == GTK_POS_BOTTOM || dir == GTK_POS_RIGHT)
+-        bar_resize_arm_sync(self);
+-      else
+-        priv->resize_committed_thick = desired;
+-    }
++    coord = bar_resize_edge_is_vertical(priv->resize_state.edge) ? bx : by;
++    if(bar_resize_state_pointer_motion(&priv->resize_state, coord))
++      bar_resize_request_frame(self);
+     return TRUE;
+   }
+ 
+@@ -4062,6 +4624,17 @@ static void bar_unrealize ( GtkWidget *self )
+     bar_resize_finish(self, FALSE);
+   if(priv->drag_candidate || priv->drag_active)
+     bar_drag_cancel(self);
++  if(priv->resize_tick_id)
++  {
++    gtk_widget_remove_tick_callback(self, priv->resize_tick_id);
++    priv->resize_tick_id = 0;
++  }
++  if(priv->resize_ezone_defer_timer)
++  {
++    g_source_remove(priv->resize_ezone_defer_timer);
++    priv->resize_ezone_defer_timer = 0;
++  }
++  priv->resize_ezone_defer_restore = FALSE;
+   bar_resize_cancel_sync(priv);
+   bar_rect_detach_clock(priv);
+ 
+@@ -4070,6 +4643,7 @@ static void bar_unrealize ( GtkWidget *self )
+     gdk_window_set_user_data(priv->resize_win, NULL);
+     gdk_window_destroy(priv->resize_win);
+     priv->resize_win = NULL;
++    priv->resize_handle_shown = FALSE;
+   }
+ 
+   GTK_WIDGET_CLASS(bar_parent_class)->unrealize(self);
+@@ -4082,12 +4656,15 @@ static void bar_size_allocate ( GtkWidget *self, GtkAllocation *alloc )
+   GTK_WIDGET_CLASS(bar_parent_class)->size_allocate(self, alloc);
+   bar_update_resize_handle(self);
+   priv = bar_get_instance_private(BAR(self));
++  if(alloc)
++    bar_resize_maybe_complete_deferred_ezone(self, alloc->width, alloc->height);
+   if(alloc && (alloc->width != priv->last_alloc_w ||
+         alloc->height != priv->last_alloc_h))
+   {
+     priv->last_alloc_w = alloc->width;
+     priv->last_alloc_h = alloc->height;
+-    bar_bump_geometry_gen(self);
++    if(!bar_is_resizing(self))
++      bar_bump_geometry_gen(self);
+   }
+ }
+ 
+@@ -4099,6 +4676,19 @@ static void bar_destroy ( GtkWidget *self )
+   bar_clear_outline_gap(self, NULL);
+   bartooltip_hide_for_bar(self);
+   bar_volume_osd_hide_for_bar(self);
++  if(priv->resize_active)
++    bar_resize_finish(self, FALSE);
++  if(priv->resize_tick_id)
++  {
++    gtk_widget_remove_tick_callback(self, priv->resize_tick_id);
++    priv->resize_tick_id = 0;
++  }
++  if(priv->resize_ezone_defer_timer)
++  {
++    g_source_remove(priv->resize_ezone_defer_timer);
++    priv->resize_ezone_defer_timer = 0;
++  }
++  priv->resize_ezone_defer_restore = FALSE;
+   bar_resize_cancel_sync(priv);
+   bar_rect_detach_clock(priv);
+   bar_drop_preview_hide(self);
+@@ -4107,6 +4697,7 @@ static void bar_destroy ( GtkWidget *self )
+     gdk_window_set_user_data(priv->resize_win, NULL);
+     gdk_window_destroy(priv->resize_win);
+     priv->resize_win = NULL;
++    priv->resize_handle_shown = FALSE;
+   }
+   g_clear_object(&priv->cursor_ns);
+   g_clear_object(&priv->cursor_ew);
+@@ -4163,6 +4754,8 @@ static void bar_style_updated ( GtkWidget *self )
+   horizontal = (dir == GTK_POS_TOP || dir == GTK_POS_BOTTOM);
+   if(priv->current_monitor)
+   {
++    gint thick = bar_compute_target_thickness(self, horizontal);
++
+     gdk_monitor_get_geometry(priv->current_monitor, &rect);
+     if(!priv->size)
+       size = horizontal? rect.width : rect.height;
+@@ -4176,7 +4769,7 @@ static void bar_style_updated ( GtkWidget *self )
+     gtk_widget_set_size_request(GTK_WIDGET(priv->revealer),
+         horizontal? size : 1, horizontal? 1 : size);
+     gtk_widget_set_size_request(self,
+-        horizontal? size : 1, horizontal? 1 : size);
++        horizontal? size : thick, horizontal? thick : size);
+   }
+   full_size = !priv->current_monitor ||
+     (size == (horizontal? rect.width : rect.height));
+@@ -4469,8 +5062,12 @@ static void bar_capture_pressed_cb ( GtkGestureMultiPress *gesture,
+ 
+ static void bar_init ( Bar *self )
+ {
++  BarPrivate *priv;
+   GtkGesture *gesture;
+ 
++  priv = bar_get_instance_private(self);
++  priv->resize_compact_mode = -1;
++
+   gesture = gtk_gesture_multi_press_new(GTK_WIDGET(self));
+   gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), 0);
+   gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture),
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+index 0475283..07acfe8 100644
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -2,9 +2,8 @@
+ #define __BAR_H__
+ 
+ #include <gtk-layer-shell.h>
++#include "gui/bar-resize.h"
+ 
+-#define BAR_MIN_THICKNESS_PX 28
+-#define BAR_MAX_THICKNESS_PX 96
+ #define BAR_RESIZE_HANDLE_PX 5
+ 
+ struct wl_callback;
+@@ -65,15 +64,19 @@ struct _BarPrivate {
+   gboolean locked;
+   GdkWindow *resize_win;
+   gboolean resize_active;
+-  gboolean resize_sync_pending;
++  BarResizeState resize_state;
++  guint resize_tick_id;
+   struct wl_callback *resize_sync_cb;
+   GdkFrameClock *resize_clock;
+   gulong resize_paint_hid;
+   guint resize_sync_timer;
+-  gint resize_committed_thick;
+-  gint resize_current_thick;
+-  gint resize_start_thick;
+-  gdouble resize_grab_offset;
++  gboolean resize_ezone_frozen;
++  gboolean resize_ezone_defer_restore;
++  gint resize_ezone_defer_target;
++  guint resize_ezone_defer_timer;
++  gint resize_compact_mode;
++  gint resize_handle_x, resize_handle_y, resize_handle_w, resize_handle_h;
++  gboolean resize_handle_shown;
+   gboolean drag_candidate;
+   gboolean drag_active;
+   gdouble drag_press_x, drag_press_y;
+@@ -144,6 +147,7 @@ void bar_set_locked ( GtkWidget *self, gboolean locked );
+ void bar_set_locked_all ( gboolean locked );
+ gint bar_get_edge ( GtkWidget *self );
+ gboolean bar_is_busy ( GtkWidget *self );
++gboolean bar_is_resizing ( GtkWidget *self );
+ guint64 bar_get_geometry_gen ( GtkWidget *self );
+ void bar_adopt_tray_widgets ( GtkWidget *self );
+ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+diff --git a/src/gui/barworkspaces.c b/src/gui/barworkspaces.c
+index c6462df..6136453 100644
+--- a/src/gui/barworkspaces.c
++++ b/src/gui/barworkspaces.c
+@@ -415,6 +415,8 @@ static gboolean bar_ws_btn_icon_draw_cb ( GtkWidget *image, cairo_t *cr,
+   font_px = (active_num >= 10)
+       ? CLAMP(bh * 0.52, 5.0, 13.5)
+       : CLAMP(bh * 0.60, 5.5, 15.5);
++  if(bar_is_resizing(gtk_widget_get_toplevel(btn)))
++    font_px = round(font_px);
+ 
+   cairo_save(cr);
+   cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+diff --git a/src/gui/label.c b/src/gui/label.c
+index 7f6b0e7..285707e 100644
+--- a/src/gui/label.c
++++ b/src/gui/label.c
+@@ -44,7 +44,7 @@ static void label_fit_clear ( GtkWidget *label )
+ 
+ static gboolean label_fit_find_size ( PangoLayout *layout,
+     const PangoFontDescription *base_desc, gint base_size, gint min_size,
+-    gboolean is_abs, gboolean vertical, gint avail_px,
++    gint step, gboolean is_abs, gboolean vertical, gint avail_px,
+     const gchar *text, gssize len, gint *out_size )
+ {
+   PangoFontDescription *try_desc;
+@@ -52,6 +52,9 @@ static gboolean label_fit_find_size ( PangoLayout *layout,
+   gint lo, hi, best;
+   gboolean fits = FALSE;
+ 
++  if(step < 256)
++    step = 256;
++
+   pango_layout_set_text(layout, text, len);
+   pango_layout_set_font_description(layout, base_desc);
+   pango_layout_get_pixel_size(layout, &w, &h);
+@@ -70,7 +73,7 @@ static gboolean label_fit_find_size ( PangoLayout *layout,
+   while(lo <= hi)
+   {
+     gint mid = lo + (hi - lo) / 2;
+-    gint snapped = (mid / 256) * 256;
++    gint snapped = (mid / step) * step;
+     if(snapped < min_size)
+       snapped = min_size;
+     if(is_abs)
+@@ -84,11 +87,11 @@ static gboolean label_fit_find_size ( PangoLayout *layout,
+     {
+       best = snapped;
+       fits = TRUE;
+-      lo = snapped + 256;
++      lo = snapped + step;
+     }
+     else
+     {
+-      hi = snapped - 256;
++      hi = snapped - step;
+     }
+   }
+ 
+@@ -226,21 +229,24 @@ static void label_fit_update_for_thickness ( GtkWidget *label,
+   pctx = gtk_widget_get_pango_context(label);
+   layout = pango_layout_new(pctx);
+ 
+-  if(use_split)
+   {
+-    gboolean fits1 = label_fit_find_size(layout, base_desc, base_size,
+-        min_size, is_abs, TRUE, avail_px, text, (gssize)(split_byte - 1),
+-        &size1);
+-    gboolean fits2 = label_fit_find_size(layout, base_desc, base_size,
+-        min_size, is_abs, TRUE, avail_px, text + split_byte,
+-        (gssize)(text_len - split_byte), &size2);
+-    fits = fits1 && fits2;
+-  }
+-  else
+-  {
+-    fits = label_fit_find_size(layout, base_desc, base_size, min_size,
+-        is_abs, vertical, avail_px, text, (gssize)text_len, &size1);
+-    size2 = size1;
++    gint step = bar_is_resizing(toplevel) ? PANGO_SCALE : 256;
++    if(use_split)
++    {
++      gboolean fits1 = label_fit_find_size(layout, base_desc, base_size,
++          min_size, step, is_abs, TRUE, avail_px, text,
++          (gssize)(split_byte - 1), &size1);
++      gboolean fits2 = label_fit_find_size(layout, base_desc, base_size,
++          min_size, step, is_abs, TRUE, avail_px, text + split_byte,
++          (gssize)(text_len - split_byte), &size2);
++      fits = fits1 && fits2;
++    }
++    else
++    {
++      fits = label_fit_find_size(layout, base_desc, base_size, min_size,
++          step, is_abs, vertical, avail_px, text, (gssize)text_len, &size1);
++      size2 = size1;
++    }
+   }
+ 
+   g_object_unref(layout);
+diff --git a/src/gui/scaleimage.c b/src/gui/scaleimage.c
+index 15075d5..b7b7dae 100644
+--- a/src/gui/scaleimage.c
++++ b/src/gui/scaleimage.c
+@@ -14,6 +14,29 @@ G_DEFINE_TYPE_WITH_CODE (ScaleImage, scale_image, GTK_TYPE_IMAGE,
+     G_ADD_PRIVATE (ScaleImage))
+ 
+ static GHashTable *scaleimage_cache;
++static gboolean scale_image_live_resize;
++
++void scale_image_set_live_resize ( gboolean active )
++{
++  scale_image_live_resize = active ? TRUE : FALSE;
++}
++
++void scale_image_set_live_size ( GtkWidget *self, gint w, gint h )
++{
++  ScaleImagePrivate *priv;
++
++  g_return_if_fail(IS_SCALE_IMAGE(self));
++  priv = scale_image_get_instance_private(SCALE_IMAGE(self));
++
++  w = MAX(0, w);
++  h = MAX(0, h);
++  if(priv->live_w == w && priv->live_h == h)
++    return;
++
++  priv->live_w = w;
++  priv->live_h = h;
++  gtk_widget_queue_resize(self);
++}
+ 
+ gboolean scale_image_cache_insert ( gchar *name, GdkPixbuf *pb )
+ {
+@@ -32,19 +55,24 @@ gboolean scale_image_cache_remove ( gchar *name )
+ static void scale_image_get_preferred_width ( GtkWidget *self, gint *m,
+     gint *n )
+ {
++  ScaleImagePrivate *priv;
+   GtkStyleContext *style;
+   GtkStateFlags flags;
+   GtkBorder border, padding, margin;
+   gint w;
+ 
+   g_return_if_fail(IS_SCALE_IMAGE(self));
++  priv = scale_image_get_instance_private(SCALE_IMAGE(self));
+ 
+   style = gtk_widget_get_style_context(self);
+   flags = gtk_style_context_get_state(style);
+   gtk_style_context_get_border(style, flags, &border);
+   gtk_style_context_get_padding(style, flags, &padding);
+   gtk_style_context_get_margin(style, flags, &margin);
+-  gtk_style_context_get(style, flags, "min-width", &w, NULL);
++  if(priv->live_w > 0)
++    w = priv->live_w;
++  else
++    gtk_style_context_get(style, flags, "min-width", &w, NULL);
+ 
+   *n = *m = (w?w:16) + border.left + border.right + padding.left +
+     padding.right + margin.left + margin.right;
+@@ -53,19 +81,24 @@ static void scale_image_get_preferred_width ( GtkWidget *self, gint *m,
+ static void scale_image_get_preferred_height ( GtkWidget *self, gint *m,
+     gint *n )
+ {
++  ScaleImagePrivate *priv;
+   GtkStyleContext *style;
+   GtkStateFlags flags;
+   GtkBorder border, padding, margin;
+   gint h;
+ 
+   g_return_if_fail(IS_SCALE_IMAGE(self));
++  priv = scale_image_get_instance_private(SCALE_IMAGE(self));
+ 
+   style = gtk_widget_get_style_context(self);
+   flags = gtk_style_context_get_state(style);
+   gtk_style_context_get_border(style, flags, &border);
+   gtk_style_context_get_padding(style, flags, &padding);
+   gtk_style_context_get_margin(style, flags, &margin);
+-  gtk_style_context_get(style, flags, "min-height", &h, NULL);
++  if(priv->live_h > 0)
++    h = priv->live_h;
++  else
++    gtk_style_context_get(style, flags, "min-height", &h, NULL);
+ 
+   *n = *m = (h?h:16) + border.top + border.bottom + padding.top +
+       padding.bottom + margin.top + margin.bottom;
+@@ -238,7 +271,8 @@ static void scale_image_surface_update ( GtkWidget *self, gint w, gint h )
+   priv->height = h;
+   priv->cs = gdk_cairo_surface_create_from_pixbuf(buf, 0,
+       gtk_widget_get_window(self));
+-  scale_image_blur_render(self);
++  if(priv->radius > 0 || priv->shadow_dx || priv->shadow_dy)
++    scale_image_blur_render(self);
+   g_object_unref(G_OBJECT(buf));
+ }
+ 
+@@ -249,8 +283,9 @@ static gboolean scale_image_draw ( GtkWidget *self, cairo_t *cr )
+   GtkStyleContext *style;
+   GtkStateFlags flags;
+   GtkBorder border, padding, margin;
+-  gint width, height, scale;
++  gint width, height, scale, surf_w, surf_h;
+   gdouble x_origin, y_origin;
++  gboolean scaled_fast = FALSE;
+ 
+   g_return_val_if_fail(IS_SCALE_IMAGE(self), -1);
+   priv = scale_image_get_instance_private(SCALE_IMAGE(self));
+@@ -278,7 +313,22 @@ static gboolean scale_image_draw ( GtkWidget *self, cairo_t *cr )
+   if( width < 1 || height < 1 )
+     return FALSE;
+ 
+-  if(!priv->cs || priv->width != width || priv->height != height )
++  if(scale_image_live_resize && priv->cs)
++  {
++    surf_w = cairo_image_surface_get_width(priv->cs);
++    surf_h = cairo_image_surface_get_height(priv->cs);
++    if(surf_w <= 0 || surf_h <= 0)
++      scale_image_surface_update(self, width, height);
++    else if(width > surf_w * 2 || height > surf_h * 2)
++    {
++      gint hi = MAX(MAX(width, height), 48 * scale);
++      scale_image_surface_update(self, hi, hi);
++      scaled_fast = TRUE;
++    }
++    else if(priv->width != width || priv->height != height)
++      scaled_fast = TRUE;
++  }
++  else if(!priv->cs || priv->width != width || priv->height != height )
+     scale_image_surface_update(self, width, height);
+ 
+   if(!priv->cs)
+@@ -288,11 +338,6 @@ static gboolean scale_image_draw ( GtkWidget *self, cairo_t *cr )
+     g_debug("image: %s @ %d x %d",priv->ftype==SI_DATA? "svg" : priv->file,
+         width, height );
+ 
+-  x_origin = margin.left + padding.left + border.left +
+-    (width - cairo_image_surface_get_width(priv->cs))/(2*scale);
+-  y_origin = margin.top + padding.top + border.top +
+-    (height - cairo_image_surface_get_height(priv->cs))/(2*scale);
+-
+   if(priv->color)
+     color = priv->color;
+   else if(priv->symbolic || priv->fallback)
+@@ -303,27 +348,84 @@ static gboolean scale_image_draw ( GtkWidget *self, cairo_t *cr )
+     color = &col;
+   }
+ 
+-  if(priv->radius || priv->shadow_dx || priv->shadow_dy)
++  if(scaled_fast)
+   {
+-    if(priv->shadow_clip)
++    gdouble log_w = (gdouble)width / (gdouble)scale;
++    gdouble log_h = (gdouble)height / (gdouble)scale;
++    gdouble surf_log_w = (gdouble)cairo_image_surface_get_width(priv->cs) /
++        (gdouble)scale;
++    gdouble surf_log_h = (gdouble)cairo_image_surface_get_height(priv->cs) /
++        (gdouble)scale;
++    gdouble draw_w = log_w;
++    gdouble draw_h = log_h;
++
++    if(surf_log_w > 0.0 && surf_log_h > 0.0)
+     {
++      gdouble aspect = surf_log_w / surf_log_h;
++      if(draw_w / draw_h > aspect)
++        draw_w = draw_h * aspect;
++      else if(draw_w / draw_h < aspect)
++        draw_h = draw_w / aspect;
++
++      x_origin = margin.left + padding.left + border.left +
++          (log_w - draw_w) * 0.5;
++      y_origin = margin.top + padding.top + border.top +
++          (log_h - draw_h) * 0.5;
++
+       cairo_save(cr);
+-      cairo_rectangle(cr, x_origin - padding.left, y_origin - padding.top,
+-        cairo_image_surface_get_width(priv->cs)/scale + padding.left + padding.right,
+-        cairo_image_surface_get_height(priv->cs)/scale + padding.top + padding.bottom);
+-      cairo_clip(cr);
++      cairo_translate(cr, x_origin, y_origin);
++      cairo_scale(cr, draw_w / surf_log_w, draw_h / surf_log_h);
++      if(color)
++      {
++        cairo_pattern_t *mask = cairo_pattern_create_for_surface(priv->cs);
++        cairo_pattern_set_filter(mask, CAIRO_FILTER_BILINEAR);
++        cairo_set_source_rgba(cr, color->red, color->green, color->blue,
++            color->alpha);
++        cairo_mask(cr, mask);
++        cairo_pattern_destroy(mask);
++      }
++      else
++      {
++        cairo_set_source_surface(cr, priv->cs, 0, 0);
++        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++        cairo_paint(cr);
++      }
++      cairo_restore(cr);
++      return TRUE;
+     }
++  }
+ 
+-    if(priv->shadow_color)
+-      cairo_set_source_rgba(cr, priv->shadow_color->red,
+-          priv->shadow_color->green, priv->shadow_color->green,
+-          priv->shadow_color->alpha);
+-    cairo_mask_surface(cr, priv->shadow,
+-        x_origin - priv->radius + priv->shadow_dx,
+-        y_origin - priv->radius + priv->shadow_dy);
++  x_origin = margin.left + padding.left + border.left +
++    (width - cairo_image_surface_get_width(priv->cs))/(2*scale);
++  y_origin = margin.top + padding.top + border.top +
++    (height - cairo_image_surface_get_height(priv->cs))/(2*scale);
+ 
+-    if(priv->shadow_clip)
+-      cairo_restore(cr);
++  if(priv->radius || priv->shadow_dx || priv->shadow_dy)
++  {
++    if(!priv->shadow)
++      scale_image_blur_render(self);
++    if(priv->shadow)
++    {
++      if(priv->shadow_clip)
++      {
++        cairo_save(cr);
++        cairo_rectangle(cr, x_origin - padding.left, y_origin - padding.top,
++          cairo_image_surface_get_width(priv->cs)/scale + padding.left + padding.right,
++          cairo_image_surface_get_height(priv->cs)/scale + padding.top + padding.bottom);
++        cairo_clip(cr);
++      }
++
++      if(priv->shadow_color)
++        cairo_set_source_rgba(cr, priv->shadow_color->red,
++            priv->shadow_color->green, priv->shadow_color->green,
++            priv->shadow_color->alpha);
++      cairo_mask_surface(cr, priv->shadow,
++          x_origin - priv->radius + priv->shadow_dx,
++          y_origin - priv->radius + priv->shadow_dy);
++
++      if(priv->shadow_clip)
++        cairo_restore(cr);
++    }
+   }
+ 
+   if(color)
+diff --git a/src/gui/scaleimage.h b/src/gui/scaleimage.h
+index 33408db..a270437 100644
+--- a/src/gui/scaleimage.h
++++ b/src/gui/scaleimage.h
+@@ -28,6 +28,7 @@ struct _ScaleImagePrivate
+ {
+   gint ftype;
+   gint width, height;
++  gint live_w, live_h;
+   gint radius, shadow_dx, shadow_dy;
+   GdkRGBA *color;
+   GdkRGBA *shadow_color;
+@@ -57,5 +58,7 @@ GtkWidget *scale_image_new();
+ int scale_image_update ( GtkWidget *widget );
+ gboolean scale_image_cache_insert ( gchar *name, GdkPixbuf *pb );
+ gboolean scale_image_cache_remove ( gchar *name );
++void scale_image_set_live_resize ( gboolean active );
++void scale_image_set_live_size ( GtkWidget *self, gint w, gint h );
+ 
+ #endif
+diff --git a/src/gui/taskbaritem.c b/src/gui/taskbaritem.c
+index 0321b9c..2c52adf 100644
+--- a/src/gui/taskbaritem.c
++++ b/src/gui/taskbaritem.c
+@@ -425,6 +425,52 @@ void taskbar_button_set_square_sync ( GtkWidget *button, gboolean enabled )
+   }
+ }
+ 
++void taskbar_button_sync_square_for_thickness ( GtkWidget *button,
++    gint bar_inner_thick, gboolean vertical )
++{
++  TaskbarSquareData *sq;
++  GtkBorder margin = {0};
++  gint cur_w = -1, cur_h = -1;
++  gint want_w = -1, want_h = -1;
++
++  if(!button || !GTK_IS_WIDGET(button) || bar_inner_thick <= 1)
++    return;
++
++  sq = g_object_get_data(G_OBJECT(button), "kanso-square-sync");
++  if(!sq || !sq->enabled)
++    return;
++
++  gtk_style_context_get_margin(gtk_widget_get_style_context(button),
++      gtk_widget_get_state_flags(button), &margin);
++
++  if(vertical)
++  {
++    gint vis_w = bar_inner_thick - margin.left - margin.right;
++    if(vis_w > 1)
++      want_h = vis_w + margin.top + margin.bottom;
++  }
++  else
++  {
++    gint vis_h = bar_inner_thick - margin.top - margin.bottom;
++    if(vis_h > 1)
++      want_w = vis_h + margin.left + margin.right;
++  }
++
++  if(want_w <= 0 && want_h <= 0)
++    return;
++
++  sq->want_w = want_w;
++  sq->want_h = want_h;
++  if(sq->idle_id)
++  {
++    g_source_remove(sq->idle_id);
++    sq->idle_id = 0;
++  }
++  gtk_widget_get_size_request(button, &cur_w, &cur_h);
++  if(cur_w != want_w || cur_h != want_h)
++    gtk_widget_set_size_request(button, want_w, want_h);
++}
++
+ static void taskbar_item_decorate ( GtkWidget *parent, GParamSpec *spec,
+     GtkWidget *self )
+ {
+diff --git a/src/gui/taskbaritem.h b/src/gui/taskbaritem.h
+index 32c1514..ee57fbd 100644
+--- a/src/gui/taskbaritem.h
++++ b/src/gui/taskbaritem.h
+@@ -56,6 +56,8 @@ GtkWidget *taskbar_item_find_pinned ( GtkWidget *taskbar, const gchar *appid,
+     const gchar *desktop_id );
+ void taskbar_item_set_image ( GtkWidget *icon, gchar *appid );
+ void taskbar_button_set_square_sync ( GtkWidget *button, gboolean enabled );
++void taskbar_button_sync_square_for_thickness ( GtkWidget *button,
++    gint bar_inner_thick, gboolean vertical );
+ GtkWidget *taskbar_item_get_rect_widget ( GtkWidget *self );
+ 
+ #endif
+diff --git a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
+index 87158c6..4bade21 100644
+--- a/src/gui/taskbarshell.c
++++ b/src/gui/taskbarshell.c
+@@ -210,6 +210,8 @@ static void taskbar_shell_schedule_rect_sync ( GtkWidget *self )
+   if(!self || !IS_TASKBAR_SHELL(self) || !wintree_can_set_rectangle())
+     return;
+   priv = taskbar_shell_get_instance_private(TASKBAR_SHELL(self));
++  if(priv->rect_bar && bar_is_resizing(priv->rect_bar))
++    return;
+   if(!priv->rect_sync_idle)
+     priv->rect_sync_idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+         taskbar_shell_rect_sync_idle_cb, self, NULL);

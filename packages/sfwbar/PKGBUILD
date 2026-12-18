@@ -201,12 +201,20 @@
 #     another icon across close completion, and raise FlowGrid's drag threshold
 #     to 10px (requiring >= 2 visible items for motion-initiated drag) so minor
 #     pointer tremor never swallows taskbar clicks.
+#   - bar-smooth-resize.patch: make edge-drag taskbar resizing VSync-locked and
+#     silky smooth across all four edges (28..96px exact thickness via bar size
+#     requests, one-shot GdkFrameClock tick pacing with wire-ordered Wayland
+#     pointer tracking and post-sync tail-motion catch-up, zero screen-wide CSS
+#     reloads mid-drag, fast Cairo bilinear ScaleImage scaling with unused CPU
+#     shadow blur skipped, synchronous square taskbar button sizing, 1pt drag
+#     font stepping, deferred minimize-rect sync, and frozen exclusive zone
+#     during drag with clean single workarea commit on release).
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.121
+pkgrel=1.122
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -293,6 +301,7 @@ source=(
   'wayfire-ipc-reconnect.patch'
   'volume-osd-external-sync.patch'
   'taskbar-click-preview-toggle.patch'
+  'bar-smooth-resize.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -347,6 +356,7 @@ sha256sums=(
   '4a378a303692fe0917704f557c1f5313ac279a6abc5515085d1e402b1440906d'
   '43f28b59a1d3adeebcd152e982ce7f53c1f0138c1aa7345534a98bbd881d99a2'
   'dc5c9c18b54db8353a9d294acc7ab202220fcf4770ce06d4d35c9fb932536006'
+  'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
 )
 
 prepare() {
@@ -403,6 +413,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/wayfire-ipc-reconnect.patch"
   patch -Np1 -i "${srcdir}/volume-osd-external-sync.patch"
   patch -Np1 -i "${srcdir}/taskbar-click-preview-toggle.patch"
+  patch -Np1 -i "${srcdir}/bar-smooth-resize.patch"
 }
 
 build() {
@@ -422,6 +433,8 @@ check() {
   ./taskbar-launch-test
   cc -Wall -Werror winpreview-click-test.c -o winpreview-click-test $(pkg-config --cflags --libs glib-2.0)
   ./winpreview-click-test
+  cc -Wall -Werror bar-resize-test.c -o bar-resize-test $(pkg-config --cflags --libs glib-2.0) -lm
+  ./bar-resize-test
 }
 
 package() {

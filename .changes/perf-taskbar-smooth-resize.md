@@ -1,0 +1,1 @@
+- perf(sfwbar): make taskbar edge-drag resizing VSync-locked and smooth across all edges (`28..96px`) with fast Cairo icon scaling, synchronous square button sizing, wire-ordered Wayland pointer tracking, and deferred exclusive-zone reflow until release.
