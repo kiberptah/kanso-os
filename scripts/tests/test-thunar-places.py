@@ -187,7 +187,7 @@ def places_rows(window) -> list[str]:
         return []
     start = rows.index("Places") + 1
     end = len(rows)
-    for stop in ("Devices", "Network"):
+    for stop in ("Recent Places", "Devices", "Network"):
         if stop in rows[start:]:
             end = min(end, rows.index(stop, start))
     return rows[start:end]
@@ -357,13 +357,13 @@ def main():
 
     proc, win = launch_thunar(thunar_bin, desktop, home)
 
-    # 1. Initial Places order
+    # 1. Initial Places order (Recent now lives under Recent Places as Recent Files)
     initial = places_rows(win)
-    expected_initial = ["Computer", home_name, "Desktop", "Recent", "Trash", "Downloads", "Projects"]
+    expected_initial = ["Computer", home_name, "Desktop", "Trash", "Downloads", "Projects"]
     assert initial == expected_initial, (initial, expected_initial)
 
     # 2. Context menu on EVERY default place has Remove Shortcut & Rename Shortcut
-    for item_name in ("Computer", home_name, "Desktop", "Recent", "Trash", "Downloads"):
+    for item_name in ("Computer", home_name, "Desktop", "Trash", "Downloads"):
         menu = right_click_cell(win, item_name)
         assert find(menu, "Remove Shortcut", Atspi.Role.MENU_ITEM), f"Missing Remove Shortcut on {item_name}"
         assert find(menu, "Rename Shortcut", Atspi.Role.MENU_ITEM), f"Missing Rename Shortcut on {item_name}"
@@ -384,15 +384,15 @@ def main():
     # 4. Drag-and-drop reorder across default places and user bookmarks
     drag_sidebar_row(win, "Downloads", "Computer", 0.2)
     wait_for("Downloads at top", lambda: places_rows(win)[0] == "Downloads")
-    assert places_rows(win) == ["Downloads", "Computer", home_name, "Desktop", "Recent", "Trash", "Projects"], places_rows(win)
+    assert places_rows(win) == ["Downloads", "Computer", home_name, "Desktop", "Trash", "Projects"], places_rows(win)
 
     drag_sidebar_row(win, "Computer", "Projects", 0.85)
     wait_for("Computer at bottom", lambda: places_rows(win)[-1] == "Computer")
-    assert places_rows(win) == ["Downloads", home_name, "Desktop", "Recent", "Trash", "Projects", "Computer"], places_rows(win)
+    assert places_rows(win) == ["Downloads", home_name, "Desktop", "Trash", "Projects", "Computer"], places_rows(win)
 
     drag_sidebar_row(win, "Trash", home_name, 0.2)
     wait_for("Trash above Home", lambda: places_rows(win)[1] == "Trash")
-    reordered = ["Downloads", "Trash", home_name, "Desktop", "Recent", "Projects", "Computer"]
+    reordered = ["Downloads", "Trash", home_name, "Desktop", "Projects", "Computer"]
     assert places_rows(win) == reordered, places_rows(win)
 
     # Verify gtk-3.0/bookmarks stays clean (no built-in URIs leaked into it)
@@ -404,7 +404,6 @@ def main():
         "trash:///",
         home.as_uri(),
         (home / "Desktop").as_uri(),
-        "recent:///",
         (home / "Projects").as_uri(),
         "computer:///",
     ], xfconf_list("/places-order")
@@ -417,7 +416,7 @@ def main():
     wait_for("Trash removed", lambda: "Trash" not in places_rows(win))
     click_menu_item(right_click_cell(win, "Desktop"), "Remove Shortcut")
     wait_for("Desktop removed", lambda: "Desktop" not in places_rows(win))
-    assert places_rows(win) == ["Downloads", home_name, "Recent", "Projects"], places_rows(win)
+    assert places_rows(win) == ["Downloads", home_name, "Projects"], places_rows(win)
 
     # Computer was moved to the bottom before removal; restoring it resets it to the top slot (index 0)
     _, places_sub = open_visibility_places_submenu(win, "Places")
@@ -428,16 +427,16 @@ def main():
     desk_chk = wait_for("Desktop check item", lambda: find(places_sub, "Desktop", Atspi.Role.CHECK_MENU_ITEM))
     assert not desk_chk.get_state_set().contains(Atspi.StateType.CHECKED)
     assert Atspi.Action.do_action(comp_chk, 0)
-    wait_for("Computer restored to top", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Recent", "Projects"])
+    wait_for("Computer restored to top", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Projects"])
 
-    # Trash was moved above Home before removal; restoring it via empty-space menu resets it after Recent
+    # Trash was moved above Home before removal; restoring it via empty-space menu resets it after Home
     _, places_sub = open_visibility_places_submenu(win, None)
     trash_chk = wait_for("Trash check item", lambda: find(places_sub, "Trash", Atspi.Role.CHECK_MENU_ITEM))
     assert Atspi.Action.do_action(trash_chk, 0)
-    wait_for("Trash restored to default slot", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Recent", "Trash", "Projects"])
+    wait_for("Trash restored to default slot", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Trash", "Projects"])
 
     # 6. Restore deleted Desktop via Send To -> Side Pane (Add Bookmark) without duplicates;
-    #    resets to its default slot between Home and Recent
+    #    resets to its default slot between Home and Trash
     desk_file = wait_for("Desktop in view", lambda: find_view_cell(win, "Desktop"))
     assert find_sidebar_cell(win, "Desktop") is None
     x, y = cell_point(win, desk_file, 0.5)
@@ -445,7 +444,7 @@ def main():
     sendto = wait_for("Send To", lambda: find(file_menu, "Send To", Atspi.Role.MENU))
     sidepane_item = wait_for("Side Pane item", lambda: find(sendto, "Side Pane (Add Bookmark)", Atspi.Role.MENU_ITEM))
     assert Atspi.Action.do_action(sidepane_item, 0)
-    wait_for("Desktop restored to default slot", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Desktop", "Recent", "Trash", "Projects"])
+    wait_for("Desktop restored to default slot", lambda: places_rows(win) == ["Computer", "Downloads", home_name, "Desktop", "Trash", "Projects"])
     assert places_rows(win).count("Desktop") == 1, places_rows(win)
 
     # 7. Rename a default place ("Computer" -> "my pc")
@@ -473,8 +472,8 @@ def main():
     wayfire("window-rules/focus-view", id=main_view["id"])
     time.sleep(0.15)
 
-    click_menu_item(right_click_cell(win, "Recent"), "Remove Shortcut")
-    wait_for("Recent hidden in chooser live", lambda: "Recent" not in places_rows(chooser_win))
+    click_menu_item(right_click_cell(win, "Trash"), "Remove Shortcut")
+    wait_for("Trash hidden in chooser live", lambda: "Trash" not in places_rows(chooser_win))
 
     drag_sidebar_row(win, "Desktop", "my pc", 0.2)
     wait_for("Desktop at top in Thunar", lambda: places_rows(win)[0] == "Desktop")
@@ -510,14 +509,14 @@ def main():
     assert Atspi.Action.do_action(trash_chk, 0)
     wait_for("Places header & Trash restored", lambda: places_rows(win) == ["Trash"])
 
-    # 12. Dropping below last Places item when BOTH Devices and Network are hidden
+    # 12. Dropping below last Places item when Recent Places, Devices, and Network are all hidden
     _, places_sub = open_visibility_places_submenu(win, "Places")
     comp_chk = wait_for("Computer check", lambda: find(places_sub, "Computer", Atspi.Role.CHECK_MENU_ITEM))
     assert Atspi.Action.do_action(comp_chk, 0)
     wait_for("Computer reset above Trash", lambda: places_rows(win) == ["Computer", "Trash"])
     order_two = places_rows(win)
 
-    for section in ("Devices", "Network"):
+    for section in ("Recent Places", "Devices", "Network"):
         while section in sidebar_rows(win):
             menu = right_click_cell(win, section)
             sec_sub = wait_for(f"{section} submenu", lambda s=section: find(menu, s, Atspi.Role.MENU))
@@ -525,17 +524,23 @@ def main():
                 c for c in find_all(sec_sub, Atspi.Role.CHECK_MENU_ITEM)
                 if c.get_state_set().contains(Atspi.StateType.CHECKED)
             ]
-            if not checked:
-                press("KEY_ESC")
-                break
-            target_item = checked[0]
-            target_name = target_item.get_name()
-            assert Atspi.Action.do_action(target_item, 0)
-            wait_for(f"{target_name} hidden", lambda n=target_name: n not in sidebar_rows(win))
+            if checked:
+                target_item = checked[0]
+                target_name = target_item.get_name()
+                assert Atspi.Action.do_action(target_item, 0)
+                wait_for(f"{target_name} hidden", lambda n=target_name: n not in sidebar_rows(win))
+                continue
+            clear_item = find(sec_sub, "Clear Recent Places", Atspi.Role.MENU_ITEM)
+            if clear_item is not None:
+                assert Atspi.Action.do_action(clear_item, 0)
+                wait_for("Recent Places cleared and hidden", lambda: "Recent Places" not in sidebar_rows(win))
+                continue
+            press("KEY_ESC")
+            break
     assert sidebar_rows(win) == ["Places", *order_two], sidebar_rows(win)
 
     drag_sidebar_row(win, order_two[0], order_two[1], 0.85)
-    wait_for("swapped with no Devices/Network", lambda: places_rows(win) == [order_two[1], order_two[0]])
+    wait_for("swapped with no Recent Places/Devices/Network", lambda: places_rows(win) == [order_two[1], order_two[0]])
 
     quit_proc(proc)
     print("PASS: Thunar unified Places reordering, external top drop, deletion, restoration, renaming, restart persistence, and live chooser sync.")

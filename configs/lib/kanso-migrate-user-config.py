@@ -38,6 +38,11 @@ Migrations:
     they work on the lock screen, and seed missing MPRIS media playback,
     keyboard backlight, and Fn consumer keybindings without overwriting
     customized bindings.
+  thunar-default-templates (kanso-desktop-config 0.1.0-222):
+    Seed Kanso's default Thunar "Create Document" templates (such as
+    "Text File.txt") from /usr/share/kanso/templates/ into the user's
+    resolved XDG_TEMPLATES_DIR once, without overwriting existing templates
+    or recreating templates the user later removes.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -61,6 +66,9 @@ MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
+MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
+
+DEFAULT_TEMPLATES_SHARE_DIR = Path("/usr/share/kanso/templates")
 
 OLD_GTK3_CSS_SHA256 = "5b18ed7dfe86bc46fe4eeaf9b3105400e468e44c5b4137872bf37d47950a69a4"
 OLD_GTK4_CSS_SHA256 = "009d046b43b558006ddbabcd90cd334d909e0177c393ead7b0c7e9e32a77550a"
@@ -855,6 +863,99 @@ def run_file_chooser_migration(config_home: Path, state_dir: Path, dry_run: bool
         marker.write_text("1\n", encoding="utf-8")
 
 
+_USER_DIR_LINE_RE = re.compile(r'^\s*XDG_TEMPLATES_DIR\s*=\s*"((?:\\.|[^"\\])*)"\s*$')
+
+
+def _unescape_xdg_user_dir(raw: str) -> str:
+    return re.sub(r"\\(.)", r"\1", raw)
+
+
+def resolve_xdg_templates_dir(config_home: Path, home_dir: Path) -> Path:
+    """Resolve XDG_TEMPLATES_DIR from user-dirs.dirs, matching Thunar's ~/Templates fallback."""
+    fallback = home_dir / "Templates"
+    user_dirs = config_home / "user-dirs.dirs"
+    if not user_dirs.is_file():
+        return fallback
+
+    resolved: Path | None = None
+    for raw_line in user_dirs.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _USER_DIR_LINE_RE.match(raw_line)
+        if not match:
+            continue
+        raw_val = match.group(1)
+        if raw_val == "$HOME" or raw_val.startswith("$HOME/"):
+            suffix = _unescape_xdg_user_dir(raw_val[len("$HOME") :]).lstrip("/")
+            candidate = home_dir / suffix if suffix else home_dir
+        else:
+            unescaped = _unescape_xdg_user_dir(raw_val)
+            if not unescaped.startswith("/"):
+                continue
+            candidate = Path(unescaped)
+        resolved = candidate
+
+    if resolved is None:
+        return fallback
+    try:
+        if resolved.resolve() == home_dir.resolve():
+            return fallback
+    except OSError:
+        if os.path.normpath(str(resolved)) == os.path.normpath(str(home_dir)):
+            return fallback
+    return resolved
+
+
+def run_thunar_templates_migration(
+    config_home: Path,
+    home_dir: Path,
+    state_dir: Path,
+    dry_run: bool,
+    quiet: bool,
+    templates_source_dir: Path = DEFAULT_TEMPLATES_SHARE_DIR,
+) -> int:
+    """Seed default Thunar Create Document templates into XDG_TEMPLATES_DIR once per user."""
+    marker = state_dir / f"{MIGRATION_THUNAR_TEMPLATES}.done"
+    if marker.exists():
+        return 0
+    if not templates_source_dir.is_dir():
+        return 0
+    if not (config_home / "user-dirs.dirs").is_file() and not (home_dir / "Templates").is_dir():
+        return 0
+
+    source_files = sorted(
+        p for p in templates_source_dir.iterdir() if p.is_file() and not p.name.startswith(".")
+    )
+    if not source_files:
+        return 0
+
+    templates_dir = resolve_xdg_templates_dir(config_home, home_dir)
+    if templates_dir.exists() and not templates_dir.is_dir():
+        return 0
+
+    changes: list[str] = []
+    for src_file in source_files:
+        dest = templates_dir / src_file.name
+        if dest.exists() or dest.is_symlink():
+            continue
+        changes.append(f"seed {dest}")
+        if not dry_run:
+            atomic_write_bytes(dest, src_file.read_bytes())
+
+    if dry_run:
+        for change in changes:
+            print(f"[DRY-RUN] {change}")
+        return 0
+
+    if not quiet:
+        for change in changes:
+            print(f"kanso-migrate-user-config: {change}")
+    state_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="utf-8")
+    return 0
+
+
 def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     marker = state_dir / f"{MIGRATION_ALTF4}.done"
     if not marker.exists() and wayfire_ini.is_file():
@@ -900,6 +1001,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_gtk_live_theme_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
+    run_thunar_templates_migration(config_home, home_dir, state_dir, dry_run, quiet)
 
     media_marker = state_dir / f"{MIGRATION_MEDIA_KEYS}.done"
     if not media_marker.exists() and wayfire_ini.is_file():

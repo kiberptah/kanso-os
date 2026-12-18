@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=221
+pkgrel=222
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -68,6 +68,10 @@ package() {
   # 1. /etc/skel default user desktop configuration
   install -dm755 "${pkgdir}/etc/skel"
   cp -a "${src}/skel/." "${pkgdir}/etc/skel/"
+
+  # 1b. Default Thunar "Create Document" templates (seeded once per user into XDG_TEMPLATES_DIR)
+  install -dm755 "${pkgdir}/usr/share/kanso/templates"
+  cp -a "${src}/templates/." "${pkgdir}/usr/share/kanso/templates/"
 
   # 2. System-wide /etc defaults (conflict-free filenames; greetd target template under /usr/share/kanso)
   install -Dm644 "${src}/etc/environment.d/50-kanso.conf" \

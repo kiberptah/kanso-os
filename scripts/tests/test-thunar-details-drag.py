@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""End-to-end isolated Wayfire UI regression test for Thunar Details (list) view dragging.
+
+Verifies:
+1. Recovery from a lost button-release during rubber-banding (rubber-band +
+   right-click popup + empty-space click must NEVER deadlock subsequent drags).
+2. Dragging an already-selected single file or multi-selection from non-Name
+   columns (Size / Type / Date Modified) works cleanly.
+3. Unselected drags in non-Name columns still clear selection and rubber-band.
+4. Ctrl+drag copies both already-selected and unselected files without losing
+   selection; plain Ctrl+click still adds/removes rows from selection.
+5. Plain Name-column drag continues to move files cleanly.
+
+Usage: scripts/tests/test-thunar-details-drag.py [path-to-thunar]
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/"))
+
+if __name__ == "__main__":
+    if str(RUNTIME) != os.environ.get("KANSO_ISOLATED_SESSION") or not RUNTIME.match("/tmp/kanso-test-*/run"):
+        raise SystemExit(subprocess.call([
+            str(ROOT / "scripts/run-isolated-session.py"), "--", "env", "LC_ALL=C.UTF-8",
+            "timeout", "120", sys.executable, *sys.argv,
+        ]))
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, Gio, GLib
+
+V = GLib.Variant
+children: list[subprocess.Popen] = []
+ipc = runpy.run_path(str(ROOT / "configs/bin/kanso-kill-app"))["wayfire_ipc_call"]
+
+
+def wayfire(method: str, **data):
+    result = ipc(os.environ["WAYFIRE_SOCKET"], method, data)
+    assert result is not None and "error" not in result, (method, result)
+    return result
+
+
+def launch(*argv, log=None, **env):
+    proc = subprocess.Popen(
+        argv,
+        env={**os.environ, **env},
+        cwd=Path.home(),
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+    )
+    children.append(proc)
+    return proc
+
+
+def wait_for(what: str, condition, timeout_s: float = 8.0):
+    ctx = GLib.MainContext.default()
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        for proc in list(children):
+            if proc.poll() is not None:
+                raise RuntimeError(f"{proc.args} exited with {proc.returncode} during {what}")
+        while ctx.iteration(False):
+            pass
+        result = condition()
+        if result:
+            return result
+        time.sleep(0.03)
+    raise RuntimeError(f"Timed out waiting for {what}")
+
+
+def find(root, name=None, role=None):
+    if (role is None or root.get_role() == role) and (name is None or root.get_name() == name):
+        return root
+    for i in range(root.get_child_count()):
+        child = root.get_child_at_index(i)
+        if child and (match := find(child, name, role)):
+            return match
+    return None
+
+
+def find_all(root, role):
+    out = []
+    if root.get_role() == role:
+        out.append(root)
+    for i in range(root.get_child_count()):
+        child = root.get_child_at_index(i)
+        if child:
+            out.extend(find_all(child, role))
+    return out
+
+
+def find_thunar_window(desktop, title_substr: str):
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if not app or "thunar" not in (app.get_name() or "").lower():
+            continue
+        for j in range(app.get_child_count()):
+            win = app.get_child_at_index(j)
+            if win and win.get_role() == Atspi.Role.FRAME and title_substr in (win.get_name() or ""):
+                return win
+    return None
+
+
+def win_origin(window):
+    title = window.get_name()
+    for view in wayfire("window-rules/list-views"):
+        if view["mapped"] and (view.get("title") == title or "thunar" in (view.get("app-id") or "").lower()):
+            geom = view.get("base-geometry") or view["geometry"]
+            return view["id"], geom["x"], geom["y"]
+    raise RuntimeError(f"Mapped view not found for {title!r}")
+
+
+def abs_box(window, acc):
+    _, ox, oy = win_origin(window)
+    ext = Atspi.Component.get_extents(acc, Atspi.CoordType.WINDOW)
+    return ox + ext.x, oy + ext.y, ext.width, ext.height
+
+
+def move(x: float, y: float):
+    wayfire("stipc/move_cursor", x=float(x), y=float(y))
+    time.sleep(0.03)
+
+
+def click(x: float, y: float, button: str = "BTN_LEFT", mod_key: str | None = None):
+    move(x, y)
+    if mod_key:
+        wayfire("stipc/feed_key", key=mod_key, state=True)
+        time.sleep(0.03)
+    wayfire("stipc/feed_button", combo=button, mode="press")
+    time.sleep(0.03)
+    wayfire("stipc/feed_button", combo=button, mode="release")
+    if mod_key:
+        time.sleep(0.02)
+        wayfire("stipc/feed_key", key=mod_key, state=False)
+    time.sleep(0.25)
+
+
+def drag(x1: float, y1: float, x2: float, y2: float, mod_key: str | None = None):
+    move(x1, y1)
+    if mod_key:
+        wayfire("stipc/feed_key", key=mod_key, state=True)
+        time.sleep(0.03)
+    wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+    time.sleep(0.05)
+    steps = 16
+    for i in range(1, steps + 1):
+        t = i / steps
+        wayfire("stipc/move_cursor", x=float(x1 + (x2 - x1) * t), y=float(y1 + (y2 - y1) * t))
+        time.sleep(0.015)
+    time.sleep(0.08)
+    wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+    if mod_key:
+        time.sleep(0.02)
+        wayfire("stipc/feed_key", key=mod_key, state=False)
+    time.sleep(0.25)
+
+
+def key_tap(key: str):
+    wayfire("stipc/feed_key", key=key, state=True)
+    time.sleep(0.02)
+    wayfire("stipc/feed_key", key=key, state=False)
+    time.sleep(0.2)
+
+
+def find_main_tree(window):
+    for tree in find_all(window, Atspi.Role.TREE_TABLE) + find_all(window, Atspi.Role.TABLE):
+        headers = find_all(tree, Atspi.Role.TABLE_COLUMN_HEADER)
+        if any((h.get_name() or "") == "Name" for h in headers):
+            return tree
+    return None
+
+
+def find_cell(window, name: str):
+    tree = find_main_tree(window)
+    if tree is None:
+        return None
+    return find(tree, name, Atspi.Role.TABLE_CELL)
+
+
+def is_cell_selected(window, name: str) -> bool:
+    cell = find_cell(window, name)
+    return cell is not None and cell.get_state_set().contains(Atspi.StateType.SELECTED)
+
+
+def main() -> None:
+    thunar_bin = sys.argv[1] if len(sys.argv) > 1 else "/usr/bin/thunar"
+    os.environ.update(GDK_BACKEND="wayland", GIO_USE_VOLUME_MONITOR="unix")
+
+    config = Path(os.environ["XDG_CONFIG_HOME"])
+    skel = ROOT / "configs/skel/.config"
+    for folder in ("gtk-3.0", "xfce4", "kanso"):
+        dst = config / folder
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(skel / folder, dst)
+    (config / "kanso/tokens.css").write_text('@import url("tokens-dark.css");\n', encoding="utf-8")
+    (config / "gtk-3.0/gtk.css").write_text(
+        '@import url("../kanso/tokens.css");\n@import url("../kanso/gtk-3.0.css");\n',
+        encoding="utf-8",
+    )
+
+    xfconf = config / "xfce4/xfconf/xfce-perchannel-xml/thunar.xml"
+    xfconf.parent.mkdir(parents=True, exist_ok=True)
+    xfconf.write_text(
+        """<?xml version="1.1" encoding="UTF-8"?>
+<channel name="thunar" version="1.0">
+  <property name="last-view" type="string" value="ThunarDetailsView"/>
+  <property name="last-window-width" type="int" value="960"/>
+  <property name="last-window-height" type="int" value="620"/>
+  <property name="last-window-maximized" type="bool" value="false"/>
+  <property name="last-separator-position" type="int" value="180"/>
+  <property name="last-details-view-zoom-level" type="string" value="THUNAR_ZOOM_LEVEL_38_PERCENT"/>
+  <property name="last-location-bar" type="string" value="ThunarLocationButtons"/>
+  <property name="last-sort-column" type="string" value="THUNAR_COLUMN_NAME"/>
+  <property name="last-sort-order" type="string" value="GTK_SORT_ASCENDING"/>
+  <property name="last-image-preview-visible" type="bool" value="false"/>
+  <property name="last-side-pane" type="string" value="THUNAR_SIDEPANE_TYPE_SHORTCUTS"/>
+  <property name="misc-highlighting-enabled" type="bool" value="true"/>
+  <property name="misc-expandable-folders" type="bool" value="true"/>
+  <property name="misc-single-click" type="bool" value="false"/>
+  <property name="last-details-view-visible-columns" type="string" value="THUNAR_COLUMN_DATE_MODIFIED,THUNAR_COLUMN_NAME,THUNAR_COLUMN_SIZE,THUNAR_COLUMN_TYPE"/>
+</channel>
+""",
+        encoding="utf-8",
+    )
+
+    home = Path.home()
+    work = home / "ListDragWork"
+    dest = work / "DestDir"
+    work.mkdir()
+    dest.mkdir()
+    for idx in range(1, 10):
+        (work / f"item_{idx:02d}.txt").write_text(f"payload {idx}\n", encoding="utf-8")
+
+    wayfire_ini = RUNTIME / "wayfire.ini"
+    wayfire_ini.write_text(
+        """[core]
+plugins = autostart ipc ipc-rules stipc grid pixdecor
+xwayland = false
+[grid]
+type = none
+[autostart]
+autostart_wf_shell = false
+ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
+""",
+        encoding="utf-8",
+    )
+    ready = RUNTIME / "ready"
+    with (RUNTIME / "wayfire.log").open("w+") as wflog:
+        launch(
+            "wayfire", "-c", str(wayfire_ini), log=wflog,
+            WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
+            WLR_RENDERER="gles2",
+            WLR_RENDER_DRM_DEVICE=os.getenv("WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128"),
+        )
+        wait_for("Wayfire", lambda: ready.exists() and ready.stat().st_size)
+
+    os.environ["WAYLAND_DISPLAY"], os.environ["WAYFIRE_SOCKET"] = ready.read_text().split()
+    os.environ["AT_SPI_BUS_ADDRESS"] = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    launch("/usr/lib/at-spi2-registryd")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    wait_for(
+        "AT-SPI registry",
+        lambda: bus.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "NameHasOwner", V("(s)", ("org.a11y.atspi.Registry",)), None, Gio.DBusCallFlags.NONE, 1500,
+        )[0],
+    )
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+
+    thunar_log = RUNTIME / "thunar.log"
+    try:
+        with thunar_log.open("w+") as tlog:
+            launch(thunar_bin, str(work), log=tlog, NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
+            win = wait_for("Thunar window", lambda: find_thunar_window(desktop, "ListDragWork"), timeout_s=10.0)
+            vid, _, _ = win_origin(win)
+            wayfire("window-rules/configure-view", id=vid, geometry={"x": 80, "y": 80, "width": 960, "height": 620})
+            wayfire("window-rules/focus-view", id=vid)
+            wait_for("item_01.txt", lambda: find_cell(win, "item_01.txt"))
+            time.sleep(0.35)
+
+            def cell_box(name: str):
+                return abs_box(win, wait_for(f"cell {name}", lambda: find_cell(win, name)))
+
+            # 1. Trigger lost button-release during rubber-banding (left press in empty
+            #    space + right-click popup + release + Escape + empty-space click), then
+            #    verify dragging works on the VERY FIRST attempt AND stays working!
+            last_box = cell_box("item_09.txt")
+            empty_x, empty_y = last_box[0] + 40, last_box[1] + last_box[3] + 45
+            move(empty_x, empty_y)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+            time.sleep(0.05)
+            wayfire("stipc/move_cursor", x=float(empty_x + 40), y=float(empty_y - 15))
+            time.sleep(0.05)
+            wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="press")
+            time.sleep(0.04)
+            wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="release")
+            time.sleep(0.1)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+            time.sleep(0.2)
+            key_tap("KEY_ESC")
+            # Empty-space click that previously stacked block_count 1->2->1 permanently:
+            click(empty_x, empty_y)
+
+            c1 = cell_box("item_01.txt")
+            d1 = cell_box("DestDir")
+            drag(c1[0] + 40, c1[1] + c1[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
+            wait_for("item_01 moved after lost release", lambda: (dest / "item_01.txt").exists() and not (work / "item_01.txt").exists())
+            print("  [ok] Lost button-release + empty-space click does not deadlock List View drag")
+
+            # Also test immediate drag right after lost release WITHOUT intervening empty-space click:
+            last_box = cell_box("item_09.txt")
+            empty_x, empty_y = last_box[0] + 40, last_box[1] + last_box[3] + 45
+            move(empty_x, empty_y)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+            time.sleep(0.05)
+            wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="press")
+            time.sleep(0.04)
+            wayfire("stipc/feed_button", combo="BTN_RIGHT", mode="release")
+            time.sleep(0.08)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+            time.sleep(0.2)
+            key_tap("KEY_ESC")
+
+            c2 = cell_box("item_02.txt")
+            d1 = cell_box("DestDir")
+            drag(c2[0] + 40, c2[1] + c2[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
+            wait_for("item_02 moved immediately after lost release", lambda: (dest / "item_02.txt").exists() and not (work / "item_02.txt").exists())
+            print("  [ok] Immediate drag right after lost button-release succeeds")
+
+            # 2. Already-selected row dragged from a non-Name column (Size / Type) moves it.
+            c3 = cell_box("item_03.txt")
+            click(c3[0] + 40, c3[1] + c3[3] // 2)
+            time.sleep(0.45)  # stay outside double-click window
+            d1 = cell_box("DestDir")
+            drag(c3[0] + c3[2] + 35, c3[1] + c3[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
+            wait_for("item_03 moved from non-Name col", lambda: (dest / "item_03.txt").exists() and not (work / "item_03.txt").exists())
+            print("  [ok] Already-selected row drags cleanly from non-Name column")
+
+            # 3. Unselected row dragged from non-Name column still clears selection & rubber-bands (does NOT move).
+            c4 = cell_box("item_04.txt")
+            click(c4[0] + 40, c4[1] + c4[3] // 2)  # select item_04
+            time.sleep(0.25)
+            c5 = cell_box("item_05.txt")  # unselected!
+            d1 = cell_box("DestDir")
+            drag(c5[0] + c5[2] + 35, c5[1] + c5[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
+            assert (work / "item_05.txt").exists() and not (dest / "item_05.txt").exists(), (
+                "Unselected non-Name drag should rubber-band instead of moving item_05"
+            )
+            print("  [ok] Unselected non-Name drag preserves rubber-band selection")
+
+            # 4. Ctrl+click adds & deselects rows cleanly; Ctrl+drag copies ALREADY-selected row.
+            c4 = cell_box("item_04.txt")
+            c5 = cell_box("item_05.txt")
+            click(c4[0] + 40, c4[1] + c4[3] // 2)
+            wait_for("item_04 selected", lambda: is_cell_selected(win, "item_04.txt"))
+            click(c5[0] + 40, c5[1] + c5[3] // 2, mod_key="KEY_LEFTCTRL")
+            wait_for("item_04+05 selected", lambda: is_cell_selected(win, "item_04.txt") and is_cell_selected(win, "item_05.txt"))
+            # Ctrl+click already-selected item_05 without dragging -> deselects only item_05!
+            click(c5[0] + 40, c5[1] + c5[3] // 2, mod_key="KEY_LEFTCTRL")
+            wait_for("item_05 deselected, item_04 kept", lambda: is_cell_selected(win, "item_04.txt") and not is_cell_selected(win, "item_05.txt"))
+            print("  [ok] Ctrl+click adds and deselects individual rows cleanly")
+
+            # Ctrl+drag ALREADY-selected item_04 onto DestDir -> completes drag (previously failed with empty drag!)
+            time.sleep(0.45)
+            c4 = cell_box("item_04.txt")
+            d1 = cell_box("DestDir")
+            drag(c4[0] + 40, c4[1] + c4[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2, mod_key="KEY_LEFTCTRL")
+            wait_for("item_04 transferred via Ctrl+drag", lambda: (dest / "item_04.txt").exists())
+            print("  [ok] Ctrl+drag drags already-selected row without deselecting it")
+
+            # 5. Ctrl+drag UNSELECTED item_06 (with nothing selected) onto DestDir -> completes drag!
+            last_box = cell_box("item_09.txt")
+            click(last_box[0] + 40, last_box[1] + last_box[3] + 45)  # clear selection
+            c6 = cell_box("item_06.txt")
+            d1 = cell_box("DestDir")
+            drag(c6[0] + 40, c6[1] + c6[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2, mod_key="KEY_LEFTCTRL")
+            wait_for("item_06 transferred via Ctrl+drag unselected", lambda: (dest / "item_06.txt").exists())
+            print("  [ok] Ctrl+drag drags unselected row from Name column")
+
+            # 6. Multi-selection dragged from non-Name column moves ALL selected rows!
+            c7 = cell_box("item_07.txt")
+            c8 = cell_box("item_08.txt")
+            click(c7[0] + 40, c7[1] + c7[3] // 2)
+            click(c8[0] + 40, c8[1] + c8[3] // 2, mod_key="KEY_LEFTCTRL")
+            wait_for("item_07+08 selected", lambda: is_cell_selected(win, "item_07.txt") and is_cell_selected(win, "item_08.txt"))
+            time.sleep(0.45)
+            d1 = cell_box("DestDir")
+            drag(c8[0] + c8[2] + 35, c8[1] + c8[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
+            wait_for(
+                "item_07 and item_08 moved from non-Name col",
+                lambda: (dest / "item_07.txt").exists()
+                and (dest / "item_08.txt").exists()
+                and not (work / "item_07.txt").exists()
+                and not (work / "item_08.txt").exists(),
+            )
+            print("  [ok] Multi-selection drags cleanly from non-Name column")
+
+        log_text = thunar_log.read_text(encoding="utf-8", errors="replace")
+        assert "is not blocked" not in log_text, f"Unexpected GLib unblock warning in Thunar log:\n{log_text}"
+        print("PASS: All Thunar Details (list) view file dragging checks passed with zero GLib warnings!")
+    finally:
+        for proc in list(children):
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

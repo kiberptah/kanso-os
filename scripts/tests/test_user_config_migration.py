@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MIGRATE = REPO_ROOT / "configs" / "lib" / "kanso-migrate-user-config.py"
 SKEL_WAYFIRE = REPO_ROOT / "configs" / "skel" / ".config" / "wayfire.ini"
 SKEL_CONFIG = REPO_ROOT / "configs" / "skel" / ".config"
+TEMPLATES_SRC = REPO_ROOT / "configs" / "templates"
 KVANTUM_SHARE = REPO_ROOT / "configs" / "kvantum"
 PKGBUILD = REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD"
 KANSO_SESSION = REPO_ROOT / "configs" / "bin" / "kanso-session"
@@ -530,6 +531,89 @@ class TestUserConfigMigration(unittest.TestCase):
         proc2 = self._run()
         self.assertEqual(self.ini.read_bytes(), first)
         self.assertEqual(proc2.stdout, "")
+
+    def test_thunar_templates_seeds_localized_dir_once_and_preserves_user_edits(self) -> None:
+        mod = _load_migrate_module()
+        state_dir = self.state / "kanso" / "migrations"
+        (self.config / "user-dirs.dirs").write_text(
+            'XDG_TEMPLATES_DIR="$HOME/Vorlagen"\n',
+            encoding="utf-8",
+        )
+
+        # Dry-run reports the planned seed without creating directories, files, or markers.
+        rc_dry = mod.run_thunar_templates_migration(
+            self.config,
+            self.home,
+            state_dir,
+            dry_run=True,
+            quiet=True,
+            templates_source_dir=TEMPLATES_SRC,
+        )
+        self.assertEqual(rc_dry, 0)
+        self.assertFalse((self.home / "Vorlagen").exists())
+        self.assertFalse((state_dir / "thunar-default-templates.done").exists())
+
+        # Real run seeds Text File.txt (0 bytes) into localized XDG_TEMPLATES_DIR.
+        rc = mod.run_thunar_templates_migration(
+            self.config,
+            self.home,
+            state_dir,
+            dry_run=False,
+            quiet=True,
+            templates_source_dir=TEMPLATES_SRC,
+        )
+        self.assertEqual(rc, 0)
+        seeded = self.home / "Vorlagen" / "Text File.txt"
+        self.assertTrue(seeded.is_file())
+        self.assertEqual(seeded.read_bytes(), b"")
+        self.assertTrue((state_dir / "thunar-default-templates.done").is_file())
+
+        # If the user deliberately deletes Text File.txt, subsequent logins never restore it.
+        seeded.unlink()
+        mod.run_thunar_templates_migration(
+            self.config,
+            self.home,
+            state_dir,
+            dry_run=False,
+            quiet=True,
+            templates_source_dir=TEMPLATES_SRC,
+        )
+        self.assertFalse(seeded.exists())
+
+    def test_thunar_templates_respects_existing_file_and_home_fallback(self) -> None:
+        mod = _load_migrate_module()
+        state_dir = self.state / "kanso" / "migrations"
+        # XDG_TEMPLATES_DIR="$HOME" falls back to ~/Templates just like Thunar.
+        (self.config / "user-dirs.dirs").write_text(
+            'XDG_TEMPLATES_DIR="$HOME"\n',
+            encoding="utf-8",
+        )
+        templates_dir = self.home / "Templates"
+        templates_dir.mkdir()
+        existing = templates_dir / "Text File.txt"
+        existing.write_bytes(b"custom user header\n")
+
+        rc = mod.run_thunar_templates_migration(
+            self.config,
+            self.home,
+            state_dir,
+            dry_run=False,
+            quiet=True,
+            templates_source_dir=TEMPLATES_SRC,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(existing.read_bytes(), b"custom user header\n")
+        self.assertFalse((self.home / "Text File.txt").exists())
+
+        # Escaped quotes and absolute paths parse accurately.
+        (self.config / "user-dirs.dirs").write_text(
+            'XDG_TEMPLATES_DIR="$HOME/My \\"Custom\\" Templates"\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            mod.resolve_xdg_templates_dir(self.config, self.home),
+            self.home / 'My "Custom" Templates',
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1914 @@
+diff --git a/thunar/thunar-preferences.c b/thunar/thunar-preferences.c
+index cbc8be9..765c3f6 100644
+--- a/thunar/thunar-preferences.c
++++ b/thunar/thunar-preferences.c
+@@ -55,6 +55,8 @@ enum
+   PROP_HIDDEN_BOOKMARKS,
+   PROP_PLACES_ORDER,
+   PROP_PLACES_CUSTOM_NAMES,
++  PROP_RECENT_PLACES,
++  PROP_COLLAPSED_SHORTCUT_GROUPS,
+   PROP_LAST_RESTORE_TABS,
+   PROP_LAST_TABS_LEFT,
+   PROP_LAST_TABS_RIGHT,
+@@ -267,6 +269,32 @@ thunar_preferences_class_init (ThunarPreferencesClass *klass)
+                       G_TYPE_STRV,
+                       EXO_PARAM_READWRITE);
+ 
++  /**
++   * ThunarPreferences:recent-places:
++   *
++   * Ordered MRU list of folder URIs recently visited by the user,
++   * displayed in the Recent Places sidebar category below Recent Files.
++   **/
++  preferences_props[PROP_RECENT_PLACES] =
++  g_param_spec_boxed ("recent-places",
++                      NULL,
++                      NULL,
++                      G_TYPE_STRV,
++                      EXO_PARAM_READWRITE);
++
++  /**
++   * ThunarPreferences:collapsed-shortcut-groups:
++   *
++   * List of collapsed sidebar shortcut category keys ("places",
++   * "recent-places", "devices", "network").
++   **/
++  preferences_props[PROP_COLLAPSED_SHORTCUT_GROUPS] =
++  g_param_spec_boxed ("collapsed-shortcut-groups",
++                      NULL,
++                      NULL,
++                      G_TYPE_STRV,
++                      EXO_PARAM_READWRITE);
++
+   /**
+    * ThunarPreferences:hidden-devices:
+    *
+diff --git a/thunar/thunar-shortcuts-model.c b/thunar/thunar-shortcuts-model.c
+index d90b7d2..2175de5 100644
+--- a/thunar/thunar-shortcuts-model.c
++++ b/thunar/thunar-shortcuts-model.c
+@@ -48,6 +48,7 @@
+ 
+ #define SPINNER_CYCLE_DURATION 1000
+ #define SPINNER_NUM_STEPS 12
++#define THUNAR_SHORTCUTS_MODEL_MAX_RECENT_PLACES 8
+ 
+ 
+ 
+@@ -65,6 +66,8 @@ enum
+   PROP_HIDDEN_BOOKMARKS,
+   PROP_PLACES_ORDER,
+   PROP_PLACES_CUSTOM_NAMES,
++  PROP_RECENT_PLACES,
++  PROP_COLLAPSED_SHORTCUT_GROUPS,
+   PROP_FILE_SIZE_BINARY
+ };
+ 
+@@ -144,6 +147,8 @@ thunar_shortcuts_model_shortcut_devices (ThunarShortcutsModel *model);
+ static void
+ thunar_shortcuts_model_shortcut_places (ThunarShortcutsModel *model);
+ static void
++thunar_shortcuts_model_shortcut_recent_places (ThunarShortcutsModel *model);
++static void
+ thunar_shortcuts_model_shortcut_network (ThunarShortcutsModel *model);
+ static gboolean
+ thunar_shortcuts_model_get_hidden (ThunarShortcutsModel *model,
+@@ -179,7 +184,29 @@ static void
+ thunar_shortcuts_model_reset_builtin_position (ThunarShortcutsModel *model,
+                                                ThunarShortcut       *shortcut);
+ static gboolean
+-thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model);
++thunar_shortcuts_model_header_hidden (ThunarShortcutsModel *model,
++                                      ThunarShortcutGroup   header_group);
++static const gchar *
++thunar_shortcut_group_collapse_key (ThunarShortcutGroup group);
++static ThunarShortcutGroup
++thunar_shortcut_group_section_mask (ThunarShortcutGroup group);
++static void
++thunar_shortcuts_model_emit_section_changed (ThunarShortcutsModel *model,
++                                             ThunarShortcutGroup   section_mask);
++static gboolean
++thunar_shortcuts_model_is_recent_folder_supported (GFile *location);
++static void
++thunar_shortcuts_model_sync_recent_sort_ids (ThunarShortcutsModel *model);
++static void
++thunar_shortcuts_model_save_recent_places (ThunarShortcutsModel *model);
++static void
++thunar_shortcuts_model_load_recent_folders (ThunarShortcutsModel *model);
++static void
++thunar_shortcuts_model_sync_recent_folders_from_prefs (ThunarShortcutsModel *model);
++static gboolean
++thunar_shortcuts_model_has_other_file_ref (ThunarShortcutsModel *model,
++                                           ThunarFile           *file,
++                                           const ThunarShortcut *exclude);
+ static void
+ thunar_shortcuts_model_add_shortcut (ThunarShortcutsModel *model,
+                                      ThunarShortcut       *shortcut);
+@@ -243,8 +270,13 @@ struct _ThunarShortcutsModel
+   gchar            **hidden_bookmarks;
+   gchar            **places_order;
+   gchar            **places_custom_names;
++  gchar            **recent_places;
++  gchar            **collapsed_groups;
+   gboolean           saving_places_order;
+   gboolean           saving_places_custom_names;
++  gboolean           saving_recent_places;
++  gboolean           saving_collapsed_groups;
++  gboolean           initialized;
+   gboolean           file_size_binary;
+ 
+   ThunarDeviceMonitor *device_monitor;
+@@ -287,6 +319,10 @@ typedef struct
+ 
+ 
+ 
++static ThunarShortcutsModel *default_shortcuts_model = NULL;
++
++
++
+ G_DEFINE_TYPE_WITH_CODE (ThunarShortcutsModel, thunar_shortcuts_model, G_TYPE_OBJECT,
+     G_IMPLEMENT_INTERFACE (GTK_TYPE_TREE_MODEL, thunar_shortcuts_model_tree_model_init)
+     G_IMPLEMENT_INTERFACE (GTK_TYPE_TREE_DRAG_SOURCE, thunar_shortcuts_model_drag_source_init))
+@@ -327,6 +363,22 @@ thunar_shortcuts_model_class_init (ThunarShortcutsModelClass *klass)
+                                                        G_TYPE_STRV,
+                                                        EXO_PARAM_READWRITE));
+ 
++  g_object_class_install_property (gobject_class,
++                                   PROP_RECENT_PLACES,
++                                   g_param_spec_boxed ("recent-places",
++                                                       NULL,
++                                                       NULL,
++                                                       G_TYPE_STRV,
++                                                       EXO_PARAM_READWRITE));
++
++  g_object_class_install_property (gobject_class,
++                                   PROP_COLLAPSED_SHORTCUT_GROUPS,
++                                   g_param_spec_boxed ("collapsed-shortcut-groups",
++                                                       NULL,
++                                                       NULL,
++                                                       G_TYPE_STRV,
++                                                       EXO_PARAM_READWRITE));
++
+   /**
+    * ThunarPropertiesDialog:file_size_binary:
+    *
+@@ -390,6 +442,12 @@ thunar_shortcuts_model_init (ThunarShortcutsModel *model)
+   g_object_bind_property (model->preferences, "places-custom-names",
+                           model, "places-custom-names",
+                           G_BINDING_SYNC_CREATE);
++  g_object_bind_property (model->preferences, "recent-places",
++                          model, "recent-places",
++                          G_BINDING_SYNC_CREATE);
++  g_object_bind_property (model->preferences, "collapsed-shortcut-groups",
++                          model, "collapsed-shortcut-groups",
++                          G_BINDING_SYNC_CREATE);
+ 
+   /* binary file size */
+   g_object_bind_property (model->preferences, "misc-file-size-binary",
+@@ -404,6 +462,12 @@ thunar_shortcuts_model_init (ThunarShortcutsModel *model)
+ 
+   /* add bookmarks */
+   thunar_shortcuts_model_shortcut_places (model);
++
++  /* add recent places */
++  thunar_shortcuts_model_shortcut_recent_places (model);
++
++  thunar_shortcuts_model_header_visibility (model);
++  model->initialized = TRUE;
+ }
+ 
+ 
+@@ -423,17 +487,23 @@ thunar_shortcuts_model_finalize (GObject *object)
+   if (model->bookmarks_idle_id != 0)
+     g_source_remove (model->bookmarks_idle_id);
+ 
+-  /* free all shortcuts */
+-  g_list_foreach (model->shortcuts, (GFunc) (void (*) (void)) thunar_shortcut_free, model);
+-  g_list_free (model->shortcuts);
++  /* free all shortcuts cleanly (unlinking first so shared file checks never see freed nodes) */
++  while (model->shortcuts != NULL)
++    {
++      ThunarShortcut *shortcut = model->shortcuts->data;
++      model->shortcuts = g_list_delete_link (model->shortcuts, model->shortcuts);
++      thunar_shortcut_free (shortcut, model);
++    }
+ 
+   /* disconnect from the preferences */
+   g_object_unref (model->preferences);
+ 
+-  /* free hidden list, places order, and custom names */
++  /* free hidden list, places order, custom names, recent places, and collapsed groups */
+   g_strfreev (model->hidden_bookmarks);
+   g_strfreev (model->places_order);
+   g_strfreev (model->places_custom_names);
++  g_strfreev (model->recent_places);
++  g_strfreev (model->collapsed_groups);
+ 
+   /* detach from the file monitor */
+   if (model->bookmarks_monitor != NULL)
+@@ -476,6 +546,14 @@ thunar_shortcuts_model_get_property (GObject    *object,
+       g_value_set_boxed (value, model->places_custom_names);
+       break;
+ 
++    case PROP_RECENT_PLACES:
++      g_value_set_boxed (value, model->recent_places);
++      break;
++
++    case PROP_COLLAPSED_SHORTCUT_GROUPS:
++      g_value_set_boxed (value, model->collapsed_groups);
++      break;
++
+     case PROP_FILE_SIZE_BINARY:
+       g_value_set_boolean (value, model->file_size_binary);
+       break;
+@@ -513,8 +591,10 @@ thunar_shortcuts_model_set_property (GObject      *object,
+         {
+           shortcut = lp->data;
+ 
+-          /* skip devices and headers*/
++          /* skip devices, headers, and transient recent folders */
+           if (shortcut->device != NULL
++              || (shortcut->group & THUNAR_SHORTCUT_GROUP_HEADER) != 0
++              || shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS
+               || (shortcut->file == NULL && shortcut->location == NULL))
+             continue;
+ 
+@@ -579,6 +659,28 @@ thunar_shortcuts_model_set_property (GObject      *object,
+         }
+       break;
+ 
++    case PROP_RECENT_PLACES:
++      if (model->saving_recent_places)
++        break;
++
++      g_strfreev (model->recent_places);
++      model->recent_places = g_value_dup_boxed (value);
++
++      if (model->initialized)
++        thunar_shortcuts_model_sync_recent_folders_from_prefs (model);
++      break;
++
++    case PROP_COLLAPSED_SHORTCUT_GROUPS:
++      if (model->saving_collapsed_groups)
++        break;
++
++      g_strfreev (model->collapsed_groups);
++      model->collapsed_groups = g_value_dup_boxed (value);
++
++      if (model->initialized)
++        thunar_shortcuts_model_emit_section_changed (model, 0);
++      break;
++
+     case PROP_FILE_SIZE_BINARY:
+       model->file_size_binary = g_value_get_boolean (value);
+       break;
+@@ -657,6 +759,12 @@ thunar_shortcuts_model_get_column_type (GtkTreeModel *tree_model,
+ 
+     case THUNAR_SHORTCUTS_MODEL_COLUMN_HIDDEN:
+       return G_TYPE_BOOLEAN;
++
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON:
++      return G_TYPE_STRING;
++
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED:
++      return G_TYPE_BOOLEAN;
+     }
+ 
+   _thunar_assert_not_reached ();
+@@ -749,7 +857,12 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+ 
+     case THUNAR_SHORTCUTS_MODEL_COLUMN_VISIBLE:
+       g_value_init (value, G_TYPE_BOOLEAN);
+-      g_value_set_boolean (value, !shortcut->hidden);
++      if ((shortcut->group & THUNAR_SHORTCUT_GROUP_HEADER) != 0)
++        g_value_set_boolean (value, !shortcut->hidden);
++      else
++        g_value_set_boolean (value, !shortcut->hidden
++                                    && !thunar_shortcuts_model_is_group_collapsed (THUNAR_SHORTCUTS_MODEL (tree_model),
++                                                                                   shortcut->group));
+       break;
+ 
+     case THUNAR_SHORTCUTS_MODEL_COLUMN_NAME:
+@@ -770,7 +883,16 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+ 
+     case THUNAR_SHORTCUTS_MODEL_COLUMN_TOOLTIP:
+       g_value_init (value, G_TYPE_STRING);
+-      if ((shortcut->group & THUNAR_SHORTCUT_GROUP_DEVICES) != 0)
++      if ((shortcut->group & THUNAR_SHORTCUT_GROUP_HEADER) != 0)
++        {
++          gboolean collapsed = thunar_shortcuts_model_is_group_collapsed (THUNAR_SHORTCUTS_MODEL (tree_model),
++                                                                          shortcut->group);
++          tooltip = g_strdup_printf (collapsed ? _("Expand %s") : _("Collapse %s"),
++                                     shortcut->name != NULL ? shortcut->name : "");
++          g_value_take_string (value, tooltip);
++          break;
++        }
++      else if ((shortcut->group & THUNAR_SHORTCUT_GROUP_DEVICES) != 0)
+         {
+           /* get Unix device path */
+           if (shortcut->device != NULL)
+@@ -939,6 +1061,25 @@ thunar_shortcuts_model_get_value (GtkTreeModel *tree_model,
+       g_value_set_boolean (value, FALSE);
+       break;
+ 
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON:
++      g_value_init (value, G_TYPE_STRING);
++      if ((shortcut->group & THUNAR_SHORTCUT_GROUP_HEADER) != 0)
++        {
++          gboolean collapsed = thunar_shortcuts_model_is_group_collapsed (THUNAR_SHORTCUTS_MODEL (tree_model),
++                                                                          shortcut->group);
++          g_value_set_static_string (value, collapsed ? "pan-end-symbolic" : "pan-down-symbolic");
++        }
++      else
++        {
++          g_value_set_static_string (value, NULL);
++        }
++      break;
++
++    case THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED:
++      g_value_init (value, G_TYPE_BOOLEAN);
++      g_value_set_boolean (value, !shortcut->hidden);
++      break;
++
+     default:
+       _thunar_assert_not_reached ();
+     }
+@@ -1315,22 +1456,36 @@ thunar_shortcuts_model_shortcut_places (ThunarShortcutsModel *model)
+       shortcut->hidden = thunar_shortcuts_model_get_hidden (model, shortcut);
+       thunar_shortcuts_model_add_shortcut (model, shortcut);
+     }
++}
+ 
+-  /* append the recent icon if browsing recent is supported */
++
++
++static void
++thunar_shortcuts_model_shortcut_recent_places (ThunarShortcutsModel *model)
++{
++  ThunarShortcut *shortcut;
++
++  /* add the recent places heading */
++  shortcut = g_slice_new0 (ThunarShortcut);
++  shortcut->group = THUNAR_SHORTCUT_GROUP_RECENT_HEADER;
++  shortcut->name = g_strdup (_("Recent Places"));
++  thunar_shortcuts_model_add_shortcut (model, shortcut);
++
++  /* add Recent Files on top of Recent Places if recent:/// is supported */
+   if (thunar_g_vfs_is_uri_scheme_supported ("recent"))
+     {
+       shortcut = g_slice_new0 (ThunarShortcut);
+-      shortcut->group = THUNAR_SHORTCUT_GROUP_PLACES_RECENT;
+-      shortcut->default_name = g_strdup (_("Recent"));
++      shortcut->group = THUNAR_SHORTCUT_GROUP_RECENT_FILES;
++      shortcut->default_name = g_strdup (_("Recent Files"));
+       shortcut->tooltip = g_strdup (_("Browse recently used files"));
+       shortcut->location = thunar_g_file_new_for_recent ();
+       shortcut->gicon = g_themed_icon_new ("document-open-recent");
+-      shortcut->default_sort_id = 3;
+-      shortcut->name = thunar_shortcuts_model_get_custom_name (model, shortcut);
+-      shortcut->sort_id = thunar_shortcuts_model_compute_place_sort_id (model, shortcut);
+       shortcut->hidden = thunar_shortcuts_model_get_hidden (model, shortcut);
+       thunar_shortcuts_model_add_shortcut (model, shortcut);
+     }
++
++  /* load persisted recently visited folders below Recent Files */
++  thunar_shortcuts_model_load_recent_folders (model);
+ }
+ 
+ 
+@@ -1355,7 +1510,27 @@ thunar_shortcut_group_section_rank (ThunarShortcutGroup group)
+     return 0;
+   if ((group & THUNAR_SHORTCUT_GROUP_PLACES_ITEMS) != 0)
+     return 1;
+-  return (gint) group;
++  if (group == THUNAR_SHORTCUT_GROUP_RECENT_HEADER)
++    return 2;
++  if (group == THUNAR_SHORTCUT_GROUP_RECENT_FILES)
++    return 3;
++  if (group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++    return 4;
++  if (group == THUNAR_SHORTCUT_GROUP_DEVICES_HEADER)
++    return 5;
++  if (group == THUNAR_SHORTCUT_GROUP_DEVICES_FILESYSTEM)
++    return 6;
++  if (group == THUNAR_SHORTCUT_GROUP_DEVICES_VOLUMES)
++    return 7;
++  if (group == THUNAR_SHORTCUT_GROUP_DEVICES_MOUNTS)
++    return 8;
++  if (group == THUNAR_SHORTCUT_GROUP_NETWORK_HEADER)
++    return 9;
++  if (group == THUNAR_SHORTCUT_GROUP_NETWORK_DEFAULT)
++    return 10;
++  if (group == THUNAR_SHORTCUT_GROUP_NETWORK_MOUNTS)
++    return 11;
++  return 12 + (gint) group;
+ }
+ 
+ 
+@@ -1641,7 +1816,8 @@ thunar_shortcuts_model_places_end_index (ThunarShortcutsModel *model)
+   for (lp = model->shortcuts, idx = 0; lp != NULL; lp = lp->next, idx++)
+     {
+       ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
+-      if (shortcut->group == THUNAR_SHORTCUT_GROUP_DEVICES_HEADER)
++      if (shortcut->group != THUNAR_SHORTCUT_GROUP_PLACES_HEADER
++          && (shortcut->group & THUNAR_SHORTCUT_GROUP_PLACES_ITEMS) == 0)
+         return idx;
+     }
+ 
+@@ -1737,7 +1913,8 @@ thunar_shortcuts_model_reset_builtin_position (ThunarShortcutsModel *model,
+ 
+ 
+ static gboolean
+-thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
++thunar_shortcuts_model_header_hidden (ThunarShortcutsModel *model,
++                                      ThunarShortcutGroup   header_group)
+ {
+   GList *lp;
+ 
+@@ -1746,7 +1923,7 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
+   for (lp = model->shortcuts; lp != NULL; lp = lp->next)
+     {
+       ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
+-      if (shortcut->group == THUNAR_SHORTCUT_GROUP_DEVICES_HEADER)
++      if (shortcut->group == header_group)
+         return shortcut->hidden;
+     }
+ 
+@@ -1755,6 +1932,268 @@ thunar_shortcuts_model_devices_header_hidden (ThunarShortcutsModel *model)
+ 
+ 
+ 
++static const gchar *
++thunar_shortcut_group_collapse_key (ThunarShortcutGroup group)
++{
++  if ((group & THUNAR_SHORTCUT_GROUP_PLACES) != 0)
++    return "places";
++  if ((group & THUNAR_SHORTCUT_GROUP_RECENT_PLACES) != 0)
++    return "recent-places";
++  if ((group & THUNAR_SHORTCUT_GROUP_DEVICES) != 0)
++    return "devices";
++  if ((group & THUNAR_SHORTCUT_GROUP_NETWORK) != 0)
++    return "network";
++  return NULL;
++}
++
++
++
++static ThunarShortcutGroup
++thunar_shortcut_group_section_mask (ThunarShortcutGroup group)
++{
++  if ((group & THUNAR_SHORTCUT_GROUP_PLACES) != 0)
++    return THUNAR_SHORTCUT_GROUP_PLACES;
++  if ((group & THUNAR_SHORTCUT_GROUP_RECENT_PLACES) != 0)
++    return THUNAR_SHORTCUT_GROUP_RECENT_PLACES;
++  if ((group & THUNAR_SHORTCUT_GROUP_DEVICES) != 0)
++    return THUNAR_SHORTCUT_GROUP_DEVICES;
++  if ((group & THUNAR_SHORTCUT_GROUP_NETWORK) != 0)
++    return THUNAR_SHORTCUT_GROUP_NETWORK;
++  return 0;
++}
++
++
++
++static void
++thunar_shortcuts_model_emit_section_changed (ThunarShortcutsModel *model,
++                                             ThunarShortcutGroup   section_mask)
++{
++  GList       *lp;
++  gint         idx;
++  GtkTreeIter  iter;
++  GtkTreePath *path;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  for (lp = model->shortcuts, idx = 0; lp != NULL; lp = lp->next, idx++)
++    {
++      ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
++      if (section_mask != 0 && (shortcut->group & section_mask) == 0)
++        continue;
++
++      GTK_TREE_ITER_INIT (iter, model->stamp, lp);
++      path = gtk_tree_path_new_from_indices (idx, -1);
++      gtk_tree_model_row_changed (GTK_TREE_MODEL (model), path, &iter);
++      gtk_tree_path_free (path);
++    }
++}
++
++
++
++static gboolean
++thunar_shortcuts_model_is_recent_folder_supported (GFile *location)
++{
++  if (location == NULL)
++    return FALSE;
++
++  if (g_file_has_uri_scheme (location, "recent")
++      || g_file_has_uri_scheme (location, "trash")
++      || g_file_has_uri_scheme (location, "computer")
++      || g_file_has_uri_scheme (location, "network")
++      || g_file_has_uri_scheme (location, "search")
++      || g_file_has_uri_scheme (location, "burn"))
++    return FALSE;
++
++  return TRUE;
++}
++
++
++
++static void
++thunar_shortcuts_model_sync_recent_sort_ids (ThunarShortcutsModel *model)
++{
++  GList          *lp;
++  ThunarShortcut *shortcut;
++  gint            pos = 0;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      shortcut = THUNAR_SHORTCUT (lp->data);
++      if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        shortcut->sort_id = pos++;
++    }
++}
++
++
++
++static void
++thunar_shortcuts_model_save_recent_places (ThunarShortcutsModel *model)
++{
++  GPtrArray      *uris;
++  GList          *lp;
++  ThunarShortcut *shortcut;
++  gchar          *uri;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  uris = g_ptr_array_new_with_free_func (g_free);
++
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      shortcut = THUNAR_SHORTCUT (lp->data);
++      if (shortcut->group != THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        continue;
++
++      uri = thunar_shortcut_dup_uri (shortcut);
++      if (uri != NULL)
++        g_ptr_array_add (uris, uri);
++    }
++
++  g_ptr_array_add (uris, NULL);
++
++  g_strfreev (model->recent_places);
++  if (uris->len > 1)
++    model->recent_places = g_strdupv ((gchar **) uris->pdata);
++  else
++    model->recent_places = NULL;
++  g_ptr_array_unref (uris);
++
++  model->saving_recent_places = TRUE;
++  g_object_set (G_OBJECT (model->preferences), "recent-places", model->recent_places, NULL);
++  model->saving_recent_places = FALSE;
++}
++
++
++
++static void
++thunar_shortcuts_model_load_recent_folders (ThunarShortcutsModel *model)
++{
++  guint      n;
++  gint       count = 0;
++  GPtrArray *seen;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  if (model->recent_places == NULL)
++    return;
++
++  seen = g_ptr_array_new_with_free_func (g_object_unref);
++
++  for (n = 0; model->recent_places[n] != NULL && count < THUNAR_SHORTCUTS_MODEL_MAX_RECENT_PLACES; n++)
++    {
++      const gchar    *uri = model->recent_places[n];
++      GFile          *location;
++      ThunarFile     *file = NULL;
++      ThunarShortcut *shortcut;
++      gboolean        duplicate = FALSE;
++      guint           k;
++
++      if (*uri == '\0')
++        continue;
++
++      location = g_file_new_for_uri (uri);
++      if (!thunar_shortcuts_model_is_recent_folder_supported (location))
++        {
++          g_object_unref (location);
++          continue;
++        }
++
++      for (k = 0; k < seen->len; k++)
++        {
++          if (g_file_equal (G_FILE (seen->pdata[k]), location))
++            {
++              duplicate = TRUE;
++              break;
++            }
++        }
++      if (duplicate)
++        {
++          g_object_unref (location);
++          continue;
++        }
++
++      if (g_file_has_uri_scheme (location, "file"))
++        {
++          if (g_file_query_file_type (location, G_FILE_QUERY_INFO_NONE, NULL) != G_FILE_TYPE_DIRECTORY)
++            {
++              g_object_unref (location);
++              continue;
++            }
++
++          file = thunar_file_get (location, NULL);
++          if (file == NULL)
++            {
++              g_object_unref (location);
++              continue;
++            }
++        }
++
++      g_ptr_array_add (seen, g_object_ref (location));
++
++      shortcut = g_slice_new0 (ThunarShortcut);
++      shortcut->group = THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS;
++      shortcut->location = location;
++      if (file != NULL)
++        shortcut->file = file;
++      else
++        shortcut->gicon = g_themed_icon_new ("folder-remote");
++      shortcut->sort_id = count++;
++      shortcut->hidden = FALSE;
++
++      thunar_shortcuts_model_add_shortcut (model, shortcut);
++    }
++
++  g_ptr_array_unref (seen);
++}
++
++
++
++static void
++thunar_shortcuts_model_sync_recent_folders_from_prefs (ThunarShortcutsModel *model)
++{
++  GList *lp;
++  GList *existing = NULL;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
++      if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        existing = g_list_prepend (existing, shortcut);
++    }
++
++  for (lp = existing; lp != NULL; lp = lp->next)
++    thunar_shortcuts_model_remove_shortcut (THUNAR_SHORTCUT (lp->data), model);
++  g_list_free (existing);
++
++  thunar_shortcuts_model_load_recent_folders (model);
++  thunar_shortcuts_model_header_visibility (model);
++}
++
++
++
++static gboolean
++thunar_shortcuts_model_has_other_file_ref (ThunarShortcutsModel *model,
++                                           ThunarFile           *file,
++                                           const ThunarShortcut *exclude)
++{
++  GList *lp;
++
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      ThunarShortcut *item = THUNAR_SHORTCUT (lp->data);
++      if (item != exclude && item->file == file)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
+ static gboolean
+ thunar_shortcuts_model_get_hidden (ThunarShortcutsModel *model,
+                                    ThunarShortcut       *shortcut)
+@@ -1835,9 +2274,16 @@ thunar_shortcuts_model_add_shortcut_with_path (ThunarShortcutsModel *model,
+       /* enable monitoring for the file */
+       thunar_file_watch (shortcut->file);
+ 
+-      /* subscribe to relevant signals */
+-      g_signal_connect (G_OBJECT (shortcut->file), "destroy", G_CALLBACK (thunar_shortcuts_model_file_destroyed), model);
+-      g_signal_connect (G_OBJECT (shortcut->file), "changed", G_CALLBACK (thunar_shortcuts_model_file_changed), model);
++      /* subscribe to relevant signals once per (file, model) pair */
++      if (g_signal_handler_find (G_OBJECT (shortcut->file),
++                                 G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
++                                 0, 0, NULL,
++                                 G_CALLBACK (thunar_shortcuts_model_file_destroyed),
++                                 model) == 0)
++        {
++          g_signal_connect (G_OBJECT (shortcut->file), "destroy", G_CALLBACK (thunar_shortcuts_model_file_destroyed), model);
++          g_signal_connect (G_OBJECT (shortcut->file), "changed", G_CALLBACK (thunar_shortcuts_model_file_changed), model);
++        }
+     }
+ 
+   if (path == NULL)
+@@ -2314,25 +2760,34 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
+ {
+   GtkTreeIter  iter;
+   GList       *lp;
++  GList       *recent_to_remove = NULL;
+   gint         idx;
+   GtkTreePath *path;
++  GFile       *gfile;
+ 
+-  /* find the shortcut */
++  gfile = g_object_ref (thunar_file_get_file (file));
++  g_signal_handlers_disconnect_by_data (file, model);
++
++  /* update all shortcuts referencing this file */
+   for (lp = model->shortcuts, idx = 0; lp != NULL; lp = lp->next, idx++)
+     {
+       ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
+       if (shortcut->file == file)
+         {
+-          /* Disconnect from relevant signals */
+           thunar_file_unwatch (file);
+-          g_signal_handlers_disconnect_by_data (shortcut->file, model);
+           g_object_unref (shortcut->file);
+           shortcut->file = NULL;
+ 
++          if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++            {
++              recent_to_remove = g_list_prepend (recent_to_remove, shortcut);
++              continue;
++            }
++
+           /* remove the thunar file from the list and set the g_file instead */
+           if (shortcut->location == NULL)
+             {
+-              shortcut->location = g_object_ref (thunar_file_get_file (file)) ;
++              shortcut->location = g_object_ref (gfile);
+             }
+ 
+           if (shortcut->gicon == NULL)
+@@ -2350,10 +2805,19 @@ thunar_shortcuts_model_file_destroyed (ThunarFile           *file,
+           path = gtk_tree_path_new_from_indices (idx, -1);
+           gtk_tree_model_row_changed (GTK_TREE_MODEL (model), path, &iter);
+           gtk_tree_path_free (path);
+-
+-          break;
+         }
+     }
++
++  g_object_unref (gfile);
++
++  if (recent_to_remove != NULL)
++    {
++      for (lp = recent_to_remove; lp != NULL; lp = lp->next)
++        thunar_shortcuts_model_remove_shortcut (THUNAR_SHORTCUT (lp->data), model);
++      g_list_free (recent_to_remove);
++      thunar_shortcuts_model_sync_recent_sort_ids (model);
++      thunar_shortcuts_model_save_recent_places (model);
++    }
+ }
+ 
+ 
+@@ -2366,6 +2830,9 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+   GList       *lp;
+   gint         idx;
+   GtkTreePath *path;
++  gboolean     save_bookmarks = FALSE;
++  gboolean     save_places_order = FALSE;
++  gboolean     save_recent = FALSE;
+ 
+   _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
+   _thunar_return_if_fail (THUNAR_IS_FILE (file));
+@@ -2387,6 +2854,7 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+             {
+               g_object_unref (shortcut->location);
+               shortcut->location = g_object_ref (g_file);
++              g_clear_pointer (&shortcut->tooltip, g_free);
+             }
+ 
+           /* generate an iterator for the path */
+@@ -2397,16 +2865,26 @@ thunar_shortcuts_model_file_changed (ThunarFile           *file,
+           gtk_tree_model_row_changed (GTK_TREE_MODEL (model), path, &iter);
+           gtk_tree_path_free (path);
+ 
+-          /* If the changed shortcut is a bookmark, save the changes */
++          /* If the changed shortcut is a bookmark or recent folder, save the changes */
+           if (shortcut->group == THUNAR_SHORTCUT_GROUP_PLACES_BOOKMARKS)
+             {
+-              thunar_shortcuts_model_save_bookmarks (model);
++              save_bookmarks = TRUE;
+               if (model->places_order != NULL)
+-                thunar_shortcuts_model_save_places_order (model);
++                save_places_order = TRUE;
++            }
++          else if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++            {
++              save_recent = TRUE;
+             }
+         }
+-      break;
+     }
++
++  if (save_bookmarks)
++    thunar_shortcuts_model_save_bookmarks (model);
++  if (save_places_order)
++    thunar_shortcuts_model_save_places_order (model);
++  if (save_recent)
++    thunar_shortcuts_model_save_recent_places (model);
+ }
+ 
+ 
+@@ -2417,11 +2895,14 @@ thunar_shortcut_free (ThunarShortcut       *shortcut,
+ {
+   if (G_LIKELY (shortcut->file != NULL))
+     {
+-      /* disable monitoring for the file */
+-      thunar_file_unwatch (shortcut->file);
+-      g_signal_handlers_disconnect_by_data (shortcut->file, model);
+-      g_object_unref (shortcut->file);
++      ThunarFile *file = shortcut->file;
++
+       shortcut->file = NULL;
++      /* disable monitoring for the file */
++      thunar_file_unwatch (file);
++      if (!thunar_shortcuts_model_has_other_file_ref (model, file, shortcut))
++        g_signal_handlers_disconnect_by_data (file, model);
++      g_object_unref (file);
+     }
+ 
+   if (G_LIKELY (shortcut->device != NULL))
+@@ -2506,19 +2987,17 @@ thunar_shortcuts_model_busy_timeout_destroyed (gpointer data)
+ ThunarShortcutsModel *
+ thunar_shortcuts_model_get_default (void)
+ {
+-  static ThunarShortcutsModel *model = NULL;
+-
+-  if (G_UNLIKELY (model == NULL))
++  if (G_UNLIKELY (default_shortcuts_model == NULL))
+     {
+-      model = g_object_new (THUNAR_TYPE_SHORTCUTS_MODEL, NULL);
+-      g_object_add_weak_pointer (G_OBJECT (model), (gpointer) &model);
++      default_shortcuts_model = g_object_new (THUNAR_TYPE_SHORTCUTS_MODEL, NULL);
++      g_object_add_weak_pointer (G_OBJECT (default_shortcuts_model), (gpointer) &default_shortcuts_model);
+     }
+   else
+     {
+-      g_object_ref (G_OBJECT (model));
++      g_object_ref (G_OBJECT (default_shortcuts_model));
+     }
+ 
+-  return model;
++  return default_shortcuts_model;
+ }
+ 
+ 
+@@ -2595,7 +3074,9 @@ thunar_shortcuts_model_iter_for_file (ThunarShortcutsModel *model,
+     {
+       shortcut = lp->data;
+ 
+-      if (shortcut->hidden)
++      if (shortcut->hidden
++          || (shortcut->group & THUNAR_SHORTCUT_GROUP_HEADER) != 0
++          || thunar_shortcuts_model_is_group_collapsed (model, shortcut->group))
+         continue;
+ 
+       /* check if we have a location that matches */
+@@ -2664,16 +3145,21 @@ thunar_shortcuts_model_drop_possible (ThunarShortcutsModel *model,
+   if (G_LIKELY (shortcut == NULL))
+     return FALSE;
+ 
+-  /* allow dropping before any Places item (built-in defaults and user bookmarks alike) */
++  /* allow dropping before any visible Places item (when Places is expanded) */
+   if ((shortcut->group & THUNAR_SHORTCUT_GROUP_PLACES_ITEMS) != 0)
++    return !thunar_shortcuts_model_is_group_collapsed (model, THUNAR_SHORTCUT_GROUP_PLACES);
++
++  /* allow dropping at the end of Places (before the first visible non-Places header) */
++  if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_HEADER)
+     return TRUE;
+ 
+-  /* allow dropping at the end of Places (before Devices header, or before Network header if Devices is hidden) */
+-  if (shortcut->group == THUNAR_SHORTCUT_GROUP_DEVICES_HEADER)
++  if (shortcut->group == THUNAR_SHORTCUT_GROUP_DEVICES_HEADER
++      && thunar_shortcuts_model_header_hidden (model, THUNAR_SHORTCUT_GROUP_RECENT_HEADER))
+     return TRUE;
+ 
+   if (shortcut->group == THUNAR_SHORTCUT_GROUP_NETWORK_HEADER
+-      && thunar_shortcuts_model_devices_header_hidden (model))
++      && thunar_shortcuts_model_header_hidden (model, THUNAR_SHORTCUT_GROUP_RECENT_HEADER)
++      && thunar_shortcuts_model_header_hidden (model, THUNAR_SHORTCUT_GROUP_DEVICES_HEADER))
+     return TRUE;
+ 
+   return FALSE;
+@@ -3130,3 +3616,338 @@ thunar_shortcuts_model_set_hidden (ThunarShortcutsModel *model,
+   /* header visibility */
+   thunar_shortcuts_model_header_visibility (model);
+ }
++
++
++
++gboolean
++thunar_shortcuts_model_has_place (ThunarShortcutsModel *model,
++                                  GFile                *file)
++{
++  ThunarShortcut *shortcut;
++
++  _thunar_return_val_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model), FALSE);
++  _thunar_return_val_if_fail (G_IS_FILE (file), FALSE);
++
++  shortcut = thunar_shortcuts_model_find_place_by_location (model, file, NULL);
++  return (shortcut != NULL && !shortcut->hidden);
++}
++
++
++
++void
++thunar_shortcuts_model_record_recent_folder (ThunarShortcutsModel *model,
++                                             ThunarFile           *file)
++{
++  GFile          *location;
++  GList          *lp;
++  GList          *first_recent_node = NULL;
++  GList          *existing_node = NULL;
++  gint            first_recent_idx = -1;
++  gint            existing_idx = -1;
++  gint            idx;
++  gint            recent_count = 0;
++  GList          *to_trim = NULL;
++  ThunarShortcut *shortcut;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++  _thunar_return_if_fail (THUNAR_IS_FILE (file));
++
++  if (!thunar_file_is_directory (file))
++    return;
++
++  location = thunar_file_get_file (file);
++  if (!thunar_shortcuts_model_is_recent_folder_supported (location))
++    return;
++
++  if (g_file_has_uri_scheme (location, "file") && !thunar_file_exists (file))
++    return;
++
++  for (lp = model->shortcuts, idx = 0; lp != NULL; lp = lp->next, idx++)
++    {
++      ThunarShortcut *item = THUNAR_SHORTCUT (lp->data);
++
++      if (item->group != THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        continue;
++
++      if (first_recent_node == NULL)
++        {
++          first_recent_node = lp;
++          first_recent_idx = idx;
++        }
++
++      if ((item->file != NULL && g_file_equal (thunar_file_get_file (item->file), location))
++          || (item->location != NULL && g_file_equal (item->location, location)))
++        {
++          existing_node = lp;
++          existing_idx = idx;
++        }
++    }
++
++  if (existing_node != NULL)
++    {
++      if (existing_node == first_recent_node)
++        {
++          /* Already at top of Recent Places; ensure prefs contain it */
++          gchar *uri = g_file_get_uri (location);
++          gboolean matches_pref = (model->recent_places != NULL
++                                   && model->recent_places[0] != NULL
++                                   && g_strcmp0 (model->recent_places[0], uri) == 0);
++          g_free (uri);
++          if (matches_pref)
++            return;
++        }
++      else
++        {
++          gint         n_shortcuts = g_list_length (model->shortcuts);
++          gint        *order = g_newa (gint, n_shortcuts);
++          GtkTreePath *path;
++          GList       *sibling;
++          gint         i;
++
++          for (i = 0; i < n_shortcuts; i++)
++            order[i] = i;
++          order[first_recent_idx] = existing_idx;
++          for (i = first_recent_idx + 1; i <= existing_idx; i++)
++            order[i] = i - 1;
++
++          model->shortcuts = g_list_remove_link (model->shortcuts, existing_node);
++          sibling = g_list_nth (model->shortcuts, first_recent_idx);
++          model->shortcuts = g_list_insert_before_link (model->shortcuts, sibling, existing_node);
++
++          path = gtk_tree_path_new ();
++          gtk_tree_model_rows_reordered (GTK_TREE_MODEL (model), path, NULL, order);
++          gtk_tree_path_free (path);
++        }
++
++      thunar_shortcuts_model_sync_recent_sort_ids (model);
++      thunar_shortcuts_model_save_recent_places (model);
++      return;
++    }
++
++  /* Push existing recent folders down by 1 so the new one sorts to index 0 */
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      ThunarShortcut *item = THUNAR_SHORTCUT (lp->data);
++      if (item->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        item->sort_id++;
++    }
++
++  shortcut = g_slice_new0 (ThunarShortcut);
++  shortcut->group = THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS;
++  shortcut->location = g_object_ref (location);
++  if (thunar_shortcuts_model_local_file (location))
++    shortcut->file = g_object_ref (file);
++  else
++    shortcut->gicon = g_themed_icon_new ("folder-remote");
++  shortcut->sort_id = 0;
++  shortcut->hidden = FALSE;
++
++  thunar_shortcuts_model_add_shortcut (model, shortcut);
++
++  /* Trim excess entries beyond THUNAR_SHORTCUTS_MODEL_MAX_RECENT_PLACES */
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      ThunarShortcut *item = THUNAR_SHORTCUT (lp->data);
++      if (item->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        {
++          recent_count++;
++          if (recent_count > THUNAR_SHORTCUTS_MODEL_MAX_RECENT_PLACES)
++            to_trim = g_list_prepend (to_trim, item);
++        }
++    }
++  for (lp = to_trim; lp != NULL; lp = lp->next)
++    thunar_shortcuts_model_remove_shortcut (THUNAR_SHORTCUT (lp->data), model);
++  g_list_free (to_trim);
++
++  thunar_shortcuts_model_sync_recent_sort_ids (model);
++  thunar_shortcuts_model_header_visibility (model);
++  thunar_shortcuts_model_save_recent_places (model);
++}
++
++
++
++void
++thunar_shortcuts_model_record_recent_folder_default (ThunarFile *file)
++{
++  ThunarPreferences *preferences;
++  GFile             *location;
++  gchar             *uri;
++  gchar            **existing = NULL;
++  GPtrArray         *updated;
++  guint              n;
++
++  _thunar_return_if_fail (THUNAR_IS_FILE (file));
++
++  if (default_shortcuts_model != NULL)
++    {
++      thunar_shortcuts_model_record_recent_folder (default_shortcuts_model, file);
++      return;
++    }
++
++  if (!thunar_file_is_directory (file))
++    return;
++
++  location = thunar_file_get_file (file);
++  if (!thunar_shortcuts_model_is_recent_folder_supported (location))
++    return;
++
++  if (g_file_has_uri_scheme (location, "file") && !thunar_file_exists (file))
++    return;
++
++  uri = g_file_get_uri (location);
++  if (uri == NULL)
++    return;
++
++  preferences = thunar_preferences_get ();
++  g_object_get (G_OBJECT (preferences), "recent-places", &existing, NULL);
++
++  if (existing != NULL && existing[0] != NULL && g_strcmp0 (existing[0], uri) == 0)
++    {
++      g_strfreev (existing);
++      g_free (uri);
++      g_object_unref (preferences);
++      return;
++    }
++
++  updated = g_ptr_array_new_with_free_func (g_free);
++  g_ptr_array_add (updated, uri);
++
++  if (existing != NULL)
++    {
++      for (n = 0; existing[n] != NULL && updated->len < THUNAR_SHORTCUTS_MODEL_MAX_RECENT_PLACES; n++)
++        {
++          if (g_strcmp0 (existing[n], uri) != 0)
++            g_ptr_array_add (updated, g_strdup (existing[n]));
++        }
++      g_strfreev (existing);
++    }
++
++  g_ptr_array_add (updated, NULL);
++  g_object_set (G_OBJECT (preferences), "recent-places", (gchar **) updated->pdata, NULL);
++  g_ptr_array_unref (updated);
++  g_object_unref (preferences);
++}
++
++
++
++void
++thunar_shortcuts_model_remove_recent (ThunarShortcutsModel *model,
++                                      GtkTreePath          *path)
++{
++  ThunarShortcut *shortcut;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++  _thunar_return_if_fail (gtk_tree_path_get_depth (path) > 0);
++  _thunar_return_if_fail (gtk_tree_path_get_indices (path)[0] >= 0);
++  _thunar_return_if_fail (gtk_tree_path_get_indices (path)[0] < (gint) g_list_length (model->shortcuts));
++
++  shortcut = g_list_nth_data (model->shortcuts, gtk_tree_path_get_indices (path)[0]);
++  if (shortcut == NULL || shortcut->group != THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++    return;
++
++  thunar_shortcuts_model_remove_shortcut (shortcut, model);
++  thunar_shortcuts_model_sync_recent_sort_ids (model);
++  thunar_shortcuts_model_save_recent_places (model);
++}
++
++
++
++void
++thunar_shortcuts_model_clear_recent (ThunarShortcutsModel *model)
++{
++  GList *lp;
++  GList *to_remove = NULL;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  for (lp = model->shortcuts; lp != NULL; lp = lp->next)
++    {
++      ThunarShortcut *shortcut = THUNAR_SHORTCUT (lp->data);
++      if (shortcut->group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        to_remove = g_list_prepend (to_remove, shortcut);
++    }
++
++  for (lp = to_remove; lp != NULL; lp = lp->next)
++    thunar_shortcuts_model_remove_shortcut (THUNAR_SHORTCUT (lp->data), model);
++  g_list_free (to_remove);
++
++  thunar_shortcuts_model_save_recent_places (model);
++}
++
++
++
++gboolean
++thunar_shortcuts_model_is_group_collapsed (ThunarShortcutsModel *model,
++                                           ThunarShortcutGroup   group)
++{
++  const gchar *key;
++  guint        n;
++
++  _thunar_return_val_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model), FALSE);
++
++  if (model->collapsed_groups == NULL)
++    return FALSE;
++
++  key = thunar_shortcut_group_collapse_key (group);
++  if (key == NULL)
++    return FALSE;
++
++  for (n = 0; model->collapsed_groups[n] != NULL; n++)
++    {
++      if (g_strcmp0 (model->collapsed_groups[n], key) == 0)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
++void
++thunar_shortcuts_model_toggle_group_collapsed (ThunarShortcutsModel *model,
++                                               ThunarShortcutGroup   group)
++{
++  const gchar        *key;
++  ThunarShortcutGroup mask;
++  GPtrArray          *updated;
++  gboolean            was_collapsed = FALSE;
++  guint               n;
++
++  _thunar_return_if_fail (THUNAR_IS_SHORTCUTS_MODEL (model));
++
++  key = thunar_shortcut_group_collapse_key (group);
++  mask = thunar_shortcut_group_section_mask (group);
++  if (key == NULL || mask == 0)
++    return;
++
++  updated = g_ptr_array_new_with_free_func (g_free);
++
++  if (model->collapsed_groups != NULL)
++    {
++      for (n = 0; model->collapsed_groups[n] != NULL; n++)
++        {
++          if (g_strcmp0 (model->collapsed_groups[n], key) == 0)
++            was_collapsed = TRUE;
++          else
++            g_ptr_array_add (updated, g_strdup (model->collapsed_groups[n]));
++        }
++    }
++
++  if (!was_collapsed)
++    g_ptr_array_add (updated, g_strdup (key));
++
++  g_ptr_array_add (updated, NULL);
++
++  g_strfreev (model->collapsed_groups);
++  if (updated->len > 1)
++    model->collapsed_groups = g_strdupv ((gchar **) updated->pdata);
++  else
++    model->collapsed_groups = NULL;
++  g_ptr_array_unref (updated);
++
++  model->saving_collapsed_groups = TRUE;
++  g_object_set (G_OBJECT (model->preferences), "collapsed-shortcut-groups", model->collapsed_groups, NULL);
++  model->saving_collapsed_groups = FALSE;
++
++  thunar_shortcuts_model_emit_section_changed (model, mask);
++}
+diff --git a/thunar/thunar-shortcuts-model.h b/thunar/thunar-shortcuts-model.h
+index 6cb278f..b7f5bb0 100644
+--- a/thunar/thunar-shortcuts-model.h
++++ b/thunar/thunar-shortcuts-model.h
+@@ -53,6 +53,8 @@ typedef enum
+   THUNAR_SHORTCUTS_MODEL_COLUMN_BUSY,
+   THUNAR_SHORTCUTS_MODEL_COLUMN_BUSY_PULSE,
+   THUNAR_SHORTCUTS_MODEL_COLUMN_HIDDEN,
++  THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON,
++  THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED,
+   THUNAR_SHORTCUTS_MODEL_N_COLUMNS,
+ } ThunarShortcutsModelColumn;
+ 
+@@ -62,17 +64,21 @@ typedef enum
+                                        | THUNAR_SHORTCUT_GROUP_DEVICES_MOUNTS)
+ #define THUNAR_SHORTCUT_GROUP_PLACES_BUILTINS (THUNAR_SHORTCUT_GROUP_PLACES_COMPUTER \
+                                                | THUNAR_SHORTCUT_GROUP_PLACES_DEFAULT \
+-                                               | THUNAR_SHORTCUT_GROUP_PLACES_RECENT \
+                                                | THUNAR_SHORTCUT_GROUP_PLACES_TRASH)
+ #define THUNAR_SHORTCUT_GROUP_PLACES_ITEMS (THUNAR_SHORTCUT_GROUP_PLACES_BUILTINS \
+                                             | THUNAR_SHORTCUT_GROUP_PLACES_BOOKMARKS)
+ #define THUNAR_SHORTCUT_GROUP_PLACES (THUNAR_SHORTCUT_GROUP_PLACES_HEADER \
+                                       | THUNAR_SHORTCUT_GROUP_PLACES_ITEMS)
++#define THUNAR_SHORTCUT_GROUP_RECENT_ITEMS (THUNAR_SHORTCUT_GROUP_RECENT_FILES \
++                                            | THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++#define THUNAR_SHORTCUT_GROUP_RECENT_PLACES (THUNAR_SHORTCUT_GROUP_RECENT_HEADER \
++                                             | THUNAR_SHORTCUT_GROUP_RECENT_ITEMS)
+ #define THUNAR_SHORTCUT_GROUP_NETWORK (THUNAR_SHORTCUT_GROUP_NETWORK_HEADER \
+                                        | THUNAR_SHORTCUT_GROUP_NETWORK_DEFAULT \
+                                        | THUNAR_SHORTCUT_GROUP_NETWORK_MOUNTS)
+ #define THUNAR_SHORTCUT_GROUP_HEADER (THUNAR_SHORTCUT_GROUP_DEVICES_HEADER \
+                                       | THUNAR_SHORTCUT_GROUP_PLACES_HEADER \
++                                      | THUNAR_SHORTCUT_GROUP_RECENT_HEADER \
+                                       | THUNAR_SHORTCUT_GROUP_NETWORK_HEADER)
+ 
+ enum _ThunarShortcutGroup
+@@ -81,7 +87,7 @@ enum _ThunarShortcutGroup
+   THUNAR_SHORTCUT_GROUP_PLACES_HEADER = (1 << 0),    /* places header */
+   THUNAR_SHORTCUT_GROUP_PLACES_COMPUTER = (1 << 1),  /* computer */
+   THUNAR_SHORTCUT_GROUP_PLACES_DEFAULT = (1 << 2),   /* home and desktop */
+-  THUNAR_SHORTCUT_GROUP_PLACES_RECENT = (1 << 3),    /* recent */
++  THUNAR_SHORTCUT_GROUP_PLACES_RECENT = (1 << 3),    /* reserved legacy bit */
+   THUNAR_SHORTCUT_GROUP_PLACES_TRASH = (1 << 4),     /* trash */
+   THUNAR_SHORTCUT_GROUP_PLACES_BOOKMARKS = (1 << 5), /* gtk-bookmarks */
+ 
+@@ -95,6 +101,11 @@ enum _ThunarShortcutGroup
+   THUNAR_SHORTCUT_GROUP_NETWORK_HEADER = (1 << 10),  /* network header */
+   THUNAR_SHORTCUT_GROUP_NETWORK_DEFAULT = (1 << 11), /* browse network */
+   THUNAR_SHORTCUT_GROUP_NETWORK_MOUNTS = (1 << 12),  /* remote ThunarDevices */
++
++  /* THUNAR_SHORTCUT_GROUP_RECENT_PLACES */
++  THUNAR_SHORTCUT_GROUP_RECENT_HEADER = (1 << 13),  /* recent places header */
++  THUNAR_SHORTCUT_GROUP_RECENT_FILES = (1 << 14),   /* recent:/// files view */
++  THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS = (1 << 15), /* recently visited folders */
+ };
+ 
+ 
+@@ -141,6 +152,25 @@ void
+ thunar_shortcuts_model_set_hidden (ThunarShortcutsModel *model,
+                                    GtkTreePath          *path,
+                                    gboolean              hidden);
++gboolean
++thunar_shortcuts_model_has_place (ThunarShortcutsModel *model,
++                                  GFile                *file);
++void
++thunar_shortcuts_model_record_recent_folder (ThunarShortcutsModel *model,
++                                             ThunarFile           *file);
++void
++thunar_shortcuts_model_record_recent_folder_default (ThunarFile *file);
++void
++thunar_shortcuts_model_remove_recent (ThunarShortcutsModel *model,
++                                      GtkTreePath          *path);
++void
++thunar_shortcuts_model_clear_recent (ThunarShortcutsModel *model);
++gboolean
++thunar_shortcuts_model_is_group_collapsed (ThunarShortcutsModel *model,
++                                           ThunarShortcutGroup   group);
++void
++thunar_shortcuts_model_toggle_group_collapsed (ThunarShortcutsModel *model,
++                                               ThunarShortcutGroup   group);
+ 
+ G_END_DECLS;
+ 
+diff --git a/thunar/thunar-shortcuts-view.c b/thunar/thunar-shortcuts-view.c
+index 15762d1..87df800 100644
+--- a/thunar/thunar-shortcuts-view.c
++++ b/thunar/thunar-shortcuts-view.c
+@@ -151,6 +151,15 @@ static gboolean
+ thunar_shortcuts_view_remove_activated (ThunarShortcutsView *view,
+                                         GtkWidget           *item);
+ static void
++thunar_shortcuts_view_add_recent_to_places_activated (GtkTreeModel *model,
++                                                      GtkWidget    *item);
++static void
++thunar_shortcuts_view_remove_recent_activated (GtkTreeModel *model,
++                                               GtkWidget    *item);
++static void
++thunar_shortcuts_view_clear_recent_activated (ThunarShortcutsModel *model,
++                                              GtkWidget            *item);
++static void
+ thunar_shortcuts_view_editing_canceled (GtkCellRenderer     *renderer,
+                                         ThunarShortcutsView *view);
+ static gboolean
+@@ -208,6 +217,7 @@ struct _ThunarShortcutsView
+ 
+   ThunarPreferences *preferences;
+   GtkCellRenderer   *icon_renderer;
++  GtkCellRenderer   *text_renderer;
+   GtkCellRenderer   *padding_renderer;
+   GtkTreeViewColumn *column;
+   gboolean           padding_enabled;
+@@ -218,8 +228,9 @@ struct _ThunarShortcutsView
+    * button-press-event handler if the associated
+    * button-release-event should activate.
+    */
+-  gint  pressed_button;
+-  guint pressed_eject_button : 1;
++  gint                pressed_button;
++  guint               pressed_eject_button : 1;
++  ThunarShortcutGroup pressed_header_group;
+ 
+   /* drop site support */
+   guint  drop_data_ready : 1; /* whether the drop data was received already */
+@@ -353,14 +364,26 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
+   view->queue_resize_signal_id = g_signal_connect_swapped (G_OBJECT (view->preferences), "notify::shortcuts-icon-size",
+                                                            G_CALLBACK (gtk_tree_view_column_queue_resize), column);
+ 
+-  /* header */
++  /* header disclosure triangle (left of category name) */
++  renderer = g_object_new (GTK_TYPE_CELL_RENDERER_PIXBUF,
++                           "stock-size", GTK_ICON_SIZE_MENU,
++                           "xpad", 2,
++                           "ypad", 4,
++                           NULL);
++  gtk_tree_view_column_pack_start (column, renderer, FALSE);
++  gtk_tree_view_column_set_attributes (column, renderer,
++                                       "icon-name", THUNAR_SHORTCUTS_MODEL_COLUMN_HEADER_ICON,
++                                       "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER,
++                                       NULL);
++
++  /* header label */
+   renderer = g_object_new (GTK_TYPE_CELL_RENDERER_TEXT,
+                            "weight", PANGO_WEIGHT_BOLD,
+-                           "xpad", 6,
++                           "xpad", 2,
+                            "ypad", 4,
+                            "ellipsize", PANGO_ELLIPSIZE_END,
+                            NULL);
+-  gtk_tree_view_column_pack_end (column, renderer, FALSE);
++  gtk_tree_view_column_pack_start (column, renderer, TRUE);
+   gtk_tree_view_column_set_attributes (column, renderer,
+                                        "text", THUNAR_SHORTCUTS_MODEL_COLUMN_NAME,
+                                        "visible", THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER,
+@@ -396,9 +419,9 @@ thunar_shortcuts_view_init (ThunarShortcutsView *view)
+   g_signal_connect_swapped (G_OBJECT (view->preferences), "notify::misc-symbolic-icons-in-sidepane", G_CALLBACK (gtk_widget_queue_draw), view);
+ 
+   /* allocate the text renderer (ellipsizing as required, but "File System" must fit) */
+-  renderer = g_object_new (GTK_TYPE_CELL_RENDERER_TEXT,
+-                           "ellipsize", PANGO_ELLIPSIZE_END,
+-                           NULL);
++  view->text_renderer = renderer = g_object_new (GTK_TYPE_CELL_RENDERER_TEXT,
++                                                 "ellipsize", PANGO_ELLIPSIZE_END,
++                                                 NULL);
+   g_signal_connect (G_OBJECT (renderer), "edited", G_CALLBACK (thunar_shortcuts_view_renamed), view);
+   gtk_tree_view_column_pack_start (column, renderer, TRUE);
+   gtk_tree_view_column_set_attributes (column, renderer,
+@@ -599,13 +622,47 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
+   gboolean             button_clicked;
+   gint                 icon_width, column_width;
+ 
++  /* completely ignore double/triple click events without clearing pressed state
++   * so rapid consecutive clicks on a collapsible category header still toggle */
++  if (event->type == GDK_2BUTTON_PRESS || event->type == GDK_3BUTTON_PRESS)
++    return TRUE;
++
+   /* reset the pressed button state */
+   view->pressed_button = -1;
+   view->pressed_eject_button = 0;
++  view->pressed_header_group = 0;
+ 
+-  /* completely ignore double click events */
+-  if (event->type == GDK_2BUTTON_PRESS)
+-    return TRUE;
++  model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++
++  /* handle left/middle clicks on collapsible category headers before GtkTreeView's
++   * GtkGestureMultiPress so rapid double-clicks never trigger a duplicate row-activated */
++  if ((event->button == 1 || event->button == 2)
++      && event->window == gtk_tree_view_get_bin_window (GTK_TREE_VIEW (widget))
++      && model != NULL
++      && gtk_tree_view_get_path_at_pos (GTK_TREE_VIEW (widget), event->x, event->y, &path, NULL, NULL, NULL))
++    {
++      gboolean            is_header = FALSE;
++      ThunarShortcutGroup group = 0;
++
++      if (gtk_tree_model_get_iter (model, &iter, path))
++        {
++          gtk_tree_model_get (model, &iter,
++                              THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header,
++                              THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
++                              -1);
++        }
++      gtk_tree_path_free (path);
++
++      if (is_header)
++        {
++          if (event->button == 1)
++            {
++              view->pressed_button = event->button;
++              view->pressed_header_group = group;
++            }
++          return TRUE;
++        }
++    }
+ 
+   /* let the widget process the event first (handles focussing and scrolling) */
+   result = (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->button_press_event) (widget, event);
+@@ -630,31 +687,53 @@ thunar_shortcuts_view_button_press_event (GtkWidget      *widget,
+         }
+       else if (event->button == 1 || event->button == 2)
+         {
+-          /* check if we clicked the eject button area */
+-          column_width = gtk_tree_view_column_get_width (gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0));
+-          gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &icon_width, NULL);
++          gboolean            is_header = FALSE;
++          ThunarShortcutGroup group = 0;
+ 
+-          if (gtk_get_locale_direction () == GTK_TEXT_DIR_LTR)
+-            button_clicked = event->x >= column_width - icon_width - (view->padding_enabled ? 16 : 3);
+-          else
+-            button_clicked = event->x <= icon_width + (view->padding_enabled ? 16 : 3);
++          if (gtk_tree_model_get_iter (model, &iter, path))
++            {
++              gtk_tree_model_get (model, &iter,
++                                  THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header,
++                                  THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
++                                  -1);
++            }
+ 
+-          if (event->button == 1 && button_clicked)
++          if (is_header)
+             {
+-              /* check if that shortcut actually has an eject button */
+-              model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
+-              if (gtk_tree_model_get_iter (model, &iter, path))
++              if (event->button == 1)
+                 {
+-                  gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_CAN_EJECT, &can_eject, -1);
+-                  if (can_eject)
+-                    view->pressed_eject_button = 1;
++                  view->pressed_button = event->button;
++                  view->pressed_header_group = group;
+                 }
+             }
+           else
+-            gtk_tree_view_set_cursor (GTK_TREE_VIEW (widget), path, gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0), FALSE);
++            {
++              /* check if we clicked the eject button area */
++              column_width = gtk_tree_view_column_get_width (gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0));
++              gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &icon_width, NULL);
++
++              if (gtk_get_locale_direction () == GTK_TEXT_DIR_LTR)
++                button_clicked = event->x >= column_width - icon_width - (view->padding_enabled ? 16 : 3);
++              else
++                button_clicked = event->x <= icon_width + (view->padding_enabled ? 16 : 3);
++
++              if (event->button == 1 && button_clicked)
++                {
++                  /* check if that shortcut actually has an eject button */
++                  model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++                  if (gtk_tree_model_get_iter (model, &iter, path))
++                    {
++                      gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_CAN_EJECT, &can_eject, -1);
++                      if (can_eject)
++                        view->pressed_eject_button = 1;
++                    }
++                }
++              else
++                gtk_tree_view_set_cursor (GTK_TREE_VIEW (widget), path, gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0), FALSE);
+ 
+-          /* remember the button as pressed and handle it in the release handler */
+-          view->pressed_button = event->button;
++              /* remember the button as pressed and handle it in the release handler */
++              view->pressed_button = event->button;
++            }
+         }
+ 
+       /* release the path */
+@@ -681,8 +760,35 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
+   /* check if we have an event matching the pressed button state */
+   if (G_LIKELY (view->pressed_button == (gint) event->button))
+     {
++      if (view->pressed_header_group != 0)
++        {
++          GtkTreeModel *model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++          GtkTreePath  *release_path = NULL;
++
++          if (model != NULL
++              && gtk_tree_view_get_path_at_pos (GTK_TREE_VIEW (widget), event->x, event->y,
++                                                &release_path, NULL, NULL, NULL))
++            {
++              GtkTreeIter release_iter;
++              if (gtk_tree_model_get_iter (model, &release_iter, release_path))
++                {
++                  ThunarShortcutGroup release_group = 0;
++                  gtk_tree_model_get (model, &release_iter,
++                                      THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &release_group,
++                                      -1);
++                  if (release_group == view->pressed_header_group)
++                    {
++                      GtkTreeModel *child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++                      thunar_shortcuts_model_toggle_group_collapsed (THUNAR_SHORTCUTS_MODEL (child_model), release_group);
++                      if (view->current_directory != NULL)
++                        thunar_shortcuts_view_select_by_file (view, view->current_directory);
++                    }
++                }
++              gtk_tree_path_free (release_path);
++            }
++        }
+       /* check if the eject button has been pressed */
+-      if (view->pressed_eject_button)
++      else if (view->pressed_eject_button)
+         {
+           thunar_shortcuts_view_eject (view);
+         }
+@@ -707,6 +813,7 @@ thunar_shortcuts_view_button_release_event (GtkWidget      *widget,
+   /* reset the pressed button state */
+   view->pressed_button = -1;
+   view->pressed_eject_button = 0;
++  view->pressed_header_group = 0;
+ 
+   /* call the parent's release event handler */
+   return (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->button_release_event) (widget, event);
+@@ -748,6 +855,7 @@ thunar_shortcuts_view_drag_begin (GtkWidget      *widget,
+ 
+   /* reset the pressed button state */
+   view->pressed_button = -1;
++  view->pressed_header_group = 0;
+ 
+   /* call the parent's drag_begin() handler */
+   if (GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin != NULL)
+@@ -1157,11 +1265,34 @@ thunar_shortcuts_view_row_activated (GtkTreeView       *tree_view,
+                                      GtkTreeViewColumn *column)
+ {
+   ThunarShortcutsView *view = THUNAR_SHORTCUTS_VIEW (tree_view);
++  GtkTreeModel        *model;
++  GtkTreeIter          iter;
+ 
+   /* call the parent's "row-activated" handler */
+   if (GTK_TREE_VIEW_CLASS (thunar_shortcuts_view_parent_class)->row_activated != NULL)
+     (*GTK_TREE_VIEW_CLASS (thunar_shortcuts_view_parent_class)->row_activated) (tree_view, path, column);
+ 
++  /* toggle category headers instead of trying to open a shortcut */
++  model = gtk_tree_view_get_model (tree_view);
++  if (model != NULL && gtk_tree_model_get_iter (model, &iter, path))
++    {
++      gboolean            is_header = FALSE;
++      ThunarShortcutGroup group = 0;
++
++      gtk_tree_model_get (model, &iter,
++                          THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header,
++                          THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
++                          -1);
++      if (is_header)
++        {
++          GtkTreeModel *child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++          thunar_shortcuts_model_toggle_group_collapsed (THUNAR_SHORTCUTS_MODEL (child_model), group);
++          if (view->current_directory != NULL)
++            thunar_shortcuts_view_select_by_file (view, view->current_directory);
++          return;
++        }
++    }
++
+   /* open the selected shortcut */
+   thunar_shortcuts_view_open (view, THUNAR_ACTION_MANAGER_CHANGE_DIRECTORY);
+ }
+@@ -1221,10 +1352,12 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+   GtkWidget          *mi;
+   gchar              *label;
+   GtkTreeSelection   *selection;
+-  gboolean            visible;
++  gboolean            enabled;
+   GtkTreePath        *path;
+   GtkTreeModel       *child_model;
+   GtkWidget          *submenu;
++  GtkWidget          *recent_submenu = NULL;
++  gboolean            has_recent_folders = FALSE;
+ 
+   /* unselect the items */
+   selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
+@@ -1244,7 +1377,7 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+       gtk_tree_model_get (GTK_TREE_MODEL (child_model), &iter,
+                           THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
+                           THUNAR_SHORTCUTS_MODEL_COLUMN_NAME, &label,
+-                          THUNAR_SHORTCUTS_MODEL_COLUMN_VISIBLE, &visible,
++                          THUNAR_SHORTCUTS_MODEL_COLUMN_ENABLED, &enabled,
+                           -1);
+ 
+       if ((group & THUNAR_SHORTCUT_GROUP_HEADER) != 0)
+@@ -1254,6 +1387,8 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+             mask = THUNAR_SHORTCUT_GROUP_DEVICES;
+           else if ((group & THUNAR_SHORTCUT_GROUP_PLACES) != 0)
+             mask = THUNAR_SHORTCUT_GROUP_PLACES;
++          else if ((group & THUNAR_SHORTCUT_GROUP_RECENT_PLACES) != 0)
++            mask = THUNAR_SHORTCUT_GROUP_RECENT_PLACES;
+           else if ((group & THUNAR_SHORTCUT_GROUP_NETWORK) != 0)
+             mask = THUNAR_SHORTCUT_GROUP_NETWORK;
+           else
+@@ -1266,12 +1401,18 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+ 
+           submenu = gtk_menu_new ();
+           gtk_menu_item_set_submenu (GTK_MENU_ITEM (mi), submenu);
++          if (mask == THUNAR_SHORTCUT_GROUP_RECENT_PLACES)
++            recent_submenu = submenu;
++        }
++      else if (group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++        {
++          has_recent_folders = TRUE;
+         }
+       else if ((group & mask) != 0)
+         {
+           mi = gtk_check_menu_item_new_with_label (label);
+           gtk_menu_shell_append (GTK_MENU_SHELL (submenu), mi);
+-          gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (mi), visible);
++          gtk_check_menu_item_set_active (GTK_CHECK_MENU_ITEM (mi), enabled);
+           g_object_set_data_full (G_OBJECT (mi), I_ ("thunar-shortcuts-row"),
+                                   gtk_tree_row_reference_new (child_model, path),
+                                   (GDestroyNotify) gtk_tree_row_reference_free);
+@@ -1285,6 +1426,19 @@ thunar_shortcuts_view_context_menu_visibility (ThunarShortcutsView *view,
+     }
+   while (gtk_tree_model_iter_next (child_model, &iter));
+ 
++  if (recent_submenu != NULL && has_recent_folders)
++    {
++      mi = gtk_separator_menu_item_new ();
++      gtk_menu_shell_append (GTK_MENU_SHELL (recent_submenu), mi);
++      gtk_widget_show (mi);
++
++      mi = gtk_menu_item_new_with_mnemonic (_("_Clear Recent Places"));
++      g_signal_connect_swapped (G_OBJECT (mi), "activate",
++                                G_CALLBACK (thunar_shortcuts_view_clear_recent_activated), child_model);
++      gtk_menu_shell_append (GTK_MENU_SHELL (recent_submenu), mi);
++      gtk_widget_show (mi);
++    }
++
+   gtk_tree_path_free (path);
+ 
+   /* run the menu (taking over the floating reference on menu) */
+@@ -1302,13 +1456,14 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+   GtkTreePath  *path;
+   ThunarFile   *file;
+   GtkWidget    *item;
+-  GtkWidget    *window;
+-  gboolean      mutable;
+-  ThunarDevice *device;
+-  gboolean      is_header;
+-  GFile        *location;
+-  GList        *files;
+-  ThunarMenu   *context_menu;
++  GtkWidget          *window;
++  gboolean            mutable;
++  ThunarDevice       *device;
++  gboolean            is_header;
++  ThunarShortcutGroup group = 0;
++  GFile              *location;
++  GList              *files;
++  ThunarMenu         *context_menu;
+ 
+   /* check if this is an item menu or a header menu */
+   gtk_tree_model_get (model, iter, THUNAR_SHORTCUTS_MODEL_COLUMN_IS_HEADER, &is_header, -1);
+@@ -1329,6 +1484,7 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+                       THUNAR_SHORTCUTS_MODEL_COLUMN_DEVICE, &device,
+                       THUNAR_SHORTCUTS_MODEL_COLUMN_LOCATION, &location,
+                       THUNAR_SHORTCUTS_MODEL_COLUMN_MUTABLE, &mutable,
++                      THUNAR_SHORTCUTS_MODEL_COLUMN_GROUP, &group,
+                       -1);
+ 
+   context_menu = g_object_new (THUNAR_TYPE_MENU, "menu-type", THUNAR_MENU_TYPE_CONTEXT_SHORTCUTS_VIEW,
+@@ -1416,6 +1572,39 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+                               (GDestroyNotify) gtk_tree_row_reference_free);
+     }
+ 
++  if (group == THUNAR_SHORTCUT_GROUP_RECENT_FOLDERS)
++    {
++      GtkTreeModel *child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++      GFile        *target_location = location != NULL ? location : (file != NULL ? thunar_file_get_file (file) : NULL);
++
++      xfce_gtk_menu_append_separator (GTK_MENU_SHELL (context_menu));
++
++      if (target_location != NULL
++          && !thunar_shortcuts_model_has_place (THUNAR_SHORTCUTS_MODEL (child_model), target_location))
++        {
++          item = gtk_menu_item_new_with_mnemonic (_("_Add to Places"));
++          g_object_set_data_full (G_OBJECT (item), I_ ("thunar-shortcuts-row"),
++                                  gtk_tree_row_reference_new (model, path),
++                                  (GDestroyNotify) gtk_tree_row_reference_free);
++          g_signal_connect_swapped (G_OBJECT (item), "activate",
++                                    G_CALLBACK (thunar_shortcuts_view_add_recent_to_places_activated), model);
++          gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);
++        }
++
++      item = gtk_menu_item_new_with_mnemonic (_("_Remove from Recent Places"));
++      g_object_set_data_full (G_OBJECT (item), I_ ("thunar-shortcuts-row"),
++                              gtk_tree_row_reference_new (model, path),
++                              (GDestroyNotify) gtk_tree_row_reference_free);
++      g_signal_connect_swapped (G_OBJECT (item), "activate",
++                                G_CALLBACK (thunar_shortcuts_view_remove_recent_activated), model);
++      gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);
++
++      item = gtk_menu_item_new_with_mnemonic (_("_Clear Recent Places"));
++      g_signal_connect_swapped (G_OBJECT (item), "activate",
++                                G_CALLBACK (thunar_shortcuts_view_clear_recent_activated), child_model);
++      gtk_menu_shell_append (GTK_MENU_SHELL (context_menu), item);
++    }
++
+   thunar_gtk_menu_hide_accel_labels (GTK_MENU (context_menu));
+   gtk_widget_show_all (GTK_WIDGET (context_menu));
+   window = gtk_widget_get_toplevel (GTK_WIDGET (view));
+@@ -1432,11 +1621,87 @@ thunar_shortcuts_view_context_menu (ThunarShortcutsView *view,
+     g_object_unref (G_OBJECT (file));
+   if (G_UNLIKELY (device != NULL))
+     g_object_unref (G_OBJECT (device));
++  if (G_LIKELY (location != NULL))
++    g_object_unref (G_OBJECT (location));
+   gtk_tree_path_free (path);
+ }
+ 
+ 
+ 
++static void
++thunar_shortcuts_view_add_recent_to_places_activated (GtkTreeModel *model,
++                                                      GtkWidget    *item)
++{
++  GtkTreeRowReference *row;
++  GtkTreeModel        *child_model;
++  GtkTreePath         *path;
++  GtkTreeIter          iter;
++  ThunarFile          *file = NULL;
++  GFile               *location = NULL;
++
++  row = g_object_get_data (G_OBJECT (item), I_ ("thunar-shortcuts-row"));
++  path = gtk_tree_row_reference_get_path (row);
++  if (G_LIKELY (path != NULL))
++    {
++      if (gtk_tree_model_get_iter (model, &iter, path))
++        {
++          gtk_tree_model_get (model, &iter,
++                              THUNAR_SHORTCUTS_MODEL_COLUMN_FILE, &file,
++                              THUNAR_SHORTCUTS_MODEL_COLUMN_LOCATION, &location,
++                              -1);
++          child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++          if (file != NULL)
++            thunar_shortcuts_model_add (THUNAR_SHORTCUTS_MODEL (child_model), NULL, file);
++          else if (location != NULL)
++            thunar_shortcuts_model_add (THUNAR_SHORTCUTS_MODEL (child_model), NULL, location);
++
++          if (file != NULL)
++            g_object_unref (file);
++          if (location != NULL)
++            g_object_unref (location);
++        }
++      gtk_tree_path_free (path);
++    }
++}
++
++
++
++static void
++thunar_shortcuts_view_remove_recent_activated (GtkTreeModel *model,
++                                               GtkWidget    *item)
++{
++  GtkTreeRowReference *row;
++  GtkTreeModel        *child_model;
++  GtkTreePath         *path;
++  GtkTreePath         *child_path;
++
++  row = g_object_get_data (G_OBJECT (item), I_ ("thunar-shortcuts-row"));
++  path = gtk_tree_row_reference_get_path (row);
++  if (G_LIKELY (path != NULL))
++    {
++      child_path = gtk_tree_model_filter_convert_path_to_child_path (GTK_TREE_MODEL_FILTER (model), path);
++      gtk_tree_path_free (path);
++
++      if (G_LIKELY (child_path != NULL))
++        {
++          child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++          thunar_shortcuts_model_remove_recent (THUNAR_SHORTCUTS_MODEL (child_model), child_path);
++          gtk_tree_path_free (child_path);
++        }
++    }
++}
++
++
++
++static void
++thunar_shortcuts_view_clear_recent_activated (ThunarShortcutsModel *model,
++                                              GtkWidget            *item)
++{
++  thunar_shortcuts_model_clear_recent (model);
++}
++
++
++
+ static gboolean
+ thunar_shortcuts_view_remove_activated (ThunarShortcutsView *view,
+                                         GtkWidget           *item)
+@@ -1485,7 +1750,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+   GtkTreeViewColumn   *column;
+   GtkCellRenderer     *renderer;
+   GtkTreePath         *path;
+-  GList               *renderers;
+ 
+   row = g_object_get_data (G_OBJECT (item), I_ ("thunar-shortcuts-row"));
+   path = gtk_tree_row_reference_get_path (row);
+@@ -1493,8 +1757,7 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+     {
+       /* determine the text renderer */
+       column = gtk_tree_view_get_column (GTK_TREE_VIEW (view), 0);
+-      renderers = gtk_cell_layout_get_cells (GTK_CELL_LAYOUT (column));
+-      renderer = g_list_nth_data (renderers, 3);
++      renderer = view->text_renderer;
+ 
+       /* make sure the text renderer is editable */
+       g_object_set (G_OBJECT (renderer), "editable", TRUE, NULL);
+@@ -1508,7 +1771,6 @@ thunar_shortcuts_view_rename_activated (ThunarShortcutsView *view,
+ 
+       /* cleanup */
+       gtk_tree_path_free (path);
+-      g_list_free (renderers);
+     }
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+diff --git a/thunar/thunar-window.c b/thunar/thunar-window.c
+index d58e4b4..8714517 100644
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -54,6 +54,7 @@
+ #include "thunar/thunar-preferences-dialog.h"
+ #include "thunar/thunar-preferences.h"
+ #include "thunar/thunar-private.h"
++#include "thunar/thunar-shortcuts-model.h"
+ #include "thunar/thunar-shortcuts-pane.h"
+ #include "thunar/thunar-statusbar.h"
+ #include "thunar/thunar-thumbnailer.h"
+@@ -8722,6 +8723,13 @@ thunar_window_set_current_directory (ThunarWindow *window,
+   thunar_window_history_changed (window);
+   gtk_widget_set_sensitive (window->location_toolbar_item_parent, !thunar_g_file_is_root (thunar_file_get_file (current_directory)));
+ 
++  /*
++   * record real visited directories into Recent Places before notifying
++   * listeners so the sidebar can immediately highlight newly visited entries.
++   */
++  if (!window->chooser)
++    thunar_shortcuts_model_record_recent_folder_default (current_directory);
++
+   /*
+    * tell everybody that we have a new "current-directory",
+    * we do this first so other widgets display the new

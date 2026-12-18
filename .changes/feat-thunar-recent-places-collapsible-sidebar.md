@@ -1,0 +1,1 @@
+Add a dedicated **Recent Places** category in Thunar's left sidebar (placed under Places and before Devices) showing **Recent Files** on top and recently visited folders below, and make sidebar categories (`Places`, `Recent Places`, `Devices`, `Network`) collapsible with left-side down/sideways triangle indicators.

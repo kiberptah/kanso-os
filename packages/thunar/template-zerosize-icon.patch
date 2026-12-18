@@ -1,0 +1,206 @@
+diff --git a/thunar/thunar-action-manager.c b/thunar/thunar-action-manager.c
+index 920695f..51538fe 100644
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -2825,6 +2825,7 @@ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+   if (template_file != NULL)
+     {
+       gchar *basename = g_file_get_basename (thunar_file_get_file (template_file));
++      gchar *content_type = thunar_util_get_template_content_type (THUNAR_FILE (template_file));
+       /* generate a title for the create dialog */
+       title = g_strdup_printf (_("Create Document from template \"%s\""),
+                                thunar_file_get_display_name (template_file));
+@@ -2833,18 +2834,25 @@ thunar_action_manager_action_create_document (ThunarActionManager *action_mgr,
+       generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, basename, THUNAR_NEXT_FILE_NAME_MODE_NEW, FALSE);
+       g_free (basename);
+       name = thunar_dialogs_show_create (action_mgr->widget,
+-                                         thunar_file_get_content_type (THUNAR_FILE (template_file)),
++                                         content_type,
+                                          generated_name,
+                                          title);
+       /* cleanup */
++      g_free (content_type);
+       g_free (title);
+     }
+   else
+     {
++      GtkIconTheme *icon_theme = action_mgr->widget != NULL
++                                 ? gtk_icon_theme_get_for_screen (gtk_widget_get_screen (action_mgr->widget))
++                                 : gtk_icon_theme_get_default ();
++      const gchar  *empty_type = (icon_theme != NULL && gtk_icon_theme_has_icon (icon_theme, "application-x-zerosize"))
++                                 ? "application/x-zerosize"
++                                 : "text/plain";
+       /* ask the user to enter a name for the new empty file */
+       generated_name = thunar_util_next_new_file_name (action_mgr->current_directory, _("New Empty File"), THUNAR_NEXT_FILE_NAME_MODE_NEW, FALSE);
+       name = thunar_dialogs_show_create (action_mgr->widget,
+-                                         "text/plain",
++                                         empty_type,
+                                          generated_name,
+                                          _("New Empty File..."));
+     }
+@@ -2965,14 +2973,52 @@ thunar_action_manager_create_document_submenu_templates (ThunarActionManager *ac
+       if (parent_menu == NULL)
+         parent_menu = create_file_submenu;
+ 
++      /* resolve format-specific icon for 0-byte templates by filename extension */
++      icon = NULL;
++      if (!thunar_file_is_directory (file)
++          && thunar_file_get_custom_icon (file) == NULL)
++        {
++          const gchar *raw_type = thunar_file_get_content_type (file);
++          if (raw_type != NULL && g_content_type_equals (raw_type, "application/x-zerosize"))
++            {
++              gchar *resolved_type = thunar_util_get_template_content_type (file);
++              if (resolved_type != NULL && !g_content_type_equals (resolved_type, "application/x-zerosize"))
++                {
++                  GIcon *gicon = g_content_type_get_icon (resolved_type);
++                  if (gicon != NULL)
++                    {
++                      GtkIconTheme *icon_theme = action_mgr->widget != NULL
++                                                 ? gtk_icon_theme_get_for_screen (gtk_widget_get_screen (action_mgr->widget))
++                                                 : gtk_icon_theme_get_default ();
++                      GtkIconInfo  *icon_info = icon_theme != NULL
++                                                ? gtk_icon_theme_lookup_by_gicon_for_scale (icon_theme,
++                                                                                            gicon,
++                                                                                            16,
++                                                                                            scale_factor,
++                                                                                            GTK_ICON_LOOKUP_USE_BUILTIN
++                                                                                            | GTK_ICON_LOOKUP_FORCE_SIZE)
++                                                : NULL;
++                      if (icon_info != NULL)
++                        {
++                          icon = gtk_icon_info_load_icon (icon_info, NULL);
++                          g_object_unref (icon_info);
++                        }
++                      g_object_unref (gicon);
++                    }
++                }
++              g_free (resolved_type);
++            }
++        }
++
+       /* determine the icon for this file/directory */
+-      icon = thunar_icon_factory_load_file_icon (icon_factory,
+-                                                 file,
+-                                                 THUNAR_FILE_ICON_STATE_DEFAULT,
+-                                                 16,
+-                                                 scale_factor,
+-                                                 FALSE,
+-                                                 NULL);
++      if (icon == NULL)
++        icon = thunar_icon_factory_load_file_icon (icon_factory,
++                                                   file,
++                                                   THUNAR_FILE_ICON_STATE_DEFAULT,
++                                                   16,
++                                                   scale_factor,
++                                                   FALSE,
++                                                   NULL);
+       surface = gdk_cairo_surface_create_from_pixbuf (icon, scale_factor, NULL);
+ 
+       /* allocate an image based on the icon */
+@@ -3079,9 +3125,17 @@ thunar_action_manager_create_document_submenu_new (ThunarActionManager *action_m
+       thunar_g_list_free_full (files);
+     }
+ 
+-  xfce_gtk_menu_append_separator (GTK_MENU_SHELL (submenu));
+-  xfce_gtk_image_menu_item_new_from_icon_name (_("_Empty File"), NULL, NULL, G_CALLBACK (thunar_action_manager_action_create_document),
+-                                               G_OBJECT (action_mgr), "text-x-generic", GTK_MENU_SHELL (submenu));
++  {
++    GtkIconTheme *icon_theme = action_mgr->widget != NULL
++                               ? gtk_icon_theme_get_for_screen (gtk_widget_get_screen (action_mgr->widget))
++                               : gtk_icon_theme_get_default ();
++    const gchar  *empty_icon = (icon_theme != NULL && gtk_icon_theme_has_icon (icon_theme, "application-x-zerosize"))
++                               ? "application-x-zerosize"
++                               : "text-x-generic";
++    xfce_gtk_menu_append_separator (GTK_MENU_SHELL (submenu));
++    xfce_gtk_image_menu_item_new_from_icon_name (_("_Empty File"), NULL, NULL, G_CALLBACK (thunar_action_manager_action_create_document),
++                                                 G_OBJECT (action_mgr), empty_icon, GTK_MENU_SHELL (submenu));
++  }
+ 
+   if (file_scan_limit == 0)
+     {
+diff --git a/thunar/thunar-application.c b/thunar/thunar-application.c
+index 50f9501..2618f7a 100644
+--- a/thunar/thunar-application.c
++++ b/thunar/thunar-application.c
+@@ -2159,10 +2159,14 @@ thunar_application_create_file_from_template (ThunarApplication     *application
+   /* TODO pass the startup ID to the rename dialog */
+ 
+   /* ask the user to enter a name for the new document */
+-  name = thunar_dialogs_show_create (screen,
+-                                     thunar_file_get_content_type (template_file),
+-                                     thunar_file_get_display_name (template_file),
+-                                     title);
++  {
++    gchar *content_type = thunar_util_get_template_content_type (template_file);
++    name = thunar_dialogs_show_create (screen,
++                                       content_type,
++                                       thunar_file_get_display_name (template_file),
++                                       title);
++    g_free (content_type);
++  }
+   if (G_LIKELY (name != NULL))
+     {
+       /* fake the target path list */
+diff --git a/thunar/thunar-util.c b/thunar/thunar-util.c
+index d0244a2..624589f 100644
+--- a/thunar/thunar-util.c
++++ b/thunar/thunar-util.c
+@@ -1849,3 +1849,44 @@ thunar_util_accel_path_to_id (const gchar *accel_path)
+ 
+   return g_strdup (p);
+ }
++
++
++
++/**
++ * thunar_util_get_template_content_type:
++ * @file : a #ThunarFile representing a document template.
++ *
++ * Returns the content type for @file, resolving 0-byte templates
++ * (application/x-zerosize) by filename extension when a more specific
++ * MIME type can be guessed so empty templates (such as "Text File.txt")
++ * display their format's icon in Create Document menus and dialogs.
++ *
++ * Return value: (transfer full) (nullable): newly allocated content type.
++ **/
++gchar *
++thunar_util_get_template_content_type (ThunarFile *file)
++{
++  const gchar *content_type;
++
++  _thunar_return_val_if_fail (THUNAR_IS_FILE (file), NULL);
++
++  content_type = thunar_file_get_content_type (file);
++  if (!thunar_file_is_directory (file)
++      && content_type != NULL
++      && g_content_type_equals (content_type, "application/x-zerosize"))
++    {
++      gchar *basename = g_file_get_basename (thunar_file_get_file (file));
++      if (basename != NULL)
++        {
++          gchar *guessed = g_content_type_guess (basename, NULL, 0, NULL);
++          g_free (basename);
++          if (guessed != NULL
++              && !g_content_type_equals (guessed, "application/octet-stream")
++              && !g_content_type_equals (guessed, "application/x-zerosize"))
++            return guessed;
++          g_free (guessed);
++        }
++    }
++
++  return g_strdup (content_type);
++}
+diff --git a/thunar/thunar-util.h b/thunar/thunar-util.h
+index c1adcba..2687f9e 100644
+--- a/thunar/thunar-util.h
++++ b/thunar/thunar-util.h
+@@ -136,6 +136,8 @@ gchar *
+ thunar_util_get_statusbar_text_for_single_file (ThunarFile *file);
+ gchar *
+ thunar_util_accel_path_to_id (const gchar *accel_path);
++gchar *
++thunar_util_get_template_content_type (ThunarFile *file) G_GNUC_MALLOC G_GNUC_WARN_UNUSED_RESULT;
+ 
+ G_END_DECLS;
+ 

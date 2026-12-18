@@ -129,6 +129,41 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Record only the actual successful destinations. Never replace a directory
   during creation. Folder merges handle conflicts on individual children.
   Partial copies must leave unrelated `.partial~` files untouched.
+* **Create Document templates:** `kanso-desktop-config` ships default templates
+  under `/usr/share/kanso/templates/` (starting with an empty 0-byte
+  `Text File.txt`) and seeds them once into each user's resolved
+  `XDG_TEMPLATES_DIR` (`~/Templates` or localized equivalent) at login without
+  overwriting existing files or restoring templates the user removes. Zero-byte
+  templates in Create Document menus and create dialogs resolve their icon and
+  MIME type from their filename extension instead of `application/x-zerosize`,
+  while **Empty File** uses the blank `application-x-zerosize` icon when
+  provided by the active icon theme.
+* **Details (List) view file dragging:** `ThunarDetailsView` keeps GTK's
+  `gtk-site-data` drag-source handlers synchronized with `ExoTreeView`'s
+  internal rubber-band block flag so a missed `button-release-event` (such as
+  right-clicking during rubber-banding or a compositor/popup grab) can never
+  stack a permanent signal block that breaks all subsequent drags. Already-
+  selected rows (single or multi-selection) remain draggable from any column
+  (`Name`, `Size`, `Type`, `Date Modified`, etc.), while unselected clicks
+  outside the `Name` column still clear selection and start rubber-banding.
+  `Ctrl+drag` (copy) and `Alt+drag` work on both unselected and already-selected
+  rows (with `Ctrl+click` without dragging still adding or deselecting rows
+  cleanly), the unused `cursor_path` guard no longer suppresses Name-column
+  drags, `thunar_standard_view_button_release_event` only consumes button-3
+  releases, and `thunar_standard_view_drag_begin` flushes any throttled
+  selection update before snapshotting dragged URIs.
+* **Sidebar Recent Places and collapsible categories:** The shortcuts sidebar
+  displays categories in order **Places** -> **Recent Places** -> **Devices**
+  -> **Network**. **Recent Places** pins **Recent Files** (`recent:///`,
+  replacing the former `Recent` entry in Places) on top and lists up to 8
+  most-recently-visited folders below it (persisted via Xfconf
+  `recent-places`, excluding virtual schemes, with `Add to Places`, `Remove
+  from Recent Places`, and `Clear Recent Places` context actions). Every
+  category header has a left-side symbolic disclosure triangle pointing down
+  (`pan-down-symbolic`) when expanded and sideways (`pan-end-symbolic`) when
+  collapsed; clicking a header toggles collapse/expand cleanly and persists
+  state via Xfconf `collapsed-shortcut-groups` without altering right-click
+  visibility checkmarks.
 
 ## Verification
 
