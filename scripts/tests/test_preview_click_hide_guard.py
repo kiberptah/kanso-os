@@ -43,7 +43,8 @@ class PreviewClickHideGuardTests(unittest.TestCase):
 
     def test_patch_contains_extension_and_grace_guard(self) -> None:
         patch = GUARD_PATCH_PATH.read_text(encoding="utf-8")
-        self.assertIn("#define WINPREVIEW_CLICK_HIDE_GUARD_MS 300", patch)
+        self.assertIn("#define WINPREVIEW_CLICK_HIDE_GUARD_MS 200", patch)
+        self.assertIn("preview_opened_manually", patch)
         self.assertIn("winpreview_click_hide_allowed(", patch)
         self.assertIn("winpreview_click_decide_guarded(", patch)
         self.assertIn("winpreview_should_abort_reveal_on_lmb(", patch)

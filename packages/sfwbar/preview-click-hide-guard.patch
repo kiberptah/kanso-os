@@ -1,13 +1,14 @@
 diff --git a/src/gui/winpreview-click-guard.h b/src/gui/winpreview-click-guard.h
 new file mode 100644
-index 0000000..0acff71
+index 0000000..a67c3f1
 --- /dev/null
 +++ b/src/gui/winpreview-click-guard.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,75 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
-+ * Kanso OS — Pure guard helpers ensuring taskbar preview click-toggle cannot
-+ * hide a preview until it is fully extended plus a post-extension grace period.
++ * Kanso OS — Pure guard helpers ensuring hover-opened taskbar previews cannot
++ * be hidden on click until fully extended plus a 200ms grace period, while
++ * manually opened previews can be hidden on click right away.
 + */
 +
 +#ifndef __WINPREVIEW_CLICK_GUARD_H__
@@ -16,17 +17,21 @@ index 0000000..0acff71
 +#include <glib.h>
 +#include "winpreview-click.h"
 +
-+#define WINPREVIEW_CLICK_HIDE_GUARD_MS 300
++#define WINPREVIEW_CLICK_HIDE_GUARD_MS 200
 +#define WINPREVIEW_CLICK_HIDE_GUARD_US \
 +  ((gint64)WINPREVIEW_CLICK_HIDE_GUARD_MS * 1000)
 +
 +static inline gboolean winpreview_click_hide_allowed (
 +    gboolean is_open_for_anchor,
++    gboolean reveal_pending_for_anchor,
++    gboolean opened_manually,
 +    gboolean fully_extended,
 +    gboolean anim_active,
 +    gint64 fully_extended_at_us,
 +    gint64 now_us )
 +{
++  if(opened_manually)
++    return is_open_for_anchor || reveal_pending_for_anchor;
 +  if(!is_open_for_anchor)
 +    return FALSE;
 +  if(!fully_extended || anim_active)
@@ -75,7 +80,7 @@ index 0000000..0acff71
 +
 +#endif
 diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
-index f0dc2d6..f486db2 100644
+index f0dc2d6..8251c70 100644
 --- a/src/gui/winpreview.c
 +++ b/src/gui/winpreview.c
 @@ -23,6 +23,7 @@
@@ -86,16 +91,17 @@ index f0dc2d6..f486db2 100644
  #include "gui/winpreview-gl.h"
  #include "gui/winpreview-hover.h"
  #include "ipc/ext-capture.h"
-@@ -98,6 +99,8 @@ static gboolean reveal_pending;
+@@ -98,6 +99,9 @@ static gboolean reveal_pending;
  static gboolean reveal_was_open;
  static gboolean reveal_from_click;
  static gboolean closing_by_click;
++static gboolean preview_opened_manually;
 +static gboolean preview_fully_extended;
 +static gint64 preview_fully_extended_at_us;
  static GdkSeat *reveal_seat;
  static gboolean pointer_in_popup;
  static gboolean listener_registered;
-@@ -169,10 +172,50 @@ static void winpreview_schedule_hide ( guint delay_ms );
+@@ -169,10 +173,55 @@ static void winpreview_schedule_hide ( guint delay_ms );
  static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h );
  static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
      gpointer data );
@@ -135,8 +141,13 @@ index f0dc2d6..f486db2 100644
 +
 +static gboolean winpreview_can_hide_on_click_for ( GtkWidget *anchor )
 +{
++  gboolean reveal_same = (anchor != NULL && reveal_pending &&
++      current_anchor == anchor && active_cards != NULL);
++
 +  return winpreview_click_hide_allowed(
 +      winpreview_is_open_for(anchor),
++      reveal_same,
++      preview_opened_manually,
 +      preview_fully_extended,
 +      (preview_win != NULL && kanso_extrude_anim_is_active(preview_win)),
 +      preview_fully_extended_at_us,
@@ -146,7 +157,7 @@ index f0dc2d6..f486db2 100644
  static void set_weak_widget ( GtkWidget **slot, GtkWidget *widget )
  {
    if(*slot == widget)
-@@ -789,7 +832,12 @@ static void winpreview_reveal_now ( void )
+@@ -789,7 +838,12 @@ static void winpreview_reveal_now ( void )
    if(!preview_win || !active_cards || !current_anchor ||
        !gtk_widget_get_visible(current_anchor) ||
        (!from_click && !hovered_anchor && !pointer_in_popup) ||
@@ -160,7 +171,7 @@ index f0dc2d6..f486db2 100644
        gtk_grab_get_current() || winpreview_menu_is_open() ||
        handoff_pending || right_button_pressed)
    {
-@@ -802,20 +850,21 @@ static void winpreview_reveal_now ( void )
+@@ -802,20 +856,21 @@ static void winpreview_reveal_now ( void )
      if(!was_open)
      {
        winpreview_detach_all_gl();
@@ -185,7 +196,7 @@ index f0dc2d6..f486db2 100644
    }
  
    if(from_click && !hovered_anchor && !pointer_in_popup)
-@@ -852,7 +901,10 @@ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
+@@ -852,7 +907,10 @@ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
  {
    (void)data;
    if(opened && win && gtk_widget_get_visible(win))
@@ -196,15 +207,16 @@ index f0dc2d6..f486db2 100644
  }
  
  static void winpreview_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
-@@ -1172,6 +1224,7 @@ static void winpreview_hide_internal ( gboolean keep_other_hover )
+@@ -1172,6 +1230,8 @@ static void winpreview_hide_internal ( gboolean keep_other_hover )
  
    preview_rmb_press_armed = FALSE;
    closing_by_click = FALSE;
++  preview_opened_manually = FALSE;
 +  winpreview_mark_not_extended();
    winpreview_handoff_cancel();
    winpreview_peek_revert();
    session_orig_focus_uid = NULL;
-@@ -1236,9 +1289,7 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
+@@ -1236,9 +1296,7 @@ static gboolean winpreview_hide_timer_cb ( gpointer data )
        winpreview_peek_revert();
        winpreview_snapshot_all_gl();
        winpreview_detach_all_gl();
@@ -215,70 +227,84 @@ index f0dc2d6..f486db2 100644
      }
      else
        winpreview_hide_now();
-@@ -1793,9 +1844,7 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -1793,9 +1851,10 @@ static gboolean preview_win_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
    if(preview_win && kanso_extrude_anim_is_closing(preview_win))
 -    kanso_extrude_anim_open(preview_win,
 -        kanso_extrude_seam_from_pos(preview_dir),
 -        winpreview_extrude_open_done_cb, NULL);
++  {
++    preview_opened_manually = FALSE;
 +    winpreview_start_extrude_open();
++  }
    if(winpreview_menu_is_open())
      return FALSE;
    if(active_cards && !active_cards->next)
-@@ -2938,9 +2987,7 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
+@@ -2938,9 +2997,10 @@ static gboolean preview_card_enter_cb ( GtkWidget *w, GdkEventCrossing *ev,
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
    if(preview_win && kanso_extrude_anim_is_closing(preview_win))
 -    kanso_extrude_anim_open(preview_win,
 -        kanso_extrude_seam_from_pos(preview_dir),
 -        winpreview_extrude_open_done_cb, NULL);
++  {
++    preview_opened_manually = FALSE;
 +    winpreview_start_extrude_open();
++  }
    if(winpreview_menu_is_open())
      return FALSE;
    if(!card || !g_list_find(active_cards, card))
-@@ -2979,9 +3026,7 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
+@@ -2979,9 +3039,10 @@ static gboolean preview_card_motion_cb ( GtkWidget *w, GdkEventMotion *ev,
    pointer_in_popup = TRUE;
    winpreview_cancel_hide();
    if(preview_win && kanso_extrude_anim_is_closing(preview_win))
 -    kanso_extrude_anim_open(preview_win,
 -        kanso_extrude_seam_from_pos(preview_dir),
 -        winpreview_extrude_open_done_cb, NULL);
++  {
++    preview_opened_manually = FALSE;
 +    winpreview_start_extrude_open();
++  }
    scroll_anchor_card_pos = winpreview_card_axis_pos(card) + preview_scroll_shift;
    scroll_anchor_valid = TRUE;
    if(hovered_card != card)
-@@ -3427,6 +3472,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3427,6 +3488,8 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
        (reveal_pending && reveal_was_open));
  
    winpreview_cancel_reveal();
++  preview_opened_manually = from_click;
 +  winpreview_mark_not_extended();
  
    /* Clear cards (and detach subsurfaces) before hiding parent surface */
    winpreview_peek_revert();
-@@ -3683,9 +3729,7 @@ static gboolean winpreview_try_adopt_resize_bridge ( GtkWidget *bar,
+@@ -3683,9 +3746,10 @@ static gboolean winpreview_try_adopt_resize_bridge ( GtkWidget *bar,
    winpreview_cancel_hide();
    if(!reveal_pending && preview_win &&
        kanso_extrude_anim_is_closing(preview_win))
 -    kanso_extrude_anim_open(preview_win,
 -        kanso_extrude_seam_from_pos(preview_dir),
 -        winpreview_extrude_open_done_cb, NULL);
++  {
++    preview_opened_manually = FALSE;
 +    winpreview_start_extrude_open();
++  }
    return TRUE;
  }
  
-@@ -3784,9 +3828,7 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3784,9 +3848,8 @@ void winpreview_hover_enter ( GtkWidget *anchor, GtkWidget *shell,
        if(!closing_by_click)
        {
          winpreview_clear_pending();
 -        kanso_extrude_anim_open(preview_win,
 -            kanso_extrude_seam_from_pos(preview_dir),
 -            winpreview_extrude_open_done_cb, NULL);
++        preview_opened_manually = FALSE;
 +        winpreview_start_extrude_open();
          return;
        }
        /* Click-initiated retraction is still playing after leave+re-enter:
-@@ -3897,7 +3939,7 @@ void winpreview_left_button_press ( GtkWidget *anchor, GdkEvent *event )
+@@ -3897,7 +3960,7 @@ void winpreview_left_button_press ( GtkWidget *anchor, GdkEvent *event )
    if(anchor && current_anchor == anchor)
      winpreview_cancel_hide();
    set_weak_widget(&press_anchor, anchor);
@@ -287,7 +313,7 @@ index f0dc2d6..f486db2 100644
  }
  
  void winpreview_left_button_release ( void )
-@@ -3932,8 +3974,9 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3932,8 +3995,9 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
      GList *windows, GdkEvent *event )
  {
    gboolean same_press = (anchor != NULL && press_anchor == anchor);
@@ -298,7 +324,7 @@ index f0dc2d6..f486db2 100644
    gboolean currently_closing_same;
    gboolean reveal_pending_same;
    winpreview_click_decision_t decision;
-@@ -3951,6 +3994,7 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3951,6 +4015,7 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
      return;
  
    currently_open = winpreview_is_open_for(anchor);
@@ -306,7 +332,7 @@ index f0dc2d6..f486db2 100644
    currently_closing_same = (preview_win != NULL &&
        gtk_widget_get_visible(preview_win) &&
        kanso_extrude_anim_is_closing(preview_win) &&
-@@ -3959,8 +4003,9 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3959,8 +4024,9 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
    reveal_pending_same = (reveal_pending && current_anchor == anchor &&
        active_cards != NULL);
  
@@ -318,7 +344,7 @@ index f0dc2d6..f486db2 100644
  
    switch(decision)
    {
-@@ -3977,9 +4022,7 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3977,9 +4043,7 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
          session_orig_focus_uid = NULL;
          winpreview_snapshot_all_gl();
          winpreview_detach_all_gl();
@@ -329,7 +355,11 @@ index f0dc2d6..f486db2 100644
        }
        else
          winpreview_hide_now();
-@@ -3999,9 +4042,7 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+@@ -3996,12 +4060,11 @@ void winpreview_toggle_for_click ( GtkWidget *anchor, GtkWidget *shell,
+     case WINPREVIEW_CLICK_REOPEN:
+       set_weak_widget(&suppressed_anchor, NULL);
+       closing_by_click = FALSE;
++      preview_opened_manually = TRUE;
        winpreview_cancel_hide();
        winpreview_clear_pending();
        set_weak_widget(&hovered_anchor, anchor);
@@ -340,7 +370,19 @@ index f0dc2d6..f486db2 100644
        winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
            gtk_widget_get_allocated_height(preview_win));
        return;
-@@ -4062,9 +4103,7 @@ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+@@ -4049,6 +4112,7 @@ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+   closing_by_click = FALSE;
+   if(winpreview_is_open_for(anchor))
+   {
++    preview_opened_manually = TRUE;
+     winpreview_cancel_hide();
+     winpreview_clear_pending();
+     set_weak_widget(&hovered_anchor, anchor);
+@@ -4059,12 +4123,11 @@ void winpreview_show_now ( GtkWidget *anchor, GtkWidget *shell,
+       current_anchor == anchor && active_cards != NULL &&
+       winpreview_cards_match_windows(windows))
+   {
++    preview_opened_manually = TRUE;
      winpreview_cancel_hide();
      winpreview_clear_pending();
      set_weak_widget(&hovered_anchor, anchor);
@@ -353,52 +395,70 @@ index f0dc2d6..f486db2 100644
      return;
 diff --git a/winpreview-click-guard-test.c b/winpreview-click-guard-test.c
 new file mode 100644
-index 0000000..d2c20d7
+index 0000000..57d851d
 --- /dev/null
 +++ b/winpreview-click-guard-test.c
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,135 @@
 +#include "src/gui/winpreview-click-guard.h"
 +
 +static void test_click_hide_guard_window ( void )
 +{
 +  const gint64 t0 = 5000000;
 +
-+  /* Not open -> never hide */
-+  g_assert_false(winpreview_click_hide_allowed(FALSE, TRUE, FALSE, t0,
-+      t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 100000));
++  /* Manually opened previews can always hide right away (even mid-extrusion
++   * or during pre-capture), as long as open or pending reveal for this anchor */
++  g_assert_true(winpreview_click_hide_allowed(TRUE, FALSE, TRUE, FALSE, TRUE,
++      0, t0));
++  g_assert_true(winpreview_click_hide_allowed(FALSE, TRUE, TRUE, FALSE, FALSE,
++      0, t0));
++  g_assert_true(winpreview_click_hide_allowed(TRUE, FALSE, TRUE, TRUE, FALSE,
++      t0, t0));
++  g_assert_false(winpreview_click_hide_allowed(FALSE, FALSE, TRUE, TRUE, FALSE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 100000));
 +
-+  /* Still extending (not marked fully extended or extrusion anim active) */
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, TRUE, 0, t0));
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, 0, t0));
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, TRUE, t0,
-+      t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 100000));
++  /* Hover-opened: not open -> never hide */
++  g_assert_false(winpreview_click_hide_allowed(FALSE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 100000));
++  g_assert_false(winpreview_click_hide_allowed(FALSE, TRUE, FALSE, FALSE, FALSE,
++      0, t0));
 +
-+  /* Missing/invalid timestamp or monotonic clock regression */
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, 0, t0));
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0, t0 - 1));
++  /* Hover-opened: still extending (not marked fully extended or anim active) */
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, FALSE, TRUE,
++      0, t0));
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, FALSE, FALSE,
++      0, t0));
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, TRUE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 100000));
 +
-+  /* Inside 300ms post-extension grace window */
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0, t0));
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0,
-+      t0 + 150000));
-+  g_assert_false(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0,
-+      t0 + WINPREVIEW_CLICK_HIDE_GUARD_US - 1));
++  /* Hover-opened: missing/invalid timestamp or monotonic clock regression */
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      0, t0));
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 - 1));
 +
-+  /* Exactly at and after 300ms post-extension grace window */
-+  g_assert_true(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0,
-+      t0 + WINPREVIEW_CLICK_HIDE_GUARD_US));
-+  g_assert_true(winpreview_click_hide_allowed(TRUE, TRUE, FALSE, t0,
-+      t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 250000));
++  /* Hover-opened: inside 200ms post-extension grace window */
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0));
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 + 100000));
++  g_assert_false(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US - 1));
++
++  /* Hover-opened: at and after 200ms post-extension grace window */
++  g_assert_true(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US));
++  g_assert_true(winpreview_click_hide_allowed(TRUE, FALSE, FALSE, TRUE, FALSE,
++      t0, t0 + WINPREVIEW_CLICK_HIDE_GUARD_US + 250000));
 +}
 +
 +static void test_guarded_click_decisions ( void )
 +{
-+  /* Extending or within 300ms at press -> keep open, never hide */
++  /* Hover-opened extending or within 200ms at press -> keep open, never hide */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, FALSE, TRUE, FALSE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_KEEP_OPEN);
 +
-+  /* Pressed during guard window, released after guard expired -> still keep open */
++  /* Hover-opened pressed during guard window, released after expiry -> keep open */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, FALSE, TRUE, TRUE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_KEEP_OPEN);
@@ -408,27 +468,32 @@ index 0000000..d2c20d7
 +      winpreview_click_decide_guarded(FALSE, FALSE, TRUE, FALSE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_KEEP_OPEN);
 +
-+  /* Fallback click without press tracking after guard window -> hide */
++  /* Fallback click without press tracking when hideable -> hide */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(FALSE, FALSE, TRUE, TRUE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_HIDE);
 +
-+  /* Fully extended + >=300ms at press -> hide */
++  /* Hideable at press (manual show OR hover after extension + 200ms) -> hide */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_HIDE);
 +
-+  /* Fully extended + >=300ms at press, closed externally mid-click -> stay hidden */
++  /* Manually shown still in pre-capture at press -> hide immediately */
++  g_assert_cmpint(
++      winpreview_click_decide_guarded(TRUE, TRUE, FALSE, TRUE, FALSE, TRUE),
++      ==, WINPREVIEW_CLICK_HIDE);
++
++  /* Hideable at press, closed externally mid-click -> stay hidden */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, TRUE, FALSE, FALSE, FALSE, FALSE),
 +      ==, WINPREVIEW_CLICK_HIDE);
 +
-+  /* Retracting same anchor -> reopen (which resets extension guard) */
++  /* Retracting same anchor -> reopen */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, FALSE, FALSE, FALSE, TRUE, FALSE),
 +      ==, WINPREVIEW_CLICK_REOPEN);
 +
-+  /* Pre-capture pending same anchor -> keep reveal alive */
++  /* Hover pre-capture pending same anchor -> keep reveal alive */
 +  g_assert_cmpint(
 +      winpreview_click_decide_guarded(TRUE, FALSE, FALSE, FALSE, FALSE, TRUE),
 +      ==, WINPREVIEW_CLICK_KEEP_REVEAL);

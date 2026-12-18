@@ -1,0 +1,1 @@
+- **Taskbar (`sfwbar` 1.0_beta17-1.130)**: Allowed manually click-opened taskbar window previews to hide immediately on click (bypassing the extension grace guard) and shortened the hover-opened click-hide grace delay from 300ms to 200ms after full extension.
