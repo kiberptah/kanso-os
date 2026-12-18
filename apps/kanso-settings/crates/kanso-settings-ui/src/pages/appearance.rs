@@ -291,11 +291,12 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     accent_sep.set_size_request(1, 18);
     accent_ctrl.pack_start(&accent_sep, false, false, 4);
 
-    let accent_color_btn = ColorPickerButton::new(
+    let accent_color_btn = ColorPickerButton::new_accent_with_wallpaper(
         initial.active_accent(),
         initial.mode,
         initial.accent_same_for_both,
         initial.active_accent_preset().is_none(),
+        paths.clone(),
     );
     accent_ctrl.pack_start(&accent_color_btn.button, false, false, 0);
     accent_ctrl.pack_start(&accent_color_btn.shade_label, false, false, 2);
@@ -307,6 +308,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         let wallpaper_state = wallpaper_state.clone();
         let wallpaper_fit_state = wallpaper_fit_state.clone();
         let gradient_state = gradient_state.clone();
+        let accent_color_btn = accent_color_btn.clone();
         let record_history_now = record_history_now.clone();
         wallpaper::build_wallpaper_section(
             paths.clone(),
@@ -317,6 +319,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                 *wallpaper_state.borrow_mut() = wp.to_path_buf();
                 *wallpaper_fit_state.borrow_mut() = fit;
                 *gradient_state.borrow_mut() = grad;
+                accent_color_btn.invalidate_wallpaper();
                 record_history_now();
             },
         )
@@ -861,6 +864,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                     target.acrylic.active_accent(),
                     Some(&fresh_grad),
                 );
+                handles.accent_color.invalidate_wallpaper();
             }
 
             schedule_refocus_own_window();
@@ -1575,6 +1579,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
                     *wallpaper_fit_state.borrow_mut() = reloaded_fit;
                     *gradient_state.borrow_mut() = reloaded_grad;
                     sync_widgets_from_state(&handles_cb, &reloaded, &suppress);
+                    handles_cb.accent_color.invalidate_wallpaper();
                     style::reload_provider(&css_provider, &paths);
                     schedule_refocus_own_window();
                     record();
@@ -1676,6 +1681,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
             *wallpaper_fit_state.borrow_mut() = reloaded_fit;
             *gradient_state.borrow_mut() = reloaded_grad.clone();
             sync_widgets_from_state(&handles, &reloaded, &suppress);
+            handles.accent_color.invalidate_wallpaper();
             history.borrow_mut().reset(AppearanceSnapshot {
                 acrylic: reloaded,
                 wallpaper: reloaded_wp,

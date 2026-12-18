@@ -21,6 +21,7 @@ pub mod tools;
 pub mod typography;
 pub mod updates;
 pub mod wallpaper;
+pub mod wallpaper_palette;
 pub mod workspaces;
 
 fn wayfire_ipc_call(

@@ -163,6 +163,13 @@ entry.kanso-hex-invalid:focus {
     transition: color 120ms ease-out;
 }
 
+.kanso-color-algo-well {
+    background-color: @kanso_bg_recessed;
+    border: 1px solid @kanso_border;
+    border-radius: 10px;
+    padding: 3px;
+}
+
 /* Highlighted setting label while its control is hovered, pressed, open, or focused. */
 label.kanso-setting-title-active {
     color: @kanso_accent_text;

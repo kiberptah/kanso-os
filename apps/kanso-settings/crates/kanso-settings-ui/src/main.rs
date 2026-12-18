@@ -7,9 +7,9 @@ mod window;
 
 use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
-    apply_acrylic_config_with_mode_switch, load_acrylic_config, read_theme_mode,
-    run_opacity_watcher, switch_theme_mode, AccentPreset, AcrylicPreset, FolderColor, RgbaColor,
-    ThemeMode,
+    apply_acrylic_config_with_mode_switch, load_acrylic_config, read_current_wallpaper,
+    read_theme_mode, run_opacity_watcher, switch_theme_mode, AccentPreset, AcrylicPreset,
+    FolderColor, RgbaColor, ThemeMode,
 };
 use kanso_settings_core::audio_routing::{
     load_audio_routing_config, query_router_status, reload_router, reset_wireplumber_state,
@@ -59,6 +59,9 @@ use kanso_settings_core::time::{
     snapshot_for_timezone, sync_system_time_now, ManualDateTime,
 };
 use kanso_settings_core::updates::run_update_check;
+use kanso_settings_core::wallpaper_palette::{
+    extract_palette_from_rgb, PaletteAlgorithm, DEFAULT_MAX_SWATCHES,
+};
 use kanso_settings_core::workspaces::{
     apply_workspaces_config, load_workspaces_config, query_live_workspace_state,
     ScaleWorkspaceSelectorPosition, WorkspaceOsdPosition, WorkspaceWraparound, MAX_GRID_AXIS,
@@ -169,6 +172,14 @@ enum Commands {
         /// Override interactive Accent Color (preset name like cobalt/ice/sage/iris/rose/amber/copper/graphite, or #rrggbb)
         #[arg(long)]
         accent_color: Option<String>,
+
+        /// Extract and apply the top accent color from the current wallpaper using a palette algorithm (material-you, vibrant, kmeans, median-cut, octree, chroma-peaks)
+        #[arg(long)]
+        accent_from_wallpaper: Option<String>,
+
+        /// Print extracted accent palettes for the current wallpaper across all supported algorithms and exit
+        #[arg(long)]
+        list_wallpaper_colors: bool,
 
         /// Apply custom accent color identically to both Light and Dark themes (true or false)
         #[arg(long)]
@@ -828,6 +839,8 @@ fn main() -> ExitCode {
                 surface_opacity,
                 inner_opacity,
                 accent_color,
+                accent_from_wallpaper,
+                list_wallpaper_colors,
                 accent_both,
                 folder_color,
                 outline,
@@ -858,6 +871,8 @@ fn main() -> ExitCode {
                     surface_opacity,
                     inner_opacity,
                     accent_color,
+                    accent_from_wallpaper,
+                    list_wallpaper_colors,
                     accent_both,
                     folder_color,
                     outline,
@@ -1293,6 +1308,8 @@ struct AppearanceCliArgs {
     surface_opacity: Option<f64>,
     inner_opacity: Option<f64>,
     accent_color: Option<String>,
+    accent_from_wallpaper: Option<String>,
+    list_wallpaper_colors: bool,
     accent_both: Option<bool>,
     folder_color: Option<String>,
     outline: Option<bool>,
@@ -1370,6 +1387,8 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         surface_opacity,
         inner_opacity,
         accent_color,
+        accent_from_wallpaper,
+        list_wallpaper_colors,
         accent_both,
         folder_color,
         outline,
@@ -1423,8 +1442,71 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     if let Some(op) = inner_opacity {
         acrylic.active_material_mut().inner_surface_opacity = op.clamp(0.00, 1.00);
     }
+    if list_wallpaper_colors {
+        let wp_path = read_current_wallpaper(paths);
+        let samples = match pages::color_picker::decode_wallpaper_samples(&wp_path) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("error reading wallpaper {}: {err}", wp_path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        println!(
+            "Wallpaper: {} (mode={})",
+            wp_path.display(),
+            acrylic.mode.as_str()
+        );
+        for algo in PaletteAlgorithm::ALL {
+            let swatches =
+                extract_palette_from_rgb(&samples, algo, acrylic.mode, DEFAULT_MAX_SWATCHES);
+            let formatted: Vec<String> = swatches
+                .iter()
+                .map(|s| format!("{} ({})", s.color.to_hex_upper(), s.label))
+                .collect();
+            println!(
+                "  {:14} [{}]: {}",
+                algo.name(),
+                algo.id(),
+                formatted.join(", ")
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if let Some(both) = accent_both {
         acrylic.set_accent_same_for_both(both);
+    }
+    if let Some(algo_str) = accent_from_wallpaper {
+        let Some(algo) = PaletteAlgorithm::parse(&algo_str) else {
+            eprintln!(
+                "error: invalid --accent-from-wallpaper '{algo_str}' (expected material-you, vibrant, kmeans, median-cut, octree, or chroma-peaks)"
+            );
+            return ExitCode::from(2);
+        };
+        let wp_path = read_current_wallpaper(paths);
+        let samples = match pages::color_picker::decode_wallpaper_samples(&wp_path) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("error reading wallpaper {}: {err}", wp_path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        let swatches = extract_palette_from_rgb(&samples, algo, acrylic.mode, DEFAULT_MAX_SWATCHES);
+        let Some(top) = swatches.first() else {
+            eprintln!(
+                "error: could not extract any colors from {}",
+                wp_path.display()
+            );
+            return ExitCode::FAILURE;
+        };
+        acrylic.set_active_accent(top.color);
+        actions.push(format!(
+            "[WALLPAPER-ACCENT] {} ({}) -> {} ({})",
+            algo.name(),
+            wp_path.display(),
+            top.color.to_hex_upper(),
+            top.label
+        ));
     }
     if let Some(accent_str) = accent_color {
         if let Some(preset_accent) = AccentPreset::parse(&accent_str) {

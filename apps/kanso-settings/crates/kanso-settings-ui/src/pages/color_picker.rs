@@ -1,24 +1,43 @@
 use crate::pages::{
     bind_setting_label_highlight, bind_setting_label_highlights, disable_scroll_wheel,
-    preserve_page_scroll_across_popover, NumericValueField,
+    preserve_page_scroll_across_popover, set_current, NumericValueField,
 };
+use gdk::prelude::GdkContextExt;
 use gtk::cairo::{Context, LinearGradient, RadialGradient};
-use gtk::gdk::EventMask;
+use gtk::gdk::{Cursor, EventMask};
+use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::glib;
+use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, DrawingArea, Entry, Label, MenuButton, Orientation, Popover,
-    PopoverConstraint, PositionType, ReliefStyle, Separator, Stack, StackTransitionType,
+    Align, Box as GtkBox, Button, DrawingArea, Entry, Grid, Label, MenuButton, Orientation,
+    Popover, PopoverConstraint, PositionType, ReliefStyle, Separator, Stack, StackTransitionType,
     StateFlags, Switch,
 };
-use kanso_settings_core::acrylic::{HsvColor, RgbaColor, ThemeMode};
+use kanso_settings_core::acrylic::{read_current_wallpaper, HsvColor, RgbaColor, ThemeMode};
+use kanso_settings_core::paths::KansoPaths;
+use kanso_settings_core::wallpaper::wallpaper_display_name;
+use kanso_settings_core::wallpaper_palette::{
+    aspect_fill_pixel_at, extract_palette_from_rgb, sample_image_buffer, ExtractedSwatch,
+    PaletteAlgorithm, DEFAULT_MAX_SAMPLES, DEFAULT_MAX_SWATCHES,
+};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 pub const ACCENT_CIRCLE_SIZE: i32 = 26;
 const CANVAS_W: i32 = 272;
 const CANVAS_H: i32 = 156;
+const CANVAS_H_WITH_WALLPAPER: i32 = 136;
+const WALLPAPER_PREVIEW_H: i32 = 94;
+const WALLPAPER_DECODE_MAX_W: i32 = 272;
+const WALLPAPER_DECODE_MAX_H: i32 = 180;
 const SLIDER_PAD: f64 = 8.0;
 const COLOR_CHANNEL_FIELD_WIDTH: i32 = 64;
 
@@ -109,7 +128,226 @@ enum ChannelKind {
     V,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WallpaperFileKey {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl WallpaperFileKey {
+    fn from_path(path: PathBuf) -> Self {
+        let meta = fs::metadata(&path).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map_or(0, fs::Metadata::len);
+        Self {
+            path,
+            modified,
+            len,
+        }
+    }
+}
+
+struct DecodedWallpaperWorkerOutput {
+    generation: u64,
+    key: WallpaperFileKey,
+    display_name: String,
+    mode: ThemeMode,
+    algorithm: PaletteAlgorithm,
+    result: Result<DecodedWallpaperRaw, String>,
+}
+
+struct DecodedWallpaperRaw {
+    bytes: Vec<u8>,
+    has_alpha: bool,
+    bits_per_sample: i32,
+    width: i32,
+    height: i32,
+    rowstride: i32,
+    channels: usize,
+    samples: Vec<[u8; 3]>,
+    initial_swatches: Vec<ExtractedSwatch>,
+}
+
+struct LoadedWallpaper {
+    key: WallpaperFileKey,
+    display_name: String,
+    preview: Pixbuf,
+    preview_bytes: Vec<u8>,
+    preview_w: usize,
+    preview_h: usize,
+    preview_rowstride: usize,
+    preview_channels: usize,
+    samples: Vec<[u8; 3]>,
+    palettes: HashMap<(PaletteAlgorithm, ThemeMode), Vec<ExtractedSwatch>>,
+}
+
+impl LoadedWallpaper {
+    fn from_raw(
+        key: WallpaperFileKey,
+        display_name: String,
+        mode: ThemeMode,
+        algorithm: PaletteAlgorithm,
+        raw: DecodedWallpaperRaw,
+    ) -> Self {
+        let data = glib::Bytes::from_owned(raw.bytes.clone());
+        let preview = Pixbuf::from_bytes(
+            &data,
+            Colorspace::Rgb,
+            raw.has_alpha,
+            raw.bits_per_sample,
+            raw.width,
+            raw.height,
+            raw.rowstride,
+        );
+        let mut palettes = HashMap::new();
+        palettes.insert((algorithm, mode), raw.initial_swatches);
+        Self {
+            key,
+            display_name,
+            preview,
+            preview_bytes: raw.bytes,
+            preview_w: raw.width.max(0) as usize,
+            preview_h: raw.height.max(0) as usize,
+            preview_rowstride: raw.rowstride.max(0) as usize,
+            preview_channels: raw.channels,
+            samples: raw.samples,
+            palettes,
+        }
+    }
+
+    fn swatches_for(&mut self, algo: PaletteAlgorithm, mode: ThemeMode) -> Vec<ExtractedSwatch> {
+        self.palettes
+            .entry((algo, mode))
+            .or_insert_with(|| {
+                extract_palette_from_rgb(&self.samples, algo, mode, DEFAULT_MAX_SWATCHES)
+            })
+            .clone()
+    }
+
+    fn sample_preview_pixel(
+        &self,
+        view_w: f64,
+        view_h: f64,
+        vx: f64,
+        vy: f64,
+    ) -> Option<RgbaColor> {
+        let (ix, iy) =
+            aspect_fill_pixel_at(view_w, view_h, self.preview_w, self.preview_h, vx, vy)?;
+        let offset = iy
+            .checked_mul(self.preview_rowstride)?
+            .checked_add(ix.checked_mul(self.preview_channels)?)?;
+        if offset + 2 >= self.preview_bytes.len() {
+            return None;
+        }
+        Some(RgbaColor::from_rgb_u8(
+            self.preview_bytes[offset],
+            self.preview_bytes[offset + 1],
+            self.preview_bytes[offset + 2],
+        ))
+    }
+}
+
+/// Decodes an image file via `gdk-pixbuf` (headless-safe; no display server required)
+/// and returns uniformly subsampled opaque 8-bit RGB triplets for palette extraction.
+pub fn decode_wallpaper_samples(path: &Path) -> Result<Vec<[u8; 3]>, String> {
+    if !path.is_file() {
+        return Err(format!("Wallpaper file not found: {}", path.display()));
+    }
+    let pb = Pixbuf::from_file_at_scale(path, WALLPAPER_DECODE_MAX_W, WALLPAPER_DECODE_MAX_H, true)
+        .map_err(|e| format!("Failed to decode {}: {e}", path.display()))?;
+    let bytes = pb.read_pixel_bytes();
+    let channels = pb.n_channels().max(0) as usize;
+    let width = pb.width().max(0) as usize;
+    let height = pb.height().max(0) as usize;
+    let rowstride = pb.rowstride().max(0) as usize;
+    let samples = sample_image_buffer(
+        &bytes,
+        width,
+        height,
+        rowstride,
+        channels,
+        DEFAULT_MAX_SAMPLES,
+    );
+    if samples.is_empty() {
+        return Err(format!(
+            "Image contains no readable pixels: {}",
+            path.display()
+        ));
+    }
+    Ok(samples)
+}
+
+fn decode_wallpaper_for_picker(
+    path: &Path,
+    mode: ThemeMode,
+    algorithm: PaletteAlgorithm,
+) -> Result<DecodedWallpaperRaw, String> {
+    if !path.is_file() {
+        return Err("No wallpaper image available".to_string());
+    }
+    let pb = Pixbuf::from_file_at_scale(path, WALLPAPER_DECODE_MAX_W, WALLPAPER_DECODE_MAX_H, true)
+        .map_err(|_| "Could not read wallpaper image".to_string())?;
+    let bytes = pb.read_pixel_bytes().to_vec();
+    let has_alpha = pb.has_alpha();
+    let bits_per_sample = pb.bits_per_sample();
+    let width = pb.width();
+    let height = pb.height();
+    let rowstride = pb.rowstride();
+    let channels = pb.n_channels().max(0) as usize;
+    if width <= 0 || height <= 0 || channels < 3 || bits_per_sample != 8 {
+        return Err("Unsupported wallpaper image format".to_string());
+    }
+    let samples = sample_image_buffer(
+        &bytes,
+        width as usize,
+        height as usize,
+        rowstride.max(0) as usize,
+        channels,
+        DEFAULT_MAX_SAMPLES,
+    );
+    if samples.is_empty() {
+        return Err("Wallpaper image has no readable pixels".to_string());
+    }
+    let initial_swatches =
+        extract_palette_from_rgb(&samples, algorithm, mode, DEFAULT_MAX_SWATCHES);
+    Ok(DecodedWallpaperRaw {
+        bytes,
+        has_alpha,
+        bits_per_sample,
+        width,
+        height,
+        rowstride,
+        channels,
+        samples,
+        initial_swatches,
+    })
+}
+
+struct WallpaperPickerPart {
+    paths: KansoPaths,
+    source_seg: kanso_ui::Segmented,
+    source_stack: Stack,
+    algorithm: Cell<PaletteAlgorithm>,
+    loaded: RefCell<Option<LoadedWallpaper>>,
+    loading: Cell<bool>,
+    error_msg: RefCell<Option<String>>,
+    request_gen: Cell<u64>,
+    swatches: RefCell<Vec<ExtractedSwatch>>,
+    hovered_swatch: Cell<Option<usize>>,
+    preview_cursor: Cell<Option<(f64, f64)>>,
+    preview_hovered: Cell<bool>,
+    preview_area: DrawingArea,
+    algo_buttons: Vec<(Button, PaletteAlgorithm)>,
+    algo_desc_lbl: Label,
+    swatch_info_lbl: Label,
+    swatch_buttons: Vec<Button>,
+    swatch_areas: Vec<DrawingArea>,
+    empty_lbl: Label,
+}
+
 struct PickerWidgets {
+    popover: Popover,
     trigger_swatch: DrawingArea,
     shade_label: Label,
     preview_swatch: DrawingArea,
@@ -130,11 +368,14 @@ struct PickerWidgets {
     v_entry: Entry,
     same_for_both_switch: Switch,
     scope_sub_lbl: Label,
+    wallpaper: Option<Rc<WallpaperPickerPart>>,
 }
 
 /// Full custom color selector popover triggered by a circular swatch blob (paired with an inline
 /// shade readout label) supporting 2D SV + Hue canvas, exact RGB (0–255), exact HSV (H 0–360°,
-/// S 0–100%, V 0–100%), direct Hex (`#RGB` / `#RRGGBB`) codes, and a Light/Dark sync toggle.
+/// S 0–100%, V 0–100%), direct Hex (`#RGB` / `#RRGGBB`) codes, an optional Wallpaper palette
+/// extractor (with multiple popular algorithms + direct preview pixel sampling), and a Light/Dark
+/// sync toggle.
 #[derive(Clone)]
 pub struct ColorPickerButton {
     pub button: MenuButton,
@@ -150,6 +391,7 @@ pub struct ColorPickerButton {
 }
 
 impl ColorPickerButton {
+    #[allow(dead_code)]
     pub fn new(
         initial: RgbaColor,
         mode: ThemeMode,
@@ -162,7 +404,28 @@ impl ColorPickerButton {
             Some(same_for_both),
             custom_active,
             false,
+            None,
             "Custom accent color (RGB, HSV, Hex)",
+        )
+    }
+
+    /// Creates the Accent Color custom picker with an integrated Wallpaper color-extraction tab
+    /// supporting multiple popular palette algorithms and direct wallpaper pixel sampling.
+    pub fn new_accent_with_wallpaper(
+        initial: RgbaColor,
+        mode: ThemeMode,
+        same_for_both: bool,
+        custom_active: bool,
+        paths: KansoPaths,
+    ) -> Self {
+        Self::build(
+            initial,
+            mode,
+            Some(same_for_both),
+            custom_active,
+            false,
+            Some(paths),
+            "Custom accent color (RGB, HSV, Hex, or from Wallpaper)",
         )
     }
 
@@ -174,12 +437,20 @@ impl ColorPickerButton {
         same_for_both: bool,
         tooltip: &str,
     ) -> Self {
-        Self::build(initial, mode, Some(same_for_both), true, true, tooltip)
+        Self::build(
+            initial,
+            mode,
+            Some(same_for_both),
+            true,
+            true,
+            None,
+            tooltip,
+        )
     }
 
     /// Tint belongs to the current material. Its alpha has its own slider.
     pub fn new_tint(initial: RgbaColor, mode: ThemeMode) -> Self {
-        Self::build(initial, mode, None, true, true, "Acrylic tint color")
+        Self::build(initial, mode, None, true, true, None, "Acrylic tint color")
     }
 
     fn build(
@@ -188,6 +459,7 @@ impl ColorPickerButton {
         shared_scope: Option<bool>,
         custom_active: bool,
         solid_swatch: bool,
+        wallpaper_paths: Option<KansoPaths>,
         tooltip: &str,
     ) -> Self {
         let same_for_both = shared_scope.unwrap_or(false);
@@ -289,8 +561,13 @@ impl ColorPickerButton {
         root.set_width_request(CANVAS_W);
 
         // 1. 2D Saturation × Value Canvas
+        let sv_h = if wallpaper_paths.is_some() {
+            CANVAS_H_WITH_WALLPAPER
+        } else {
+            CANVAS_H
+        };
         let sv_canvas = DrawingArea::new();
-        sv_canvas.set_size_request(CANVAS_W, CANVAS_H);
+        sv_canvas.set_size_request(CANVAS_W, sv_h);
         sv_canvas.add_events(
             EventMask::BUTTON_PRESS_MASK
                 | EventMask::BUTTON_RELEASE_MASK
@@ -306,11 +583,9 @@ impl ColorPickerButton {
                 glib::Propagation::Proceed
             });
         }
-        root.pack_start(&sv_canvas, false, false, 0);
 
         // 2. Full-Spectrum Hue Slider Bar
         let hue_bar = make_channel_bar(CANVAS_W, 18, state.clone(), ChannelKind::Hue);
-        root.pack_start(&hue_bar, false, false, 0);
 
         // 3. Preview Swatch + Hex Input Row
         let hex_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -351,12 +626,10 @@ impl ColorPickerButton {
         hex_row.pack_start(&hex_lbl, false, false, 0);
         hex_row.pack_start(&hex_entry, true, true, 0);
         bind_setting_label_highlight(&hex_lbl, &hex_entry);
-        root.pack_start(&hex_row, false, false, 0);
 
         // 4. RGB / HSV Mode Switcher
         let mode_seg = kanso_ui::segmented(&["RGB", "HSV"], 0).compact();
         mode_seg.widget().set_hexpand(true);
-        root.pack_start(mode_seg.widget(), false, false, 0);
 
         // 5. RGB & HSV Channel Sliders + Numeric Inputs Stack
         let stack = Stack::new();
@@ -382,7 +655,53 @@ impl ColorPickerButton {
         stack.add_named(&rgb_page, "rgb");
         stack.add_named(&hsv_page, "hsv");
         stack.set_visible_child_name("rgb");
-        root.pack_start(&stack, false, false, 0);
+
+        {
+            let stack = stack.clone();
+            mode_seg.connect_changed(move |index| {
+                stack.set_visible_child_name(if index == 1 { "hsv" } else { "rgb" });
+            });
+        }
+
+        // Assemble main popover body: with optional `Custom | Wallpaper` switcher for Accent picker.
+        let wallpaper_part = if let Some(paths) = wallpaper_paths {
+            let source_seg = kanso_ui::segmented(&["Custom", "Wallpaper"], 0).compact();
+            source_seg.widget().set_hexpand(true);
+            root.pack_start(source_seg.widget(), false, false, 0);
+
+            let source_stack = Stack::new();
+            source_stack.set_transition_type(StackTransitionType::None);
+            source_stack.set_homogeneous(false);
+
+            let custom_page = GtkBox::new(Orientation::Vertical, 10);
+            custom_page.pack_start(&sv_canvas, false, false, 0);
+            custom_page.pack_start(&hue_bar, false, false, 0);
+            custom_page.pack_start(mode_seg.widget(), false, false, 0);
+            custom_page.pack_start(&stack, false, false, 0);
+
+            let (wallpaper_page, wp_part) = build_wallpaper_picker_page(
+                paths,
+                source_seg,
+                source_stack.clone(),
+                state.clone(),
+                theme_mode.clone(),
+            );
+
+            source_stack.add_named(&custom_page, "custom");
+            source_stack.add_named(&wallpaper_page, "wallpaper");
+            source_stack.set_visible_child_name("custom");
+
+            root.pack_start(&source_stack, false, false, 0);
+            root.pack_start(&hex_row, false, false, 0);
+            Some(wp_part)
+        } else {
+            root.pack_start(&sv_canvas, false, false, 0);
+            root.pack_start(&hue_bar, false, false, 0);
+            root.pack_start(&hex_row, false, false, 0);
+            root.pack_start(mode_seg.widget(), false, false, 0);
+            root.pack_start(&stack, false, false, 0);
+            None
+        };
 
         // 6. Theme Scope Toggle ("Use for both Light & Dark")
         let scope_sep = Separator::new(Orientation::Horizontal);
@@ -426,19 +745,13 @@ impl ColorPickerButton {
             root.pack_start(&scope_row, false, false, 0);
         }
 
-        {
-            let stack = stack.clone();
-            mode_seg.connect_changed(move |index| {
-                stack.set_visible_child_name(if index == 1 { "hsv" } else { "rgb" });
-            });
-        }
-
         root.show_all();
         popover.add(&root);
         button.set_popover(Some(&popover));
         preserve_page_scroll_across_popover(&button, &popover);
 
         let widgets = Rc::new(PickerWidgets {
+            popover,
             trigger_swatch,
             shade_label: shade_label.clone(),
             preview_swatch,
@@ -459,6 +772,7 @@ impl ColorPickerButton {
             v_entry,
             same_for_both_switch,
             scope_sub_lbl,
+            wallpaper: wallpaper_part,
         });
 
         let picker = Self {
@@ -485,17 +799,39 @@ impl ColorPickerButton {
         same_for_both: bool,
         custom_active: bool,
     ) {
+        let mode_changed = self.theme_mode.get() != mode;
         let (r, g, b) = color.to_rgb_u8();
         self.state.borrow_mut().set_rgb(r, g, b);
         self.theme_mode.set(mode);
         self.same_for_both.set(same_for_both);
         self.custom_active.set(custom_active);
+        if let Some(wp) = &self.widgets.wallpaper {
+            wp.preview_cursor.set(None);
+            if mode_changed {
+                self.recompute_wallpaper_swatches_from_cache(wp);
+            }
+        }
         self.sync_ui(SkipEntry::None);
     }
 
     pub fn set_custom_active_quiet(&self, custom_active: bool) {
         self.custom_active.set(custom_active);
         self.widgets.trigger_swatch.queue_draw();
+    }
+
+    /// Clears the cached wallpaper decode so the next open (or active Wallpaper tab)
+    /// re-samples the newly applied desktop wallpaper.
+    pub fn invalidate_wallpaper(&self) {
+        let Some(wp) = &self.widgets.wallpaper else {
+            return;
+        };
+        wp.loaded.borrow_mut().take();
+        wp.preview_cursor.set(None);
+        if self.widgets.popover.is_visible()
+            && wp.source_stack.visible_child_name().as_deref() == Some("wallpaper")
+        {
+            self.ensure_wallpaper_loaded(wp);
+        }
     }
 
     pub fn connect_changed<F>(&self, on_change: F)
@@ -543,6 +879,14 @@ impl ColorPickerButton {
         w.s_bar.queue_draw();
         w.v_bar.queue_draw();
 
+        if let Some(wp) = &w.wallpaper {
+            wp.preview_area.queue_draw();
+            for da in &wp.swatch_areas {
+                da.queue_draw();
+            }
+            self.refresh_swatch_info_label(wp);
+        }
+
         let mode = self.theme_mode.get();
         let same = self.same_for_both.get();
         if w.same_for_both_switch.is_active() != same {
@@ -578,6 +922,167 @@ impl ColorPickerButton {
         self.syncing.set(false);
     }
 
+    fn refresh_swatch_info_label(&self, wp: &WallpaperPickerPart) {
+        let swatches = wp.swatches.borrow();
+        if let Some(idx) = wp.hovered_swatch.get() {
+            if let Some(sw) = swatches.get(idx) {
+                wp.swatch_info_lbl
+                    .set_text(&format!("{} · {}", sw.label, sw.color.to_hex_upper()));
+                return;
+            }
+        }
+        let cur_rgb = self.state.borrow().rgb;
+        if let Some(matched) = swatches.iter().find(|sw| sw.color.to_rgb_u8() == cur_rgb) {
+            wp.swatch_info_lbl.set_text(&format!(
+                "{} · {}",
+                matched.label,
+                matched.color.to_hex_upper()
+            ));
+        } else if wp.loading.get() {
+            wp.swatch_info_lbl.set_text("Extracting…");
+        } else if swatches.is_empty() {
+            wp.swatch_info_lbl.set_text("");
+        } else {
+            wp.swatch_info_lbl.set_text("Click a swatch");
+        }
+    }
+
+    fn sync_wallpaper_swatches_ui(&self, wp: &WallpaperPickerPart) {
+        let swatches = wp.swatches.borrow();
+        let has_swatches = !swatches.is_empty();
+        for (i, btn) in wp.swatch_buttons.iter().enumerate() {
+            if let Some(sw) = swatches.get(i) {
+                let hex = sw.color.to_hex_upper();
+                let tip = format!("{}\n{}", sw.label, hex);
+                btn.set_tooltip_text(Some(&tip));
+                if let Some(a) = btn.accessible() {
+                    a.set_name(&format!("{} ({})", sw.label, hex));
+                }
+                btn.set_visible(true);
+                wp.swatch_areas[i].queue_draw();
+            } else {
+                btn.set_visible(false);
+            }
+        }
+        if has_swatches {
+            wp.empty_lbl.set_visible(false);
+        } else if wp.loading.get() {
+            wp.empty_lbl.set_text("Analyzing current wallpaper…");
+            wp.empty_lbl.set_visible(true);
+        } else {
+            let msg = wp
+                .error_msg
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| "No wallpaper colors available".to_string());
+            wp.empty_lbl.set_text(&msg);
+            wp.empty_lbl.set_visible(true);
+        }
+        drop(swatches);
+        self.refresh_swatch_info_label(wp);
+    }
+
+    fn recompute_wallpaper_swatches_from_cache(&self, wp: &WallpaperPickerPart) {
+        let algo = wp.algorithm.get();
+        let mode = self.theme_mode.get();
+        let maybe_swatches = wp
+            .loaded
+            .borrow_mut()
+            .as_mut()
+            .map(|loaded| loaded.swatches_for(algo, mode));
+        if let Some(swatches) = maybe_swatches {
+            *wp.swatches.borrow_mut() = swatches;
+            self.sync_wallpaper_swatches_ui(wp);
+        }
+    }
+
+    fn ensure_wallpaper_loaded(&self, wp: &Rc<WallpaperPickerPart>) {
+        let current_path = read_current_wallpaper(&wp.paths);
+        let key = WallpaperFileKey::from_path(current_path.clone());
+        let mode = self.theme_mode.get();
+        let algo = wp.algorithm.get();
+
+        // Fast path: already loaded the exact same file on disk.
+        let cache_hit = wp.loaded.borrow().as_ref().is_some_and(|l| l.key == key);
+        if cache_hit {
+            wp.loading.set(false);
+            *wp.error_msg.borrow_mut() = None;
+            self.recompute_wallpaper_swatches_from_cache(wp);
+            wp.preview_area.queue_draw();
+            return;
+        }
+
+        let next_gen = wp.request_gen.get().wrapping_add(1);
+        wp.request_gen.set(next_gen);
+        wp.loading.set(true);
+        *wp.error_msg.borrow_mut() = None;
+        wp.preview_cursor.set(None);
+        wp.swatches.borrow_mut().clear();
+        self.sync_wallpaper_swatches_ui(wp);
+        wp.preview_area.queue_draw();
+
+        let display_name = wallpaper_display_name(&current_path);
+        let (tx, rx) = mpsc::channel::<DecodedWallpaperWorkerOutput>();
+        let path_worker = current_path.clone();
+        let key_worker = key.clone();
+        thread::spawn(move || {
+            let result = decode_wallpaper_for_picker(&path_worker, mode, algo);
+            let _ = tx.send(DecodedWallpaperWorkerOutput {
+                generation: next_gen,
+                key: key_worker,
+                display_name,
+                mode,
+                algorithm: algo,
+                result,
+            });
+        });
+
+        let picker = self.clone();
+        let wp_ref = wp.clone();
+        glib::timeout_add_local(Duration::from_millis(12), move || match rx.try_recv() {
+            Ok(msg) => {
+                if wp_ref.request_gen.get() != msg.generation {
+                    return glib::ControlFlow::Break;
+                }
+                wp_ref.loading.set(false);
+                match msg.result {
+                    Ok(raw) => {
+                        let mut loaded = LoadedWallpaper::from_raw(
+                            msg.key,
+                            msg.display_name,
+                            msg.mode,
+                            msg.algorithm,
+                            raw,
+                        );
+                        let active_algo = wp_ref.algorithm.get();
+                        let active_mode = picker.theme_mode.get();
+                        let swatches = loaded.swatches_for(active_algo, active_mode);
+                        *wp_ref.loaded.borrow_mut() = Some(loaded);
+                        *wp_ref.error_msg.borrow_mut() = None;
+                        *wp_ref.swatches.borrow_mut() = swatches;
+                    }
+                    Err(err) => {
+                        *wp_ref.loaded.borrow_mut() = None;
+                        *wp_ref.error_msg.borrow_mut() = Some(err);
+                        wp_ref.swatches.borrow_mut().clear();
+                    }
+                }
+                picker.sync_wallpaper_swatches_ui(&wp_ref);
+                wp_ref.preview_area.queue_draw();
+                glib::ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if wp_ref.request_gen.get() == next_gen {
+                    wp_ref.loading.set(false);
+                    picker.sync_wallpaper_swatches_ui(&wp_ref);
+                    wp_ref.preview_area.queue_draw();
+                }
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
     fn wire_interactions(&self) {
         // 1. 2D Saturation × Value Canvas press / drag / release
         {
@@ -593,6 +1098,9 @@ impl ColorPickerButton {
                     let mut st = picker.state.borrow_mut();
                     let cur_h = st.h;
                     st.set_hsv(cur_h, sat, val);
+                }
+                if let Some(wp) = &picker.widgets.wallpaper {
+                    wp.preview_cursor.set(None);
                 }
                 picker.sync_ui(SkipEntry::None);
                 picker.emit_change(commit);
@@ -667,6 +1175,9 @@ impl ColorPickerButton {
                     if let Some(col) = RgbaColor::from_hex_str(trimmed) {
                         let (r, g, b) = col.to_rgb_u8();
                         picker.state.borrow_mut().set_rgb(r, g, b);
+                        if let Some(wp) = &picker.widgets.wallpaper {
+                            wp.preview_cursor.set(None);
+                        }
                         entry.style_context().remove_class("kanso-hex-invalid");
                         picker.sync_ui(SkipEntry::Hex);
                         picker.emit_change(false);
@@ -687,6 +1198,9 @@ impl ColorPickerButton {
                 if let Some(col) = RgbaColor::from_hex_str(&raw) {
                     let (r, g, b) = col.to_rgb_u8();
                     picker.state.borrow_mut().set_rgb(r, g, b);
+                    if let Some(wp) = &picker.widgets.wallpaper {
+                        wp.preview_cursor.set(None);
+                    }
                     picker.sync_ui(SkipEntry::None);
                     picker.emit_change(true);
                 } else {
@@ -723,6 +1237,181 @@ impl ColorPickerButton {
                         f(same);
                     }
                 });
+        }
+
+        // 6. Optional Wallpaper Color Extractor tab interactions
+        if let Some(wp) = self.widgets.wallpaper.clone() {
+            self.wire_wallpaper_interactions(wp);
+        }
+    }
+
+    fn wire_wallpaper_interactions(&self, wp: Rc<WallpaperPickerPart>) {
+        // Switch between Custom and Wallpaper views.
+        {
+            let picker = self.clone();
+            let wp_ref = wp.clone();
+            wp.source_seg.connect_changed(move |index| {
+                if index == 1 {
+                    wp_ref.source_stack.set_visible_child_name("wallpaper");
+                    picker.ensure_wallpaper_loaded(&wp_ref);
+                } else {
+                    wp_ref.source_stack.set_visible_child_name("custom");
+                }
+            });
+        }
+
+        // Refresh wallpaper snapshot when the popover opens while on the Wallpaper tab.
+        {
+            let picker = self.clone();
+            let wp_ref = wp.clone();
+            self.widgets.popover.connect_show(move |_| {
+                if wp_ref.source_stack.visible_child_name().as_deref() == Some("wallpaper") {
+                    picker.ensure_wallpaper_loaded(&wp_ref);
+                }
+            });
+        }
+
+        // Algorithm selector buttons (1-click instant comparison without mutating active accent).
+        for (btn, algo) in &wp.algo_buttons {
+            let picker = self.clone();
+            let wp_ref = wp.clone();
+            let algo = *algo;
+            btn.connect_clicked(move |_| {
+                if wp_ref.algorithm.get() == algo {
+                    return;
+                }
+                wp_ref.algorithm.set(algo);
+                for (peer, peer_algo) in &wp_ref.algo_buttons {
+                    set_current(peer, *peer_algo == algo);
+                }
+                wp_ref.algo_desc_lbl.set_text(algo.summary());
+                wp_ref.algo_desc_lbl.set_tooltip_text(Some(algo.tooltip()));
+                picker.recompute_wallpaper_swatches_from_cache(&wp_ref);
+            });
+        }
+
+        // Extracted swatch buttons (click applies color live & commits undo snapshot).
+        for (idx, btn) in wp.swatch_buttons.iter().enumerate() {
+            {
+                let picker = self.clone();
+                let wp_ref = wp.clone();
+                btn.connect_clicked(move |_| {
+                    let chosen = wp_ref.swatches.borrow().get(idx).map(|s| s.color);
+                    let Some(color) = chosen else {
+                        return;
+                    };
+                    let (r, g, b) = color.to_rgb_u8();
+                    picker.state.borrow_mut().set_rgb(r, g, b);
+                    wp_ref.preview_cursor.set(None);
+                    picker.sync_ui(SkipEntry::None);
+                    picker.emit_change(true);
+                });
+            }
+            {
+                let picker = self.clone();
+                let wp_ref = wp.clone();
+                btn.connect_state_flags_changed(move |b, _| {
+                    let hovered = b.state_flags().contains(StateFlags::PRELIGHT);
+                    if hovered {
+                        wp_ref.hovered_swatch.set(Some(idx));
+                    } else if wp_ref.hovered_swatch.get() == Some(idx) {
+                        wp_ref.hovered_swatch.set(None);
+                    }
+                    wp_ref.swatch_areas[idx].queue_draw();
+                    picker.refresh_swatch_info_label(&wp_ref);
+                });
+            }
+        }
+
+        // Direct pixel eyedropper on the Wallpaper preview banner (press / drag / release).
+        {
+            let picker = self.clone();
+            let wp_ref = wp.clone();
+            let dragging = Rc::new(Cell::new(false));
+            let sample_at = Rc::new(move |da: &DrawingArea, x: f64, y: f64, commit: bool| {
+                let a = da.allocation();
+                let w = (a.width() as f64).max(1.0);
+                let h = (a.height() as f64).max(1.0);
+                let cx = x.clamp(0.0, w);
+                let cy = y.clamp(0.0, h);
+                let sampled = wp_ref
+                    .loaded
+                    .borrow()
+                    .as_ref()
+                    .and_then(|loaded| loaded.sample_preview_pixel(w, h, cx, cy));
+                let Some(color) = sampled else {
+                    return;
+                };
+                let (r, g, b) = color.to_rgb_u8();
+                picker.state.borrow_mut().set_rgb(r, g, b);
+                wp_ref.preview_cursor.set(Some((cx / w, cy / h)));
+                picker.sync_ui(SkipEntry::None);
+                picker.emit_change(commit);
+            });
+
+            {
+                let wp_enter = wp.clone();
+                wp.preview_area.connect_enter_notify_event(move |da, ev| {
+                    wp_enter.preview_hovered.set(true);
+                    if wp_enter.loaded.borrow().is_some() {
+                        if let Some(win) = ev.window() {
+                            let cur = Cursor::from_name(&win.display(), "crosshair");
+                            win.set_cursor(cur.as_ref());
+                        }
+                    }
+                    da.queue_draw();
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let wp_leave = wp.clone();
+                wp.preview_area.connect_leave_notify_event(move |da, ev| {
+                    wp_leave.preview_hovered.set(false);
+                    if let Some(win) = ev.window() {
+                        win.set_cursor(None);
+                    }
+                    da.queue_draw();
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let dragging = dragging.clone();
+                let sample_at = sample_at.clone();
+                wp.preview_area.connect_button_press_event(move |da, ev| {
+                    if ev.button() == 1 {
+                        dragging.set(true);
+                        let (x, y) = ev.position();
+                        sample_at(da, x, y, false);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let dragging = dragging.clone();
+                let sample_at = sample_at.clone();
+                wp.preview_area.connect_motion_notify_event(move |da, ev| {
+                    if dragging.get() {
+                        let (x, y) = ev.position();
+                        sample_at(da, x, y, false);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let dragging = dragging.clone();
+                let sample_at = sample_at.clone();
+                wp.preview_area.connect_button_release_event(move |da, ev| {
+                    if ev.button() == 1 && dragging.get() {
+                        dragging.set(false);
+                        let (x, y) = ev.position();
+                        sample_at(da, x, y, true);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
         }
     }
 
@@ -761,6 +1450,9 @@ impl ColorPickerButton {
                         st.set_hsv(h, s, t);
                     }
                 }
+            }
+            if let Some(wp) = &picker.widgets.wallpaper {
+                wp.preview_cursor.set(None);
             }
             picker.sync_ui(SkipEntry::None);
             picker.emit_change(commit);
@@ -840,6 +1532,9 @@ impl ColorPickerButton {
                         }
                     }
                 }
+                if let Some(wp) = &picker.widgets.wallpaper {
+                    wp.preview_cursor.set(None);
+                }
                 picker.sync_ui(skip_self);
                 picker.emit_change(commit);
             })
@@ -890,8 +1585,214 @@ impl ColorPickerButton {
     }
 }
 
+fn build_wallpaper_picker_page(
+    paths: KansoPaths,
+    source_seg: kanso_ui::Segmented,
+    source_stack: Stack,
+    state: Rc<RefCell<PickerState>>,
+    theme_mode: Rc<Cell<ThemeMode>>,
+) -> (GtkBox, Rc<WallpaperPickerPart>) {
+    let page = GtkBox::new(Orientation::Vertical, 8);
+
+    // 1. Wallpaper Preview & Direct Pixel Sampler Banner
+    let preview_area = DrawingArea::new();
+    preview_area.set_size_request(CANVAS_W, WALLPAPER_PREVIEW_H);
+    preview_area.add_events(
+        EventMask::BUTTON_PRESS_MASK
+            | EventMask::BUTTON_RELEASE_MASK
+            | EventMask::POINTER_MOTION_MASK
+            | EventMask::BUTTON1_MOTION_MASK
+            | EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK,
+    );
+    preview_area.set_tooltip_text(Some("Click or drag on the wallpaper to sample any pixel"));
+    disable_scroll_wheel(&preview_area);
+    page.pack_start(&preview_area, false, false, 0);
+
+    // 2. Algorithm Selector Grid (6 popular algorithms in a clean 2×3 recessed well)
+    let algo_header = Label::new(Some("Algorithm"));
+    algo_header.style_context().add_class("kanso-caption");
+    algo_header.style_context().add_class("kanso-muted");
+    algo_header.set_halign(Align::Start);
+    algo_header.set_xalign(0.0);
+    page.pack_start(&algo_header, false, false, 0);
+
+    let algo_well = kanso_ui::styled(
+        GtkBox::new(Orientation::Vertical, 0),
+        "kanso-color-algo-well",
+    );
+    let algo_grid = Grid::new();
+    algo_grid.set_row_spacing(3);
+    algo_grid.set_column_spacing(3);
+    algo_grid.set_column_homogeneous(true);
+    algo_grid.set_hexpand(true);
+
+    let initial_algo = PaletteAlgorithm::default();
+    let mut algo_buttons = Vec::with_capacity(PaletteAlgorithm::ALL.len());
+    for (idx, algo) in PaletteAlgorithm::ALL.into_iter().enumerate() {
+        let btn = kanso_ui::styled(
+            Button::with_label(algo.name()),
+            "ku-choice ku-compact kanso-caption-strong",
+        );
+        btn.set_relief(ReliefStyle::None);
+        btn.set_hexpand(true);
+        btn.set_tooltip_text(Some(algo.tooltip()));
+        if let Some(a) = btn.accessible() {
+            a.set_name(algo.name());
+        }
+        disable_scroll_wheel(&btn);
+        set_current(&btn, algo == initial_algo);
+        let col = (idx % 2) as i32;
+        let row = (idx / 2) as i32;
+        algo_grid.attach(&btn, col, row, 1, 1);
+        algo_buttons.push((btn, algo));
+    }
+    algo_well.pack_start(&algo_grid, true, true, 0);
+    page.pack_start(&algo_well, false, false, 0);
+
+    let algo_desc_lbl = Label::new(Some(initial_algo.summary()));
+    algo_desc_lbl.style_context().add_class("kanso-caption");
+    algo_desc_lbl.style_context().add_class("kanso-muted");
+    algo_desc_lbl.set_halign(Align::Start);
+    algo_desc_lbl.set_xalign(0.0);
+    algo_desc_lbl.set_ellipsize(EllipsizeMode::End);
+    algo_desc_lbl.set_tooltip_text(Some(initial_algo.tooltip()));
+    page.pack_start(&algo_desc_lbl, false, false, 0);
+
+    // 3. Extracted Palette Swatches Row
+    let swatch_hdr = GtkBox::new(Orientation::Horizontal, 6);
+    let swatch_title = Label::new(Some("Extracted Colors"));
+    swatch_title.style_context().add_class("kanso-caption");
+    swatch_title.style_context().add_class("kanso-muted");
+    swatch_title.set_halign(Align::Start);
+    swatch_title.set_xalign(0.0);
+
+    let swatch_info_lbl = Label::new(Some(""));
+    swatch_info_lbl.style_context().add_class("kanso-caption");
+    swatch_info_lbl.style_context().add_class("kanso-muted");
+    swatch_info_lbl.style_context().add_class("kanso-monospace");
+    swatch_info_lbl.set_halign(Align::End);
+    swatch_info_lbl.set_xalign(1.0);
+    swatch_info_lbl.set_ellipsize(EllipsizeMode::End);
+    swatch_info_lbl.set_hexpand(true);
+
+    swatch_hdr.pack_start(&swatch_title, false, false, 0);
+    swatch_hdr.pack_end(&swatch_info_lbl, true, true, 0);
+    page.pack_start(&swatch_hdr, false, false, 0);
+
+    let swatch_row = GtkBox::new(Orientation::Horizontal, 10);
+    swatch_row.set_halign(Align::Center);
+    swatch_row.set_valign(Align::Center);
+    swatch_row.set_size_request(-1, ACCENT_CIRCLE_SIZE + 2);
+
+    let empty_lbl = Label::new(Some("Analyzing current wallpaper…"));
+    empty_lbl.style_context().add_class("kanso-caption");
+    empty_lbl.style_context().add_class("kanso-muted");
+    empty_lbl.set_halign(Align::Center);
+    empty_lbl.set_no_show_all(true);
+    empty_lbl.set_visible(false);
+    swatch_row.pack_start(&empty_lbl, false, false, 0);
+
+    let mut swatch_buttons = Vec::with_capacity(DEFAULT_MAX_SWATCHES);
+    let mut swatch_areas = Vec::with_capacity(DEFAULT_MAX_SWATCHES);
+    for _ in 0..DEFAULT_MAX_SWATCHES {
+        let btn = kanso_ui::styled(Button::new(), "kanso-accent-circle-btn");
+        btn.set_relief(ReliefStyle::None);
+        btn.set_valign(Align::Center);
+        btn.set_halign(Align::Center);
+        btn.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
+        btn.set_no_show_all(true);
+        btn.set_visible(false);
+        disable_scroll_wheel(&btn);
+
+        let da = DrawingArea::new();
+        da.set_size_request(ACCENT_CIRCLE_SIZE, ACCENT_CIRCLE_SIZE);
+        da.set_valign(Align::Center);
+        da.set_halign(Align::Center);
+        da.show();
+        btn.add(&da);
+
+        swatch_row.pack_start(&btn, false, false, 0);
+        swatch_buttons.push(btn);
+        swatch_areas.push(da);
+    }
+    page.pack_start(&swatch_row, false, false, 0);
+
+    let part = Rc::new(WallpaperPickerPart {
+        paths,
+        source_seg,
+        source_stack,
+        algorithm: Cell::new(initial_algo),
+        loaded: RefCell::new(None),
+        loading: Cell::new(false),
+        error_msg: RefCell::new(None),
+        request_gen: Cell::new(0),
+        swatches: RefCell::new(Vec::new()),
+        hovered_swatch: Cell::new(None),
+        preview_cursor: Cell::new(None),
+        preview_hovered: Cell::new(false),
+        preview_area: preview_area.clone(),
+        algo_buttons,
+        algo_desc_lbl,
+        swatch_info_lbl,
+        swatch_buttons,
+        swatch_areas,
+        empty_lbl,
+    });
+
+    // Connect draw handlers now that `part` is constructed.
+    {
+        let part_ref = part.clone();
+        let state = state.clone();
+        let theme_mode = theme_mode.clone();
+        preview_area.connect_draw(move |da, cr| {
+            let a = da.allocation();
+            draw_wallpaper_preview(
+                cr,
+                a.width() as f64,
+                a.height() as f64,
+                &part_ref,
+                state.borrow().rgba(),
+                theme_mode.get(),
+            );
+            glib::Propagation::Proceed
+        });
+    }
+
+    for (idx, da) in part.swatch_areas.iter().enumerate() {
+        let part_ref = part.clone();
+        let state = state.clone();
+        let theme_mode = theme_mode.clone();
+        let btn_weak = part.swatch_buttons[idx].downgrade();
+        da.connect_draw(move |area, cr| {
+            let a = area.allocation();
+            let maybe_color = part_ref.swatches.borrow().get(idx).map(|s| s.color);
+            if let Some(color) = maybe_color {
+                let selected = state.borrow().rgb == color.to_rgb_u8();
+                let hovered = btn_weak
+                    .upgrade()
+                    .is_some_and(|b| b.state_flags().contains(StateFlags::PRELIGHT));
+                draw_accent_circle(
+                    cr,
+                    a.width() as f64,
+                    a.height() as f64,
+                    color,
+                    theme_mode.get(),
+                    selected,
+                    hovered,
+                );
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    (page, part)
+}
+
 #[cfg(test)]
 pub(crate) fn assert_picker_edits() {
+    use kanso_settings_core::wallpaper::encode_png_rgb;
+
     let color = RgbaColor::new(0.25, 0.5, 0.75, 1.);
     let picker = ColorPickerButton::new_tint(color, ThemeMode::Dark);
     let commits = Rc::new(Cell::new(0));
@@ -912,6 +1813,118 @@ pub(crate) fn assert_picker_edits() {
     picker.set_state_quiet(color, ThemeMode::Light, false, true);
     entry.emit_activate();
     assert_eq!(commits.get(), 1);
+
+    // Exercise the Wallpaper accent picker: decoding, algorithm switching, and swatch selection.
+    let base = std::env::temp_dir().join(format!(
+        "kanso-color-picker-wallpaper-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let paths = KansoPaths::new(base.join("home"), base.join("sys"));
+    let wp_path = base.join("sample-sunset.png");
+    fs::create_dir_all(paths.hyprlock_conf().parent().unwrap()).unwrap();
+    let mut rgb = Vec::with_capacity(64 * 48 * 3);
+    for y in 0..48 {
+        for x in 0..64 {
+            let px = if y < 18 {
+                [24u8, 42u8, 118u8]
+            } else if y < 34 {
+                [238u8, 126u8, 54u8]
+            } else if x > 42 {
+                [34u8, 206u8, 168u8]
+            } else {
+                [44u8, 52u8, 66u8]
+            };
+            rgb.extend_from_slice(&px);
+        }
+    }
+    fs::write(&wp_path, encode_png_rgb(64, 48, &rgb)).unwrap();
+    fs::write(
+        paths.hyprlock_conf(),
+        format!("background {{\n    path = {}\n}}\n", wp_path.display()),
+    )
+    .unwrap();
+
+    let accent_picker = ColorPickerButton::new_accent_with_wallpaper(
+        RgbaColor::from_rgb_u8(0x35, 0x84, 0xe4),
+        ThemeMode::Dark,
+        false,
+        false,
+        paths,
+    );
+    let wp_commits = Rc::new(Cell::new(0));
+    let last_color = Rc::new(Cell::new(RgbaColor::from_rgb_u8(0, 0, 0)));
+    {
+        let wp_commits = wp_commits.clone();
+        let last_color = last_color.clone();
+        accent_picker.connect_changed(move |c, commit| {
+            if commit {
+                wp_commits.set(wp_commits.get() + 1);
+                last_color.set(c);
+            }
+        });
+    }
+
+    let wp_part = accent_picker
+        .widgets
+        .wallpaper
+        .as_ref()
+        .expect("accent picker must include wallpaper tab");
+
+    // Switching to Wallpaper tab triggers async decode without mutating active accent color.
+    wp_part.source_seg.select(1);
+    assert_eq!(
+        wp_part.source_stack.visible_child_name().as_deref(),
+        Some("wallpaper")
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while wp_part.loading.get() && std::time::Instant::now() < deadline {
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    while gtk::events_pending() {
+        gtk::main_iteration();
+    }
+    assert!(!wp_part.loading.get(), "wallpaper decode must finish");
+    assert!(
+        !wp_part.swatches.borrow().is_empty(),
+        "initial Material You algorithm must extract swatches"
+    );
+    assert_eq!(
+        wp_commits.get(),
+        0,
+        "opening Wallpaper tab must not mutate accent color"
+    );
+
+    // Clicking every popular algorithm updates swatches without mutating accent color.
+    for (btn, algo) in &wp_part.algo_buttons {
+        btn.clicked();
+        assert_eq!(wp_part.algorithm.get(), *algo);
+        assert!(btn.style_context().has_class("ku-current"));
+        assert!(
+            !wp_part.swatches.borrow().is_empty(),
+            "{algo:?} must extract at least one swatch"
+        );
+    }
+    assert_eq!(
+        wp_commits.get(),
+        0,
+        "switching algorithms must not mutate accent color until a swatch is picked"
+    );
+
+    // Clicking an extracted swatch applies its color live and commits exactly once.
+    let expected_first = wp_part.swatches.borrow()[0].color;
+    wp_part.swatch_buttons[0].clicked();
+    assert_eq!(wp_commits.get(), 1);
+    assert_eq!(last_color.get().to_rgb_u8(), expected_first.to_rgb_u8());
+    assert_eq!(
+        accent_picker.widgets.hex_entry.text().as_str(),
+        expected_first.to_hex()
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }
 
 fn parse_channel_int(raw: &str) -> Option<i32> {
@@ -1138,6 +2151,142 @@ fn draw_swatch(cr: &Context, w: f64, h: f64, radius: f64, color: RgbaColor) {
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
+}
+
+fn draw_wallpaper_preview(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    wp: &WallpaperPickerPart,
+    active_color: RgbaColor,
+    mode: ThemeMode,
+) {
+    let _ = cr.save();
+    draw_rounded_rect(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), 8.0);
+    cr.clip();
+
+    let loaded_ref = wp.loaded.borrow();
+    if let Some(loaded) = loaded_ref.as_ref() {
+        let iw = loaded.preview_w.max(1) as f64;
+        let ih = loaded.preview_h.max(1) as f64;
+        let scale = (w / iw).max(h / ih);
+        let ox = (w - iw * scale) * 0.5;
+        let oy = (h - ih * scale) * 0.5;
+
+        let _ = cr.save();
+        cr.translate(ox, oy);
+        cr.scale(scale, scale);
+        cr.set_source_pixbuf(&loaded.preview, 0.0, 0.0);
+        let _ = cr.paint();
+        let _ = cr.restore();
+
+        // Subtle bottom scrim for crisp wallpaper name & eyedropper cue over any image.
+        let scrim = LinearGradient::new(0.0, h - 32.0, 0.0, h);
+        scrim.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        scrim.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.64);
+        let _ = cr.set_source(&scrim);
+        cr.rectangle(0.0, h - 32.0, w, 32.0);
+        let _ = cr.fill();
+
+        cr.select_font_face(
+            "Sans",
+            gtk::cairo::FontSlant::Normal,
+            gtk::cairo::FontWeight::Bold,
+        );
+        cr.set_font_size(11.0);
+        let name = truncate_chars(&loaded.display_name, 22);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.94);
+        cr.move_to(10.0, h - 9.0);
+        let _ = cr.show_text(&name);
+
+        let hint = if wp.preview_hovered.get() {
+            "Sample pixel"
+        } else {
+            "Click to sample"
+        };
+        cr.select_font_face(
+            "Sans",
+            gtk::cairo::FontSlant::Normal,
+            gtk::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(10.0);
+        if let Ok(ext) = cr.text_extents(hint) {
+            cr.set_source_rgba(
+                1.0,
+                1.0,
+                1.0,
+                if wp.preview_hovered.get() { 0.92 } else { 0.72 },
+            );
+            cr.move_to((w - ext.width() - 10.0).max(10.0), h - 9.5);
+            let _ = cr.show_text(hint);
+        }
+
+        // Draw active eyedropper reticle if user sampled directly from the wallpaper preview.
+        if let Some((u, v)) = wp.preview_cursor.get() {
+            let cx = (u * w).clamp(7.0, (w - 7.0).max(7.0));
+            let cy = (v * h).clamp(7.0, (h - 7.0).max(7.0));
+            cr.arc(cx, cy, 7.0, 0.0, 2.0 * PI);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.65);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+
+            cr.arc(cx, cy, 5.5, 0.0, 2.0 * PI);
+            cr.set_source_rgb(active_color.r, active_color.g, active_color.b);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+            cr.set_line_width(1.8);
+            let _ = cr.stroke();
+        }
+    } else {
+        match mode {
+            ThemeMode::Dark => cr.set_source_rgb(0.13, 0.13, 0.15),
+            ThemeMode::Light => cr.set_source_rgb(0.89, 0.89, 0.91),
+        }
+        cr.rectangle(0.0, 0.0, w, h);
+        let _ = cr.fill();
+
+        let status = if wp.loading.get() {
+            "Analyzing wallpaper…"
+        } else {
+            "No wallpaper image"
+        };
+        cr.select_font_face(
+            "Sans",
+            gtk::cairo::FontSlant::Normal,
+            gtk::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(11.5);
+        match mode {
+            ThemeMode::Dark => cr.set_source_rgba(1.0, 1.0, 1.0, 0.56),
+            ThemeMode::Light => cr.set_source_rgba(0.0, 0.0, 0.0, 0.54),
+        }
+        if let Ok(ext) = cr.text_extents(status) {
+            cr.move_to((w - ext.width()) * 0.5, (h + ext.height()) * 0.5);
+            let _ = cr.show_text(status);
+        }
+    }
+    drop(loaded_ref);
+
+    // Subtle outer border matching the SV canvas.
+    draw_rounded_rect(cr, 0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0), 8.0);
+    let border_alpha = if wp.preview_hovered.get() { 0.30 } else { 0.16 };
+    match mode {
+        ThemeMode::Dark => cr.set_source_rgba(1.0, 1.0, 1.0, border_alpha),
+        ThemeMode::Light => cr.set_source_rgba(0.0, 0.0, 0.0, border_alpha),
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
 }
 
 fn draw_sv_canvas(cr: &Context, w: f64, h: f64, st: PickerState) {
