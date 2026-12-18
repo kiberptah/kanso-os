@@ -196,7 +196,7 @@ class TestDesignSystem(unittest.TestCase):
         )
         self.assertEqual(
             overlay[".thunar .standard-view treeview.view header button image"]["color"],
-            "@kanso_accent_text",
+            "@kanso_fg_muted",
         )
 
     def test_gtk3_context_menus_follow_kanso_ui_rules(self):

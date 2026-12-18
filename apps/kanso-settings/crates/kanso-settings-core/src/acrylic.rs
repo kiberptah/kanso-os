@@ -1070,7 +1070,6 @@ impl AcrylicConfig {
             }
         }
         self.accent_same_for_both = false;
-        self.folder_color = def.folder_color;
         self.outline_same_for_both = false;
         self.shell_outline_same_for_both = false;
         self.bevel_same_for_both = false;
@@ -3000,19 +2999,21 @@ fn apply_appearance_pipeline(
         }
         ThemeMode::Light => current_gtk_theme == "Kanso-a" || current_gtk_theme == "Kanso-b",
     };
-    let should_reload_gtk = mode_switch
-        || active_tokens_changed
-        || geometry_changed
-        || icon_theme_changed
-        || !gtk_theme_matches_mode;
-    let mut live_gtk_target: Option<(&'static str, &'static str)> = None;
+    let css_needs_reload =
+        mode_switch || active_tokens_changed || geometry_changed || !gtk_theme_matches_mode;
+    let should_reload_gtk = css_needs_reload || icon_theme_changed;
+    let mut live_gtk_target: Option<(&'static str, String)> = None;
     if should_reload_gtk {
-        actions.extend(ensure_kanso_gtk_themes(paths, dry_run)?);
-        let next_theme = next_kanso_gtk_theme(&current_gtk_theme, cfg.mode);
+        let next_theme = if css_needs_reload {
+            actions.extend(ensure_kanso_gtk_themes(paths, dry_run)?);
+            next_kanso_gtk_theme(&current_gtk_theme, cfg.mode).to_string()
+        } else {
+            current_gtk_theme.clone()
+        };
         let gnome_accent = nearest_gnome_accent_color(cfg.active_accent());
 
         let mut settings_map = BTreeMap::from([
-            ("gtk-theme-name".to_string(), next_theme.to_string()),
+            ("gtk-theme-name".to_string(), next_theme.clone()),
             (
                 "gtk-application-prefer-dark-theme".to_string(),
                 "0".to_string(),
@@ -3095,7 +3096,7 @@ fn apply_appearance_pipeline(
             "[DRY-RUN] ipc wayfire wf/alpha/set-view-alpha (unfocused={win_alpha:.2}, focused=1.00, translucent_app_alpha={translucent_alpha:.2})"
         ));
     } else if paths.is_live_home() {
-        if let Some((gnome_accent, next_theme)) = live_gtk_target {
+        if let Some((gnome_accent, ref next_theme)) = live_gtk_target {
             if mode_switch {
                 if !apply_dconf_full_interface_batch(
                     portal_scheme,
@@ -3107,7 +3108,7 @@ fn apply_appearance_pipeline(
                         ("color-scheme", portal_scheme),
                         ("accent-color", gnome_accent),
                         ("icon-theme", icon_theme.as_str()),
-                        ("gtk-theme", next_theme),
+                        ("gtk-theme", next_theme.as_str()),
                     ] {
                         let _ = Command::new("gsettings")
                             .args(["set", "org.gnome.desktop.interface", key, val])
@@ -3119,7 +3120,7 @@ fn apply_appearance_pipeline(
                     for (key, val) in [
                         ("accent-color", gnome_accent),
                         ("icon-theme", icon_theme.as_str()),
-                        ("gtk-theme", next_theme),
+                        ("gtk-theme", next_theme.as_str()),
                     ] {
                         let _ = Command::new("gsettings")
                             .args(["set", "org.gnome.desktop.interface", key, val])
@@ -3127,7 +3128,10 @@ fn apply_appearance_pipeline(
                     }
                 }
             } else if !apply_dconf_interface_batch(gnome_accent, next_theme) {
-                for (key, val) in [("accent-color", gnome_accent), ("gtk-theme", next_theme)] {
+                for (key, val) in [
+                    ("accent-color", gnome_accent),
+                    ("gtk-theme", next_theme.as_str()),
+                ] {
                     let _ = Command::new("gsettings")
                         .args(["set", "org.gnome.desktop.interface", key, val])
                         .status();

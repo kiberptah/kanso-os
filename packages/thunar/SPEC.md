@@ -164,10 +164,12 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   defaulting all generic Papirus folders to neutral gray so folders are never
   blue by default, and exposing `22x22/devices/drive-harddisk.svg` and
   `24x24/devices/drive-harddisk.svg` so `File System` and mounted disks are
-  never shadowed by Papirus's monochrome panel icon; `kanso-settings`
-  Appearance -> **Folder Color** lets the user choose *Accent* [default,
-  live-tinting folders to match any chromatic system accent via per-user A/B
-  icon theme overlays] or *Gray*). **Recent** pins **Recent Files** (`recent:///`,
+  never shadowed by Papirus's monochrome panel icon; Thunar **Edit ->
+  Preferences -> Display -> View Settings -> Folder color** lets the user
+  choose *System Accent* [default, live-tinting folders to match any chromatic
+  system accent via per-user A/B icon theme overlays through `kanso-settings
+  appearance --folder-color`] or *Gray*, while Details view column sort arrows
+  stay neutral `@kanso_fg_muted`). **Recent** pins **Recent Files** (`recent:///`,
   replacing the former `Recent` entry in Places, using the `text-x-generic`
   icon) on top and lists up to 8 most-recently-visited folders below it
   (persisted via Xfconf `recent-places`, excluding virtual schemes, with

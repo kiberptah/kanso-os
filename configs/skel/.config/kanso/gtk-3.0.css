@@ -1089,7 +1089,7 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 }
 
 .thunar .standard-view treeview.view header button image {
-    color: @kanso_accent_text;
+    color: @kanso_fg_muted;
     -gtk-icon-shadow: none;
 }
 

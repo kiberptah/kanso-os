@@ -156,9 +156,13 @@
 #     read-only dimmed label to the right of the text field (avoiding double
 #     extensions if typed, while leaving Empty File and Create Folder fully
 #     editable).
+#   - preferences-folder-color.patch: add a "Folder color" selector (System
+#     Accent / Gray) under Edit -> Preferences -> Display -> View Settings
+#     backed by `kanso-settings appearance --folder-color` so users manage
+#     folder icon tinting inside Thunar Preferences instead of System Settings.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.54
+pkgrel=1.55
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -221,6 +225,7 @@ source=(
   'details-view-drag-fix.patch'
   'sidebar-recent-places-and-collapsible.patch'
   'create-dialog-extension-label.patch'
+  'preferences-folder-color.patch'
   'kanso-chooser.c'
   'kanso-portal.c'
   'kanso-portal.h'
@@ -265,6 +270,7 @@ sha256sums=(
   'ab8c007acce96b61f84a2f6795a38f78c05c0da3e585c17870a9dcfa4b53d236'
   'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
+  '075a8f43f7ed35710d9297023e7369fb916f68576d47fb6158c052f471baed50'
   '25843c9b4331c9043d2d06cc4333ac4ecba9b45d7689a1a212848ee38726b83e'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
   '7d539f4ccebc6e416aad24981c02bbbc4e026e20afc150a2cbd58082188ea81f'
@@ -310,6 +316,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-view-drag-fix.patch"
   patch -Np1 -i "${srcdir}/sidebar-recent-places-and-collapsible.patch"
   patch -Np1 -i "${srcdir}/create-dialog-extension-label.patch"
+  patch -Np1 -i "${srcdir}/preferences-folder-color.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

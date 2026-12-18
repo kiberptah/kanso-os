@@ -108,7 +108,7 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
             ".thunar .standard-view treeview.view header button:active {",
             "background-color: @kanso_pressed;",
             ".thunar .standard-view treeview.view header button image {",
-            "color: @kanso_accent_text;",
+            "color: @kanso_fg_muted;",
         ):
             self.assertIn(snippet, css)
 

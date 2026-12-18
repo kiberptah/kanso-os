@@ -1,0 +1,159 @@
+--- a/thunar/thunar-preferences-dialog.c
++++ b/thunar/thunar-preferences-dialog.c
+@@ -39,12 +39,129 @@
+ #include "thunar/thunar-util.h"
+ #include "thunar/thunar-window.h"
+ 
++#include <gio/gio.h>
+ #include <libxfce4kbd-private/xfce-shortcuts-editor-dialog.h>
+ #include <libxfce4kbd-private/xfce-shortcuts-editor.h>
+ #include <libxfce4ui/libxfce4ui.h>
+ 
+ 
+ 
++static gboolean kanso_folder_color_in_flight = FALSE;
++static gchar   *kanso_folder_color_pending = NULL;
++
++static void
++kanso_apply_folder_color_next (void);
++
++static const gchar *
++kanso_read_folder_color_id (void)
++{
++  GKeyFile   *key_file;
++  gchar      *path;
++  gchar      *raw = NULL;
++  const gchar *result = "accent";
++
++  key_file = g_key_file_new ();
++  path = g_build_filename (g_get_home_dir (), ".config", "kanso", "appearance.ini", NULL);
++  if (!g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL))
++    {
++      g_free (path);
++      path = g_build_filename (g_get_user_config_dir (), "kanso", "appearance.ini", NULL);
++      g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL);
++    }
++
++  raw = g_key_file_get_string (key_file, "folders", "color", NULL);
++  if (raw != NULL)
++    {
++      g_strstrip (raw);
++      if (g_ascii_strcasecmp (raw, "gray") == 0
++          || g_ascii_strcasecmp (raw, "grey") == 0
++          || g_ascii_strcasecmp (raw, "neutral") == 0)
++        result = "gray";
++      g_free (raw);
++    }
++
++  g_free (path);
++  g_key_file_unref (key_file);
++  return result;
++}
++
++static void
++kanso_folder_color_subprocess_done (GObject      *source_object,
++                                    GAsyncResult *res,
++                                    gpointer      user_data)
++{
++  GSubprocess *proc = G_SUBPROCESS (source_object);
++  GError      *error = NULL;
++
++  if (!g_subprocess_wait_finish (proc, res, &error))
++    {
++      g_warning ("Failed waiting for kanso-settings folder color update: %s",
++                 error != NULL ? error->message : "unknown error");
++      g_clear_error (&error);
++    }
++
++  kanso_folder_color_in_flight = FALSE;
++  if (kanso_folder_color_pending != NULL)
++    kanso_apply_folder_color_next ();
++}
++
++static void
++kanso_apply_folder_color_next (void)
++{
++  const gchar *bin;
++  gchar       *mode;
++  GSubprocess *proc;
++  GError      *error = NULL;
++
++  if (kanso_folder_color_in_flight || kanso_folder_color_pending == NULL)
++    return;
++
++  mode = kanso_folder_color_pending;
++  kanso_folder_color_pending = NULL;
++
++  bin = g_getenv ("KANSO_SETTINGS_BIN");
++  if (bin == NULL || *bin == '\0' || !g_file_test (bin, G_FILE_TEST_IS_EXECUTABLE))
++    bin = "kanso-settings";
++
++  proc = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                           &error,
++                           bin,
++                           "appearance",
++                           "--folder-color",
++                           mode,
++                           NULL);
++  g_free (mode);
++
++  if (proc == NULL)
++    {
++      g_warning ("Failed to launch kanso-settings for folder color update: %s",
++                 error != NULL ? error->message : "unknown error");
++      g_clear_error (&error);
++      return;
++    }
++
++  kanso_folder_color_in_flight = TRUE;
++  g_subprocess_wait_async (proc, NULL, kanso_folder_color_subprocess_done, NULL);
++  g_object_unref (proc);
++}
++
++static void
++on_folder_color_changed (GtkComboBox *combo,
++                         gpointer     user_data)
++{
++  const gchar *active_id;
++
++  active_id = gtk_combo_box_get_active_id (combo);
++  if (active_id == NULL)
++    return;
++
++  g_free (kanso_folder_color_pending);
++  kanso_folder_color_pending = g_strdup (active_id);
++  kanso_apply_folder_color_next ();
++}
++
++
++
+ static void
+ thunar_preferences_dialog_finalize (GObject *object);
+ static void
+@@ -386,6 +503,26 @@
+   gtk_widget_set_hexpand (combo, TRUE);
+   gtk_grid_attach (GTK_GRID (grid), combo, 1, row, 1, 1);
+   thunar_gtk_label_set_a11y_relation (GTK_LABEL (label), combo);
++  gtk_label_set_mnemonic_widget (GTK_LABEL (label), combo);
++  gtk_widget_show (combo);
++
++  /* next row */
++  row++;
++
++  label = gtk_label_new_with_mnemonic (_("Folder _color:"));
++  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++  gtk_grid_attach (GTK_GRID (grid), label, 0, row, 1, 1);
++  gtk_widget_show (label);
++
++  combo = gtk_combo_box_text_new ();
++  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (combo), "accent", _("System Accent"));
++  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (combo), "gray", _("Gray"));
++  gtk_combo_box_set_active_id (GTK_COMBO_BOX (combo), kanso_read_folder_color_id ());
++  g_signal_connect (G_OBJECT (combo), "changed", G_CALLBACK (on_folder_color_changed), NULL);
++  gtk_widget_set_tooltip_text (combo, _("Tint folder icons using the active system accent color, or keep them neutral gray."));
++  gtk_widget_set_hexpand (combo, TRUE);
++  gtk_grid_attach (GTK_GRID (grid), combo, 1, row, 1, 1);
++  thunar_gtk_label_set_a11y_relation (GTK_LABEL (label), combo);
+   gtk_label_set_mnemonic_widget (GTK_LABEL (label), combo);
+   gtk_widget_show (combo);
+ 

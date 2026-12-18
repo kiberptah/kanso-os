@@ -2,7 +2,7 @@
 
 pkgname=kanso-settings
 pkgver=0.1.0
-pkgrel=205
+pkgrel=206
 pkgdesc='Kanso OS Unified Settings Hub (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -33,7 +33,7 @@ makedepends=(
   'wayland'
 )
 source=('kanso-settings-src.tar.gz')
-sha256sums=('9c59091f78cd6f6581aac41feb2058e643851569b676708cd92e268813d389a3')
+sha256sums=('168528a8551c000b6eebc8366dff9235e0e93cb36a7d039eb17e014c284a7e47')
 
 prepare() {
   cd "${srcdir}/apps/kanso-settings"
