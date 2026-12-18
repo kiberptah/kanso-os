@@ -188,6 +188,7 @@ struct DaemonState {
     center_archive_count_lbl: Label,
     center_footer: GtkBox,
     center_footer_archive_row: GtkBox,
+    center_archive_note: Label,
     center_footer_back_btn: Button,
     center_dnd_toggle: Toggle,
     suppress_dnd_toggle: Rc<Cell<bool>>,
@@ -2046,7 +2047,6 @@ impl DaemonState {
             }
             CenterViewMode::Archive => {
                 push_usable(&mut stops, self.center_back_btn.upcast_ref());
-                push_usable(&mut stops, self.center_delete_all_btn.upcast_ref());
             }
         }
 
@@ -2081,6 +2081,7 @@ impl DaemonState {
                 }
                 CenterViewMode::Archive => {
                     if self.center_footer_archive_row.is_visible() {
+                        push_usable(&mut stops, self.center_delete_all_btn.upcast_ref());
                         push_usable(&mut stops, self.center_footer_back_btn.upcast_ref());
                     }
                 }
@@ -2355,7 +2356,7 @@ impl DaemonState {
     }
 
     fn sync_center_scroll_height(&self) {
-        if self.center_scroll.is_visible() {
+        if self.center_scroll.get_visible() {
             lock_scroll_height(&self.center_scroll, self.desired_scroll_height());
         } else {
             self.center_scroll.set_min_content_height(-1);
@@ -2636,13 +2637,17 @@ impl DaemonState {
 
                 self.center_dnd_toggle.widget().hide();
                 self.center_clear_btn.hide();
-                self.center_delete_all_btn.show();
-                self.center_delete_all_btn
-                    .set_sensitive(snap.archive_count > 0);
                 self.inhibit_banner.hide();
                 self.center_footer.show();
                 self.center_archive_btn.hide();
                 self.center_footer_archive_row.show_all();
+                self.center_delete_all_btn
+                    .set_sensitive(snap.archive_count > 0);
+                if snap.archive_count > 0 {
+                    self.center_archive_note.show();
+                } else {
+                    self.center_archive_note.hide();
+                }
 
                 if snap.archive_count == 0 {
                     self.center_empty_icon.set_from_icon_name(
@@ -3004,11 +3009,12 @@ fn animate_center_height(
 
         let center_w = s.config.center_width_px.max(260);
         let body_w = s.center_body_width();
-        let scroll_mode = s.center_scroll.is_visible();
+        let scroll_mode = s.center_scroll.get_visible();
         let max_scroll_h = s.center_scroll_max_h;
         let (target_win_h, non_body_h, target_body_h, min_body_h) = if scroll_mode {
             let feed_h = feed_height_override
                 .unwrap_or_else(|| s.center_feed.preferred_height_for_width(body_w).1);
+            set_css_class(&s.center_feed, "scrolling", feed_h > max_scroll_h);
             let target_body_h = feed_h.clamp(1, max_scroll_h);
             lock_scroll_height(&s.center_scroll, target_body_h);
             let win_h = s
@@ -3128,7 +3134,7 @@ fn animate_center_height(
             if let Some(rc) = weak.upgrade() {
                 if let Ok(mut s) = rc.try_borrow_mut() {
                     s.height_anim_id = None;
-                    if scroll_mode && s.center_scroll.is_visible() {
+                    if scroll_mode && s.center_scroll.get_visible() {
                         // Keep ScrolledWindow locked to the exact width-constrained feed height;
                         // GTK3's propagate_natural_height ignores width on GtkViewport and would
                         // snap the window taller by wrapping max_width_chars(1) labels vertically.
@@ -5824,11 +5830,14 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     center_clear_btn.set_label("Clear All");
     let center_delete_all_btn = compact_action(Action::Destructive);
     center_delete_all_btn.set_label("Delete All");
+    center_delete_all_btn.set_valign(Align::Center);
+    if let Some(a) = center_delete_all_btn.accessible() {
+        a.set_name("Delete all archived notifications");
+    }
 
     header_bar.pack_start(&center_back_btn, false, false, 0);
     header_bar.pack_start(&center_title_lbl, false, false, 0);
     header_bar.pack_start(&center_count_pill, false, false, 0);
-    header_bar.pack_end(&center_delete_all_btn, false, false, 0);
     header_bar.pack_end(&center_clear_btn, false, false, 0);
     header_bar.pack_end(center_dnd_toggle.widget(), false, false, 0);
 
@@ -5968,19 +5977,21 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     archive_inner.pack_start(&center_archive_count_lbl, false, false, 0);
     center_archive_btn.add(&archive_inner);
 
-    let center_footer_archive_row = GtkBox::new(Orientation::Horizontal, 8);
+    let center_footer_archive_row = GtkBox::new(Orientation::Vertical, 4);
     center_footer_archive_row.set_hexpand(true);
     center_footer_archive_row.set_halign(Align::Fill);
-    let footer_note = Label::new(Some("Archive gets cleared on log out"));
-    footer_note.set_halign(Align::Fill);
-    footer_note.set_valign(Align::Center);
-    footer_note.set_xalign(0.0);
-    footer_note.set_hexpand(true);
-    footer_note.set_line_wrap(true);
-    footer_note.set_line_wrap_mode(WrapMode::WordChar);
-    footer_note.set_max_width_chars(1);
-    footer_note.style_context().add_class("kanso-caption");
-    footer_note.style_context().add_class("ku-muted");
+    let center_archive_note = Label::new(Some("Archive gets cleared on log out"));
+    center_archive_note.set_halign(Align::Fill);
+    center_archive_note.set_valign(Align::Center);
+    center_archive_note.set_xalign(0.0);
+    center_archive_note.set_hexpand(true);
+    center_archive_note.set_line_wrap(true);
+    center_archive_note.set_line_wrap_mode(WrapMode::WordChar);
+    center_archive_note.set_max_width_chars(1);
+    center_archive_note
+        .style_context()
+        .add_class("kanso-caption");
+    center_archive_note.style_context().add_class("ku-muted");
     let center_footer_back_btn = compact_action(Action::Quiet);
     center_footer_back_btn.set_valign(Align::Center);
     if let Some(a) = center_footer_back_btn.accessible() {
@@ -5993,8 +6004,15 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     back_footer_inner.pack_start(&back_footer_icon, false, false, 0);
     back_footer_inner.pack_start(&back_footer_lbl, false, false, 0);
     center_footer_back_btn.add(&back_footer_inner);
-    center_footer_archive_row.pack_start(&footer_note, true, true, 0);
-    center_footer_archive_row.pack_end(&center_footer_back_btn, false, false, 0);
+
+    let archive_footer_actions = GtkBox::new(Orientation::Horizontal, 8);
+    archive_footer_actions.set_hexpand(true);
+    archive_footer_actions.set_halign(Align::Fill);
+    archive_footer_actions.pack_start(&center_delete_all_btn, false, false, 0);
+    archive_footer_actions.pack_end(&center_footer_back_btn, false, false, 0);
+
+    center_footer_archive_row.pack_start(&center_archive_note, false, false, 0);
+    center_footer_archive_row.pack_start(&archive_footer_actions, false, false, 0);
 
     center_footer.pack_end(&center_archive_btn, false, false, 0);
     center_footer.pack_start(&center_footer_archive_row, true, true, 0);
@@ -6111,6 +6129,7 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         center_archive_count_lbl,
         center_footer,
         center_footer_archive_row,
+        center_archive_note,
         center_footer_back_btn: center_footer_back_btn.clone(),
         center_dnd_toggle: center_dnd_toggle.clone(),
         suppress_dnd_toggle: suppress_dnd_toggle.clone(),
@@ -7425,27 +7444,69 @@ mod tests {
         // Switch to Archive via `a`, then Escape 4 returns from Archive to Active.
         send_key(&win, keys::a, ModifierType::empty());
         assert_eq!(state.borrow().view_mode, CenterViewMode::Archive);
+        {
+            let s = state.borrow();
+            assert!(
+                s.center_delete_all_btn
+                    .is_ancestor(&s.center_footer_archive_row),
+                "Delete All should live in the Archive footer away from per-card Restore"
+            );
+            assert!(s.center_archive_note.is_visible());
+            let stops = s.keyboard_focus_stops();
+            assert_eq!(
+                stops.first().cloned(),
+                Some(s.center_back_btn.clone().upcast::<Widget>())
+            );
+            assert_eq!(
+                stops.get(stops.len().saturating_sub(2)).cloned(),
+                Some(s.center_delete_all_btn.clone().upcast::<Widget>())
+            );
+            assert_eq!(
+                stops.last().cloned(),
+                Some(s.center_footer_back_btn.clone().upcast::<Widget>())
+            );
+        }
         send_key(&win, keys::Escape, ModifierType::empty());
         assert_eq!(state.borrow().view_mode, CenterViewMode::Active);
         assert!(state.borrow().store.is_center_visible());
+        assert!(
+            state.borrow().center_scroll.min_content_height() >= 150,
+            "returning from Archive must keep full locked scroll height (got {})",
+            state.borrow().center_scroll.min_content_height()
+        );
 
         // Escape 5: hides Center immediately under reduced motion.
         send_key(&win, keys::Escape, ModifierType::empty());
         assert!(!state.borrow().store.is_center_visible());
         assert!(!win.is_visible());
 
-        // 6. Reopen and verify warm-feed reuse when unchanged + focus recovery across actions.
+        // 6. Reopen and verify warm-feed reuse when unchanged + non-collapsed scroll height + focus recovery.
         // Idle flush after closing clears unread dots in the background so reopening reuses the
         // existing feed widgets without rebuilding them.
         flush();
         let pre_reopen_first_child = state.borrow().center_feed.children().into_iter().next();
         assert!(!state.borrow().feed_dirty);
+        assert!(
+            state.borrow().center_scroll.min_content_height() >= 150,
+            "idle pre-warm while hidden must still lock scroll height (got {})",
+            state.borrow().center_scroll.min_content_height()
+        );
         DaemonState::show_center(&state, None);
         flush();
         assert_eq!(
             state.borrow().center_feed.children().into_iter().next(),
             pre_reopen_first_child,
             "unchanged warm feed should be reused without tearing down widgets on reopen"
+        );
+        assert!(
+            state.borrow().center_scroll.min_content_height() >= 150,
+            "reopening Notification Center must preserve full scroll height (got {})",
+            state.borrow().center_scroll.min_content_height()
+        );
+        assert!(
+            win.allocated_height() >= 240,
+            "reopened Notification Center window must not collapse (got {}px)",
+            win.allocated_height()
         );
 
         // Resume inhibitor recovery.
@@ -7521,6 +7582,7 @@ mod tests {
             flush();
         }
         assert!(!state.borrow().center_delete_all_btn.is_sensitive());
+        assert!(!state.borrow().center_archive_note.is_visible());
         assert_eq!(
             win.focused_widget().as_ref(),
             Some(state.borrow().center_back_btn.upcast_ref::<Widget>())

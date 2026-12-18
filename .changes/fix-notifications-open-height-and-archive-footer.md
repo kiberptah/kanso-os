@@ -1,0 +1,1 @@
+- Fix collapsed Notification Center height on reopen (`sync_center_scroll_height` checked ancestor-aware `is_visible()` while hidden instead of `get_visible()`), and redesign the Archive view to keep the header calm while uniting `"Archive gets cleared on log out"` with bottom-left **Delete All** opposite **Notifications** in the footer.
