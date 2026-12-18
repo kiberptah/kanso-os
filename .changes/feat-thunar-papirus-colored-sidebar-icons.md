@@ -1,0 +1,3 @@
+feat(thunar): use colored Papirus icons across sidebar category headers and items
+
+Switch Thunar's default shortcuts sidebar to colored Papirus icons (`misc-symbolic-icons-in-sidepane=false` with a one-time upgrade migration), render the four category headers at 24 px with Papirus's full-color `user-bookmarks`, `accessories-clock`, `drive-multidisk`, and `network-server` icons (falling back to `*-symbolic` when symbolic sidepane mode is manually enabled), adjust tree-style child indentation to align cleanly under the header titles, and expose `22x22/devices/drive-harddisk.svg` and `24x24/devices/drive-harddisk.svg` in `Kanso-Dark`/`Kanso-Light` so `File System` and mounted disks render colored drives instead of Papirus's monochrome panel icon.

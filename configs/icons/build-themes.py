@@ -134,6 +134,14 @@ def parse_aliases(aliases_path: Path) -> list[tuple[str, str, str]]:
     return entries
 
 
+# Papirus colored device icons shadowed by monochrome panel/ icons at 22/24px.
+# Symlinking them into Kanso-{Dark,Light}'s <size>x<size>/devices ensures file managers
+# (e.g. Thunar "File System" and mounted disks) render full-color Papirus drives while
+# leaving *-symbolic and tray network-* icons untouched.
+COLOR_DEVICE_SIZES: tuple[int, ...] = (22, 24)
+COLOR_DEVICE_OVERRIDES: tuple[str, ...] = ("drive-harddisk",)
+
+
 def _app_icon_dirs() -> list[str]:
     dirs: list[str] = []
     for sz in APP_ICON_SIZES:
@@ -142,9 +150,18 @@ def _app_icon_dirs() -> list[str]:
     return dirs
 
 
+def _device_icon_dirs() -> list[str]:
+    dirs: list[str] = []
+    for sz in COLOR_DEVICE_SIZES:
+        dirs.append(f"{sz}x{sz}/devices")
+        dirs.append(f"{sz}x{sz}@2x/devices")
+    return dirs
+
+
 def render_index_theme(manifest: ThemeManifest, mode: ModeSpec, categories: list[str]) -> str:
     app_dirs = _app_icon_dirs()
-    dirs = ",".join([*categories, *app_dirs])
+    device_dirs = _device_icon_dirs()
+    dirs = ",".join([*categories, *app_dirs, *device_dirs])
     lines = [
         "[Icon Theme]",
         f"Name={mode.name}",
@@ -184,6 +201,17 @@ def render_index_theme(manifest: ThemeManifest, mode: ModeSpec, categories: list
             else:
                 stanza.append("Type=Fixed")
             stanza.append("")
+            lines.extend(stanza)
+    for sz in COLOR_DEVICE_SIZES:
+        for suffix, scale in (("", None), ("@2x", 2)):
+            stanza = [
+                f"[{sz}x{sz}{suffix}/devices]",
+                "Context=Devices",
+                f"Size={sz}",
+            ]
+            if scale is not None:
+                stanza.append(f"Scale={scale}")
+            stanza.extend(["Type=Fixed", ""])
             lines.extend(stanza)
     return "\n".join(lines)
 
@@ -233,6 +261,14 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
             canonical.write_text(fm_svgs[sz], encoding="utf-8")
             for alias in FILE_MANAGER_ALIASES:
                 os.symlink("system-file-manager.svg", apps_dir / f"{alias}.svg")
+            if sz in COLOR_DEVICE_SIZES:
+                dev_dir = theme_root / size_dir / "devices"
+                dev_dir.mkdir(parents=True, exist_ok=True)
+                for dev_icon in COLOR_DEVICE_OVERRIDES:
+                    os.symlink(
+                        f"../../../{manifest.symbolic_source_dir}/{size_dir}/devices/{dev_icon}.svg",
+                        dev_dir / f"{dev_icon}.svg",
+                    )
             os.symlink(size_dir, theme_root / f"{size_dir}@2x")
 
 

@@ -615,6 +615,48 @@ class TestUserConfigMigration(unittest.TestCase):
             self.home / 'My "Custom" Templates',
         )
 
+    def test_thunar_colored_sidepane_migration_runs_once_and_respects_reverts(self) -> None:
+        mod = _load_migrate_module()
+        state_dir = self.state / "kanso" / "migrations"
+        thunar_xml = self.config / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
+        thunar_xml.parent.mkdir(parents=True, exist_ok=True)
+        thunar_xml.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<channel name="thunar" version="1.0">\n'
+            '  <property name="misc-symbolic-icons-in-toolbar" type="bool" value="true"/>\n'
+            '  <property name="misc-symbolic-icons-in-sidepane" type="bool" value="true"/>\n'
+            '</channel>\n',
+            encoding="utf-8",
+        )
+
+        # Dry-run leaves thunar.xml untouched and writes no marker.
+        rc_dry = mod.run_thunar_colored_sidepane_migration(
+            self.config, self.home, state_dir, dry_run=True, quiet=True
+        )
+        self.assertEqual(rc_dry, 0)
+        self.assertIn('name="misc-symbolic-icons-in-sidepane" type="bool" value="true"', thunar_xml.read_text(encoding="utf-8"))
+        self.assertFalse((state_dir / "thunar-colored-sidepane.done").exists())
+
+        # Real run switches sidepane to false while leaving toolbar symbolic true.
+        rc = mod.run_thunar_colored_sidepane_migration(
+            self.config, self.home, state_dir, dry_run=False, quiet=True
+        )
+        self.assertEqual(rc, 0)
+        text = thunar_xml.read_text(encoding="utf-8")
+        self.assertIn('name="misc-symbolic-icons-in-toolbar" type="bool" value="true"', text)
+        self.assertIn('name="misc-symbolic-icons-in-sidepane" type="bool" value="false"', text)
+        self.assertTrue((state_dir / "thunar-colored-sidepane.done").is_file())
+
+        # If the user later switches back to monochrome, subsequent logins respect it.
+        thunar_xml.write_text(
+            text.replace('value="false"', 'value="true"'),
+            encoding="utf-8",
+        )
+        mod.run_thunar_colored_sidepane_migration(
+            self.config, self.home, state_dir, dry_run=False, quiet=True
+        )
+        self.assertIn('name="misc-symbolic-icons-in-sidepane" type="bool" value="true"', thunar_xml.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -439,7 +439,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             "last-statusbar-visible": ("bool", "true"),
             "last-menubar-visible": ("bool", "false"),
             "misc-symbolic-icons-in-toolbar": ("bool", "true"),
-            "misc-symbolic-icons-in-sidepane": ("bool", "true"),
+            "misc-symbolic-icons-in-sidepane": ("bool", "false"),
             "misc-highlighting-enabled": ("bool", "true"),
             "misc-expandable-folders": ("bool", "true"),
             "misc-single-click": ("bool", "false"),
@@ -484,7 +484,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             thunar_xml.read_text(encoding="utf-8"),
         )
         self.assertIn(
-            'name="misc-symbolic-icons-in-sidepane" type="bool" value="true"',
+            'name="misc-symbolic-icons-in-sidepane" type="bool" value="false"',
             thunar_xml.read_text(encoding="utf-8"),
         )
 
@@ -551,6 +551,17 @@ class TestKansoThemeToggle(unittest.TestCase):
                         self.assertTrue(alias_path.is_file(), f"Missing or broken alias: {alias_path}")
                     hi_dpi_path = theme_dir / f"{sz}x{sz}@2x" / "apps" / "org.xfce.thunar.svg"
                     self.assertTrue(hi_dpi_path.is_file(), f"Missing or broken @2x icon: {hi_dpi_path}")
+
+                # Verify colored Papirus drive-harddisk device override (unshadowed from panel/)
+                for sz in (22, 24):
+                    self.assertIn(f"{sz}x{sz}/devices", parser["Icon Theme"]["Directories"])
+                    self.assertIn(f"{sz}x{sz}@2x/devices", parser["Icon Theme"]["Directories"])
+                    dev_link = theme_dir / f"{sz}x{sz}" / "devices" / "drive-harddisk.svg"
+                    self.assertTrue(dev_link.is_symlink(), f"Missing device override symlink: {dev_link}")
+                    self.assertEqual(
+                        str(dev_link.readlink()),
+                        f"../../../{symbolic_src}/{sz}x{sz}/devices/drive-harddisk.svg",
+                    )
 
     def test_maximized_rounded_corners_across_pixdecor_and_wayfire_blur(self) -> None:
         wf_parser = configparser.ConfigParser(interpolation=None, strict=False)

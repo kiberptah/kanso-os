@@ -43,6 +43,10 @@ Migrations:
     "Text File.txt") from /usr/share/kanso/templates/ into the user's
     resolved XDG_TEMPLATES_DIR once, without overwriting existing templates
     or recreating templates the user later removes.
+  thunar-colored-sidepane (kanso-desktop-config 0.1.0-224):
+    Switch Thunar's default misc-symbolic-icons-in-sidepane from true to false
+    once so existing users get Kanso's colored Papirus sidebar icons without
+    overriding any later manual opt-in back to monochrome.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -67,6 +71,7 @@ MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
 MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
+MIGRATION_THUNAR_COLOR_SIDEPANE = "thunar-colored-sidepane"
 
 DEFAULT_TEMPLATES_SHARE_DIR = Path("/usr/share/kanso/templates")
 
@@ -956,6 +961,59 @@ def run_thunar_templates_migration(
     return 0
 
 
+_THUNAR_SYM_SIDEPANE_TRUE_RE = re.compile(
+    rb'(<property\s+name="misc-symbolic-icons-in-sidepane"\s+type="bool"\s+value=")true("\s*/>)'
+)
+
+
+def run_thunar_colored_sidepane_migration(
+    config_home: Path,
+    home_dir: Path,
+    state_dir: Path,
+    dry_run: bool,
+    quiet: bool,
+) -> int:
+    """Switch unmodified Thunar misc-symbolic-icons-in-sidepane=true to false once."""
+    marker = state_dir / f"{MIGRATION_THUNAR_COLOR_SIDEPANE}.done"
+    if marker.exists():
+        return 0
+
+    thunar_xml = config_home / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "thunar.xml"
+    if not thunar_xml.is_file():
+        return 0
+
+    raw = thunar_xml.read_bytes()
+    updated, count = _THUNAR_SYM_SIDEPANE_TRUE_RE.subn(rb"\g<1>false\g<2>", raw, count=1)
+
+    if dry_run:
+        if count:
+            print(f"[DRY-RUN] {thunar_xml}: misc-symbolic-icons-in-sidepane: true -> false")
+        return 0
+
+    if count:
+        atomic_write_bytes(thunar_xml, updated)
+        if not quiet:
+            print(f"kanso-migrate-user-config: {thunar_xml}: misc-symbolic-icons-in-sidepane: true -> false")
+        if home_dir.resolve() == Path.home().resolve() and shutil.which("xfconf-query"):
+            proc = subprocess.run(
+                ["xfconf-query", "-c", "thunar", "-p", "/misc-symbolic-icons-in-sidepane"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().lower() == "true":
+                subprocess.run(
+                    ["xfconf-query", "-c", "thunar", "-p", "/misc-symbolic-icons-in-sidepane", "-s", "false"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    marker.write_text("1\n", encoding="utf-8")
+    return 0
+
+
 def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     marker = state_dir / f"{MIGRATION_ALTF4}.done"
     if not marker.exists() and wayfire_ini.is_file():
@@ -1002,6 +1060,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
     run_thunar_templates_migration(config_home, home_dir, state_dir, dry_run, quiet)
+    run_thunar_colored_sidepane_migration(config_home, home_dir, state_dir, dry_run, quiet)
 
     media_marker = state_dir / f"{MIGRATION_MEDIA_KEYS}.done"
     if not media_marker.exists() and wayfire_ini.is_file():

@@ -140,16 +140,17 @@
 #     drag-begin.
 #   - sidebar-recent-places-and-collapsible.patch: add a dedicated "Recent"
 #     sidebar category directly under Places and before Devices with
-#     "Recent Files" (recent:///, outline page text-x-generic icon) pinned on
+#     "Recent Files" (recent:///, text-x-generic icon) pinned on
 #     top and up to 8 MRU visited folders below (persisted via Xfconf
 #     recent-places, with Add to Places / Remove from Recent / Clear Recent
 #     menu actions), make sidebar categories (Places, Recent, Devices, Network)
 #     collapsible with left-side symbolic triangle indicators
 #     (pan-down-symbolic when expanded, pan-end-symbolic when collapsed,
-#     persisted via collapsed-shortcut-groups), display category header icons
-#     (user-bookmarks-symbolic, document-open-recent-symbolic,
-#     drive-multidisk-symbolic, network-server-symbolic) beside each header
-#     label, and indent child items one step right like a folder tree.
+#     persisted via collapsed-shortcut-groups), display 24 px colored Papirus
+#     category header icons (user-bookmarks, accessories-clock,
+#     drive-multidisk, network-server; falling back to *-symbolic when
+#     misc-symbolic-icons-in-sidepane is enabled) beside each header label,
+#     and indent child items one step right like a folder tree.
 #   - create-dialog-extension-label.patch: split known file extensions out of
 #     the editable entry in Thunar's Create Document dialog and show them as a
 #     read-only dimmed label to the right of the text field (avoiding double
@@ -157,7 +158,7 @@
 #     editable).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.53
+pkgrel=1.54
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -262,7 +263,7 @@ sha256sums=(
   '85f5ba86c963c3136853911b53b345328e79c99a69c7ea7ef1e1d05d5efb190c'
   'a49aedd50622e419b703632623a3d6ad4466d335d0723acfd3b153607ae1b866'
   'ab8c007acce96b61f84a2f6795a38f78c05c0da3e585c17870a9dcfa4b53d236'
-  '6acb3a47d804ad28020a8839d31576ef240b1f9cd430d858ff5d9fcc4a64c020'
+  'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
   '25843c9b4331c9043d2d06cc4333ac4ecba9b45d7689a1a212848ee38726b83e'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'
