@@ -8,7 +8,8 @@ mod window;
 use clap::{Parser, Subcommand};
 use kanso_settings_core::acrylic::{
     apply_acrylic_config_with_mode_switch, load_acrylic_config, read_theme_mode,
-    run_opacity_watcher, switch_theme_mode, AccentPreset, AcrylicPreset, RgbaColor, ThemeMode,
+    run_opacity_watcher, switch_theme_mode, AccentPreset, AcrylicPreset, FolderColor, RgbaColor,
+    ThemeMode,
 };
 use kanso_settings_core::audio_routing::{
     load_audio_routing_config, query_router_status, reload_router, reset_wireplumber_state,
@@ -172,6 +173,10 @@ enum Commands {
         /// Apply custom accent color identically to both Light and Dark themes (true or false)
         #[arg(long)]
         accent_both: Option<bool>,
+
+        /// Set desktop/Thunar folder icon color mode (accent or gray)
+        #[arg(long)]
+        folder_color: Option<String>,
 
         /// Enable or disable the 1px rounded window outline (true or false)
         #[arg(long)]
@@ -824,6 +829,7 @@ fn main() -> ExitCode {
                 inner_opacity,
                 accent_color,
                 accent_both,
+                folder_color,
                 outline,
                 outline_color,
                 outline_opacity,
@@ -853,6 +859,7 @@ fn main() -> ExitCode {
                     inner_opacity,
                     accent_color,
                     accent_both,
+                    folder_color,
                     outline,
                     outline_color,
                     outline_opacity,
@@ -1287,6 +1294,7 @@ struct AppearanceCliArgs {
     inner_opacity: Option<f64>,
     accent_color: Option<String>,
     accent_both: Option<bool>,
+    folder_color: Option<String>,
     outline: Option<bool>,
     outline_color: Option<String>,
     outline_opacity: Option<f64>,
@@ -1363,6 +1371,7 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         inner_opacity,
         accent_color,
         accent_both,
+        folder_color,
         outline,
         outline_color,
         outline_opacity,
@@ -1430,6 +1439,13 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
             );
             return ExitCode::from(2);
         }
+    }
+    if let Some(fc_str) = folder_color {
+        let Some(fc) = FolderColor::parse(&fc_str) else {
+            eprintln!("error: invalid --folder-color '{fc_str}' (expected 'accent' or 'gray')");
+            return ExitCode::from(2);
+        };
+        acrylic.folder_color = fc;
     }
     if let Some(enabled) = outline {
         acrylic.outline_enabled = enabled;

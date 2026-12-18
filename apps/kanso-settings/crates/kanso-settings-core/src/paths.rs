@@ -274,6 +274,18 @@ impl KansoPaths {
         self.home.join(".local").join("share").join("themes")
     }
 
+    pub fn user_icons_dir(&self) -> PathBuf {
+        self.home.join(".local").join("share").join("icons")
+    }
+
+    pub fn papirus_icons_dir(&self) -> PathBuf {
+        self.sys_root
+            .join("usr")
+            .join("share")
+            .join("icons")
+            .join("Papirus")
+    }
+
     pub fn qt5ct_conf(&self) -> PathBuf {
         self.config_dir().join("qt5ct").join("qt5ct.conf")
     }

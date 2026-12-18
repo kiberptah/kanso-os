@@ -539,9 +539,29 @@ class TestKansoThemeToggle(unittest.TestCase):
                     self.assertTrue(p.is_symlink(), f"Missing alias symlink: {p}")
                     self.assertEqual(str(p.readlink()), expected_target)
 
-                # Ensure no general folder/panel icons are overridden in the wrapper
+                # Ensure no panel icons are overridden in the wrapper
                 self.assertFalse((theme_dir / "scalable" / "places" / "folder.svg").exists())
                 self.assertFalse((theme_dir / "panel").exists())
+
+                # Verify default neutral-gray Papirus folder icons (never blue) across sizes 22..64
+                for sz in (22, 24, 32, 48, 64):
+                    self.assertIn(f"{sz}x{sz}/places", parser["Icon Theme"]["Directories"])
+                    self.assertIn(f"{sz}x{sz}@2x/places", parser["Icon Theme"]["Directories"])
+                    for generic, expected_grey in (
+                        ("folder.svg", "folder-grey.svg"),
+                        ("user-home.svg", "user-grey-home.svg"),
+                        ("folder-download.svg", "folder-grey-download.svg"),
+                        ("user-desktop.svg", "user-grey-desktop.svg"),
+                    ):
+                        flink = theme_dir / f"{sz}x{sz}" / "places" / generic
+                        self.assertTrue(flink.is_symlink(), f"Missing gray folder symlink: {flink}")
+                        self.assertEqual(
+                            str(flink.readlink()),
+                            f"../../../{symbolic_src}/{sz}x{sz}/places/{expected_grey}",
+                        )
+                    inode = theme_dir / f"{sz}x{sz}" / "places" / "inode-directory.svg"
+                    self.assertTrue(inode.is_symlink(), f"Missing chained alias: {inode}")
+                    self.assertEqual(str(inode.readlink()), "folder.svg")
 
                 # Verify redesigned Papirus-compliant file manager icon across all 6 sizes & @2x
                 for sz in (16, 22, 24, 32, 48, 64):

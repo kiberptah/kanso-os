@@ -15,7 +15,7 @@ use gtk::{
 use kanso_settings_core::acrylic::{
     apply_acrylic_config, apply_acrylic_config_with_mode_switch, load_acrylic_config,
     parse_app_list_csv, read_current_wallpaper, switch_theme_mode, AccentPreset, AcrylicConfig,
-    AcrylicPreset, ThemeMode,
+    AcrylicPreset, FolderColor, ThemeMode,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -72,6 +72,7 @@ struct AppearanceHandles {
     opaque_entry: Entry,
     translucent_entry: Entry,
     mode_seg: kanso_ui::Segmented,
+    folder_color_seg: kanso_ui::Segmented,
     btn_reset: Button,
 }
 
@@ -295,6 +296,17 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
     accent_ctrl.pack_start(&accent_color_btn.button, false, false, 0);
     accent_ctrl.pack_start(&accent_color_btn.shade_label, false, false, 2);
     theme_card.pack_start(&accent_row, false, false, 0);
+
+    let (folder_row, folder_ctrl) = make_setting_row(
+        "Folder Color",
+        "Match folders to your system accent color, or keep them neutral gray.",
+    );
+    let folder_color_seg = kanso_ui::segmented(
+        &[FolderColor::Accent.label(), FolderColor::Gray.label()],
+        usize::from(initial.folder_color == FolderColor::Gray),
+    );
+    folder_ctrl.pack_start(folder_color_seg.widget(), false, false, 0);
+    theme_card.pack_start(&folder_row, false, false, 0);
     body.pack_start(&theme_card, false, false, 0);
 
     // ── Wallpaper ───────────────────────────────────────────────────
@@ -752,6 +764,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         opaque_entry,
         translucent_entry,
         mode_seg,
+        folder_color_seg,
         btn_reset: btn_reset.clone(),
     });
 
@@ -1588,6 +1601,51 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         });
     }
 
+    // Wire Folder Color segmented control (Accent | Gray)
+    {
+        let paths = paths.clone();
+        let state = state.clone();
+        let pending_apply = pending_apply.clone();
+        let suppress = suppress.clone();
+        let footer = footer.clone();
+        let record = record_history_now.clone();
+        handles.folder_color_seg.connect_changed(move |index| {
+            if suppress.get() {
+                return;
+            }
+            let target = if index == 1 {
+                FolderColor::Gray
+            } else {
+                FolderColor::Accent
+            };
+            if let Some(id) = pending_apply.borrow_mut().take() {
+                id.remove();
+            }
+            let next = {
+                let mut cfg = state.borrow_mut();
+                if cfg.folder_color == target {
+                    return;
+                }
+                cfg.folder_color = target;
+                cfg.clone()
+            };
+            match apply_acrylic_config(&paths, &next, false) {
+                Ok(_) => {
+                    schedule_refocus_own_window();
+                    record();
+                    let msg = match target {
+                        FolderColor::Accent => "Folder icons now follow your system accent color.",
+                        FolderColor::Gray => "Folder icons set to neutral gray.",
+                    };
+                    footer.set_status_ok(msg);
+                }
+                Err(err) => {
+                    footer.set_status_warn(&format!("Failed to update folder color: {err}"));
+                }
+            }
+        });
+    }
+
     // Wire Acrylic Preset dropdown (Subtle, Standard, Performance)
     {
         let state = state.clone();
@@ -1693,6 +1751,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         anchors: Default::default(),
     }
     .with_anchor("theme", &theme_card)
+    .with_anchor("folders", &folder_row)
     .with_anchor("wallpaper", &wallpaper_section.section)
     .with_anchor("wallpaper-presets", &wallpaper_section.presets_row)
     .with_anchor("wallpaper-custom", &wallpaper_section.custom_row)
@@ -1834,6 +1893,8 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
         .set_text(&cfg.translucent_apps.join(", "));
     h.mode_seg
         .set_active_quiet(usize::from(cfg.mode == ThemeMode::Light));
+    h.folder_color_seg
+        .set_active_quiet(usize::from(cfg.folder_color == FolderColor::Gray));
     suppress.set(false);
 }
 

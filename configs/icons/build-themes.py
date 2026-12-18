@@ -29,6 +29,11 @@ from custom_app_icons import (
     FILE_MANAGER_ALIASES,
     render_file_manager_svg,
 )
+from papirus_folders import (
+    CHAINED_FOLDER_ALIASES,
+    FOLDER_ICON_SIZES,
+    PRIMARY_GREY_FOLDERS,
+)
 
 CATEGORY_META: dict[str, tuple[str, int]] = {
     "symbolic/actions": ("Actions", 16),
@@ -158,10 +163,19 @@ def _device_icon_dirs() -> list[str]:
     return dirs
 
 
+def _place_icon_dirs() -> list[str]:
+    dirs: list[str] = []
+    for sz in FOLDER_ICON_SIZES:
+        dirs.append(f"{sz}x{sz}/places")
+        dirs.append(f"{sz}x{sz}@2x/places")
+    return dirs
+
+
 def render_index_theme(manifest: ThemeManifest, mode: ModeSpec, categories: list[str]) -> str:
     app_dirs = _app_icon_dirs()
     device_dirs = _device_icon_dirs()
-    dirs = ",".join([*categories, *app_dirs, *device_dirs])
+    place_dirs = _place_icon_dirs()
+    dirs = ",".join([*categories, *app_dirs, *device_dirs, *place_dirs])
     lines = [
         "[Icon Theme]",
         f"Name={mode.name}",
@@ -212,6 +226,25 @@ def render_index_theme(manifest: ThemeManifest, mode: ModeSpec, categories: list
             if scale is not None:
                 stanza.append(f"Scale={scale}")
             stanza.extend(["Type=Fixed", ""])
+            lines.extend(stanza)
+    for sz in FOLDER_ICON_SIZES:
+        is_bottom = sz == FOLDER_ICON_SIZES[0]
+        is_top = sz == FOLDER_ICON_SIZES[-1]
+        for suffix, scale in (("", None), ("@2x", 2)):
+            stanza = [
+                f"[{sz}x{sz}{suffix}/places]",
+                "Context=Places",
+                f"Size={sz}",
+            ]
+            if scale is not None:
+                stanza.append(f"Scale={scale}")
+            if is_bottom:
+                stanza.extend(["MinSize=16", f"MaxSize={sz}", "Type=Scalable"])
+            elif is_top:
+                stanza.extend([f"MinSize={sz}", "MaxSize=512", "Type=Scalable"])
+            else:
+                stanza.append("Type=Fixed")
+            stanza.append("")
             lines.extend(stanza)
     return "\n".join(lines)
 
@@ -269,6 +302,16 @@ def build_themes(src_icons_dir: Path, dest_icons_root: Path) -> None:
                         f"../../../{manifest.symbolic_source_dir}/{size_dir}/devices/{dev_icon}.svg",
                         dev_dir / f"{dev_icon}.svg",
                     )
+            if sz in FOLDER_ICON_SIZES:
+                places_dir = theme_root / size_dir / "places"
+                places_dir.mkdir(parents=True, exist_ok=True)
+                for name, grey_target in PRIMARY_GREY_FOLDERS:
+                    os.symlink(
+                        f"../../../{manifest.symbolic_source_dir}/{size_dir}/places/{grey_target}",
+                        places_dir / name,
+                    )
+                for alias_name, local_target in CHAINED_FOLDER_ALIASES:
+                    os.symlink(local_target, places_dir / alias_name)
             os.symlink(size_dir, theme_root / f"{size_dir}@2x")
 
 

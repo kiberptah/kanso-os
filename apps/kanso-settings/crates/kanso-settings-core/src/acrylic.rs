@@ -1,3 +1,5 @@
+use crate::folder_icons::sync_folder_icon_theme;
+pub use crate::folder_icons::{FolderColor, FolderPalette};
 use crate::fs_util::write_or_plan;
 use crate::ini::{get_key, remove_key, update_sections};
 use crate::paths::KansoPaths;
@@ -40,6 +42,13 @@ impl ThemeMode {
             "dark" => Some(Self::Dark),
             "light" => Some(Self::Light),
             _ => None,
+        }
+    }
+
+    pub const fn base_icon_theme(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Kanso-Dark",
+            ThemeMode::Light => "Kanso-Light",
         }
     }
 }
@@ -608,6 +617,8 @@ pub struct AcrylicConfig {
     pub accent_light: RgbaColor,
     /// When true, custom color edits apply identically to both Light and Dark themes.
     pub accent_same_for_both: bool,
+    /// Controls whether desktop/Thunar folder icons match the active system accent or stay neutral gray.
+    pub folder_color: FolderColor,
     /// Per-theme surface opacities and Kawase glass parameters for Dark mode.
     pub material_dark: AcrylicMaterial,
     /// Per-theme surface opacities and Kawase glass parameters for Light mode.
@@ -678,6 +689,7 @@ struct AcrylicConfigWire {
     accent_dark: Option<RgbaColorWire>,
     accent_light: Option<RgbaColorWire>,
     accent_same_for_both: Option<bool>,
+    folder_color: Option<FolderColor>,
     material_dark: Option<AcrylicMaterialWire>,
     material_light: Option<AcrylicMaterialWire>,
     // Optional flat suffixed aliases
@@ -962,6 +974,7 @@ impl<'de> Deserialize<'de> for AcrylicConfig {
             translucent_apps: w.translucent_apps.unwrap_or(def.translucent_apps),
             translucent_app_alpha: finite_clamped(w.translucent_app_alpha, 0.40, 1.00)
                 .unwrap_or(def.translucent_app_alpha),
+            folder_color: w.folder_color.unwrap_or(def.folder_color),
         })
     }
 }
@@ -973,6 +986,7 @@ impl AcrylicConfig {
             accent_dark: DEFAULT_ACCENT_DARK,
             accent_light: DEFAULT_ACCENT_LIGHT,
             accent_same_for_both: false,
+            folder_color: FolderColor::Accent,
             material_dark: DEFAULT_MATERIAL_DARK,
             material_light: DEFAULT_MATERIAL_LIGHT,
             tint_dark: DEFAULT_TINT_DARK,
@@ -1056,6 +1070,7 @@ impl AcrylicConfig {
             }
         }
         self.accent_same_for_both = false;
+        self.folder_color = def.folder_color;
         self.outline_same_for_both = false;
         self.shell_outline_same_for_both = false;
         self.bevel_same_for_both = false;
@@ -1539,8 +1554,12 @@ pub fn render_geometry_css(window_radius: i32) -> String {
 \n\
 /* GTK3/GTK4 popovers, context menus, tooltips, and Kanso dropdowns */\n\
 popover.background,\n\
+.csd popover.background,\n\
 menu,\n\
 .context-menu,\n\
+.csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),\n\
+.csd .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),\n\
+.csd .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),\n\
 popover > contents,\n\
 tooltip,\n\
 popover.kanso-font-popover,\n\
@@ -1549,6 +1568,12 @@ menu.kanso-dropdown-menu,\n\
 menu.kanso-power-menu,\n\
 menu.kanso-context-menu {{\n\
     border-radius: {s}px;\n\
+}}\n\
+\n\
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem {{\n\
+    border-radius: {preview_close_r}px;\n\
 }}\n\
 \n\
 /* sfwbar floating taskbar & non-extruded popup fallbacks */\n\
@@ -1939,6 +1964,10 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.accent_light = c.with_alpha(1.0);
         }
+        if let Some(fc) = get_key(app_ini, "folders", "color").and_then(|s| FolderColor::parse(&s))
+        {
+            cfg.folder_color = fc;
+        }
 
         if let Some(c) =
             get_key(app_ini, "tint", "dark_color").and_then(|s| RgbaColor::from_wayfire_str(&s))
@@ -2256,10 +2285,14 @@ fn apply_appearance_pipeline(
         0.0
     };
     let shadow_radius = cfg.shadow_radius.clamp(0, 40);
-    let icon_theme = match cfg.mode {
-        ThemeMode::Dark => "Kanso-Dark",
-        ThemeMode::Light => "Kanso-Light",
-    };
+    let (icon_theme, icon_theme_changed, folder_actions) = sync_folder_icon_theme(
+        paths,
+        cfg.mode,
+        cfg.active_accent(),
+        cfg.folder_color,
+        dry_run,
+    )?;
+    actions.extend(folder_actions);
     let portal_scheme = match cfg.mode {
         ThemeMode::Dark => "prefer-dark",
         ThemeMode::Light => "prefer-light",
@@ -2416,6 +2449,10 @@ fn apply_appearance_pipeline(
                     bool_str(cfg.accent_same_for_both),
                 ),
             ]),
+        ),
+        (
+            "folders".to_string(),
+            BTreeMap::from([("color".to_string(), cfg.folder_color.as_str().to_string())]),
         ),
         (
             "tint".to_string(),
@@ -2873,21 +2910,21 @@ fn apply_appearance_pipeline(
             }
         }
     }
-    if mode_switch {
+    if mode_switch || icon_theme_changed {
         for qt_path in [paths.qt5ct_conf(), paths.qt6ct_conf()] {
             if qt_path.is_file() {
                 let text = fs::read_to_string(&qt_path)?;
-                let qt_updates = BTreeMap::from([(
-                    "Appearance".to_string(),
-                    BTreeMap::from([
-                        ("icon_theme".to_string(), icon_theme.to_string()),
-                        ("style".to_string(), "kvantum".to_string()),
-                    ]),
-                )]);
+                let mut qt_app = BTreeMap::from([("icon_theme".to_string(), icon_theme.clone())]);
+                if mode_switch {
+                    qt_app.insert("style".to_string(), "kvantum".to_string());
+                }
+                let qt_updates = BTreeMap::from([("Appearance".to_string(), qt_app)]);
                 let next = update_sections(&text, &qt_updates, false);
                 actions.push(write_or_plan(&qt_path, &next, dry_run)?);
             }
         }
+    }
+    if mode_switch {
         let kv_conf = paths.kvantum_conf();
         if kv_conf.is_file() {
             let text = fs::read_to_string(&kv_conf)?;
@@ -2963,8 +3000,11 @@ fn apply_appearance_pipeline(
         }
         ThemeMode::Light => current_gtk_theme == "Kanso-a" || current_gtk_theme == "Kanso-b",
     };
-    let should_reload_gtk =
-        mode_switch || active_tokens_changed || geometry_changed || !gtk_theme_matches_mode;
+    let should_reload_gtk = mode_switch
+        || active_tokens_changed
+        || geometry_changed
+        || icon_theme_changed
+        || !gtk_theme_matches_mode;
     let mut live_gtk_target: Option<(&'static str, &'static str)> = None;
     if should_reload_gtk {
         actions.extend(ensure_kanso_gtk_themes(paths, dry_run)?);
@@ -2978,8 +3018,8 @@ fn apply_appearance_pipeline(
                 "0".to_string(),
             ),
         ]);
-        if mode_switch {
-            settings_map.insert("gtk-icon-theme-name".to_string(), icon_theme.to_string());
+        if mode_switch || icon_theme_changed {
+            settings_map.insert("gtk-icon-theme-name".to_string(), icon_theme.clone());
         }
         let gtk_updates = BTreeMap::from([("Settings".to_string(), settings_map)]);
         for ini_path in [paths.gtk3_settings_ini(), paths.gtk4_settings_ini()] {
@@ -3020,6 +3060,8 @@ fn apply_appearance_pipeline(
                 actions.push(format!(
                     "[DRY-RUN] exec gsettings set org.gnome.desktop.interface color-scheme {portal_scheme}"
                 ));
+            }
+            if mode_switch || icon_theme_changed {
                 actions.push(format!(
                     "[DRY-RUN] exec gsettings set org.gnome.desktop.interface icon-theme {icon_theme}"
                 ));
@@ -3058,13 +3100,25 @@ fn apply_appearance_pipeline(
                 if !apply_dconf_full_interface_batch(
                     portal_scheme,
                     gnome_accent,
-                    icon_theme,
+                    &icon_theme,
                     next_theme,
                 ) {
                     for (key, val) in [
                         ("color-scheme", portal_scheme),
                         ("accent-color", gnome_accent),
-                        ("icon-theme", icon_theme),
+                        ("icon-theme", icon_theme.as_str()),
+                        ("gtk-theme", next_theme),
+                    ] {
+                        let _ = Command::new("gsettings")
+                            .args(["set", "org.gnome.desktop.interface", key, val])
+                            .status();
+                    }
+                }
+            } else if icon_theme_changed {
+                if !apply_dconf_interface_with_icons_batch(gnome_accent, &icon_theme, next_theme) {
+                    for (key, val) in [
+                        ("accent-color", gnome_accent),
+                        ("icon-theme", icon_theme.as_str()),
                         ("gtk-theme", next_theme),
                     ] {
                         let _ = Command::new("gsettings")
@@ -3907,6 +3961,18 @@ pub fn format_dconf_interface_patch(gnome_accent: &str, gtk_theme: &str) -> Stri
 }
 
 /// Formats an atomic `dconf load /org/gnome/desktop/interface/` patch updating
+/// `accent-color`, `icon-theme`, and `gtk-theme` in a single transaction.
+pub fn format_dconf_interface_with_icons_patch(
+    gnome_accent: &str,
+    icon_theme: &str,
+    gtk_theme: &str,
+) -> String {
+    format!(
+        "[/]\naccent-color='{gnome_accent}'\nicon-theme='{icon_theme}'\ngtk-theme='{gtk_theme}'\n"
+    )
+}
+
+/// Formats an atomic `dconf load /org/gnome/desktop/interface/` patch updating
 /// `color-scheme`, `accent-color`, `icon-theme`, and `gtk-theme` in one transaction.
 pub fn format_dconf_full_interface_patch(
     color_scheme: &str,
@@ -3940,6 +4006,18 @@ fn apply_dconf_patch(patch: &str) -> bool {
 
 fn apply_dconf_interface_batch(gnome_accent: &str, gtk_theme: &str) -> bool {
     apply_dconf_patch(&format_dconf_interface_patch(gnome_accent, gtk_theme))
+}
+
+fn apply_dconf_interface_with_icons_batch(
+    gnome_accent: &str,
+    icon_theme: &str,
+    gtk_theme: &str,
+) -> bool {
+    apply_dconf_patch(&format_dconf_interface_with_icons_patch(
+        gnome_accent,
+        icon_theme,
+        gtk_theme,
+    ))
 }
 
 fn apply_dconf_full_interface_batch(
@@ -6576,9 +6654,24 @@ mod tests {
             get_key(&app_ini, "geometry", "shell_radius").as_deref(),
             Some("0")
         );
+        let geo_default = render_geometry_css(20);
+        assert!(geo_default.contains(
+            ".csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),"
+        ));
+        assert!(geo_default.contains(
+            "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,"
+        ));
+        assert!(geo_default.contains("border-radius: 8px;"));
         let geo_css = fs::read_to_string(paths.geometry_css()).unwrap();
         assert!(geo_css.contains("border-radius: 0px;"));
         assert!(geo_css.contains("border-radius: 0px 0px 0px 0px;"));
+        assert!(geo_css.contains(
+            "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem {\n\
+    border-radius: 0px;\n\
+}"
+        ));
         let gtk3_after = fs::read_to_string(paths.gtk3_settings_ini()).unwrap();
         assert_eq!(
             get_key(&gtk3_after, "Settings", "gtk-theme-name").as_deref(),
