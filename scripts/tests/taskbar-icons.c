@@ -37,8 +37,9 @@ int main(int argc, char **argv)
     const char *themes[] = {"Kanso-Dark", "Kanso-Light"};
     for (unsigned i = 0; i < G_N_ELEMENTS(themes); ++i) {
         g_object_set(gtk_settings_get_default(), "gtk-icon-theme-name", themes[i], NULL);
-        guint generic = render("application-x-executable");
+        guint generic = render("unknown");
         g_assert_cmpuint(generic, !=, 0);
+        g_assert_cmpuint(render("application-x-executable"), !=, generic);
         g_assert_cmpuint(render(NULL), ==, generic);
         g_assert_cmpuint(render(""), ==, generic);
         g_assert_cmpuint(render("kanso-nonexistent-90321"), ==, generic);

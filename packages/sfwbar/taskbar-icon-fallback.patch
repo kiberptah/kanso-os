@@ -26,7 +26,7 @@
 +  /* Keep the requested image for theme changes and retry on redraw. */
 +  if(!buf && priv->application_icon)
 +  {
-+    buf = gtk_icon_theme_load_icon(priv->theme, "application-x-executable",
++    buf = gtk_icon_theme_load_icon(priv->theme, "unknown",
 +        MIN(w, h), GTK_ICON_LOOKUP_USE_BUILTIN, NULL);
 +    priv->symbolic = FALSE;
 +  }
@@ -83,7 +83,7 @@
 -  if( (ptr = strrchr(appid, '.')) &&
 +  if(!appid || !*appid)
 +  {
-+    scale_image_set_image(icon, "application-x-executable", NULL);
++    scale_image_set_image(icon, "unknown", NULL);
 +    return;
 +  }
 +  if(scale_image_set_image(icon, appid, NULL))
