@@ -1,0 +1,1 @@
+- Eliminate Notification Center open latency in `kanso-notifications` via bounded LRU image/icon caching, lazy collapsed app-group card building, idle feed pre-warming and reuse, async sibling-hide IPC, single-pass pre-show layout, and frame-clock VSync opening animation.

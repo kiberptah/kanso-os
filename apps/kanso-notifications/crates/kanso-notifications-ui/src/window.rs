@@ -135,6 +135,8 @@ enum FeedEntry {
         first_reply_entry: Option<Entry>,
         rest_revealer: Revealer,
         rest_box: GtkBox,
+        rest_ids: Vec<u32>,
+        rest_populated: bool,
         rest_items: Vec<GroupChildCard>,
         toggle_btn: Button,
         toggle_icon: Image,
@@ -208,6 +210,13 @@ struct DaemonState {
     // Center selection, expand, new-at-open, & live timestamp state
     expanded_bodies: HashSet<u32>,
     session_new_ids: HashSet<u32>,
+    built_new_ids: HashSet<u32>,
+    built_view_mode: CenterViewMode,
+    built_archive_enabled: bool,
+    built_center_width_px: i32,
+    feed_dirty: bool,
+    warm_feed_idle: Option<glib::SourceId>,
+    image_cache: ImageCache,
     feed_entries: Vec<FeedEntry>,
     nav_items: Vec<CenterNavItem>,
     nav_cards: Vec<Option<GtkBox>>,
@@ -912,6 +921,193 @@ where
     }
 }
 
+const MAX_NOTIFICATION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_NOTIFICATION_PIXBUF_DIM: i32 = 512;
+const AVATAR_SIZE_PX: i32 = 44;
+const IMAGE_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
+const IMAGE_CACHE_MAX_ENTRIES: usize = 128;
+const ICON_CACHE_MAX_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PixbufDecodeMode {
+    Icon(i32),
+    NotificationImage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FilePixbufKey {
+    path: String,
+    len: u64,
+    mtime_nanos: u128,
+    mode: PixbufDecodeMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ScaledPixbufKey {
+    file_key: FilePixbufKey,
+    target_w: i32,
+    target_h: i32,
+    aspect_fill: bool,
+}
+
+struct CachedPixbuf {
+    pixbuf: Pixbuf,
+    file_key: Option<FilePixbufKey>,
+}
+
+#[derive(Default)]
+struct ImageCache {
+    clock: u64,
+    file_bytes: usize,
+    file_pixbufs: HashMap<FilePixbufKey, (u64, usize, Pixbuf)>,
+    scaled_bytes: usize,
+    scaled_pixbufs: HashMap<ScaledPixbufKey, (u64, usize, i32, i32, Pixbuf)>,
+    icon_names: HashMap<String, String>,
+    theme_pixbufs: HashMap<(String, i32), Option<Pixbuf>>,
+}
+
+impl ImageCache {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn clear_all(&mut self) {
+        self.file_bytes = 0;
+        self.file_pixbufs.clear();
+        self.scaled_bytes = 0;
+        self.scaled_pixbufs.clear();
+        self.icon_names.clear();
+        self.theme_pixbufs.clear();
+    }
+
+    fn clear_theme_icons(&mut self) {
+        self.icon_names.clear();
+        self.theme_pixbufs.clear();
+    }
+
+    fn get_file(&mut self, key: &FilePixbufKey) -> Option<Pixbuf> {
+        let tick = self.next_tick();
+        if let Some((last_used, _, pb)) = self.file_pixbufs.get_mut(key) {
+            *last_used = tick;
+            Some(pb.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert_file(&mut self, key: FilePixbufKey, pb: Pixbuf) {
+        let bytes = pixbuf_byte_size(&pb);
+        if bytes > IMAGE_CACHE_MAX_BYTES {
+            return;
+        }
+        let tick = self.next_tick();
+        if let Some((_, prev_bytes, _)) = self.file_pixbufs.insert(key, (tick, bytes, pb)) {
+            self.file_bytes = self.file_bytes.saturating_sub(prev_bytes);
+        }
+        self.file_bytes = self.file_bytes.saturating_add(bytes);
+        self.evict_file_cache();
+    }
+
+    fn evict_file_cache(&mut self) {
+        while self.file_pixbufs.len() > IMAGE_CACHE_MAX_ENTRIES
+            || self.file_bytes > IMAGE_CACHE_MAX_BYTES
+        {
+            let oldest = self
+                .file_pixbufs
+                .iter()
+                .min_by_key(|(_, (tick, _, _))| *tick)
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest else {
+                break;
+            };
+            if let Some((_, bytes, _)) = self.file_pixbufs.remove(&k) {
+                self.file_bytes = self.file_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    fn get_scaled(&mut self, key: &ScaledPixbufKey) -> Option<(i32, i32, Pixbuf)> {
+        let tick = self.next_tick();
+        if let Some((last_used, _, dw, dh, pb)) = self.scaled_pixbufs.get_mut(key) {
+            *last_used = tick;
+            Some((*dw, *dh, pb.clone()))
+        } else {
+            None
+        }
+    }
+
+    fn insert_scaled(&mut self, key: ScaledPixbufKey, draw_w: i32, draw_h: i32, pb: Pixbuf) {
+        let bytes = pixbuf_byte_size(&pb);
+        if bytes > IMAGE_CACHE_MAX_BYTES {
+            return;
+        }
+        let tick = self.next_tick();
+        if let Some((_, prev_bytes, _, _, _)) = self
+            .scaled_pixbufs
+            .insert(key, (tick, bytes, draw_w, draw_h, pb))
+        {
+            self.scaled_bytes = self.scaled_bytes.saturating_sub(prev_bytes);
+        }
+        self.scaled_bytes = self.scaled_bytes.saturating_add(bytes);
+        self.evict_scaled_cache();
+    }
+
+    fn evict_scaled_cache(&mut self) {
+        while self.scaled_pixbufs.len() > IMAGE_CACHE_MAX_ENTRIES
+            || self.scaled_bytes > IMAGE_CACHE_MAX_BYTES
+        {
+            let oldest = self
+                .scaled_pixbufs
+                .iter()
+                .min_by_key(|(_, (tick, _, _, _, _))| *tick)
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest else {
+                break;
+            };
+            if let Some((_, bytes, _, _, _)) = self.scaled_pixbufs.remove(&k) {
+                self.scaled_bytes = self.scaled_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    fn insert_icon_name(&mut self, raw: String, resolved: String) {
+        if self.icon_names.len() >= ICON_CACHE_MAX_ENTRIES {
+            self.icon_names.clear();
+        }
+        self.icon_names.insert(raw, resolved);
+    }
+
+    fn insert_theme_pixbuf(&mut self, name: String, size: i32, pb: Option<Pixbuf>) {
+        if self.theme_pixbufs.len() >= IMAGE_CACHE_MAX_ENTRIES {
+            self.theme_pixbufs.clear();
+        }
+        self.theme_pixbufs.insert((name, size), pb);
+    }
+}
+
+fn pixbuf_byte_size(pb: &Pixbuf) -> usize {
+    (pb.rowstride().max(0) as usize).saturating_mul(pb.height().max(0) as usize)
+}
+
+fn file_pixbuf_key(path: &str, mode: PixbufDecodeMode) -> Option<FilePixbufKey> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_NOTIFICATION_IMAGE_BYTES {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some(FilePixbufKey {
+        path: path.to_string(),
+        len: meta.len(),
+        mtime_nanos,
+        mode,
+    })
+}
+
 fn resolve_gtk_icon_name(preferred: &str) -> String {
     let theme = IconTheme::default();
     let trimmed = preferred.trim();
@@ -939,8 +1135,24 @@ fn resolve_gtk_icon_name(preferred: &str) -> String {
     "preferences-system-notifications-symbolic".to_string()
 }
 
-const MAX_NOTIFICATION_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-const MAX_NOTIFICATION_PIXBUF_DIM: i32 = 512;
+fn resolve_gtk_icon_name_cached(state_rc: &Rc<RefCell<DaemonState>>, preferred: &str) -> String {
+    let trimmed = preferred.trim();
+    let hit = state_rc
+        .borrow()
+        .image_cache
+        .icon_names
+        .get(trimmed)
+        .cloned();
+    if let Some(cached) = hit {
+        return cached;
+    }
+    let resolved = resolve_gtk_icon_name(trimmed);
+    state_rc
+        .borrow_mut()
+        .image_cache
+        .insert_icon_name(trimmed.to_string(), resolved.clone());
+    resolved
+}
 
 fn resolve_local_file_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -958,41 +1170,94 @@ fn resolve_local_file_path(raw: &str) -> Option<String> {
     }
 }
 
-fn load_bounded_pixbuf_from_file(
-    path: &str,
-    max_w: i32,
-    max_h: i32,
-    allow_upscale: bool,
-) -> Option<Pixbuf> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_NOTIFICATION_IMAGE_BYTES {
-        return None;
-    }
-    let (req_w, req_h) = match Pixbuf::file_info(path) {
-        Some((_, w, h)) if w > 0 && h > 0 => {
-            if allow_upscale {
-                (max_w, max_h)
-            } else {
-                (w.min(max_w), h.min(max_h))
-            }
-        }
-        Some(_) => return None,
-        None => (max_w, max_h),
-    };
-    Pixbuf::from_file_at_scale(path, req_w, req_h, true).ok()
+fn is_wide_preview_dims(w: i32, h: i32) -> bool {
+    w >= 120 && h >= 64 && (f64::from(w) / f64::from(h)) > 1.28
 }
 
-fn build_app_icon_image(preferred: &str, pixel_size: i32) -> Image {
+/// Computes the decode target dimensions for a notification image file.
+/// Wide previews keep up to `MAX_NOTIFICATION_PIXBUF_DIM` for crisp rich previews,
+/// while square/portrait avatars decode directly to cover `44x44` without upscaling.
+fn notification_image_decode_size(w: i32, h: i32) -> (i32, i32) {
+    let w = w.max(1);
+    let h = h.max(1);
+    if is_wide_preview_dims(w, h) {
+        bounded_preview_size(w, h, MAX_NOTIFICATION_PIXBUF_DIM)
+    } else {
+        let scale = (f64::from(AVATAR_SIZE_PX) / f64::from(w))
+            .max(f64::from(AVATAR_SIZE_PX) / f64::from(h))
+            .min(1.0);
+        let dw = (f64::from(w) * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_NOTIFICATION_PIXBUF_DIM)) as i32;
+        let dh = (f64::from(h) * scale)
+            .round()
+            .clamp(1.0, f64::from(MAX_NOTIFICATION_PIXBUF_DIM)) as i32;
+        (dw, dh)
+    }
+}
+
+fn decode_file_pixbuf_for_mode(path: &str, mode: PixbufDecodeMode) -> Option<Pixbuf> {
+    match mode {
+        PixbufDecodeMode::Icon(size) => {
+            let size = size.max(1);
+            match Pixbuf::file_info(path) {
+                Some((_, w, h)) if w <= 0 || h <= 0 => return None,
+                _ => {}
+            }
+            Pixbuf::from_file_at_scale(path, size, size, true).ok()
+        }
+        PixbufDecodeMode::NotificationImage => {
+            let (req_w, req_h) = match Pixbuf::file_info(path) {
+                Some((_, w, h)) if w > 0 && h > 0 => notification_image_decode_size(w, h),
+                Some(_) => return None,
+                None => (MAX_NOTIFICATION_PIXBUF_DIM, MAX_NOTIFICATION_PIXBUF_DIM),
+            };
+            Pixbuf::from_file_at_scale(path, req_w, req_h, true).ok()
+        }
+    }
+}
+
+fn load_cached_file_pixbuf(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    path: &str,
+    mode: PixbufDecodeMode,
+) -> Option<CachedPixbuf> {
+    let key = file_pixbuf_key(path, mode)?;
+    let hit = state_rc.borrow_mut().image_cache.get_file(&key);
+    if let Some(pb) = hit {
+        return Some(CachedPixbuf {
+            pixbuf: pb,
+            file_key: Some(key),
+        });
+    }
+    let pb = decode_file_pixbuf_for_mode(path, mode)?;
+    state_rc
+        .borrow_mut()
+        .image_cache
+        .insert_file(key.clone(), pb.clone());
+    Some(CachedPixbuf {
+        pixbuf: pb,
+        file_key: Some(key),
+    })
+}
+
+fn build_app_icon_image(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    preferred: &str,
+    pixel_size: i32,
+) -> Image {
     let trimmed = preferred.trim();
     if let Some(path) = resolve_local_file_path(trimmed) {
-        if let Some(pb) = load_bounded_pixbuf_from_file(&path, pixel_size, pixel_size, true) {
-            let img = Image::from_pixbuf(Some(&pb));
+        if let Some(cached) =
+            load_cached_file_pixbuf(state_rc, &path, PixbufDecodeMode::Icon(pixel_size))
+        {
+            let img = Image::from_pixbuf(Some(&cached.pixbuf));
             img.set_valign(Align::Center);
             return img;
         }
     }
 
-    let icon_name = resolve_gtk_icon_name(trimmed);
+    let icon_name = resolve_gtk_icon_name_cached(state_rc, trimmed);
     let img = Image::from_icon_name(Some(&icon_name), IconSize::Menu);
     img.set_pixel_size(pixel_size);
     img.set_valign(Align::Center);
@@ -1036,7 +1301,7 @@ fn cache_raw_avatar_thumbnail(
 ) -> Option<String> {
     let src_w = pb.width().max(1) as f64;
     let src_h = pb.height().max(1) as f64;
-    let target = 44;
+    let target = AVATAR_SIZE_PX;
     let scale = (f64::from(target) / src_w).max(f64::from(target) / src_h);
     let sw = (src_w * scale).round().max(f64::from(target)) as i32;
     let sh = (src_h * scale).round().max(f64::from(target)) as i32;
@@ -1081,62 +1346,82 @@ fn cache_raw_bounded_preview(
     save_private_png(&scaled, &paths.preview_path(id))
 }
 
-fn load_notification_pixbuf(rec: &NotificationRecord) -> Option<Pixbuf> {
+fn load_notification_pixbuf(
+    state_rc: &Rc<RefCell<DaemonState>>,
+    rec: &NotificationRecord,
+) -> Option<CachedPixbuf> {
     if let Some(ref img) = rec.hints.image {
         match img {
             NotificationImage::Raw(raw) => {
                 if let Some(pb) = decode_raw_pixbuf(raw) {
-                    return Some(pb);
+                    return Some(CachedPixbuf {
+                        pixbuf: pb,
+                        file_key: None,
+                    });
                 }
             }
             NotificationImage::FilePath(path) => {
-                if let Some(pb) = load_bounded_pixbuf_from_file(
-                    path,
-                    MAX_NOTIFICATION_PIXBUF_DIM,
-                    MAX_NOTIFICATION_PIXBUF_DIM,
-                    false,
-                ) {
-                    return Some(pb);
+                if let Some(cached) =
+                    load_cached_file_pixbuf(state_rc, path, PixbufDecodeMode::NotificationImage)
+                {
+                    return Some(cached);
                 }
             }
             NotificationImage::IconName(name) => {
-                if let Some(theme) = IconTheme::default() {
-                    if let Ok(Some(pb)) =
-                        theme.load_icon(name, 44, gtk::IconLookupFlags::FORCE_SIZE)
-                    {
-                        return Some(pb);
+                let cached = state_rc
+                    .borrow()
+                    .image_cache
+                    .theme_pixbufs
+                    .get(&(name.clone(), AVATAR_SIZE_PX))
+                    .cloned();
+                if let Some(opt_pb) = cached {
+                    if let Some(pb) = opt_pb {
+                        return Some(CachedPixbuf {
+                            pixbuf: pb,
+                            file_key: None,
+                        });
+                    }
+                } else {
+                    let loaded = IconTheme::default().and_then(|theme| {
+                        theme
+                            .load_icon(name, AVATAR_SIZE_PX, gtk::IconLookupFlags::FORCE_SIZE)
+                            .ok()
+                            .flatten()
+                    });
+                    state_rc.borrow_mut().image_cache.insert_theme_pixbuf(
+                        name.clone(),
+                        AVATAR_SIZE_PX,
+                        loaded.clone(),
+                    );
+                    if let Some(pb) = loaded {
+                        return Some(CachedPixbuf {
+                            pixbuf: pb,
+                            file_key: None,
+                        });
                     }
                 }
             }
         }
     }
     if let Some(ref thumb) = rec.thumbnail_path {
-        if let Some(pb) = load_bounded_pixbuf_from_file(
-            thumb,
-            MAX_NOTIFICATION_PIXBUF_DIM,
-            MAX_NOTIFICATION_PIXBUF_DIM,
-            false,
-        ) {
-            return Some(pb);
+        if let Some(cached) =
+            load_cached_file_pixbuf(state_rc, thumb, PixbufDecodeMode::NotificationImage)
+        {
+            return Some(cached);
         }
     }
     if let Some(path) = resolve_local_file_path(&rec.app_icon) {
-        if let Some(pb) = load_bounded_pixbuf_from_file(
-            &path,
-            MAX_NOTIFICATION_PIXBUF_DIM,
-            MAX_NOTIFICATION_PIXBUF_DIM,
-            false,
-        ) {
-            return Some(pb);
+        if let Some(cached) =
+            load_cached_file_pixbuf(state_rc, &path, PixbufDecodeMode::NotificationImage)
+        {
+            return Some(cached);
         }
     }
     None
 }
 
 fn is_wide_preview_pixbuf(pb: &Pixbuf) -> bool {
-    let w = pb.width();
-    let h = pb.height();
-    w >= 120 && h >= 64 && (w as f64 / h as f64) > 1.28
+    is_wide_preview_dims(pb.width(), pb.height())
 }
 
 fn draw_rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -1150,34 +1435,69 @@ fn draw_rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) 
     cr.close_path();
 }
 
+fn compute_rounded_pixbuf_layout(
+    src_w: i32,
+    src_h: i32,
+    target_w: i32,
+    target_h: i32,
+    aspect_fill: bool,
+) -> (i32, i32, i32, i32) {
+    let src_wf = src_w.max(1) as f64;
+    let src_hf = src_h.max(1) as f64;
+    if aspect_fill {
+        let scale = (target_w as f64 / src_wf).max(target_h as f64 / src_hf);
+        let sw = (src_wf * scale).round().max(1.0) as i32;
+        let sh = (src_hf * scale).round().max(1.0) as i32;
+        (target_w, target_h, sw, sh)
+    } else {
+        let scale = (target_w as f64 / src_wf)
+            .min(target_h as f64 / src_hf)
+            .min(1.0);
+        let sw = (src_wf * scale).round().max(1.0) as i32;
+        let sh = (src_hf * scale).round().max(1.0) as i32;
+        (sw, sh, sw, sh)
+    }
+}
+
 fn build_rounded_pixbuf_widget(
-    pb: &Pixbuf,
+    state_rc: &Rc<RefCell<DaemonState>>,
+    cached: &CachedPixbuf,
     target_w: i32,
     target_h: i32,
     radius: f64,
     aspect_fill: bool,
 ) -> DrawingArea {
-    let src_w = pb.width().max(1) as f64;
-    let src_h = pb.height().max(1) as f64;
+    let pb = &cached.pixbuf;
+    let (draw_w, draw_h, sw, sh) =
+        compute_rounded_pixbuf_layout(pb.width(), pb.height(), target_w, target_h, aspect_fill);
 
-    let (draw_w, draw_h, scaled) = if aspect_fill {
-        let scale = (target_w as f64 / src_w).max(target_h as f64 / src_h);
-        let sw = (src_w * scale).round().max(1.0) as i32;
-        let sh = (src_h * scale).round().max(1.0) as i32;
-        let s = pb
-            .scale_simple(sw, sh, InterpType::Bilinear)
-            .unwrap_or_else(|| pb.clone());
-        (target_w, target_h, s)
+    let (draw_w, draw_h, scaled) = if sw == pb.width() && sh == pb.height() {
+        (draw_w, draw_h, pb.clone())
+    } else if let Some(ref file_key) = cached.file_key {
+        let scaled_key = ScaledPixbufKey {
+            file_key: file_key.clone(),
+            target_w,
+            target_h,
+            aspect_fill,
+        };
+        let hit = state_rc.borrow_mut().image_cache.get_scaled(&scaled_key);
+        if let Some(hit) = hit {
+            hit
+        } else {
+            let s = pb
+                .scale_simple(sw, sh, InterpType::Bilinear)
+                .unwrap_or_else(|| pb.clone());
+            state_rc
+                .borrow_mut()
+                .image_cache
+                .insert_scaled(scaled_key, draw_w, draw_h, s.clone());
+            (draw_w, draw_h, s)
+        }
     } else {
-        let scale = (target_w as f64 / src_w)
-            .min(target_h as f64 / src_h)
-            .min(1.0);
-        let sw = (src_w * scale).round().max(1.0) as i32;
-        let sh = (src_h * scale).round().max(1.0) as i32;
         let s = pb
             .scale_simple(sw, sh, InterpType::Bilinear)
             .unwrap_or_else(|| pb.clone());
-        (sw, sh, s)
+        (draw_w, draw_h, s)
     };
 
     let area = DrawingArea::new();
@@ -1619,11 +1939,15 @@ impl DaemonState {
                     if let FeedEntry::Group {
                         group_key,
                         first_id,
+                        rest_ids,
                         rest_items,
                         ..
                     } = entry
                     {
-                        if first_id == id || rest_items.iter().any(|child| child.id == *id) {
+                        if first_id == id
+                            || rest_ids.contains(id)
+                            || rest_items.iter().any(|child| child.id == *id)
+                        {
                             return Some(group_key.clone());
                         }
                     }
@@ -1999,6 +2323,12 @@ impl DaemonState {
         layer_shell::set_keyboard_mode(&self.toast_window, mode);
     }
 
+    fn cancel_warm_feed_idle(&mut self) {
+        if let Some(src) = self.warm_feed_idle.take() {
+            src.remove();
+        }
+    }
+
     fn stop_center_height_anim(&mut self) {
         if let Some(id) = self.height_anim_id.take() {
             id.remove();
@@ -2034,7 +2364,7 @@ impl DaemonState {
         }
     }
 
-    fn update_center_max_height(&mut self) {
+    fn update_center_max_height_bounds(&mut self) {
         let output = self
             .last_center_output
             .as_deref()
@@ -2049,16 +2379,26 @@ impl DaemonState {
             .set_min_content_width((scroll_w - 14).max(246));
         self.center_scroll.set_max_content_width(scroll_w);
         self.center_scroll.set_size_request(scroll_w, -1);
-        if self.height_anim_id.is_none() {
+    }
+
+    fn update_center_max_height(&mut self) {
+        self.update_center_max_height_bounds();
+        if self.height_anim_id.is_none() && self.store.is_center_visible() {
             self.sync_center_scroll_height();
         }
     }
 
     fn current_center_size(&self) -> (i32, i32) {
         let fixed_w = self.config.center_width_px.max(260);
-        let nat_h = self.center_window.preferred_height_for_width(fixed_w).1;
         let alloc_h = self.center_window.allocated_height();
-        let h = if alloc_h > 1 { alloc_h } else { nat_h.max(140) };
+        let h = if self.center_window.is_mapped() && alloc_h > 1 {
+            alloc_h
+        } else {
+            self.center_window
+                .preferred_height_for_width(fixed_w)
+                .1
+                .max(140)
+        };
         (fixed_w, h.max(1))
     }
 
@@ -2323,15 +2663,26 @@ impl DaemonState {
     }
 
     fn show_center(state_rc: &Rc<RefCell<Self>>, output: Option<&str>) {
+        // Dispatch sibling hide IPC off the GTK main loop so opening never blocks on peers.
         {
             let s = state_rc.borrow();
-            send_sibling_hide(&s.paths.launcher_socket_path());
-            send_sibling_hide(&s.paths.volume_socket_path());
-            send_sibling_hide(&s.paths.calendar_socket_path());
+            let sibling_sockets = [
+                s.paths.launcher_socket_path(),
+                s.paths.volume_socket_path(),
+                s.paths.calendar_socket_path(),
+            ];
+            std::thread::spawn(move || {
+                for sock in sibling_sockets {
+                    send_sibling_hide(&sock);
+                }
+            });
         }
 
-        let removal = {
+        let (was_visible, was_closing, had_unread, removal) = {
             let mut s = state_rc.borrow_mut();
+            let was_visible = s.store.is_center_visible();
+            let was_closing = s.extrude_anim.is_closing();
+            s.cancel_warm_feed_idle();
             s.clear_all_toast_timers();
             s.hide_toast_tooltip();
             s.toast_cards.clear();
@@ -2346,6 +2697,7 @@ impl DaemonState {
             s.view_mode = CenterViewMode::Active;
             s.hide_undo_bar();
             s.session_new_ids = s.store.unread_active_ids();
+            let had_unread = !s.session_new_ids.is_empty();
             let removal = s.store.set_center_visible(true, now_epoch_ms());
             s.selected_nav = None;
             s.taskbar_hints = load_taskbar_hints(&s.paths);
@@ -2364,15 +2716,38 @@ impl DaemonState {
                 }
                 layer_shell::set_keyboard_mode(&s.center_window, KeyboardMode::OnDemand);
             }
-            s.update_center_max_height();
-            removal
+            s.update_center_max_height_bounds();
+            (was_visible, was_closing, had_unread, removal)
         };
 
         state_rc.borrow().handle_removal_outcome(&removal);
-        schedule_persist_history(state_rc);
-        rebuild_center_feed(state_rc);
+        if had_unread || !removal.closed_dbus.is_empty() || !removal.permanently_removed.is_empty()
+        {
+            schedule_persist_history(state_rc);
+        }
 
-        let (backdrop_win, center_win, center_w) = {
+        let needs_rebuild = {
+            let s = state_rc.borrow();
+            s.feed_dirty
+                || s.built_view_mode != CenterViewMode::Active
+                || s.built_new_ids != s.session_new_ids
+                || s.built_archive_enabled != s.config.archive_enabled
+                || s.built_center_width_px != s.config.center_width_px
+                || !removal.closed_dbus.is_empty()
+                || !removal.permanently_removed.is_empty()
+        };
+
+        if needs_rebuild {
+            rebuild_center_feed_with_layout(state_rc, false);
+        } else {
+            let s = state_rc.borrow();
+            let now = now_epoch_ms();
+            for (epoch_ms, lbl) in &s.live_time_labels {
+                lbl.set_text(&format_relative_time(*epoch_ms, now));
+            }
+        }
+
+        let (backdrop_win, center_win, center_w, first_realize) = {
             let mut s = state_rc.borrow_mut();
             s.sync_center_header_and_banners();
             s.sync_center_scroll_height();
@@ -2380,22 +2755,27 @@ impl DaemonState {
             s.last_backdrop_input_shape = None;
             let (cw, ch) = s.current_center_size();
             s.publish_extruded_state(true, Some((cw, ch)));
-            s.extrude_anim.open(ExtrudeSeam::from(s.anchor.edge));
+            if !was_visible || was_closing {
+                s.extrude_anim.open(ExtrudeSeam::from(s.anchor.edge));
+            }
+            let first_realize = !s.center_window.is_realized();
             (
                 s.backdrop.clone(),
                 s.center_window.clone(),
                 s.config.center_width_px,
+                first_realize,
             )
         };
         center_win.resize(center_w, 1);
-        backdrop_win.show_all();
-        center_win.show_all();
+        backdrop_win.show();
+        center_win.show();
         center_win.present();
         {
             let mut s = state_rc.borrow_mut();
-            s.sync_center_header_and_banners();
-            s.sync_center_scroll_height();
-            s.apply_anchors(false);
+            if first_realize {
+                s.sync_center_scroll_height();
+                s.apply_anchors(false);
+            }
             s.update_backdrop_input_region(true);
             s.publish_extruded_state(true, None);
             s.center_window.set_focus(Widget::NONE);
@@ -2411,10 +2791,27 @@ impl DaemonState {
         self.publish_extruded_state(false, None);
         self.center_window.hide();
         self.backdrop.hide();
+        self.center_scroll.vadjustment().set_value(0.0);
+        let needs_warm = self.feed_dirty
+            || self.view_mode != CenterViewMode::Active
+            || self.built_view_mode != CenterViewMode::Active
+            || !self.session_new_ids.is_empty()
+            || !self.built_new_ids.is_empty();
         self.view_mode = CenterViewMode::Active;
         self.session_new_ids.clear();
         self.selected_nav = None;
         self.last_backdrop_input_shape = None;
+        if needs_warm {
+            self.feed_dirty = true;
+            if let Some(rc) = self.self_weak.upgrade() {
+                let weak = Rc::downgrade(&rc);
+                glib::idle_add_local_once(move || {
+                    if let Some(rc2) = weak.upgrade() {
+                        mark_feed_dirty_and_schedule_warm(&rc2);
+                    }
+                });
+            }
+        }
         self.publish_state();
     }
 
@@ -2831,6 +3228,8 @@ fn schedule_toast_expiry(state_rc: &Rc<RefCell<DaemonState>>, id: u32, timeout_m
             sync_toast_window(&rc);
             if rc.borrow().store.is_center_visible() {
                 rebuild_center_feed(&rc);
+            } else {
+                mark_feed_dirty_and_schedule_warm(&rc);
             }
             rc.borrow_mut().publish_state();
         });
@@ -3157,9 +3556,18 @@ fn invoke_notification_action(
     schedule_persist_history(state_rc);
 
     if hide_center_after {
-        state_rc.borrow_mut().hide_center();
+        {
+            let mut s = state_rc.borrow_mut();
+            s.feed_dirty = true;
+            s.hide_center();
+        }
     } else if from_toast {
         sync_toast_window(state_rc);
+        if state_rc.borrow().store.is_center_visible() {
+            rebuild_center_feed(state_rc);
+        } else {
+            mark_feed_dirty_and_schedule_warm(state_rc);
+        }
     } else {
         rebuild_center_feed(state_rc);
     }
@@ -3227,6 +3635,11 @@ fn submit_inline_reply(
 
     if from_toast {
         sync_toast_window(state_rc);
+        if state_rc.borrow().store.is_center_visible() {
+            rebuild_center_feed(state_rc);
+        } else {
+            mark_feed_dirty_and_schedule_warm(state_rc);
+        }
     } else {
         rebuild_center_feed(state_rc);
     }
@@ -3250,6 +3663,8 @@ fn dismiss_toast_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3274,6 +3689,8 @@ fn archive_notification_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     if state_rc.borrow().store.is_center_visible() {
         show_undo_bar(state_rc, outcome.archived_count);
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3291,6 +3708,8 @@ fn archive_group_cards(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
     if state_rc.borrow().store.is_center_visible() {
         show_undo_bar(state_rc, outcome.archived_count);
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3306,6 +3725,8 @@ fn delete_archived_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     }
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3318,6 +3739,8 @@ fn restore_archived_card(state_rc: &Rc<RefCell<DaemonState>>, id: u32) {
     schedule_persist_history(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3346,6 +3769,8 @@ fn undo_last_archive_action(state_rc: &Rc<RefCell<DaemonState>>) {
                 .borrow_mut()
                 .recover_focus(FocusTarget::FeedOrFallback, had_focus_visible);
         }
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -3395,8 +3820,14 @@ fn build_notification_card(
     let has_default_action = !is_archive && !rec.restored_from_disk && rec.has_default_action;
     let is_restored_active = surface == CardSurface::ActiveCenter && rec.restored_from_disk;
     let is_clickable = has_default_action || is_restored_active || is_toast;
-    let is_new_this_open =
-        surface == CardSurface::ActiveCenter && state_rc.borrow().session_new_ids.contains(&id);
+    let is_new_this_open = surface == CardSurface::ActiveCenter && {
+        let s = state_rc.borrow();
+        if s.store.is_center_visible() {
+            s.session_new_ids.contains(&id)
+        } else {
+            s.built_new_ids.contains(&id)
+        }
+    };
 
     let card_width = if is_toast {
         state_rc.borrow().config.toast_width_px
@@ -3459,7 +3890,7 @@ fn build_notification_card(
 
     // 1. Compact Header Strip: [app icon] [app name] [urgent tag] ... [dot/earlier] [time] [ring?] [↩?] [X]
     let header = GtkBox::new(Orientation::Horizontal, 8);
-    let app_icon_img = build_app_icon_image(&rec.app_icon, 16);
+    let app_icon_img = build_app_icon_image(state_rc, &rec.app_icon, 16);
 
     let app_label = Label::new(Some(&rec.display_app_name));
     app_label.set_halign(Align::Start);
@@ -3570,13 +4001,22 @@ fn build_notification_card(
     card.pack_start(&header, false, false, 0);
 
     // 2. Main Content Row: [optional 44x44 avatar] + [summary + body]
-    let pixbuf = load_notification_pixbuf(rec);
-    let wide_preview = pixbuf.as_ref().is_some_and(is_wide_preview_pixbuf);
+    let pixbuf = load_notification_pixbuf(state_rc, rec);
+    let wide_preview = pixbuf
+        .as_ref()
+        .is_some_and(|c| is_wide_preview_pixbuf(&c.pixbuf));
 
     let content_row = GtkBox::new(Orientation::Horizontal, ui::GAP);
-    if let Some(ref pb) = pixbuf {
+    if let Some(ref cached_pb) = pixbuf {
         if !wide_preview {
-            let avatar = build_rounded_pixbuf_widget(pb, 44, 44, 10.0, true);
+            let avatar = build_rounded_pixbuf_widget(
+                state_rc,
+                cached_pb,
+                AVATAR_SIZE_PX,
+                AVATAR_SIZE_PX,
+                10.0,
+                true,
+            );
             content_row.pack_start(&avatar, false, false, 0);
         }
     }
@@ -3668,14 +4108,15 @@ fn build_notification_card(
 
     // 3. Optional Wide Rich Image Preview
     if wide_preview {
-        if let Some(ref pb) = pixbuf {
+        if let Some(ref cached_pb) = pixbuf {
             let preview_w = if is_toast {
                 (card_width - 28).max(160)
             } else {
                 let indent = if in_group { GROUP_CHILD_INDENT_PX } else { 0 };
                 (state_rc.borrow().config.center_width_px - 68 - indent).max(160)
             };
-            let preview = build_rounded_pixbuf_widget(pb, preview_w, 156, 8.0, false);
+            let preview =
+                build_rounded_pixbuf_widget(state_rc, cached_pb, preview_w, 156, 8.0, false);
             card.pack_start(&preview, false, false, 0);
         }
     }
@@ -3937,6 +4378,45 @@ fn build_notification_card(
     }
 }
 
+fn mark_feed_dirty_and_schedule_warm(state_rc: &Rc<RefCell<DaemonState>>) {
+    let should_schedule = {
+        let mut s = state_rc.borrow_mut();
+        s.feed_dirty = true;
+        !s.store.is_center_visible() && s.warm_feed_idle.is_none()
+    };
+    if !should_schedule {
+        return;
+    }
+    let weak = Rc::downgrade(state_rc);
+    let src = glib::idle_add_local_full(glib::Priority::LOW, move || {
+        if let Some(rc) = weak.upgrade() {
+            let should_rebuild = {
+                let mut s = rc.borrow_mut();
+                s.warm_feed_idle = None;
+                s.feed_dirty
+                    && !s.store.is_center_visible()
+                    && s.view_mode == CenterViewMode::Active
+            };
+            if should_rebuild {
+                rebuild_center_feed_with_layout(&rc, false);
+                let mut s = rc.borrow_mut();
+                if !s.store.is_center_visible() {
+                    s.update_center_max_height_bounds();
+                    s.sync_center_scroll_height();
+                    s.apply_anchors(false);
+                }
+            }
+        }
+        glib::ControlFlow::Break
+    });
+    let mut s = state_rc.borrow_mut();
+    if s.store.is_center_visible() || !s.feed_dirty {
+        src.remove();
+    } else {
+        s.warm_feed_idle = Some(src);
+    }
+}
+
 /// Expands or collapses a grouped app section in place with a smooth `SlideDown`
 /// revealer animation (or instant snap under reduced motion) and clamps focus to the
 /// group header whenever collapsing from inside the collapsed section or via Escape/Left.
@@ -3946,8 +4426,80 @@ fn set_group_expanded_in_place(
     target_expanded: Option<bool>,
     focus_header_on_collapse: bool,
 ) -> bool {
+    let lazy_build = {
+        let s = state_rc.borrow();
+        let currently_expanded = s.store.is_group_expanded(group_key);
+        if let Some(want) = target_expanded {
+            if want == currently_expanded {
+                return false;
+            }
+        }
+        if !currently_expanded {
+            s.feed_entries.iter().find_map(|entry| match entry {
+                FeedEntry::Group {
+                    group_key: gk,
+                    rest_box,
+                    rest_ids,
+                    rest_populated,
+                    ..
+                } if gk == group_key && !rest_populated => {
+                    let recs: Vec<NotificationRecord> = rest_ids
+                        .iter()
+                        .filter_map(|id| s.store.get(*id).cloned())
+                        .collect();
+                    Some((rest_box.clone(), recs))
+                }
+                _ => None,
+            })
+        } else {
+            None
+        }
+    };
+
+    let populated_payload = if let Some((rest_box, recs)) = lazy_build {
+        let mut built_items = Vec::with_capacity(recs.len());
+        let mut built_times = Vec::with_capacity(recs.len());
+        for rec in &recs {
+            let built = build_notification_card(state_rc, rec, CardSurface::ActiveCenter, true);
+            if let Some(t) = built.time_tracker {
+                built_times.push(t);
+            }
+            rest_box.pack_start(&built.outer, false, false, 0);
+            built_items.push(GroupChildCard {
+                id: rec.id,
+                mark_widget: built.outer.upcast(),
+                focus_widget: built.event_box.upcast(),
+                card: built.card,
+                expand_btn: built.expand_btn,
+                reply_entry: built.reply_entry,
+            });
+        }
+        rest_box.show_all();
+        Some((built_items, built_times))
+    } else {
+        None
+    };
+
     let (expanded, revealer_opt, from_win_h, target_feed_h) = {
         let mut s = state_rc.borrow_mut();
+        if let Some((built_items, built_times)) = populated_payload {
+            for entry in &mut s.feed_entries {
+                if let FeedEntry::Group {
+                    group_key: gk,
+                    rest_populated,
+                    rest_items,
+                    ..
+                } = entry
+                {
+                    if gk == group_key && !*rest_populated {
+                        *rest_items = built_items;
+                        *rest_populated = true;
+                        s.live_time_labels.extend(built_times);
+                        break;
+                    }
+                }
+            }
+        }
         let currently_expanded = s.store.is_group_expanded(group_key);
         if let Some(want) = target_expanded {
             if want == currently_expanded {
@@ -4078,10 +4630,15 @@ fn toggle_group_in_place(state_rc: &Rc<RefCell<DaemonState>>, group_key: &str) {
 }
 
 fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
+    rebuild_center_feed_with_layout(state_rc, true);
+}
+
+fn rebuild_center_feed_with_layout(state_rc: &Rc<RefCell<DaemonState>>, update_layout: bool) {
     let (
         view_mode,
         from_win_h,
         archive_enabled,
+        center_width_px,
         prev_focused,
         had_focus_in_feed,
         had_focus_visible,
@@ -4101,10 +4658,20 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
         } else {
             0
         };
+        if s.view_mode == CenterViewMode::Active {
+            s.built_new_ids = if s.store.is_center_visible() {
+                s.session_new_ids.clone()
+            } else {
+                s.store.unread_active_ids()
+            };
+        } else {
+            s.built_new_ids.clear();
+        }
         (
             s.view_mode,
             prev_h,
             s.config.archive_enabled,
+            s.config.center_width_px,
             prev_focused,
             had_focus_in_feed,
             had_focus_visible,
@@ -4132,9 +4699,16 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                 let groups = s.store.build_center_groups();
                 let mut map = HashMap::new();
                 for g in &groups {
-                    for &id in &g.ids {
-                        if let Some(rec) = s.store.get(id) {
-                            map.insert(id, rec.clone());
+                    if let Some(&first_id) = g.ids.first() {
+                        if let Some(rec) = s.store.get(first_id) {
+                            map.insert(first_id, rec.clone());
+                        }
+                    }
+                    if g.expanded {
+                        for &id in g.ids.iter().skip(1) {
+                            if let Some(rec) = s.store.get(id) {
+                                map.insert(id, rec.clone());
+                            }
                         }
                     }
                 }
@@ -4215,7 +4789,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         .style_context()
                         .add_class("kanso-notif-group-header-bubble");
 
-                    let icon = build_app_icon_image(&group.app_icon, 16);
+                    let icon = build_app_icon_image(state_rc, &group.app_icon, 16);
 
                     let title = Label::new(Some(&group.display_app_name));
                     title.set_halign(Align::Fill);
@@ -4319,27 +4893,31 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                     rest_box.set_margin_start(GROUP_CHILD_INDENT_PX);
                     rest_box.set_margin_top(8);
 
+                    let rest_ids: Vec<u32> = group.ids.iter().skip(1).copied().collect();
+                    let rest_populated = group.expanded;
                     let mut rest_items = Vec::new();
-                    for &id in group.ids.iter().skip(1) {
-                        if let Some(rec) = records_snapshot.get(&id) {
-                            let built = build_notification_card(
-                                state_rc,
-                                rec,
-                                CardSurface::ActiveCenter,
-                                true,
-                            );
-                            if let Some(t) = built.time_tracker {
-                                live_time_labels.push(t);
+                    if group.expanded {
+                        for &id in &rest_ids {
+                            if let Some(rec) = records_snapshot.get(&id) {
+                                let built = build_notification_card(
+                                    state_rc,
+                                    rec,
+                                    CardSurface::ActiveCenter,
+                                    true,
+                                );
+                                if let Some(t) = built.time_tracker {
+                                    live_time_labels.push(t);
+                                }
+                                rest_box.pack_start(&built.outer, false, false, 0);
+                                rest_items.push(GroupChildCard {
+                                    id,
+                                    mark_widget: built.outer.upcast(),
+                                    focus_widget: built.event_box.upcast(),
+                                    card: built.card,
+                                    expand_btn: built.expand_btn,
+                                    reply_entry: built.reply_entry,
+                                });
                             }
-                            rest_box.pack_start(&built.outer, false, false, 0);
-                            rest_items.push(GroupChildCard {
-                                id,
-                                mark_widget: built.outer.upcast(),
-                                focus_widget: built.event_box.upcast(),
-                                card: built.card,
-                                expand_btn: built.expand_btn,
-                                reply_entry: built.reply_entry,
-                            });
                         }
                     }
 
@@ -4428,6 +5006,8 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
                         first_reply_entry: first_built.reply_entry,
                         rest_revealer,
                         rest_box,
+                        rest_ids,
+                        rest_populated,
                         rest_items,
                         toggle_btn,
                         toggle_icon,
@@ -4471,6 +5051,11 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
         let mut s = state_rc.borrow_mut();
         s.feed_entries = feed_entries;
         s.live_time_labels = live_time_labels;
+        s.built_view_mode = view_mode;
+        s.built_archive_enabled = archive_enabled;
+        s.built_center_width_px = center_width_px;
+        s.feed_dirty = false;
+        s.cancel_warm_feed_idle();
         s.sync_nav_from_feed_entries();
         s.sync_center_header_and_banners();
         if s.store.is_center_visible() {
@@ -4491,7 +5076,7 @@ fn rebuild_center_feed(state_rc: &Rc<RefCell<DaemonState>>) {
         }
         s.store.is_center_visible()
     };
-    if is_visible {
+    if update_layout && is_visible {
         animate_center_height(state_rc, from_win_h, None, CENTER_RESIZE_DURATION_MS);
     }
 }
@@ -4717,6 +5302,7 @@ fn handle_incoming_notification(
     if outcome.show_toast {
         schedule_toast_expiry(state_rc, outcome.id, outcome.timeout_ms);
         sync_toast_window(state_rc);
+        mark_feed_dirty_and_schedule_warm(state_rc);
     } else if state_rc.borrow().store.is_center_visible() {
         {
             let mut s = state_rc.borrow_mut();
@@ -4725,6 +5311,8 @@ fn handle_incoming_notification(
             }
         }
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
 
     state_rc.borrow_mut().publish_state();
@@ -4748,6 +5336,8 @@ fn handle_close_notification_call(state_rc: &Rc<RefCell<DaemonState>>, id: u32) 
     sync_toast_window(state_rc);
     if state_rc.borrow().store.is_center_visible() {
         rebuild_center_feed(state_rc);
+    } else {
+        mark_feed_dirty_and_schedule_warm(state_rc);
     }
     state_rc.borrow_mut().publish_state();
 }
@@ -4854,6 +5444,8 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             sync_toast_window(state_rc);
             if state_rc.borrow().store.is_center_visible() {
                 rebuild_center_feed(state_rc);
+            } else {
+                mark_feed_dirty_and_schedule_warm(state_rc);
             }
             state_rc.borrow_mut().publish_state();
             state_rc.borrow().status_response(false, false)
@@ -4883,6 +5475,8 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 }
                 if state_rc.borrow().store.is_center_visible() {
                     rebuild_center_feed(state_rc);
+                } else {
+                    mark_feed_dirty_and_schedule_warm(state_rc);
                 }
                 state_rc.borrow_mut().publish_state();
             }
@@ -4898,6 +5492,8 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             }
             if state_rc.borrow().store.is_center_visible() {
                 rebuild_center_feed(state_rc);
+            } else {
+                mark_feed_dirty_and_schedule_warm(state_rc);
             }
             state_rc.borrow_mut().publish_state();
             state_rc.borrow().status_response(false, false)
@@ -4908,6 +5504,8 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
                 schedule_persist_history(state_rc);
                 if state_rc.borrow().store.is_center_visible() {
                     rebuild_center_feed(state_rc);
+                } else {
+                    mark_feed_dirty_and_schedule_warm(state_rc);
                 }
                 state_rc.borrow_mut().publish_state();
                 state_rc.borrow().status_response(false, false)
@@ -4955,6 +5553,7 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
         IpcRequest::Reload => {
             let outcome = {
                 let mut s = state_rc.borrow_mut();
+                s.image_cache.clear_all();
                 let new_cfg = NotificationsConfig::load(&s.paths);
                 s.config = new_cfg.clone();
                 let outcome = s.store.update_config(new_cfg, now_epoch_ms());
@@ -4973,6 +5572,11 @@ fn handle_ipc_connection(state_rc: &Rc<RefCell<DaemonState>>, mut stream: UnixSt
             state_rc.borrow().handle_removal_outcome(&outcome);
             schedule_persist_history(state_rc);
             sync_toast_window(state_rc);
+            if state_rc.borrow().store.is_center_visible() {
+                rebuild_center_feed(state_rc);
+            } else {
+                mark_feed_dirty_and_schedule_warm(state_rc);
+            }
             state_rc.borrow().status_response(false, false)
         }
         IpcRequest::Status => state_rc.borrow().status_response(false, false),
@@ -5040,6 +5644,7 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                             let outcome = {
                                 let mut s2 = rc2.borrow_mut();
                                 s2.reload_timer = None;
+                                s2.image_cache.clear_theme_icons();
                                 let new_cfg = NotificationsConfig::load(&s2.paths);
                                 s2.config = new_cfg.clone();
                                 let outcome = s2.store.update_config(new_cfg, now_epoch_ms());
@@ -5056,6 +5661,11 @@ fn attach_config_monitors(state: &Rc<RefCell<DaemonState>>) -> Vec<FileMonitor> 
                             rc2.borrow().handle_removal_outcome(&outcome);
                             schedule_persist_history(&rc2);
                             sync_toast_window(&rc2);
+                            if rc2.borrow().store.is_center_visible() {
+                                rebuild_center_feed(&rc2);
+                            } else {
+                                mark_feed_dirty_and_schedule_warm(&rc2);
+                            }
                         }
                     },
                 ));
@@ -5414,6 +6024,7 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     center_overlay.add_overlay(&center_tooltip_lbl);
     center_overlay.set_overlay_pass_through(&center_tooltip_lbl, true);
 
+    center_overlay.show_all();
     center_window.add(&center_overlay);
 
     // 3. Floating Toast Stack Window (`Layer::Overlay`)
@@ -5468,6 +6079,8 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
 
     toast_window.add(&toast_overlay);
 
+    let init_archive_enabled = config.archive_enabled;
+    let init_center_width_px = config.center_width_px;
     let suppress_dnd_toggle = Rc::new(Cell::new(false));
     let state = Rc::new(RefCell::new(DaemonState {
         paths,
@@ -5518,6 +6131,13 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
         center_empty_sub,
         expanded_bodies: HashSet::new(),
         session_new_ids: HashSet::new(),
+        built_new_ids: HashSet::new(),
+        built_view_mode: CenterViewMode::Active,
+        built_archive_enabled: init_archive_enabled,
+        built_center_width_px: init_center_width_px,
+        feed_dirty: true,
+        warm_feed_idle: None,
+        image_cache: ImageCache::default(),
         feed_entries: Vec::new(),
         nav_items: Vec::new(),
         nav_cards: Vec::new(),
@@ -5548,6 +6168,20 @@ fn build_daemon_state(paths: KansoNotificationPaths) -> Rc<RefCell<DaemonState>>
     }));
 
     state.borrow_mut().self_weak = Rc::downgrade(&state);
+
+    if let Some(theme) = IconTheme::default() {
+        let weak = Rc::downgrade(&state);
+        theme.connect_changed(move |_| {
+            if let Some(rc) = weak.upgrade() {
+                if let Ok(mut s) = rc.try_borrow_mut() {
+                    s.image_cache.clear_theme_icons();
+                    if !s.store.is_center_visible() {
+                        s.feed_dirty = true;
+                    }
+                }
+            }
+        });
+    }
 
     // Keep leading feed side-marks synchronized with keyboard focus visibility and focused widget.
     {
@@ -6192,6 +6826,8 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
         glib::idle_add_local_once(move || {
             DaemonState::show_center(&rc, None);
         });
+    } else {
+        mark_feed_dirty_and_schedule_warm(&state);
     }
 
     let shutdown_flag = Rc::new(Cell::new(false));
@@ -6490,17 +7126,25 @@ mod tests {
                 None,
             ),
         );
-        let extra_id = handle_incoming_notification(
-            &state,
-            make_incoming(
-                "Calendar",
-                "Standup",
-                "Starts in 5 minutes",
-                Urgency::Normal,
-                false,
-                None,
-            ),
+        // Create a real wide PNG preview file to exercise file_pixbufs & scaled_pixbufs cache
+        // miss + hit paths (including wide preview downscaling without RefCell re-entrancy).
+        let preview_png_path = state.borrow().paths.home.join("wide-preview.png");
+        let wide_pb = Pixbuf::new(Colorspace::Rgb, true, 8, 640, 360).expect("wide pixbuf");
+        wide_pb
+            .savev(&preview_png_path, "png", &[])
+            .expect("save wide preview png");
+        let mut extra_incoming = make_incoming(
+            "Calendar",
+            "Standup",
+            "Starts in 5 minutes",
+            Urgency::Normal,
+            false,
+            None,
         );
+        extra_incoming.hints.image = Some(NotificationImage::FilePath(
+            preview_png_path.to_string_lossy().into_owned(),
+        ));
+        let extra_id = handle_incoming_notification(&state, extra_incoming);
 
         // Add external screen-share inhibitor so Resume banner shows.
         state
@@ -6551,7 +7195,8 @@ mod tests {
             assert!(s.center_scroll.style_context().has_class("ku-scroll"));
             assert!(!s.center_scroll.is_overlay_scrolling());
 
-            // Group toggle is a real focusable Button with shared classes & accessible name.
+            // Group toggle is a real focusable Button with shared classes & accessible name,
+            // and collapsed hidden group cards are lazily deferred until first expansion.
             let group_entry = s
                 .feed_entries
                 .iter()
@@ -6559,8 +7204,19 @@ mod tests {
                     FeedEntry::Group {
                         toggle_btn,
                         rest_revealer,
+                        rest_box,
+                        rest_ids,
+                        rest_populated,
+                        rest_items,
                         ..
-                    } => Some((toggle_btn, rest_revealer)),
+                    } => Some((
+                        toggle_btn,
+                        rest_revealer,
+                        rest_box,
+                        rest_ids,
+                        *rest_populated,
+                        rest_items.len(),
+                    )),
                     _ => None,
                 })
                 .expect("Chat notifications should form a group");
@@ -6574,6 +7230,10 @@ mod tests {
                 .and_then(|a| a.accessible_name())
                 .is_some());
             assert_eq!(group_entry.1.transition_duration(), 0);
+            assert!(!group_entry.4, "collapsed group cards should be lazy");
+            assert_eq!(group_entry.3.len(), 2);
+            assert_eq!(group_entry.5, 0);
+            assert!(group_entry.2.children().is_empty());
             assert!(s.height_anim_id.is_none());
         }
 
@@ -6774,9 +7434,19 @@ mod tests {
         assert!(!state.borrow().store.is_center_visible());
         assert!(!win.is_visible());
 
-        // 6. Reopen and verify focus recovery across Resume, body-expand, Clear All, Undo hide, Delete All.
+        // 6. Reopen and verify warm-feed reuse when unchanged + focus recovery across actions.
+        // Idle flush after closing clears unread dots in the background so reopening reuses the
+        // existing feed widgets without rebuilding them.
+        flush();
+        let pre_reopen_first_child = state.borrow().center_feed.children().into_iter().next();
+        assert!(!state.borrow().feed_dirty);
         DaemonState::show_center(&state, None);
         flush();
+        assert_eq!(
+            state.borrow().center_feed.children().into_iter().next(),
+            pre_reopen_first_child,
+            "unchanged warm feed should be reused without tearing down widgets on reopen"
+        );
 
         // Resume inhibitor recovery.
         {
@@ -7142,5 +7812,57 @@ mod tests {
             stale_hovered_toast_ids(&[50], Some((180.0, 90.0)), &rects),
             vec![50]
         );
+    }
+
+    #[test]
+    fn notification_image_decode_size_targets_avatars_and_preserves_wide_previews() {
+        // Large square app icon (e.g. 1024x1024 PNG) decodes directly to 44x44 avatar size.
+        assert_eq!(notification_image_decode_size(1024, 1024), (44, 44));
+        // Small icons never upscale.
+        assert_eq!(notification_image_decode_size(32, 32), (32, 32));
+        // Portrait and slightly-wide avatars cover 44x44 without shrinking below 44px.
+        assert_eq!(notification_image_decode_size(200, 400), (44, 88));
+        assert_eq!(notification_image_decode_size(400, 350), (50, 44));
+        // Wide screenshots preserve full bounded preview resolution and stay wide.
+        let (ww, wh) = notification_image_decode_size(1920, 1080);
+        assert_eq!((ww, wh), (512, 288));
+        assert!(is_wide_preview_dims(ww, wh));
+    }
+
+    #[test]
+    fn image_cache_reuses_entries_invalidates_on_change_and_enforces_cap() {
+        let mut cache = ImageCache::default();
+        let pb1 = Pixbuf::new(Colorspace::Rgb, true, 8, 44, 44).expect("pixbuf alloc");
+        let key1 = FilePixbufKey {
+            path: "/tmp/icon.png".to_string(),
+            len: 128,
+            mtime_nanos: 1,
+            mode: PixbufDecodeMode::NotificationImage,
+        };
+        cache.insert_file(key1.clone(), pb1.clone());
+        let hit = cache.get_file(&key1).expect("cached pixbuf hit");
+        assert_eq!(hit.width(), 44);
+        assert_eq!(hit.height(), 44);
+
+        // Changing mtime/len misses cleanly instead of serving stale bytes.
+        let key1_updated = FilePixbufKey {
+            mtime_nanos: 2,
+            ..key1.clone()
+        };
+        assert!(cache.get_file(&key1_updated).is_none());
+
+        // Entry cap evicts least-recently-used entries cleanly.
+        for i in 0..(IMAGE_CACHE_MAX_ENTRIES + 16) {
+            let k = FilePixbufKey {
+                path: format!("/tmp/item-{i}.png"),
+                len: 64,
+                mtime_nanos: i as u128,
+                mode: PixbufDecodeMode::Icon(16),
+            };
+            let pb = Pixbuf::new(Colorspace::Rgb, true, 8, 16, 16).expect("pixbuf alloc");
+            cache.insert_file(k, pb);
+        }
+        assert!(cache.file_pixbufs.len() <= IMAGE_CACHE_MAX_ENTRIES);
+        assert!(cache.file_bytes <= IMAGE_CACHE_MAX_BYTES);
     }
 }
