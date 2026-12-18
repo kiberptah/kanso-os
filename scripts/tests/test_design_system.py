@@ -198,3 +198,50 @@ class TestDesignSystem(unittest.TestCase):
             overlay[".thunar .standard-view treeview.view header button image"]["color"],
             "@kanso_accent_text",
         )
+
+    def test_gtk3_context_menus_follow_kanso_ui_rules(self):
+        overlay = lint.parse_css_rules((THEME / "gtk-3.0.css").read_text(encoding="utf-8"))
+        geometry = lint.parse_css_rules((THEME / "geometry.css").read_text(encoding="utf-8"))
+        menu_sel = "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded)"
+        csd_menu_sel = ".csd " + menu_sel
+
+        # Clear adw-gtk3 outer drop shadow and outline ring on popup CSD decorations.
+        self.assertEqual(overlay[".csd.popup decoration"]["box-shadow"], "none")
+        self.assertEqual(overlay[".csd.popup decoration"]["border"], "none")
+
+        # Beat adw-gtk3 .csd menu specificity so live shell outline & radius apply.
+        self.assertEqual(overlay[csd_menu_sel]["background-color"], "@kanso_bg_popover")
+        self.assertEqual(overlay[csd_menu_sel]["border"], "1px solid @kanso_shell_outline")
+        self.assertEqual(overlay[csd_menu_sel]["border-radius"], "10px")
+        self.assertEqual(overlay[csd_menu_sel]["box-shadow"], "inset 0 2px 0 @kanso_top_bevel")
+        self.assertEqual(overlay[csd_menu_sel]["margin"], "0")
+        self.assertEqual(overlay[csd_menu_sel]["padding"], "6px")
+        self.assertEqual(geometry[csd_menu_sel]["border-radius"], "10px")
+        self.assertEqual(geometry[menu_sel + " menuitem"]["border-radius"], "8px")
+
+        # Shared menu item geometry, tokens, states and transitions.
+        item = overlay[menu_sel + " menuitem"]
+        self.assertEqual(item["min-height"], "26px")
+        self.assertEqual(item["padding"], "4px 10px")
+        self.assertEqual(item["margin"], "1px 0")
+        self.assertEqual(item["border-radius"], "8px")
+        self.assertEqual(item["color"], "@kanso_fg")
+        self.assertIn("120ms ease-out", item["transition"])
+        self.assertEqual(overlay[menu_sel + " menuitem:hover"]["background-color"], "@kanso_hover")
+        self.assertEqual(overlay[menu_sel + " menuitem:active"]["background-color"], "@kanso_pressed")
+        self.assertEqual(overlay[menu_sel + " menuitem:disabled"]["color"], "@kanso_fg_disabled")
+        self.assertEqual(overlay[menu_sel + " menuitem:disabled:hover"]["background-color"], "transparent")
+
+        # Translucent inset separators, accent check/radio indicators and translucent scroll caps.
+        sep = overlay[menu_sel + " separator"]
+        self.assertEqual(sep["background-color"], "@kanso_border")
+        self.assertEqual(sep["margin"], "4px 8px")
+        self.assertEqual(overlay[menu_sel + " menuitem arrow"]["color"], "@kanso_fg_muted")
+        self.assertEqual(overlay[menu_sel + " menuitem:hover arrow"]["color"], "@kanso_fg")
+        self.assertEqual(overlay[menu_sel + " menuitem accelerator"]["color"], "@kanso_fg_muted")
+        self.assertEqual(overlay[menu_sel + " menuitem check:checked"]["background-color"], "@kanso_accent")
+        self.assertEqual(overlay[menu_sel + " menuitem check:checked"]["color"], "@kanso_accent_fg")
+        self.assertEqual(overlay[menu_sel + " menuitem radio:checked"]["color"], "@kanso_accent_text")
+        self.assertEqual(overlay[menu_sel + " menuitem radio:checked"]["border-color"], "@kanso_accent_edge")
+        self.assertEqual(overlay[menu_sel + " > arrow"]["background-color"], "transparent")
+        self.assertEqual(overlay[menu_sel + " > arrow:hover"]["background-color"], "@kanso_hover")

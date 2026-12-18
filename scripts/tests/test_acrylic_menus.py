@@ -238,6 +238,20 @@ class AcrylicContextMenuTests(unittest.TestCase):
             "    border: 1px solid @kanso_shell_outline;",
             gtk3,
         )
+        self.assertIn(".csd.popup decoration,", gtk3)
+        self.assertIn(
+            ".csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),",
+            gtk3,
+        )
+        geom = (REPO_ROOT / "configs/skel/.config/kanso/geometry.css").read_text(encoding="utf-8")
+        self.assertIn(
+            ".csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),",
+            geom,
+        )
+        self.assertIn(
+            "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,",
+            geom,
+        )
 
     def test_kanso_launcher_uses_native_gtk_menu_xdg_popup_with_acrylic_chrome(self) -> None:
         win_rs = (

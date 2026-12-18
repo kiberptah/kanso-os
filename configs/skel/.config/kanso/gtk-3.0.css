@@ -9,17 +9,23 @@ messagedialog.background {
     color: @kanso_fg;
 }
 
-/* Keep popup, context menu, and tooltip shell windows transparent so sharp window corners
- * never stick out behind rounded menu/popover/tooltip frames. */
+/* Keep popup, context menu, and tooltip shell windows and CSD decorations transparent so
+ * sharp window corners, adw-gtk3 outline rings, and outer drop shadows never appear
+ * around rounded Acrylic menus, popovers, or tooltips. */
 window.popup,
 window.popup.background,
 window.tooltip,
 window.tooltip.background,
 window.menu,
 window.menu.background,
-.csd.popup {
+.csd.popup,
+.csd.popup decoration,
+menubar .csd.popup decoration,
+.menubar .csd.popup decoration {
     background-color: transparent;
     background-image: none;
+    border: none;
+    border-radius: 0;
     box-shadow: none;
 }
 
@@ -127,6 +133,10 @@ paned > separator:selected {
     background-image: image(@kanso_accent);
 }
 
+.csd popover.background,
+.csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.csd .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.csd .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
 popover.background,
 menu,
 .context-menu {
@@ -134,6 +144,247 @@ menu,
     border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
+}
+
+/* Global Kanso GTK3 context menus & submenus (matches design-system.md & kanso-ui) */
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.csd .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),
+.csd .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) {
+    margin: 0;
+    padding: 6px;
+    color: @kanso_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem {
+    min-height: 26px;
+    min-width: 40px;
+    padding: 4px 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    color: @kanso_fg;
+    font-weight: 400;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:active,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:active {
+    background-color: @kanso_pressed;
+    color: @kanso_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled {
+    color: @kanso_fg_disabled;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:active,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled:active {
+    background-color: transparent;
+    color: @kanso_fg_disabled;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) separator,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) separator,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) separator {
+    background-color: @kanso_border;
+    background-image: none;
+    min-height: 1px;
+    margin: 4px 8px;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem arrow,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem arrow,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem arrow {
+    color: @kanso_fg_muted;
+    min-width: 14px;
+    min-height: 14px;
+    transition: color 120ms ease-out;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover arrow,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover arrow,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:hover arrow {
+    color: @kanso_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled arrow,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled arrow,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled arrow {
+    color: @kanso_fg_disabled;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem accelerator,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem accelerator,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem accelerator {
+    color: @kanso_fg_muted;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled accelerator,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled accelerator,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem:disabled accelerator {
+    color: @kanso_fg_disabled;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio {
+    min-width: 14px;
+    min-height: 14px;
+    padding: 1px;
+    border: 1px solid @kanso_control_edge;
+    background-color: @kanso_bg_recessed;
+    background-image: none;
+    box-shadow: none;
+    -gtk-icon-shadow: none;
+    color: transparent;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(ltr),
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(ltr),
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(ltr),
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(ltr),
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(ltr),
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(ltr) {
+    margin: 0 8px 0 0;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(rtl),
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(rtl),
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(rtl),
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(rtl),
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:dir(rtl),
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:dir(rtl) {
+    margin: 0 0 0 8px;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check {
+    border-radius: 5px;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio {
+    border-radius: 50%;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate {
+    background-color: @kanso_accent;
+    border-color: @kanso_accent;
+    color: @kanso_accent_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled {
+    background-color: transparent;
+    border-color: @kanso_fg_disabled;
+    color: @kanso_fg_disabled;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow {
+    min-height: 20px;
+    min-width: 16px;
+    padding: 2px 4px;
+    margin: 0;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.top,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.top,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.top {
+    margin: 0 0 2px 0;
+    border-bottom: 1px solid @kanso_border;
+    border-radius: 6px 6px 0 0;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.bottom,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.bottom,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow.bottom {
+    margin: 2px 0 0 0;
+    border-top: 1px solid @kanso_border;
+    border-radius: 0 0 6px 6px;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) > arrow:disabled {
+    color: transparent;
+    background-color: transparent;
+    border-color: transparent;
 }
 
 /* Keep GTK3 tabbed dialogs/windows (Thunar Preferences, Properties, etc.) uniformly Acrylic */
