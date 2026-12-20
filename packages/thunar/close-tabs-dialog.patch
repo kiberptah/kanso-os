@@ -1,0 +1,287 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -1058,4 +1058,5 @@
+ thunar_window_init (ThunarWindow *window)
+ {
++  GtkWidget             *overlay;
+   GtkWidget             *label;
+   GtkWidget             *infobar;
+@@ -1161,6 +1162,9 @@
+   gtk_style_context_add_class (context, "thunar");
+
++  overlay = gtk_overlay_new ();
++  gtk_container_add (GTK_CONTAINER (window), overlay);
++  gtk_widget_show (overlay);
+   window->grid = gtk_grid_new ();
+-  gtk_container_add (GTK_CONTAINER (window), window->grid);
++  gtk_container_add (GTK_CONTAINER (overlay), window->grid);
+   gtk_widget_show (window->grid);
+
+@@ -2253,5 +2257,5 @@
+                       gpointer   data)
+ {
+-  gboolean      confirm_close_multiple_tabs, do_not_ask_again, restore_tabs;
++  gboolean      confirm_close_multiple_tabs, restore_tabs;
+   gint          response, n_tabs, n_tabsl = 0, n_tabsr = 0;
+   gint          current_page_left = 0, current_page_right = 0;
+@@ -2339,11 +2343,5 @@
+
+   /* ask the user for confirmation */
+-  do_not_ask_again = FALSE;
+-  response = xfce_dialog_confirm_close_tabs (GTK_WINDOW (widget), n_tabs, TRUE, &do_not_ask_again);
+-
+-  /* if the user requested not to be asked again, store this preference */
+-  if (response != GTK_RESPONSE_CANCEL && do_not_ask_again)
+-    g_object_set (G_OBJECT (window->preferences), "misc-confirm-close-multiple-tabs", FALSE, NULL);
+-
++  response = thunar_dialog_confirm_close_tabs (GTK_WINDOW (widget), n_tabs, FALSE);
+   if (response == GTK_RESPONSE_YES)
+     return FALSE;
+@@ -6697,5 +6695,6 @@
+                         "misc-confirm-close-multiple-tabs", &confirm_close_multiple_tabs,
+                         NULL);
+-          if (confirm_close_multiple_tabs && thunar_dialog_confirm_close_split_pane_tabs (GTK_WINDOW (window)) == GTK_RESPONSE_CANCEL)
++          if (confirm_close_multiple_tabs
++              && thunar_dialog_confirm_close_tabs (GTK_WINDOW (window), tabs_to_close, TRUE) != GTK_RESPONSE_YES)
+             return TRUE;
+         }
+--- a/thunar/thunar-dialogs.h
++++ b/thunar/thunar-dialogs.h
+@@ -61,5 +61,7 @@
+                                       const gchar *command);
+ gint
+-thunar_dialog_confirm_close_split_pane_tabs (GtkWindow *parent);
++thunar_dialog_confirm_close_tabs (GtkWindow *parent,
++                                  gint       n_tabs,
++                                  gboolean   split_pane);
+ gint
+ thunar_dialog_ask_execute (const ThunarFile *file,
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -1277,60 +1277,175 @@
+
+
+-/**
+- * thunar_dialog_confirm_close_split_pane_tabs:
+- * @parent              : (allow-none): transient parent of the dialog, or %NULL.
+- *
+- * Runs a dialog to ask the user whether they want to close a split pane with multiple tabs
+- *
+- * Return value: #GTK_RESPONSE_CANCEL if cancelled, #GTK_RESPONSE_CLOSE if the user
+- * wants to close all tabs of the other split pane
+- */
++static void
++kanso_close_pointer (GtkButton *button)
++{
++  GdkCursor *cursor = gdk_cursor_new_from_name (gtk_widget_get_display (GTK_WIDGET (button)), "pointer");
++
++  gdk_window_set_cursor (gtk_button_get_event_window (button), cursor);
++  g_clear_object (&cursor);
++}
++
++
++
++/* Use the shared Kanso UI sheet on this card only. Thunar's other windows
++ * and GTK controls keep their normal theme providers. */
++static void
++kanso_close_style (GtkWidget      *widget,
++                   GtkCssProvider *provider,
++                   const gchar    *style)
++{
++  GtkStyleContext *context = gtk_widget_get_style_context (widget);
++
++  if (GTK_IS_BUTTON (widget))
++    g_signal_connect (widget, "realize", G_CALLBACK (kanso_close_pointer), NULL);
++  gtk_style_context_add_class (context, style);
++  gtk_style_context_add_provider (context, GTK_STYLE_PROVIDER (provider),
++                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++}
++
++
++
++static void
++kanso_close_focus (GtkWindow *dialog)
++{
++  GtkStyleContext *context = gtk_widget_get_style_context (GTK_WIDGET (dialog));
++
++  if (gtk_window_get_focus_visible (dialog))
++    gtk_style_context_add_class (context, "keyboard-focus");
++  else
++    gtk_style_context_remove_class (context, "keyboard-focus");
++}
++
++
++
++static GtkWidget *
++kanso_close_action (GtkDialog      *dialog,
++                    GtkCssProvider *provider,
++                    const gchar    *label,
++                    gint            response,
++                    const gchar    *role)
++{
++  GtkWidget *button = gtk_dialog_add_button (dialog, label, response);
++  GtkStyleContext *context = gtk_widget_get_style_context (button);
++
++  kanso_close_style (button, provider, "ku-button");
++  gtk_style_context_add_class (context, "kanso-body-medium");
++  gtk_style_context_add_class (context, role);
++  gtk_button_box_set_child_non_homogeneous (GTK_BUTTON_BOX (gtk_widget_get_parent (button)), button, TRUE);
++  return button;
++}
++
++
++
++/* Only explicit actions may close anything or change the shared preference. */
+ gint
+-thunar_dialog_confirm_close_split_pane_tabs (GtkWindow *parent)
+-{
+-  GtkWidget         *dialog, *checkbutton, *vbox;
+-  const gchar       *primary_text, *warning_icon;
+-  gchar             *secondary_text;
+-  ThunarPreferences *preferences;
+-  gint               response;
+-
+-  g_return_val_if_fail (parent == NULL || GTK_IS_WINDOW (parent), GTK_RESPONSE_NONE);
+-
+-  primary_text = _("Close split pane with multiple tabs?");
+-  secondary_text = g_strdup (_("The other split pane has multiple open tabs. Closing it "
+-                                "will close all these tabs."));
+-
+-  warning_icon = "dialog-warning";
+-
+-  dialog = xfce_message_dialog_new (parent,
+-                                    _("Warning"),
+-                                    warning_icon,
+-                                    primary_text,
+-                                    secondary_text,
+-                                    XFCE_BUTTON_TYPE_MIXED, NULL, _("_Cancel"), GTK_RESPONSE_CANCEL,
+-                                    XFCE_BUTTON_TYPE_MIXED, NULL, _("Close Pane"), GTK_RESPONSE_CLOSE,
+-                                    NULL);
+-
+-  checkbutton = gtk_check_button_new_with_mnemonic (_("Do _not ask me again"));
+-  gtk_widget_set_tooltip_text (checkbutton, _("If you select this option your choice will be remembered and you won't be asked "
+-                                              "again. You can use the preferences dialog to alter your choice afterwards."));
+-  vbox = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
+-  gtk_box_pack_end (GTK_BOX (vbox), checkbutton, FALSE, FALSE, 5);
+-  g_object_set (G_OBJECT (checkbutton), "halign", GTK_ALIGN_END, "margin-start", 6, "margin-end", 6, NULL);
+-  gtk_widget_set_hexpand (checkbutton, TRUE);
+-
++thunar_dialog_confirm_close_tabs (GtkWindow *parent,
++                                  gint       n_tabs,
++                                  gboolean   split_pane)
++{
++  GtkWidget      *dialog, *titlebar, *card, *text, *label, *check, *cancel, *shade;
++  GtkWidget      *host = gtk_bin_get_child (GTK_BIN (parent));
++  GtkWidget      *content = gtk_bin_get_child (GTK_BIN (host));
++  GtkWidget      *focus = gtk_window_get_focus (parent);
++  GtkCssProvider *provider = gtk_css_provider_new ();
++  const gchar    *heading = split_pane ? _("Close split pane?") : _("Close window?");
++  gchar          *message, *path, *theme;
++  gint            response;
++
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (parent)), "gtk-theme-name", &theme, NULL);
++  path = xfce_resource_lookup (XFCE_RESOURCE_DATA, g_str_has_suffix (theme, "-dark")
++                               ? "kanso/ui/dialog-dark.css" : "kanso/ui/dialog.css");
++  if (path != NULL)
++    gtk_css_provider_load_from_path (provider, path, NULL);
++  g_free (theme);
++  g_free (path);
++
++  dialog = g_object_new (GTK_TYPE_DIALOG, "title", heading, "transient-for", parent,
++                         "modal", TRUE, "destroy-with-parent", TRUE, "resizable", FALSE,
++                         "use-header-bar", FALSE, NULL);
++  gtk_widget_set_visual (dialog, gtk_widget_get_visual (GTK_WIDGET (parent)));
++  titlebar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_no_show_all (titlebar, TRUE);
++  gtk_window_set_titlebar (GTK_WINDOW (dialog), titlebar);
++  kanso_close_style (dialog, provider, "ku-dialog-window");
++  g_signal_connect (dialog, "notify::focus-visible", G_CALLBACK (kanso_close_focus), NULL);
++  g_signal_connect_object (parent, "hide", G_CALLBACK (gtk_widget_hide), dialog, G_CONNECT_SWAPPED);
++
++  card = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
++  kanso_close_style (card, provider, "ku-dialog-card");
++  gtk_style_context_add_class (gtk_widget_get_style_context (card), "acrylic");
++  gtk_box_set_spacing (GTK_BOX (card), 18);
++  text = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
++  gtk_box_pack_start (GTK_BOX (card), text, FALSE, FALSE, 0);
++  label = gtk_label_new (heading);
++  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++  gtk_style_context_add_class (gtk_widget_get_style_context (label), "kanso-subtitle");
++  gtk_box_pack_start (GTK_BOX (text), label, FALSE, FALSE, 0);
++
++  message = g_strdup_printf (split_pane ? _("This will close %d tabs in the other pane.")
++                                       : _("This will close %d open tabs."), n_tabs);
++  label = gtk_label_new (message);
++  g_free (message);
++  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
++  gtk_label_set_max_width_chars (GTK_LABEL (label), 44);
++  kanso_close_style (label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (label), "kanso-body");
++  gtk_box_pack_start (GTK_BOX (text), label, FALSE, FALSE, 0);
++
++  check = gtk_check_button_new_with_mnemonic (_("Do _not ask me again"));
++  kanso_close_style (check, provider, "ku-indicator");
++  gtk_style_context_add_class (gtk_widget_get_style_context (check), "ku-extruded");
++  gtk_style_context_add_class (gtk_widget_get_style_context (check), "kanso-body");
++  gtk_widget_set_halign (check, GTK_ALIGN_START);
++  gtk_widget_set_tooltip_text (check, _("You can turn this warning back on in Preferences under Behavior."));
++  gtk_box_pack_start (GTK_BOX (card), check, FALSE, FALSE, 0);
++
++  if (!split_pane)
++    kanso_close_action (GTK_DIALOG (dialog), provider, _("Close Ta_b"), GTK_RESPONSE_CLOSE, "ku-quiet");
++  cancel = kanso_close_action (GTK_DIALOG (dialog), provider, _("_Cancel"), GTK_RESPONSE_CANCEL, "ku-secondary");
++  kanso_close_action (GTK_DIALOG (dialog), provider, split_pane ? _("Close Pane") : _("_Close Window"),
++                      GTK_RESPONSE_YES, "ku-destructive");
++  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
++  gtk_widget_grab_focus (cancel);
++
++  shade = gtk_event_box_new ();
++  kanso_close_style (shade, provider, "ku-dialog-dim");
++  g_object_unref (provider);
++  gtk_overlay_add_overlay (GTK_OVERLAY (host), shade);
++  gtk_widget_show (shade);
++  if (focus != NULL)
++    g_object_ref (focus);
++  /* Hold both windows across the nested main loop, including parent teardown. */
++  g_object_ref (parent);
++  g_object_ref_sink (dialog);
++  gtk_widget_set_sensitive (content, FALSE);
+   gtk_widget_show_all (dialog);
++  gtk_container_set_border_width (GTK_CONTAINER (card), 0);
++  gtk_box_set_spacing (GTK_BOX (gtk_widget_get_parent (cancel)), 12);
+   response = gtk_dialog_run (GTK_DIALOG (dialog));
+-
+-  /* if the user requested not to be asked again, store this preference */
+-  if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (checkbutton)))
+-    {
+-      preferences = thunar_preferences_get ();
+-      g_object_set (G_OBJECT (preferences), "misc-confirm-close-multiple-tabs", FALSE, NULL);
+-      g_object_unref (G_OBJECT (preferences));
+-    }
++  if (response == GTK_RESPONSE_YES || response == GTK_RESPONSE_CLOSE)
++    {
++      if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (check)))
++        {
++          ThunarPreferences *preferences = thunar_preferences_get ();
++          g_object_set (preferences, "misc-confirm-close-multiple-tabs", FALSE, NULL);
++          g_object_unref (preferences);
++        }
++    }
++  else
++    response = GTK_RESPONSE_CANCEL;
+
+   gtk_widget_destroy (dialog);
+-  g_free (secondary_text);
++  g_object_unref (dialog);
++  if (gtk_bin_get_child (GTK_BIN (parent)) == host)
++    {
++      gtk_widget_destroy (shade);
++      gtk_widget_set_sensitive (content, TRUE);
++      if (focus != NULL && gtk_widget_is_ancestor (focus, content))
++        gtk_widget_grab_focus (focus);
++    }
++  g_clear_object (&focus);
++  g_object_unref (parent);
+   return response;
+ }

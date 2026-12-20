@@ -23,6 +23,24 @@ class TestThunarPreferencesConfirmations(unittest.TestCase):
         self.assertIn('patch -Np1 -i "${srcdir}/preferences-confirmations.patch"', pkgbuild)
         self.assertIn(f"'{digest}'", pkgbuild)
 
+    def test_multi_tab_dialog_uses_packaged_kanso_controls(self) -> None:
+        patch = THUNAR_DIR / "close-tabs-dialog.patch"
+        pkgbuild = THUNAR_PKGBUILD.read_text(encoding="utf-8")
+        self.assertIn(f"'{patch.name}'", pkgbuild)
+        self.assertIn(f'patch -Np1 -i "${{srcdir}}/{patch.name}"', pkgbuild)
+        self.assertIn(hashlib.sha256(patch.read_bytes()).hexdigest(), pkgbuild)
+
+        source = patch.read_text(encoding="utf-8")
+        styles = (REPO_ROOT / "apps/kanso-ui/src/components.css").read_text(encoding="utf-8")
+        for role in ("ku-dialog-card", "ku-dialog-dim", "ku-indicator", "ku-extruded",
+                     "ku-secondary", "ku-destructive"):
+            self.assertIn(f'"{role}"', source)
+            self.assertIn(f".{role}", styles)
+        desktop = (REPO_ROOT / "packages/kanso-desktop-config/PKGBUILD").read_text(encoding="utf-8")
+        for sheet in ("dialog.css", "dialog-dark.css"):
+            self.assertIn(f"kanso/ui/{sheet}", source)
+            self.assertIn(f"$ui/{sheet}", desktop)
+
     def test_patch_exposes_all_hidden_confirmation_and_prompt_preferences(self) -> None:
         patch_text = CONFIRM_PATCH.read_text(encoding="utf-8")
         for snippet in (

@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=230
+pkgrel=231
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -64,6 +64,14 @@ sha256sums=('SKIP')
 
 package() {
   local src="${srcdir}/configs"
+
+  # GtkDialog uses a "dialog" CSS node where Kanso UI's GtkWindow uses "window".
+  local ui="${pkgdir}/usr/share/kanso/ui"
+  install -Dm644 "${srcdir}/apps/kanso-ui/src/components-dark.css" -t "$ui"
+  sed -e 's/window\.ku-dialog-window/dialog.ku-dialog-window/g' \
+      -e 's/window\.keyboard-focus/dialog.keyboard-focus/g' \
+      "${srcdir}/apps/kanso-ui/src/components.css" > "$ui/dialog.css"
+  printf '%s\n' '@import url("dialog.css");' '@import url("components-dark.css");' > "$ui/dialog-dark.css"
 
   # 1. /etc/skel default user desktop configuration
   install -dm755 "${pkgdir}/etc/skel"

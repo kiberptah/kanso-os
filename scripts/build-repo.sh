@@ -271,7 +271,8 @@ build_one_pkgdir() {
 
     # Stage monorepo configs/ or apps/ archive cleanly inside the isolated chroot build dir
     if [[ "${pkgname}" == "kanso-desktop-config" ]]; then
-        tar -C "${REPO_ROOT}" --exclude='__pycache__' -czf "${stage_dir}/configs.tar.gz" configs
+        tar -C "${REPO_ROOT}" --exclude='__pycache__' -czf "${stage_dir}/configs.tar.gz" \
+            configs apps/kanso-ui/src/components{,-dark}.css
     elif [[ "${pkgname}" == "kanso-settings" ]]; then
         bash "${REPO_ROOT}/scripts/stage-settings.sh" "${stage_dir}/kanso-settings-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-launcher" ]]; then

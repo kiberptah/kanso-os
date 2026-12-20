@@ -111,6 +111,20 @@ when resizing at the bottom. Short lists use the space they already have.
   caller. Accepted destinations must resolve to local file URIs, including
   accessible GVfs mounts. The calling application writes the files.
 
+## Closing multiple tabs
+
+Use one Kanso modal card for closing a window or the other split pane.
+Show the number of affected tabs. Keep Close Tab available only for the
+window prompt. Focus Cancel initially. Enter, Escape and dismissing the
+dialog leave the tabs and confirmation preference intact. Apply **Do not
+ask me again** only after a close action. Re-enable the warning in
+**Preferences → Behavior → Tabs and Windows**.
+
+Run `scripts/tests/test-thunar-close-tabs.py [path-to-thunar]` to verify the
+responses, counts and preference in a private session. Check both themes
+at normal and enlarged text sizes. The parent dims while the card is open
+and becomes interactive again after cancellation.
+
 ## Set as wallpaper
 
 In a Wayfire session the wallpaper plugin opens `kanso-settings

@@ -247,6 +247,13 @@ and counts visible. Selection and focus leave the type unchanged.
   Cancel and make it the default. Escape or Cancel restores the opener.
   Release the dim layer even when the parent hides.
 
+For Thunar's native C dialogs, `kanso-desktop-config` ships the shared
+component styles under `/usr/share/kanso/ui/`. The package adapts the
+window and keyboard focus selectors to GTK3's `dialog` node. Apply
+`dialog.css` or `dialog-dark.css` to the relevant widget contexts only.
+The close-tabs confirmation uses the shared card, shade, action roles
+and extruded checkbox.
+
 ### User file safety
 
 Apply these rules to user files managed by Kanso apps, Thunar and the
