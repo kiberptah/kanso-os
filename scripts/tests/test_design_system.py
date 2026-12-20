@@ -21,6 +21,27 @@ RULES = (ROOT / "docs/design-system.md").read_text(encoding="utf-8")
 
 
 class TestDesignSystem(unittest.TestCase):
+    def test_default_menu_contract_covers_widget_overrides_and_studio(self):
+        self.assertEqual(list(lint.default_menu_violations(ROOT)), [])
+        bar = THEME.parent / "sfwbar/sfwbar.config"
+        read = Path.read_text
+        for source, override in (
+            (bar, "menu#taskbar_menu menuitem { padding: 0 10px; }"),
+            (bar, "menu.kanso-extruded menuitem { margin: 0; }"),
+            (bar, "menu#clock menuitem:hover { min-height: 40px; }"),
+            (bar, "menu menuitem { padding-bottom: 8px; }"),
+            (THEME / "gtk-3.0.css",
+             "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) { padding: 2px; }"),
+            (STUDIO / "studio.css", "menu.studio-menu-popup menuitem { min-height: 30px; }"),
+            (STUDIO / "studio.css", ".studio-menu-card separator.studio-menu-sep { margin: 0; }"),
+        ):
+            def drift(path, *args, **kwargs):
+                return read(path, *args, **kwargs) + ("\n" + override if path == source else "")
+
+            with self.subTest(override=override), patch.object(Path, "read_text", drift):
+                errors = list(lint.default_menu_violations(ROOT))
+                self.assertTrue(any(source.name in error for error in errors), errors)
+
     def test_every_studio_page_has_one_scope(self):
         # The sidebar catalog also supplies the CLI's accepted --page values.
         source = (STUDIO / "main.rs").read_text(encoding="utf-8")

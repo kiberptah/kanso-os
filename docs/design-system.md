@@ -226,6 +226,42 @@ and counts visible. Selection and focus leave the type unchanged.
 
 ### Menus and dialogs
 
+#### Command menu spacing
+
+**Default (A)** is the approved spacing for GTK3 application commands and
+all taskbar and widget command menus. At the default text size each row
+occupies 36 px. Allow larger content to grow. Use 6 px frame padding,
+26 px minimum content height, 40 px minimum content width, 4 px vertical
+and 10 px horizontal padding, 1 px vertical margins and 8 px row corners.
+Separators have a 1 px line and 4 px vertical and 8 px horizontal margins.
+The labels, icons and checkmark columns determine the menu width. Keep the
+attached edge, shell radius and blur independent of row spacing.
+
+| Surface | Production rule |
+| --- | --- |
+| File and other GTK3 commands | [GTK3 overlay](../configs/skel/.config/kanso/gtk-3.0.css) uses Default (A). |
+| Taskbar, app icons, workspaces, keyboard layouts, clock, sound, Now Playing, overflow and tray commands | Use the Default (A) block in [sfwbar.config](../configs/skel/.config/sfwbar/sfwbar.config) for every menu and submenu rendered by sfwbar. [Settings](../apps/kanso-settings/crates/kanso-settings-core/src/taskbar.rs) embeds that block when writing any bar layout. Keep the workspace canvas and interactive panels separate. |
+| Launcher and Power | Existing [launcher rules](../apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs) have 44 px rows. |
+| Window title bar | [Window menu](../apps/kanso-window-menu/crates/kanso-window-menu-ui/src/window.rs) uses compact choice buttons with 2 px spacing. |
+| Settings section jumps and device commands | Shared [`.ku-actions`](../apps/kanso-ui/src/components.css) uses 34 px rows. |
+| Choosing a value | Use the shared dropdown below. Its list joins the trigger and marks the current choice. |
+
+Reuse the rule for the destination when adding commands. A new widget
+inherits the taskbar rules. Run `python3 scripts/lint.py --only ui` to
+check Default (A) in GTK3, sfwbar and Studio and to check native menu
+constructors and selector overrides against the exception registry.
+Test changes to the taskbar block on all edges in Settings and check
+attached and floating menus in Dark and Light.
+
+Studio's **App + Shell** comparison uses a short sample at A spacing.
+The actions are illustrative. A is the production reference on the
+`menus` experiment page. B–F remain local experiments, including C
+when it opens selected. To promote a design, record the approved scope
+here, update the implementation and reference, and test the actual
+consumers. Existing patterns can be reused without a new design review.
+
+#### Choosing a control
+
 - Use `menu` for fixed choices and `Dropdown` for live lists. Entries and
   dropdowns have 10 px corners. A raised trigger and its open list form one
   surface with square joining edges, rounded outer corners and no divider.
@@ -390,7 +426,7 @@ rules for a task. **Experiment** keeps alternatives available for evaluation.
 | `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
-| `menus` | Experiment | Context menu density and structure comparisons against current GTK3 (A · 36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
+| `menus` | Experiment | Context menu density and structure comparisons against [Default (A)](#command-menu-spacing) for GTK3 and the taskbar (36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
 | `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

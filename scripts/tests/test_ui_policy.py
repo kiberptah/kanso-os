@@ -14,6 +14,16 @@ import ui_policy  # noqa: E402
 
 
 class NativeUiPolicy(unittest.TestCase):
+    def test_command_menu_ownership(self):
+        self.assertEqual(list(ui_policy.custom_controls("let popup = gtk::Menu::new();")),
+                         ["Menu.popup"])
+        self.assertEqual(list(ui_policy.custom_controls(
+            'let popup = kanso_ui::styled(gtk::Menu::new(), "ku-actions");'
+        )), [])
+        self.assertCountEqual(list(ui_policy.style_rules(
+            'menu.mine, menuitem.mine:hover, .menu-icon { padding: 2px; }'
+        )), [("override", "menu.mine"), ("override", "menuitem.mine:hover")])
+
     def test_scoped_nodes_and_comma_lists_are_checked_individually(self):
         rules = ui_policy.style_rules("""
             .app scrollbar.horizontal slider, .app > scrollbar.vertical { margin: 0; }
@@ -186,6 +196,8 @@ class NativeUiPolicy(unittest.TestCase):
                     self.assertIn(str(manifest.relative_to(ROOT)), names)
                     self.assertIn("apps/kanso-ui/Cargo.toml", names)
                     self.assertIn("apps/kanso-ui/src/foundation.rs", names)
+                    self.assertEqual("configs/skel/.config/sfwbar/sfwbar.config" in names,
+                                     app == "kanso-settings")
                     self.assertNotIn("apps/kanso-ui/tests", names)
                     if app != "kanso-studio":
                         self.assertFalse(any(path.startswith("apps/kanso-studio/") for path in names))

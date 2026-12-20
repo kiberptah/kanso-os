@@ -35,14 +35,48 @@ allow = [
 ]
 
 [kanso-launcher]
-reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners."
+reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners. Launcher and Power menus retain 44 px rows and tile, focus and destructive states pending their own review."
 allow = [
+    "pinned_ui.rs control Menu.submenu",
+    "style.rs override menu.kanso-context-menu",
+    "style.rs override menu.kanso-context-menu separator.kanso-context-sep",
+    "style.rs override menu.kanso-power-menu",
+    "style.rs override menu.kanso-power-menu separator.kanso-power-sep",
+    "style.rs override menuitem.kanso-context-item",
+    "style.rs override menuitem.kanso-context-item-danger:focus",
+    "style.rs override menuitem.kanso-context-item-danger:focus .kanso-context-item-icon",
+    "style.rs override menuitem.kanso-context-item-danger:hover",
+    "style.rs override menuitem.kanso-context-item-danger:hover .kanso-context-item-icon",
+    "style.rs override menuitem.kanso-context-item.active",
+    "style.rs override menuitem.kanso-context-item.active .kanso-context-item-icon",
+    "style.rs override menuitem.kanso-context-item.active:focus",
+    "style.rs override menuitem.kanso-context-item.active:hover",
+    "style.rs override menuitem.kanso-context-item:active",
+    "style.rs override menuitem.kanso-context-item:disabled",
+    "style.rs override menuitem.kanso-context-item:disabled .kanso-context-item-icon",
+    "style.rs override menuitem.kanso-context-item:disabled .kanso-context-item-label",
+    "style.rs override menuitem.kanso-context-item:disabled:active",
+    "style.rs override menuitem.kanso-context-item:disabled:focus",
+    "style.rs override menuitem.kanso-context-item:disabled:hover",
+    "style.rs override menuitem.kanso-context-item:focus",
+    "style.rs override menuitem.kanso-context-item:hover",
+    "style.rs override menuitem.kanso-power-item",
+    "style.rs override menuitem.kanso-power-item-danger:focus",
+    "style.rs override menuitem.kanso-power-item-danger:focus .kanso-power-item-icon",
+    "style.rs override menuitem.kanso-power-item-danger:hover",
+    "style.rs override menuitem.kanso-power-item-danger:hover .kanso-power-item-icon",
+    "style.rs override menuitem.kanso-power-item:active",
+    "style.rs override menuitem.kanso-power-item:focus",
+    "style.rs override menuitem.kanso-power-item:hover",
+    "window.rs control Menu.context_menu",
+    "window.rs control Menu.power_menu",
     "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical",
 ]
 
 [kanso-settings]
-reason = "The live GTK wrapper supplies colors at theme priority. A hidden radio represents custom shortcuts. Digit editors share a frame. Swatches, recording and validation states, font and wallpaper previews, undo, device states and value badges retain page-specific geometry and focus cues."
+reason = "The live GTK wrapper supplies colors at theme priority. A hidden radio represents custom shortcuts. Digit editors share a frame. Swatches, recording and validation states, font and wallpaper previews, undo, device states and value badges retain page-specific geometry and focus cues. The Bluetooth tray exports a menu model to the panel through AppIndicator."
 allow = [
+    "bluetooth/tray.rs control Menu.menu",
     "pages/appearance.rs control kanso-accent-circle-btn",
     "pages/color_picker.rs control kanso-accent-circle-btn",
     "pages/language.rs control RadioButton.other_shortcut",
@@ -126,8 +160,11 @@ allow = [
 ]
 
 [kanso-studio]
-reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs and illustration stay in the preview process."
+reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs and illustration stay in the preview process. Native preview menus demonstrate elevation and experimental menu density."
 allow = [
+    "floating.rs control Menu.menu",
+    "menus.rs control Menu.menu",
+    "menus.rs control Menu.submenu",
     "indicators.rs control RadioButton.disabled",
     "indicators.rs control RadioButton.play",
     "indicators.rs control RadioButton.wait",

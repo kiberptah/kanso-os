@@ -8,12 +8,12 @@ from pathlib import Path
 
 # Only interactive controls with a shared constructor or styling helper.
 CONTROL = re.compile(
-    r"\b(Button|MenuButton|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
+    r"\b(Button|Menu|MenuButton|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
     r"SpinButton|ProgressBar|ComboBoxText|ScrolledWindow)::(?:new|default|with_\w+|builder)\s*\("
 )
 STYLED_CLASSES = re.compile(r'[^;]*?\)\s*,\s*"([^"]+)"\s*,?\s*\)')
 CONTROL_NODE = re.compile(
-    r"(?<![.#\w-])(?:button|entry|switch|scale|scrollbar|radiobutton|checkbutton|"
+    r"(?<![.#\w-])(?:button|menu|menuitem|entry|switch|scale|scrollbar|radiobutton|checkbutton|"
     r"progressbar|levelbar|combobox|spinbutton|scrolledwindow)(?![\w-])"
 )
 # Keep Rust strings intact when finding test item boundaries, including CSS

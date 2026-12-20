@@ -19,7 +19,8 @@ for library in kanso-ipc kanso-wayfire-ipc kanso-files; do
     fi
 done
 case "$name" in
-    kanso-settings) sources+=(apps/kanso-settings/{kanso-settings,kanso-bluetooth}.desktop) ;;
+    kanso-settings) sources+=(apps/kanso-settings/{kanso-settings,kanso-bluetooth}.desktop
+                              configs/skel/.config/sfwbar/sfwbar.config) ;;
     kanso-studio) sources+=(apps/kanso-studio/kanso-studio.{desktop,svg}) ;;
     kanso-appimage) sources+=(apps/kanso-appimage/{kanso-appimage.desktop,kanso-appimage.thumbnailer,systemd}) ;;
     kanso-flatpak) sources+=(apps/kanso-flatpak/kanso-flatpak.{desktop,thumbnailer}) ;;

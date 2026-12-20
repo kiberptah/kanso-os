@@ -1467,14 +1467,61 @@ def check_extruded(res: LintResult, strict: bool) -> None:
         )
 
 
+def default_menu_violations(root: Path):
+    """Keep Default (A) command spacing consistent across GTK, sfwbar and Studio."""
+    config = root / "configs/skel/.config"
+    studio = root / "apps/kanso-studio/crates/kanso-studio-ui/src/studio.css"
+    bar = config / "sfwbar/sfwbar.config"
+    gtk = "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded)"
+    row = {"min-width": "40px", "min-height": "26px", "padding": "4px 10px",
+           "margin": "1px 0", "border-radius": "8px"}
+    for path, menus in (
+        (config / "kanso/gtk-3.0.css", (gtk,)),
+        (studio, ("menu.studio-menu-popup", ".studio-menu-card")),
+        (bar, ("menu", "menu#taskbar_menu", "menu.kanso-extruded")),
+    ):
+        rel = path.relative_to(root)
+        if not path.is_file():
+            yield f"{rel}: missing Default (A) menu stylesheet"
+            continue
+        css = path.read_text(encoding="utf-8")
+        if path == bar:
+            css = css.partition("#CSS")[2]
+        rules = parse_css_rules(css)
+        for menu in menus:
+            card = menu == ".studio-menu-card"
+            item = "button.ku-button.studio-menu-item" if card else "menuitem"
+            sep = "separator.studio-menu-sep" if card else "separator"
+            for selector, expected in (
+                (menu, {"padding": "6px"}),
+                (f"{menu} {item}", row),
+                (f"{menu} {sep}", {"min-height": "1px", "margin": "4px 8px"}),
+            ):
+                for prop, value in expected.items():
+                    if rules.get(selector, {}).get(prop) != value:
+                        yield f"{rel}: Default (A) requires {selector} {{ {prop}: {value}; }}"
+        if path != bar:
+            continue
+        shared_rows = {f"{menu} menuitem" for menu in menus}
+        for selector, props in rules.items():
+            # Only the workspace diagram occupies a custom canvas inside its menu.
+            if re.fullmatch(r"menu\.workspace-menu menuitem#workspace_canvas_item(:hover|:selected)?", selector):
+                continue
+            if not re.search(r"\bmenuitem(?:[.#:][^ ]*)?$", selector):
+                continue
+            overrides = any(p.startswith(("padding-", "margin-")) for p in props)
+            if overrides or (selector not in shared_rows and row.keys() & props.keys()):
+                yield f"{rel}: {selector} overrides Default (A) command spacing"
+
+
 def check_ui(res: LintResult, _strict: bool) -> None:
     from ui_policy import violations
 
-    items = list(violations(REPO_ROOT))
+    items = list(violations(REPO_ROOT)) + list(default_menu_violations(REPO_ROOT))
     for item in items:
         res.error(item)
     if not items:
-        res.ok("Shared GTK foundation, component usage and documented exceptions verified")
+        res.ok("Shared GTK foundation, Default (A) menus, component usage and documented exceptions verified")
 
 
 def check_wayfire_ipc(res: LintResult, _strict: bool) -> None:

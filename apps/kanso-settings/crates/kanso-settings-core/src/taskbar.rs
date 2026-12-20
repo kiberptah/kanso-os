@@ -908,6 +908,18 @@ fn parse_font_size_to_10pt_px(raw: &str) -> Option<i32> {
     parse_px_i32(clean)
 }
 
+// Keep the installed defaults and every Settings rewrite on the same menu rules.
+// Only the static command menu block belongs here. Other bar metrics depend on cfg.
+fn default_menu_css() -> &'static str {
+    const DEFAULTS: &str = include_str!("../../../../../configs/skel/.config/sfwbar/sfwbar.config");
+    const START: &str = "/* Kanso Default (A) command menus */";
+    const END: &str = "/* End Kanso Default (A) command menus */";
+    let start = DEFAULTS.find(START).expect("missing Default menu CSS");
+    let css = &DEFAULTS[start..];
+    let end = css.find(END).expect("unterminated Default menu CSS");
+    &css[..end + END.len()]
+}
+
 /// Renders a complete, clean sfwbar 1.0 `#Api2` configuration file from `TaskbarConfig`.
 pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     let thickness = cfg
@@ -1489,53 +1501,8 @@ pub fn render_sfwbar_config(cfg: &TaskbarConfig) -> String {
     out.push_str(
         "window.popup,\nwindow#taskbar_menu,\nwindow.popup decoration,\nwindow#taskbar_menu decoration {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  border-radius: 0px;\n  box-shadow: none;\n  margin: 0px;\n  padding: 0px;\n  min-width: 0px;\n  min-height: 0px;\n}\n\n",
     );
-    out.push_str("menu#taskbar_menu {\n  padding: 6px;\n}\n\n");
-    out.push_str(
-        "menu#taskbar_menu:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}\n\n",
-    );
-    out.push_str("menu.kanso-extruded {\n  padding: 6px;\n}\n\n");
-    out.push_str(
-        "menu.kanso-extruded menuitem,\nmenu#taskbar_menu menuitem {\n  border-radius: 8px;\n  min-height: 34px;\n  padding: 0px 10px;\n  margin: 1px 0px;\n  color: @kanso_fg;\n  transition: background-color 120ms ease-out;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:hover,\nmenu#taskbar_menu menuitem:hover {\n  background-color: @kanso_hover;\n  color: @kanso_fg;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:active,\nmenu#taskbar_menu menuitem:active {\n  background-color: @kanso_pressed;\n  color: @kanso_fg;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem label,\nmenu#taskbar_menu menuitem label {\n  font-size: 1.0rem;\n  padding-left: 0px;\n  color: @kanso_fg;\n  -GtkWidget-align: 0.0;\n  -GtkWidget-halign: fill;\n  -GtkWidget-hexpand: true;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:hover label,\nmenu#taskbar_menu menuitem:hover label {\n  color: @kanso_fg;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:disabled,\nmenu.kanso-extruded menuitem:disabled label,\nmenu#taskbar_menu menuitem:disabled,\nmenu#taskbar_menu menuitem:disabled label,\nmenu#taskbar_menu.kanso-extruded menuitem:disabled label {\n  color: @kanso_fg_disabled;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:disabled:hover,\nmenu#taskbar_menu menuitem:disabled:hover {\n  background-color: transparent;\n}\n\n",
-    );
-    out.push_str(
-        "menu#taskbar_menu menuitem#taskbar_menu_window.focused label {\n  font-weight: 600;\n}\n\n",
-    );
-    out.push_str(
-        "menu#taskbar_menu menuitem#taskbar_menu_window.minimized label {\n  color: @kanso_fg_muted;\n}\n\n",
-    );
-    out.push_str(
-        "menu#taskbar_menu menuitem#taskbar_menu_window.minimized:hover label {\n  color: @kanso_fg;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded separator,\nmenu#taskbar_menu separator {\n  background-color: @kanso_border;\n  min-height: 1px;\n  margin: 4px 8px;\n}\n\n",
-    );
-    out.push_str(
-        "menu#taskbar_menu #taskbar_menu_icon,\nmenu#taskbar_menu #taskbar_menu_action_icon {\n  min-width: 16px;\n  min-height: 16px;\n  -GtkWidget-valign: center;\n  -ScaleImage-symbolic: false;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem arrow,\nmenu#taskbar_menu menuitem arrow {\n  color: @kanso_fg_muted;\n  min-width: 12px;\n  min-height: 12px;\n  margin-left: 8px;\n}\n\n",
-    );
-    out.push_str(
-        "menu.kanso-extruded menuitem:hover arrow,\nmenu#taskbar_menu menuitem:hover arrow {\n  color: @kanso_fg;\n}\n\n",
-    );
+    out.push_str(default_menu_css());
+    out.push_str("\n\n");
     out.push_str(
         "menu.workspace-menu menuitem#workspace_canvas_item,\nmenu.workspace-menu menuitem#workspace_canvas_item:hover,\nmenu.workspace-menu menuitem#workspace_canvas_item:selected {\n  background-color: transparent;\n  background-image: none;\n  border: none;\n  box-shadow: none;\n  padding: 0px;\n  margin: 0px;\n}\n\n",
     );
@@ -2495,6 +2462,20 @@ mod tests {
         let vert = render_sfwbar_config(&vert_cfg);
         assert!(vert.contains("  tray {\n    style = \"tray\"\n    cols = 1\n    sort = false\n"));
         assert_eq!(parse_sfwbar_config(&vert, "Google Sans"), vert_cfg);
+    }
+
+    #[test]
+    fn default_menu_spacing_survives_taskbar_changes() {
+        for edge in TaskbarEdge::ALL {
+            let cfg = TaskbarConfig {
+                edge: *edge,
+                ..TaskbarConfig::default()
+            };
+            let rendered = render_sfwbar_config(&cfg);
+            assert_eq!(rendered.matches(default_menu_css()).count(), 1);
+            assert!(rendered.contains("min-height: 26px;\n  padding: 4px 10px;\n  margin: 1px 0;"));
+            assert_eq!(rendered.matches("menu#taskbar_menu menuitem {").count(), 1);
+        }
     }
 
     #[test]
