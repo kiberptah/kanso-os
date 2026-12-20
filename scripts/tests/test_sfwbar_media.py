@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run via scripts/run-isolated-session.py -- python3 scripts/tests/test_sfwbar_media.py /usr/bin/sfwbar."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -53,16 +54,11 @@ def exercise(binary, runtime, display, control, path):
     for folder in ("kanso", "gtk-3.0", "sfwbar"):
         shutil.copytree(skel / folder, config / folder, dirs_exist_ok=True)
     (Path.home() / ".config").symlink_to(config)
-    # Record the requested source without starting an audio daemon.
-    mixer = runtime / "kanso-volume"
-    mixer.write_text('#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "$@" > "$XDG_RUNTIME_DIR/mixer"\n')
-    mixer.chmod(0o700)
     libdir = binary.parent.parent / "lib/sfwbar"
     if (binary.parent / "libsfwbar.so").exists():
         libdir = binary.parent
     env = dict(os.environ, WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(path),
-               GIO_USE_VFS="local", LD_LIBRARY_PATH=str(libdir),
-               PATH=f"{runtime}:{os.environ['PATH']}")
+               GIO_USE_VFS="local", LD_LIBRARY_PATH=str(libdir))
     trigger = runtime / "kanso-media-last-player"
 
     def view(name):
@@ -70,50 +66,113 @@ def exercise(binary, runtime, display, control, path):
                      if v["app-id"] == name and v["mapped"] and v["geometry"]["width"] > 0), None)
 
     def card():
+        return view("sfwbar-now-playing")
+
+    def volume():
         return view("sfwbar-volume-osd")
 
-    def click(x, y):
+    def move(x, y):
         call(control, "stipc/move_cursor", x=int(x), y=int(y))
+
+    def click(x, y):
+        move(x, y)
         time.sleep(0.1)
         call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
 
-    def press():
-        trigger.write_text("firefox.instance_1\n")
+    def levels():
+        inputs = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
+        return {i["properties"]["application.name"]: i["volume"]["front-left"]["value"]
+                for i in inputs if i["properties"].get("application.name") in ("Firefox", "Other")}
 
+    def master():
+        return subprocess.check_output(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
+
+    def compact_volume():
+        (runtime / "kanso-volume-osd.trigger").write_text("1")
+        pill = wait_for(volume, "compact volume")
+        assert pill["width"] < 100 and pill["height"] < 100 and not card(), pill
+        return pill["width"], pill["height"]
+
+    # The isolation helper owns the private bus, audio sockets and all descendants.
+    subprocess.Popen(["pipewire"])
+    wait_for((runtime / "pipewire-0").is_socket, "private PipeWire")
+    subprocess.Popen(["pipewire-pulse"])
+    subprocess.Popen(["wireplumber"])
+    wait_for((runtime / "pulse/native").is_socket, "private PulseAudio")
+    subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=test"], check=True)
+    for name in ("Firefox", "Other"):
+        subprocess.Popen(["pacat", "--playback", f"--client-name={name}", "/dev/zero"])
+    wait_for(lambda: len(levels()) == 2, "private test streams")
     player = subprocess.Popen([sys.executable, __file__, "--player"])
     try:
         wait_for(lambda: "firefox.instance_1" in subprocess.run(
             ["playerctl", "-l"], capture_output=True, text=True).stdout, "test player")
-        for mode, prefs in [("widget", ""), ("shared", "widget=false"), ("click", "click_only=true")]:
+        for mode, prefs in [("widget", ""), ("disabled", "widget=false"),
+                            ("no hover", "hover=false"), ("click", "click_only=true")]:
+            move(20, 20)
             (config / "sfwbar/media.ini").write_text(f"[media]\n{prefs}\n")
             proc = subprocess.Popen([binary, "-f", config / "sfwbar/sfwbar.config"], env=env)
             try:
                 bar = wait_for(lambda: view("sfwbar"), "taskbar")
-                time.sleep(0.5)
-                assert not card(), "startup should stay silent"
-                press()
-                if mode == "click":
+                y = bar["y"] + bar["height"] / 2
+                time.sleep(1.5)  # pulsectl connects on its first one-second timer
+                assert not card() and not volume(), "startup should stay silent"
+                trigger.write_text("firefox.instance_1\n")
+                if mode in ("disabled", "click"):
                     time.sleep(0.35)
-                    assert not card(), "click-only mode opened on keypress"
-                    click(widget_x, bar["y"] + bar["height"] / 2)
-                rect = wait_for(card, mode)
-                right = rect["x"] + rect["width"]
-                middle = rect["y"] + rect["height"] / 2
-                if mode == "widget":
+                    assert not card() and not volume(), mode
+                if mode == "disabled":
+                    assert compact_volume() == pill_size
+                elif mode == "widget":
+                    rect = wait_for(card, mode)
                     widget_x = rect["x"] + rect["width"] / 2
-                    click(right - 30, middle)
+                    right = rect["x"] + rect["width"]
+                    move(widget_x, y)
+                    time.sleep(1.8)
+                    assert card(), "media-key timer closed over the button"
+                    move(widget_x, rect["y"] + 30)
+                    time.sleep(0.5)
+                    assert card(), "crossing into the panel dismissed it"
+                    before, sink = levels(), master()
+                    click(widget_x, rect["y"] + rect["height"] - 25)
+                    wait_for(lambda: levels()["Firefox"] < before["Firefox"], "app volume change")
+                    assert levels()["Other"] == before["Other"] and master() == sink
+                    assert not volume(), "app volume must not launch the system OSD"
+                    click(right - 30, rect["y"] + 32)
                     wait_for((runtime / "called").exists, "round PlayPause button")
                     assert (runtime / "called").read_text() == "PlayPause"
-                elif mode == "shared":
-                    assert rect["x"] + rect["width"] / 2 > widget_x
-                    click(right - 92, middle)
-                    wait_for((runtime / "mixer").exists, "mixer")
-                    assert (runtime / "mixer").read_text().splitlines() == [
-                        "show", "--player=Firefox", "--track=Midnight City"]
+                    move(20, 20)
+                    wait_for(lambda: not card(), "hover exit")
+                    move(widget_x, y)
+                    wait_for(card, "hover enabled by default")
+                    move(20, 20)
+                    wait_for(lambda: not card(), "hover close")
+                    click(widget_x, y)
+                    wait_for(card, "first click")
+                    move(20, 20)
+                    time.sleep(1.9)
+                    assert card(), "click-opened flyout timed out"
+                    click(widget_x, y)
+                    time.sleep(0.8)
+                    assert not card(), "release or hover reopened the flyout"
+                    click(widget_x, y)
+                    wait_for(card, "next click")
+                    click(20, 20)
+                    wait_for(lambda: not card(), "outside press")
+                    pill_size = compact_volume()
                 else:
-                    player.terminate()
-                    player.wait(timeout=3)
-                    wait_for(lambda: not card(), "player exit")
+                    if mode == "no hover":
+                        wait_for(card, "media keys still work with hover off")
+                        wait_for(lambda: not card(), "key feedback expired")
+                    move(widget_x, y)
+                    time.sleep(0.8)
+                    assert not card(), "hover disabled"
+                    click(widget_x, y)
+                    wait_for(card, "manual open")
+                    if mode == "click":
+                        player.terminate()
+                        player.wait(timeout=3)
+                        wait_for(lambda: not card(), "player exit")
                 assert proc.poll() is None
                 print(f"PASS Now Playing {mode}")
             finally:

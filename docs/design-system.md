@@ -226,6 +226,16 @@ and counts visible. Selection and focus leave the type unchanged.
 
 ### Menus and dialogs
 
+#### Taskbar flyouts
+
+For interactive panels hosted by sfwbar, use `BarFlyout` and
+`bar_flyout_bind` from the [taskbar patch](../packages/sfwbar/now-playing.patch).
+A press outside dismisses the panel. A press on its own trigger leaves the
+decision to the button’s single click handler. The first click opens or pins
+a preview and the second closes it, even if the pointer stays on the trigger.
+Treat the trigger and the panel as one hover area. Cancel pending timers on
+click or unmap and keep a pinned panel open across pointer movement.
+
 #### Command menu spacing
 
 **Default (A)** is the approved spacing for GTK3 application commands and

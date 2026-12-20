@@ -366,15 +366,18 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `XF86MonBrightnessUp` / `Down`, `XF86KbdBrightness*` | Display & Keyboard Backlight Controls | `[command]` → `kanso-media-key bright-*` / `kbd-bright-*` |
 | `XF86Calculator` / `WWW` / `HomePage` / `Explorer` / `Search` / `Tools` / `ScreenSaver` / `Calendar` | Hardware / `Fn` Consumer App & Utility Keys | `[command]` → `galculator`, `kanso-media-key open-*`, `thunar`, `kanso-settings`, `kanso-launcher`, `kanso-calendar`, `kanso-lock` |
 
-**Now Playing** uses the sfwbar tray and existing attached volume surface.
-The widget appears for playing or paused MPRIS players. Click for track,
-artist, player, play/pause and Mixer. Right-click the widget or speaker to
-toggle the widget, wave animation or click-only feedback. Preferences live in
-`~/.config/sfwbar/media.ini`. Click-only keeps the tray glyph still and
-suppresses playback key popups. With the widget off, Shared edge displays
-playback beside the speaker with a separate System volume meter. Mixer focuses
-a unique player stream and leaves ambiguous streams for manual selection.
-The wave indicates playback state and respects reduced motion.
+**Now Playing** has its own taskbar panel. Hover for a preview or click to
+keep it open. Right-click the widget or use the taskbar’s Now Playing submenu
+to configure visibility, animation, hover (on by default) and click-only mode.
+Click-only suppresses hover and media-key previews. Disabling the widget
+removes playback feedback without changing media shortcuts or the compact
+speaker percentage. Preferences live in `~/.config/sfwbar/media.ini`.
+
+The panel shows the track, artist, player, a playback-state wave and a round
+play/pause button. The app slider displays the highest volume of the matching
+writable PulseAudio playback streams and sets them to the chosen percentage,
+preserving channel balance. It is disabled without a match. Every system
+volume shortcut continues to use the same percentage display as the wheel.
 
 ### High-Value Fork & Customization Targets (Userland)
 These modular userland components are clean to theme, extend, or fork independently:
