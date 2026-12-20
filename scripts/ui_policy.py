@@ -136,6 +136,23 @@ def exceptions_in(src: Path, faces=None):
                 yield f"{rel} {kind} {selector}"
 
 
+def studio_index_violations(source: str, guide: str):
+    """The sidebar and --page catalog must match the guide, including scope."""
+    catalog = source.partition("const SECTIONS:")[2].partition("fn pages()")[0]
+    sections = re.findall(r'\(\s*"([^"]+)",\s*&\[([^\]]*)\]', catalog)
+    if [name for name, _ in sections] != ["Production", "Examples", "Experiments"]:
+        yield "kanso-studio: expected Production, Examples and Experiments in the sidebar"
+        return
+    page = r'\(\s*"([^"]+)",\s*"[^"]+",\s*"[^"]+",?\s*\)'
+    pages = [(key, name) for name, group in sections for key in re.findall(page, group)]
+    index = guide.partition("## Studio index")[2].partition("\n## ")[0]
+    entries = re.findall(r"^\| `([\w-]+)` \| ([^|]+) \|", index, re.M)
+    if not pages or len({key for key, _ in pages}) != len(pages):
+        yield "kanso-studio: each page needs one unique ID"
+    if pages != entries:
+        yield "kanso-studio: match page IDs, scopes and order in SECTIONS and docs/design-system.md#studio-index"
+
+
 def violations(root: Path):
     registry = root / "docs/design-system/exceptions.toml"
     try:
@@ -171,8 +188,14 @@ def violations(root: Path):
             yield f"{app}: initialize shared window focus"
         if app == "kanso-settings" and "Theme::load(" not in code:
             yield f"{app}: load canonical layers before applying the GTK wrapper exception"
-        if app == "kanso-studio" and "kanso_ui::stylesheet(" not in code:
-            yield f"{app}: embed the shared stylesheet in preview mode"
+        if app == "kanso-studio":
+            if "kanso_ui::stylesheet(" not in code:
+                yield f"{app}: embed the shared stylesheet in preview mode"
+            guide = root / "docs/design-system.md"
+            if not guide.is_file():
+                yield "kanso-studio: missing docs/design-system.md"
+            else:
+                yield from studio_index_violations(code, guide.read_text(encoding="utf-8"))
         if not re.search(r"LiveStyle::(?:install|with_frame)\(|foundation::initialize\(", code):
             if app not in {"kanso-settings", "kanso-studio"}:
                 yield f"{app}: use the shared live theme loader"

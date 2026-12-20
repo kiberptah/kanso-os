@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import lint  # noqa: E402
+import ui_policy  # noqa: E402
 
 THEME = ROOT / "configs/skel/.config/kanso"
 CRATES = ROOT / "apps/kanso-studio/crates"
@@ -45,17 +46,18 @@ class TestDesignSystem(unittest.TestCase):
     def test_every_studio_page_has_one_scope(self):
         # The sidebar catalog also supplies the CLI's accepted --page values.
         source = (STUDIO / "main.rs").read_text(encoding="utf-8")
-        catalog = source.split("const SECTIONS:", 1)[1].split("fn pages()", 1)[0]
-        page = r'\(\s*"([^"]+)",\s*"[^"]+",\s*"[^"]+",?\s*\)'
-        ids = re.findall(page, catalog)
-        self.assertIn("sound", ids)
-        entries = re.findall(r"^\| `([\w-]+)` \| (Shared|Example|Experiment) \|", RULES, re.M)
-        self.assertCountEqual([key for key, _ in entries], ids)
-        experiments = catalog.split('"Experiments"', 1)[1].split("]", 1)[0]
-        self.assertCountEqual(
-            [key for key, scope in entries if scope == "Experiment"],
-            re.findall(page, experiments),
-        )
+        check = ui_policy.studio_index_violations
+        self.assertEqual(list(check(source, RULES)), [])
+        for key, scope in (("sound", "Examples"), ("menu-reference", "Production"),
+                           ("menus", "Experiments")):
+            entry = f"| `{key}` | {scope} |"
+            self.assertIn(entry, RULES)
+            self.assertTrue(list(check(source, RULES.replace(entry, ""))))
+            wrong = "Examples" if scope == "Production" else "Production"
+            self.assertTrue(list(check(source, RULES.replace(entry, f"| `{key}` | {wrong} |"))))
+        swapped = source.replace('"buttons",', '"swap",').replace('"inputs",', '"buttons",')
+        self.assertTrue(list(check(swapped.replace('"swap",', '"inputs",'), RULES)))
+        self.assertTrue(list(check(source.replace('"inputs",', '"buttons",'), RULES)))
 
     def test_foundations_show_the_documented_colors(self):
         pages = (STUDIO / "pages.rs").read_text(encoding="utf-8")

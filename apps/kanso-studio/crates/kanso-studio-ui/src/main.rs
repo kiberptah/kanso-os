@@ -49,18 +49,7 @@ const STUDIO: &str = include_str!("studio.css");
 type Page = (&'static str, &'static str, &'static str);
 const SECTIONS: &[(&str, &[Page])] = &[
     (
-        "Examples",
-        &[
-            ("sound", "audio-volume-high-symbolic", "Sound"),
-            (
-                "examples",
-                "preferences-system-symbolic",
-                "Settings examples",
-            ),
-        ],
-    ),
-    (
-        "Foundations",
+        "Production",
         &[
             (
                 "foundations",
@@ -69,37 +58,34 @@ const SECTIONS: &[(&str, &[Page])] = &[
             ),
             ("materials", "view-grid-symbolic", "Materials"),
             ("type", "preferences-desktop-font-symbolic", "Typography"),
+            ("buttons", "input-mouse-symbolic", "Buttons"),
+            ("inputs", "input-keyboard-symbolic", "Inputs"),
+            ("menu-reference", "open-menu-symbolic", "Menus"),
+            ("selection", "edit-select-all-symbolic", "Selection"),
+            ("progress", "process-working-symbolic", "Progress"),
+            ("navigation", "go-next-symbolic", "Tabs and segments"),
+            ("scrolling", "view-list-symbolic", "Scrolling"),
+            ("floating", "view-restore-symbolic", "Floating surfaces"),
+            ("dialogs", "dialog-question-symbolic", "Dialogs"),
         ],
     ),
     (
-        "Controls",
+        "Examples",
         &[
-            ("buttons", "input-mouse-symbolic", "Buttons"),
+            ("sound", "audio-volume-high-symbolic", "Sound"),
+            (
+                "examples",
+                "preferences-system-symbolic",
+                "Settings examples",
+            ),
             ("layouts", "window-restore-symbolic", "Button layouts"),
-            ("inputs", "input-keyboard-symbolic", "Inputs"),
             (
                 "specialized",
                 "appointment-new-symbolic",
                 "Specialized inputs",
             ),
-            ("selection", "edit-select-all-symbolic", "Selection"),
-            ("progress", "process-working-symbolic", "Progress"),
-        ],
-    ),
-    (
-        "Navigation",
-        &[
-            ("navigation", "go-next-symbolic", "Tabs and segments"),
-            ("scrolling", "view-list-symbolic", "Scrolling"),
             ("content", "folder-symbolic", "Content and organization"),
             ("windows", "focus-windows-symbolic", "Window-level elements"),
-        ],
-    ),
-    (
-        "Surfaces",
-        &[
-            ("floating", "view-restore-symbolic", "Floating surfaces"),
-            ("dialogs", "dialog-question-symbolic", "Dialogs"),
             (
                 "feedback",
                 "preferences-system-notifications-symbolic",
@@ -120,7 +106,7 @@ const SECTIONS: &[(&str, &[Page])] = &[
             ("toggles", "view-pin-symbolic", "Toggle buttons"),
             ("sliders", "multimedia-equalizer-symbolic", "Sliders"),
             ("segments", "view-paged-symbolic", "Segmented controls"),
-            ("menus", "open-menu-symbolic", "Context menus"),
+            ("menus", "open-menu-symbolic", "Menu variants"),
             ("lab", "applications-development-symbolic", "CSS lab"),
         ],
     ),
@@ -430,17 +416,15 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     brand.add(&label("Kanso Studio", "kanso-subtitle"));
     sidebar.add(&brand);
     let title = label("", "kanso-page-title");
+    let scope = label("", "kanso-caption ku-muted studio-scope");
+    let mut headings = Vec::new();
     let nav = choice_list();
     let mut groups = Vec::new();
     for &(section, group) in SECTIONS {
         groups.push((nav.children().len() as i32, section));
         for &(id, symbol, name) in group {
-            let row = category::row(symbol, name);
-            nav.add(&row);
-            if id == page {
-                nav.select_row(Some(&row));
-                title.set_text(name);
-            }
+            headings.push((section, id, name));
+            nav.add(&category::row(symbol, name));
         }
     }
     sidebar_headers(&nav, groups);
@@ -462,8 +446,15 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     });
     let header = styled(row(), "studio-header");
     title.set_line_wrap(true);
-    header.pack_start(&title, true, true, 0);
+    let heading = column(0);
+    heading.add(&scope);
+    heading.add(&title);
+    header.pack_start(&heading, true, true, 0);
     header.add(&zoom());
+    let related = styled(button("", Action::Secondary), "ku-compact");
+    related.set_valign(gtk::Align::Center);
+    related.set_no_show_all(true);
+    header.add(&related);
     content.add(&header);
     content.add(&preview.error);
     let stack = gtk::Stack::new();
@@ -478,14 +469,38 @@ fn gallery(window: &gtk::Window, preview: &Rc<Preview>, page: &str) -> (gtk::Lis
     overlay.add(&layout);
     window.add(&overlay);
     let displayed = stack.clone();
+    let select = |id: &str| {
+        nav.row_at_index(pages().position(|p| p.0 == id).unwrap() as i32)
+            .unwrap()
+    };
+    let reference = select("menu-reference").downgrade();
+    let variants = select("menus").downgrade();
+    related.connect_clicked(move |_| {
+        if let (Some(reference), Some(variants)) = (reference.upgrade(), variants.upgrade()) {
+            let target = if reference.is_selected() {
+                variants
+            } else {
+                reference
+            };
+            target.grab_focus();
+            target.activate();
+        }
+    });
     nav.connect_row_selected(move |_, selected| {
         if let Some(item) = selected {
-            let (id, _, name) = pages().nth(item.index() as usize).unwrap();
+            let (section, id, name) = headings[item.index() as usize];
+            scope.set_text(section);
             title.set_text(name);
+            match id {
+                "menu-reference" => related.set_label("Compare variants"),
+                "menus" => related.set_label("View default"),
+                _ => (),
+            }
+            related.set_visible(matches!(id, "menu-reference" | "menus"));
             displayed.set_visible_child_name(id);
         }
     });
-    stack.set_visible_child_name(page);
+    nav.select_row(Some(&select(page)));
     navigation::install(window, &nav, &header, &stack, &themes);
     (nav, stack)
 }
@@ -575,7 +590,11 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 26);
+        assert_eq!(pages().count(), 27);
+        let sections: Vec<_> = SECTIONS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(sections, ["Production", "Examples", "Experiments"]);
+        assert!(SECTIONS[0].1.iter().any(|p| p.0 == "menu-reference"));
+        assert!(SECTIONS[2].1.iter().any(|p| p.0 == "menus"));
         let mut ids = std::collections::HashSet::new();
         for (page, _, _) in pages() {
             assert!(ids.insert(page), "duplicate page {page}");
@@ -958,6 +977,9 @@ mod tests {
             if id == "segments" {
                 segments::verify(&view);
             }
+            if id == "menu-reference" {
+                menus::verify_reference(&view);
+            }
             if id == "menus" {
                 menus::verify(&view);
             }
@@ -1096,8 +1118,31 @@ mod tests {
                 offset += 1;
             }
         }
+        let sound = pages().position(|p| p.0 == "sound").unwrap();
+        assert_eq!(nav.selected_row(), nav.row_at_index(sound as i32));
+        let scope = find::<gtk::Label>(window.upcast_ref())
+            .into_iter()
+            .find(|l| l.style_context().has_class("studio-scope"))
+            .unwrap();
+        assert_eq!(scope.text(), "Examples");
+        let index = pages().position(|p| p.0 == "menu-reference").unwrap();
+        nav.select_row(nav.row_at_index(index as i32).as_ref());
+        let link = find::<gtk::Button>(window.upcast_ref())
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Compare variants"))
+            .unwrap();
+        assert!(link.is_visible());
+        link.emit_clicked();
+        assert_eq!(stack.visible_child_name().as_deref(), Some("menus"));
+        assert_eq!(link.label().as_deref(), Some("View default"));
+        link.emit_clicked();
+        assert_eq!(
+            stack.visible_child_name().as_deref(),
+            Some("menu-reference")
+        );
         let first = nav.row_at_index(0).unwrap();
-        assert_eq!(nav.selected_row().as_ref(), Some(&first));
+        nav.select_row(Some(&first));
+        assert!(!link.is_visible());
         first.grab_focus();
         let pointer = configure_focus(window.upcast_ref());
         set_active(&window, true);
@@ -1119,6 +1164,11 @@ mod tests {
             }
             let start = nav.row_at_index(i as i32).unwrap().upcast::<gtk::Widget>();
             assert!(start.is_focus());
+            let section = SECTIONS
+                .iter()
+                .find(|(_, group)| group.iter().any(|p| p.0 == id))
+                .unwrap();
+            assert_eq!(scope.text(), section.0);
             assert_eq!(stack.visible_child_name().as_deref(), Some(id));
             let page = stack.visible_child().unwrap();
             let entry = press(key::Right);

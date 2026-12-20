@@ -12,7 +12,7 @@ Record a new shared decision here, update its implementation and show it in
 [Studio](../apps/kanso-studio/SPEC.md). Historical baseline notes live in the
 [Studio review log](design-system/studio-review.md).
 
-[Studio's index](#studio-index) separates shared controls, examples and
+[Studio's index](#studio-index) separates production references, examples and
 experiments. Studio is optional and uses simulated data. Its sample text,
 timers, item counts and comparison variants stay local to the gallery.
 
@@ -277,10 +277,12 @@ constructors and selector overrides against the exception registry.
 Test changes to the taskbar block on all edges in Settings and check
 attached and floating menus in Dark and Light.
 
-Studio's **App + Shell** comparison uses a short sample at A spacing.
-The actions are illustrative. A is the production reference on the
-`menus` experiment page. B–F remain local experiments, including C
-when it opens selected. To promote a design, record the approved scope
+Studio's **Production → Menus** (`menu-reference`) shows Default (A)
+in a native file popup and an inline taskbar sample alongside a Settings
+action menu and a dropdown. **Experiments → Menu variants** (`menus`)
+keeps A as its baseline. **App + Shell** uses illustrative actions at A
+spacing for the shell. B–F remain experiments, including the initially
+selected C. To promote a design, record the approved scope
 here, update the implementation and reference, and test the actual
 consumers. Existing patterns can be reused without a new design review.
 
@@ -420,38 +422,52 @@ chromatic status colors.
 
 ## Studio index
 
-Run `kanso-studio --page ID --mode dark` and repeat in Light. **Shared**
-identifies a reusable primitive or rule. **Example** shows how to combine
-rules for a task. **Experiment** keeps alternatives available for evaluation.
+Run `kanso-studio --page ID --mode dark` and repeat in Light. Each page has
+one scope, shown in the sidebar and the page header.
+
+- **Production** documents approved controls and rules for their stated uses.
+  Reuse the implementation linked in this guide. A sample represents a
+  pattern and can stand in for several apps or widgets.
+- **Examples** combine those controls into realistic tasks. Sample content,
+  timing and app-specific arrangements stay local.
+- **Experiments** compare proposals with approved references. Starting a
+  page with a variant selected does not approve it for another app.
+
+Keep this table in sidebar order. `python3 scripts/lint.py --only ui` checks
+the page IDs, scopes and order against Studio's CLI and sidebar catalog.
+Before moving a treatment into Production, record the approved uses here,
+update the shared implementation and reference, and test the affected
+consumers in both themes. Keep alternatives in Experiments.
 
 | Page ID | Scope | What to inspect |
 | --- | --- | --- |
-| `sound` | Example | [Quiet hierarchy](#layout-and-typography), current device, mute and disclosure |
-| `examples` | Example | [Retained dependent values](#fields-and-values) |
-| `foundations` | Shared | [Semantic colors](#color-and-materials) and [spacing](#layout-and-typography) |
-| `materials` | Shared | [Acrylic, elevated, recessed and attached surfaces](#color-and-materials) |
-| `type` | Shared | [Type roles](#layout-and-typography) and [category hierarchy](#category-navigation) |
-| `buttons` | Shared | [Action roles and states](#actions-and-choices) |
-| `layouts` | Example | [Staged and immediate actions](#actions-and-choices) |
-| `inputs` | Shared | [Validation](#fields-and-values), search and [dropdowns](#menus-and-dialogs) |
-| `specialized` | Example | [Editors, steppers, swatches and capture](#fields-and-values), inline calendar |
-| `selection` | Shared | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
-| `progress` | Shared | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
-| `navigation` | Shared | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
-| `scrolling` | Shared | [Minimal thumb, hit area and drag](#scrolling) |
-| `content` | Example | [Sort, loading, empty results and tag removal](#feedback-and-motion) |
-| `windows` | Example | [History](#actions-and-choices), split panes, drop targets and inactive chrome |
-| `floating` | Shared | [Light elevation and menu placement](#menus-and-dialogs). Strong elevation is a comparison. |
-| `dialogs` | Shared | [Floating modal, safe default and focus restoration](#menus-and-dialogs) |
-| `feedback` | Example | [Alerts, busy actions, notifications and Undo](#feedback-and-motion) |
-| `overlays` | Example | [Nested dismissal and focus recovery](#keyboard-and-pointer) |
-| `compare` | Experiment | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
-| `gradients` | Experiment | Roomy and earlier feathered selections are local comparisons. |
-| `toggles` | Experiment | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `sliders` | Experiment | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
-| `segments` | Experiment | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
-| `menus` | Experiment | Context menu density and structure comparisons against [Default (A)](#command-menu-spacing) for GTK3 and the taskbar (36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
-| `lab` | Experiment | Process-local CSS. Invalid edits keep the previous provider active. |
+| `foundations` | Production | [Semantic colors](#color-and-materials) and [spacing](#layout-and-typography) |
+| `materials` | Production | [Acrylic, elevated, recessed and attached surfaces](#color-and-materials) |
+| `type` | Production | [Type roles](#layout-and-typography) and [category hierarchy](#category-navigation) |
+| `buttons` | Production | [Action roles and states](#actions-and-choices) |
+| `inputs` | Production | [Validation](#fields-and-values), search and [dropdowns](#menus-and-dialogs) |
+| `menu-reference` | Production | [Default (A)](#command-menu-spacing) for GTK3 and taskbar commands, Settings actions, dropdowns and other shell treatments |
+| `selection` | Production | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
+| `progress` | Production | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
+| `navigation` | Production | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
+| `scrolling` | Production | [Minimal thumb, hit area and drag](#scrolling) |
+| `floating` | Production | [Light elevation and menu placement](#menus-and-dialogs). Strong elevation is a comparison. |
+| `dialogs` | Production | [Floating modal, safe default and focus restoration](#menus-and-dialogs) |
+| `sound` | Examples | [Quiet hierarchy](#layout-and-typography), current device, mute and disclosure |
+| `examples` | Examples | [Retained dependent values](#fields-and-values) |
+| `layouts` | Examples | [Staged and immediate actions](#actions-and-choices) |
+| `specialized` | Examples | [Editors, steppers, swatches and capture](#fields-and-values), inline calendar |
+| `content` | Examples | [Sort, loading, empty results and tag removal](#feedback-and-motion) |
+| `windows` | Examples | [History](#actions-and-choices), split panes, drop targets and inactive chrome |
+| `feedback` | Examples | [Alerts, busy actions, notifications and Undo](#feedback-and-motion) |
+| `overlays` | Examples | [Nested dismissal and focus recovery](#keyboard-and-pointer) |
+| `compare` | Experiments | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
+| `gradients` | Experiments | Roomy and earlier feathered selections are local comparisons. |
+| `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
+| `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
+| `segments` | Experiments | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
+| `menus` | Experiments | Context menu density and structure comparisons against [Default (A)](#command-menu-spacing) for GTK3 and the taskbar (36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
+| `lab` | Experiments | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review
 

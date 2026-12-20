@@ -10,6 +10,7 @@ pub fn build(id: &str, editor: &TextBuffer) -> Box {
         "toggles" => crate::toggles::page(),
         "sliders" => crate::sliders::page(),
         "segments" => crate::segments::page(),
+        "menu-reference" => crate::menus::reference(),
         "menus" => crate::menus::page(),
         "compare" => compare(),
         "foundations" => foundations(),

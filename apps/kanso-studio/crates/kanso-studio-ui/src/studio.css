@@ -3,7 +3,7 @@ window.studio.background {
     color: @kanso_fg;
 }
 .studio-mark { color: @kanso_accent_text; }
-.studio-header { padding: 22px 34px 18px; }
+.studio-header { padding: 13px 34px 10px; }
 .studio-page { padding: 4px 34px 32px; }
 .studio-content.narrow .studio-header, .studio-content.narrow .studio-page {
     padding-left: 18px;

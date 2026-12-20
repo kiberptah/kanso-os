@@ -79,7 +79,7 @@ pointer over a sample must leave it unchanged. Use Actions for live input.
 
 ## Category typography
 
-Open Foundations → Typography (`--page type`). Compare **Sound** and
+Open Production → Typography (`--page type`). Compare **Sound** and
 **Hardware & desktop** with the corresponding labels in Settings. Use the
 shared category roles for both samples. Category names use 1.2 rem bold
 and group headings use 1 rem medium in the muted foreground. Check the
@@ -88,9 +88,11 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 26 pages are grouped under Examples,
-Foundations, Controls, Navigation, Surfaces and Experiments. Use the arrow
-keys across section boundaries. Headings are never selectable or Tab stops.
+Studio opens at Examples → Sound. The 27 pages follow the
+[Studio index](../../docs/design-system.md#studio-index) in order under
+Production, Examples and Experiments. Check that the scope above the title
+matches the selected group on direct launch and after every page change.
+Use the arrow keys across section boundaries. Headings are never selectable or Tab stops.
 The page IDs for Colors and spacing and Tabs and segments remain
 `foundations` and `navigation`. Check direct launch with `--page`.
 
@@ -251,7 +253,7 @@ menu styling in Settings examples, Button layouts and Materials.
 
 ## Selection indicators
 
-At 1280 × 720, open Controls → Selection. Verify that Alerts and Playback
+At 1280 × 720, open Production → Selection. Verify that Alerts and Playback
 use B · Extruded, alongside Switches and above the flat Single selection list.
 Down from Repeat alerts moves to the list even though Alerts has more rows.
 For the three independent samples, open Experiments → Compare and expand
@@ -512,14 +514,24 @@ each treatment directly beside real `Cancel` (`Secondary`) and `Apply`
 (`Primary`) buttons, a compact two-way switcher, a disabled segment and an
 icon-only header switcher.
 
+## Production menus
+
+Open Production → Menus (`--page menu-reference`) in both themes. Verify that
+the taskbar sample and **Open file menu** use Default (A), including the
+Open With submenu. Activate Pin to taskbar, toggle Show Hidden Files and
+choose Wallpaper under **Jump to**. Only the preview should respond.
+Change the taskbar edge dropdown and confirm it keeps the selected value.
+Use **Compare variants** and **View default** to move between the two pages.
+Check that the sidebar selection, keyboard focus and heading follow the link.
+
 ## Context menus experiment
 
 Open `kanso-studio --page menus` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. Compare `A · Current` (36 px row pitch, current GTK3
+and 150% text size. Compare `A · Default` (36 px row pitch, current GTK3
 overlay) side by side with tighter rhythms (`B · Balanced` 30 px, `C · Snug`
-26 px default, `D · Classic` 24 px matching previous `adw-gtk3` density),
+26 px, initially selected for comparison, `D · Classic` 24 px matching previous `adw-gtk3` density),
 full-bleed bands (`E · Edge-to-edge` 26 px) and a Thunar-focused top
-quick-action strip (`F · Quick bar`). Toggle `vs Current` and `App + Shell`
-to evaluate a compact file-manager menu next to Kanso's short shell menu, and
+quick-action strip (`F · Quick bar`). Toggle `vs Default` and `App + Shell`
+to evaluate a compact file-manager menu next to an illustrative shell menu at A spacing, and
 click **Open popup** or right-click the stage to test each variant as a real
 Wayfire-blurred `GtkMenu` with a cascading `Open With` submenu.

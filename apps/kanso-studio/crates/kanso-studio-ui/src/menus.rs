@@ -1,7 +1,9 @@
 //! Context menu density and structure experiments comparing current GTK3 (A)
 //! against tighter rhythms (B–D), full-bleed rows (E) and a Thunar quick bar (F).
+mod reference;
 use gtk::{gdk, glib, prelude::*};
 use kanso_ui::{Action::*, *};
+pub use reference::*;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -9,7 +11,7 @@ use std::{
 
 type RefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
-const DEFAULT_VARIANT: usize = 2; // C · Snug
+const INITIAL_EXPERIMENT: usize = 2; // C · Snug
 
 #[derive(Clone, Copy)]
 struct Variant {
@@ -25,7 +27,7 @@ struct Variant {
 const VARIANTS: [Variant; 6] = [
     Variant {
         code: "A",
-        name: "A · Current",
+        name: "A · Default",
         pitch: "36 px",
         delta: "baseline",
         summary: "6 px frame · 10 / 8 px radii · 1 px row gap (current GTK3)",
@@ -610,15 +612,15 @@ fn replace_child(host: &gtk::Box, child: &impl IsA<gtk::Widget>) {
 pub fn page() -> gtk::Box {
     let page = column(10);
     page.add(&supporting(
-        "Compare compact GTK3 / Thunar context menus against A · Current (36 px). Switch A–F or compare App + Shell tiers side by side.",
+        "Compare B–F with Default (A), the approved 36 px spacing for GTK3 and taskbar menus.",
     ));
 
     let preview = styled(column(10), "ku-panel menus-preview");
 
-    // Control row 1: variant picker (A–F) and layout mode (vs Current | App + Shell).
+    // Control row 1: variant picker (A–F) and layout mode (vs Default | App + Shell).
     let controls = row();
     let codes: Vec<&str> = VARIANTS.iter().map(|v| v.code).collect();
-    let variant_picker = Segmented::new(&codes, DEFAULT_VARIANT).compact();
+    let variant_picker = Segmented::new(&codes, INITIAL_EXPERIMENT).compact();
     variant_picker
         .widget()
         .style_context()
@@ -626,7 +628,7 @@ pub fn page() -> gtk::Box {
     variant_picker.widget().set_valign(gtk::Align::Center);
     controls.pack_start(variant_picker.widget(), false, false, 0);
 
-    let mode_picker = Segmented::new(&["vs Current", "App + Shell"], 0).compact();
+    let mode_picker = Segmented::new(&["vs Default", "App + Shell"], 0).compact();
     mode_picker
         .widget()
         .style_context()
@@ -696,8 +698,8 @@ pub fn page() -> gtk::Box {
     status.set_line_wrap(true);
     preview.add(&status);
 
-    let selected_variant = Rc::new(Cell::new(DEFAULT_VARIANT));
-    let selected_mode = Rc::new(Cell::new(0usize)); // 0 = vs Current, 1 = App + Shell
+    let selected_variant = Rc::new(Cell::new(INITIAL_EXPERIMENT));
+    let selected_mode = Rc::new(Cell::new(0usize)); // 0 = vs Default, 1 = App + Shell
     let show_hidden = Rc::new(Cell::new(true));
     let active_popup: Rc<RefCell<Option<gtk::Menu>>> = Rc::new(RefCell::new(None));
 
@@ -740,8 +742,8 @@ pub fn page() -> gtk::Box {
                     &build_inline_card(v, false, &show_hidden, &status, &refresh),
                 );
 
-                right_title.set_text("Shell · Current");
-                right_metric.set_text("36 px · short");
+                right_title.set_text("Shell sample");
+                right_metric.set_text("A · 36 px");
                 replace_child(
                     &right_slot,
                     &build_inline_card(VARIANTS[0], true, &show_hidden, &status, &refresh),
@@ -868,7 +870,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
         .find(|b| b.style_context().has_class("menus-col-left"))
         .expect("left comparison column must exist");
 
-    // Default starts on C · Snug vs A · Current baseline.
+    // The experiment starts on C · Snug vs A · Default baseline.
     let card_in = |col: &gtk::Box| {
         crate::find::<gtk::Box>(col.upcast_ref())
             .into_iter()
@@ -878,9 +880,9 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(card_in(left_col).style_context().has_class("menu-current"));
     assert!(card_in(right_col)
         .style_context()
-        .has_class(VARIANTS[DEFAULT_VARIANT].class));
+        .has_class(VARIANTS[INITIAL_EXPERIMENT].class));
 
-    // Verify all 6 variants apply cleanly and compact variants are shorter than A · Current.
+    // Verify all 6 variants apply cleanly and compact variants are shorter than A · Default.
     let mut heights = Vec::new();
     for v in VARIANTS {
         pick_variant(v.code);
@@ -920,7 +922,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     );
 
     // Toggle Show Hidden Files and verify both baseline & candidate reflect the state.
-    pick_variant(VARIANTS[DEFAULT_VARIANT].code);
+    pick_variant(VARIANTS[INITIAL_EXPERIMENT].code);
     let check_buttons: Vec<_> = crate::find::<gtk::Button>(right_col.upcast_ref())
         .into_iter()
         .filter(|b| {
@@ -944,7 +946,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     mode_radios[1].set_active(true);
     assert!(card_in(left_col)
         .style_context()
-        .has_class(VARIANTS[DEFAULT_VARIANT].class));
+        .has_class(VARIANTS[INITIAL_EXPERIMENT].class));
     assert!(card_in(right_col).style_context().has_class("menu-current"));
     let shell_labels: Vec<String> = crate::find::<gtk::Label>(right_col.upcast_ref())
         .into_iter()
@@ -965,5 +967,5 @@ pub fn verify(view: &gtk::ScrolledWindow) {
 
     // Restore defaults before exiting.
     mode_radios[0].set_active(true);
-    pick_variant(VARIANTS[DEFAULT_VARIANT].code);
+    pick_variant(VARIANTS[INITIAL_EXPERIMENT].code);
 }
