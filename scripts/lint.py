@@ -1514,14 +1514,61 @@ def default_menu_violations(root: Path):
                 yield f"{rel}: {selector} overrides Default (A) command spacing"
 
 
+def taskbar_flyout_violations(root: Path):
+    """New sfwbar panels inherit one trigger, layer role and animator."""
+    package = root / "packages/sfwbar"
+    controller = package / "taskbar-flyout.patch"
+    if not controller.is_file():
+        yield f"{controller.name}: missing shared taskbar flyout controller"
+    # Existing specialized surfaces own their layer windows. Limit the
+    # allowance to their current counts so another panel cannot slip in.
+    standalone = {
+        "bar-menu-drag-resize.patch": 1,
+        "bar-tooltips.patch": 1,
+        "taskbar-overflow.patch": 2,
+        "volume-scroll-osd.patch": 1,
+        "window-previews.patch": 1,
+        controller.name: 2,  # panel and input backdrop
+    }
+    for path in sorted(package.glob("*.patch")):
+        source = "\n".join(line[1:] for line in path.read_text(encoding="utf-8").splitlines()
+                           if line.startswith("+") and not line.startswith("+++"))
+        if len(re.findall(r"\bgtk_layer_init_for_window\s*\(", source)) > standalone.get(path.name, 0):
+            yield f"{path.name}: use bar_flyout_new and bar_flyout_bind for new taskbar panels"
+        if path == controller:
+            for token in ('"kanso-extruded-flyout"', 'bar_flyout_capture(target, button)',
+                          '"clicked", G_CALLBACK(toggle)', 'kanso_extrude_anim_open(',
+                          'kanso_extrude_anim_close(', '"gtk-enable-animations"'):
+                if token not in source:
+                    yield f"{path.name}: shared taskbar behavior is missing {token}"
+        elif re.search(r"\bbar_flyout_(?:new|bind)\s*\(", source):
+            if not re.search(r"\bbar_flyout_bind\s*\(", source):
+                yield f"{path.name}: bind the trigger through bar_flyout_bind"
+            # Inner controls (e.g. Play/Pause) have their own clicked signals.
+            # Only guard the trigger in the function that binds it.
+            for block in re.split(r"(?m)^}", source):
+                for trigger in re.findall(r"bar_flyout_bind\s*\([^,]+,\s*(\w+)\s*\)", block):
+                    handler = (rf'g_signal_connect(?:_after|_swapped)?\s*\(\s*{trigger}\s*,'
+                               r'\s*"(clicked|button-release-event)"')
+                    if re.search(handler, block):
+                        yield f"{path.name}: bar_flyout_bind already owns clicks on {trigger}"
+
+    config = configparser.ConfigParser(interpolation=None, strict=False)
+    config.read(root / "configs/skel/.config/wayfire.ini", encoding="utf-8")
+    fade = config.get("animate", "fade_enabled_for", fallback="")
+    if '!(app_id is "kanso-extruded-flyout")' not in fade:
+        yield "wayfire.ini: exclude taskbar flyouts from compositor fades"
+
+
 def check_ui(res: LintResult, _strict: bool) -> None:
     from ui_policy import violations
 
     items = list(violations(REPO_ROOT)) + list(default_menu_violations(REPO_ROOT))
+    items.extend(taskbar_flyout_violations(REPO_ROOT))
     for item in items:
         res.error(item)
     if not items:
-        res.ok("Shared GTK foundation, Default (A) menus, component usage and documented exceptions verified")
+        res.ok("Shared GTK foundation, Default (A) menus, taskbar flyouts, components and exceptions verified")
 
 
 def check_wayfire_ipc(res: LintResult, _strict: bool) -> None:

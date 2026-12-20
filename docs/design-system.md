@@ -228,13 +228,27 @@ and counts visible. Selection and focus leave the type unchanged.
 
 #### Taskbar flyouts
 
-For interactive panels hosted by sfwbar, use `BarFlyout` and
-`bar_flyout_bind` from the [taskbar patch](../packages/sfwbar/now-playing.patch).
-A press outside dismisses the panel. A press on its own trigger leaves the
-decision to the button’s single click handler. The first click opens or pins
-a preview and the second closes it, even if the pointer stays on the trigger.
-Treat the trigger and the panel as one hover area. Cancel pending timers on
-click or unmap and keep a pinned panel open across pointer movement.
+Build interactive sfwbar panels with the [shared flyout controller](../packages/sfwbar/taskbar-flyout.patch).
+Call `bar_flyout_new` once with the panel builder and hover preference, then
+`bar_flyout_bind` for each taskbar button. Widgets own content and commands.
+The controller owns the layer window, attached styling, input and motion.
+
+- **Click** once to open or pin a preview, again to close. The taskbar
+  dismisses outside presses and leaves the trigger to its single click
+  handler. Keep the panel closed until a new click or pointer entry.
+- **Hover** treats the trigger and panel as one area. Cancel pending timers
+  on click or unmap. A pinned panel stays open across pointer movement.
+- **Motion** slides the intact panel perpendicular to the current taskbar
+  edge. Use the [shared animator](../packages/sfwbar/extruded-surfaces.patch)
+  for opening and closing. Release input on dismissal, keep the seam joined
+  until the final frame, and reverse from the current position if reopened.
+  Snap immediately when GTK animations are disabled.
+
+All these panels use `kanso-extruded-flyout`. [Wayfire](../configs/skel/.config/wayfire.ini)
+excludes that role from overlay fades. Run `python3 scripts/lint.py --only ui`
+to check ownership, trigger bindings and compositor rules. The [isolated
+playback test](../scripts/tests/test_sfwbar_media.py) checks the slide frame,
+rapid reopening, reduced motion and click behavior.
 
 #### Command menu spacing
 

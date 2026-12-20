@@ -79,6 +79,24 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertIn("close_top_view", proc.stdout)
         self.assertEqual(list(self.config.glob(".wayfire.ini.*")), [])
 
+    def test_flyout_motion_migrates_default_once_and_preserves_custom_filters(self) -> None:
+        skel = SKEL_WAYFIRE.read_bytes()
+        old = skel.replace(b' & !(app_id is "kanso-extruded-flyout")', b'')
+        self.assertNotEqual(old, skel)
+        self.ini.write_bytes(old)
+        self.assertIn("fade_enabled_for", self._run("--dry-run").stdout)
+        self.assertEqual(self.ini.read_bytes(), old)
+        self._run()
+        self.assertEqual(self.ini.read_bytes(), skel)
+        self.ini.write_bytes(old)
+        self._run()
+        self.assertEqual(self.ini.read_bytes(), old)
+        (self.marker.parent / "wayfire-taskbar-flyouts.done").unlink()
+        custom = old.replace(b'type equals "overlay"', b'type equals "panel"')
+        self.ini.write_bytes(custom)
+        self._run()
+        self.assertEqual(self.ini.read_bytes(), custom)
+
     def test_custom_values_are_left_untouched(self) -> None:
         original = (
             b"[core]\nplugins = command\nclose_top_view = <super> KEY_W\n\n"

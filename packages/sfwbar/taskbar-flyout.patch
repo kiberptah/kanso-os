@@ -1,0 +1,427 @@
+--- a/meson.build
++++ b/meson.build
+@@ -95,6 +95,7 @@
+     'src/gui/barmenu.c',
+     'src/gui/bartooltip.c',
+     'src/gui/barvolumeosd.c',
++    'src/gui/barflyout.c',
+     'src/gui/barworkspaces.c',
+     'src/gui/basewidget.c',
+     'src/gui/button.c',
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -16,6 +16,7 @@
+ #include "trigger.h"
+ #include "gui/css.h"
+ #include "gui/bar.h"
++#include "gui/barflyout.h"
+ #include "gui/barmenu.h"
+ #include "gui/bartooltip.h"
+ #include "gui/barvolumeosd.h"
+@@ -812,6 +813,7 @@
+       priv->outline_gap_start == start && priv->outline_gap_end == end)
+     return;
+
++  bar_flyout_other_surface(self, owner);
+   if(owner && owner != bar_volume_osd_get_window())
+     bar_volume_osd_hide_for_bar(self);
+   if(owner && owner != bartooltip_get_window())
+@@ -5433,6 +5435,8 @@
+   target = ev ? gtk_get_event_widget((GdkEvent *)ev) : NULL;
+   button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+
++  bar_flyout_capture(target, button);
++
+   /* Dismiss any lingering window preview when clicking non-taskbar bar targets. */
+   if((button == 1 || button == 2) && !bar_is_taskbar_item_target(self, target))
+     winpreview_hide_now();
+@@ -5684,8 +5688,6 @@
+   G_OBJECT_CLASS(kclass)->set_property = bar_set_property;
+
+   g_unix_signal_add(SIGUSR2, (GSourceFunc)bar_visibility_toggle_all, NULL);
+-  g_object_set(G_OBJECT(gtk_settings_get_default()), "gtk-enable-animations",
+-        TRUE, NULL);
+
+   g_object_class_install_property(G_OBJECT_CLASS(kclass), BAR_LAYER,
+       g_param_spec_enum("layer", "layer", "sfwbar_config",
+--- /dev/null
++++ b/src/gui/barflyout.c
+@@ -0,0 +1,362 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#include <gtk-layer-shell.h>
++#include "gui/bar.h"
++#include "gui/barflyout.h"
++#include "gui/css.h"
++#include "gui/extrude.h"
++
++struct _BarFlyout {
++  GtkWidget *(*build)(void);
++  const gboolean *hover;
++  GtkWidget *window, *anchor, *pending, *host;
++  KansoExtrudeSeam seam;
++  guint opening, closing;
++  gboolean pinned, inside;
++};
++
++static BarFlyout *active;
++static GtkWidget *backdrop;
++
++static gboolean clear_backdrop ( GtkWidget *win, cairo_t *cr, gpointer data )
++{
++  cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
++  cairo_paint(cr);
++  return TRUE;
++}
++
++static gboolean outside_press ( GtkWidget *win, GdkEventButton *event, gpointer data )
++{
++  if(active)
++    bar_flyout_close(active);
++  return TRUE;
++}
++
++static GtkLayerShellEdge layer_side ( gint edge )
++{
++  return edge == GTK_POS_LEFT ? GTK_LAYER_SHELL_EDGE_LEFT :
++      edge == GTK_POS_RIGHT ? GTK_LAYER_SHELL_EDGE_RIGHT :
++      edge == GTK_POS_TOP ? GTK_LAYER_SHELL_EDGE_TOP : GTK_LAYER_SHELL_EDGE_BOTTOM;
++}
++
++/* Share the taskbar's transparent backdrop role. Stay below the panel and
++ * leave the entire taskbar exposed, including the button that toggles it. */
++static void show_backdrop ( GtkWindow *panel )
++{
++  if(!backdrop)
++  {
++    backdrop = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++    gtk_widget_set_app_paintable(backdrop, TRUE);
++    gtk_window_set_decorated(GTK_WINDOW(backdrop), FALSE);
++    gtk_window_set_accept_focus(GTK_WINDOW(backdrop), FALSE);
++    g_object_set_data(G_OBJECT(backdrop), "kanso-manual-visibility", GINT_TO_POINTER(1));
++    GdkVisual *visual = gdk_screen_get_rgba_visual(gtk_widget_get_screen(backdrop));
++    if(visual)
++      gtk_widget_set_visual(backdrop, visual);
++    gtk_layer_init_for_window(GTK_WINDOW(backdrop));
++    gtk_layer_set_namespace(GTK_WINDOW(backdrop), "kanso-overflow-backdrop");
++    gtk_layer_set_layer(GTK_WINDOW(backdrop), GTK_LAYER_SHELL_LAYER_TOP);
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(backdrop), -1);
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(backdrop), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++    gtk_widget_add_events(backdrop, GDK_BUTTON_PRESS_MASK);
++    g_signal_connect(backdrop, "draw", G_CALLBACK(clear_backdrop), NULL);
++    g_signal_connect(backdrop, "button-press-event", G_CALLBACK(outside_press), NULL);
++  }
++  GtkWindow *win = GTK_WINDOW(backdrop);
++  gtk_layer_set_monitor(win, gtk_layer_get_monitor(panel));
++  gint edge = bar_get_edge(gtk_widget_get_ancestor(active->anchor, BAR_TYPE));
++  for(gint i=0; i<GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; i++)
++  {
++    gtk_layer_set_anchor(win, i, TRUE);
++    gtk_layer_set_margin(win, i, i == layer_side(edge) ? gtk_layer_get_margin(panel, i) : 0);
++  }
++  gtk_widget_show(backdrop);
++}
++
++static void cancel_open ( BarFlyout *f )
++{
++  g_clear_handle_id(&f->opening, g_source_remove);
++  f->pending = NULL;
++}
++
++/* Keep the border joined until the last frame. A new owner can take
++ * the gap during retraction, and the host can disappear with its output. */
++static void release_gap ( BarFlyout *f )
++{
++  if(f->host)
++  {
++    bar_clear_outline_gap(f->host, f->window);
++    g_clear_weak_pointer(&f->host);
++  }
++}
++
++static gboolean animations_enabled ( GtkWidget *win )
++{
++  gboolean enabled = FALSE;
++  g_object_get(gtk_widget_get_settings(win), "gtk-enable-animations", &enabled, NULL);
++  return enabled;
++}
++
++static void retracted ( GtkWidget *win, gboolean opened, gpointer data )
++{
++  BarFlyout *f = data;
++  if(!opened && !f->anchor)
++  {
++    release_gap(f);
++    gtk_widget_hide(win);
++  }
++}
++
++void bar_flyout_close ( BarFlyout *f )
++{
++  cancel_open(f);
++  g_clear_handle_id(&f->closing, g_source_remove);
++  if(!f->anchor)
++    return;
++  css_set_active_source(f->anchor, CSS_ACTIVE_SRC_POPUP, FALSE);
++  f->anchor = NULL;
++  f->inside = f->pinned = FALSE;
++  active = NULL;
++  if(backdrop)
++    gtk_widget_hide(backdrop);
++
++  /* Release input immediately. Only the drawing survives until retracted().
++   * A click during the slide reverses the animator from its current frame. */
++  if(gtk_widget_get_mapped(f->window) && animations_enabled(f->window))
++  {
++    cairo_region_t *empty = cairo_region_create();
++    gtk_widget_input_shape_combine_region(f->window, empty);
++    cairo_region_destroy(empty);
++    kanso_extrude_anim_close(f->window, f->seam, retracted, f);
++  }
++  else
++    retracted(f->window, FALSE, f);
++}
++
++void bar_flyout_capture ( GtkWidget *target, guint button )
++{
++  if(!active)
++    return;
++  GtkWidget *anchor = active->anchor;
++  if(button == 1 && target &&
++      (target == anchor || gtk_widget_is_ancestor(target, anchor)))
++  {
++    g_clear_handle_id(&active->closing, g_source_remove);
++    return;
++  }
++  bar_flyout_close(active);
++}
++
++void bar_flyout_other_surface ( GtkWidget *bar, GtkWidget *owner )
++{
++  if(active && active->window != owner &&
++      gtk_widget_get_ancestor(active->anchor, BAR_TYPE) == bar)
++    bar_flyout_close(active);
++}
++
++static gboolean dismiss ( gpointer data )
++{
++  BarFlyout *f = data;
++  f->closing = 0;
++  bar_flyout_close(f);
++  return G_SOURCE_REMOVE;
++}
++
++static void close_later ( BarFlyout *f, guint delay )
++{
++  g_clear_handle_id(&f->closing, g_source_remove);
++  if(!f->pinned && !f->inside)
++    f->closing = g_timeout_add(delay, dismiss, f);
++}
++
++static gboolean panel_crossing ( GtkWidget *widget, GdkEventCrossing *event,
++    BarFlyout *f )
++{
++  if(f->anchor && event->detail != GDK_NOTIFY_INFERIOR &&
++      event->mode == GDK_CROSSING_NORMAL)
++  {
++    f->inside = event->type == GDK_ENTER_NOTIFY;
++    close_later(f, 250);
++  }
++  return FALSE;
++}
++
++static void build ( BarFlyout *f )
++{
++  GtkWidget *panel = f->build();
++  GtkWidget *win = f->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++  g_object_set_data(G_OBJECT(win), "kanso-manual-visibility", GINT_TO_POINTER(1));
++  GdkVisual *visual = gdk_screen_get_rgba_visual(gtk_widget_get_screen(win));
++  if(visual)
++    gtk_widget_set_visual(win, visual);
++  gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
++  gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
++  gtk_window_set_accept_focus(GTK_WINDOW(win), FALSE);
++  gtk_layer_init_for_window(GTK_WINDOW(win));
++  gtk_layer_set_namespace(GTK_WINDOW(win), "kanso-extruded-flyout");
++  gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++  gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
++  gtk_layer_set_keyboard_mode(GTK_WINDOW(win), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++  gtk_container_add(GTK_CONTAINER(win), panel);
++  gtk_widget_show_all(panel);
++  gtk_widget_add_events(win, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  g_signal_connect(win, "enter-notify-event", G_CALLBACK(panel_crossing), f);
++  g_signal_connect(win, "leave-notify-event", G_CALLBACK(panel_crossing), f);
++  /* Translate the whole panel together, without a separate content fade. */
++  kanso_extrude_anim_attach(win);
++}
++
++static void position ( BarFlyout *f, GtkWidget *bar )
++{
++  GtkWindow *win = GTK_WINDOW(f->window);
++  GtkWindow *host = GTK_WINDOW(bar);
++  GtkWidget *panel = gtk_bin_get_child(GTK_BIN(win));
++  gint edge = bar_get_edge(bar);
++  gboolean vertical = edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT;
++  GtkLayerShellEdge side = layer_side(edge);
++  GtkLayerShellEdge along = vertical ? GTK_LAYER_SHELL_EDGE_TOP : GTK_LAYER_SHELL_EDGE_LEFT;
++  GdkMonitor *monitor = gtk_layer_get_monitor(host);
++  if(!monitor)
++    monitor = gdk_display_get_monitor_at_window(gtk_widget_get_display(bar),
++        gtk_widget_get_window(bar));
++  GdkRectangle bounds;
++  gdk_monitor_get_geometry(monitor, &bounds);
++  f->seam = kanso_extrude_seam_from_pos(edge);
++  kanso_extrude_apply_classes(panel, f->window, f->seam,
++      TRUE, FALSE, FALSE);
++  css_widget_cascade(panel, NULL);
++  GtkRequisition size;
++  gtk_widget_get_preferred_size(panel, &size, NULL);
++  gint x = 0, y = 0;
++  gtk_widget_translate_coordinates(f->anchor, bar, 0, 0, &x, &y);
++  gint length = vertical ? gtk_widget_get_allocated_height(bar) : gtk_widget_get_allocated_width(bar);
++  gint depth = vertical ? gtk_widget_get_allocated_width(bar) : gtk_widget_get_allocated_height(bar);
++  gint center = vertical ? y + gtk_widget_get_allocated_height(f->anchor)/2 :
++      x + gtk_widget_get_allocated_width(f->anchor)/2;
++  gint screen = vertical ? bounds.height : bounds.width;
++  gint span = vertical ? size.height : size.width;
++  gint offset = gtk_layer_get_anchor(host, along) ? gtk_layer_get_margin(host, along) :
++      (screen - length)/2;
++  gint start = CLAMP(center - span/2, 0, MAX(0, length - span));
++  gtk_layer_set_monitor(win, monitor);
++  for(gint i=0; i<GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; i++)
++  {
++    gtk_layer_set_anchor(win, i, i == side || i == along);
++    gtk_layer_set_margin(win, i, i == side ? depth + gtk_layer_get_margin(host, side) :
++        i == along ? MAX(0, offset + start) : 0);
++  }
++  bar_set_outline_gap(bar, f->window, start, start+span);
++}
++
++static void present ( BarFlyout *f, GtkWidget *button, gboolean pin, gboolean hover )
++{
++  GtkWidget *bar = gtk_widget_get_ancestor(button, BAR_TYPE);
++  if(!bar || !gtk_widget_get_mapped(button) || bar_is_busy(bar) ||
++      (!pin && bar_has_foreign_outline_gap(bar, f->window)) ||
++      gtk_grab_get_current() || (hover && active && active->pinned))
++    return;
++  if(active && (active != f || f->anchor != button))
++    bar_flyout_close(active);
++  cancel_open(f);
++  if(!f->window)
++    build(f);
++  if(!f->anchor)
++  {
++    if(f->host != bar)
++    {
++      release_gap(f);
++      g_set_weak_pointer(&f->host, bar);
++    }
++    f->anchor = button;
++    active = f;
++    position(f, bar);
++    css_set_active_source(button, CSS_ACTIVE_SRC_POPUP, TRUE);
++    gtk_widget_input_shape_combine_region(f->window, NULL);
++    if(animations_enabled(f->window))
++      kanso_extrude_anim_open(f->window, f->seam, NULL, NULL);
++    else
++      kanso_extrude_anim_cancel(f->window);
++    gtk_widget_show(f->window);
++  }
++  if(pin && !f->pinned)
++    show_backdrop(GTK_WINDOW(f->window));
++  f->pinned |= pin;
++  g_clear_handle_id(&f->closing, g_source_remove);
++  if(!hover && !(gtk_widget_get_state_flags(button) & GTK_STATE_FLAG_PRELIGHT))
++    close_later(f, 1600);
++}
++
++void bar_flyout_notify ( BarFlyout *f, GtkWidget *button )
++{
++  present(f, button, FALSE, FALSE);
++}
++
++static gboolean hover_open ( gpointer data )
++{
++  BarFlyout *f = data;
++  GtkWidget *button = f->pending;
++  f->opening = 0;
++  f->pending = NULL;
++  if(*f->hover && button)
++    present(f, button, FALSE, TRUE);
++  return G_SOURCE_REMOVE;
++}
++
++static gboolean crossing ( GtkWidget *button, GdkEventCrossing *event, BarFlyout *f )
++{
++  if(event->mode != GDK_CROSSING_NORMAL || event->detail == GDK_NOTIFY_INFERIOR)
++    return FALSE;
++  if(event->type == GDK_ENTER_NOTIFY)
++  {
++    cancel_open(f);
++    if(f->anchor == button)
++      g_clear_handle_id(&f->closing, g_source_remove);
++    else if(*f->hover && !f->pinned && !(event->state & GDK_BUTTON1_MASK))
++    {
++      f->pending = button;
++      f->opening = g_timeout_add(KANSO_BAR_HOVER_DELAY_MS, hover_open, f);
++    }
++  }
++  else
++  {
++    if(f->pending == button)
++      cancel_open(f);
++    if(f->anchor == button)
++      close_later(f, 250);
++  }
++  return FALSE;
++}
++
++static void toggle ( GtkWidget *button, BarFlyout *f )
++{
++  cancel_open(f);
++  if(f->anchor == button && f->pinned)
++    bar_flyout_close(f);
++  else
++    present(f, button, TRUE, FALSE);
++}
++
++static void unmapped ( GtkWidget *button, BarFlyout *f )
++{
++  if(f->pending == button)
++    cancel_open(f);
++  if(f->anchor == button)
++    bar_flyout_close(f);
++}
++
++/* One process-lifetime controller per widget, shared by all tray mirrors. */
++BarFlyout *bar_flyout_new ( GtkWidget *(*build)(void), const gboolean *hover )
++{
++  BarFlyout *f = g_new0(BarFlyout, 1);
++  f->build = build;
++  f->hover = hover;
++  return f;
++}
++
++void bar_flyout_bind ( BarFlyout *f, GtkWidget *button )
++{
++  g_signal_connect(button, "clicked", G_CALLBACK(toggle), f);
++  g_signal_connect(button, "enter-notify-event", G_CALLBACK(crossing), f);
++  g_signal_connect(button, "leave-notify-event", G_CALLBACK(crossing), f);
++  g_signal_connect(button, "unmap", G_CALLBACK(unmapped), f);
++  g_signal_connect(button, "destroy", G_CALLBACK(unmapped), f);
++}
+--- /dev/null
++++ b/src/gui/barflyout.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#pragma once
++#include <gtk/gtk.h>
++
++/* One shared flyout per widget type, with a trigger on each monitor.
++ * The capture phase only dismisses outsiders. GtkButton::clicked owns toggle. */
++typedef struct _BarFlyout BarFlyout;
++BarFlyout *bar_flyout_new ( GtkWidget *(*build)(void), const gboolean *hover );
++void bar_flyout_bind ( BarFlyout *flyout, GtkWidget *button );
++void bar_flyout_notify ( BarFlyout *flyout, GtkWidget *button );
++void bar_flyout_close ( BarFlyout *flyout );
++void bar_flyout_capture ( GtkWidget *target, guint button );
++void bar_flyout_other_surface ( GtkWidget *bar, GtkWidget *owner );

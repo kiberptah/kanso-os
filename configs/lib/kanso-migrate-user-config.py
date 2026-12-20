@@ -48,6 +48,9 @@ Migrations:
     once so existing users get Kanso's colored Papirus sidebar icons without
     overriding any later manual opt-in back to monochrome.
 
+  wayfire-taskbar-flyouts (kanso-desktop-config 0.1.0-233):
+    Leave animation of attached taskbar flyouts to sfwbar.
+
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
 """
@@ -69,6 +72,7 @@ MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
+MIGRATION_FLYOUTS = "wayfire-taskbar-flyouts"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
 MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
 MIGRATION_THUNAR_COLOR_SIDEPANE = "thunar-colored-sidepane"
@@ -269,6 +273,24 @@ def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
                 changes.append(f"[core] close_top_view: {OLD_CLOSE_TOP_VIEW} -> {NEW_CLOSE_TOP_VIEW}")
 
     return ini.data(), changes
+
+
+def migrate_wayfire_flyouts(data: bytes) -> tuple[bytes, list[str]]:
+    """Extend the shipped fade filter only. Keep custom compositor rules intact."""
+    ini = _IniLines(data)
+    entry = ini.find("animate", "fade_enabled_for")
+    if entry:
+        idx, match = entry
+        value = match.group("value")
+        # The default was shipped both as separate exclusions and with the
+        # tooltip, overflow and backdrop exclusions grouped together.
+        if hashlib.sha256(value).hexdigest() in {
+            "a3625e925a0bf739330c9a0f27416f5b13629f95d5c21187c67fbf3f5e758ab1",
+            "9c0f6911ab5b1a22d056f94e1d71570787698836369445f92e5bf63a9db9d12d",
+        }:
+            ini.set_value(idx, match, value.decode() + ' & !(app_id is "kanso-extruded-flyout")')
+            return ini.data(), ["[animate] fade_enabled_for excludes taskbar flyouts"]
+    return data, []
 
 
 def migrate_wayfire_media_keys(data: bytes) -> tuple[bytes, list[str]]:
@@ -1062,10 +1084,13 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_thunar_templates_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_thunar_colored_sidepane_migration(config_home, home_dir, state_dir, dry_run, quiet)
 
-    media_marker = state_dir / f"{MIGRATION_MEDIA_KEYS}.done"
-    if not media_marker.exists() and wayfire_ini.is_file():
+    for name, migrate in ((MIGRATION_MEDIA_KEYS, migrate_wayfire_media_keys),
+                          (MIGRATION_FLYOUTS, migrate_wayfire_flyouts)):
+        marker = state_dir / f"{name}.done"
+        if marker.exists() or not wayfire_ini.is_file():
+            continue
         data = wayfire_ini.read_bytes()
-        new_data, changes = migrate_wayfire_media_keys(data)
+        new_data, changes = migrate(data)
         if dry_run:
             for change in changes:
                 print(f"[DRY-RUN] {wayfire_ini}: {change}")
@@ -1076,7 +1101,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
                     for change in changes:
                         print(f"kanso-migrate-user-config: {wayfire_ini}: {change}")
             state_dir.mkdir(parents=True, exist_ok=True)
-            media_marker.write_text("1\n", encoding="utf-8")
+            marker.write_text("1\n", encoding="utf-8")
     return 0
 
 

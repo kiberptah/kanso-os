@@ -66,7 +66,7 @@ def exercise(binary, runtime, display, control, path):
                      if v["app-id"] == name and v["mapped"] and v["geometry"]["width"] > 0), None)
 
     def card():
-        return view("sfwbar-now-playing")
+        return view("kanso-extruded-flyout")
 
     def volume():
         return view("sfwbar-volume-osd")
@@ -78,6 +78,26 @@ def exercise(binary, runtime, display, control, path):
         move(x, y)
         time.sleep(0.1)
         call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+
+    def pixels(rect):
+        geometry = "{x},{y} {width}x{height}".format(**rect)
+        ppm = subprocess.check_output(["grim", "-t", "ppm", "-g", geometry, "-"], env=env, timeout=3)
+        data = ppm.split(b"\n", 3)[-1]
+        assert len(data) == rect["width"] * rect["height"] * 3
+        return data
+
+    def check_retraction(rect):
+        rect = {key: int(value) for key, value in rect.items()}
+        # On the default bottom taskbar, the far side clears first. A fade
+        # changes the entire card at once and an immediate hide skips this frame.
+        frames = []
+        while card() and len(frames) < 10:
+            frames.append(pixels(rect))
+        wait_for(lambda: not card(), "retraction complete")
+        background = pixels(rect)
+        strip = rect["width"] * 3 * (rect["height"] // 5)
+        assert any(frame[:strip] == background[:strip] and frame[-strip:] != background[-strip:]
+                   for frame in frames), "no partial slide back to the taskbar"
 
     def levels():
         inputs = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
@@ -111,6 +131,12 @@ def exercise(binary, runtime, display, control, path):
                             ("no hover", "hover=false"), ("click", "click_only=true")]:
             move(20, 20)
             (config / "sfwbar/media.ini").write_text(f"[media]\n{prefs}\n")
+            if mode == "click":
+                # Wayland GTK reads this through GSettings before settings.ini.
+                # Share a private keyfile with the child under the isolated XDG home.
+                env["GSETTINGS_BACKEND"] = "keyfile"
+                subprocess.run(["gsettings", "set", "org.gnome.desktop.interface",
+                                "enable-animations", "false"], env=env, check=True)
             proc = subprocess.Popen([binary, "-f", config / "sfwbar/sfwbar.config"], env=env)
             try:
                 bar = wait_for(lambda: view("sfwbar"), "taskbar")
@@ -153,10 +179,18 @@ def exercise(binary, runtime, display, control, path):
                     time.sleep(1.9)
                     assert card(), "click-opened flyout timed out"
                     click(widget_x, y)
+                    check_retraction(rect)
                     time.sleep(0.8)
                     assert not card(), "release or hover reopened the flyout"
                     click(widget_x, y)
                     wait_for(card, "next click")
+                    time.sleep(0.3)
+                    call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+                    wait_for(lambda: not view("kanso-overflow-backdrop"), "release input")
+                    assert card(), "hid before completing the slide"
+                    call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+                    time.sleep(0.35)
+                    assert card() and view("kanso-overflow-backdrop"), "reopen lost to old close"
                     click(20, 20)
                     wait_for(lambda: not card(), "outside press")
                     pill_size = compact_volume()
@@ -170,6 +204,13 @@ def exercise(binary, runtime, display, control, path):
                     click(widget_x, y)
                     wait_for(card, "manual open")
                     if mode == "click":
+                        time.sleep(0.3)
+                        click(widget_x, y)
+                        wait_for(lambda: not view("kanso-overflow-backdrop"), "release input")
+                        time.sleep(0.035)
+                        assert not card(), "reduced motion still animating"
+                        click(widget_x, y)
+                        wait_for(card, "manual reopen")
                         player.terminate()
                         player.wait(timeout=3)
                         wait_for(lambda: not card(), "player exit")

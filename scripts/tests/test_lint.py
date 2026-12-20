@@ -33,6 +33,31 @@ def _load_sync_pacman_conf():
 
 
 class TestLintGuards(unittest.TestCase):
+    def test_taskbar_flyouts_share_clicks_and_motion(self) -> None:
+        self.assertEqual(list(lint.taskbar_flyout_violations(REPO_ROOT)), [])
+        package = REPO_ROOT / "packages/sfwbar"
+        controller = package / "taskbar-flyout.patch"
+        media = package / "now-playing.patch"
+        read = Path.read_text
+        for source, old, new in (
+            (controller, "kanso_extrude_anim_close(", "gtk_widget_hide("),
+            (controller, "bar_flyout_capture(target, button)", "dismiss_everything()"),
+            (media, "bar_flyout_bind(flyout, button);", "gtk_layer_init_for_window(window);"),
+            (media, "bar_flyout_bind(flyout, button);",
+             'bar_flyout_bind(flyout, button);\n+  g_signal_connect(button, "clicked", cb, NULL);'),
+        ):
+            def drift(path, *args, **kwargs):
+                text = read(path, *args, **kwargs)
+                return text.replace(old, new) if path == source else text
+
+            with self.subTest(new=new), patch.object(Path, "read_text", drift):
+                errors = list(lint.taskbar_flyout_violations(REPO_ROOT))
+                self.assertTrue(any(source.name in error for error in errors), errors)
+
+        with patch.object(lint.configparser.ConfigParser, "get", return_value='type equals "overlay"'):
+            errors = list(lint.taskbar_flyout_violations(REPO_ROOT))
+            self.assertTrue(any("wayfire.ini" in error for error in errors), errors)
+
     def test_only_shared_client_can_issue_wayfire_watch_requests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(lint, "REPO_ROOT", Path(tmp)):
             apps = Path(tmp) / "apps"
