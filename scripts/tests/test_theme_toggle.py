@@ -371,12 +371,12 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-radius: 10px 10px 0 0;", gtk3_css)
         self.assertIn("background-color: @kanso_accent_subtle;", gtk3_css)
         self.assertIn("box-shadow: inset 0 -2px @kanso_accent;", gtk3_css)
-        # Thunar pane tabs use Kanso UI soft satin segmented style inside a shallow recessed track
+        # Thunar pane tabs use the accented segmented style inside a shallow recessed track
         self.assertIn(".thunar scrolledwindow.kanso-pane-tab-scroll {", gtk3_css)
         self.assertIn(".thunar notebook > header > tabs > tab,", gtk3_css)
         self.assertIn("min-height: 26px;", gtk3_css)
         self.assertIn("border-radius: 6px;", gtk3_css)
-        self.assertIn("background-color: @kanso_tab_satin_face;", gtk3_css)
+        self.assertIn(".thunar .kanso-pane-tab.active {\n    background-color: @kanso_accent;", gtk3_css)
         self.assertIn(
             "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);",
             gtk3_css,
@@ -818,6 +818,23 @@ except Exception:
 Gtk.init([])
 win = Gtk.Window()
 ctx = win.get_style_context()
+ctx.add_class("thunar")
+tab = Gtk.Box()
+win.add(tab)
+face = tab.get_style_context()
+face.add_class("kanso-pane-tab")
+face.add_class("active")
+close = Gtk.Button()
+close.get_style_context().add_class("kanso-pane-tab-close")
+tab.add(close)
+
+def check_tab():
+    fill = ctx.lookup_color("kanso_accent")[1]
+    fg = ctx.lookup_color("kanso_accent_fg")[1]
+    assert face.get_property("background-color", face.get_state()) == fill
+    for control in (face, close.get_style_context()):
+        assert control.get_color(control.get_state()) == fg
+
 g = Gio.Settings.new("org.gnome.desktop.interface")
 g.set_string("gtk-theme", "Kanso-a-dark")
 while Gtk.events_pending():
@@ -830,6 +847,7 @@ def rgb(name):
 
 assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0xE4, 0xE4, 0xE7), rgb("accent_bg_color")
+check_tab()
 
 # Update Dark accent color -> flip Kanso-a-dark -> Kanso-b-dark (zero restart)
 dark_tok = pathlib.Path({str(home / ".config" / "kanso" / "tokens-dark.css")!r})
@@ -839,6 +857,7 @@ while Gtk.events_pending():
     Gtk.main_iteration()
 assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0x44, 0x99, 0xFF), rgb("accent_bg_color")
+check_tab()
 
 # Switch Dark -> Light -> Kanso-a (zero restart)
 g.set_string("gtk-theme", "Kanso-a")
@@ -846,6 +865,7 @@ while Gtk.events_pending():
     Gtk.main_iteration()
 assert rgb("window_bg_color") == (246, 246, 246), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0x3F, 0x3F, 0x46), rgb("accent_bg_color")
+check_tab()
 """
             proc = subprocess.run(
                 [sys.executable, "-c", code],

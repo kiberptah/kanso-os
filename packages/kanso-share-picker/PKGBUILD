@@ -2,7 +2,7 @@
 
 pkgname=kanso-share-picker
 pkgver=0.1.0
-pkgrel=17
+pkgrel=18
 pkgdesc='Kanso OS Native Acrylic Screen & Window Share Picker for xdg-desktop-portal-wlr (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,7 +24,7 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-share-picker-src.tar.gz')
-sha256sums=('cce2b838996484d74bca99dbbcdb50e6789f5120e4dc8ee36fc9b52ca79a282a')
+sha256sums=('ab898c415b783358dde0677b0f76e6b30b2dee358ec61ce3180993d084c8a066')
 
 prepare() {
   cd "${srcdir}/apps/kanso-share-picker"

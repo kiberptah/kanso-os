@@ -101,7 +101,8 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
         ],
         0,
     )
-    .compact();
+    .compact()
+    .accented();
     assert!(icon_only_seg
         .widget()
         .style_context()
@@ -134,6 +135,29 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
 
     let pixels_initial = render_strip(seg.strip());
 
+    // The accent follows selection without changing the default satin controls.
+    assert!(!seg.widget().style_context().has_class("ku-accented"));
+    let check_accent = |index: usize| {
+        let strip = icon_only_seg.strip();
+        let style = strip.style_context();
+        let fill = style.lookup_color("kanso_accent").unwrap();
+        let fg = style.lookup_color("kanso_accent_fg").unwrap();
+        let button = &icon_only_seg.buttons()[index];
+        let icon = button.child().unwrap();
+        assert_eq!(button.style_context().color(button.state_flags()), fg);
+        assert_eq!(icon.style_context().color(icon.state_flags()), fg);
+        // Sample the face clear of the central icon, top bevel and rounded corners.
+        let pixels = render_strip(strip);
+        let w = strip.allocated_width() as usize;
+        let x = index * w / 2 + 4;
+        let y = strip.allocated_height() as usize / 2;
+        let start = (y * w + x) * 4;
+        let expected =
+            [fill.blue(), fill.green(), fill.red()].map(|channel| (channel * 255.).round() as u8);
+        assert_eq!(&pixels[start..start + 3], &expected);
+    };
+    check_accent(0);
+
     // Compact icon-only segmented fits a narrow header and supports keyboard switching.
     assert!(
         icon_only_seg.widget().preferred_width().1 <= 80,
@@ -155,6 +179,7 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
     send_key(&window, key::Right);
     assert_eq!(icon_only_seg.active(), 1);
     assert_eq!(icon_only_seg.face_position(), 1.0);
+    check_accent(1);
     send_key(&window, key::Left);
     assert_eq!(icon_only_seg.active(), 0);
     assert_eq!(icon_only_seg.face_position(), 0.0);

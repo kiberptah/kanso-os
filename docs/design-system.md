@@ -182,6 +182,11 @@ and counts visible. Selection and focus leave the type unchanged.
   standard and `30 px` compact actions (`.ku-segmented`), supporting Left/Right
   arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
   and immediate snapping when GTK animations are off.
+  Use `Segmented::accented()` for a higher-emphasis current choice. Keep
+  the same geometry and motion, with `@kanso_accent` on the sliding face
+  and `@kanso_accent_fg` for its label, icon and keyboard cue. Thunar uses
+  this treatment for the current folder tab in each pane. Breadcrumbs and
+  ordinary segmented controls keep the neutral satin face.
 - Use `kanso_ui::Toggle` (`Toggle::new`, `Toggle::with_icon`, or
   `Toggle::icon_only`, with `.compact()` for toolbar and pane headers) for
   latched toolbar toggles: a raised top-lit keycap seated inside an intruded

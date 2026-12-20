@@ -231,6 +231,10 @@ View checks cover Last Active View, an explicit default, a bookmarked
 folder with its own view and two open tabs using different views. Switching
 views in Save must preserve the filename and Thunar's last view.
 
-For visual checks, use an isolated session in both Kanso themes. Check
+For visual checks, use an isolated session in both Kanso themes. Open
+multiple folder tabs and change the system accent. Check that the selected
+tab in each pane follows the accent, including during reorder and when the
+window loses focus. Check the title and close icon against the accent on
+hover and press. The current breadcrumb keeps its neutral fill. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the
 same folder highlights appear in a normal Thunar window and the chooser.

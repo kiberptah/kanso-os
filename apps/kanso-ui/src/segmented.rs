@@ -276,6 +276,12 @@ impl Segmented {
         }
     }
 
+    /// Use the system accent for the selected face and its contrasting foreground.
+    pub fn accented(self) -> Self {
+        self.well.style_context().add_class("ku-accented");
+        self
+    }
+
     /// Use compact toolbar height (30 px at default text size).
     pub fn compact(self) -> Self {
         self.well.style_context().add_class("ku-compact");

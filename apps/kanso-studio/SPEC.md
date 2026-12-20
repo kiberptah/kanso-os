@@ -506,7 +506,8 @@ sized to `36 px` standard and `30 px` compact), while `B`–`E` keep the other
 flatter references (Cancel-matched `B`, Dropdown-bordered outline `C`,
 borderless flat surface `D`, flat `@kanso_active` accent tint `E`) and `F`
 retains the earlier `13 px / 9 px` volumetric keycap for comparison. Switch the
-`A`–`F` selector in the **In context** panel (defaulting to `A`) to inspect
+`A`–`F` selector in the **In context** panel. Its selected letter uses the
+system accent and contrasting text via `.accented()`. Start on `A` and inspect
 each treatment directly beside real `Cancel` (`Secondary`) and `Apply`
 (`Primary`) buttons, a compact two-way switcher, a disabled segment and an
 icon-only header switcher.

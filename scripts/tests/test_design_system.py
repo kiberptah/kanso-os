@@ -144,6 +144,32 @@ class TestDesignSystem(unittest.TestCase):
                 for prop in ("min-width", "min-height", "margin", "border-radius", "border"):
                     self.assertEqual(overlay[slider_sel][prop], shared["scale.ku-scale.horizontal slider"][prop])
 
+    def test_accented_selection_matches_thunar_tabs(self):
+        shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
+        strip = ".ku-segmented.ku-accented .ku-segmented-strip"
+        self.assertEqual(shared[f"{strip}.ku-segment-face"]["background-color"], "@kanso_accent")
+        for child in ("", " image"):
+            self.assertEqual(shared[f"{strip} button.ku-button:checked{child}"]["color"], "@kanso_accent_fg")
+
+        overlay = lint.parse_css_rules((THEME / "gtk-3.0.css").read_text(encoding="utf-8"))
+        for selector in (
+            ".thunar .kanso-pane-tab.active",
+            ".thunar notebook > header > tabs > tab.reorderable-page:checked",
+            ".thunar notebook > header > tabs > tab:not(.reorderable-page):checked",
+        ):
+            for state in ("", ":backdrop"):
+                rule = overlay[selector + state]
+                self.assertEqual(rule["background-color"], "@kanso_accent")
+                self.assertEqual(rule["color"], "@kanso_accent_fg")
+        for close in (
+            ".thunar .kanso-pane-tab.active button.kanso-pane-tab-close",
+            ".thunar notebook > header > tabs > tab:checked button.flat",
+        ):
+            self.assertEqual(overlay[close]["color"], "@kanso_accent_fg")
+            for state in (":hover", ":active"):
+                self.assertIn("@kanso_accent_fg", overlay[close + state]["background-color"])
+        self.assertNotIn("background-color", overlay[".thunar .kanso-pane-tab.active.dragging"])
+
     def test_shared_segmented_geometry_and_soft_satin_defaults(self):
         shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
         self.assertEqual(shared[".ku-segmented"]["padding"], "3px")

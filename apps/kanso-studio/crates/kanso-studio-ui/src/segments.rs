@@ -113,7 +113,7 @@ pub fn page() -> gtk::Box {
     top.pack_start(&title, true, true, 0);
 
     let codes: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
-    let selector = Segmented::new(&codes, DEFAULT_VARIANT).compact();
+    let selector = Segmented::new(&codes, DEFAULT_VARIANT).compact().accented();
     selector
         .widget()
         .style_context()

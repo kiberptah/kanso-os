@@ -267,6 +267,18 @@ button.ku-choice.ku-destructive:disabled image { color: @kanso_fg_disabled; }
 }
 .ku-segmented-strip button.ku-button:disabled image { color: @kanso_fg_disabled; }
 
+.ku-segmented.ku-accented .ku-segmented-strip.ku-segment-face {
+    background-color: @kanso_accent;
+}
+.ku-segmented.ku-accented .ku-segmented-strip button.ku-button:checked,
+.ku-segmented.ku-accented .ku-segmented-strip button.ku-button:checked image {
+    color: @kanso_accent_fg;
+}
+.ku-segmented.ku-accented .ku-segmented-strip button.ku-button:checked:disabled,
+.ku-segmented.ku-accented .ku-segmented-strip button.ku-button:checked:disabled image {
+    color: alpha(@kanso_accent_fg, 0.6);
+}
+
 /* Entries sink and dropdowns rise. Reserve background-image for focus marks. */
 @define-color ku_field_hover mix(@kanso_bg_recessed, @kanso_hover, 0.45);
 @define-color ku_field_shadow alpha(@kanso_shadow, 0.65);
