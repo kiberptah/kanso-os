@@ -74,6 +74,12 @@ enum Commands {
         /// Optional Wayland output name to target
         #[arg(long)]
         output: Option<String>,
+        /// Prefer the matching application's slider when unambiguous
+        #[arg(long)]
+        player: Option<String>,
+        /// Media title to distinguish multiple streams of one application
+        #[arg(long)]
+        track: Option<String>,
     },
 
     /// Hide the volume popup if currently visible
@@ -135,9 +141,19 @@ fn main() -> ExitCode {
         Some(Commands::Toggle { output }) => {
             run_ipc_with_autostart(&paths, cli.home.as_ref(), IpcRequest::Toggle { output })
         }
-        Some(Commands::Show { output }) => {
-            run_ipc_with_autostart(&paths, cli.home.as_ref(), IpcRequest::Show { output })
-        }
+        Some(Commands::Show {
+            output,
+            player,
+            track,
+        }) => run_ipc_with_autostart(
+            &paths,
+            cli.home.as_ref(),
+            IpcRequest::Show {
+                output,
+                player,
+                track,
+            },
+        ),
         Some(Commands::Hide) => match send_request(&paths.socket_path(), &IpcRequest::Hide) {
             Ok(_) => ExitCode::SUCCESS,
             Err(_) => ExitCode::SUCCESS,

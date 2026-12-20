@@ -288,6 +288,32 @@ fn parse_first_channel_number(raw: &str) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// Only focus a unique application match. Browser tabs often share a binary.
+pub fn player_stream(apps: &[AppStream], player: &str, track: Option<&str>) -> Option<u32> {
+    let player = player.trim();
+    if player.is_empty() {
+        return None;
+    }
+    let mut candidates = apps.iter().filter(|app| {
+        app.name.eq_ignore_ascii_case(player)
+            || app
+                .binary
+                .as_deref()
+                .is_some_and(|binary| binary.eq_ignore_ascii_case(player))
+    });
+    let first = candidates.next()?;
+    let Some(second) = candidates.next() else {
+        return Some(first.index);
+    };
+    let title = track.filter(|title| !title.trim().is_empty())?;
+    let mut exact = [first, second]
+        .into_iter()
+        .chain(candidates)
+        .filter(|app| app.media_name.as_deref() == Some(title));
+    let index = exact.next()?.index;
+    exact.next().is_none().then_some(index)
+}
+
 /// Deterministic ordering for output devices so switcher rows never jump when changing default,
 /// keeping split pairs from the same hardware interface grouped in channel order (1-2, 3-4, ...).
 pub fn sort_output_devices(outputs: &mut [OutputDevice]) {
@@ -852,6 +878,26 @@ mod tests {
             resolve_app_icon_name(None, Some("/usr/lib/firefox/firefox"), Some("Firefox")),
             "firefox"
         );
+    }
+
+    #[test]
+    fn player_focus_requires_unique_match() {
+        let app = |index, title: &str| AppStream {
+            index,
+            name: "Firefox".into(),
+            binary: Some("firefox".into()),
+            media_name: Some(title.into()),
+            icon_name: None,
+            volume_percent: 30,
+            muted: false,
+            corked: false,
+        };
+        let apps = [app(2, "Radio"), app(3, "Music"), app(4, "Radio")];
+        assert_eq!(player_stream(&apps[..1], "firefox", None), Some(2));
+        assert_eq!(player_stream(&apps, "firefox", None), None);
+        assert_eq!(player_stream(&apps, "Firefox", Some("Music")), Some(3));
+        assert_eq!(player_stream(&apps, "mpv", Some("Music")), None);
+        assert_eq!(player_stream(&apps, "firefox", Some("Radio")), None);
     }
 
     #[test]

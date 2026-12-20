@@ -40,7 +40,7 @@
 |---|---|
 | `kanso-volume daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-volume.sock`. |
 | `kanso-volume toggle [--output <name>]` | Toggle volume popup visibility (auto-starts daemon if not running). |
-| `kanso-volume show [--output <name>]` | Show volume popup (auto-starts daemon if not running). |
+| `kanso-volume show [--output <name>] [--player <app>] [--track <title>]` | Focus a unique app slider by name or binary, using the track to disambiguate. Leave ambiguous streams for manual selection. Show volume popup (auto-starts daemon if not running). |
 | `kanso-volume hide` | Hide volume popup if visible. |
 | `kanso-volume reload` | Reload Acrylic CSS tokens, typography, sound/routing preferences, and taskbar anchor geometry in the running daemon. |
 | `kanso-volume set-output <name_or_index>` | Switch the default playback output sink by PulseAudio name, numeric index, or description via IPC. |

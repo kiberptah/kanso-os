@@ -252,7 +252,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.132
+pkgrel=1.133
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -346,6 +346,7 @@ source=(
   'preview-click-hide-guard.patch'
   'overflow-instant-context-menu.patch'
   'taskbar-icon-fallback.patch'
+  'now-playing.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -407,6 +408,7 @@ sha256sums=(
   '64201190b86dfd84110e7161d84fc2eddbbbfe2ef62a14cdb75412497eacd884'
   '9b96dd33dd09e83832872a08d43fb5d02bf4ea4665c454cccf49fe657d5b2674'
   'e31a406b9f1238e27445ac9e85bc5270ba6a34a28d4266681c073411cd2370bc'
+  '5154df32e18b1f22597da9e4c72d2dbe2eeb3ceac0c3eac7dae441bf1f6e989b'
 )
 
 prepare() {
@@ -470,6 +472,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/preview-click-hide-guard.patch"
   patch -Np1 -i "${srcdir}/overflow-instant-context-menu.patch"
   patch -Np1 -i "${srcdir}/taskbar-icon-fallback.patch"
+  patch -Np1 -i "${srcdir}/now-playing.patch"
 }
 
 build() {

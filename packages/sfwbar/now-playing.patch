@@ -1,0 +1,913 @@
+--- a/meson.build
++++ b/meson.build
+@@ -95,6 +95,7 @@
+     'src/gui/barmenu.c',
+     'src/gui/bartooltip.c',
+     'src/gui/barvolumeosd.c',
++    'src/gui/barmedia.c',
+     'src/gui/barworkspaces.c',
+     'src/gui/basewidget.c',
+     'src/gui/button.c',
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -16,6 +16,7 @@
+ #include "trigger.h"
+ #include "gui/css.h"
+ #include "gui/bar.h"
++#include "gui/barmedia.h"
+ #include "gui/barmenu.h"
+ #include "gui/bartooltip.h"
+ #include "gui/barvolumeosd.h"
+@@ -1761,6 +1762,11 @@
+         g_strcmp0(other_base, base) != 0)
+       bar_ext_extruded_reload_file(other_base);
+   }
++  if((ev == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
++      ev == G_FILE_MONITOR_EVENT_RENAMED || ev == G_FILE_MONITOR_EVENT_MOVED_IN) &&
++      (!g_strcmp0(base, "kanso-media-last-player") ||
++       !g_strcmp0(other_base, "kanso-media-last-player")))
++    media_key_pressed();
+   g_free(base);
+   g_free(other_base);
+
+@@ -1776,6 +1782,7 @@
+   GFile *dir;
+
+   bar_volume_osd_init();
++  media_init();
+
+   if(bar_notif_state_monitor)
+     return;
+--- /dev/null
++++ b/src/gui/barmedia.c
+@@ -0,0 +1,486 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * Kanso Now Playing. One session-bus subscription serves all tray mirrors.
++ */
++#include <math.h>
++#include <gtk/gtk.h>
++#include "gui/bar.h"
++#include "gui/barmenu.h"
++#include "gui/barmedia.h"
++#include "gui/barvolumeosd.h"
++#include "gui/css.h"
++#include "gui/tray.h"
++#include "gui/flowitem.h"
++#include "ipc/wayfire-workspaces.h"
++
++#define PREFIX "org.mpris.MediaPlayer2."
++#define PLAYER "org.mpris.MediaPlayer2.Player"
++#define PATH_PLAYER "/org/mpris/MediaPlayer2"
++
++static gboolean prefs[MEDIA_PREFS] = { TRUE, TRUE, FALSE };
++static const gchar *keys[] = { "widget", "animate", "click_only" };
++static gchar *config_path, *preferred;
++static GHashTable *players;
++static GList *items;
++static GDBusProxy *selected;
++static gboolean playing;
++static GtkWidget *title, *subtitle, *wave, *transport, *mixer, *meter, *percent;
++static gchar *app, *track;
++
++gboolean media_available ( void )
++{
++  return selected != NULL;
++}
++
++gboolean media_pref ( MediaPref pref )
++{
++  return prefs[pref];
++}
++
++static gboolean motion_enabled ( void )
++{
++  gboolean enabled = FALSE;
++  g_object_get(gtk_settings_get_default(), "gtk-enable-animations", &enabled, NULL);
++  return enabled && prefs[MEDIA_ANIMATE];
++}
++
++static gboolean animate ( GtkWidget *widget, GdkFrameClock *clock, gpointer data )
++{
++  if(!playing || !motion_enabled() || (data && prefs[MEDIA_CLICK_ONLY]))
++  {
++    g_object_set_data(G_OBJECT(widget), "wave-running", NULL);
++    gtk_widget_queue_draw(widget);
++    return G_SOURCE_REMOVE;
++  }
++  gtk_widget_queue_draw(widget);
++  return G_SOURCE_CONTINUE;
++}
++
++static gboolean draw_wave ( GtkWidget *widget, cairo_t *cr, gpointer tray )
++{
++  GtkStyleContext *ctx = gtk_widget_get_style_context(widget);
++  GdkRGBA fg;
++  gdouble x = gtk_widget_get_allocated_width(widget) / 2.0;
++  gdouble y = gtk_widget_get_allocated_height(widget) / 2.0;
++  gdouble scale = MIN(1.0, MIN(x,y)/10.0);
++  gboolean idle = tray && prefs[MEDIA_CLICK_ONLY];
++  gboolean moving = playing && !idle && motion_enabled();
++  gdouble phase = moving ? g_get_monotonic_time() / 180000.0 : 0;
++  gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &fg);
++  gdk_cairo_set_source_rgba(cr, &fg);
++  cairo_translate(cr, x, y);
++  cairo_scale(cr, scale, scale);
++  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++  if(!playing && !idle)
++  {
++    cairo_set_line_width(cr, 3.5);
++    for(gint i=-1; i<=1; i+=2)
++    {
++      cairo_move_to(cr, i*3.5, -6);
++      cairo_line_to(cr, i*3.5, 6);
++    }
++  }
++  else
++  {
++    cairo_set_line_width(cr, 2.4);
++    for(gint i=-2; i<=2; i++)
++    {
++      gdouble h = (8.5 - 2*ABS(i)) * (0.72 + 0.28*cos(phase + i*1.7));
++      cairo_move_to(cr, i*4, -h);
++      cairo_line_to(cr, i*4, h);
++    }
++  }
++  cairo_stroke(cr);
++  if(moving && !g_object_get_data(G_OBJECT(widget), "wave-running"))
++  {
++    g_object_set_data(G_OBJECT(widget), "wave-running", GINT_TO_POINTER(1));
++    gtk_widget_add_tick_callback(widget, animate, tray, NULL);
++  }
++  return TRUE;
++}
++
++static GtkWidget *new_wave ( gboolean tray )
++{
++  GtkWidget *area = gtk_drawing_area_new();
++  gtk_widget_set_size_request(area, 22, 22);
++  g_signal_connect(area, "draw", G_CALLBACK(draw_wave), GINT_TO_POINTER(tray));
++  return area;
++}
++
++static void update_item ( GtkWidget *item )
++{
++  GtkWidget *button = gtk_bin_get_child(GTK_BIN(item));
++  gboolean active = prefs[MEDIA_ENABLED] && selected;
++  if(active != flow_item_get_active(item))
++  {
++    flow_item_set_active(item, active);
++    flow_grid_invalidate(flow_item_get_parent(item));
++  }
++  gtk_widget_queue_draw(gtk_bin_get_child(GTK_BIN(button)));
++  atk_object_set_name(gtk_widget_get_accessible(button),
++      prefs[MEDIA_CLICK_ONLY] ? "Now Playing" :
++      playing ? "Now Playing, playing" : "Now Playing, paused");
++}
++
++static void refresh_panel ( void )
++{
++  if(!title || !selected)
++    return;
++  g_autoptr(GVariant) meta = g_dbus_proxy_get_cached_property(selected, "Metadata");
++  g_autoptr(GVariant) artists = NULL;
++  const gchar *name = NULL, *artist = NULL;
++  if(meta && g_variant_is_of_type(meta, G_VARIANT_TYPE_VARDICT))
++  {
++    g_variant_lookup(meta, "xesam:title", "&s", &name);
++    artists = g_variant_lookup_value(meta, "xesam:artist", G_VARIANT_TYPE_STRING_ARRAY);
++    if(artists && g_variant_n_children(artists))
++      g_variant_get_child(artists, 0, "&s", &artist);
++  }
++  g_free(track);
++  track = g_strdup(name ? name : "");
++  g_free(app);
++  const gchar *id = g_dbus_proxy_get_name(selected)+strlen(PREFIX);
++  app = g_strndup(id, strcspn(id, "."));
++  if(*app)
++    app[0] = g_ascii_toupper(app[0]);
++  g_autofree gchar *detail = artist && *artist ?
++      g_strdup_printf("%s · %s", artist, app) : g_strdup(app);
++  gtk_label_set_text(GTK_LABEL(title), *track ? track : "Now Playing");
++  gtk_label_set_text(GTK_LABEL(subtitle), detail);
++  gtk_widget_queue_draw(wave);
++  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(transport))),
++      playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
++      GTK_ICON_SIZE_BUTTON);
++  gtk_widget_set_tooltip_text(transport, playing ? "Pause" : "Play");
++  atk_object_set_name(gtk_widget_get_accessible(transport), playing ? "Pause" : "Play");
++  g_autofree gchar *tip = g_strdup_printf("Open volume mixer for %s", app);
++  gtk_widget_set_tooltip_text(mixer, tip);
++  atk_object_set_name(gtk_widget_get_accessible(mixer), tip);
++}
++
++static void refresh ( void )
++{
++  GHashTableIter iter;
++  gpointer key, value;
++  gint best = 0;
++  GDBusProxy *next = NULL;
++  g_hash_table_iter_init(&iter, players);
++  while(g_hash_table_iter_next(&iter, &key, &value))
++  {
++    if(!value)
++      continue;
++    g_autoptr(GVariant) status = g_dbus_proxy_get_cached_property(value, "PlaybackStatus");
++    if(!status || !g_variant_is_of_type(status, G_VARIANT_TYPE_STRING))
++      continue;
++    const gchar *state = g_variant_get_string(status, NULL);
++    gboolean active = !strcmp(state, "Playing");
++    if(!active && strcmp(state, "Paused"))
++      continue;
++    gint score = (active ? 4 : 1) + (!g_strcmp0(key, preferred) ? 2 : 0);
++    if(score > best || (score == best && selected == value))
++    {
++      best = score;
++      next = value;
++    }
++  }
++  selected = next;
++  playing = best >= 4;
++  for(GList *it=items; it; it=it->next)
++    update_item(it->data);
++  if(selected)
++    refresh_panel();
++  else
++    bar_volume_osd_hide_media();
++}
++
++static void player_ready ( GObject *source, GAsyncResult *res, gpointer data )
++{
++  g_autofree gchar *name = data;
++  g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_finish(res, NULL);
++  if(!g_hash_table_contains(players, name) ||
++      g_hash_table_lookup(players, name))
++    return;
++  g_autofree gchar *owner = proxy ? g_dbus_proxy_get_name_owner(proxy) : NULL;
++  if(!owner)
++  {
++    g_hash_table_remove(players, name);
++    return;
++  }
++  g_signal_connect_swapped(proxy, "g-properties-changed", G_CALLBACK(refresh), NULL);
++  g_hash_table_replace(players, g_strdup(name), g_steal_pointer(&proxy));
++  refresh();
++}
++
++static void discover ( GDBusConnection *bus, const gchar *name )
++{
++  if(!g_str_has_prefix(name, PREFIX) || g_hash_table_contains(players, name))
++    return;
++  g_hash_table_insert(players, g_strdup(name), NULL);
++  g_dbus_proxy_new(bus, G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START, NULL, name,
++      PATH_PLAYER, PLAYER, NULL, player_ready, g_strdup(name));
++}
++
++static void owner_changed ( GDBusConnection *bus, const gchar *sender,
++    const gchar *path, const gchar *iface, const gchar *signal,
++    GVariant *params, gpointer data )
++{
++  const gchar *name, *old, *owner;
++  g_variant_get(params, "(&s&s&s)", &name, &old, &owner);
++  if(!g_str_has_prefix(name, PREFIX))
++    return;
++  if(*old)
++  {
++    g_hash_table_remove(players, name);
++    refresh();
++  }
++  if(*owner)
++    discover(bus, name);
++}
++
++static void list_ready ( GObject *source, GAsyncResult *res, gpointer data )
++{
++  GDBusConnection *bus = G_DBUS_CONNECTION(source);
++  g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, NULL);
++  if(reply)
++  {
++    g_autoptr(GVariant) names = g_variant_get_child_value(reply, 0);
++    GVariantIter iter;
++    const gchar *name;
++    g_variant_iter_init(&iter, names);
++    while(g_variant_iter_next(&iter, "&s", &name))
++      discover(bus, name);
++  }
++}
++
++static void bus_ready ( GObject *source, GAsyncResult *res, gpointer data )
++{
++  /* Retain the session connection even while no player owns a name. */
++  static GDBusConnection *bus;
++  bus = g_bus_get_finish(res, NULL);
++  if(!bus)
++    return;
++  g_dbus_connection_signal_subscribe(bus, "org.freedesktop.DBus",
++      "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus",
++      "org.mpris.MediaPlayer2", G_DBUS_SIGNAL_FLAGS_MATCH_ARG0_NAMESPACE,
++      owner_changed, NULL, NULL);
++  g_dbus_connection_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
++      "org.freedesktop.DBus", "ListNames", NULL, G_VARIANT_TYPE("(as)"),
++      G_DBUS_CALL_FLAGS_NONE, 3000, NULL, list_ready, NULL);
++}
++
++static void release_proxy ( gpointer value )
++{
++  if(value)
++    g_object_unref(value);
++}
++
++static void read_preferred ( void )
++{
++  g_autofree gchar *path = g_build_filename(g_get_user_runtime_dir(),
++      "kanso-media-last-player", NULL);
++  g_autofree gchar *name = NULL;
++  if(g_file_get_contents(path, &name, NULL, NULL))
++  {
++    g_free(preferred);
++    preferred = g_strconcat(PREFIX, g_strstrip(name), NULL);
++  }
++}
++
++void media_init ( void )
++{
++  if(players)
++    return;
++  players = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, release_proxy);
++  config_path = g_build_filename(g_get_user_config_dir(), "sfwbar", "media.ini", NULL);
++  g_autoptr(GKeyFile) file = g_key_file_new();
++  g_key_file_load_from_file(file, config_path, G_KEY_FILE_NONE, NULL);
++  for(gint i=0; i<MEDIA_PREFS; i++)
++    if(g_key_file_has_key(file, "media", keys[i], NULL))
++      prefs[i] = g_key_file_get_boolean(file, "media", keys[i], NULL);
++  read_preferred();
++  g_bus_get(G_BUS_TYPE_SESSION, NULL, bus_ready, NULL);
++}
++
++void media_toggle_pref ( GtkMenuItem *item, gpointer data )
++{
++  MediaPref pref = GPOINTER_TO_INT(data);
++  g_autoptr(GKeyFile) file = g_key_file_new();
++  g_autoptr(GError) err = NULL;
++  g_autofree gchar *dir = g_path_get_dirname(config_path);
++  g_mkdir_with_parents(dir, 0700);
++  g_key_file_load_from_file(file, config_path, G_KEY_FILE_KEEP_COMMENTS, NULL);
++  for(gint i=0; i<MEDIA_PREFS; i++)
++    g_key_file_set_boolean(file, "media", keys[i], i == (gint)pref ? !prefs[i] : prefs[i]);
++  if(!g_key_file_save_to_file(file, config_path, &err))
++  {
++    g_warning("Cannot save media preferences: %s", err->message);
++    return;
++  }
++  prefs[pref] = !prefs[pref];
++  bar_volume_osd_hide();
++  refresh();
++}
++
++void media_show ( GtkWidget *bar )
++{
++  GtkWidget *audio = bar_find_audio_widget_for_output(
++      bar ? bar_get_output(bar) : wayfire_workspaces_get_focused_output_name());
++  GtkWidget *host = bar ? bar : (audio ? gtk_widget_get_ancestor(audio, BAR_TYPE) : NULL);
++  if(!selected)
++    return;
++  for(GList *it=items; it; it=it->next)
++  {
++    GtkWidget *button = gtk_bin_get_child(GTK_BIN(it->data));
++    if(gtk_widget_get_mapped(button) && (!host || gtk_widget_get_ancestor(button, BAR_TYPE)==host))
++    {
++      bar_volume_osd_show_media(button);
++      return;
++    }
++  }
++  if(audio)
++    bar_volume_osd_show_media(audio);
++}
++
++void media_key_pressed ( void )
++{
++  read_preferred();
++  refresh();
++  if(!prefs[MEDIA_ENABLED] || !prefs[MEDIA_CLICK_ONLY])
++    media_show(NULL);
++}
++
++static void item_destroyed ( GtkWidget *item )
++{
++  items = g_list_remove(items, item);
++}
++
++static void clicked ( GtkWidget *button )
++{
++  bar_volume_osd_show_media(button);
++}
++
++static gboolean pressed ( GtkWidget *button, GdkEventButton *event )
++{
++  GtkWidget *bar = gtk_widget_get_ancestor(button, BAR_TYPE);
++  if(event->button != 3 || !bar)
++    return FALSE;
++  barmenu_popup_media(bar, button, (GdkEvent *)event);
++  return TRUE;
++}
++
++void media_add_tray ( GtkWidget *tray )
++{
++  GtkWidget *button = gtk_button_new();
++  gtk_widget_set_name(button, "tray_btn");
++  gtk_container_add(GTK_CONTAINER(button), new_wave(TRUE));
++  gtk_widget_show_all(button);
++  g_signal_connect(button, "clicked", G_CALLBACK(clicked), NULL);
++  g_signal_connect(button, "button-press-event", G_CALLBACK(pressed), NULL);
++  GtkWidget *item = tray_adopt_widget(tray, button, "widget:media", -1);
++  items = g_list_prepend(items, item);
++  g_signal_connect(item, "destroy", G_CALLBACK(item_destroyed), NULL);
++  update_item(item);
++}
++
++static void toggle_playback ( GtkButton *button )
++{
++  if(selected)
++    g_dbus_proxy_call(selected, "PlayPause", NULL, G_DBUS_CALL_FLAGS_NONE,
++        3000, NULL, NULL, NULL);
++}
++
++static void open_mixer ( GtkButton *button )
++{
++  if(!selected)
++    return;
++  g_autofree gchar *player_arg = g_strconcat("--player=", app, NULL);
++  g_autofree gchar *track_arg = g_strconcat("--track=", track, NULL);
++  gchar *argv[] = { "kanso-volume", "show", player_arg, track_arg, NULL };
++  g_autoptr(GError) error = NULL;
++  bar_volume_osd_hide();
++  if(!g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error))
++    g_warning("Cannot open mixer: %s", error->message);
++}
++
++static GtkWidget *play_button ( void )
++{
++  GtkWidget *button = gtk_button_new();
++  gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name("media-playback-start-symbolic",
++      GTK_ICON_SIZE_BUTTON));
++  gtk_button_set_always_show_image(GTK_BUTTON(button), TRUE);
++  gtk_widget_set_name(button, "playing_toggle");
++  g_signal_connect(button, "clicked", G_CALLBACK(toggle_playback), NULL);
++  return button;
++}
++
++static GtkWidget *label_new ( const gchar *name )
++{
++  GtkWidget *label = gtk_label_new(NULL);
++  gtk_widget_set_name(label, name);
++  gtk_label_set_max_width_chars(GTK_LABEL(label), 18);
++  gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
++  gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
++  gtk_label_set_xalign(GTK_LABEL(label), 0);
++  return label;
++}
++
++GtkWidget *media_panel_new ( void )
++{
++  GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
++  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
++  GtkWidget *labels = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
++  gtk_container_set_border_width(GTK_CONTAINER(panel), 12);
++  wave = new_wave(FALSE);
++  title = label_new("playing_title");
++  subtitle = label_new("playing_source");
++  mixer = gtk_button_new_with_label("Mixer");
++  gtk_widget_set_name(mixer, "playing_mixer");
++  g_signal_connect(mixer, "clicked", G_CALLBACK(open_mixer), NULL);
++  transport = play_button();
++  gtk_box_pack_start(GTK_BOX(labels), title, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(labels), subtitle, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(row), wave, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(row), labels, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(row), mixer, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(row), transport, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(panel), row, FALSE, FALSE, 0);
++
++  GtkWidget *level = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
++  meter = gtk_progress_bar_new();
++  percent = gtk_label_new(NULL);
++  gtk_widget_set_valign(meter, GTK_ALIGN_CENTER);
++  gtk_box_pack_start(GTK_BOX(level), gtk_label_new("System volume"), FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(level), meter, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(level), percent, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(panel), level, FALSE, FALSE, 0);
++  gtk_widget_set_name(panel, "playing_panel");
++  css_provider_add(
++      "#playing_panel label { color: @kanso_fg; }"
++      "#playing_panel label#playing_title { font-weight: 600; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
++      "#playing_panel label#playing_source { color: @kanso_fg_muted; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
++      "#playing_panel button, #playing_panel progressbar { -GtkWidget-valign: center; }"
++      "#playing_panel button { padding: 0; margin: 0; min-width: 36px; min-height: 36px;"
++      " border: none; border-radius: 50%; background-image: none; box-shadow: none; }"
++      "#playing_panel button#playing_toggle { background-color: @kanso_accent; color: @kanso_accent_fg; }"
++      "#playing_panel button#playing_toggle:hover { background-color: @kanso_accent_text; }"
++      "#playing_panel button#playing_mixer { padding: 0 10px; border-radius: 18px; background-color: @kanso_control_bg; color: @kanso_fg; }"
++      "#playing_panel button#playing_mixer:hover { background-color: @kanso_hover; }"
++      "#playing_panel trough { min-height: 5px; background: @kanso_active; }"
++      "#playing_panel progress { min-height: 5px; background: @kanso_accent; }");
++  refresh_panel();
++  return panel;
++}
++
++void media_panel_level ( gint pct, gboolean muted, gboolean media )
++{
++  GtkWidget *row = gtk_widget_get_parent(meter);
++  GtkWidget *info = gtk_widget_get_parent(wave);
++  gboolean level = !prefs[MEDIA_ENABLED] && pct >= 0;
++  css_set_class(row, "hidden", !level);
++  css_set_class(info, "hidden", !media);
++  gtk_widget_set_visible(row, level);
++  gtk_widget_set_visible(info, media);
++  gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(meter),
++      muted ? 0 : CLAMP(pct/100.0, 0, 1));
++  g_autofree gchar *value = g_strdup_printf("%s%d%%", muted ? "Muted · " : "", MAX(0,pct));
++  gtk_label_set_text(GTK_LABEL(percent), value);
++}
+--- /dev/null
++++ b/src/gui/barmedia.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#pragma once
++#include <gtk/gtk.h>
++
++typedef enum { MEDIA_ENABLED, MEDIA_ANIMATE, MEDIA_CLICK_ONLY, MEDIA_PREFS } MediaPref;
++
++void media_init ( void );
++void media_add_tray ( GtkWidget *tray );
++void media_key_pressed ( void );
++gboolean media_pref ( MediaPref pref );
++void media_toggle_pref ( GtkMenuItem *item, gpointer data );
++GtkWidget *media_panel_new ( void );
++void media_panel_level ( gint pct, gboolean muted, gboolean media );
++gboolean media_available ( void );
++void media_show ( GtkWidget *bar );
+--- a/src/gui/barmenu.c
++++ b/src/gui/barmenu.c
+@@ -15,6 +15,7 @@
+ #include "window.h"
+ #include "wintree.h"
+ #include "gui/bar.h"
++#include "gui/barmedia.h"
+ #include "gui/barmenu.h"
+ #include "gui/css.h"
+ #include "gui/menu.h"
+@@ -929,6 +930,7 @@
+   BARMENU_MODE_CLOCK,
+   BARMENU_MODE_LANGUAGE,
+   BARMENU_MODE_AUDIO,
++  BARMENU_MODE_MEDIA,
+   BARMENU_MODE_OVERFLOW
+ } BarmenuMode;
+
+@@ -1014,6 +1016,34 @@
+   g_list_free(items);
+ }
+
++static gboolean show_after_menu ( gpointer bar )
++{
++  if(gtk_widget_get_mapped(bar))
++    media_show(bar);
++  return G_SOURCE_REMOVE;
++}
++
++static void show_now_playing ( GtkMenuItem *item, GtkWidget *bar )
++{
++  g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, show_after_menu,
++      g_object_ref(bar), g_object_unref);
++}
++
++static void barmenu_media_items ( GtkWidget *menu )
++{
++  const gchar *labels[] = { "Show Now Playing widget", "Animate playback wave",
++      "Show playback only on click" };
++  for(gint i=0; i<MEDIA_PREFS; i++)
++  {
++    GtkWidget *item = barmenu_make_item(media_pref(i) ? "object-select-symbolic" : NULL,
++        NULL, TRUE, labels[i]);
++    g_signal_connect(item, "activate", G_CALLBACK(media_toggle_pref), GINT_TO_POINTER(i));
++    if(i == MEDIA_CLICK_ONLY)
++      gtk_widget_set_sensitive(item, media_pref(MEDIA_ENABLED));
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++  }
++}
++
+ static void barmenu_popup_internal ( GtkWidget *bar, GdkEvent *event,
+     gint x, gint y, BarmenuMode mode, GtkWidget *explicit_anchor )
+ {
+@@ -1077,13 +1107,22 @@
+   }
+   else if(mode == BARMENU_MODE_AUDIO)
+   {
+-    /* Standalone audio context menu: Sound Settings (monochrome symbolic icon) */
++    if(media_available())
++    {
++      item = barmenu_make_item("audio-x-generic-symbolic", NULL, TRUE, "Now Playing");
++      g_signal_connect_object(item, "activate", G_CALLBACK(show_now_playing), bar, 0);
++      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++    }
+     item = barmenu_make_item("preferences-system-symbolic",
+         NULL, TRUE, "Sound Settings");
+     g_signal_connect(G_OBJECT(item), "activate",
+         G_CALLBACK(barmenu_audio_settings_cb), NULL);
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
++    barmenu_media_items(menu);
+   }
++  else if(mode == BARMENU_MODE_MEDIA)
++    barmenu_media_items(menu);
+   else if(mode == BARMENU_MODE_OVERFLOW)
+   {
+     /* Quick overflow priority menu on right-clicking the '⋯' trigger */
+@@ -1138,6 +1177,13 @@
+         G_CALLBACK(barmenu_settings_cb), NULL);
+     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+
++    item = barmenu_make_submenu_item("audio-x-generic-symbolic", NULL, TRUE, "Now Playing");
++    GtkWidget *media_menu = gtk_menu_new();
++    gtk_widget_set_name(media_menu, "taskbar_menu");
++    barmenu_media_items(media_menu);
++    gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), media_menu);
++    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
++
+     /* 4. Taskbar position submenu (Bottom / Top / Left / Right) */
+     item = barmenu_make_submenu_item("preferences-desktop-display-symbolic",
+         NULL, TRUE, "Taskbar position");
+@@ -1239,6 +1285,13 @@
+   barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_LANGUAGE, NULL);
+ }
+
++void barmenu_popup_media ( GtkWidget *bar, GtkWidget *anchor, GdkEvent *event )
++{
++  gint x = 0, y = 0;
++  gtk_widget_translate_coordinates(anchor, bar, 0, 0, &x, &y);
++  barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_MEDIA, anchor);
++}
++
+ void barmenu_popup_audio ( GtkWidget *bar, GdkEvent *event, gint x, gint y )
+ {
+   barmenu_popup_internal(bar, event, x, y, BARMENU_MODE_AUDIO, NULL);
+--- a/src/gui/barmenu.h
++++ b/src/gui/barmenu.h
+@@ -12,6 +12,7 @@
+ void barmenu_popup_clock ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_refresh_language ( gboolean layouts_changed );
+ void barmenu_popup_language ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
++void barmenu_popup_media ( GtkWidget *bar, GtkWidget *anchor, GdkEvent *event );
+ void barmenu_popup_audio ( GtkWidget *bar, GdkEvent *event, gint x, gint y );
+ void barmenu_popup_overflow ( GtkWidget *bar, GtkWidget *anchor,
+     GdkEvent *event, gint x, gint y );
+--- a/src/gui/barvolumeosd.c
++++ b/src/gui/barvolumeosd.c
+@@ -12,6 +12,7 @@
+ #include "trigger.h"
+ #include "vm/vm.h"
+ #include "gui/bar.h"
++#include "gui/barmedia.h"
+ #include "gui/barvolumeosd.h"
+ #include "gui/basewidget.h"
+ #include "gui/css.h"
+@@ -25,10 +26,27 @@
+ static GtkWidget *osd_win;
+ static GtkWidget *osd_box;
+ static GtkWidget *osd_label;
++static GtkWidget *stack, *panel;
++static guint hide_timer;
++static gboolean media_open;
++static gint64 last_media;
++static void bar_volume_osd_cancel_timer ( void );
++static gboolean bar_volume_osd_hide_timer_cb ( gpointer data );
++
++static gboolean panel_crossing ( GtkWidget *win, GdkEventCrossing *ev, gpointer data )
++{
++  if(media_open && ev->detail != GDK_NOTIFY_INFERIOR)
++  {
++    bar_volume_osd_cancel_timer();
++    if(ev->type == GDK_LEAVE_NOTIFY)
++      hide_timer = g_timeout_add(1600, bar_volume_osd_hide_timer_cb, NULL);
++  }
++  return FALSE;
++}
+
+ static GtkWidget *current_anchor;
+ static GtkWidget *current_bar;
+-static guint hide_timer;
++
+ static guint hover_show_timer;
+ static GtkWidget *hover_pending_anchor;
+ static GtkWidget *hover_anchor;
+@@ -67,6 +85,11 @@
+   if(!gdk_win)
+     return;
+
++  if(media_open)
++  {
++    gdk_window_input_shape_combine_region(gdk_win, NULL, 0, 0);
++    return;
++  }
+   empty = cairo_region_create();
+   gdk_window_input_shape_combine_region(gdk_win, empty, 0, 0);
+   cairo_region_destroy(empty);
+@@ -180,6 +203,7 @@
+   if(osd_win)
+     kanso_extrude_anim_cancel(osd_win);
+   bar_volume_osd_clear_anchor_signals();
++  media_open = FALSE;
+   last_osd_w = 0;
+   last_osd_h = 0;
+   last_edge = -1;
+@@ -246,7 +270,7 @@
+   if(hover_anchor &&
+       gtk_widget_get_ancestor(hover_anchor, BAR_TYPE) == bar)
+     bar_volume_osd_set_hover_anchor(NULL);
+-  if(current_bar == bar)
++  if(current_bar == bar && !media_open)
+     bar_volume_osd_close_current();
+ }
+
+@@ -455,6 +479,7 @@
+   if(visible && hover_anchor && hover_anchor == current_anchor)
+   {
+     bar_volume_osd_update_label(pct, muted);
++    media_panel_level(pct, muted, media_open);
+     return;
+   }
+
+@@ -513,7 +538,16 @@
+   gtk_label_set_line_wrap(GTK_LABEL(osd_label), FALSE);
+   gtk_widget_set_halign(osd_label, GTK_ALIGN_CENTER);
+   gtk_widget_set_valign(osd_label, GTK_ALIGN_CENTER);
+-  gtk_box_pack_start(GTK_BOX(osd_box), osd_label, TRUE, TRUE, 0);
++  stack = gtk_stack_new();
++  gtk_stack_set_homogeneous(GTK_STACK(stack), FALSE);
++  gtk_container_add(GTK_CONTAINER(stack), osd_label);
++  panel = media_panel_new();
++  gtk_container_add(GTK_CONTAINER(stack), panel);
++  gtk_box_pack_start(GTK_BOX(osd_box), stack, TRUE, TRUE, 0);
++  gtk_widget_show_all(stack);
++  gtk_widget_add_events(osd_win, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
++  g_signal_connect(osd_win, "enter-notify-event", G_CALLBACK(panel_crossing), NULL);
++  g_signal_connect(osd_win, "leave-notify-event", G_CALLBACK(panel_crossing), NULL);
+
+   gtk_widget_show(osd_label);
+   gtk_widget_show(osd_box);
+@@ -760,7 +794,16 @@
+   /* Match the volume widget's own visual pill dimensions and fit text to it. */
+   osd_w = MAX(1, aw);
+   osd_h = MAX(1, ah);
+-  bar_volume_osd_fit_font(osd_w, osd_h, dir);
++  if(gtk_stack_get_visible_child(GTK_STACK(stack)) == panel)
++  {
++    GtkRequisition req;
++    gtk_widget_set_size_request(osd_box, -1, -1);
++    gtk_widget_get_preferred_size(osd_box, &req, NULL);
++    osd_w = MAX(req.width, media_open ? 344 : 276);
++    osd_h = MAX(1, req.height);
++  }
++  else
++    bar_volume_osd_fit_font(osd_w, osd_h, dir);
+   gtk_widget_set_size_request(osd_box, osd_w, osd_h);
+
+   if(use_allocated && gtk_widget_get_visible(osd_win))
+@@ -920,7 +963,8 @@
+ }
+
+ static void bar_volume_osd_show_internal ( GtkWidget *anchor,
+-    gboolean auto_hide, gboolean from_hover, gboolean from_external )
++    gboolean auto_hide, gboolean from_hover, gboolean from_external,
++    gboolean media )
+ {
+   GtkWidget *bar_win;
+   gint pct = 0;
+@@ -943,16 +987,27 @@
+       (gtk_grab_get_current() || bar_has_foreign_outline_gap(bar_win, osd_win)))
+     return;
+
+-  if(!bar_volume_osd_query(&pct, &muted, &sink_name))
++  if(bar_volume_osd_query(&pct, &muted, &sink_name))
++    bar_volume_osd_record_state(pct, muted, sink_name);
++  else if(!media)
+     return;
+-
+-  bar_volume_osd_record_state(pct, muted, sink_name);
++  else
++    pct = -1;
+   g_free(sink_name);
+
+   bar_volume_osd_ensure_window();
+   bar_volume_osd_update_label(pct, muted);
+
+-  same_target = (current_anchor == anchor && current_bar == bar_win &&
++  gboolean shared = !media_pref(MEDIA_ENABLED);
++  if(shared && media_open && current_anchor == anchor &&
++      g_get_monotonic_time()-last_media < 1600000 && media_available())
++    media = TRUE;
++  GtkWidget *page = media || shared ? panel : osd_label;
++  gboolean changed = page != gtk_stack_get_visible_child(GTK_STACK(stack)) || media_open != media;
++  media_open = media;
++  media_panel_level(pct, muted, media);
++  gtk_stack_set_visible_child(GTK_STACK(stack), page);
++  same_target = (!changed && current_anchor == anchor && current_bar == bar_win &&
+       gtk_widget_get_visible(osd_win) && last_edge == bar_get_edge(bar_win));
+
+   if(!same_target)
+@@ -979,8 +1034,8 @@
+   }
+
+   bar_volume_osd_cancel_timer();
+-  if(auto_hide)
+-    hide_timer = g_timeout_add(BARVOLUMEOSD_HIDE_DELAY_MS,
++  if(auto_hide || media)
++    hide_timer = g_timeout_add(media ? 1600 : BARVOLUMEOSD_HIDE_DELAY_MS,
+         bar_volume_osd_hide_timer_cb, NULL);
+ }
+
+@@ -1002,14 +1057,14 @@
+       !gtk_widget_get_mapped(anchor) || !gtk_widget_get_visible(anchor))
+     return G_SOURCE_REMOVE;
+
+-  bar_volume_osd_show_internal(anchor, FALSE, TRUE, FALSE);
++  bar_volume_osd_show_internal(anchor, FALSE, TRUE, FALSE, FALSE);
+   return G_SOURCE_REMOVE;
+ }
+
+ void bar_volume_osd_show ( GtkWidget *anchor )
+ {
+   bar_volume_osd_cancel_hover_timer();
+-  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, FALSE);
++  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, FALSE, FALSE);
+ }
+
+ void bar_volume_osd_show_active ( void )
+@@ -1025,7 +1080,20 @@
+     return;
+
+   bar_volume_osd_cancel_hover_timer();
+-  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, TRUE);
++  bar_volume_osd_show_internal(anchor, hover_anchor != anchor, FALSE, TRUE, FALSE);
++}
++
++void bar_volume_osd_show_media ( GtkWidget *anchor )
++{
++  bar_volume_osd_cancel_hover_timer();
++  last_media = g_get_monotonic_time();
++  bar_volume_osd_show_internal(anchor, TRUE, FALSE, TRUE, TRUE);
++}
++
++void bar_volume_osd_hide_media ( void )
++{
++  if(media_open)
++    bar_volume_osd_hide();
+ }
+
+ void bar_volume_osd_set_hover ( GtkWidget *anchor, gboolean hovered )
+@@ -1035,6 +1103,8 @@
+
+   if(hovered)
+   {
++    if(media_open)
++      return;
+     if(current_anchor == anchor && osd_win &&
+         gtk_widget_get_visible(osd_win) &&
+         !kanso_extrude_anim_is_closing(osd_win))
+@@ -1062,7 +1132,7 @@
+   if(hover_anchor == anchor)
+     bar_volume_osd_set_hover_anchor(NULL);
+
+-  if(current_anchor != anchor)
++  if(current_anchor != anchor || media_open)
+     return;
+
+   bar_volume_osd_close_current();
+--- a/src/gui/barvolumeosd.h
++++ b/src/gui/barvolumeosd.h
+@@ -3,6 +3,8 @@
+
+ #include <gtk/gtk.h>
+
++void bar_volume_osd_show_media ( GtkWidget *anchor );
++void bar_volume_osd_hide_media ( void );
+ void bar_volume_osd_init ( void );
+ void bar_volume_osd_show ( GtkWidget *anchor );
+ void bar_volume_osd_show_active ( void );
+--- a/src/gui/tray.c
++++ b/src/gui/tray.c
+@@ -5,6 +5,7 @@
+
+ #include <string.h>
+ #include "gui/bar.h"
++#include "gui/barmedia.h"
+ #include "gui/taskbaroverflow.h"
+ #include "gui/tray.h"
+ #include "gui/trayitem.h"
+@@ -308,6 +309,7 @@
+   /* Default to manual drag-reorderable tray ordering unless config opts into
+    * sort = true. */
+   g_object_set(obj, "sort", FALSE, NULL);
++  media_add_tray(GTK_WIDGET(obj));
+ }
+
+ static void tray_mirror ( GtkWidget *dest, GtkWidget *src )

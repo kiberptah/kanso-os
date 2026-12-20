@@ -366,6 +366,16 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `XF86MonBrightnessUp` / `Down`, `XF86KbdBrightness*` | Display & Keyboard Backlight Controls | `[command]` → `kanso-media-key bright-*` / `kbd-bright-*` |
 | `XF86Calculator` / `WWW` / `HomePage` / `Explorer` / `Search` / `Tools` / `ScreenSaver` / `Calendar` | Hardware / `Fn` Consumer App & Utility Keys | `[command]` → `galculator`, `kanso-media-key open-*`, `thunar`, `kanso-settings`, `kanso-launcher`, `kanso-calendar`, `kanso-lock` |
 
+**Now Playing** uses the sfwbar tray and existing attached volume surface.
+The widget appears for playing or paused MPRIS players. Click for track,
+artist, player, play/pause and Mixer. Right-click the widget or speaker to
+toggle the widget, wave animation or click-only feedback. Preferences live in
+`~/.config/sfwbar/media.ini`. Click-only keeps the tray glyph still and
+suppresses playback key popups. With the widget off, Shared edge displays
+playback beside the speaker with a separate System volume meter. Mixer focuses
+a unique player stream and leaves ambiguous streams for manual selection.
+The wave indicates playback state and respects reduced motion.
+
 ### High-Value Fork & Customization Targets (Userland)
 These modular userland components are clean to theme, extend, or fork independently:
 * **Panel:** `sfwbar` (modular C/GTK3 widget architecture, ideal for custom Windows-style taskbar behavior).

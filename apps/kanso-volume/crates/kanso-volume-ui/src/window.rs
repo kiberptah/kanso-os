@@ -1164,6 +1164,21 @@ impl DaemonState {
         self.update_backdrop_input_region(true);
     }
 
+    fn focus_player(&self, player: &str, track: Option<&str>) {
+        use kanso_volume_core::model::player_stream;
+        if let Some(row) = player_stream(&self.snapshot.apps, player, track)
+            .and_then(|index| self.app_rows.get(&index))
+        {
+            self.window.set_focus_visible(true);
+            row.scale.grab_focus();
+            let adjust = self.apps_scroll.vadjustment();
+            adjust.clamp_page(
+                f64::from(row.container.allocation().y()),
+                f64::from(row.container.allocation().y() + row.container.allocated_height()),
+            );
+        }
+    }
+
     fn finish_hide(&mut self) {
         self.extrude_anim.cancel();
         self.master_scroll_accum.borrow_mut().reset();
@@ -2307,9 +2322,16 @@ pub fn run_daemon(paths: KansoVolumePaths, show_on_start: bool) -> Result<(), St
                                 st.toggle(output.as_deref());
                                 st.status_response(false)
                             }
-                            Ok(IpcRequest::Show { output }) => {
+                            Ok(IpcRequest::Show {
+                                output,
+                                player,
+                                track,
+                            }) => {
                                 let mut st = state_ref.borrow_mut();
                                 st.show(output.as_deref());
+                                if let Some(player) = player {
+                                    st.focus_player(&player, track.as_deref());
+                                }
                                 st.status_response(false)
                             }
                             Ok(IpcRequest::Hide) => {
@@ -3126,6 +3148,12 @@ mod tests {
                 );
                 assert_eq!(pct_label.text(), "45%");
             }
+            state.borrow().focus_player("spotify", None);
+            flush_events();
+            assert!(scale.is_focus());
+            assert!(win.gets_focus_visible());
+            assert_eq!(scale.value(), 45.0);
+            assert_eq!(state.borrow().master_scale.value(), 55.0);
         });
     }
 

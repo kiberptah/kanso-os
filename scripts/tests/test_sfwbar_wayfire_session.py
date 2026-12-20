@@ -86,6 +86,8 @@ def exercise(binary, runtime, display, control, path):
     import fcntl
     import termios
 
+    burst(control, path)
+
     health = runtime / "kanso-sfwbar-wayfire.json"
     endpoint = runtime / f"wayfire-{display}-.socket"
     log = runtime / "sfwbar.log"
@@ -309,7 +311,7 @@ label#language { min-width: 100px; min-height: 48px; }
             proc.wait(timeout=4)
 
 
-def main():
+def run_session(scenario):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]).resolve()
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
         raise RuntimeError("run inside scripts/run-isolated-session.py")
@@ -329,12 +331,11 @@ def main():
         # activation environment the display created inside this test.
         subprocess.run(["dbus-update-activation-environment", f"WAYLAND_DISPLAY={display}"], check=True)
         with connect(path) as control:
-            burst(control, path)
-            exercise(Path(sys.argv[1]).resolve(strict=True), runtime, display, control, path)
+            scenario(Path(sys.argv[1]).resolve(strict=True), runtime, display, control, path)
     finally:
         compositor.terminate()
         compositor.wait(timeout=5)
 
 
 if __name__ == "__main__":
-    main()
+    run_session(exercise)

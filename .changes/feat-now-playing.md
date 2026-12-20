@@ -1,0 +1,1 @@
+Add an optional animated Now Playing taskbar widget with play/pause and a shortcut to the player's mixer slider. Disabling it moves playback feedback to the speaker with a labeled system volume meter.

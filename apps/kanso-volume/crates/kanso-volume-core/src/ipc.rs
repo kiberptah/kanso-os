@@ -23,6 +23,12 @@ pub enum IpcRequest {
     Show {
         #[serde(default)]
         output: Option<String>,
+        /// Prefer the matching application's slider when unambiguous
+        #[serde(default)]
+        player: Option<String>,
+        /// Media title to distinguish multiple streams of one application
+        #[serde(default)]
+        track: Option<String>,
     },
     Hide,
     Reload,
