@@ -11,9 +11,24 @@ pub fn scroll(child: &impl IsA<gtk::Widget>, horizontal: bool) -> gtk::ScrolledW
     let view = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     ku::style_scroll(&view);
     view.style_context().add_class("paint-scroll");
-    use gtk::PolicyType::{Automatic, Never};
+    use gtk::PolicyType::{Automatic, External, Never};
     if horizontal {
-        view.set_policy(Automatic, Never)
+        // GTK reserves a scrollbar's height even when an automatic bar is
+        // hidden. Let single-row toolbars grow only when they overflow.
+        view.set_policy(External, Never);
+        let weak = view.downgrade();
+        view.hadjustment().connect_changed(move |adj| {
+            if let Some(view) = weak.upgrade() {
+                let policy = if adj.upper() - adj.lower() > adj.page_size() {
+                    Automatic
+                } else {
+                    External
+                };
+                if view.policy().0 != policy {
+                    view.set_policy(policy, Never);
+                }
+            }
+        });
     } else {
         view.set_policy(Never, Automatic)
     }
@@ -97,9 +112,8 @@ pub fn modal(
     a: &Rc<App>,
     title: &str,
     body: &gtk::Box,
-    yes: &str,
-    other: Option<&str>,
-    destructive: bool,
+    confirm: (&str, Action),
+    other: Option<(&str, Action)>,
 ) -> u8 {
     let content = ku::dialog::card(!a.prefs.borrow().opaque);
     content.add(&ku::label(title, "kanso-subtitle"));
@@ -107,18 +121,13 @@ pub fn modal(
     let buttons = row(8);
     buttons.set_halign(gtk::Align::End);
     let cancel = ku::button("Cancel", Action::Quiet);
-    let ok = ku::button(
-        yes,
-        if destructive {
-            Action::Destructive
-        } else {
-            Action::Primary
-        },
-    );
+    let ok = ku::button(confirm.0, confirm.1);
+    let cancel_default =
+        matches!(confirm.1, Action::Destructive) || matches!(other, Some((_, Action::Destructive)));
     let result = Rc::new(Cell::new(0));
     buttons.add(&cancel);
-    if let Some(text) = other {
-        let alt = ku::button(text, Action::Secondary);
+    if let Some((text, role)) = other {
+        let alt = ku::button(text, role);
         let r = result.clone();
         let c = cancel.clone();
         alt.connect_clicked(move |_| {
@@ -134,7 +143,7 @@ pub fn modal(
     let main = glib::MainLoop::new(None, false);
     let quit = main.clone();
     content.connect_destroy(move |_| quit.quit());
-    let focus = if destructive {
+    let focus = if cancel_default {
         cancel.clone().upcast()
     } else {
         body.children()
@@ -153,7 +162,15 @@ pub fn modal(
         })
         .filter(|w| w.is::<gtk::TextView>())
         .unwrap_or(focus);
-    ku::dialog::present(&a.undo, title, &content, &cancel, &ok, destructive, &focus);
+    ku::dialog::present(
+        &a.undo,
+        title,
+        &content,
+        &cancel,
+        &ok,
+        cancel_default,
+        &focus,
+    );
     main.run();
     a.canvas.grab_focus();
     result.get()
@@ -162,16 +179,15 @@ pub fn question(
     a: &Rc<App>,
     title: &str,
     text: &str,
-    yes: &str,
-    alt: Option<&str>,
-    destructive: bool,
+    confirm: (&str, Action),
+    alt: Option<(&str, Action)>,
 ) -> u8 {
     let body = ku::column(8);
     body.add(&ku::supporting(text));
-    modal(a, title, &body, yes, alt, destructive)
+    modal(a, title, &body, confirm, alt)
 }
 pub fn error(a: &Rc<App>, message: &str) {
-    question(a, "Kanso Paint", message, "OK", None, false);
+    question(a, "Kanso Paint", message, ("OK", Action::Primary), None);
 }
 pub fn prompt(a: &Rc<App>, title: &str, initial: &str) -> Option<String> {
     let entry = ku::entry();
@@ -180,7 +196,7 @@ pub fn prompt(a: &Rc<App>, title: &str, initial: &str) -> Option<String> {
     entry.set_activates_default(true);
     let form = ku::column(8);
     form.add(&entry);
-    let answer = modal(a, title, &form, "Apply", None, false);
+    let answer = modal(a, title, &form, ("Apply", Action::Primary), None);
     let value = entry.text().trim().to_owned();
     (answer == 1 && !value.is_empty()).then_some(value)
 }
@@ -210,7 +226,7 @@ pub fn number(label: &str, v: f64, min: f64, max: f64) -> gtk::SpinButton {
         } else {
             1.
         };
-        w.set_value(w.value() + step * total.trunc());
+        w.set_value(w.value() + step * w.adjustment().step_increment() * total.trunc());
         glib::Propagation::Stop
     });
     field

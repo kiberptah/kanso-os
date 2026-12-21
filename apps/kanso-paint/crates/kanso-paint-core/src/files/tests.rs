@@ -86,6 +86,7 @@ fn editable_round_trip_preserves_pixels_geometry_and_filter_order() {
             bold: true,
             italic: false,
             align: 2,
+            wrap: None,
         },
         -12.,
         30.,
@@ -146,6 +147,49 @@ fn protects_projects_and_saves_flat_png_and_webp_losslessly() {
     assert!(flat(&doc));
     doc.layers.push(Layer::new("Ink"));
     assert!(!flat(&doc));
+}
+
+#[test]
+fn flat_png_preserves_custom_names_and_groups_by_requiring_a_project() {
+    let mut doc = sample();
+    doc.layers[0].name = "Base photo".into();
+    assert!(!flat(&doc));
+    doc.layers[0].name = "Layer 1".into();
+    doc.layers[0].objects[0].name = "Retouched".into();
+    assert!(!flat(&doc));
+    doc.layers[0].objects[0].name = "Paint".into();
+    assert!(flat(&doc));
+    doc.layers[0].objects[0].group = Some(1);
+    assert!(!flat(&doc));
+}
+
+#[test]
+fn validate_project_counts_serialized_objects_and_shared_pixels() {
+    let mut doc = Document::new(512, 512);
+    doc.layers = vec![Layer::new("Layer"); 512];
+    validate_project(&doc).unwrap();
+    doc.layers.push(Layer::new("Extra"));
+    assert!(validate_project(&doc).is_err());
+    doc.layers.truncate(1);
+    let pixel = Object::pixels(RgbaImage::new(1, 1));
+    doc.layers[0].objects = vec![pixel.clone(); 16384];
+    validate_project(&doc).unwrap();
+    doc.layers[0].objects.push(pixel);
+    assert!(validate_project(&doc).is_err());
+    let image = Object::pixels(RgbaImage::new(512, 512));
+    doc.layers[0].objects = vec![image.clone(); 1024];
+    validate_project(&doc).unwrap();
+    doc.layers[0].objects.push(image);
+    assert!(validate_project(&doc).unwrap_err().contains("1 GiB"));
+}
+
+#[test]
+fn validate_project_measures_large_metadata_exactly() {
+    let mut doc = sample();
+    doc.layers[0].name = "a".repeat(3 * 1024 * 1024);
+    validate_project(&doc).unwrap();
+    doc.layers[0].name = "a".repeat(16 * 1024 * 1024);
+    assert!(validate_project(&doc).unwrap_err().contains("16 MiB"));
 }
 
 #[test]
@@ -218,6 +262,58 @@ fn cancelled_encoder_and_failed_trash_preserve_destination_and_clean_staging() {
     assert!(result.is_err());
     assert_eq!(fs::read(&path).unwrap(), b"original");
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn late_edits_and_new_destinations_survive_staged_publication() {
+    for mode in [WriteMode::InPlace, WriteMode::Replace] {
+        for existing in [false, true] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("Photo.png");
+            if existing {
+                fs::write(&path, b"original").unwrap();
+            }
+            let result = publish(
+                &path,
+                mode,
+                |writer| {
+                    writer.write_all(b"ours")?;
+                    fs::write(&path, b"other editor")?;
+                    Ok(())
+                },
+                |_| panic!("must not trash a changed file"),
+            );
+            assert!(result.unwrap_err().to_string().contains("changed"));
+            assert_eq!(fs::read(&path).unwrap(), b"other editor");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
+fn late_destination_removal_and_symlinks_do_not_allow_in_place_publication() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("Photo.kpaint");
+    let away = dir.path().join("Moved.kpaint");
+    fs::write(&path, b"original").unwrap();
+    assert!(stamp(&path).is_some());
+    let result = publish(
+        &path,
+        WriteMode::InPlace,
+        |writer| {
+            writer.write_all(b"ours")?;
+            fs::rename(&path, &away)?;
+            Ok(())
+        },
+        |_| panic!(),
+    );
+    assert!(result.is_err());
+    assert!(!path.exists());
+    std::os::unix::fs::symlink(&away, &path).unwrap();
+    assert!(stamp(&path).is_none());
+    assert!(save(&sample(), &path, WriteMode::InPlace).is_err());
+    assert!(path.is_symlink());
+    assert_eq!(fs::read(away).unwrap(), b"original");
 }
 
 #[test]

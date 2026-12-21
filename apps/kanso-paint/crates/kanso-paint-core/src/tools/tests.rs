@@ -174,7 +174,7 @@ fn lift_and_crop_retain_source_and_restore_edits() {
     let original = RgbaImage::from_pixel(32, 30, Rgba([10, 20, 30, 255]));
     let mut s = State::new(Document::from_image(original.clone()));
     s.selection = Some(Selection::area(32, 30, (0., 0.), (9., 7.), false));
-    assert_eq!(copy_pixels(&s, false).unwrap().dimensions(), (10, 8));
+    assert_eq!(copy_pixels(&s, false).unwrap().image.dimensions(), (10, 8));
     assert!(lift(&mut s, false));
     assert_eq!(render(&s.doc), original);
     assert!(nudge(&mut s, 11., 0.));
@@ -215,4 +215,98 @@ fn pixel_pencil_diagonal_has_no_antialias_fringe() {
         };
         assert_eq!(p[3], expected);
     }
+}
+
+#[test]
+fn sparse_brush_motion_rounds_turns_and_reaches_both_endpoints() {
+    let mut s = State::new(Document::new(56, 60));
+    let brush = Brush {
+        pencil: false,
+        size: 2.,
+        ..brush()
+    };
+    let (mut path, _) = brush.start(&mut s, (5.5, 10.5), 0.5, 1.).unwrap();
+    path.advance(&mut s, (45.5, 10.5), Some(0.5));
+    path.advance(&mut s, (45.5, 50.5), Some(0.5));
+    path.advance(&mut s, (45.5, 50.5), None);
+    let img = render(&s.doc);
+    assert_eq!(img[(5, 10)][3], 128);
+    assert_eq!(img[(45, 50)][3], 128);
+    assert!(img[(40, 15)][3] > 0);
+    assert_eq!(img[(45, 10)][3], 0);
+    let mut covered = [false; 116];
+    for (x, y, px) in img.enumerate_pixels() {
+        assert!(px[3] <= 128);
+        covered[(x + y) as usize] |= px[3] > 0;
+    }
+    assert!(covered[15..=95].iter().all(|painted| *painted));
+}
+
+#[test]
+fn pencil_and_unsmoothed_brush_follow_raw_turns() {
+    for pencil in [true, false] {
+        let mut s = State::new(Document::new(40, 40));
+        let brush = Brush { pencil, ..brush() };
+        let smoothing = if pencil { 1. } else { 0. };
+        let (mut path, _) = brush.start(&mut s, (5.5, 5.5), 1., smoothing).unwrap();
+        path.advance(&mut s, (35.5, 5.5), Some(1.));
+        path.advance(&mut s, (35.5, 35.5), None);
+        for (x, y, px) in render(&s.doc).enumerate_pixels() {
+            let painted = (y == 5 && (5..=35).contains(&x)) || (x == 35 && (5..=35).contains(&y));
+            assert_eq!(px[3], if painted { 255 } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn translucency_is_independent_of_sample_frequency() {
+    for erase in [true, false] {
+        let draw = |step| {
+            let mut s = State::new(Document::from_image(RgbaImage::from_pixel(
+                70,
+                14,
+                Rgba([255; 4]),
+            )));
+            let brush = Brush {
+                pencil: false,
+                size: 6.,
+                opacity: 0.5,
+                erase,
+                ..brush()
+            };
+            let (mut path, _) = brush.start(&mut s, (5.5, 6.5), 1., 0.25).unwrap();
+            for x in (5..=65).step_by(step) {
+                path.advance(&mut s, (x as f64 + 0.5, 6.5), Some(1.));
+            }
+            path.advance(&mut s, (65.5, 6.5), None);
+            render(&s.doc)
+        };
+        let sparse = draw(30);
+        assert_eq!(sparse, draw(1));
+        assert_ne!(sparse[(25, 6)], Rgba([255; 4]));
+    }
+}
+
+#[test]
+fn scaled_lift_covers_document_pixels_without_disturbing_siblings() {
+    let mut s = State::new(Document::from_image(RgbaImage::from_pixel(
+        2,
+        2,
+        Rgba([30, 60, 90, 255]),
+    )));
+    s.resize(10, 10, true);
+    s.layer_mut()
+        .objects
+        .push(Object::pixels(RgbaImage::from_pixel(1, 1, Rgba([255; 4]))));
+    s.selected = vec![0];
+    s.selection = Some(Selection::area(10, 10, (0., 0.), (6., 7.), false));
+    let before = render(&s.doc);
+    assert!(lift(&mut s, false));
+    let Content::Pixels(image) = &s.object().unwrap().kind else {
+        panic!()
+    };
+    assert!(image.pixels().all(|p| p.0 == [30, 60, 90, 255]));
+    assert_eq!(render(&s.doc), before);
+    assert_eq!(s.layer().objects[2].w, 1.);
+    assert_eq!(s.layer().objects[0].w, 10.);
 }

@@ -13,30 +13,49 @@ pub fn sample(s: &State, merged: bool) -> RgbaImage {
     }
 }
 
-pub fn copy_pixels(s: &State, merged: bool) -> Option<RgbaImage> {
-    let (w, h) = (s.doc.width, s.doc.height);
-    let mut img = if merged || s.selected.is_empty() {
-        sample(s, merged)
-    } else {
-        let mut layer = s.layer().clone();
-        layer.objects = layer
-            .objects
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, o)| s.selected.contains(&i).then_some(o))
-            .collect();
-        render_layer(&layer, w, h)
-    };
-    if let Some(sel) = &s.selection {
-        let (x, y, w, h) = sel.bounds()?;
-        img = image::imageops::crop_imm(&img, x, y, w, h).to_image();
-        for (dx, dy, p) in img.enumerate_pixels_mut() {
-            if !sel.contains(x + dx, y + dy) {
+/// System clipboards carry only the cropped image. Keep its document origin
+/// separately for Paint-to-Paint paste and for moving a pixel selection.
+pub struct PixelCopy {
+    pub image: RgbaImage,
+    pub origin: (u32, u32),
+}
+
+impl PixelCopy {
+    fn masked(mut image: RgbaImage, selection: &Selection, x: u32, y: u32) -> Self {
+        for (dx, dy, p) in image.enumerate_pixels_mut() {
+            if !selection.contains(x + dx, y + dy) {
                 *p = Rgba([0; 4])
             }
         }
+        Self {
+            image,
+            origin: (x, y),
+        }
     }
-    Some(img)
+}
+
+pub fn copy_pixels(s: &State, merged: bool) -> Result<PixelCopy, String> {
+    let (w, h) = (s.doc.width, s.doc.height);
+    let image = if merged {
+        crate::try_render(&s.doc)
+    } else if s.selected.is_empty() {
+        crate::try_render_layer(s.layer(), w, h)
+    } else {
+        let mut layer = s.layer().clone();
+        layer.objects = s.selection_objects();
+        crate::try_render_layer(&layer, w, h)
+    }
+    .map_err(|e| e.to_string())?;
+    if let Some(sel) = &s.selection {
+        let (x, y, w, h) = sel.bounds().ok_or("Select an area to copy.")?;
+        let crop = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+        Ok(PixelCopy::masked(crop, sel, x, y))
+    } else {
+        Ok(PixelCopy {
+            image,
+            origin: (0, 0),
+        })
+    }
 }
 
 fn pixel_idx(s: &State) -> Option<usize> {
@@ -75,7 +94,7 @@ fn edit(
     s: &mut State,
     from: Point,
     to: Point,
-    mut update: impl FnMut(Point, &mut Rgba<u8>),
+    mut update: impl FnMut(Point, (u32, u32), &mut Rgba<u8>),
 ) -> bool {
     let Some(i) = pixel_idx(s) else { return false };
     let (width, height) = (s.doc.width as f64, s.doc.height as f64);
@@ -121,45 +140,58 @@ fn edit(
             }
             let dest = img.get_pixel_mut(x, y);
             let before = *dest;
-            update(p, dest);
+            update(p, (x, y), dest);
             changed |= *dest != before;
         }
     }
     changed
 }
 
-fn edit_canvas(s: &mut State, f: impl FnMut(Point, &mut Rgba<u8>)) -> bool {
-    edit(s, (0., 0.), (s.doc.width as f64, s.doc.height as f64), f)
+fn edit_canvas(s: &mut State, mut f: impl FnMut(Point, &mut Rgba<u8>)) -> bool {
+    edit(
+        s,
+        (0., 0.),
+        (s.doc.width as f64, s.doc.height as f64),
+        |p, _, dst| f(p, dst),
+    )
+}
+
+/// A cut operates on exactly the pixels it removes. Render in document
+/// coordinates so magnified or rotated sources leave no holes in the result.
+/// Only bake a bitmap's transform when removing actual pixels, retaining ink
+/// beyond the canvas. Editable siblings and layer effects remain untouched.
+pub fn extract_selection(s: &mut State, remove: bool) -> Result<PixelCopy, String> {
+    let i = pixel_idx(s).ok_or("Select a visible, unlocked pixel object.")?;
+    let selection = s.selection.as_ref().ok_or("Select an area first.")?;
+    let (x, y, w, h) = selection.bounds().ok_or("The selection is empty.")?;
+    let mut obj = s.layer().objects[i].clone();
+    obj.x -= f64::from(x);
+    obj.y -= f64::from(y);
+    let image = crate::try_render_object(&obj, w, h).map_err(|e| e.to_string())?;
+    let pixels = PixelCopy::masked(image, selection, x, y);
+    if !pixels.image.pixels().any(|p| p[3] != 0) {
+        return Err("No visible pixels in this selection.".into());
+    }
+    if remove {
+        let raster = crate::try_rasterize(&s.layer().objects[i])?;
+        s.layer_mut().objects[i] = raster;
+        edit_canvas(s, |_, dst| *dst = Rgba([0; 4]));
+    }
+    Ok(pixels)
 }
 
 pub fn clear_pixels(s: &mut State) -> bool {
-    s.selection.is_some() && edit_canvas(s, |_, dst| *dst = Rgba([0; 4]))
+    extract_selection(s, true).is_ok()
 }
 
-/// Lift selected pixels to their own editable element for Move. Keep all
-/// untouched source pixels (including any outside the document) in place.
 pub fn lift(s: &mut State, copy: bool) -> bool {
     let Some(i) = pixel_idx(s) else { return false };
-    let Some((x, y, w, h)) = s.selection.as_ref().and_then(Selection::bounds) else {
+    let Ok(pixels) = extract_selection(s, !copy) else {
         return false;
     };
-    let mut img = RgbaImage::new(w, h);
-    let mut found = false;
-    edit_canvas(s, |(dx, dy), p| {
-        if p[3] != 0 {
-            img.put_pixel(dx as u32 - x, dy as u32 - y, *p);
-            found = true;
-            if !copy {
-                *p = Rgba([0; 4])
-            }
-        }
-    });
-    if !found {
-        return false;
-    }
-    let mut obj = Object::pixels(img);
-    obj.x = x as f64;
-    obj.y = y as f64;
+    let mut obj = Object::pixels(pixels.image);
+    obj.x = f64::from(pixels.origin.0);
+    obj.y = f64::from(pixels.origin.1);
     obj.name = "Selection".to_owned();
     s.layer_mut().objects.insert(i + 1, obj);
     s.selected = vec![i + 1];
@@ -205,13 +237,130 @@ pub struct Brush {
     pub clone: Option<(Arc<RgbaImage>, Point)>,
 }
 
+/// One pointer gesture. Retain at most half a sample so the next motion can
+/// round the join, and paint the remaining distance on button release.
+pub struct BrushStroke {
+    brush: Brush,
+    control: Point,
+    end: Point,
+    lag: f64,
+    pressure: f64,
+    coverage: Coverage,
+}
+
+struct Coverage {
+    original: Arc<RgbaImage>,
+    mask: image::GrayImage,
+}
+
+impl BrushStroke {
+    /// The previous pointer sample is the shared tangent of the adjacent
+    /// quadratic Béziers. A release has no new pressure reading.
+    pub fn advance(&mut self, s: &mut State, p: Point, pressure: Option<f64>) -> bool {
+        let from = self.end;
+        let control = self.control;
+        let to = if let Some(value) = pressure {
+            if distance(control, p) < 0.01 {
+                return false;
+            }
+            self.pressure = value;
+            (
+                p.0 + (control.0 - p.0) * self.lag,
+                p.1 + (control.1 - p.1) * self.lag,
+            )
+        } else {
+            p
+        };
+        self.control = p;
+        self.end = to;
+        let incoming = (control.0 - from.0, control.1 - from.1);
+        let outgoing = (to.0 - control.0, to.1 - control.1);
+        // A straight, forward path needs just one sweep even if the
+        // pointer accelerated and the samples are very unevenly spaced.
+        if incoming.0 * outgoing.1 == incoming.1 * outgoing.0
+            && incoming.0 * outgoing.0 + incoming.1 * outgoing.1 >= 0.
+        {
+            return from != to
+                && self
+                    .brush
+                    .sweep(s, from, to, self.pressure, Some(&mut self.coverage));
+        }
+        // The midpoint error of a quadratic falls as 1 / steps². Aim for
+        // a quarter pixel, bounding work even when dragging far off canvas.
+        let mid = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
+        let steps = (2. * distance(control, mid)).sqrt().ceil().clamp(1., 128.) as usize;
+        let mut last = from;
+        let mut changed = false;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let u = 1. - t;
+            let next = (
+                u * u * from.0 + 2. * u * t * control.0 + t * t * to.0,
+                u * u * from.1 + 2. * u * t * control.1 + t * t * to.1,
+            );
+            changed |= self
+                .brush
+                .sweep(s, last, next, self.pressure, Some(&mut self.coverage));
+            last = next;
+        }
+        changed
+    }
+}
+
 impl Brush {
+    pub fn start(
+        self,
+        s: &mut State,
+        p: Point,
+        pressure: f64,
+        smoothing: f64,
+    ) -> Option<(BrushStroke, bool)> {
+        if !begin_paint(s, self.erase) {
+            return None;
+        }
+        let Content::Pixels(data) = &s.object()?.kind else {
+            return None;
+        };
+        let mut coverage = Coverage {
+            original: data.clone(),
+            mask: image::GrayImage::new(data.width(), data.height()),
+        };
+        let changed = self.sweep(s, p, p, pressure, Some(&mut coverage));
+        let lag = if self.pencil {
+            0.
+        } else {
+            smoothing.clamp(0., 1.).sqrt() * 0.5
+        };
+        Some((
+            BrushStroke {
+                brush: self,
+                control: p,
+                end: p,
+                lag,
+                pressure,
+                coverage,
+            },
+            changed,
+        ))
+    }
+
     /// Cover the entire swept segment, including when events are coalesced.
     /// Keep work bounded to tiles near the line even for long diagonal strokes.
     pub fn stroke(&self, s: &mut State, a: Point, b: Point, pressure: f64) -> bool {
+        self.sweep(s, a, b, pressure, None)
+    }
+
+    fn sweep(
+        &self,
+        s: &mut State,
+        a: Point,
+        b: Point,
+        pressure: f64,
+        mut coverage: Option<&mut Coverage>,
+    ) -> bool {
         let r = self.size.max(1.) / 2.;
         let align = |(x, y): Point| {
-            if self.pencil || self.size <= 1. {
+            if self.pencil {
                 (x.floor() + 0.5, y.floor() + 0.5)
             } else {
                 (x, y)
@@ -226,7 +375,7 @@ impl Brush {
             let start = (a.0 + dx * step as f64, a.1 + dy * step as f64);
             let from = (start.0 + dx.min(0.) - r - 1., start.1 + dy.min(0.) - r - 1.);
             let to = (start.0 + dx.max(0.) + r + 1., start.1 + dy.max(0.) + r + 1.);
-            changed |= edit(s, from, to, |p, dst| {
+            changed |= edit(s, from, to, |p, xy, dst| {
                 let u =
                     ((p.0 - start.0) * dx + (p.1 - start.1) * dy) / (dx * dx + dy * dy).max(1e-12);
                 if (u < 0. && step != 0) || (u >= 1. && step + 1 < steps) {
@@ -245,6 +394,16 @@ impl Brush {
                 let alpha = (cover * pressure * self.opacity).clamp(0., 1.);
                 if alpha == 0. {
                     return;
+                }
+                // A stroke has one opacity even with dense samples or
+                // overlapping curve segments. Blend from the unmodified pixel.
+                if let Some(c) = &mut coverage {
+                    let strength = (alpha * 255.).round() as u8;
+                    if c.mask[xy][0] >= strength {
+                        return;
+                    }
+                    c.mask[xy][0] = strength;
+                    *dst = c.original[xy];
                 }
                 if self.erase {
                     dst[3] = (dst[3] as f64 * (1. - alpha)).round() as u8;

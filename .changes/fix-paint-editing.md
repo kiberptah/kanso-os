@@ -1,0 +1,1 @@
+Keep pasted selections in place, smooth fast brush strokes and support non-Latin keyboard layouts in Kanso Paint. Compact the toolbar, hide the idle divider and mark Discard as destructive. Fix tab state, text wrapping, layer movement, selection edits, filter increments and save conflicts.

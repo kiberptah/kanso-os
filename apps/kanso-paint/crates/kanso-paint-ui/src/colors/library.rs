@@ -110,9 +110,8 @@ fn remove(a: &Rc<App>) {
         a,
         "Remove palette?",
         &format!("Remove “{}” from saved palettes?", current(a).name),
-        "Remove",
+        ("Remove", Action::Destructive),
         None,
-        true,
     ) == 1
     {
         update(a, |lib| {
@@ -178,7 +177,13 @@ fn swatch_dialog(a: &Rc<App>, i: usize) {
     value.set_text(&hex(s.color));
     body.add(&ku::setting("Name", &name));
     body.add(&ku::setting("Color", &value));
-    match modal(a, "Edit swatch", &body, "Apply", Some("Remove"), false) {
+    match modal(
+        a,
+        "Edit swatch",
+        &body,
+        ("Apply", Action::Primary),
+        Some(("Remove", Action::Destructive)),
+    ) {
         1 => {
             let Some(color) = parse_hex(&value.text()) else {
                 error(a, "Enter a valid RGB or RGBA hex color.");

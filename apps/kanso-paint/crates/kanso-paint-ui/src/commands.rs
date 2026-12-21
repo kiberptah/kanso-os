@@ -19,7 +19,7 @@ pub fn settings(a: &Rc<App>) {
     let recover = ku::checkbox("Keep crash recovery copies every minute");
     recover.set_active(!a.prefs.borrow().no_recovery);
     body.add(&recover);
-    if modal(a, "Paint Settings", &body, "Apply", None, false) != 1 {
+    if modal(a, "Paint Settings", &body, ("Apply", Action::Primary), None) != 1 {
         return;
     }
     let next = Prefs {
@@ -160,7 +160,11 @@ fn import(a: &Rc<App>) {
     match files::load(&path) {
         Ok(doc) => {
             let mut l = Layer::new(&path.file_name().unwrap_or_default().to_string_lossy());
-            l.objects.push(Object::pixels(render(&doc)));
+            let pixels = match try_render(&doc) {
+                Ok(image) => image,
+                Err(e) => return error(a, &e.to_string()),
+            };
+            l.objects.push(Object::pixels(pixels));
             edit(a, "Import layer", |s| s.push_layer(l))
         }
         Err(e) => error(a, &e),
@@ -186,7 +190,15 @@ fn rotate_image(a: &Rc<App>, clockwise: bool) {
     canvas::fit(a)
 }
 fn flatten(a: &Rc<App>) {
-    if question(a,"Flatten image?","Replace all layers, hidden content, objects and filters with the visible pixels. Export preserves the project.","Flatten",None,true)!=1{return}
+    if question(
+        a,
+        "Flatten image?",
+        "Replace all layers, hidden content, objects and filters with the visible pixels. Export preserves the project.",
+        ("Flatten", Action::Destructive),
+        None,
+    ) != 1 {
+        return;
+    }
     let result = try_render(&a.state.borrow().doc);
     match result {
         Ok(image) => edit(a, "Flatten", |s| {
@@ -209,10 +221,11 @@ fn select_all(a: &Rc<App>) {
 }
 fn invert(a: &Rc<App>) {
     edit(a, "Invert selection", |s| {
-        s.selection = Some(s.selection.as_ref().map_or_else(
+        let mask = s.selection.as_ref().map_or_else(
             || tools::Selection::all(s.doc.width, s.doc.height),
             tools::Selection::inverted,
-        ))
+        );
+        s.selection = mask.bounds().map(|_| mask);
     })
 }
 fn delete(a: &Rc<App>) {
@@ -224,11 +237,49 @@ fn delete(a: &Rc<App>) {
         }
     })
 }
+#[derive(Clone)]
+pub enum ClipboardContent {
+    Editable(Layer),
+    Raster(u32, u32),
+}
+
+fn clipboard_marker() -> String {
+    format!("application/x-kanso-paint-{}", std::process::id())
+}
+
 fn copy(a: &Rc<App>, merged: bool, cut: bool) {
-    let state = a.state.borrow();
-    let Some(img) = tools::copy_pixels(&state, merged) else {
-        return;
+    // Prepare a cut on a draft. A failed render or clipboard claim must
+    // leave both the document and the user's previous selection intact.
+    let mut draft = a.state.borrow().clone();
+    let pixels = if cut && draft.selection.is_some() {
+        tools::extract_selection(&mut draft, true)
+    } else {
+        if cut
+            && (!draft.target_unlocked()
+                || (draft.selected.is_empty() && draft.layer().objects.iter().any(|o| o.locked)))
+        {
+            a.status.set_text("Unlock the target before cutting.");
+            return;
+        }
+        tools::copy_pixels(&draft, merged)
     };
+    let pixels = match pixels {
+        Ok(p) => p,
+        Err(e) => {
+            a.status.set_text(&e);
+            return;
+        }
+    };
+    let content = if merged || draft.selection.is_some() {
+        ClipboardContent::Raster(pixels.origin.0, pixels.origin.1)
+    } else if draft.selected.is_empty() {
+        ClipboardContent::Editable(draft.layer().clone())
+    } else {
+        let mut layer = Layer::new("Pasted");
+        layer.objects = draft.selection_objects();
+        ClipboardContent::Editable(layer)
+    };
+    let img = pixels.image;
     let (w, h) = (img.width() as i32, img.height() as i32);
     let pixels = Pixbuf::from_bytes(
         &glib::Bytes::from_owned(img.into_raw()),
@@ -239,46 +290,40 @@ fn copy(a: &Rc<App>, merged: bool, cut: bool) {
         h,
         w * 4,
     );
-    let editable = (!merged && state.selection.is_none()).then(|| {
-        if state.selected.is_empty() {
-            state.layer().clone()
-        } else {
-            let mut layer = Layer::new("Pasted");
-            layer.objects = state.selection_objects();
-            layer
-        }
-    });
-    drop(state);
     let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-    let marker = format!("application/x-kanso-paint-{}", std::process::id());
     let targets = [
         gtk::TargetEntry::new("image/png", gtk::TargetFlags::empty(), 0),
-        gtk::TargetEntry::new(&marker, gtk::TargetFlags::SAME_APP, 1),
+        gtk::TargetEntry::new(&clipboard_marker(), gtk::TargetFlags::SAME_APP, 1),
     ];
     if clipboard.set_with_data(&targets, move |_, d, i| {
         if i == 0 {
             d.set_pixbuf(&pixels);
         } else {
-            d.set_text("objects");
+            d.set(&d.target(), 8, b"paint");
         }
     }) {
-        a.clipboard.replace(editable);
+        a.clipboard.replace(Some(content));
         if cut {
-            edit(a, "Cut", |s| {
-                if s.selection.is_some() {
-                    tools::clear_pixels(s);
-                } else {
-                    sidebar::remove_target(s)
-                }
-            })
+            if draft.selection.is_none() {
+                sidebar::remove_target(&mut draft)
+            }
+            a.state.replace(draft);
+            commit(a, "Cut");
         }
+    } else {
+        a.status.set_text("Could not copy to the clipboard.");
     }
 }
+
 fn paste(a: &Rc<App>, new: bool) {
     let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-    let marker = gdk::Atom::intern(&format!("application/x-kanso-paint-{}", std::process::id()));
-    let editable = !new && clipboard.wait_is_target_available(&marker);
-    let layer = if let Some(layer) = a.clipboard.borrow().clone().filter(|_| editable) {
+    let marker = gdk::Atom::intern(&clipboard_marker());
+    let content = if !new && clipboard.wait_is_target_available(&marker) {
+        a.clipboard.borrow().clone()
+    } else {
+        None
+    };
+    let layer = if let Some(ClipboardContent::Editable(layer)) = content {
         layer
     } else {
         let Some(p) = clipboard.wait_for_image() else {
@@ -304,8 +349,17 @@ fn paste(a: &Rc<App>, new: bool) {
             add(a, Document::from_image(data), None, true);
             return;
         }
+        let mut obj = Object::pixels(data);
+        if let Some(ClipboardContent::Raster(x, y)) = content {
+            let s = a.state.borrow();
+            // Keep a selection visible when pasting into a smaller document.
+            if x < s.doc.width && y < s.doc.height {
+                obj.x = f64::from(x);
+                obj.y = f64::from(y);
+            }
+        }
         let mut layer = Layer::new("Pasted");
-        layer.objects.push(Object::pixels(data));
+        layer.objects.push(obj);
         layer
     };
     a.options.borrow_mut().tool = Tool::Move;
@@ -315,6 +369,36 @@ fn paste(a: &Rc<App>, new: bool) {
         s.selection = None
     })
 }
+// Keep the active layout's Latin shortcuts (including AZERTY and QWERTZ).
+// For another script, use the same key in a configured Latin layout. When
+// there is none, Wayfire supplies XKB keycodes in evdev order plus eight.
+fn shortcut_key(key: gdk::keys::Key, code: u16, map: Option<&gdk::Keymap>) -> gdk::keys::Key {
+    let shortcut = |c: char| c.is_ascii_alphanumeric() || "[]+-=".contains(c);
+    let key = key.to_lower();
+    if key
+        .to_unicode()
+        .is_none_or(|c| shortcut(c) || c.is_whitespace() || c.is_control())
+    {
+        return key;
+    }
+    if let Some(map) = map {
+        for (entry, value) in map.entries_for_keycode(code.into()) {
+            let candidate = gdk::keys::Key::from(value);
+            if entry.level() == 0 && candidate.to_unicode().is_some_and(shortcut) {
+                return candidate.to_lower();
+            }
+        }
+    }
+    let symbol = match code {
+        10..=21 => b"1234567890-="[usize::from(code - 10)],
+        24..=35 => b"qwertyuiop[]"[usize::from(code - 24)],
+        38..=46 => b"asdfghjkl"[usize::from(code - 38)],
+        52..=58 => b"zxcvbnm"[usize::from(code - 52)],
+        _ => return key,
+    };
+    gdk::keys::Key::from_unicode(char::from(symbol))
+}
+
 pub fn connect_keys(a: &Rc<App>) {
     let app = a.clone();
     a.window.connect_key_release_event(move |_, e| {
@@ -325,15 +409,26 @@ pub fn connect_keys(a: &Rc<App>) {
     });
     let app = a.clone();
     a.window.connect_key_press_event(move |w, e| {
-        let key = e.keyval().to_lower();
-        if e.state().contains(Mods::CONTROL_MASK) && matches!(key, k::s | k::o | k::n | k::w) {
+        let mods = e.state();
+        let key = shortcut_key(
+            e.keyval(),
+            e.hardware_keycode(),
+            gdk::Keymap::for_display(&w.display()).as_ref(),
+        );
+        // Leave desktop shortcuts and layout-switching combinations alone.
+        if mods.intersects(Mods::SUPER_MASK | Mods::MOD4_MASK | Mods::META_MASK)
+            || (mods.contains(Mods::MOD1_MASK) && key != k::v)
+        {
+            return glib::Propagation::Proceed;
+        }
+        if mods.contains(Mods::CONTROL_MASK) && matches!(key, k::s | k::o | k::n | k::w) {
             if let Some(spin) = w
                 .focused_widget()
                 .and_then(|w| w.downcast::<gtk::SpinButton>().ok())
             {
                 spin.update()
             }
-            return dispatch(&app, key, e.state()).into();
+            return dispatch(&app, key, mods).into();
         }
         if w.focused_widget()
             .is_some_and(|f| f.is::<gtk::Entry>() || f.is::<gtk::TextView>())
@@ -343,7 +438,7 @@ pub fn connect_keys(a: &Rc<App>) {
             }
             return glib::Propagation::Proceed;
         }
-        dispatch(&app, key, e.state()).into()
+        dispatch(&app, key, mods).into()
     });
 }
 pub fn dispatch(a: &Rc<App>, key: gdk::keys::Key, m: Mods) -> bool {
@@ -393,15 +488,15 @@ pub fn dispatch(a: &Rc<App>, key: gdk::keys::Key, m: Mods) -> bool {
                     % count;
                 switch(a, i)
             }
-            k::Up | k::Down | k::Left | k::Right => edit(a, "Nudge", |s| {
+            k::Up | k::Down | k::Left | k::Right => {
                 let (dx, dy) = match key {
                     k::Up => (0., -10.),
                     k::Down => (0., 10.),
                     k::Left => (-10., 0.),
                     _ => (10., 0.),
                 };
-                tools::nudge(s, dx, dy);
-            }),
+                canvas::nudge(a, dx, dy);
+            }
             k::bracketleft | k::bracketright => adjust_size(a, key, 5.),
             _ => return false,
         }
@@ -457,3 +552,6 @@ fn adjust_size(a: &Rc<App>, key: gdk::keys::Key, step: f64) {
     controls::rebuild(a);
     a.canvas.queue_draw();
 }
+
+#[cfg(test)]
+mod tests;

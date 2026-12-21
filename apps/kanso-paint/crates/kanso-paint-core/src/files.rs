@@ -14,6 +14,7 @@ use std::{
     borrow::Cow,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -29,6 +30,47 @@ pub enum WriteMode {
     New,
     /// Only after the user has explicitly confirmed this destination.
     Replace,
+}
+
+/// Identity and revision of a regular file. Include change time so restoring
+/// the previous modification time after an edit doesn't hide the conflict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    dev: u64,
+    ino: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    len: u64,
+}
+
+impl From<&fs::Metadata> for Stamp {
+    fn from(m: &fs::Metadata) -> Self {
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            ctime: (m.ctime(), m.ctime_nsec()),
+            len: m.len(),
+        }
+    }
+}
+
+fn destination_metadata(path: &Path) -> FileResult<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err("Choose a regular file or save as new.".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    destination_metadata(path).ok()?.as_ref().map(Stamp::from)
+}
+
+/// Reject an edit that could not be saved to a project or recovery file.
+pub fn validate_project(doc: &Document) -> Result<(), String> {
+    project::validate(doc).map_err(|e| e.to_string())
 }
 
 fn extension(path: &Path) -> String {
@@ -53,6 +95,7 @@ pub fn flat(doc: &Document) -> bool {
     };
     if !doc.filters.is_empty()
         || !layer.filters.is_empty()
+        || layer.name != "Layer 1"
         || layer.locked
         || !layer.visible
         || layer.blend != Blend::Normal
@@ -65,6 +108,8 @@ pub fn flat(doc: &Document) -> bool {
         [obj] => {
             obj.visible
                 && !obj.locked
+                && obj.group.is_none()
+                && matches!(obj.name.as_str(), "Pixels" | "Paint")
                 && obj.angle == 0.
                 && obj.x == 0.
                 && obj.y == 0.
@@ -157,7 +202,15 @@ fn check_png(path: &Path) -> FileResult<bool> {
 }
 
 pub fn load(path: &Path) -> Result<Document, String> {
-    decode(path).map_err(|e| format!("Could not open “{}”. {e}", path.display()))
+    let before = stamp(path);
+    let doc = decode(path).map_err(|e| format!("Could not open “{}”. {e}", path.display()))?;
+    if stamp(path) != before {
+        return Err(format!(
+            "“{}” changed while opening. Open it again.",
+            path.display()
+        ));
+    }
+    Ok(doc)
 }
 
 fn decode(path: &Path) -> FileResult<Document> {
@@ -318,6 +371,11 @@ fn publish(
     encode: impl FnOnce(&mut BufWriter<&File>) -> FileResult<()>,
     trash: impl FnOnce(&Path) -> Result<(), String>,
 ) -> FileResult<PathBuf> {
+    let original = if mode == WriteMode::New {
+        None
+    } else {
+        destination_metadata(path)?
+    };
     let temp = NamedTempFile::new_in(folder(path))?;
     let mut writer = BufWriter::new(temp.as_file());
     encode(&mut writer)?;
@@ -325,21 +383,26 @@ fn publish(
     drop(writer);
     temp.as_file().sync_all()?;
 
-    // Finish every fallible encoding step before touching the destination.
-    // Never replace a symlink or move an entire folder to Trash.
+    // A second editor may have saved while we encoded a large image. Verify
+    // again before publishing or sending a confirmed replacement to Trash.
     if mode != WriteMode::New {
-        match path.symlink_metadata() {
-            Ok(meta) if !meta.is_file() => {
-                return Err("Choose a regular file or save as new.".into())
-            }
-            Ok(_) if mode == WriteMode::Replace => trash(path)?,
-            Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        if let (WriteMode::InPlace, Some(meta)) = (mode, &original) {
+            temp.as_file().set_permissions(meta.permissions())?;
+        }
+        let current = destination_metadata(path)?;
+        if current.as_ref().map(Stamp::from) != original.as_ref().map(Stamp::from) {
+            return Err("The destination changed during saving. Retry or use Save As.".into());
+        }
+        if mode == WriteMode::Replace && original.is_some() {
+            trash(path)?;
         }
     }
     if mode == WriteMode::InPlace {
-        temp.persist(path)?;
+        if original.is_some() {
+            temp.persist(path)?;
+        } else {
+            temp.persist_noclobber(path)?;
+        }
         Ok(path.to_owned())
     } else {
         Ok(kanso_files::move_to_new_name(temp.path(), path)?)

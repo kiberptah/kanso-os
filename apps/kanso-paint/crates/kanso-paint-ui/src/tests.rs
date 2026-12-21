@@ -148,21 +148,31 @@ fn settings_and_text_round_trip() {
     drain();
     assert!(b.prefs.borrow().opaque);
     b.state.borrow_mut().selected = vec![0];
+    let width = b.state.borrow().object().unwrap().w;
     answer("Apply", |top| {
+        let wrap = find::<gtk::CheckButton>(top)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Wrap at box width"))
+            .unwrap();
+        assert!(!wrap.is_active());
         find::<gtk::TextView>(top)[0]
             .buffer()
             .unwrap()
-            .set_text("After")
+            .set_text("After editing a longer label")
     });
     edit_text(&b, 0., 0., 0., true);
-    assert_eq!(b.state.borrow().object().unwrap().name, "After");
+    assert_eq!(
+        b.state.borrow().object().unwrap().name,
+        "After editing a longer label"
+    );
+    assert!(b.state.borrow().object().unwrap().w > width);
     undo(&b, -1);
     assert_eq!(b.state.borrow().layer().objects[0].name, "Before");
     undo(&b, 1);
     assert!(save(&b, false));
     assert_eq!(
         files::load(&output).unwrap().layers[0].objects[0].name,
-        "After"
+        "After editing a longer label"
     );
     b.window.hide()
 }
@@ -230,5 +240,167 @@ fn safe_save_conflict_and_object_properties() {
     assert!(a.state.borrow().object().unwrap().group.is_some());
     dispatch(&a, keys::g, Mods::CONTROL_MASK | Mods::SHIFT_MASK);
     assert!(a.state.borrow().object().unwrap().group.is_none());
+    a.window.hide()
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn paste_keeps_selection_origin_and_mask_only_for_internal_paste() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let doc = blank(40, 36, false);
+    let original = render(&doc);
+    let (a, _style) = workspace(doc, None);
+    drain();
+    let ctrl = Mods::CONTROL_MASK;
+    let mask = tools::Selection::area(40, 36, (12., 18.), (21., 25.), true);
+    edit(&a, "Select", |s| s.selection = Some(mask));
+    canvas::zoom(&a, 0.6);
+    for mods in [ctrl, ctrl | Mods::SHIFT_MASK] {
+        dispatch(&a, keys::c, mods);
+        dispatch(&a, keys::d, ctrl);
+        dispatch(&a, keys::v, ctrl);
+        {
+            let state = a.state.borrow();
+            let obj = state.object().unwrap();
+            assert_eq!((obj.x, obj.y, obj.w, obj.h), (12., 18., 10., 8.));
+            let Content::Pixels(image) = &obj.kind else {
+                panic!()
+            };
+            assert_eq!(image[(0, 0)][3], 0);
+            assert_eq!(image[(5, 4)][3], 255);
+        }
+        undo(&a, -1);
+        undo(&a, -1);
+    }
+    dispatch(&a, keys::x, ctrl);
+    assert_eq!(render(&a.state.borrow().doc)[(17, 22)][3], 0);
+    dispatch(&a, keys::v, ctrl);
+    assert_eq!(render(&a.state.borrow().doc), original);
+    undo(&a, -1);
+    assert_eq!(render(&a.state.borrow().doc)[(17, 22)][3], 0);
+    undo(&a, -1);
+    assert_eq!(render(&a.state.borrow().doc), original);
+    dispatch(&a, keys::v, ctrl | Mods::MOD1_MASK);
+    assert_eq!(a.tabs.borrow().len(), 2);
+    {
+        let s = a.state.borrow();
+        assert_eq!((s.doc.width, s.doc.height), (10, 8));
+        assert_eq!(render(&s.doc)[(5, 4)][3], 255);
+    }
+    switch(&a, 0);
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    let external =
+        gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 3, 2).unwrap();
+    external.fill(0xffaa00ff);
+    clipboard.set_image(&external);
+    dispatch(&a, keys::v, ctrl);
+    let s = a.state.borrow();
+    let pasted = s.object().unwrap();
+    assert_eq!((pasted.x, pasted.y, pasted.w, pasted.h), (0., 0., 3., 2.));
+    a.window.hide()
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn close_confirmation_roles_and_cancel() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(20, 20, false), None);
+    drain();
+    sidebar::new_layer(&a);
+    answer("Cancel", |top| {
+        let buttons = find::<gtk::Button>(top);
+        let button = |name| {
+            buttons
+                .iter()
+                .find(|b| b.label().as_deref() == Some(name))
+                .unwrap()
+        };
+        assert!(button("Save").style_context().has_class("ku-primary"));
+        assert!(button("Discard")
+            .style_context()
+            .has_class("ku-destructive"));
+        assert!(button("Cancel").has_default());
+        assert!(button("Cancel").is_focus());
+        assert!(find::<gtk::Label>(top)
+            .iter()
+            .all(|l| !l.text().contains('•')));
+    });
+    assert!(!close_all(&a));
+    assert!(a.tabs.borrow()[0].history.dirty());
+    answer("Discard", |_| {});
+    assert!(close_all(&a));
+    a.window.hide();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn tabs_keep_paint_target_zoom_and_compact_controls() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(72, 60, false), None);
+    drain();
+    assert!(a.bar.preferred_height().0 <= 36);
+    assert!(a.controls.preferred_height().0 <= 50);
+    sidebar::new_layer(&a);
+    a.state.borrow_mut().select_layer(0);
+    a.state.borrow_mut().selected = vec![0];
+    canvas::zoom(&a, 0.);
+    let view = a.view.borrow().position();
+    add(&a, blank(40, 50, false), None, false);
+    switch(&a, 0);
+    assert_eq!(a.state.borrow().layer, 0);
+    assert_eq!(a.state.borrow().selected, vec![0]);
+    assert_eq!(a.view.borrow().position(), view);
+    assert_eq!(a.tabs.borrow()[0].history.cursor, 1);
+    dispatch(&a, keys::a, Mods::CONTROL_MASK);
+    dispatch(&a, keys::i, Mods::CONTROL_MASK);
+    assert!(a.state.borrow().selection.is_none());
+    a.window.hide();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn reject_unsaveable_edit_without_losing_history() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(12, 8, false), None);
+    drain();
+    let original = a.state.borrow().doc.clone();
+    answer("OK", |top| {
+        assert!(find::<gtk::Label>(top)
+            .iter()
+            .any(|l| l.text().contains("512 layers")));
+    });
+    edit(&a, "Paste too many layers", |s| {
+        s.doc.layers.resize(513, Layer::new("Extra"))
+    });
+    assert_eq!(a.state.borrow().doc, original);
+    assert_eq!(a.tabs.borrow()[0].history.entries.len(), 1);
+    assert!(!a.tabs.borrow()[0].history.dirty());
+    a.window.hide()
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn filter_wheel_obeys_fractional_steps() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let mut doc = blank(12, 8, false);
+    doc.filters
+        .push(filters::Filter::new(filters::Kind::Exposure));
+    let (a, _style) = workspace(doc, None);
+    a.global.set(true);
+    sidebar::show(&a, 1);
+    drain();
+    let exposure = find::<gtk::SpinButton>(a.side.upcast_ref())
+        .into_iter()
+        .find(|f| f.digits() == 2)
+        .unwrap();
+    spin(&exposure, true, false);
+    assert!((a.state.borrow().doc.filters[0].amount - 0.6).abs() < 1e-6);
+    undo(&a, -1);
+    assert_eq!(a.state.borrow().doc.filters[0].amount, 0.5);
     a.window.hide()
 }

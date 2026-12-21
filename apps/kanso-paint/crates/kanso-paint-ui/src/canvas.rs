@@ -3,7 +3,7 @@
 use crate::*;
 use gdk::{keys::constants as keys, ModifierType as Mask};
 use gtk::{cairo, glib::Propagation};
-use tools::{Brush, Combine, Handle, Point, Selection};
+use tools::{Brush, BrushStroke, Combine, Handle, Point, Selection};
 
 mod display;
 mod input;
@@ -12,7 +12,7 @@ mod input;
 pub struct View {
     scale: Option<f64>,
     pan: Point,
-    panning: Option<(Point, Point)>,
+    panning: Option<(Point, Point, u32)>,
     space: bool,
     pointer: Option<Point>,
     compare: Option<bool>,
@@ -23,6 +23,29 @@ pub struct View {
     drag: Option<Draft>,
     cache: Option<cairo::ImageSurface>,
     outline: Option<(Selection, Vec<(Point, Point)>)>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Position {
+    scale: Option<f64>,
+    pan: Point,
+}
+
+impl View {
+    pub fn position(&self) -> Position {
+        Position {
+            scale: self.scale,
+            pan: self.panning.map_or(self.pan, |(_, start, _)| start),
+        }
+    }
+
+    pub fn restore(&mut self, position: Position) {
+        *self = Self {
+            scale: position.scale,
+            pan: position.pan,
+            ..Self::default()
+        }
+    }
 }
 
 struct Draft {
@@ -38,7 +61,7 @@ struct Draft {
 }
 
 enum Operation {
-    Stroke(Brush),
+    Stroke(BrushStroke),
     Transform { base: State, handle: Option<Handle> },
     Shape,
     Gradient,
@@ -134,7 +157,7 @@ fn zoom_at(a: &Rc<App>, factor: f64, p: Point) {
 
 pub fn cancel(a: &Rc<App>) -> bool {
     let mut v = a.view.borrow_mut();
-    if let Some((_, pan)) = v.panning.take() {
+    if let Some((_, pan, _)) = v.panning.take() {
         v.pan = pan
     } else if v.drag.take().is_none() {
         return false;
@@ -144,9 +167,36 @@ pub fn cancel(a: &Rc<App>) -> bool {
     a.canvas.queue_draw();
     true
 }
+
+/// If a pixel region cannot be lifted, moving a different item underneath
+/// it (or the whole layer) would silently change the wrong part of the image.
+fn lift_region(a: &Rc<App>, s: &mut State, copy: bool) -> bool {
+    if tools::lift(s, copy) {
+        true
+    } else {
+        a.status
+            .set_text("Select pixels on a visible, unlocked pixel object");
+        false
+    }
+}
+
+pub fn nudge(a: &Rc<App>, dx: f64, dy: f64) {
+    let mut s = a.state.borrow_mut();
+    if s.selection.is_some() && !lift_region(a, &mut s, false) {
+        return;
+    }
+    if tools::nudge(&mut s, dx, dy) {
+        drop(s);
+        commit(a, "Nudge")
+    }
+}
+
 pub fn begin_transform(a: &Rc<App>) {
     let mut s = a.state.borrow_mut();
-    if s.selection.is_some() && tools::lift(&mut s, false) {
+    if s.selection.is_some() {
+        if !lift_region(a, &mut s, false) {
+            return;
+        }
         drop(s);
         commit(a, "Lift selection")
     } else {
@@ -200,9 +250,7 @@ pub fn key(a: &Rc<App>, key: gdk::keys::Key, pressed: bool) -> bool {
                 keys::Up => (0., -1.),
                 _ => (0., 1.),
             };
-            if tools::nudge(&mut a.state.borrow_mut(), x, y) {
-                commit(a, "Nudge")
-            }
+            nudge(a, x, y);
             true
         }
         _ => false,
@@ -211,6 +259,12 @@ pub fn key(a: &Rc<App>, key: gdk::keys::Key, pressed: bool) -> bool {
 
 pub fn connect(a: &Rc<App>) {
     use gdk::EventMask as Events;
+    // Keep every motion sample on the canvas. GTK still batches repaints.
+    a.canvas.connect_realize(|area| {
+        if let Some(window) = area.window() {
+            window.set_event_compression(false);
+        }
+    });
     a.canvas.add_events(
         Events::BUTTON_PRESS_MASK
             | Events::BUTTON_RELEASE_MASK
@@ -257,6 +311,14 @@ pub fn connect(a: &Rc<App>) {
     let b = a.clone();
     a.window.connect_focus_out_event(move |_, _| {
         b.view.borrow_mut().space = false;
+        cancel(&b);
+        Propagation::Proceed
+    });
+    let b = a.clone();
+    a.canvas.connect_grab_broken_event(move |_, e| {
+        if !e.is_keyboard() {
+            cancel(&b);
+        }
         Propagation::Proceed
     });
     let b = a.clone();

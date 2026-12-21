@@ -26,6 +26,12 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
    Exercise collisions, cancellation, failure and recoverability in isolation.
 6. Run desktop tests only via scripts/run-isolated-session.py. Run the CLI
    smoke checks without a display.
+7. Copy and cut an off-center elliptical area. Paste in place, including
+   after changing zoom. Verify the mask, undo, paste into a new image and
+   pasting from a different clipboard owner.
+8. Check non-Latin shortcuts, unchanged typing in an entry, sparse brush
+   motion, uniform stroke opacity and interrupted pointer capture. Verify
+   the compact document row and the safe default in the close dialog.
 
 ## Workspace and editing
 
@@ -34,6 +40,14 @@ tool. Brush hardness and smoothing are under More. Scroll on the Size field
 to step by one pixel, or hold Ctrl for five. Precision trackpad deltas
 accumulate. Brackets also adjust the current brush size. Click a color slot
 to target primary or secondary. Right-drag paints the other color.
+Brush, Clone and Eraser smooth fast turns and stop at the release point.
+Set Smoothing to zero for straight segments between samples. Pencil stays
+pixel-aligned. Each tab remembers its current paint target, zoom and pan.
+
+Shortcuts follow Latin layouts such as AZERTY and QWERTZ. With another
+script active, Paint uses the same physical key in a configured Latin
+layout, falling back to standard US key positions. Text entry keeps the
+active keyboard layout.
 
 | Shortcut | Action |
 | --- | --- |
@@ -45,6 +59,8 @@ to target primary or secondary. Right-drag paints the other color.
 | Space + drag, Ctrl + wheel | Temporarily pan, zoom around the pointer |
 | Ctrl+0, Ctrl+1 | Fit, actual pixels |
 | Ctrl+K | Find a command |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste in place |
+| Ctrl+Shift+C, Ctrl+Alt+V | Copy flattened, paste into a new image |
 | Ctrl+T | Transform an object or lift a pixel selection |
 | Ctrl+Shift+N, Ctrl+J | New layer, duplicate |
 | Ctrl+G, Ctrl+Shift+G | Group or ungroup objects in a layer |
@@ -61,6 +77,15 @@ Use Edit text or double-click a label to reopen its editor. Paint on top of a
 shape to create a pixel item. Erase works on pixels. Use Rasterize a copy to
 retain a hidden editable source. Cropping changes the frame and preserves
 off-canvas content. Enter applies a crop, Escape cancels the current gesture.
+Click to create a label that grows with its text. Drag to create a wrapping
+text box. Projects remember the wrapping choice. Merge down checks whether
+the pair's blend modes can retain the colors over lower layers.
+
+Pasting a region copied inside Paint creates a movable layer at the original
+document coordinates. A new image starts at the region's own origin. Cutting
+or moving a pixel region acts on the targeted bitmap. On a transformed
+bitmap, removing pixels first renders that bitmap at document resolution
+including its off-canvas content. Undo restores its original transform.
 
 In Filters choose Layer or Whole image. Filters run in list order, first
 within each layer, then across the visible composite. Adjust the controls,
@@ -85,8 +110,11 @@ fonts by name, blend modes, groups and filter settings across sessions.
 Undo timelines and temporary selections are session-only. A missing font
 uses the system fallback. Embedded fonts and color profiles are unsupported.
 
-A flat, representable PNG can be saved in place. Additional layers, live
-objects, editable filters or a changed frame require a .kpaint project.
+A flat, representable PNG can be saved in place. Additional layers, custom
+names, live objects, editable filters or a changed frame require a .kpaint
+project. If a file changes during encoding, Paint stops the save. When
+closing a modified image, Save is primary, Discard is destructive and
+Cancel is the default.
 Export renders the visible composite to PNG, JPEG (quality 92 on white)
 or lossless WebP without marking the project saved. Raster codecs handle
 still images only, in 8-bit RGBA, without metadata round trips. Files can

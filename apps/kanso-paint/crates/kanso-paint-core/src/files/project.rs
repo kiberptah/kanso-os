@@ -20,7 +20,7 @@ fn check_filters(filters: &[Filter]) -> FileResult<()> {
     Ok(())
 }
 
-fn check_scene(doc: &Document) -> FileResult<()> {
+fn check_scene(doc: &Document) -> FileResult<usize> {
     dimensions(doc.width, doc.height)?;
     if doc.layers.is_empty()
         || doc.layers.len() > 512
@@ -29,12 +29,17 @@ fn check_scene(doc: &Document) -> FileResult<()> {
         return Err("Projects require 1–512 layers and at most 16,384 objects.".into());
     }
     check_filters(&doc.filters)?;
+    // Conservative bounds for the v1 JSON keys, punctuation and numbers.
+    // A byte of string content may need six bytes as a JSON escape.
+    let mut max_bytes = 128 + 256 * doc.filters.len();
     for layer in &doc.layers {
         check_filters(&layer.filters)?;
+        max_bytes += 256 + 256 * layer.filters.len() + 6 * layer.name.len();
         if !(0.0..=1.0).contains(&layer.opacity) || layer.name.contains('\0') {
             return Err("Invalid layer properties.".into());
         }
         for obj in &layer.objects {
+            max_bytes += 768 + 6 * obj.name.len();
             // Avoid passing pathological input into Cairo/Pango or GTK.
             let valid = |n: f64| n.abs() <= 1_000_000.;
             if obj.name.contains('\0')
@@ -53,31 +58,37 @@ fn check_scene(doc: &Document) -> FileResult<()> {
                     size,
                     align,
                     ..
-                } if *align > 2
-                    || text.contains('\0')
-                    || font.contains('\0')
-                    || !(0.01..=16384.).contains(size) =>
-                {
-                    return Err("Invalid text properties.".into())
+                } => {
+                    max_bytes += 6 * (text.len() + font.len());
+                    if *align > 2
+                        || text.contains('\0')
+                        || font.contains('\0')
+                        || !(0.01..=16384.).contains(size)
+                    {
+                        return Err("Invalid text properties.".into());
+                    }
                 }
                 Content::Shape {
                     points,
                     width,
                     radius,
                     ..
-                } if !valid(*width)
-                    || !valid(*radius)
-                    || *width < 0.
-                    || *radius < 0.
-                    || points.iter().any(|&(x, y)| !valid(x) || !valid(y)) =>
-                {
-                    return Err("Invalid shape geometry.".into())
+                } => {
+                    max_bytes += 64 * points.len();
+                    if !valid(*width)
+                        || !valid(*radius)
+                        || *width < 0.
+                        || *radius < 0.
+                        || points.iter().any(|&(x, y)| !valid(x) || !valid(y))
+                    {
+                        return Err("Invalid shape geometry.".into());
+                    }
                 }
-                _ => {}
+                Content::Pixels(_) => {}
             }
         }
     }
-    Ok(())
+    Ok(max_bytes)
 }
 
 fn bitmap_size(w: u32, h: u32, budget: &mut u64) -> FileResult<usize> {
@@ -89,12 +100,34 @@ fn bitmap_size(w: u32, h: u32, budget: &mut u64) -> FileResult<usize> {
     Ok(len as usize)
 }
 
-pub(super) fn write(doc: &Document, mut writer: impl Write) -> FileResult<()> {
-    check_scene(doc)?;
+fn encode_metadata(doc: &Document) -> FileResult<Vec<u8>> {
     let metadata = serde_json::to_vec(doc)?;
     if metadata.len() > MAX_JSON {
         return Err("Project metadata exceeds 16 MiB.".into());
     }
+    Ok(metadata)
+}
+
+pub(super) fn validate(doc: &Document) -> FileResult<()> {
+    let max_bytes = check_scene(doc)?;
+    // Shared bitmaps still require a separate copy for each occurrence on disk.
+    let mut budget = MAX_BITMAP_BYTES;
+    for obj in doc.layers.iter().flat_map(|l| &l.objects) {
+        if let Content::Pixels(image) = &obj.kind {
+            bitmap_size(image.width(), image.height(), &mut budget)?;
+        }
+    }
+    // Ordinary edits only inspect the scene and dimensions. Near the metadata
+    // limit, measure the exact encoding so large valid scenes remain editable.
+    if max_bytes > MAX_JSON {
+        encode_metadata(doc)?;
+    }
+    Ok(())
+}
+
+pub(super) fn write(doc: &Document, mut writer: impl Write) -> FileResult<()> {
+    check_scene(doc)?;
+    let metadata = encode_metadata(doc)?;
     writer.write_all(MAGIC)?;
     let mut compressed = GzEncoder::new(writer, Compression::fast());
     compressed.write_all(&(metadata.len() as u32).to_le_bytes())?;

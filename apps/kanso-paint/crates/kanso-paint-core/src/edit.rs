@@ -258,6 +258,67 @@ impl State {
             .map(|(_, o)| o.clone())
             .collect()
     }
+    /// Layer rows are displayed in reverse paint order. The row's upper
+    /// half inserts above the target, accounting for removal of the source.
+    pub fn drop_layer(&mut self, from: usize, to: usize, above: bool) {
+        let layers = &mut self.doc.layers;
+        if from >= layers.len() || to >= layers.len() || layers[from].locked {
+            return;
+        }
+        let at = to + usize::from(above);
+        let dest = at - usize::from(from < at);
+        if dest != from {
+            let layer = layers.remove(from);
+            layers.insert(dest, layer);
+            self.select_layer(dest);
+        }
+    }
+
+    pub fn merge_down(&mut self) -> Result<(), String> {
+        let i = self.layer;
+        if i == 0 {
+            return Err("Choose a layer above the bottom layer.".into());
+        }
+        let pair = &self.doc.layers[i - 1..=i];
+        if pair
+            .iter()
+            .any(|l| l.locked || !l.visible || l.objects.iter().any(|o| o.locked))
+        {
+            return Err(
+                "Show both layers and unlock them and their objects before merging.".into(),
+            );
+        }
+        let mut doc = Document::new(self.doc.width, self.doc.height);
+        doc.layers = pair.to_vec();
+        let mut merged = Layer::new(&pair[0].name);
+        merged
+            .objects
+            .push(Object::pixels(try_render(&doc).map_err(|e| e.to_string())?));
+        // A non-normal blend may depend on the remaining stack. Only merge
+        // if we can reproduce the same pixels before upper layers and filters.
+        if i > 1 && pair.iter().any(|l| l.blend != Blend::Normal) {
+            doc.layers = self.doc.layers[..=i].to_vec();
+            let before = try_render(&doc).map_err(|e| e.to_string())?;
+            doc.layers.truncate(i - 1);
+            doc.layers.push(merged);
+            let mut matched = false;
+            for mode in [pair[0].blend, pair[1].blend, Blend::Normal] {
+                doc.layers[i - 1].blend = mode;
+                if try_render(&doc).map_err(|e| e.to_string())? == before {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                return Err("Merging these blend modes would change the image. Export a flattened copy to preserve its appearance.".into());
+            }
+            merged = doc.layers.pop().unwrap();
+        }
+        self.doc.layers.splice(i - 1..=i, [merged]);
+        self.select_layer(i - 1);
+        Ok(())
+    }
+
     pub fn move_objects(&mut self, to: usize, at: usize) {
         if self.selected.is_empty() || !self.target_unlocked() || self.doc.layers[to].locked {
             return;
@@ -286,7 +347,7 @@ impl State {
                 obj.w *= x;
                 obj.h *= y;
                 match &mut obj.kind {
-                    Content::Text { size, .. } => *size *= y,
+                    Content::Text { size, .. } => *size = (*size * y).clamp(0.01, 16384.),
                     Content::Shape { width, radius, .. } => {
                         *width *= x.min(y);
                         *radius *= x.min(y)
@@ -303,6 +364,84 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_resizes_keep_text_saveable() {
+        let mut s = State::new(Document::new(1, 4000));
+        s.push_object(Object::new(
+            "Label",
+            Content::Text {
+                text: "Label".into(),
+                font: "Sans".into(),
+                size: 32.,
+                bold: false,
+                italic: false,
+                align: 0,
+                wrap: None,
+            },
+            0.,
+            0.,
+            1.,
+            40.,
+        ));
+        s.resize(1, 1, true);
+        files::validate_project(&s.doc).unwrap();
+        if let Content::Text { size, .. } = &mut s.object_mut().unwrap().kind {
+            assert_eq!(*size, 0.01);
+            *size = 32.;
+        }
+        s.resize(1, 4000, true);
+        files::validate_project(&s.doc).unwrap();
+        assert!(matches!(
+            s.object().unwrap().kind,
+            Content::Text { size: 16384., .. }
+        ));
+    }
+
+    #[test]
+    fn layer_drop_accounts_for_both_sides_and_source_direction() {
+        let mut s = State::new(Document::new(1, 1));
+        s.doc.layers = ["a", "b", "c", "d"].map(Layer::new).to_vec();
+        let order = |s: &State| {
+            s.doc
+                .layers
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<String>()
+        };
+        s.drop_layer(0, 2, false);
+        assert_eq!(order(&s), "bacd");
+        s.drop_layer(3, 1, true);
+        assert_eq!(order(&s), "badc");
+        s.drop_layer(2, 3, true);
+        assert_eq!(order(&s), "bacd");
+        s.drop_layer(3, 0, false);
+        assert_eq!(order(&s), "dbac");
+        s.layer_mut().locked = true;
+        s.drop_layer(0, 3, true);
+        assert_eq!(order(&s), "dbac");
+    }
+
+    #[test]
+    fn merge_preserves_deeper_blends_or_leaves_original_untouched() {
+        let bitmap = |color| Object::pixels(RgbaImage::from_pixel(1, 1, image::Rgba(color)));
+        let mut s = State::new(Document::new(1, 1));
+        s.push_object(bitmap([220, 30, 100, 255]));
+        s.push_layer(Layer::new("Shading"));
+        s.layer_mut().blend = Blend::Multiply;
+        s.push_object(bitmap([128, 128, 128, 255]));
+        s.push_layer(Layer::new("Empty"));
+        let before = render(&s.doc);
+        s.merge_down().unwrap();
+        assert_eq!(s.layer().blend, Blend::Multiply);
+        assert_eq!(render(&s.doc), before);
+        s.push_layer(Layer::new("Highlight"));
+        s.push_object(bitmap([0, 255, 255, 128]));
+        let before = s.clone();
+        assert!(s.merge_down().is_err());
+        assert_eq!(s, before);
+    }
+
     #[test]
     fn save_jump_branch() {
         let mut s = State::new(Document::new(4, 5));

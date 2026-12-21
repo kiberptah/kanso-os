@@ -72,7 +72,7 @@ struct App {
     prefs: RefCell<Prefs>,
     global: Cell<bool>,
     collapsed: RefCell<std::collections::HashSet<usize>>,
-    clipboard: RefCell<Option<Layer>>,
+    clipboard: RefCell<Option<ClipboardContent>>,
     drag: Cell<Option<(usize, Option<usize>)>>,
     notify: gtk::Label,
 }
@@ -240,8 +240,11 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
 fn compose(a: &Rc<App>) {
     let overlay = gtk::Overlay::new();
     a.window.add(&overlay);
-    let layout = ku::column(8);
-    layout.set_border_width(10);
+    let layout = ku::column(6);
+    layout.set_margin_start(10);
+    layout.set_margin_end(10);
+    layout.set_margin_top(4);
+    layout.set_margin_bottom(8);
     overlay.add(&layout);
     layout.add(&a.bar);
     a.bar.add(&icon(
@@ -265,7 +268,17 @@ fn compose(a: &Rc<App>) {
     }
     a.bar.set_valign(gtk::Align::Center);
     let tabs = scroll(&a.heading, true);
-    tabs.set_min_content_height(42);
+    let heading = a.heading.clone();
+    tabs.hadjustment().connect_changed(move |adj| {
+        if let Some(group) = heading
+            .children()
+            .into_iter()
+            .find(|w| w.style_context().has_class("paint-current"))
+        {
+            let bounds = group.allocation();
+            adj.clamp_page(bounds.x().into(), (bounds.x() + bounds.width()).into());
+        }
+    });
     a.bar.pack_start(&tabs, true, true, 0);
     a.bar.add(&button(a, "Save", Action::Secondary, |a| {
         save(a, false);
@@ -283,6 +296,12 @@ fn compose(a: &Rc<App>) {
         "Toggle sidebar (F9)",
         toggle_side,
     ));
+    for w in a.bar.children() {
+        if w.is::<gtk::Button>() {
+            w.style_context().add_class("ku-compact");
+            w.set_valign(gtk::Align::Center);
+        }
+    }
     let work = row(10);
     layout.pack_start(&work, true, true, 0);
     let rail = scroll(&a.rail, false);
@@ -293,10 +312,9 @@ fn compose(a: &Rc<App>) {
     a.rail.set_border_width(3);
     let center = ku::column(8);
     let top = scroll(&a.controls, true);
-    top.set_min_content_height(58);
     top.style_context().add_class("paint-panel");
     center.add(&top);
-    a.controls.set_border_width(6);
+    a.controls.set_border_width(4);
     a.canvas.set_size_request(270, 220);
     a.canvas.set_can_focus(true);
     center.pack_start(&a.canvas, true, true, 0);
@@ -330,11 +348,12 @@ fn compose(a: &Rc<App>) {
     ));
     center.add(&foot);
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
+    split.style_context().add_class("paint-workspace");
+    split.set_wide_handle(true);
     split.pack1(&center, true, false);
     split.pack2(&a.sidebar, false, false);
     work.pack_start(&split, true, true, 0);
     a.sidebar.set_size_request(290, -1);
-    a.sidebar.set_margin_start(8);
     panel(&a.colors);
     a.sidebar.add(&a.colors);
     colors::build(a);
@@ -395,9 +414,25 @@ fn commit(a: &Rc<App>, label: &str) {
     refresh(a);
 }
 fn record(a: &Rc<App>, label: &str) {
-    a.tabs.borrow_mut()[a.current.get()]
-        .history
-        .record(&a.state.borrow(), label);
+    let validation = files::validate_project(&a.state.borrow().doc);
+    if let Err(message) = validation {
+        let previous = a.tabs.borrow()[a.current.get()]
+            .history
+            .current()
+            .state
+            .clone();
+        a.state.replace(previous);
+        refresh(a);
+        error(a, &format!("Edit cancelled. {message}"));
+        return;
+    }
+    let mut tabs = a.tabs.borrow_mut();
+    let history = &mut tabs[a.current.get()].history;
+    let state = a.state.borrow();
+    if history.current().state.doc.layers.len() != state.doc.layers.len() {
+        a.collapsed.borrow_mut().clear();
+    }
+    history.record(&state, label);
 }
 fn edit(a: &Rc<App>, label: &str, f: impl FnOnce(&mut State)) {
     f(&mut a.state.borrow_mut());

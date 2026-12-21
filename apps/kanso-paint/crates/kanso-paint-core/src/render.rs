@@ -294,6 +294,7 @@ fn draw(cr: &Context, obj: &Object) -> Result<(), Error> {
             bold,
             italic,
             align,
+            ..
         } => {
             source(cr, obj.color);
             let layout = layout(cr, text, font, *size, *bold, *italic, w);
@@ -395,8 +396,11 @@ fn draw_objects<'a>(
 
 /// Render a single element in document coordinates, independent of visibility.
 pub fn render_object(obj: &Object, width: u32, height: u32) -> RgbaImage {
+    try_render_object(obj, width, height).unwrap_or_else(|_| RgbaImage::new(width, height))
+}
+
+pub fn try_render_object(obj: &Object, width: u32, height: u32) -> Result<RgbaImage, Error> {
     render_objects(std::iter::once(obj), width, height)
-        .unwrap_or_else(|_| RgbaImage::new(width, height))
 }
 
 /// Preserve off-canvas content. Measure actual ink to include strokes,
@@ -686,6 +690,7 @@ mod tests {
                 bold: true,
                 italic: false,
                 align: 0,
+                wrap: None,
             },
             0.,
             0.,

@@ -1,28 +1,10 @@
 use crate::*;
-use files::WriteMode;
+use files::{stamp, Stamp, WriteMode};
 use gtk::ResponseType;
 use std::{fs, path::Path};
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    mtime: i64,
-    nanos: i64,
-    len: u64,
-}
-fn stamp(path: &Path) -> Option<Stamp> {
-    use std::os::unix::fs::MetadataExt;
-    let m = path.metadata().ok()?;
-    Some(Stamp {
-        dev: m.dev(),
-        ino: m.ino(),
-        mtime: m.mtime(),
-        nanos: m.mtime_nsec(),
-        len: m.len(),
-    })
-}
 pub struct Tab {
     stamp: Option<Stamp>,
+    position: canvas::Position,
     pub history: History,
     path: Option<PathBuf>,
     backup: PathBuf,
@@ -45,23 +27,28 @@ impl Tab {
         ));
         Self {
             history: History::new(s, name),
+            position: canvas::Position::default(),
             stamp: path.as_deref().and_then(stamp),
             path,
             backup,
             last_backup: None,
         }
     }
-    fn title(&self) -> String {
+    fn name(&self) -> String {
         let name = self
             .path
             .as_ref()
             .and_then(|p| p.file_name())
             .unwrap_or_else(|| "Untitled".as_ref())
             .to_string_lossy();
+        name.into_owned()
+    }
+    fn title(&self) -> String {
+        let name = self.name();
         if self.history.dirty() {
             format!("{name} •")
         } else {
-            name.into_owned()
+            name
         }
     }
     fn discard_backup(&mut self) {
@@ -94,6 +81,9 @@ pub fn titles(a: &Rc<App>) {
                 close(a)
             },
         ));
+        for w in group.children() {
+            w.style_context().add_class("ku-compact");
+        }
         if index == i && tabs.len() > 1 {
             select_class(&group, true)
         }
@@ -108,10 +98,21 @@ pub fn titles(a: &Rc<App>) {
 }
 pub fn switch(a: &Rc<App>, index: usize) {
     canvas::cancel(a);
-    let current = a.current.replace(index);
+    let current = a.current.get();
     if current == index {
         return;
     }
+    {
+        let mut tabs = a.tabs.borrow_mut();
+        let tab = &mut tabs[current];
+        tab.position = a.view.borrow().position();
+        // Changing the paint target is navigation, not a document revision.
+        let current = &mut tab.history.entries[tab.history.cursor].state;
+        let s = a.state.borrow();
+        current.layer = s.layer;
+        current.selected.clone_from(&s.selected);
+    }
+    a.current.set(index);
     activate(a)
 }
 fn activate(a: &Rc<App>) {
@@ -122,8 +123,9 @@ fn activate(a: &Rc<App>) {
         .clone();
     a.state.replace(s);
     a.collapsed.borrow_mut().clear();
-    a.view.replace(Default::default());
-    canvas::fit(a);
+    a.view
+        .borrow_mut()
+        .restore(a.tabs.borrow()[a.current.get()].position);
     refresh(a);
     a.canvas.grab_focus();
 }
@@ -189,9 +191,8 @@ pub fn destination(a: &Rc<App>, path: &Path) -> Option<WriteMode> {
             "Keep both by saving as “{}”. Replace moves the existing file to Trash.",
             alt.display()
         ),
-        "Save as New",
-        Some("Replace"),
-        false,
+        ("Save as New", Action::Primary),
+        Some(("Replace", Action::Secondary)),
     ) {
         1 => Some(WriteMode::New),
         2 => Some(WriteMode::Replace),
@@ -255,7 +256,7 @@ pub fn save(a: &Rc<App>, as_new: bool) -> bool {
     let old = a.tabs.borrow()[index].path.clone();
     let flat = files::flat(&a.state.borrow().doc);
     let can_update = old.as_ref().is_some_and(|p| {
-        suffix(p) == "kpaint" || flat && suffix(p) == "png" && files::direct_png(p)
+        (suffix(p) == "kpaint" && !p.is_symlink()) || (flat && files::direct_png(p))
     });
     let (path, mode) = if !as_new && can_update {
         let old = old.unwrap();
@@ -316,14 +317,13 @@ fn confirm_close(a: &Rc<App>) -> bool {
     if !a.tabs.borrow()[tab].history.dirty() {
         return true;
     }
-    let name = a.tabs.borrow()[tab].title();
+    let name = a.tabs.borrow()[tab].name();
     match question(
         a,
         "Save changes?",
-        &format!("Closing “{name}” will discard unsaved edits."),
-        "Save",
-        Some("Discard"),
-        true,
+        &format!("Save your edits to “{name}” before closing?"),
+        ("Save", Action::Primary),
+        Some(("Discard", Action::Destructive)),
     ) {
         1 => save(a, false),
         2 => true,
@@ -414,7 +414,7 @@ pub fn dimensions(a: &Rc<App>, new: bool, scale: bool) {
     } else {
         "Canvas size"
     };
-    if modal(a, title, &body, "Apply", None, false) != 1 {
+    if modal(a, title, &body, ("Apply", Action::Primary), None) != 1 {
         return;
     }
     let (w, h) = (width.value_as_int() as u32, height.value_as_int() as u32);
@@ -449,9 +449,8 @@ pub fn recovery(a: &Rc<App>) {
                 a,
                 "Recover unsaved image?",
                 "An earlier session left a recovery copy. Cancel keeps it for the next launch.",
-                "Recover",
-                Some("Discard"),
-                false,
+                ("Recover", Action::Primary),
+                Some(("Discard", Action::Destructive)),
             ) {
                 1 => match files::load(&path) {
                     Ok(d) => {

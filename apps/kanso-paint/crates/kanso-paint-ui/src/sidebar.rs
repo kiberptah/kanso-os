@@ -104,13 +104,14 @@ pub fn rename(a: &Rc<App>) {
 fn order(a: &Rc<App>, up: bool) {
     edit(a, "Reorder", |s| {
         let d = if up { 1 } else { -1 };
-        if s.selected.is_empty() {
+        if s.selected.is_empty() && !s.layer().locked {
             if let Some(next) = s
                 .layer
                 .checked_add_signed(d)
                 .filter(|i| *i < s.doc.layers.len())
             {
                 s.doc.layers.swap(s.layer, next);
+                a.collapsed.borrow_mut().clear();
                 s.select_layer(next);
             }
         } else if s.target_unlocked() {
@@ -191,30 +192,10 @@ pub fn rasterize_target(a: &Rc<App>, copy: bool) {
     commit(a, if copy { "Rasterize copy" } else { "Rasterize" })
 }
 pub fn merge(a: &Rc<App>) {
-    let mut s = a.state.borrow_mut();
-    let i = s.layer;
-    if i == 0
-        || s.doc.layers[i - 1..=i]
-            .iter()
-            .any(|l| l.locked || !l.visible || l.objects.iter().any(|o| o.locked))
-    {
-        return;
-    }
-    let mut doc = Document::new(s.doc.width, s.doc.height);
-    doc.layers = s.doc.layers[i - 1..=i].to_vec();
-    match try_render(&doc) {
-        Ok(p) => {
-            let mut l = Layer::new(&doc.layers[0].name);
-            l.objects.push(Object::pixels(p));
-            s.doc.layers.splice(i - 1..=i, [l]);
-            s.select_layer(i - 1);
-            drop(s);
-            commit(a, "Merge down")
-        }
-        Err(e) => {
-            drop(s);
-            error(a, &e.to_string())
-        }
+    let result = a.state.borrow_mut().merge_down();
+    match result {
+        Ok(()) => commit(a, "Merge down"),
+        Err(message) => error(a, &message),
     }
 }
 fn layer_menu(a: &Rc<App>) {
@@ -461,7 +442,7 @@ fn drag(a: &Rc<App>, b: &gtk::Button, li: usize, i: Option<usize>) {
     let app = a.clone();
     b.connect_drag_begin(move |_, _| app.drag.set(Some((li, i))));
     b.connect_drag_data_get(|_, _, d, _, _| {
-        d.set_text("item");
+        d.set(&d.target(), 8, b"item");
     });
     let app = a.clone();
     b.connect_drag_data_received(move |w, _, _, y, _, _, _| {
@@ -474,10 +455,9 @@ fn drag(a: &Rc<App>, b: &gtk::Button, li: usize, i: Option<usize>) {
                         s.selected = vec![src]
                     }
                     s.move_objects(li, i.map_or(usize::MAX, |dest| dest + usize::from(above)));
-                } else if from != li {
-                    let layer = s.doc.layers.remove(from);
-                    s.doc.layers.insert(li, layer);
-                    s.select_layer(li);
+                } else {
+                    s.drop_layer(from, li, above);
+                    app.collapsed.borrow_mut().clear();
                 }
             })
         }

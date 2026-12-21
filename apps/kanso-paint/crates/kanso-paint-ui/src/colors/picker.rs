@@ -236,9 +236,8 @@ pub(super) fn precise(a: &Rc<App>, use_hsv: bool) {
         a,
         if use_hsv { "HSV color" } else { "RGB color" },
         &body,
-        "Apply",
+        ("Apply", Action::Primary),
         None,
-        false,
     ) != 1
     {
         return;

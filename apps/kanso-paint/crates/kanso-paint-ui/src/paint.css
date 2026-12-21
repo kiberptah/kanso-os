@@ -19,3 +19,19 @@
 .paint-inspector {
   padding: 10px;
 }
+paned.paint-workspace > separator,
+paned.paint-workspace > separator:backdrop {
+  min-width: 10px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+paned.paint-workspace > separator:hover,
+paned.paint-workspace > separator:selected {
+  background-image: image(@kanso_border_hi);
+  background-size: 2px 36px;
+  background-position: center;
+  background-repeat: no-repeat;
+}

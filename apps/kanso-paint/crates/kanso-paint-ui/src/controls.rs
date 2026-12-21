@@ -440,7 +440,14 @@ fn transform(a: &Rc<App>) {
         body.add(&ku::setting(label, &n));
         n
     });
-    if modal(a, "Transform object", &body, "Apply", None, false) == 1 {
+    if modal(
+        a,
+        "Transform object",
+        &body,
+        ("Apply", Action::Primary),
+        None,
+    ) == 1
+    {
         edit(a, "Transform", |s| {
             if let Some(o) = s.object_mut() {
                 [o.x, o.y, o.w, o.h, o.angle] = fields.map(|n| n.value())
@@ -470,6 +477,7 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
                 bold: false,
                 italic: false,
                 align: 0,
+                wrap: Some(width > 1.),
             },
             x,
             y,
@@ -486,6 +494,7 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
         bold,
         italic,
         align,
+        wrap: wrapped,
     } = &obj.kind
     else {
         return;
@@ -526,7 +535,11 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
     line.add(alignment.widget());
     body.add(&line);
     let wrap = ku::checkbox("Wrap at box width");
-    wrap.set_active(obj.w > 1.);
+    wrap.set_active(wrapped.unwrap_or_else(|| {
+        // Before the wrap flag, free labels had two extra pixels of width.
+        let (natural, _) = text_size(text, font, *size, *bold, *italic);
+        (obj.w - natural - 2.).abs() > 0.01
+    }));
     if obj.w > 1. {
         body.add(&wrap)
     }
@@ -534,9 +547,8 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
         a,
         if existing { "Edit text" } else { "Add text" },
         &body,
-        "Apply",
+        ("Apply", Action::Primary),
         None,
-        false,
     ) != 1
     {
         return;
@@ -569,13 +581,19 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
     );
     obj.w = w + if wrap.is_active() { 0. } else { 2. };
     obj.h = h + 1.;
-    obj.name = text
-        .lines()
-        .next()
-        .unwrap_or("Text")
-        .chars()
-        .take(48)
-        .collect();
+    let label = |text: &str| {
+        text.lines()
+            .next()
+            .unwrap_or("Text")
+            .chars()
+            .take(48)
+            .collect::<String>()
+    };
+    if let Content::Text { text: old, .. } = &obj.kind {
+        if !existing || obj.name == label(old) {
+            obj.name = label(&text);
+        }
+    }
     obj.kind = Content::Text {
         text,
         font,
@@ -583,6 +601,7 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
         bold,
         italic,
         align,
+        wrap: Some(wrap.is_active()),
     };
     a.options.borrow_mut().tool = Tool::Move;
     edit(a, if existing { "Edit text" } else { "Add text" }, |s| {

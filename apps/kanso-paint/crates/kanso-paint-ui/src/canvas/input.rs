@@ -65,8 +65,10 @@ fn targeting(a: &Rc<App>, s: &mut State, p: Point, mods: Mask, f: Frame) -> Opti
     if s.selection
         .as_ref()
         .is_some_and(|m| p.0 >= 0. && p.1 >= 0. && m.contains(p.0 as u32, p.1 as u32))
-        && tools::lift(s, copy)
     {
+        if !lift_region(a, s, copy) {
+            return None;
+        }
         handle = None;
     } else if handle.is_none() {
         let Some((li, i)) = tools::hit(s, p, 4. / f.scale) else {
@@ -117,12 +119,15 @@ pub(super) fn press(a: &Rc<App>, e: &gdk::EventButton) {
         }
         return;
     }
-    if e.event_type() != gdk::EventType::ButtonPress || a.view.borrow().drag.is_some() {
+    if e.event_type() != gdk::EventType::ButtonPress
+        || a.view.borrow().drag.is_some()
+        || a.view.borrow().panning.is_some()
+    {
         return;
     }
     if button == 2 || a.view.borrow().space || opts.tool == Tool::Pan {
         let mut v = a.view.borrow_mut();
-        v.panning = Some((screen, v.pan));
+        v.panning = Some((screen, v.pan, button));
         drop(v);
         cursor(a);
         return;
@@ -255,11 +260,6 @@ pub(super) fn press(a: &Rc<App>, e: &gdk::EventButton) {
             } else {
                 None
             };
-            if !tools::begin_paint(&mut s, erase) {
-                a.status
-                    .set_text("Select an unlocked pixel object to erase");
-                return;
-            }
             let brush = Brush {
                 color: opts.color,
                 size: opts.size,
@@ -269,14 +269,20 @@ pub(super) fn press(a: &Rc<App>, e: &gdk::EventButton) {
                 pencil: opts.tool == Tool::Pencil,
                 clone,
             };
-            changed = brush.stroke(&mut s, p, p, e.axis(gdk::AxisUse::Pressure).unwrap_or(1.));
+            let pressure = e.axis(gdk::AxisUse::Pressure).unwrap_or(1.);
+            let Some((stroke, painted)) = brush.start(&mut s, p, pressure, opts.smoothing) else {
+                a.status
+                    .set_text("Select an unlocked pixel object to erase");
+                return;
+            };
+            changed = painted;
             let label = match opts.tool {
                 Tool::Pencil => "Pencil",
                 Tool::Eraser => "Erase",
                 Tool::Clone => "Clone",
                 _ => "Brush stroke",
             };
-            (Operation::Stroke(brush), label)
+            (Operation::Stroke(stroke), label)
         }
         Tool::Line | Tool::Shape => {
             let line = opts.tool == Tool::Line;
@@ -337,17 +343,8 @@ fn advance(
     let moving = tools::distance(p, d.start) * scale >= 2.;
     let mut redraw = false;
     match &mut d.op {
-        Operation::Stroke(brush) => {
-            if !finish {
-                let smoothing = d.opts.smoothing * 0.85;
-                p = (
-                    p.0 + (d.at.0 - p.0) * smoothing,
-                    p.1 + (d.at.1 - p.1) * smoothing,
-                )
-            }
-            if tools::distance(d.at, p) > 0.01 {
-                redraw = brush.stroke(&mut d.s, d.at, p, pressure);
-            }
+        Operation::Stroke(stroke) => {
+            redraw = stroke.advance(&mut d.s, p, (!finish).then_some(pressure));
         }
         Operation::Transform { base, handle } => {
             if moving || d.changed {
@@ -401,7 +398,7 @@ pub(super) fn motion(a: &Rc<App>, e: &gdk::EventMotion) {
     let p = f.image(screen);
     let mut v = a.view.borrow_mut();
     v.pointer = Some(screen);
-    if let Some((start, pan)) = v.panning {
+    if let Some((start, pan, _)) = v.panning {
         v.pan = (pan.0 + screen.0 - start.0, pan.1 + screen.1 - start.1);
     } else if let Some(d) = &mut v.drag {
         if advance(
@@ -440,7 +437,8 @@ pub(super) fn motion(a: &Rc<App>, e: &gdk::EventMotion) {
 pub(super) fn release(a: &Rc<App>, e: &gdk::EventButton) {
     let f = frame(a);
     let mut v = a.view.borrow_mut();
-    if v.panning.take().is_some() {
+    if v.panning.is_some_and(|(_, _, button)| button == e.button()) {
+        v.panning = None;
         drop(v);
         cursor(a);
         return;

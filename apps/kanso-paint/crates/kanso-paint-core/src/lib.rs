@@ -42,6 +42,9 @@ pub enum Content {
         bold: bool,
         italic: bool,
         align: usize,
+        // Initial v1 documents only stored the measured text bounds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrap: Option<bool>,
     },
     Shape {
         shape: Shape,
