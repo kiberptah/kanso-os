@@ -1,5 +1,5 @@
 diff --git a/thunar/thunar-details-view.c b/thunar/thunar-details-view.c
-index a7909a1..065e26f 100644
+index a7909a1..c78a66d 100644
 --- a/thunar/thunar-details-view.c
 +++ b/thunar/thunar-details-view.c
 @@ -29,6 +29,7 @@
@@ -28,11 +28,12 @@ index a7909a1..065e26f 100644
  thunar_details_view_key_press_event (GtkTreeView       *tree_view,
                                       GdkEventKey       *event,
                                       ThunarDetailsView *details_view);
-@@ -198,6 +210,19 @@ struct _ThunarDetailsView
+@@ -198,6 +210,20 @@ struct _ThunarDetailsView
    ExoTreeView *tree_view;
  
    gboolean expandable_folders;
 +  gint     gutter_y;
++  gint     hover_y;
 +
 +  /* Mirror ExoTreeView's internal button_release_unblocks_dnd state so a lost
 +   * button-release event never double-blocks GTK's drag-source handlers. */
@@ -48,7 +49,7 @@ index a7909a1..065e26f 100644
  };
  
  
-@@ -548,6 +573,246 @@ thunar_details_view_class_init (ThunarDetailsViewClass *klass)
+@@ -548,6 +574,298 @@ thunar_details_view_class_init (ThunarDetailsViewClass *klass)
 
 
 
@@ -103,6 +104,56 @@ index a7909a1..065e26f 100644
 +
 +
 +
++/* Use the same events and integer bin coordinates as GtkTreeView. Querying
++ * the device at paint time can round into the next row or get ahead of GTK. */
++static gboolean
++thunar_details_view_track_hover (GtkWidget         *widget,
++                                 GdkEvent          *event,
++                                 ThunarDetailsView *details_view)
++{
++  if (event->type == GDK_LEAVE_NOTIFY)
++    details_view->hover_y = -1;
++  else if ((event->type == GDK_ENTER_NOTIFY || event->type == GDK_MOTION_NOTIFY)
++           && event->any.window == gtk_tree_view_get_bin_window (GTK_TREE_VIEW (widget)))
++    details_view->hover_y = event->type == GDK_ENTER_NOTIFY ? event->crossing.y : event->motion.y;
++
++  return FALSE;
++}
++
++
++
++/* Continue the adjacent header's animated background and bottom border
++ * without moving the label or adding a column to the tree. */
++static void
++thunar_details_view_draw_gutter_header (GtkTreeView *tree,
++                                       cairo_t     *cr,
++                                       gint         width,
++                                       gint         height)
++{
++  gint edge = gtk_widget_get_direction (GTK_WIDGET (tree)) == GTK_TEXT_DIR_RTL
++              ? gtk_widget_get_allocated_width (GTK_WIDGET (tree)) - 1 : 0;
++
++  for (guint i = 0; i < gtk_tree_view_get_n_columns (tree); ++i)
++    {
++      GtkTreeViewColumn *column = gtk_tree_view_get_column (tree, i);
++      GtkWidget         *button = gtk_tree_view_column_get_button (column);
++      gint               x;
++
++      if (gtk_tree_view_column_get_visible (column) && button != NULL && gtk_widget_get_mapped (button)
++          && gtk_widget_translate_coordinates (button, GTK_WIDGET (tree), 0, 0, &x, NULL)
++          && x <= edge && edge < x + gtk_widget_get_allocated_width (button))
++        {
++          GtkStyleContext *context = gtk_widget_get_style_context (button);
++
++          gtk_render_background (context, cr, 0, -height, width, height);
++          gtk_render_frame (context, cr, 0, -height, width, height);
++          break;
++        }
++    }
++}
++
++
++
 +static gboolean
 +thunar_details_view_draw_gutter (GtkWidget *widget,
 +                                 cairo_t   *cr,
@@ -116,9 +167,10 @@ index a7909a1..065e26f 100644
 +  GdkRectangle      clip;
 +  GtkAllocation     allocation;
 +  GtkTreePath      *path;
-+  GdkDevice        *pointer;
++  GtkTreePath      *hover = NULL;
 +  gboolean          highlight;
-+  gint              x, y, width, top, hover_y = -1;
++  gint              hover_y = THUNAR_DETAILS_VIEW (widget)->hover_y;
++  gint              x, y, width, top;
 +
 +  if (model == NULL || bin == NULL || !gtk_cairo_should_draw_window (cr, gtk_widget_get_window (widget)))
 +    return FALSE;
@@ -131,6 +183,8 @@ index a7909a1..065e26f 100644
 +
 +  cairo_save (cr);
 +  cairo_translate (cr, x, allocation.y + top);
++  if (top > 0 && gdk_cairo_get_clip_rectangle (cr, &clip) && clip.y < 0)
++    thunar_details_view_draw_gutter_header (tree, cr, width, top);
 +  cairo_rectangle (cr, 0, 0, width, allocation.height - top);
 +  cairo_clip (cr);
 +  if (!gdk_cairo_get_clip_rectangle (cr, &clip))
@@ -140,10 +194,8 @@ index a7909a1..065e26f 100644
 +    }
 +
 +  g_object_get (THUNAR_STANDARD_VIEW (widget)->preferences, "misc-highlighting-enabled", &highlight, NULL);
-+  pointer = gdk_seat_get_pointer (gdk_display_get_default_seat (gtk_widget_get_display (child)));
-+  if (pointer != NULL && !gtk_tree_view_is_rubber_banding_active (tree)
-+      && gdk_device_get_window_at_position (pointer, NULL, &hover_y) != bin)
-+    hover_y = -1;
++  if (hover_y >= 0)
++    gtk_tree_view_get_path_at_pos (tree, 0, hover_y, &hover, NULL, NULL, NULL);
 +
 +  /* Walk by row bounds so expanded children and clipped rows line up.
 +   * Probe inside each row: a boundary can still resolve to the prior row. */
@@ -159,7 +211,7 @@ index a7909a1..065e26f 100644
 +      row.width = width;
 +      if (gtk_tree_selection_path_is_selected (selection, path))
 +        flags |= GTK_CELL_RENDERER_SELECTED;
-+      if (hover_y >= 0 && hover_y >= row.y && hover_y < row.y + row.height)
++      if (hover != NULL && gtk_tree_path_compare (hover, path) == 0)
 +        flags |= GTK_CELL_RENDERER_PRELIT;
 +      if (highlight && gtk_tree_model_get_iter (model, &iter, path))
 +        {
@@ -177,6 +229,7 @@ index a7909a1..065e26f 100644
 +        break;
 +      y = row.y + row.height;
 +    }
++  g_clear_pointer (&hover, gtk_tree_path_free);
 +  cairo_restore (cr);
 +  return FALSE;
 +}
@@ -295,11 +348,13 @@ index a7909a1..065e26f 100644
  static void
  thunar_details_view_init (ThunarDetailsView *details_view)
  {
-@@ -564,10 +829,25 @@ thunar_details_view_init (ThunarDetailsView *details_view)
+@@ -564,10 +882,27 @@ thunar_details_view_init (ThunarDetailsView *details_view)
 
    /* create the tree view to embed */
    details_view->tree_view = EXO_TREE_VIEW (exo_tree_view_new ());
 +  details_view->gutter_y = -1;
++  details_view->hover_y = -1;
++  g_signal_connect (details_view->tree_view, "event", G_CALLBACK (thunar_details_view_track_hover), details_view);
 +  thunar_details_view_update_gutter (GTK_WIDGET (details_view->tree_view));
 +  g_signal_connect (details_view->tree_view, "style-updated",
 +                    G_CALLBACK (thunar_details_view_update_gutter), NULL);
@@ -321,7 +376,7 @@ index a7909a1..065e26f 100644
    g_signal_connect (G_OBJECT (details_view->tree_view), "motion-notify-event",
                      G_CALLBACK (thunar_details_view_motion_notify_event), NULL);
    g_signal_connect (G_OBJECT (details_view->tree_view), "key-press-event",
-@@ -790,6 +1070,8 @@ thunar_details_view_finalize (GObject *object)
+@@ -790,6 +1125,8 @@ thunar_details_view_finalize (GObject *object)
    if (details_view->idle_id)
      g_source_remove (details_view->idle_id);
  
@@ -330,7 +385,7 @@ index a7909a1..065e26f 100644
    g_signal_handlers_disconnect_by_func (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->preferences),
                                          thunar_details_view_highlight_option_changed, details_view);
  
-@@ -1072,6 +1354,173 @@ thunar_details_view_column_header_clicked (ThunarDetailsView *details_view,
+@@ -1072,6 +1409,173 @@ thunar_details_view_column_header_clicked (ThunarDetailsView *details_view,
  
  
  
@@ -504,7 +559,7 @@ index a7909a1..065e26f 100644
  static gboolean
  thunar_details_view_button_press_event (GtkTreeView       *tree_view,
                                          GdkEventButton    *event,
-@@ -1079,21 +1528,35 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1079,21 +1583,35 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
  {
    GtkTreeSelection  *selection;
    GtkTreePath       *path = NULL;
@@ -543,7 +598,7 @@ index a7909a1..065e26f 100644
  
    /* give focus to the clicked view */
    window = gtk_widget_get_toplevel (GTK_WIDGET (details_view));
-@@ -1105,10 +1568,15 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1105,10 +1623,15 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
    /* get the column showing the filenames */
    name_column = details_view->columns[THUNAR_COLUMN_NAME];
  
@@ -563,7 +618,7 @@ index a7909a1..065e26f 100644
      gtk_tree_selection_unselect_all (selection);
  
    /* make sure that rubber banding is enabled */
-@@ -1117,7 +1585,9 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1117,7 +1640,9 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
    /* if the user clicked on a row with the left button */
    if (path != NULL && event->type == GDK_BUTTON_PRESS && event->button == 1)
      {
@@ -574,7 +629,7 @@ index a7909a1..065e26f 100644
  
        /* find out if the expander was clicked;
         * only needed if expandable folders is enabled */
-@@ -1138,59 +1608,61 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1138,59 +1663,61 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
        /* grab the tree view */
        gtk_widget_grab_focus (GTK_WIDGET (tree_view));
  
@@ -678,7 +733,7 @@ index a7909a1..065e26f 100644
      }
  
    /* open the context menu on right clicks */
-@@ -1266,6 +1738,11 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1266,6 +1793,11 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
        return TRUE;
      }
  

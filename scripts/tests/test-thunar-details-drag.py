@@ -315,7 +315,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             click(left + 105, rows["item_01.txt"])
             move(left + 170, rows["item_02.txt"])
 
-            def check_fills(hovered: str):
+            def screenshot():
                 rgb = subprocess.check_output(["grim", "-t", "ppm", "-"])
                 _, size, _, data = rgb.split(b"\n", 3)
                 width = int(size.split()[0])
@@ -324,6 +324,10 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                     index = 3 * (width * y + x)
                     return data[index:index + 3]
 
+                return pixel
+
+            def check_fills(hovered: str):
+                pixel = screenshot()
                 for name, y in rows.items():
                     fill = pixel(middle, y)
                     if any(pixel(x, y) != fill for x in (edge, left - 1, left)):
@@ -343,6 +347,32 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             move(left + 170, rows["item_01.txt"])
             wait_for("gutter hover repaint", lambda: check_fills("item_01.txt"))
             print("  [ok] Highlights and custom backgrounds reach the pane edge with a clear row gap")
+
+            header = find(tree, "Name", Atspi.Role.TABLE_COLUMN_HEADER)
+            _, header_y, _, header_height = abs_box(win, header)
+            header_mid = int(header_y + header_height // 2)
+            first_row = int(header_y + header_height)
+            pitch = rows["item_02.txt"] - rows["item_01.txt"]
+
+            # The last fraction of a pixel used to round into the next row
+            # in the gutter alone. Check old rows as well as the current one.
+            for index in (4, 3, 4):
+                move(left + 170, first_row + index * pitch - 0.25)
+                wait_for("fractional row boundary", lambda: check_fills(f"item_{index - 2:02d}.txt"))
+
+            idle = screenshot()(middle, header_mid)
+            move(left + 60, header_mid)
+
+            def header_highlight():
+                pixel = screenshot()
+                return pixel(middle, header_mid) != idle and all(
+                    pixel(x, y) == pixel(middle, y)
+                    for x in (edge, left - 1) for y in (header_mid, first_row - 1)
+                )
+
+            wait_for("Name header hover and border reach the pane edge", header_highlight)
+            wait_for("no leftover row highlights under header", lambda: check_fills(""))
+            print("  [ok] Fractional pointer positions and the Name header stay aligned with the gutter")
 
             # 1. Trigger lost button-release during rubber-banding (left press in empty
             #    space + right-click popup + release + Escape + empty-space click), then

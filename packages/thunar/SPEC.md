@@ -184,16 +184,20 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   column. An unselected row replaces the prior selection. Dragging a selected
   row carries the entire selection. Preserve Ctrl+click toggles, Ctrl+drag
   copies, Alt+drag and Shift range selection.
-  Reserve half an expander width before the first column, outside the header and
-  folder arrows. Keep the resize targets for the sidebar and horizontal
-  split on the preceding pane so the whole strip can start a selection.
+  Reserve half an expander width before the first column, to the left of
+  the folder arrows. Extend the adjacent column label’s hover and pressed
+  backgrounds and bottom border to the pane edge. Keep the resize targets
+  for the sidebar and horizontal split on the preceding pane so the whole
+  strip can start a selection.
   Keep this space available when expanders are hidden or
   columns scroll. Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.
   Extend hover, selection and custom file and folder backgrounds through
-  the gutter to the pane edge. Keep the one-pixel row gap clear. When a
-  colored row is selected or hovered, preserve its custom color behind the
-  arrow and icon and blend into the interaction color across the name.
+  the gutter to the pane edge. Keep hover aligned with the row even at
+  fractional pointer positions and clear it when entering the header.
+  Keep the one-pixel row gap clear. When a colored row is selected or
+  hovered, preserve its custom color behind the arrow and icon and blend
+  into the interaction color across the name.
   Keep the bottom gap available for selection and background menus.
   Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
   transfers, folder arrows, selection in both directions and recovery after
