@@ -287,6 +287,8 @@ build_one_pkgdir() {
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-flatpak "${stage_dir}/kanso-flatpak-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-share-picker "${stage_dir}/kanso-share-picker-src.tar.gz"
+    elif [[ "${pkgname}" == "kanso-paint" ]]; then
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-paint "${stage_dir}/kanso-paint-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-volume" ]]; then
         bash "${REPO_ROOT}/scripts/stage-volume.sh" "${stage_dir}/kanso-volume-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-studio" ]]; then

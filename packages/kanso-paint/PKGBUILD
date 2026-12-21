@@ -1,0 +1,40 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+pkgname=kanso-paint
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native Kanso image editor with editable objects, layers and live filters'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango' 'shared-mime-info')
+makedepends=('cargo' 'pkgconf')
+source=('kanso-paint-src.tar.gz')
+sha256sums=('7d90ed8724d16676df5a2f45ee7e37c920351e3e92433b0c145ead65e0a7639f')
+
+prepare() {
+  cd "$srcdir/apps/$pkgname"
+  # Staging normalizes timestamps, so refresh sources before reusing a Cargo target.
+  find crates ../kanso-ui/src ../kanso-files/src ../../configs -type f -exec touch {} +
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/apps/$pkgname"
+  CARGO_TARGET_DIR=target cargo build --frozen --release --bin kanso-paint
+}
+
+check() {
+  cd "$srcdir/apps/$pkgname"
+  CARGO_TARGET_DIR=target cargo test --frozen --workspace
+  env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-paint --check
+  env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-paint --dry-run
+}
+
+package() {
+  cd "$srcdir/apps/$pkgname"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
+  install -Dm644 "$pkgname.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$pkgname.svg"
+  install -Dm644 "$pkgname.xml" "$pkgdir/usr/share/mime/packages/$pkgname.xml"
+  install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
+}

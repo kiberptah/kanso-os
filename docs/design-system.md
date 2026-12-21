@@ -30,7 +30,7 @@ timers, item counts and comparison variants stay local to the gallery.
 
 ## Native app integration
 
-All twelve GTK3 app crates depend on the independent [Kanso UI library](../apps/kanso-ui/SPEC.md).
+All GTK3 app crates depend on the independent [Kanso UI library](../apps/kanso-ui/SPEC.md).
 Use [foundation::initialize](../apps/kanso-ui/src/foundation.rs) for a new
 single-window app. Retain the handle to keep live styles active. For resident
 and multi-window apps, install one live style per screen and bind focus on

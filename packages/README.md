@@ -13,6 +13,7 @@
 * `kanso-flatpak/` — Packages `apps/kanso-flatpak/` (native GTK3/Rust Flatpak & Flathub MIME/URI handler for `.flatpakref`, `.flatpak`, `.flatpakrepo`, `flatpak+https://`, and `appstream://`, Acrylic installer, and `.flatpak` bundle Thunar thumbnailer).
 * `kanso-launcher/` — Packages `apps/kanso-launcher/` (taskbar-attached GTK3/`gtk-layer-shell`/Rust app launcher).
 * `kanso-notifications/` — Packages `apps/kanso-notifications/` (native Acrylic GTK3/`gtk-layer-shell`/GDBus/Rust `org.freedesktop.Notifications` daemon, floating toast overlay, and taskbar-attached adaptive Notification Center).
+* `kanso-paint/` — Packages [Kanso Paint](../apps/kanso-paint/SPEC.md), a GTK3 image editor with editable objects, layers, filters and native `.kpaint` project support.
 * `kanso-prompter/` — Packages `apps/kanso-prompter/` (standalone D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` for `oo7-daemon`).
 * `kanso-screenshot-freeze/` — Native zero-copy C11 Wayland (`wlr-screencopy` + `wlr-layer-shell` + `wp_viewporter` + `libpng`) screen-freeze and region-crop helper for `kanso-screenshot`.
 * `kanso-settings/` — Packages `apps/kanso-settings/` (unified GTK3/Rust settings hub).

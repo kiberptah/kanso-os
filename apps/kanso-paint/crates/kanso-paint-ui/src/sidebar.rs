@@ -1,0 +1,485 @@
+use crate::*;
+type SidebarAction = (&'static str, &'static str, fn(&Rc<App>));
+pub const ACTIONS: &[SidebarAction] = &[
+    ("list-add-symbolic", "New layer", new_layer),
+    (
+        "edit-copy-symbolic",
+        "Duplicate layer or objects",
+        duplicate,
+    ),
+    ("go-up-symbolic", "Raise", |a| order(a, true)),
+    ("go-down-symbolic", "Lower", |a| order(a, false)),
+    ("edit-delete-symbolic", "Remove layer or object", remove),
+    ("view-more-symbolic", "Layer actions", layer_menu),
+];
+const BLENDS: [Blend; 7] = [
+    Blend::Normal,
+    Blend::Multiply,
+    Blend::Screen,
+    Blend::Overlay,
+    Blend::Darken,
+    Blend::Lighten,
+    Blend::Difference,
+];
+pub fn rebuild(a: &Rc<App>) {
+    clear(&a.side);
+    a.layer_actions.set_visible(a.pane.active() == 0);
+    match a.pane.active() {
+        2 => history(a),
+        1 => effects::rebuild(a),
+        _ => layers(a),
+    }
+    a.side.show_all()
+}
+pub fn show(a: &Rc<App>, i: usize) {
+    a.sidebar.show();
+    a.pane.set_active_quiet(i);
+    rebuild(a)
+}
+fn history(a: &Rc<App>) {
+    let tabs = a.tabs.borrow();
+    let h = &tabs[a.current.get()].history;
+    a.side.add(&ku::supporting(
+        "Select a step to return to it. Editing after undo replaces later steps.",
+    ));
+    for (i, step) in h.entries.iter().enumerate().rev() {
+        let b = button(a, "", Action::Quiet, move |a| jump(a, i));
+        let line = row(10);
+        let mut parts = format!("{:02}", i + 1);
+        if i == h.cursor {
+            parts = "✓".into()
+        }
+        line.add(&ku::label(&parts, "kanso-caption"));
+        line.add(&short(&step.name, 21));
+        b.add(&line);
+        if i > h.cursor {
+            line.set_opacity(0.55)
+        }
+        let wrap = row(0);
+        wrap.pack_start(&b, true, true, 0);
+        select_class(&wrap, i == h.cursor);
+        a.side.add(&wrap)
+    }
+}
+pub fn new_layer(a: &Rc<App>) {
+    a.collapsed.borrow_mut().clear();
+    edit(a, "Add layer", |s| {
+        s.push_layer(Layer::new(&format!("Layer {}", s.doc.layers.len() + 1)))
+    });
+    show(a, 0)
+}
+pub fn duplicate(a: &Rc<App>) {
+    edit(a, "Duplicate", State::duplicate)
+}
+pub fn remove(a: &Rc<App>) {
+    edit(a, "Remove", remove_target)
+}
+pub fn remove_target(s: &mut State) {
+    if !s.selected.is_empty() {
+        s.remove_selected()
+    } else if !s.layer().locked && !s.layer().objects.iter().any(|o| o.locked) {
+        s.doc.layers.remove(s.layer);
+        if s.doc.layers.is_empty() {
+            s.doc.layers.push(Layer::new("Layer 1"))
+        }
+        s.select_layer(s.layer.min(s.doc.layers.len() - 1));
+    }
+}
+pub fn rename(a: &Rc<App>) {
+    let name = {
+        let s = a.state.borrow();
+        s.object()
+            .map_or_else(|| s.layer().name.clone(), |o| o.name.clone())
+    };
+    if let Some(v) = prompt(a, "Rename", &name) {
+        edit(a, "Rename", |s| {
+            if let Some(o) = s.object_mut() {
+                o.name = v
+            } else {
+                s.layer_mut().name = v
+            }
+        })
+    }
+}
+fn order(a: &Rc<App>, up: bool) {
+    edit(a, "Reorder", |s| {
+        let d = if up { 1 } else { -1 };
+        if s.selected.is_empty() {
+            if let Some(next) = s
+                .layer
+                .checked_add_signed(d)
+                .filter(|i| *i < s.doc.layers.len())
+            {
+                s.doc.layers.swap(s.layer, next);
+                s.select_layer(next);
+            }
+        } else if s.target_unlocked() {
+            s.selected.sort_unstable();
+            if up {
+                s.selected.reverse()
+            }
+            for i in s.selected.clone() {
+                if let Some(j) = i
+                    .checked_add_signed(d)
+                    .filter(|j| *j < s.layer().objects.len() && !s.selected.contains(j))
+                {
+                    s.layer_mut().objects.swap(i, j);
+                    if let Some(at) = s.selected.iter_mut().find(|at| **at == i) {
+                        *at = j
+                    }
+                }
+            }
+        }
+    })
+}
+pub fn rasterize_target(a: &Rc<App>, copy: bool) {
+    let mut s = a.state.borrow_mut();
+    if !s.target_unlocked() {
+        return;
+    }
+    if s.selected.is_empty() {
+        if s.layer().objects.iter().any(|o| o.locked) {
+            return;
+        }
+        let mut layer = s.layer().clone();
+        let image = match try_render_layer(&layer, s.doc.width, s.doc.height) {
+            Ok(p) => p,
+            Err(e) => {
+                drop(s);
+                error(a, &e.to_string());
+                return;
+            }
+        };
+        layer.opacity = 1.;
+        layer.objects = vec![Object::pixels(image)];
+        layer.filters.clear();
+        if copy {
+            s.layer_mut().visible = false;
+            layer.name.push_str(" copy");
+            s.push_layer(layer)
+        } else {
+            *s.layer_mut() = layer
+        }
+    } else {
+        let mut converted = vec![];
+        for i in &s.selected {
+            match try_rasterize(&s.layer().objects[*i]) {
+                Ok(o) => converted.push((*i, o)),
+                Err(e) => {
+                    drop(s);
+                    error(a, &e.to_string());
+                    return;
+                }
+            }
+        }
+        if copy {
+            converted.sort_by_key(|p| p.0);
+            s.selected.clear();
+            for (offset, (i, o)) in converted.into_iter().enumerate() {
+                let at = offset + i;
+                s.layer_mut().objects[at].visible = false;
+                s.layer_mut().objects.insert(at + 1, o);
+                s.selected.push(at + 1)
+            }
+        } else {
+            for (i, o) in converted {
+                s.layer_mut().objects[i] = o
+            }
+        }
+    }
+    drop(s);
+    commit(a, if copy { "Rasterize copy" } else { "Rasterize" })
+}
+pub fn merge(a: &Rc<App>) {
+    let mut s = a.state.borrow_mut();
+    let i = s.layer;
+    if i == 0
+        || s.doc.layers[i - 1..=i]
+            .iter()
+            .any(|l| l.locked || !l.visible || l.objects.iter().any(|o| o.locked))
+    {
+        return;
+    }
+    let mut doc = Document::new(s.doc.width, s.doc.height);
+    doc.layers = s.doc.layers[i - 1..=i].to_vec();
+    match try_render(&doc) {
+        Ok(p) => {
+            let mut l = Layer::new(&doc.layers[0].name);
+            l.objects.push(Object::pixels(p));
+            s.doc.layers.splice(i - 1..=i, [l]);
+            s.select_layer(i - 1);
+            drop(s);
+            commit(a, "Merge down")
+        }
+        Err(e) => {
+            drop(s);
+            error(a, &e.to_string())
+        }
+    }
+}
+fn layer_menu(a: &Rc<App>) {
+    let panel = ku::column(2);
+    for &(title, cmd) in LAYER_CMDS {
+        panel.add(&popup_action(a, title, cmd))
+    }
+    popup(&a.sidebar, &panel)
+}
+pub const LAYER_CMDS: &[Command] = &[
+    ("Rename…", rename),
+    ("Group objects    Ctrl+G", |a| {
+        edit(a, "Group", |s| s.group(false))
+    }),
+    ("Ungroup    Ctrl+Shift+G", |a| {
+        edit(a, "Ungroup", |s| s.group(true))
+    }),
+    ("Edit text…", |a| edit_text(a, 0., 0., 0., true)),
+    ("Rasterize a copy", |a| rasterize_target(a, true)),
+    ("Rasterize", |a| rasterize_target(a, false)),
+    ("Merge down", merge),
+    ("Move to new layer", |a| {
+        edit(a, "Move to new layer", |s| {
+            if !s.selected.is_empty() && s.target_unlocked() {
+                let items = s.selection_objects();
+                s.remove_selected();
+                s.push_layer(Layer::new("Objects"));
+                s.layer_mut().objects = items
+            }
+        })
+    }),
+];
+fn layers(a: &Rc<App>) {
+    let state = a.state.borrow();
+    let layer = state.layer();
+    let line = row(6);
+    let name = choice(
+        a,
+        &[
+            "Normal",
+            "Multiply",
+            "Screen",
+            "Overlay",
+            "Darken",
+            "Lighten",
+            "Difference",
+        ],
+        BLENDS.iter().position(|b| *b == layer.blend).unwrap_or(0),
+        |a, i| edit(a, "Layer blend", |s| s.layer_mut().blend = BLENDS[i]),
+    );
+    line.pack_start(&name, true, true, 0);
+    let opacity = number("Layer opacity (%)", layer.opacity * 100., 0., 100.);
+    let app = a.clone();
+    opacity.connect_value_changed(move |n| {
+        app.state.borrow_mut().layer_mut().opacity = n.value() / 100.;
+        record(&app, "Layer opacity");
+        titles(&app);
+        canvas::invalidate(&app)
+    });
+    line.add(&opacity);
+    line.add(&ku::body("%"));
+    line.set_sensitive(!layer.locked);
+    a.side.add(&line);
+    if !state.doc.filters.is_empty() {
+        a.side.add(&button(
+            a,
+            &format!("Whole image · {} filters", state.doc.filters.len()),
+            Action::Quiet,
+            |a| {
+                a.global.set(true);
+                show(a, 1)
+            },
+        ));
+    }
+    for (li, l) in state.doc.layers.iter().enumerate().rev() {
+        item(a, &state, li, None, &l.name, l.visible, l.locked);
+        if !a.collapsed.borrow().contains(&li) {
+            for (i, o) in l.objects.iter().enumerate().rev() {
+                item(a, &state, li, Some(i), &o.name, o.visible, o.locked)
+            }
+        }
+    }
+}
+fn select(a: &Rc<App>, li: usize, index: Option<usize>) {
+    let mut s = a.state.borrow_mut();
+    if s.layer != li || index.is_none() {
+        s.select_layer(li)
+    }
+    if let Some(i) = index {
+        let m = gtk::current_event_state().unwrap_or_else(gdk::ModifierType::empty);
+        if m.contains(gdk::ModifierType::CONTROL_MASK) {
+            if s.selected.contains(&i) {
+                s.selected.retain(|n| *n != i)
+            } else {
+                s.selected.push(i)
+            }
+        } else if m.contains(gdk::ModifierType::SHIFT_MASK) {
+            let j = s.selected.last().copied().unwrap_or(i);
+            s.selected = (i.min(j)..=i.max(j)).collect()
+        } else {
+            s.selected = vec![i]
+        }
+        a.options.borrow_mut().tool = Tool::Move;
+    }
+    drop(s);
+    a.global.set(false);
+    refresh(a);
+    a.canvas.grab_focus()
+}
+fn item(
+    a: &Rc<App>,
+    s: &State,
+    li: usize,
+    index: Option<usize>,
+    name: &str,
+    visible: bool,
+    locked: bool,
+) {
+    let line = row(0);
+    let l = &s.doc.layers[li];
+    let current =
+        s.layer == li && index.map_or_else(|| s.selected.is_empty(), |i| s.selected.contains(&i));
+    select_class(&line, current);
+    let b = button(a, "", Action::Quiet, move |a| select(a, li, index));
+    let title = row(6);
+    if let Some(i) = index {
+        line.set_margin_start(20);
+        let symbol = match l.objects[i].kind {
+            Content::Pixels(_) => "image-x-generic-symbolic",
+            Content::Text { .. } => "tool-text-symbolic",
+            Content::Shape { .. } => "tool-rectangle-symbolic",
+        };
+        if let Some(id) = l.objects[i].group {
+            title.add(&ku::label(&format!("G{id}"), "kanso-caption ku-muted"))
+        }
+        title.add(&ku::icon(symbol))
+    } else {
+        let collapsed = a.collapsed.borrow().contains(&li);
+        line.add(&icon(
+            a,
+            if collapsed {
+                "pan-end-symbolic"
+            } else {
+                "pan-down-symbolic"
+            },
+            "Show or hide objects",
+            move |a| {
+                let mut set = a.collapsed.borrow_mut();
+                if !set.remove(&li) {
+                    set.insert(li);
+                }
+                drop(set);
+                rebuild(a)
+            },
+        ));
+    }
+    let label = short(name, 12);
+    if index.is_none() {
+        label.style_context().add_class("kanso-body-medium")
+    }
+    title.pack_start(&label, true, true, 0);
+    b.add(&title);
+    line.pack_start(&b, true, true, 0);
+    if index.is_none() && !l.filters.is_empty() {
+        line.add(&icon(
+            a,
+            "view-filter-symbolic",
+            "Edit layer filters",
+            move |a| {
+                select(a, li, None);
+                show(a, 1)
+            },
+        ))
+    }
+    line.add(&icon(
+        a,
+        if locked {
+            "feather-lock-symbolic"
+        } else {
+            "feather-unlock-symbolic"
+        },
+        if locked { "Unlock" } else { "Lock" },
+        move |a| {
+            edit(a, "Toggle lock", |s| {
+                let l = &mut s.doc.layers[li];
+                if let Some(i) = index {
+                    if !l.locked {
+                        l.objects[i].locked = !locked
+                    }
+                } else {
+                    l.locked = !locked
+                }
+            })
+        },
+    ));
+    line.add(&icon(
+        a,
+        if visible {
+            "view-reveal-symbolic"
+        } else {
+            "view-conceal-symbolic"
+        },
+        if visible { "Hide" } else { "Show" },
+        move |a| {
+            edit(a, "Toggle visibility", |s| {
+                let l = &mut s.doc.layers[li];
+                if let Some(i) = index {
+                    l.objects[i].visible = !visible
+                } else {
+                    l.visible = !visible
+                }
+            })
+        },
+    ));
+    let app = a.clone();
+    b.connect_button_press_event(move |_, e| {
+        if e.button() == 3 {
+            select(&app, li, index);
+            layer_menu(&app);
+            return glib::Propagation::Stop;
+        }
+        if e.event_type() == gdk::EventType::DoubleButtonPress {
+            select(&app, li, index);
+            rename(&app);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    drag(a, &b, li, index);
+    a.side.add(&line)
+}
+fn drag(a: &Rc<App>, b: &gtk::Button, li: usize, i: Option<usize>) {
+    let targets = [gtk::TargetEntry::new(
+        "application/x-kanso-paint-row",
+        gtk::TargetFlags::SAME_APP,
+        1,
+    )];
+    b.drag_source_set(
+        gdk::ModifierType::BUTTON1_MASK,
+        &targets,
+        gdk::DragAction::MOVE,
+    );
+    b.drag_dest_set(gtk::DestDefaults::ALL, &targets, gdk::DragAction::MOVE);
+    let app = a.clone();
+    b.connect_drag_begin(move |_, _| app.drag.set(Some((li, i))));
+    b.connect_drag_data_get(|_, _, d, _, _| {
+        d.set_text("item");
+    });
+    let app = a.clone();
+    b.connect_drag_data_received(move |w, _, _, y, _, _, _| {
+        if let Some((from, idx)) = app.drag.take() {
+            let above = y < w.allocated_height() / 2;
+            edit(&app, "Reorder", |s| {
+                if let Some(src) = idx {
+                    if s.layer != from || !s.selected.contains(&src) {
+                        s.select_layer(from);
+                        s.selected = vec![src]
+                    }
+                    s.move_objects(li, i.map_or(usize::MAX, |dest| dest + usize::from(above)));
+                } else if from != li {
+                    let layer = s.doc.layers.remove(from);
+                    s.doc.layers.insert(li, layer);
+                    s.select_layer(li);
+                }
+            })
+        }
+    });
+}

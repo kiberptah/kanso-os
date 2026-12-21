@@ -1,0 +1,94 @@
+# Kanso Paint
+
+Native GTK3 image editor for drawing, annotations and basic photo editing.
+Preserve editable objects, layer order, transformations and live filters in
+versioned .kpaint projects. The canvas and checkerboard have an opaque backing.
+Kanso's live theme supplies acrylic around the canvas. Offer opaque panels in
+Paint Settings. This is a document application, with no resident service.
+Print production, plugin hosting and Paint.NET file compatibility are out of scope.
+
+## Commands
+- `kanso-paint [FILE]` opens an image or project.
+- `--check` exercises the editor without GTK initialization.
+- `--dry-run [FILE]` validates a document without displaying or changing it.
+
+## Acceptance
+1. Create and reopen a project with multiple editable text and shape objects
+   on one layer. Reselect and change one object, keeping the others unchanged.
+2. Draw, paint and erase pixels. Move objects, change stacking order and edit
+   layer and global filters. Check Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y and History
+   across edits, including a drag as one step and branching after undo.
+3. Change size with the wheel over the pixel field. Scroll a panel outside
+   the field without changing size. Save a palette, reopen and verify colors.
+4. Toggle Dark, Light and opaque. Check that exported pixels stay identical.
+5. Save a flat PNG directly. With live edits, preserve the original PNG and
+   offer project saving. Export a composite without marking edits saved.
+   Exercise collisions, cancellation, failure and recoverability in isolation.
+6. Run desktop tests only via scripts/run-isolated-session.py. Run the CLI
+   smoke checks without a display.
+
+## Workspace and editing
+
+The left tool column stays one icon wide. The top strip changes with the
+tool. Brush hardness and smoothing are under More. Scroll on the Size field
+to step by one pixel, or hold Ctrl for five. Precision trackpad deltas
+accumulate. Brackets also adjust the current brush size. Click a color slot
+to target primary or secondary. Right-drag paints the other color.
+
+| Shortcut | Action |
+| --- | --- |
+| V, S, W, C | Move, select region, magic wand, crop |
+| B, P, E | Brush, pencil, eraser |
+| F, G, I, K | Fill, gradient, eyedropper, clone (Ctrl-click to sample) |
+| T, U, L | Text, shapes, lines including curves and arrows |
+| H, Z | Pan, zoom |
+| Space + drag, Ctrl + wheel | Temporarily pan, zoom around the pointer |
+| Ctrl+0, Ctrl+1 | Fit, actual pixels |
+| Ctrl+K | Find a command |
+| Ctrl+T | Transform an object or lift a pixel selection |
+| Ctrl+Shift+N, Ctrl+J | New layer, duplicate |
+| Ctrl+G, Ctrl+Shift+G | Group or ungroup objects in a layer |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
+| F6, F7, F8, F9 | History, Layers, Filters, toggle sidebar |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+Shift+E | Save, Save As, export |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next or previous document |
+
+Layers contain ordered paint buffers, text and shapes. Select an item directly
+with Move. Shift-click adds objects. Group members move together and remain
+individually accessible from Layers. Drag rows to reorder or transfer items.
+Select a layer heading for layer operations. The eye and lock work independently.
+Use Edit text or double-click a label to reopen its editor. Paint on top of a
+shape to create a pixel item. Erase works on pixels. Use Rasterize a copy to
+retain a hidden editable source. Cropping changes the frame and preserves
+off-canvas content. Enter applies a crop, Escape cancels the current gesture.
+
+In Filters choose Layer or Whole image. Filters run in list order, first
+within each layer, then across the visible composite. Adjust the controls,
+toggle bypass, duplicate, reorder or remove a filter. Before temporarily
+bypasses the displayed stack for comparison. Saving never uses that preview.
+Color contains the current palette, recent colors and a document collection.
+Its menu manages named palettes, extraction from artwork, JSON import/export,
+GIMP palette import and palette undo/redo. The gear opens Paint Settings.
+
+## History and files
+
+Every document has its own in-memory timeline. Editing after a jump drops
+the redo branch. History retains up to 128 states with a 384 MiB pixel and
+selection buffer budget, keeping at least one undo even for a large image.
+A brush stroke or filter slider drag is one step. View navigation, file
+publication and preferences stay outside artwork history. Saved palettes are
+per-user. Recovery copies are private to the user under the XDG cache folder.
+
+Version 1 projects contain a signature, gzip-compressed length-prefixed JSON
+scene metadata and straight RGBA8 pixel buffers. A project retains objects,
+fonts by name, blend modes, groups and filter settings across sessions.
+Undo timelines and temporary selections are session-only. A missing font
+uses the system fallback. Embedded fonts and color profiles are unsupported.
+
+A flat, representable PNG can be saved in place. Additional layers, live
+objects, editable filters or a changed frame require a .kpaint project.
+Export renders the visible composite to PNG, JPEG (quality 92 on white)
+or lossless WebP without marking the project saved. Raster codecs handle
+still images only, in 8-bit RGBA, without metadata round trips. Files can
+have at most 16,384 pixels per side and 40 megapixels. Native projects are
+limited to 512 layers, 16,384 objects and 1 GiB of source pixels.

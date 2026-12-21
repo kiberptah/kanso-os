@@ -195,3 +195,9 @@ allow = [
     "style.rs override scrolledwindow.kanso-volume-scroll scrollbar",
     "style.rs override scrolledwindow.kanso-volume-scroll scrollbar:dir(rtl)",
 ]
+
+[kanso-paint]
+reason = "Paint needs precise spin controls with direct wheel input over pixel sizes. A normal Kanso entry has no bounded increments."
+allow = [
+    "widgets.rs control SpinButton.field",
+]
