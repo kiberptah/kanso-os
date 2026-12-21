@@ -131,13 +131,9 @@
 #   - template-zerosize-icon.patch: resolve 0-byte Create Document templates
 #     (such as "Text File.txt") by filename extension for menu/dialog icons and
 #     give Empty File the blank application-x-zerosize icon when available.
-#   - details-view-drag-fix.patch: fix Details (list) view file dragging by
-#     preventing ExoTreeView's gtk-site-data signal-block deadlock after lost
-#     button-release events, preserving already-selected rows when dragged from
-#     non-Name columns, enabling Ctrl+drag / Alt+drag without losing selection,
-#     removing the dead cursor_path guard, only consuming button-3 releases in
-#     the popup timer handler, and flushing throttled selection updates before
-#     drag-begin.
+#   - details-view-drag-fix.patch: drag files from any Details column and
+#     start rubber-band selection in the leading margin. Preserve modifier
+#     drags and recover Exo drag handlers after missed button releases.
 #   - sidebar-recent-places-and-collapsible.patch: add a dedicated "Recent"
 #     sidebar category directly under Places and before Devices with
 #     "Recent Files" (recent:///, text-x-generic icon) pinned on
@@ -164,7 +160,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.58
+pkgrel=1.59
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -272,7 +268,7 @@ sha256sums=(
   'db5b1fb16f47a5e87c5ec09482aba0ad16d234a1e62b74d3b132ba099db5160a'
   '85f5ba86c963c3136853911b53b345328e79c99a69c7ea7ef1e1d05d5efb190c'
   'a49aedd50622e419b703632623a3d6ad4466d335d0723acfd3b153607ae1b866'
-  'ab8c007acce96b61f84a2f6795a38f78c05c0da3e585c17870a9dcfa4b53d236'
+  '009f3d8692f15fd32ee83e8c1b73353c7ff1dc06a2823fb8eebd9091ff3eb26c'
   'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
   '075a8f43f7ed35710d9297023e7369fb916f68576d47fb6158c052f471baed50'

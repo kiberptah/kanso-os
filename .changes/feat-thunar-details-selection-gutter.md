@@ -1,0 +1,1 @@
+Drag files and folders from any column in Thunar’s Details view. Start a box selection in the narrow space to the left of the folder arrows, even when the list fills the window. Ctrl-dragging into a folder in the list now keeps the original on the same drive.

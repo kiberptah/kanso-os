@@ -180,20 +180,19 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   displayed as a read-only dimmed label to the right of the entry (re-attached
   on confirm without duplicating it if typed), while **Empty File** and
   **Create New Folder** keep a single unrestricted text field.
-* **Details (List) view file dragging:** `ThunarDetailsView` keeps GTK's
-  `gtk-site-data` drag-source handlers synchronized with `ExoTreeView`'s
-  internal rubber-band block flag so a missed `button-release-event` (such as
-  right-clicking during rubber-banding or a compositor/popup grab) can never
-  stack a permanent signal block that breaks all subsequent drags. Already-
-  selected rows (single or multi-selection) remain draggable from any column
-  (`Name`, `Size`, `Type`, `Date Modified`, etc.), while unselected clicks
-  outside the `Name` column still clear selection and start rubber-banding.
-  `Ctrl+drag` (copy) and `Alt+drag` work on both unselected and already-selected
-  rows (with `Ctrl+click` without dragging still adding or deselecting rows
-  cleanly), the unused `cursor_path` guard no longer suppresses Name-column
-  drags, `thunar_standard_view_button_release_event` only consumes button-3
-  releases, and `thunar_standard_view_drag_begin` flushes any throttled
-  selection update before snapshotting dragged URIs.
+* **Details (List) view file dragging** — Drag a file or folder from any
+  column. An unselected row replaces the prior selection. Dragging a selected
+  row carries the entire selection. Preserve Ctrl+click toggles, Ctrl+drag
+  copies, Alt+drag and Shift range selection.
+  Reserve one expander width before the first column, outside the header and
+  folder arrows. Keep this space available when expanders are hidden or
+  columns scroll. Dragging there selects the rows from start to finish, even
+  over selected rows or in a full window. A plain click clears selection.
+  Keep the bottom gap available for selection and background menus.
+  Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
+  transfers, folder arrows, selection in both directions and recovery after
+  a missed button release. Keep Exo's drag handlers synchronized and flush
+  pending selection updates before collecting the dragged files.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar
   displays categories in order **Places** -> **Recent** -> **Devices**
   -> **Network** using colored Papirus icons by default

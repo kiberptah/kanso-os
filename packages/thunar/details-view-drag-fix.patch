@@ -1,5 +1,5 @@
 diff --git a/thunar/thunar-details-view.c b/thunar/thunar-details-view.c
-index a7909a1..b096234 100644
+index a7909a1..9fd4b8a 100644
 --- a/thunar/thunar-details-view.c
 +++ b/thunar/thunar-details-view.c
 @@ -107,6 +107,17 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
@@ -20,10 +20,11 @@ index a7909a1..b096234 100644
  thunar_details_view_key_press_event (GtkTreeView       *tree_view,
                                       GdkEventKey       *event,
                                       ThunarDetailsView *details_view);
-@@ -198,6 +209,18 @@ struct _ThunarDetailsView
+@@ -198,6 +209,19 @@ struct _ThunarDetailsView
    ExoTreeView *tree_view;
  
    gboolean expandable_folders;
++  gint     gutter_y;
 +
 +  /* Mirror ExoTreeView's internal button_release_unblocks_dnd state so a lost
 +   * button-release event never double-blocks GTK's drag-source handlers. */
@@ -39,7 +40,148 @@ index a7909a1..b096234 100644
  };
  
  
-@@ -568,6 +591,12 @@ thunar_details_view_init (ThunarDetailsView *details_view)
+@@ -548,6 +572,129 @@ thunar_details_view_class_init (ThunarDetailsViewClass *klass)
+
+
+
++/* Reserve one expander step outside the tree, even with expanders hidden.
++ * The gutter stays put when the user scrolls or rearranges columns. */
++static void
++thunar_details_view_update_gutter (GtkWidget *tree_view)
++{
++  gint size, separator;
++
++  gtk_widget_style_get (tree_view, "expander-size", &size,
++                        "horizontal-separator", &separator, NULL);
++  gtk_widget_set_margin_start (tree_view, size + separator / 2);
++}
++
++
++
++/* The scrolled window owns the margin and keeps the implicit pointer grab.
++ * Feed its primary-button sequence to the native rubber band as empty space.
++ * Keep both button coordinates outside the columns even when scrolled, so
++ * Exo never drags or activates a file. Motion follows the actual pointer. */
++static gboolean
++thunar_details_view_gutter_event (GtkWidget *widget,
++                                  GdkEvent  *event,
++                                  gpointer   user_data)
++{
++  ThunarDetailsView *details_view = THUNAR_DETAILS_VIEW (widget);
++  GtkTreeView       *tree;
++  GtkWidget         *child;
++  GtkTreeSelection  *selection;
++  GtkTreePath       *restore = NULL;
++  GdkEvent          *forward;
++  gdouble            x, y;
++  gint               tx, ty, bx, by;
++  gboolean           rtl;
++
++  if (event->any.window != gtk_widget_get_window (widget)
++      || (event->type != GDK_BUTTON_PRESS && event->type != GDK_BUTTON_RELEASE
++          && event->type != GDK_MOTION_NOTIFY)
++      || (event->type != GDK_MOTION_NOTIFY && event->button.button != GDK_BUTTON_PRIMARY))
++    return FALSE;
++
++  if (event->type != GDK_BUTTON_PRESS && details_view->gutter_y < 0)
++    return FALSE;
++
++  tree = GTK_TREE_VIEW (details_view->tree_view);
++  child = GTK_WIDGET (tree);
++  selection = gtk_tree_view_get_selection (tree);
++  gdk_event_get_coords (event, &x, &y);
++  if (!gtk_widget_translate_coordinates (widget, child, x, y, &tx, &ty))
++    return FALSE;
++
++  gtk_tree_view_convert_widget_to_bin_window_coords (tree, tx, ty, &bx, &by);
++  rtl = gtk_widget_get_direction (child) == GTK_TEXT_DIR_RTL;
++  if (event->type == GDK_BUTTON_PRESS)
++    {
++      gint distance = rtl ? tx - gtk_widget_get_allocated_width (child) : -tx - 1;
++
++      if (distance < 0 || distance >= gtk_widget_get_margin_start (child)
++          || by < 0 || ty >= gtk_widget_get_allocated_height (child))
++        return FALSE;
++
++      details_view->gutter_y = by;
++
++      /* GTK only arms rubber banding over an unselected row. Modifier
++       * presses preserve the old selection, so lift that row just for
++       * the press and restore it before processing any movement. */
++      if ((event->button.state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))
++          && gtk_tree_view_get_path_at_pos (tree, 0, by, &restore, NULL, NULL, NULL))
++        {
++          if (gtk_tree_selection_path_is_selected (selection, restore))
++            gtk_tree_selection_unselect_path (selection, restore);
++          else
++            g_clear_pointer (&restore, gtk_tree_path_free);
++        }
++    }
++  else if (event->type == GDK_BUTTON_RELEASE)
++    details_view->gutter_y = -1;
++  else if (!(event->motion.state & GDK_BUTTON1_MASK))
++    {
++      details_view->gutter_y = -1;
++      return FALSE;
++    }
++
++  forward = gdk_event_copy (event);
++  g_set_object (&forward->any.window, gtk_tree_view_get_bin_window (tree));
++  if (event->type == GDK_MOTION_NOTIFY)
++    {
++      /* GTK updates the range only when it spans different rows.
++       * Seed a one-row band on first movement, leaving clicks empty. */
++      GtkTreePath *path;
++      if (!gtk_tree_view_is_rubber_banding_active (tree)
++          && gtk_tree_view_get_path_at_pos (tree, 0, details_view->gutter_y, &path, NULL, NULL, NULL))
++        {
++          GdkRectangle row;
++
++          gtk_tree_view_get_background_area (tree, path, NULL, &row);
++          if (by >= row.y && by < row.y + row.height)
++            {
++              if ((event->motion.state & GDK_CONTROL_MASK) && gtk_tree_selection_path_is_selected (selection, path))
++                gtk_tree_selection_unselect_path (selection, path);
++              else
++                gtk_tree_selection_select_path (selection, path);
++            }
++          gtk_tree_path_free (path);
++        }
++      forward->motion.x = bx;
++      forward->motion.y = by;
++    }
++  else
++    {
++      forward->button.x = rtl ? gdk_window_get_width (forward->any.window) + 1 : -1;
++      forward->button.y = by;
++    }
++  gtk_widget_event (child, forward);
++  gdk_event_free (forward);
++  if (restore != NULL)
++    {
++      gtk_tree_selection_select_path (selection, restore);
++      gtk_tree_path_free (restore);
++    }
++  return TRUE;
++}
++
++
++
+ static void
+ thunar_details_view_init (ThunarDetailsView *details_view)
+ {
+@@ -564,10 +711,23 @@ thunar_details_view_init (ThunarDetailsView *details_view)
+
+   /* create the tree view to embed */
+   details_view->tree_view = EXO_TREE_VIEW (exo_tree_view_new ());
++  details_view->gutter_y = -1;
++  thunar_details_view_update_gutter (GTK_WIDGET (details_view->tree_view));
++  g_signal_connect (details_view->tree_view, "style-updated",
++                    G_CALLBACK (thunar_details_view_update_gutter), NULL);
++  gtk_widget_add_events (GTK_WIDGET (details_view), GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
++                                                   | GDK_BUTTON1_MOTION_MASK);
++  g_signal_connect (details_view, "event", G_CALLBACK (thunar_details_view_gutter_event), NULL);
+   g_signal_connect (G_OBJECT (details_view->tree_view), "notify::model",
                      G_CALLBACK (thunar_details_view_notify_model), details_view);
    g_signal_connect (G_OBJECT (details_view->tree_view), "button-press-event",
                      G_CALLBACK (thunar_details_view_button_press_event), details_view);
@@ -52,7 +194,7 @@ index a7909a1..b096234 100644
    g_signal_connect (G_OBJECT (details_view->tree_view), "motion-notify-event",
                      G_CALLBACK (thunar_details_view_motion_notify_event), NULL);
    g_signal_connect (G_OBJECT (details_view->tree_view), "key-press-event",
-@@ -790,6 +819,8 @@ thunar_details_view_finalize (GObject *object)
+@@ -790,6 +950,8 @@ thunar_details_view_finalize (GObject *object)
    if (details_view->idle_id)
      g_source_remove (details_view->idle_id);
  
@@ -61,7 +203,7 @@ index a7909a1..b096234 100644
    g_signal_handlers_disconnect_by_func (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->preferences),
                                          thunar_details_view_highlight_option_changed, details_view);
  
-@@ -1072,6 +1103,173 @@ thunar_details_view_column_header_clicked (ThunarDetailsView *details_view,
+@@ -1072,6 +1234,173 @@ thunar_details_view_column_header_clicked (ThunarDetailsView *details_view,
  
  
  
@@ -235,7 +377,7 @@ index a7909a1..b096234 100644
  static gboolean
  thunar_details_view_button_press_event (GtkTreeView       *tree_view,
                                          GdkEventButton    *event,
-@@ -1079,7 +1277,7 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1079,21 +1408,35 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
  {
    GtkTreeSelection  *selection;
    GtkTreePath       *path = NULL;
@@ -244,7 +386,10 @@ index a7909a1..b096234 100644
    GtkTreeViewColumn *name_column;
    GtkWidget         *window;
    GtkTreeModel      *model = gtk_tree_view_get_model (tree_view);
-@@ -1090,10 +1288,25 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+   GtkTreeIter        iter;
+   ThunarFile        *file = NULL;
+-  gboolean           row_selected = FALSE;
+   gint               expander_size, horizontal_separator;
    gboolean           on_expander = FALSE, activate_on_single_click = FALSE;
    GdkRectangle       rect;
    gint               edge_to_expander_region_width;
@@ -271,7 +416,7 @@ index a7909a1..b096234 100644
  
    /* give focus to the clicked view */
    window = gtk_widget_get_toplevel (GTK_WIDGET (details_view));
-@@ -1105,10 +1318,15 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1105,10 +1448,15 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
    /* get the column showing the filenames */
    name_column = details_view->columns[THUNAR_COLUMN_NAME];
  
@@ -291,7 +436,7 @@ index a7909a1..b096234 100644
      gtk_tree_selection_unselect_all (selection);
  
    /* make sure that rubber banding is enabled */
-@@ -1117,7 +1335,9 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1117,7 +1465,9 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
    /* if the user clicked on a row with the left button */
    if (path != NULL && event->type == GDK_BUTTON_PRESS && event->button == 1)
      {
@@ -302,7 +447,7 @@ index a7909a1..b096234 100644
  
        /* find out if the expander was clicked;
         * only needed if expandable folders is enabled */
-@@ -1138,39 +1358,37 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1138,59 +1488,61 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
        /* grab the tree view */
        gtk_widget_grab_focus (GTK_WIDGET (tree_view));
  
@@ -315,10 +460,7 @@ index a7909a1..b096234 100644
 +      if (!has_modifier && on_expander && activate_on_single_click)
          {
 -          gtk_tree_path_free (cursor_path);
-+          /* select the path and also set the cursor */
-+          gtk_tree_selection_select_path (selection, path);
-+          gtk_tree_view_set_cursor (tree_view, path, NULL, FALSE);
- 
+-
 -          /* if single click is enabled and the click was directed
 -           * towards the expander then expand/collapse the row but do not
 -           * activate it */
@@ -333,86 +475,71 @@ index a7909a1..b096234 100644
 -                gtk_tree_view_collapse_row (tree_view, path);
 -              else
 -                gtk_tree_view_expand_row (tree_view, path, FALSE);
++          /* select the path and also set the cursor */
++          gtk_tree_selection_select_path (selection, path);
++          gtk_tree_view_set_cursor (tree_view, path, NULL, FALSE);
+
+-              gtk_tree_path_free (path);
+-              return TRUE;
+-            }
 +          if (gtk_tree_view_row_expanded (tree_view, path))
 +            gtk_tree_view_collapse_row (tree_view, path);
 +          else
 +            gtk_tree_view_expand_row (tree_view, path, FALSE);
  
--              gtk_tree_path_free (path);
--              return TRUE;
--            }
+-          if (column != name_column)
+-            gtk_tree_selection_unselect_all (selection);
 +          gtk_tree_path_free (path);
 +          return TRUE;
 +        }
  
--          if (column != name_column)
-+      if (!ctrl && !shift)
-+        {
-+          /* Keep already-selected rows draggable from any column; only
-+           * unselected clicks outside the Name column clear selection and
-+           * start rubber-banding. */
-+          if (column != name_column && !is_selected)
-             gtk_tree_selection_unselect_all (selection);
- 
-           /* do not start rubber banding from the name column */
+-          /* do not start rubber banding from the name column */
 -          if (!gtk_tree_selection_path_is_selected (selection, path)
 -              && column == name_column)
-+          if (!is_selected && column == name_column)
++      /* Select before Exo decides between a file drag and a rubber band.
++       * All columns use the same selection. Leave Shift ranges to GTK. */
++      if (!shift)
++        {
++          if (!is_selected)
              {
 -              /* the clicked row does not have the focus and is not
 -               * selected, so make it the new selection (start) */
-+              /* the clicked row is not selected, so make it the new selection */
-               gtk_tree_selection_unselect_all (selection);
+-              gtk_tree_selection_unselect_all (selection);
++              if (!ctrl)
++                gtk_tree_selection_unselect_all (selection);
                if (gtk_tree_model_get_iter (model, &iter, path))
++                file = thunar_standard_view_model_get_file (THUNAR_STANDARD_VIEW_MODEL (model), &iter);
++              if (file == NULL)
                  {
-@@ -1183,14 +1401,53 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
-                     }
+-                  file = thunar_standard_view_model_get_file (THUNAR_STANDARD_VIEW_MODEL (model), &iter);
+-                  if (file != NULL)
+-                    {
+-                      row_selected = TRUE;
+-                      gtk_tree_selection_select_path (selection, path);
+-                      g_object_unref (file);
+-                    }
++                  gtk_tree_path_free (path);
++                  return TRUE;
                  }
  
 -              gtk_tree_path_free (path);
-+              if (!row_selected)
-+                {
-+                  gtk_tree_path_free (path);
-+                  return TRUE;
-+                }
-+              is_selected = TRUE;
-+            }
- 
+-
 -              /* return FALSE to not abort dragging; when row was selected */
 -              return !row_selected;
-+          /* Preserve a multi-selection on Alt+drag (or other non-Ctrl/Shift
-+           * modifier drags) so GtkTreeView doesn't collapse it on press. */
-+          if (has_modifier && is_selected)
-+            thunar_details_view_arm_selection_suppress (details_view, selection, event);
-+        }
-+      else if (ctrl && !shift)
-+        {
-+          if (is_selected)
-+            {
-+              /* Defer toggling off until button-release so Ctrl+drag copies
-+               * the selection instead of deselecting it before drag-begin. */
-+              details_view->ctrl_deselect_path = gtk_tree_path_copy (path);
-+              thunar_details_view_arm_selection_suppress (details_view, selection, event);
-+            }
-+          else if (column == name_column)
-+            {
-+              /* Select the Name-column row without clearing others and hold
-+               * GtkTreeView's toggle during this press so both Ctrl+click
-+               * (add to selection) and Ctrl+drag (copy-drag) work. */
-+              if (gtk_tree_model_get_iter (model, &iter, path))
-+                {
-+                  file = thunar_standard_view_model_get_file (THUNAR_STANDARD_VIEW_MODEL (model), &iter);
-+                  if (file != NULL)
-+                    {
-+                      gtk_tree_selection_select_path (selection, path);
-+                      g_object_unref (file);
-+                      is_selected = TRUE;
-+                      thunar_details_view_arm_selection_suppress (details_view, selection, event);
-+                    }
-+                }
++              gtk_tree_selection_select_path (selection, path);
++              g_object_unref (file);
++              is_selected = gtk_tree_selection_path_is_selected (selection, path);
              }
 -          gtk_tree_path_free (path);
 -          return FALSE;
++          else if (ctrl)
++            {
++              /* Only toggle off on release if no copy drag started. */
++              details_view->ctrl_deselect_path = gtk_tree_path_copy (path);
++            }
++
++          if (has_modifier && is_selected)
++            thunar_details_view_arm_selection_suppress (details_view, selection, event);
          }
 +
 +      will_block_dnd = (gtk_tree_selection_get_mode (selection) == GTK_SELECTION_MULTIPLE
@@ -424,7 +551,7 @@ index a7909a1..b096234 100644
      }
  
    /* open the context menu on right clicks */
-@@ -1266,6 +1523,11 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
+@@ -1266,6 +1618,11 @@ thunar_details_view_button_press_event (GtkTreeView       *tree_view,
        return TRUE;
      }
  
@@ -437,7 +564,7 @@ index a7909a1..b096234 100644
    return FALSE;
  }
 diff --git a/thunar/thunar-standard-view.c b/thunar/thunar-standard-view.c
-index 70eea62..f8040f8 100644
+index 70eea62..082e9bd 100644
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
 @@ -372,6 +372,8 @@ thunar_standard_view_set_model (ThunarStandardView *standard_view);
@@ -449,7 +576,28 @@ index 70eea62..f8040f8 100644
  
  struct _ThunarStandardViewPrivate
  {
-@@ -2988,6 +2990,11 @@ thunar_standard_view_button_release_event (GtkWidget          *view,
+@@ -2307,6 +2309,20 @@ thunar_standard_view_get_dest_actions (ThunarStandardView *standard_view,
+     {
+       /* determine the possible drop actions for the file (and the suggested action if any) */
+       actions = thunar_file_accepts_drop (file, standard_view->priv->drop_file_list, context, &action);
++      /* Wayland can still offer both actions with Ctrl held. Honor an
++       * explicit copy from Details view over the same-disk move default. */
++      if (action == GDK_ACTION_MOVE && (actions & GDK_ACTION_COPY) != 0)
++        {
++          GtkWidget *source = gtk_drag_get_source_widget (context);
++
++          if (source != NULL && THUNAR_IS_DETAILS_VIEW (gtk_widget_get_parent (source)))
++            {
++              GdkKeymap *keymap = gdk_keymap_get_for_display (gtk_widget_get_display (source));
++
++              if ((gdk_keymap_get_modifier_state (keymap) & gtk_accelerator_get_default_mod_mask ()) == GDK_CONTROL_MASK)
++                action = GDK_ACTION_COPY;
++            }
++        }
+       if (G_LIKELY (actions != 0))
+         {
+           /* tell the caller about the file (if it's interested) */
+@@ -2988,6 +3004,11 @@ thunar_standard_view_button_release_event (GtkWidget          *view,
    _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), FALSE);
    _thunar_return_val_if_fail (standard_view->priv->drag_timer_id != 0, FALSE);
  
@@ -461,7 +609,7 @@ index 70eea62..f8040f8 100644
    /* cancel the pending drag timer */
    g_source_remove (standard_view->priv->drag_timer_id);
  
-@@ -3726,6 +3733,19 @@ thunar_standard_view_drag_begin (GtkWidget          *view,
+@@ -3726,6 +3747,19 @@ thunar_standard_view_drag_begin (GtkWidget          *view,
    /* release the drag path list (just in case the drag-end wasn't fired before) */
    thunar_g_list_free_full (standard_view->priv->drag_g_file_list);
  
@@ -481,7 +629,7 @@ index 70eea62..f8040f8 100644
    /* query the list of selected URIs */
    standard_view->priv->drag_g_file_list = thunar_file_list_to_thunar_g_file_list (standard_view->priv->selected_files);
    if (G_LIKELY (standard_view->priv->drag_g_file_list != NULL))
-@@ -4289,6 +4309,15 @@ thunar_standard_view_queue_popup (ThunarStandardView *standard_view,
+@@ -4289,6 +4323,15 @@ thunar_standard_view_queue_popup (ThunarStandardView *standard_view,
  
  
  

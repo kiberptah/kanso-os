@@ -6,7 +6,8 @@ Verifies:
    right-click popup + empty-space click must NEVER deadlock subsequent drags).
 2. Dragging an already-selected single file or multi-selection from non-Name
    columns (Size / Type / Date Modified) works cleanly.
-3. Unselected drags in non-Name columns still clear selection and rubber-band.
+3. Unselected files and folders drag from any column. The leading gutter
+   rubber-bands in a full viewport without interfering with folder arrows.
 4. Ctrl+drag copies both already-selected and unselected files without losing
    selection; plain Ctrl+click still adds/removes rows from selection.
 5. Plain Name-column drag continues to move files cleanly.
@@ -239,7 +240,10 @@ def main() -> None:
     dest = work / "DestDir"
     work.mkdir()
     dest.mkdir()
-    for idx in range(1, 10):
+    (dest / "nested.txt").touch()
+    (work / "SourceDir").mkdir()
+    (work / "SourceDir" / "inside.txt").touch()
+    for idx in range(1, 12):
         (work / f"item_{idx:02d}.txt").write_text(f"payload {idx}\n", encoding="utf-8")
 
     wayfire_ini = RUNTIME / "wayfire.ini"
@@ -296,7 +300,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             # 1. Trigger lost button-release during rubber-banding (left press in empty
             #    space + right-click popup + release + Escape + empty-space click), then
             #    verify dragging works on the VERY FIRST attempt AND stays working!
-            last_box = cell_box("item_09.txt")
+            last_box = cell_box("item_11.txt")
             empty_x, empty_y = last_box[0] + 40, last_box[1] + last_box[3] + 45
             move(empty_x, empty_y)
             wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
@@ -320,7 +324,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             print("  [ok] Lost button-release + empty-space click does not deadlock List View drag")
 
             # Also test immediate drag right after lost release WITHOUT intervening empty-space click:
-            last_box = cell_box("item_09.txt")
+            last_box = cell_box("item_11.txt")
             empty_x, empty_y = last_box[0] + 40, last_box[1] + last_box[3] + 45
             move(empty_x, empty_y)
             wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
@@ -348,17 +352,65 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             wait_for("item_03 moved from non-Name col", lambda: (dest / "item_03.txt").exists() and not (work / "item_03.txt").exists())
             print("  [ok] Already-selected row drags cleanly from non-Name column")
 
-            # 3. Unselected row dragged from non-Name column still clears selection & rubber-bands (does NOT move).
-            c4 = cell_box("item_04.txt")
-            click(c4[0] + 40, c4[1] + c4[3] // 2)  # select item_04
-            time.sleep(0.25)
-            c5 = cell_box("item_05.txt")  # unselected!
-            d1 = cell_box("DestDir")
-            drag(c5[0] + c5[2] + 35, c5[1] + c5[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
-            assert (work / "item_05.txt").exists() and not (dest / "item_05.txt").exists(), (
-                "Unselected non-Name drag should rubber-band instead of moving item_05"
-            )
-            print("  [ok] Unselected non-Name drag preserves rubber-band selection")
+            def row_y(name: str):
+                _, y, _, height = cell_box(name)
+                return y + height // 2
+
+            def column_x(name: str):
+                header = find(find_main_tree(win), name, Atspi.Role.TABLE_COLUMN_HEADER)
+                x, _, width, _ = abs_box(win, header)
+                return x + width // 2
+
+            def move_from_column(name: str, column: str):
+                click(column_x("Name"), row_y("item_04.txt"))
+                wait_for("unrelated selection", lambda: is_cell_selected(win, "item_04.txt"))
+                assert not is_cell_selected(win, name)
+                drag(column_x(column), row_y(name), column_x("Name"), row_y("DestDir"))
+                wait_for(f"{name} moved from {column}", lambda: (dest / name).exists() and not (work / name).exists())
+
+            # 3. Dragging from a data column replaces an unrelated selection.
+            move_from_column("item_10.txt", "Size")
+            assert (work / "item_04.txt").exists()
+            move_from_column("item_11.txt", "Type")
+            move_from_column("SourceDir", "Date Modified")
+            assert (dest / "SourceDir" / "inside.txt").is_file()
+            print("  [ok] Unselected files and folders drag from Size, Type and Date Modified")
+
+            # Check a full viewport with no blank rows at the bottom.
+            wayfire("window-rules/configure-view", id=vid, geometry={"x": 80, "y": 80, "width": 960, "height": 320})
+            time.sleep(0.35)
+            tree = find_main_tree(win)
+            left, _, _, height = abs_box(win, tree)
+            gap = left - abs_box(win, tree.get_parent())[0]
+            key_tap("KEY_HOME")
+            assert 12 <= gap <= 28
+            row_height = row_y("item_05.txt") - row_y("item_04.txt")
+            names = {file.name for file in work.iterdir()}
+            assert len(names) * row_height > height
+            gutter = left - gap // 2
+            arrow = left + gap // 2
+            click(arrow, row_y("DestDir"))
+            wait_for("folder expanded", lambda: find_cell(win, "nested.txt"))
+            click(arrow, row_y("DestDir"))
+            wait_for("folder collapsed", lambda: not find_cell(win, "nested.txt"))
+
+            def selected():
+                return {cell.get_name() for cell in find_all(tree, Atspi.Role.TABLE_CELL)
+                        if cell.get_name() in names and cell.get_state_set().contains(Atspi.StateType.SELECTED)}
+
+            drag(gutter, row_y("item_04.txt"), gutter, row_y("item_06.txt"))
+            wait_for("gutter drag down", lambda: selected() == {"item_04.txt", "item_05.txt", "item_06.txt"})
+            drag(gutter, row_y("item_05.txt"), column_x("Size"), row_y("DestDir"))
+            wait_for("gutter drag up", lambda: selected() == {"DestDir", "item_04.txt", "item_05.txt"})
+            drag(gutter, row_y("item_04.txt"), gutter, row_y("item_06.txt"), mod_key="KEY_LEFTCTRL")
+            wait_for("Ctrl+gutter toggles rows", lambda: selected() == {"DestDir", "item_06.txt"})
+            assert {file.name for file in work.iterdir()} == names
+            click(gutter, row_y("DestDir"))
+            wait_for("gutter click clears selection", lambda: not selected())
+            assert not find_cell(win, "nested.txt")
+            print("  [ok] Gutter selects in both directions independently of folder arrows and file drags")
+            wayfire("window-rules/configure-view", id=vid, geometry={"x": 80, "y": 80, "width": 960, "height": 620})
+            time.sleep(0.35)
 
             # 4. Ctrl+click adds & deselects rows cleanly; Ctrl+drag copies ALREADY-selected row.
             c4 = cell_box("item_04.txt")
@@ -377,17 +429,17 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             c4 = cell_box("item_04.txt")
             d1 = cell_box("DestDir")
             drag(c4[0] + 40, c4[1] + c4[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2, mod_key="KEY_LEFTCTRL")
-            wait_for("item_04 transferred via Ctrl+drag", lambda: (dest / "item_04.txt").exists())
+            wait_for("item_04 copied via Ctrl+drag", lambda: (dest / "item_04.txt").exists() and (work / "item_04.txt").exists())
             print("  [ok] Ctrl+drag drags already-selected row without deselecting it")
 
             # 5. Ctrl+drag UNSELECTED item_06 (with nothing selected) onto DestDir -> completes drag!
             last_box = cell_box("item_09.txt")
-            click(last_box[0] + 40, last_box[1] + last_box[3] + 45)  # clear selection
-            c6 = cell_box("item_06.txt")
-            d1 = cell_box("DestDir")
-            drag(c6[0] + 40, c6[1] + c6[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2, mod_key="KEY_LEFTCTRL")
-            wait_for("item_06 transferred via Ctrl+drag unselected", lambda: (dest / "item_06.txt").exists())
-            print("  [ok] Ctrl+drag drags unselected row from Name column")
+            for name, column in (("item_06.txt", "Name"), ("item_09.txt", "Type")):
+                click(last_box[0] + 40, last_box[1] + last_box[3] + 45)
+                assert not is_cell_selected(win, name)
+                drag(column_x(column), row_y(name), column_x("Name"), row_y("DestDir"), mod_key="KEY_LEFTCTRL")
+                wait_for(f"{name} copied from {column}", lambda: (dest / name).exists() and (work / name).exists())
+            print("  [ok] Ctrl+drag copies unselected rows from Name and Type")
 
             # 6. Multi-selection dragged from non-Name column moves ALL selected rows!
             c7 = cell_box("item_07.txt")

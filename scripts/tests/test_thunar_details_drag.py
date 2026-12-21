@@ -43,8 +43,15 @@ class TestThunarDetailsDragPatch(unittest.TestCase):
         self.assertIn("exo_dnd_pre_unblocked", text)
         self.assertIn('"gtk-site-data"', text)
 
-        # 2. Already-selected rows stay draggable from non-Name columns
-        self.assertIn("if (column != name_column && !is_selected)", text)
+        # 2. All data columns share selection handling before Exo sees the press.
+        added = "\n".join(line[1:] for line in text.splitlines() if line.startswith("+"))
+        self.assertIn("if (!is_selected)", added)
+        self.assertNotIn("column == name_column", added)
+        self.assertNotIn("column != name_column", added)
+        self.assertIn("gtk_widget_set_margin_start", added)
+        self.assertIn('"expander-size"', added)
+        self.assertIn("thunar_details_view_gutter_event", added)
+        self.assertIn("gtk_tree_view_convert_widget_to_bin_window_coords", added)
 
         # 3. Modifiers still resolve path/column and Ctrl+drag defers deselection
         self.assertIn("ctrl_deselect_path", text)
