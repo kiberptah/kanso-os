@@ -426,12 +426,12 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             left, _, _, height = abs_box(win, tree)
             gap = left - abs_box(win, tree.get_parent())[0]
             key_tap("KEY_HOME")
-            assert 12 <= gap <= 28
+            assert gap == 9, f"Expected half the 18 px expander width, got {gap}"
             row_height = row_y("item_05.txt") - row_y("item_04.txt")
             names = {file.name for file in work.iterdir()}
             assert len(names) * row_height > height
             gutter = left - gap // 2
-            arrow = left + gap // 2
+            arrow = left + 9  # Center of the unchanged 18 px expander
             click(arrow, row_y("DestDir"))
             wait_for("folder expanded", lambda: find_cell(win, "nested.txt"))
             click(arrow, row_y("DestDir"))
@@ -443,7 +443,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
 
             drag(gutter, row_y("item_04.txt"), gutter, row_y("item_06.txt"))
             wait_for("gutter drag down", lambda: selected() == {"item_04.txt", "item_05.txt", "item_06.txt"})
-            drag(gutter, row_y("item_05.txt"), column_x("Size"), row_y("DestDir"))
+            drag(left - gap + 1, row_y("item_05.txt"), column_x("Size"), row_y("DestDir"))
             wait_for("gutter drag up", lambda: selected() == {"DestDir", "item_04.txt", "item_05.txt"})
             drag(gutter, row_y("item_04.txt"), gutter, row_y("item_06.txt"), mod_key="KEY_LEFTCTRL")
             wait_for("Ctrl+gutter toggles rows", lambda: selected() == {"DestDir", "item_06.txt"})
@@ -501,6 +501,13 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                 and not (work / "item_08.txt").exists(),
             )
             print("  [ok] Multi-selection drags cleanly from non-Name column")
+
+            # The divider remains draggable on the sidebar side of the strip.
+            edge = abs_box(win, tree.get_parent())[0]
+            y = row_y("DestDir")
+            drag(edge - 4, y, edge + 20, y)
+            wait_for("sidebar resized", lambda: abs_box(win, tree.get_parent())[0] > edge + 15)
+            print("  [ok] The sidebar resize target stays clear of the selection strip")
 
         log_text = thunar_log.read_text(encoding="utf-8", errors="replace")
         assert "is not blocked" not in log_text, f"Unexpected GLib unblock warning in Thunar log:\n{log_text}"

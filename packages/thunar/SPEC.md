@@ -184,8 +184,10 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   column. An unselected row replaces the prior selection. Dragging a selected
   row carries the entire selection. Preserve Ctrl+click toggles, Ctrl+drag
   copies, Alt+drag and Shift range selection.
-  Reserve one expander width before the first column, outside the header and
-  folder arrows. Keep this space available when expanders are hidden or
+  Reserve half an expander width before the first column, outside the header and
+  folder arrows. Keep the resize targets for the sidebar and horizontal
+  split on the preceding pane so the whole strip can start a selection.
+  Keep this space available when expanders are hidden or
   columns scroll. Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.
   Extend hover, selection and custom file and folder backgrounds through

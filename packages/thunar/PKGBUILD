@@ -160,7 +160,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.60
+pkgrel=1.61
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -268,7 +268,7 @@ sha256sums=(
   'db5b1fb16f47a5e87c5ec09482aba0ad16d234a1e62b74d3b132ba099db5160a'
   '85f5ba86c963c3136853911b53b345328e79c99a69c7ea7ef1e1d05d5efb190c'
   'a49aedd50622e419b703632623a3d6ad4466d335d0723acfd3b153607ae1b866'
-  '65040d0a92974b7e5dcc3ed252c51fc251e2f223834a006909eee0aca36836eb'
+  'b60756aab294ac19b652c4ac0c72affbf332335c68300473195e55dd8aaa13f0'
   'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
   '075a8f43f7ed35710d9297023e7369fb916f68576d47fb6158c052f471baed50'

@@ -1,5 +1,5 @@
 diff --git a/thunar/thunar-details-view.c b/thunar/thunar-details-view.c
-index a7909a1..78b6d34 100644
+index a7909a1..065e26f 100644
 --- a/thunar/thunar-details-view.c
 +++ b/thunar/thunar-details-view.c
 @@ -29,6 +29,7 @@
@@ -52,7 +52,7 @@ index a7909a1..78b6d34 100644
 
 
 
-+/* Reserve one expander step outside the tree, even with expanders hidden.
++/* Reserve half an expander step outside the tree, even with expanders hidden.
 + * The gutter stays put when the user scrolls or rearranges columns. */
 +static void
 +thunar_details_view_update_gutter (GtkWidget *tree_view)
@@ -61,7 +61,7 @@ index a7909a1..78b6d34 100644
 +
 +  gtk_widget_style_get (tree_view, "expander-size", &size,
 +                        "horizontal-separator", &separator, NULL);
-+  gtk_widget_set_margin_start (tree_view, size + separator / 2);
++  gtk_widget_set_margin_start (tree_view, (size + separator / 2) / 2);
 +}
 +
 +
@@ -785,3 +785,49 @@ index fcd6e30..0c40b20 100644
  void
  thunar_standard_view_selection_changed (ThunarStandardView *standard_view);
  void
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -1054,6 +1054,26 @@
+
+
+
++/* Keep the full resize target on the preceding pane. The theme's default
++ * eight-pixel overlap would cover almost the entire selection gutter. */
++static void
++thunar_window_configure_list_divider (GtkWidget *paned)
++{
++  GtkCssProvider *provider = gtk_css_provider_new ();
++
++  gtk_css_provider_load_from_data (provider,
++                                   "paned.horizontal > separator:dir(ltr) {"
++                                   " margin: 0 0 0 -8px; padding: 0 0 0 8px; background-position: right; }"
++                                   "paned.horizontal > separator:dir(rtl) {"
++                                   " margin: 0 -8px 0 0; padding: 0 8px 0 0; background-position: left; }",
++                                   -1, NULL);
++  gtk_style_context_add_provider (gtk_widget_get_style_context (paned),
++                                  GTK_STYLE_PROVIDER (provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++  g_object_unref (provider);
++}
++
++
++
+ static void
+ thunar_window_init (ThunarWindow *window)
+ {
+@@ -1216,6 +1236,7 @@
+
+   /* main paned widget */
+   window->paned = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
++  thunar_window_configure_list_divider (window->paned);
+   gtk_container_set_border_width (GTK_CONTAINER (window->paned), 0);
+   gtk_widget_set_hexpand (window->paned, TRUE);
+   gtk_widget_set_vexpand (window->paned, TRUE);
+@@ -1447,7 +1468,8 @@
+
+   /* split view: Create panes where the two notebooks */
+   window->paned_notebooks = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
++  thunar_window_configure_list_divider (window->paned_notebooks);
+   g_signal_connect_swapped (window->preferences, "notify::misc-vertical-split-pane", G_CALLBACK (thunar_window_paned_notebooks_update_orientation), window);
+   thunar_window_paned_notebooks_update_orientation (window);
+
+   window->view_box = gtk_grid_new ();
