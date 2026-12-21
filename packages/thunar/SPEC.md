@@ -188,6 +188,10 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   folder arrows. Keep this space available when expanders are hidden or
   columns scroll. Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.
+  Extend hover, selection and custom file and folder backgrounds through
+  the gutter to the pane edge. Keep the one-pixel row gap clear. When a
+  colored row is selected or hovered, preserve its custom color behind the
+  arrow and icon and blend into the interaction color across the name.
   Keep the bottom gap available for selection and background menus.
   Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
   transfers, folder arrows, selection in both directions and recovery after

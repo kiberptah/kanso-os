@@ -5,8 +5,8 @@
 #     honor kanso_thunar_{selected,hover}_bg* CSS color tokens, render user-applied
 #     folder/file highlight backgrounds semi-transparently via
 #     kanso_thunar_highlight_alpha* CSS tokens (including the Properties preview),
-#     fade both hover and selection smoothly into the folder background (or into
-#     transparency when unset) across icon + name cells, render selected file/folder
+#     extend hover, selection and file colors across the Details selection gutter,
+#     blend custom colors into the highlighted name, render selected file/folder
 #     names in bold, and immediately redraw Thunar windows on highlight apply/reset
 
 #   - image-preview-auto-switch.patch: auto-switch image preview between
@@ -160,7 +160,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.59
+pkgrel=1.60
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -238,7 +238,7 @@ source=(
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
-  '63b6504090d174809938ba806ddbe4914d95c7994c467d0cac6849f50f6c500a'
+  'ffb84fd2a8350358b0145a8344ffa3809e6cc50f616a89abb980643460b4f0f3'
   '3c1d34f4a6c60d05dad8296a4e9a96b45e9e5be82eb12eaada3eaa00ab214dd4'
   '644bcaf2a6970e01c6b3f5e76b3179b3af572599c768a5f19fcbe98e01f850a9'
   '5333a2adab798e4d33ec19609e3f48ca0a2b74cf436bff159807b1ac67adad20'
@@ -268,7 +268,7 @@ sha256sums=(
   'db5b1fb16f47a5e87c5ec09482aba0ad16d234a1e62b74d3b132ba099db5160a'
   '85f5ba86c963c3136853911b53b345328e79c99a69c7ea7ef1e1d05d5efb190c'
   'a49aedd50622e419b703632623a3d6ad4466d335d0723acfd3b153607ae1b866'
-  '009f3d8692f15fd32ee83e8c1b73353c7ff1dc06a2823fb8eebd9091ff3eb26c'
+  '65040d0a92974b7e5dcc3ed252c51fc251e2f223834a006909eee0aca36836eb'
   'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
   '075a8f43f7ed35710d9297023e7369fb916f68576d47fb6158c052f471baed50'

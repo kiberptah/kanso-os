@@ -246,6 +246,9 @@ def main() -> None:
     for idx in range(1, 12):
         (work / f"item_{idx:02d}.txt").write_text(f"payload {idx}\n", encoding="utf-8")
 
+    for item in (dest, work / "item_03.txt"):
+        subprocess.run(["gio", "set", item, "metadata::thunar-highlight-color-background", "#ff00ff"], check=True)
+
     wayfire_ini = RUNTIME / "wayfire.ini"
     wayfire_ini.write_text(
         """[core]
@@ -296,6 +299,50 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
 
             def cell_box(name: str):
                 return abs_box(win, wait_for(f"cell {name}", lambda: find_cell(win, name)))
+
+            def row_y(name: str):
+                _, y, _, height = cell_box(name)
+                return y + height // 2
+
+            # Sample the actual gutter, expander and blank part of the Name
+            # column. Both seams must match, including after hover changes.
+            tree = find_main_tree(win)
+            edge = int(abs_box(win, tree.get_parent())[0])
+            left = int(abs_box(win, tree)[0])
+            middle = left + 300
+            rows = {name: int(row_y(name)) for name in
+                    ("DestDir", "SourceDir", "item_01.txt", "item_02.txt", "item_03.txt")}
+            click(left + 105, rows["item_01.txt"])
+            move(left + 170, rows["item_02.txt"])
+
+            def check_fills(hovered: str):
+                rgb = subprocess.check_output(["grim", "-t", "ppm", "-"])
+                _, size, _, data = rgb.split(b"\n", 3)
+                width = int(size.split()[0])
+
+                def pixel(x, y):
+                    index = 3 * (width * y + x)
+                    return data[index:index + 3]
+
+                for name, y in rows.items():
+                    fill = pixel(middle, y)
+                    if any(pixel(x, y) != fill for x in (edge, left - 1, left)):
+                        return False
+                    if name in ("DestDir", "item_03.txt"):
+                        r, g, b = fill
+                        if min(r, b) <= g + 20:
+                            return False
+                plain = pixel(middle, rows["SourceDir"])
+                if pixel(middle, rows["item_01.txt"]) == plain:
+                    return False
+                if (pixel(middle, rows["item_02.txt"]) != plain) != (hovered == "item_02.txt"):
+                    return False
+                return any(pixel(edge, y) == plain for y in range(rows["item_01.txt"], rows["item_02.txt"]))
+
+            wait_for("edge-to-edge selection, hover, file and folder colors", lambda: check_fills("item_02.txt"))
+            move(left + 170, rows["item_01.txt"])
+            wait_for("gutter hover repaint", lambda: check_fills("item_01.txt"))
+            print("  [ok] Highlights and custom backgrounds reach the pane edge with a clear row gap")
 
             # 1. Trigger lost button-release during rubber-banding (left press in empty
             #    space + right-click popup + release + Escape + empty-space click), then
@@ -351,10 +398,6 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             drag(c3[0] + c3[2] + 35, c3[1] + c3[3] // 2, d1[0] + 40, d1[1] + d1[3] // 2)
             wait_for("item_03 moved from non-Name col", lambda: (dest / "item_03.txt").exists() and not (work / "item_03.txt").exists())
             print("  [ok] Already-selected row drags cleanly from non-Name column")
-
-            def row_y(name: str):
-                _, y, _, height = cell_box(name)
-                return y + height // 2
 
             def column_x(name: str):
                 header = find(find_main_tree(win), name, Atspi.Role.TABLE_COLUMN_HEADER)
