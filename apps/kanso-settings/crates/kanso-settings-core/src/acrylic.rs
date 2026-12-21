@@ -1488,6 +1488,7 @@ pub fn render_geometry_css(window_radius: i32) -> String {
     let s = derive_shell_radius(r);
     let bar_inner_r = (s - 1).max(0);
     let preview_close_r = (s - 2).max(0);
+    let menu_item_r = (s - 4).max(0);
     let share_close_tr = (r - 1).max(0);
     let share_close_bl = s;
 
@@ -1569,10 +1570,11 @@ menu.kanso-context-menu {{\n\
     border-radius: {s}px;\n\
 }}\n\
 \n\
+popover.menu modelbutton,\n\
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,\n\
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem {{\n\
-    border-radius: {preview_close_r}px;\n\
+    border-radius: {menu_item_r}px;\n\
 }}\n\
 \n\
 /* sfwbar floating taskbar & non-extruded popup fallbacks */\n\
@@ -6665,7 +6667,22 @@ mod tests {
         assert!(geo_default.contains(
             "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,"
         ));
-        assert!(geo_default.contains("border-radius: 8px;"));
+        assert!(geo_default.contains("border-radius: 0px 8px 0px 0px;"));
+        for (window, inner) in [(0, 0), (6, 0), (16, 4), (20, 6)] {
+            let css = render_geometry_css(window);
+            let (_, rows) = css.split_once("popover.menu modelbutton,").unwrap();
+            assert!(rows.contains("menuitem,"));
+            assert_eq!(
+                rows.split_once('{')
+                    .unwrap()
+                    .1
+                    .split_once('}')
+                    .unwrap()
+                    .0
+                    .trim(),
+                format!("border-radius: {inner}px;")
+            );
+        }
         let geo_css = fs::read_to_string(paths.geometry_css()).unwrap();
         assert!(geo_css.contains("border-radius: 0px;"));
         assert!(geo_css.contains("border-radius: 0px 0px 0px 0px;"));

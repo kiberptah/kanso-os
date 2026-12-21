@@ -1468,38 +1468,68 @@ def check_extruded(res: LintResult, strict: bool) -> None:
 
 
 def default_menu_violations(root: Path):
-    """Keep Default (A) command spacing consistent across GTK, sfwbar and Studio."""
+    """Keep GTK Snug (C), Thunar Quick bar (F) and taskbar Default (A) aligned with Studio."""
     config = root / "configs/skel/.config"
     studio = root / "apps/kanso-studio/crates/kanso-studio-ui/src/studio.css"
     bar = config / "sfwbar/sfwbar.config"
     gtk = "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded)"
     row = {"min-width": "40px", "min-height": "26px", "padding": "4px 10px",
            "margin": "1px 0", "border-radius": "8px"}
+    snug = {"min-height": "20px", "padding": "3px 8px", "margin": "0", "border-radius": "6px"}
+    quick = {"min-width": "30px", "min-height": "30px", "padding": "0", "margin": "0"}
+    gtk3 = config / "kanso/gtk-3.0.css"
+    gtk4 = config / "kanso/gtk-4.0.css"
     for path, menus in (
-        (config / "kanso/gtk-3.0.css", (gtk,)),
+        (gtk3, (gtk,)),
+        (gtk4, ("popover.menu",)),
         (studio, ("menu.studio-menu-popup", ".studio-menu-card")),
         (bar, ("menu", "menu#taskbar_menu", "menu.kanso-extruded")),
     ):
         rel = path.relative_to(root)
         if not path.is_file():
-            yield f"{rel}: missing Default (A) menu stylesheet"
+            yield f"{rel}: missing command menu stylesheet"
             continue
         css = path.read_text(encoding="utf-8")
         if path == bar:
             css = css.partition("#CSS")[2]
         rules = parse_css_rules(css)
+        checks = []
         for menu in menus:
             card = menu == ".studio-menu-card"
             item = "button.ku-button.studio-menu-item" if card else "menuitem"
             sep = "separator.studio-menu-sep" if card else "separator"
-            for selector, expected in (
-                (menu, {"padding": "6px"}),
-                (f"{menu} {item}", row),
-                (f"{menu} {sep}", {"min-height": "1px", "margin": "4px 8px"}),
-            ):
-                for prop, value in expected.items():
-                    if rules.get(selector, {}).get(prop) != value:
-                        yield f"{rel}: Default (A) requires {selector} {{ {prop}: {value}; }}"
+            if path in (bar, studio):
+                checks.extend([
+                    (menu, {"padding": "6px"}),
+                    (f"{menu} {item}", row),
+                    (f"{menu} {sep}", {"min-height": "1px", "margin": "4px 8px"}),
+                ])
+            if path == gtk3:
+                checks.extend([
+                    (menu, {"padding": "4px"}),
+                    (f"{menu} menuitem", {**snug, "min-width": "40px"}),
+                    (f"{menu} separator", {"min-height": "1px", "margin": "3px 6px"}),
+                    (f"{menu} menuitem.kanso-menu-quick-item", quick),
+                ])
+            if path == gtk4:
+                checks.extend([
+                    (f"{menu} > contents", {"padding": "4px"}),
+                    (f"{menu} modelbutton", snug),
+                    (f"{menu} separator", {"min-height": "1px", "margin": "3px 6px"}),
+                ])
+            if path == studio:
+                for variant in ("menu-snug", "menu-quickbar"):
+                    checks.extend([
+                        (f"{menu}.{variant}", {"padding": "4px"}),
+                        (f"{menu}.{variant} {item}", snug),
+                        (f"{menu}.{variant} {sep}", {"margin": "3px 6px"}),
+                    ])
+                icon = "button.ku-button.studio-menu-quick-btn" if card else "menuitem.studio-menu-quick-item"
+                checks.append((f"{menu} {icon}", quick))
+        for selector, expected in checks:
+            for prop, value in expected.items():
+                if rules.get(selector, {}).get(prop) != value:
+                    yield f"{rel}: command menus require {selector} {{ {prop}: {value}; }}"
         if path != bar:
             continue
         shared_rows = {f"{menu} menuitem" for menu in menus}
@@ -1568,7 +1598,7 @@ def check_ui(res: LintResult, _strict: bool) -> None:
     for item in items:
         res.error(item)
     if not items:
-        res.ok("Shared GTK foundation, Default (A) menus, taskbar flyouts, components and exceptions verified")
+        res.ok("Shared GTK foundation, A/C/F menus, taskbar flyouts, components and exceptions verified")
 
 
 def check_wayfire_ipc(res: LintResult, _strict: bool) -> None:

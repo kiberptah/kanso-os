@@ -11,7 +11,8 @@ use std::{
 
 type RefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
-const INITIAL_EXPERIMENT: usize = 2; // C · Snug
+const SNUG: usize = 2;
+const QUICK_BAR: usize = 5;
 
 #[derive(Clone, Copy)]
 struct Variant {
@@ -30,7 +31,7 @@ const VARIANTS: [Variant; 6] = [
         name: "A · Default",
         pitch: "36 px",
         delta: "baseline",
-        summary: "6 px frame · 10 / 8 px radii · 1 px row gap (current GTK3)",
+        summary: "Taskbar and widget commands · 6 px frame · 1 px row gap",
         class: "menu-current",
         quickbar: false,
     },
@@ -48,7 +49,7 @@ const VARIANTS: [Variant; 6] = [
         name: "C · Snug",
         pitch: "26 px",
         delta: "−28%",
-        summary: "4 px frame · 10 / 6 px concentric radii · zero row gap",
+        summary: "GTK application menus · 4 px frame · zero row gap",
         class: "menu-snug",
         quickbar: false,
     },
@@ -75,7 +76,7 @@ const VARIANTS: [Variant; 6] = [
         name: "F · Quick bar",
         pitch: "26 px + bar",
         delta: "−55%",
-        summary: "Top Cut / Copy / Paste / Rename / Trash strip + Snug 26 px rows",
+        summary: "Thunar selections · Cut / Copy / Paste / Rename / Trash above Snug rows",
         class: "menu-quickbar",
         quickbar: true,
     },
@@ -492,7 +493,14 @@ fn build_native_popup(
     let submenu = gtk::Menu::new();
     submenu.set_reserve_toggle_size(false);
     submenu.set_width_request(176);
-    style_popup_menu(&submenu, variant);
+    style_popup_menu(
+        &submenu,
+        if variant.quickbar {
+            VARIANTS[SNUG]
+        } else {
+            variant
+        },
+    );
     for app in OPEN_WITH_APPS {
         let sub_item = build_popup_item("application-x-executable-symbolic", app, "", true, false);
         let feedback = status.clone();
@@ -576,6 +584,9 @@ fn build_native_popup(
             }
             item.set_sensitive(enabled);
             item.set_tooltip_text(Some(tooltip));
+            if let Some(accessible) = item.accessible() {
+                accessible.set_name(tooltip);
+            }
             let glyph = icon(symbol);
             glyph.set_pixel_size(15);
             glyph.set_halign(gtk::Align::Center);
@@ -612,7 +623,7 @@ fn replace_child(host: &gtk::Box, child: &impl IsA<gtk::Widget>) {
 pub fn page() -> gtk::Box {
     let page = column(10);
     page.add(&supporting(
-        "Compare B–F with Default (A), the approved 36 px spacing for GTK3 and taskbar menus.",
+        "A, C and F are in production. Compare them with experiments B, D and E.",
     ));
 
     let preview = styled(column(10), "ku-panel menus-preview");
@@ -620,7 +631,7 @@ pub fn page() -> gtk::Box {
     // Control row 1: variant picker (A–F) and layout mode (vs Default | App + Shell).
     let controls = row();
     let codes: Vec<&str> = VARIANTS.iter().map(|v| v.code).collect();
-    let variant_picker = Segmented::new(&codes, INITIAL_EXPERIMENT).compact();
+    let variant_picker = Segmented::new(&codes, SNUG).compact();
     variant_picker
         .widget()
         .style_context()
@@ -698,7 +709,7 @@ pub fn page() -> gtk::Box {
     status.set_line_wrap(true);
     preview.add(&status);
 
-    let selected_variant = Rc::new(Cell::new(INITIAL_EXPERIMENT));
+    let selected_variant = Rc::new(Cell::new(SNUG));
     let selected_mode = Rc::new(Cell::new(0usize)); // 0 = vs Default, 1 = App + Shell
     let show_hidden = Rc::new(Cell::new(true));
     let active_popup: Rc<RefCell<Option<gtk::Menu>>> = Rc::new(RefCell::new(None));
@@ -880,7 +891,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(card_in(left_col).style_context().has_class("menu-current"));
     assert!(card_in(right_col)
         .style_context()
-        .has_class(VARIANTS[INITIAL_EXPERIMENT].class));
+        .has_class(VARIANTS[SNUG].class));
 
     // Verify all 6 variants apply cleanly and compact variants are shorter than A · Default.
     let mut heights = Vec::new();
@@ -922,7 +933,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     );
 
     // Toggle Show Hidden Files and verify both baseline & candidate reflect the state.
-    pick_variant(VARIANTS[INITIAL_EXPERIMENT].code);
+    pick_variant(VARIANTS[SNUG].code);
     let check_buttons: Vec<_> = crate::find::<gtk::Button>(right_col.upcast_ref())
         .into_iter()
         .filter(|b| {
@@ -946,7 +957,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     mode_radios[1].set_active(true);
     assert!(card_in(left_col)
         .style_context()
-        .has_class(VARIANTS[INITIAL_EXPERIMENT].class));
+        .has_class(VARIANTS[SNUG].class));
     assert!(card_in(right_col).style_context().has_class("menu-current"));
     let shell_labels: Vec<String> = crate::find::<gtk::Label>(right_col.upcast_ref())
         .into_iter()
@@ -967,5 +978,5 @@ pub fn verify(view: &gtk::ScrolledWindow) {
 
     // Restore defaults before exiting.
     mode_radios[0].set_active(true);
-    pick_variant(VARIANTS[INITIAL_EXPERIMENT].code);
+    pick_variant(VARIANTS[SNUG].code);
 }

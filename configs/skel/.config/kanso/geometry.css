@@ -75,10 +75,11 @@ menu.kanso-context-menu {
     border-radius: 10px;
 }
 
+popover.menu modelbutton,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem {
-    border-radius: 8px;
+    border-radius: 6px;
 }
 
 /* sfwbar floating taskbar & non-extruded popup fallbacks */

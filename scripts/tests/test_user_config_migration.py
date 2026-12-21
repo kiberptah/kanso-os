@@ -231,6 +231,31 @@ class TestUserConfigMigration(unittest.TestCase):
         self._run()
         self.assertEqual(path.read_bytes(), override)
 
+    def test_command_menus_keep_overrides_and_custom_shell_radius(self):
+        migrate = _load_migrate_module().run_command_menu_migration
+        target = self.config / "kanso"
+        target.mkdir()
+        theme = SKEL_CONFIG / "kanso"
+        geometry = (theme / "geometry.css").read_text()
+        geometry = geometry.replace("shell_radius=10px", "shell_radius=7px")
+        old = geometry.replace("popover.menu modelbutton,\n", "").replace(
+            "menuitem {\n    border-radius: 6px;", "menuitem {\n    border-radius: 5px;")
+        (target / "geometry.css").write_text(old)
+        gtk4 = (theme / "gtk-4.0.css").read_text()
+        extra = ".user { padding: 9px; }\n"
+        previous = gtk4[:gtk4.index("/* Snug (C)")] + gtk4[gtk4.index("/* Global Kanso minimal static"):]
+        (target / "gtk-4.0.css").write_text(previous + extra)
+        (target / "gtk-3.0.css").write_text("/* Global Kanso GTK3 context menus */\n" + extra)
+        migrate(self.config, self.state, True, True, SKEL_CONFIG)
+        self.assertEqual((target / "geometry.css").read_text(), old)
+        migrate(self.config, self.state, False, True, SKEL_CONFIG)
+        self.assertEqual((target / "gtk-4.0.css").read_text(), gtk4 + extra)
+        self.assertTrue((target / "gtk-3.0.css").read_text().endswith(extra))
+        self.assertIn("menuitem {\n    border-radius: 3px;", (target / "geometry.css").read_text())
+        (target / "geometry.css").write_text(old)
+        migrate(self.config, self.state, False, True, SKEL_CONFIG)
+        self.assertEqual((target / "geometry.css").read_text(), old)
+
     def test_migrates_legacy_gtk_css_and_settings_to_live_kanso_themes(self) -> None:
         cfg = self.home / ".config"
         (cfg / "gtk-3.0").mkdir(parents=True, exist_ok=True)

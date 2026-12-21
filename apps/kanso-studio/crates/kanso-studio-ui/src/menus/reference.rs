@@ -41,18 +41,23 @@ pub fn reference() -> gtk::Box {
     commands.set_spacing(24);
     let description = column(10);
     description.set_valign(gtk::Align::Center);
-    description.add(&label(
-        &format!("Default (A) · {}", VARIANTS[0].pitch),
-        "kanso-subtitle",
-    ));
-    description.add(&supporting("Use the same row spacing for GTK3 commands and every taskbar menu, including widgets and submenus."));
     let hidden = Rc::new(Cell::new(true));
-    // Only the file popup has a check item. Its native indicator updates in place.
+    // Native check indicators update in place, independently in each popup.
     let refresh: Rc<dyn Fn()> = Rc::new(|| {});
-    let popup = build_native_popup(VARIANTS[0], &hidden, &status, &refresh);
-    let open = trigger("Open file menu", &popup);
-    open.set_halign(gtk::Align::Start);
-    description.add(&open);
+    for (index, detail) in [
+        (SNUG, "GTK application commands and submenus."),
+        (
+            QUICK_BAR,
+            "Thunar file and folder selections. Trash and file choosers keep text commands.",
+        ),
+    ] {
+        let variant = VARIANTS[index];
+        let popup = build_native_popup(variant, &Rc::new(Cell::new(true)), &status, &refresh);
+        let open = trigger(&format!("{} · {}", variant.name, variant.pitch), &popup);
+        open.set_halign(gtk::Align::Start);
+        description.add(&open);
+        description.add(&supporting(detail));
+    }
     commands.pack_start(&description, true, true, 0);
 
     let taskbar = styled(column(0), "studio-menu-card");
@@ -79,7 +84,14 @@ pub fn reference() -> gtk::Box {
         };
         taskbar.add(&build_inline_row(entry, &hidden, &status, &refresh));
     }
-    commands.add(&taskbar);
+    let shell = column(6);
+    shell.set_valign(gtk::Align::Center);
+    shell.add(&label(
+        "Taskbar and widgets · A · 36 px",
+        "kanso-body-medium",
+    ));
+    shell.add(&taskbar);
+    commands.add(&shell);
     page.add(&group("Context menus", &commands));
 
     let settings = column(12);
@@ -128,21 +140,34 @@ pub fn verify_reference(view: &gtk::ScrolledWindow) {
     assert!(status.text().contains("Pin to taskbar"));
 
     let buttons = find::<gtk::MenuButton>(root);
-    assert_eq!(buttons.len(), 2);
+    assert_eq!(buttons.len(), 3);
     let files = buttons[0].popup().unwrap();
-    assert!(files.style_context().has_class("menu-current"));
+    assert!(files.style_context().has_class("menu-snug"));
     let submenu = find::<gtk::MenuItem>(files.upcast_ref())
         .into_iter()
         .find_map(|item| item.submenu())
         .unwrap();
-    assert!(submenu.style_context().has_class("menu-current"));
+    assert!(submenu.style_context().has_class("menu-snug"));
     let hidden = find::<gtk::CheckMenuItem>(files.upcast_ref())
         .pop()
         .unwrap();
     assert!(hidden.is_active());
     hidden.set_active(false);
     assert!(status.text().contains("Show Hidden Files"));
-    let actions = buttons[1].popup().unwrap();
+    let selection = buttons[1].popup().unwrap();
+    assert!(selection.style_context().has_class("menu-quickbar"));
+    let items = find::<gtk::MenuItem>(selection.upcast_ref());
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.style_context().has_class("studio-menu-quick-item"))
+            .count(),
+        5
+    );
+    assert!(!items[2].is_sensitive());
+    let submenu = items.iter().find_map(|item| item.submenu()).unwrap();
+    assert!(submenu.style_context().has_class("menu-snug"));
+    let actions = buttons[2].popup().unwrap();
     assert!(actions.style_context().has_class("ku-actions"));
     actions.children()[1].activate();
     assert!(status.text().contains("Wallpaper"));

@@ -252,18 +252,30 @@ rapid reopening, reduced motion and click behavior.
 
 #### Command menu spacing
 
-**Default (A)** is the approved spacing for GTK3 application commands and
-all taskbar and widget command menus. At the default text size each row
-occupies 36 px. Allow larger content to grow. Use 6 px frame padding,
-26 px minimum content height, 40 px minimum content width, 4 px vertical
-and 10 px horizontal padding, 1 px vertical margins and 8 px row corners.
-Separators have a 1 px line and 4 px vertical and 8 px horizontal margins.
-The labels, icons and checkmark columns determine the menu width. Keep the
-attached edge, shell radius and blur independent of row spacing.
+**Snug (C)** is the application menu standard. At the default text size,
+20 px of content plus 3 px of padding above and below gives a 26 px row.
+Use 8 px horizontal padding, no row margins and 4 px frame padding.
+Settings keeps the row corners 4 px inside the shell radius (6 px by
+default, clamped at zero). Separators use a 1 px line and 3 px vertical
+and 6 px horizontal margins. Allow larger content to grow.
+
+**Quick bar (F)** puts Cut, Copy, Paste, Rename and Move to Trash in one
+row of five equal columns above C rows. Reserve this for Thunar's file
+and folder selections. Give each command at least 30 × 30 px, a
+translated accessible name and a tooltip with its active shortcut when
+available. Keep disabled commands in place. Keep permanent deletion
+separate and explicitly labeled.
+
+**Default (A)** stays on the taskbar. Use a 6 px frame, 26 px minimum
+content height, 40 px minimum width, 4 px vertical and 10 px horizontal
+padding, 1 px vertical margins and 8 px row corners for a 36 px row.
+Separators use a 1 px line and 4 px vertical and 8 px horizontal margins.
+The labels, icons and checkmark columns determine menu width.
 
 | Surface | Production rule |
 | --- | --- |
-| File and other GTK3 commands | [GTK3 overlay](../configs/skel/.config/kanso/gtk-3.0.css) uses Default (A). |
+| Application menus and submenus | Use C in the [GTK3 overlay](../configs/skel/.config/kanso/gtk-3.0.css) and [GTK4 menu popovers](../configs/skel/.config/kanso/gtk-4.0.css). |
+| Thunar | Use [F on file and folder selections](../packages/thunar/selection-quick-bar.patch). Keep C on backgrounds, in Trash, in file choosers, on tabs and sidebars, and in submenus. |
 | Taskbar, app icons, workspaces, keyboard layouts, clock, sound, Now Playing, overflow and tray commands | Use the Default (A) block in [sfwbar.config](../configs/skel/.config/sfwbar/sfwbar.config) for every menu and submenu rendered by sfwbar. [Settings](../apps/kanso-settings/crates/kanso-settings-core/src/taskbar.rs) embeds that block when writing any bar layout. Keep the workspace canvas and interactive panels separate. |
 | Launcher and Power | Existing [launcher rules](../apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs) have 44 px rows. |
 | Window title bar | [Window menu](../apps/kanso-window-menu/crates/kanso-window-menu-ui/src/window.rs) uses compact choice buttons with 2 px spacing. |
@@ -272,19 +284,15 @@ attached edge, shell radius and blur independent of row spacing.
 
 Reuse the rule for the destination when adding commands. A new widget
 inherits the taskbar rules. Run `python3 scripts/lint.py --only ui` to
-check Default (A) in GTK3, sfwbar and Studio and to check native menu
+check A, C and F across the toolkit styles, sfwbar and Studio, and verify menu
 constructors and selector overrides against the exception registry.
 Test changes to the taskbar block on all edges in Settings and check
 attached and floating menus in Dark and Light.
 
-Studio's **Production → Menus** (`menu-reference`) shows Default (A)
-in a native file popup and an inline taskbar sample alongside a Settings
-action menu and a dropdown. **Experiments → Menu variants** (`menus`)
-keeps A as its baseline. **App + Shell** uses illustrative actions at A
-spacing for the shell. B–F remain experiments, including the initially
-selected C. To promote a design, record the approved scope
-here, update the implementation and reference, and test the actual
-consumers. Existing patterns can be reused without a new design review.
+Studio's **Production → Menus** (`menu-reference`) shows A, C and F
+alongside Settings actions and a dropdown. **Experiments → Menu variants**
+(`menus`) compares these references with proposals B, D and E.
+**App + Shell** uses illustrative actions at A spacing for the shell.
 
 #### Choosing a control
 
@@ -446,7 +454,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `type` | Production | [Type roles](#layout-and-typography) and [category hierarchy](#category-navigation) |
 | `buttons` | Production | [Action roles and states](#actions-and-choices) |
 | `inputs` | Production | [Validation](#fields-and-values), search and [dropdowns](#menus-and-dialogs) |
-| `menu-reference` | Production | [Default (A)](#command-menu-spacing) for GTK3 and taskbar commands, Settings actions, dropdowns and other shell treatments |
+| `menu-reference` | Production | [Taskbar A, GTK Snug C and Thunar Quick bar F](#command-menu-spacing), Settings actions and dropdowns |
 | `selection` | Production | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
 | `progress` | Production | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
 | `navigation` | Production | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
@@ -466,7 +474,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiments | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
-| `menus` | Experiments | Context menu density and structure comparisons against [Default (A)](#command-menu-spacing) for GTK3 and the taskbar (36 px): tighter rhythms (B–D), full-bleed bands (E), Thunar quick bar (F), App + Shell split view and live native popups. |
+| `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |
 | `lab` | Experiments | Process-local CSS. Invalid edits keep the previous provider active. |
 
 ## Repeat a review

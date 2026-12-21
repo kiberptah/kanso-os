@@ -186,6 +186,14 @@ def start_session():
             shutil.rmtree(dst)
         shutil.copytree(skel / folder, dst)
 
+    # Exercise the staged GTK overlay even before installing the package.
+    theme = Path(os.environ["XDG_DATA_HOME"]) / "themes/KansoTest/gtk-3.0"
+    theme.mkdir(parents=True, exist_ok=True)
+    layers = [Path("/usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css")]
+    layers.extend(skel / "kanso" / name for name in ("tokens-dark.css", "gtk-3.0.css", "geometry.css"))
+    (theme / "gtk.css").write_text("".join(f'@import url("{path.as_uri()}");\n' for path in layers))
+    os.environ["GTK_THEME"] = "KansoTest"
+
     home = Path.home()
     (home / "Desktop").mkdir(exist_ok=True)
     (config / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Desktop"\n', encoding="utf-8")
@@ -393,6 +401,28 @@ def launch_thunar(thunar_bin: str, desktop, directory: Path):
     return proc, win
 
 
+def selection_menu(win, title):
+    cell = wait_for(title, lambda: find(win, title, Atspi.Role.TABLE_CELL) or find(win, title))
+    _, origin = view_origin(win)
+    area = Atspi.Component.get_extents(cell, Atspi.CoordType.WINDOW)
+    if not area.width:
+        area = Atspi.Component.get_extents(cell.get_parent(), Atspi.CoordType.WINDOW)
+    return right_click_point(win, origin["x"] + area.x + area.width / 2, origin["y"] + area.y + area.height / 2)
+
+
+def check_quick_bar(menu, paste, enabled):
+    items = find_all(menu, Atspi.Role.MENU_ITEM)
+    names = ["Cut", "Copy", paste, "Rename...", "Move to Trash"]
+    assert [item.get_name() for item in items[:5]] == names
+    assert items[2].get_state_set().contains(Atspi.StateType.SENSITIVE) == enabled
+    areas = [Atspi.Component.get_extents(item, Atspi.CoordType.WINDOW) for item in items[:6]]
+    assert all(a.y == 4 and a.height == 30 and a.width >= 30 for a in areas[:5])
+    assert all(a.x + a.width == b.x for a, b in zip(areas[:4], areas[1:5]))
+    assert areas[5].height == 26 and areas[5].y > areas[0].y + areas[0].height
+    for name in names:
+        assert sum(item.get_name() == name for item in items) == 1, name
+
+
 def run_tests(thunar_bin: str) -> None:
     desktop = start_session()
     home = Path.home()
@@ -411,6 +441,8 @@ def run_tests(thunar_bin: str) -> None:
     cb_proc = None
 
     try:
+        check_quick_bar(selection_menu(win, "SubTarget"), "Paste Into Folder", False)
+        close_popup(win)
         # 1. PNG on clipboard: Paste menu item is sensitive, Ctrl+V saves byte-exact PNG,
         #    clipboard keeps image/png intact, second Ctrl+V avoids overwriting.
         cb_proc = set_clipboard_single("image/png", PNG_BYTES)
@@ -419,6 +451,7 @@ def run_tests(thunar_bin: str) -> None:
 
         ex, ey = empty_view_point(win)
         menu = right_click_point(win, ex, ey)
+        assert find(menu, "Cut", Atspi.Role.MENU_ITEM) is None
         paste_item = wait_for("Paste menu item", lambda: find(menu, "Paste", Atspi.Role.MENU_ITEM))
         assert paste_item.get_state_set().contains(Atspi.StateType.SENSITIVE), (
             "Expected Paste menu item to be sensitive for image/png clipboard"
@@ -449,12 +482,10 @@ def run_tests(thunar_bin: str) -> None:
         assert all(p.read_bytes() == PNG_BYTES for p in two_pngs)
 
         # 2. Paste Into Folder via subfolder context menu.
-        sub_cell = wait_for("SubTarget item", lambda: find(win, "SubTarget", Atspi.Role.TABLE_CELL) or find(win, "SubTarget"))
-        _, origin = view_origin(win)
-        sub_area = Atspi.Component.get_extents(sub_cell, Atspi.CoordType.WINDOW)
-        if not sub_area.width:
-            sub_area = Atspi.Component.get_extents(sub_cell.get_parent(), Atspi.CoordType.WINDOW)
-        sub_menu = right_click_point(win, origin["x"] + sub_area.x + sub_area.width / 2, origin["y"] + sub_area.y + sub_area.height / 2)
+        check_quick_bar(selection_menu(win, two_pngs[0].name), "Paste", True)
+        close_popup(win)
+        sub_menu = selection_menu(win, "SubTarget")
+        check_quick_bar(sub_menu, "Paste Into Folder", True)
         pif_item = wait_for("Paste Into Folder item", lambda: find(sub_menu, "Paste Into Folder", Atspi.Role.MENU_ITEM))
         assert pif_item.get_state_set().contains(Atspi.StateType.SENSITIVE), (
             "Expected Paste Into Folder to be sensitive for image/png clipboard"

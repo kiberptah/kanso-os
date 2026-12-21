@@ -33,6 +33,9 @@ class TestDesignSystem(unittest.TestCase):
             (bar, "menu menuitem { padding-bottom: 8px; }"),
             (THEME / "gtk-3.0.css",
              "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) { padding: 2px; }"),
+            (THEME / "gtk-4.0.css", "popover.menu modelbutton { margin: 1px; }"),
+            (STUDIO / "studio.css", "menu.studio-menu-popup.menu-snug menuitem { min-height: 22px; }"),
+            (STUDIO / "studio.css", ".studio-menu-card.menu-quickbar { padding: 6px; }"),
             (STUDIO / "studio.css", "menu.studio-menu-popup menuitem { min-height: 30px; }"),
             (STUDIO / "studio.css", ".studio-menu-card separator.studio-menu-sep { margin: 0; }"),
         ):
@@ -248,6 +251,12 @@ class TestDesignSystem(unittest.TestCase):
             "@kanso_fg_muted",
         )
 
+    def test_gtk4_menu_has_only_one_frame(self):
+        overlay = lint.parse_css_rules((THEME / "gtk-4.0.css").read_text())
+        self.assertEqual(overlay["popover.menu > contents"]["padding"], "4px")
+        for inner in ("stack", "scrolledwindow > viewport > stack"):
+            self.assertEqual(overlay[f"popover.menu > contents > {inner} > box"]["padding"], "0")
+
     def test_gtk3_context_menus_follow_kanso_ui_rules(self):
         overlay = lint.parse_css_rules((THEME / "gtk-3.0.css").read_text(encoding="utf-8"))
         geometry = lint.parse_css_rules((THEME / "geometry.css").read_text(encoding="utf-8"))
@@ -264,16 +273,22 @@ class TestDesignSystem(unittest.TestCase):
         self.assertEqual(overlay[csd_menu_sel]["border-radius"], "10px")
         self.assertEqual(overlay[csd_menu_sel]["box-shadow"], "inset 0 2px 0 @kanso_top_bevel")
         self.assertEqual(overlay[csd_menu_sel]["margin"], "0")
-        self.assertEqual(overlay[csd_menu_sel]["padding"], "6px")
+        self.assertEqual(overlay[csd_menu_sel]["padding"], "4px")
         self.assertEqual(geometry[csd_menu_sel]["border-radius"], "10px")
-        self.assertEqual(geometry[menu_sel + " menuitem"]["border-radius"], "8px")
+        self.assertEqual(geometry[menu_sel + " menuitem"]["border-radius"], "6px")
+
+        self.assertEqual(geometry["popover.menu modelbutton"]["border-radius"], "6px")
+        quick = menu_sel + " menuitem.kanso-menu-quick-item"
+        self.assertEqual(overlay[quick]["min-height"], "30px")
+        trash = menu_sel + " menuitem.kanso-quick-trash:hover:not(:disabled)"
+        self.assertEqual(overlay[trash]["color"], "@kanso_urgent")
 
         # Shared menu item geometry, tokens, states and transitions.
         item = overlay[menu_sel + " menuitem"]
-        self.assertEqual(item["min-height"], "26px")
-        self.assertEqual(item["padding"], "4px 10px")
-        self.assertEqual(item["margin"], "1px 0")
-        self.assertEqual(item["border-radius"], "8px")
+        self.assertEqual(item["min-height"], "20px")
+        self.assertEqual(item["padding"], "3px 8px")
+        self.assertEqual(item["margin"], "0")
+        self.assertEqual(item["border-radius"], "6px")
         self.assertEqual(item["color"], "@kanso_fg")
         self.assertIn("120ms ease-out", item["transition"])
         self.assertEqual(overlay[menu_sel + " menuitem:hover"]["background-color"], "@kanso_hover")
@@ -284,7 +299,7 @@ class TestDesignSystem(unittest.TestCase):
         # Translucent inset separators, accent check/radio indicators and translucent scroll caps.
         sep = overlay[menu_sel + " separator"]
         self.assertEqual(sep["background-color"], "@kanso_border")
-        self.assertEqual(sep["margin"], "4px 8px")
+        self.assertEqual(sep["margin"], "3px 6px")
         self.assertEqual(overlay[menu_sel + " menuitem arrow"]["color"], "@kanso_fg_muted")
         self.assertEqual(overlay[menu_sel + " menuitem:hover arrow"]["color"], "@kanso_fg")
         self.assertEqual(overlay[menu_sel + " menuitem accelerator"]["color"], "@kanso_fg_muted")

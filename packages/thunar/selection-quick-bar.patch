@@ -1,0 +1,165 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -1622,6 +1622,96 @@
+
+
+
++/* Keep Thunar's selection, permissions, clipboard and accelerator logic.
++ * Only the standard file view requests this layout. Choosers keep their
++ * first action (notably Save Here), and Trash keeps its restore commands. */
++gboolean
++thunar_action_manager_append_quick_bar (ThunarActionManager *action_mgr,
++                                        GtkMenuShell        *menu)
++{
++  static const struct
++  {
++    ThunarActionManagerAction action;
++    const gchar              *icon;
++  } commands[] = {
++    { THUNAR_ACTION_MANAGER_ACTION_CUT,           "edit-cut-symbolic" },
++    { THUNAR_ACTION_MANAGER_ACTION_COPY,          "edit-copy-symbolic" },
++    { THUNAR_ACTION_MANAGER_ACTION_PASTE,         "edit-paste-symbolic" },
++    { THUNAR_ACTION_MANAGER_ACTION_RENAME,        "document-edit-symbolic" },
++    { THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH, "user-trash-symbolic" },
++  };
++
++  if (kanso_chooser_mode || !action_mgr->files_are_selected
++      || !thunar_action_manager_show_trash (action_mgr)
++      || thunar_file_is_trash (action_mgr->current_directory)
++      || GTK_IS_EDITABLE (thunar_gtk_get_focused_widget ()))
++    return FALSE;
++
++  for (GList *lp = action_mgr->files_to_process; lp != NULL; lp = lp->next)
++    if (thunar_file_is_trashed (lp->data) || thunar_file_is_trash (lp->data))
++      return FALSE;
++
++  for (guint i = 0; i < G_N_ELEMENTS (commands); ++i)
++    {
++      ThunarActionManagerAction action = commands[i].action;
++      const XfceGtkActionEntry *entry;
++      GtkWidget                *item, *image, *label;
++      GtkAccelKey               key;
++      gchar                    *shortcut = NULL;
++      const gchar              *path;
++
++      if (action == THUNAR_ACTION_MANAGER_ACTION_PASTE && action_mgr->single_directory_to_process)
++        action = THUNAR_ACTION_MANAGER_ACTION_PASTE_INTO_FOLDER;
++
++      entry = get_action_entry (action);
++      path = entry->accel_path;
++      if (action == THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH)
++        {
++          /* The normal Delete accelerator checks Shift. This icon always
++           * requests Trash, even when the user holds Shift while clicking. */
++          item = gtk_menu_item_new ();
++          gtk_menu_shell_append (menu, item);
++          gtk_widget_set_sensitive (item, thunar_file_is_writable (action_mgr->parent_folder));
++          gtk_style_context_add_class (gtk_widget_get_style_context (item), "kanso-quick-trash");
++          g_signal_connect_swapped (item, "activate", G_CALLBACK (thunar_action_manager_action_move_to_trash), action_mgr);
++          path = get_action_entry (THUNAR_ACTION_MANAGER_ACTION_TRASH_DELETE)->accel_path;
++        }
++      else
++        {
++          item = thunar_action_manager_append_menu_item (action_mgr, menu, action, TRUE);
++          gtk_widget_destroy (gtk_bin_get_child (GTK_BIN (item)));
++        }
++
++      gtk_container_child_set (GTK_CONTAINER (menu), item,
++                               "left-attach", i, "right-attach", i + 1,
++                               "top-attach", 0, "bottom-attach", 1, NULL);
++      gtk_style_context_add_class (gtk_widget_get_style_context (item), "kanso-menu-quick-item");
++
++      /* Read the translated mnemonic as plain text for AT-SPI and tooltips. */
++      label = gtk_label_new_with_mnemonic (action == THUNAR_ACTION_MANAGER_ACTION_RENAME && action_mgr->n_files_to_process > 1
++                                          ? _("Bulk _Rename...") : entry->menu_item_label_text);
++      g_object_ref_sink (label);
++      atk_object_set_name (gtk_widget_get_accessible (item), gtk_label_get_text (GTK_LABEL (label)));
++      if (path != NULL && gtk_accel_map_lookup_entry (path, &key) && key.accel_key != 0)
++        shortcut = gtk_accelerator_get_label (key.accel_key, key.accel_mods);
++      if (shortcut != NULL)
++        thunar_gtk_widget_set_tooltip (item, "%s (%s)", gtk_label_get_text (GTK_LABEL (label)), shortcut);
++      else
++        gtk_widget_set_tooltip_text (item, gtk_label_get_text (GTK_LABEL (label)));
++      g_free (shortcut);
++      g_object_unref (label);
++
++      image = gtk_image_new_from_icon_name (commands[i].icon, GTK_ICON_SIZE_MENU);
++      gtk_image_set_pixel_size (GTK_IMAGE (image), 16);
++      gtk_container_add (GTK_CONTAINER (item), image);
++    }
++
++  xfce_gtk_menu_append_separator (menu);
++  return TRUE;
++}
++
++
++
+ /**
+  * thunar_action_manager_append_menu_item:
+  * @action_mgr: Instance of a  #ThunarActionManager
+--- a/thunar/thunar-action-manager.h
++++ b/thunar/thunar-action-manager.h
+@@ -108,6 +108,9 @@
+ void
+ thunar_action_manager_append_accelerators (ThunarActionManager *action_mgr,
+                                            GtkAccelGroup       *accel_group);
++gboolean
++thunar_action_manager_append_quick_bar (ThunarActionManager *action_mgr,
++                                        GtkMenuShell        *menu);
+ GtkWidget *
+ thunar_action_manager_append_menu_item (ThunarActionManager      *action_mgr,
+                                         GtkMenuShell             *menu,
+--- a/thunar/thunar-gtk-extensions.c
++++ b/thunar/thunar-gtk-extensions.c
+@@ -314,7 +314,8 @@
+   children = gtk_container_get_children (GTK_CONTAINER (menu));
+   for (lp = children; lp != NULL; lp = lp->next)
+     {
+-      xfce_gtk_menu_item_set_accel_label (lp->data, NULL);
++      if (!gtk_style_context_has_class (gtk_widget_get_style_context (lp->data), "kanso-menu-quick-item"))
++        xfce_gtk_menu_item_set_accel_label (lp->data, NULL);
+       submenu = gtk_menu_item_get_submenu (lp->data);
+       if (submenu != NULL)
+         thunar_gtk_menu_hide_accel_labels (GTK_MENU (submenu));
+--- a/thunar/thunar-menu.c
++++ b/thunar/thunar-menu.c
+@@ -261,6 +261,15 @@
+
+   _thunar_return_val_if_fail (THUNAR_IS_MENU (menu), FALSE);
+
++  gboolean quick_bar = menu->type == THUNAR_MENU_TYPE_CONTEXT_STANDARD_VIEW
++                       && (menu_sections & THUNAR_MENU_SECTION_CUT)
++                       && (menu_sections & THUNAR_MENU_SECTION_COPY_PASTE)
++                       && (menu_sections & THUNAR_MENU_SECTION_RENAME)
++                       && (menu_sections & THUNAR_MENU_SECTION_TRASH_DELETE)
++                       && thunar_action_manager_append_quick_bar (menu->action_mgr, GTK_MENU_SHELL (menu));
++  if (quick_bar)
++    menu_sections &= ~(THUNAR_MENU_SECTION_CUT | THUNAR_MENU_SECTION_COPY_PASTE | THUNAR_MENU_SECTION_RENAME);
++
+   if (menu_sections & THUNAR_MENU_SECTION_CREATE_NEW_FILES)
+     {
+       item_added = FALSE;
+@@ -302,7 +311,8 @@
+   if (menu_sections & THUNAR_MENU_SECTION_TRASH_DELETE)
+     {
+       item_added = FALSE;
+-      item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH, force) != NULL);
++      if (!quick_bar)
++        item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_MOVE_TO_TRASH, force) != NULL);
+       item_added |= (thunar_action_manager_append_menu_item (menu->action_mgr, GTK_MENU_SHELL (menu), THUNAR_ACTION_MANAGER_ACTION_DELETE, force) != NULL);
+       if (item_added)
+         xfce_gtk_menu_append_separator (GTK_MENU_SHELL (menu));
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -8914,8 +8914,9 @@
+       if (submenu != NULL)
+         gtk_container_foreach (GTK_CONTAINER (submenu), (GtkCallback) (void (*) (void)) thunar_window_redirect_menu_tooltips_to_statusbar_recursive, window);
+
+-      /* this disables to show the tooltip on hover */
+-      gtk_widget_set_has_tooltip (menu_item, FALSE);
++      /* Icon-only actions also need their visible tooltip. */
++      if (!gtk_style_context_has_class (gtk_widget_get_style_context (menu_item), "kanso-menu-quick-item"))
++        gtk_widget_set_has_tooltip (menu_item, FALSE);
+
+       /* These method will put the tooltip on the statusbar */
+       g_signal_connect_swapped (G_OBJECT (menu_item), "select", G_CALLBACK (thunar_window_menu_item_selected), window);

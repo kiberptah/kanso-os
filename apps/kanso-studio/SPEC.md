@@ -517,8 +517,9 @@ icon-only header switcher.
 ## Production menus
 
 Open Production → Menus (`--page menu-reference`) in both themes. Verify that
-the taskbar sample and **Open file menu** use Default (A), including the
-Open With submenu. Activate Pin to taskbar, toggle Show Hidden Files and
+the taskbar sample uses Default (A). Open Snug (C) for GTK commands and
+Quick bar (F) for a Thunar selection. The five icons appear only on F.
+Both Open With submenus use C. Activate Pin to taskbar, toggle Show Hidden Files and
 choose Wallpaper under **Jump to**. Only the preview should respond.
 Change the taskbar edge dropdown and confirm it keeps the selected value.
 Use **Compare variants** and **View default** to move between the two pages.
@@ -527,9 +528,8 @@ Check that the sidebar selection, keyboard focus and heading follow the link.
 ## Context menus experiment
 
 Open `kanso-studio --page menus` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. Compare `A · Default` (36 px row pitch, current GTK3
-overlay) side by side with tighter rhythms (`B · Balanced` 30 px, `C · Snug`
-26 px, initially selected for comparison, `D · Classic` 24 px matching previous `adw-gtk3` density),
+and 150% text size. Compare `A · Default` (36 px taskbar row pitch) side by side with tighter rhythms (`B · Balanced` 30 px, `C · Snug`
+26 px, approved for GTK applications and initially selected, `D · Classic` 24 px matching previous `adw-gtk3` density),
 full-bleed bands (`E · Edge-to-edge` 26 px) and a Thunar-focused top
 quick-action strip (`F · Quick bar`). Toggle `vs Default` and `App + Shell`
 to evaluate a compact file-manager menu next to an illustrative shell menu at A spacing, and

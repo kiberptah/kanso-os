@@ -1,5 +1,19 @@
 # Thunar file chooser on Kanso OS
 
+## File manager selection menus
+
+Use the [Quick bar](../../docs/design-system.md#command-menu-spacing) in
+standard views for selected files and folders. With one folder selected,
+Paste Into Folder targets that folder. Otherwise Paste targets the current
+directory. Keep Bulk Rename for multiple items. The Trash icon always
+requests Trash, including with Shift held. Keep ordinary menu rows in
+Trash, in file choosers, and when editing text.
+
+Run `scripts/tests/test-thunar-clipboard-image-paste.py` against the built
+binary. Check command names and geometry, empty clipboard state, image paste
+into a folder, and ordinary background paste. In an isolated session verify
+pointer and keyboard access, tooltip labels, Trash recovery, and Save Here.
+
 ## Scope
 
 Kanso ships the FileChooser portal backend in the patched Thunar package.

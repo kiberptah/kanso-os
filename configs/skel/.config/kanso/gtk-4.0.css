@@ -92,6 +92,29 @@ popover > contents {
     box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }
 
+/* Snug (C) only for command menus. Leave dropdown lists and other popovers alone. */
+popover.menu > contents {
+    padding: 4px;
+}
+
+/* adw-gtk3 adds a second frame around each submenu page. */
+popover.menu > contents > stack > box,
+popover.menu > contents > scrolledwindow > viewport > stack > box {
+    padding: 0;
+}
+
+popover.menu modelbutton {
+    min-height: 20px;
+    padding: 3px 8px;
+    margin: 0;
+    border-radius: 6px;
+}
+
+popover.menu separator {
+    min-height: 1px;
+    margin: 3px 6px;
+}
+
 /* Global Kanso minimal static-thickness floating scrollbars (4px thumb, zero hover/drag resize) */
 scrollbar,
 scrollbar.overlay-indicator,
