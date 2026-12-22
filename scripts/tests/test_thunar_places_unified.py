@@ -33,6 +33,13 @@ class TestThunarPlacesUnified(unittest.TestCase):
             pkgbuild.index('patch -Np1 -i "${srcdir}/places-unified-reorder-delete.patch"'),
         )
 
+    def test_add_hint_follows_only_the_active_external_gap(self) -> None:
+        patch = (THUNAR_DIR / "places-drop-preview.patch").read_text(encoding="utf-8")
+        self.assertIn("if (view->gap_source < 0 && (gint) i == view->gap_target)", patch)
+        self.assertIn("hint_top = y + gap;", patch)
+        self.assertIn('thunar_shortcuts_view_draw_hint (view, cr, width, hint_top, h, _("Add to Places"))', patch)
+        self.assertIn("top = row.y >= row.height ? row.y - row.height : row.y + row.height;", patch)
+
     def test_patch_covers_preferences_model_and_view(self) -> None:
         patch_text = PLACES_PATCH.read_text(encoding="utf-8")
         for snippet in (

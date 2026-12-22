@@ -279,15 +279,19 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Keep Exo's drag handlers synchronized and flush
   pending selection updates before collecting the dragged files.
 * **Places drop preview:** Drag a folder between shortcuts. Rows separate
-  around a translucent folder and name at the insertion point. Release to
-  add a shortcut without moving the folder. Drag an existing shortcut to
+  around a translucent folder and name at the insertion point. Show
+  “Add to Places” directly below the active ghost, including near the
+  bottom of the pane. Hide this hint when reordering an existing shortcut
+  or leaving the gap. Release to add a shortcut without moving the folder.
+  Drag an existing shortcut to
   preview the new order with a single row of space reserved for it.
   Both previews ease open and closed over 150 ms. Reverse direction during
   the transition and check that rows continue from their current positions.
   With GTK animations disabled the final layout appears immediately.
   Over a valid destination, use the system accent across the rectangular
   row with the usual 1 px separator. Show the action and destination in a
-  themed tooltip immediately. Check Desktop, Trash, copy modifiers and
+  themed tooltip above the destination when space permits. Show it
+  immediately. Check Desktop, Trash, copy modifiers and
   cancellation. Leaving closes the gap. Hit testing stays fixed throughout.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar
   displays categories in order **Places** -> **Recent** -> **Devices**

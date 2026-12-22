@@ -170,7 +170,7 @@
 #     follow the launcher’s thumb drag and cursor behavior.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.82
+pkgrel=1.83
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -307,7 +307,7 @@ sha256sums=(
   '6dda0d27499405eeca80ea3ebaf3a1c5a1a0a70fe5e24f3ae4347278b86137d9'
   '89fa2d0449e96364f38349c3bce15e4b07f00f47423ddb4b6861cafcf3d2a78f'
   'f0d5d73d7846b6c6c55468b1e673b8d748c8e0564a283f779c471280db3936ab'
-  '03f8071ccaec0ff81991f77507882d0bbbc09c595c103c779de33acc460b7b75'
+  '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
 )
 
 prepare() {

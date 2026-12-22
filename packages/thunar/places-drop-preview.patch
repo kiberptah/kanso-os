@@ -20,7 +20,7 @@
    /* drop site support */
    guint  drop_data_ready : 1; /* whether the drop data was received already */
    guint  drop_occurred : 1;
-@@ -287,6 +300,393 @@
+@@ -287,6 +300,414 @@
  
  
  
@@ -217,6 +217,58 @@
 +
 +
 +
++static void
++thunar_shortcuts_view_draw_hint (ThunarShortcutsView *view,
++                                 cairo_t             *cr,
++                                 gint                 width,
++                                 gint                 top,
++                                 gint                 height,
++                                 const gchar         *text)
++{
++  PangoLayout *layout;
++  gint tw, th, x, y;
++
++  /* Use the same CSS node and shared styling as a real GTK tooltip,
++   * without mapping a popup window over the drag destination. */
++  if (view->tooltip_style == NULL)
++    {
++      GtkWidgetPath *path = gtk_widget_path_new ();
++      GtkCssProvider *provider = gtk_css_provider_new ();
++      gchar *css = xfce_resource_lookup (XFCE_RESOURCE_DATA, "kanso/ui/dialog.css");
++      gtk_widget_path_append_type (path, GTK_TYPE_WINDOW);
++      gtk_widget_path_iter_set_object_name (path, -1, "tooltip");
++      view->tooltip_style = gtk_style_context_new ();
++      gtk_style_context_set_path (view->tooltip_style, path);
++      gtk_widget_path_unref (path);
++      if (css != NULL)
++        {
++          /* Inline hints have no compositor blur behind them. */
++          gchar *uri = g_filename_to_uri (css, NULL, NULL);
++          gchar *rules = g_strdup_printf ("@import url(\"%s\");"
++                                          "tooltip { background-color: alpha(@kanso_bg_popover, 2); }", uri);
++          gtk_css_provider_load_from_data (provider, rules, -1, NULL);
++          g_free (rules);
++          g_free (uri);
++          gtk_style_context_add_provider (view->tooltip_style, GTK_STYLE_PROVIDER (provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++          g_free (css);
++        }
++      g_object_unref (provider);
++    }
++  layout = gtk_widget_create_pango_layout (GTK_WIDGET (view), text);
++  pango_layout_set_single_paragraph_mode (layout, TRUE);
++  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
++  pango_layout_set_width (layout, MAX (1, width - 24) * PANGO_SCALE);
++  pango_layout_get_pixel_size (layout, &tw, &th);
++  x = (width - tw) / 2;
++  y = top + (height - th) / 2;
++  gtk_render_background (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
++  gtk_render_frame (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
++  gtk_render_layout (view->tooltip_style, cr, x, y, layout);
++  g_object_unref (layout);
++}
++
++
++
 +static gint
 +thunar_shortcuts_view_draw_gaps (ThunarShortcutsView *view,
 +                                 cairo_t             *cr,
@@ -229,17 +281,18 @@
 +  GtkTreeView *tree = GTK_TREE_VIEW (view);
 +  gint h = view->gap_height;
 +  gint start = 0, offset = 0, shift = 0;
++  gint hint_top = -1;
 +  gdouble total = 0.0, opened = 0.0, lift = 0.0;
 +  GdkRectangle source = { 0 };
 +
 +  /* At the foot of a scrolled sidebar, open upwards just enough to
-+   * keep the preview visible. Existing shortcuts already have room. */
++   * keep the ghost and its hint visible. Existing shortcuts already have room. */
 +  for (guint i = 0; i < view->gaps->len; ++i)
 +    {
 +      gdouble weight = g_array_index (view->gaps, ThunarDropGap, i).weight;
 +      total += weight;
 +      if (weight > 0 && view->gap_source < 0)
-+        lift += weight * CLAMP (thunar_shortcuts_view_boundary (tree, i, view->gaps->len) + h - height, 0, h);
++        lift += weight * CLAMP (thunar_shortcuts_view_boundary (tree, i, view->gaps->len) + 2 * h - height, 0, 2 * h);
 +    }
 +  shift = offset = -(gint) (lift + 0.5);
 +  if (view->gap_source >= 0)
@@ -278,6 +331,10 @@
 +          if (view->gap_source < 0)
 +            thunar_shortcuts_view_draw_ghost (view, cr, width, y, gap, 0.75 * weight * weight);
 +          cairo_restore (cr);
++          /* Only the active insertion gets a hint. Old gaps continue to
++           * close when the pointer moves to another row. */
++          if (view->gap_source < 0 && (gint) i == view->gap_target)
++            hint_top = y + gap;
 +          offset += gap;
 +        }
 +      if ((gint) i == view->gap_source)
@@ -291,6 +348,8 @@
 +        shift = offset;
 +    }
 +  thunar_shortcuts_view_paint_strip (cr, rows, width, start, height, offset, 1.0);
++  if (hint_top >= 0)
++    thunar_shortcuts_view_draw_hint (view, cr, width, hint_top, h, _("Add to Places"));
 +  return shift;
 +}
 +
@@ -305,8 +364,7 @@
 +{
 +  GtkTreeView *tree = GTK_TREE_VIEW (view);
 +  GdkRectangle row;
-+  PangoLayout *layout;
-+  gint tw, th, x, y;
++  gint top;
 +
 +  gtk_tree_view_get_background_area (tree, view->preview_path, NULL, &row);
 +  if (row.height <= 0)
@@ -317,45 +375,8 @@
 +  cairo_rectangle (cr, 0, row.y, width, row.height - 1);
 +  cairo_fill (cr);
 +
-+  /* Use the same CSS node and shared styling as a real GTK tooltip,
-+   * without mapping a popup window over the drag destination. */
-+  if (view->tooltip_style == NULL)
-+    {
-+      GtkWidgetPath *path = gtk_widget_path_new ();
-+      GtkCssProvider *provider = gtk_css_provider_new ();
-+      gchar *css = xfce_resource_lookup (XFCE_RESOURCE_DATA, "kanso/ui/dialog.css");
-+      gtk_widget_path_append_type (path, GTK_TYPE_WINDOW);
-+      gtk_widget_path_iter_set_object_name (path, -1, "tooltip");
-+      view->tooltip_style = gtk_style_context_new ();
-+      gtk_style_context_set_path (view->tooltip_style, path);
-+      gtk_widget_path_unref (path);
-+      if (css != NULL)
-+        {
-+          /* Inline hints have no compositor blur behind them. */
-+          gchar *uri = g_filename_to_uri (css, NULL, NULL);
-+          gchar *rules = g_strdup_printf ("@import url(\"%s\");"
-+                                          "tooltip { background-color: alpha(@kanso_bg_popover, 2); }", uri);
-+          gtk_css_provider_load_from_data (provider, rules, -1, NULL);
-+          g_free (rules);
-+          g_free (uri);
-+          gtk_style_context_add_provider (view->tooltip_style, GTK_STYLE_PROVIDER (provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-+          g_free (css);
-+        }
-+      g_object_unref (provider);
-+    }
-+  layout = gtk_widget_create_pango_layout (GTK_WIDGET (view), view->preview_text);
-+  pango_layout_set_single_paragraph_mode (layout, TRUE);
-+  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
-+  pango_layout_set_width (layout, MAX (1, width - 24) * PANGO_SCALE);
-+  pango_layout_get_pixel_size (layout, &tw, &th);
-+  x = (width - tw) / 2;
-+  y = row.y - row.height + (row.height - th) / 2;
-+  if (y < 4)
-+    y += 2 * row.height;
-+  gtk_render_background (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
-+  gtk_render_frame (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
-+  gtk_render_layout (view->tooltip_style, cr, x, y, layout);
-+  g_object_unref (layout);
++  top = row.y >= row.height ? row.y - row.height : row.y + row.height;
++  thunar_shortcuts_view_draw_hint (view, cr, width, top, row.height, view->preview_text);
 +}
 +
 +
@@ -414,7 +435,7 @@
  static void
  thunar_shortcuts_view_class_init (ThunarShortcutsViewClass *klass)
  {
-@@ -303,6 +703,7 @@
+@@ -303,6 +724,7 @@
    gtkwidget_class->button_press_event = thunar_shortcuts_view_button_press_event;
    gtkwidget_class->button_release_event = thunar_shortcuts_view_button_release_event;
    gtkwidget_class->key_release_event = thunar_shortcuts_view_key_release_event;
@@ -422,7 +443,7 @@
    gtkwidget_class->drag_begin = thunar_shortcuts_view_drag_begin;
    gtkwidget_class->drag_data_received = thunar_shortcuts_view_drag_data_received;
    gtkwidget_class->drag_drop = thunar_shortcuts_view_drag_drop;
-@@ -507,6 +908,12 @@
+@@ -507,6 +929,12 @@
    /* release our reference on the model */
    g_object_unref (view->model);
  
@@ -435,7 +456,7 @@
    /* release drop path list (if drag_leave wasn't called) */
    thunar_g_list_free_full (view->drop_file_list);
  
-@@ -873,6 +1280,20 @@
+@@ -873,6 +1301,20 @@
    /* call the parent's drag_begin() handler */
    if (GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin != NULL)
      (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin) (widget, context);
@@ -456,7 +477,7 @@
  }
  
  
-@@ -976,7 +1397,8 @@
+@@ -976,7 +1418,8 @@
      }
    else
      {
@@ -466,7 +487,7 @@
      }
  }
  
-@@ -1058,6 +1480,10 @@
+@@ -1058,6 +1501,10 @@
  
    _thunar_return_val_if_fail (THUNAR_IS_SHORTCUTS_VIEW (view), FALSE);
  
@@ -477,7 +498,7 @@
    /* determine the drop target */
    target = gtk_drag_dest_find_target (widget, context, NULL);
    if (G_LIKELY (target == gdk_atom_intern_static_string ("text/uri-list")))
-@@ -1162,8 +1588,8 @@
+@@ -1162,8 +1609,8 @@
          }
        else
          {
@@ -488,7 +509,7 @@
          }
      }
    else if (target == gdk_atom_intern_static_string ("GTK_TREE_MODEL_ROW"))
-@@ -1181,11 +1607,9 @@
+@@ -1181,11 +1628,9 @@
        /* compute the drop position for the coordinates */
        path = thunar_shortcuts_view_compute_drop_position (view, x, y);
        if (path == NULL)
@@ -503,7 +524,7 @@
      }
    else
      {
-@@ -1193,18 +1617,51 @@
+@@ -1193,18 +1638,51 @@
        return FALSE;
      }
  
@@ -562,7 +583,7 @@
  
    /* tell Gdk whether we can drop here */
    gdk_drag_status (context, action, timestamp);
-@@ -1224,6 +1681,11 @@
+@@ -1224,6 +1702,11 @@
    /* reset the "drop-file" of the icon renderer */
    g_object_set (G_OBJECT (view->icon_renderer), "drop-file", NULL, NULL);
  
