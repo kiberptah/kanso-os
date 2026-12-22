@@ -127,17 +127,14 @@ impl Media {
     }
     fn set_background(&self, background: Background) {
         let style = self.backdrop.style_context();
-        let blur = background == Background::Blur;
-        let change_layer = style.has_class("media-acrylic") != blur;
+        let Background { tint, blur } = background;
+        let change_layer = style.has_class("media-blur") != blur;
         let remap = self.backdrop.is_visible() && change_layer;
         if remap {
             self.window.hide();
             self.backdrop.hide();
         }
-        for (class, enabled) in [
-            ("media-acrylic", blur),
-            ("media-tint", background == Background::Tint),
-        ] {
+        for (class, enabled) in [("media-blur", blur), ("media-tint", tint)] {
             if enabled {
                 style.add_class(class);
             } else {
@@ -485,8 +482,15 @@ fn main() -> Result<()> {
     let window = layer("kanso-media", false);
     let _style = ui::foundation::initialize(
         &window,
-        "window.kanso-extruded-shell.media-acrylic { background-color: @kanso_bg; }
-         window.kanso-extruded-shell.media-tint { background-color: @kanso_shadow; }",
+        "window.kanso-extruded-shell.media-tint {
+             background-color: mix(@kanso_bg, alpha(@kanso_bg, 2), 0.36);
+         }
+         .kanso-extruded.floating.media-panel {
+             background-color: mix(@kanso_bg_menu, alpha(@kanso_bg_elevated, 2.6), 0.7);
+             border-color: @kanso_border_hi;
+             box-shadow: inset 0 1px @kanso_top_bevel,
+                         0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
+         }",
     );
     let backdrop = layer("kanso-media-backdrop", true);
     backdrop.set_accept_focus(false);
@@ -514,7 +518,19 @@ fn main() -> Result<()> {
         });
         glib::Propagation::Proceed
     });
-    let frame = ui::styled(ui::column(0), "kanso-extruded floating");
+    let frame = ui::styled(ui::column(0), "kanso-extruded floating media-panel");
+    // Leave the transparent shadow margins to the dismiss backdrop.
+    const SHADOW: i32 = 36;
+    frame.set_margin(SHADOW);
+    window.connect_size_allocate(|window, area| {
+        let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
+            SHADOW,
+            SHADOW,
+            (area.width() - 2 * SHADOW).max(0),
+            (area.height() - 2 * SHADOW).max(0),
+        ));
+        window.input_shape_combine_region(Some(&region));
+    });
     let content = ui::styled(ui::column(10), "ku-prompt-body");
     let body = ui::column(12);
     let hint = ui::label(&shortcuts::hint(), "kanso-caption ku-muted");

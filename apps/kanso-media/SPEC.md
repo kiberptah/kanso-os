@@ -43,13 +43,18 @@ finish and enumerate sources in the background. Defer early capture actions
 until fresh sources are ready. Discard pending actions on dismissal and
 ignore obsolete discovery results.
 
-In Capture settings, Overlay background defaults to Tint and blur. The
-backdrop uses the live Kanso window material (`@kanso_bg`) and Wayfire's
-acrylic settings. Tint only uses the theme shadow color without blur.
-Off keeps outside-click dismissal on a transparent surface. Changes take
-effect immediately and survive service restarts. Map the panel after the
-backdrop submits its first buffer, including on changes of layer namespace.
-The panel stays sharp and interactive above the backdrop in every mode.
+In Capture settings, independent Tint and Blur switches default to on.
+Read the previous Blur preset as both on, Tint as tint alone and Clear as
+both off. Apply each change immediately and save both flags. Tint strengthens
+the active window material toward its opaque color. Wayfire applies its
+acrylic pass across the entire `kanso-media-shade` layer even at zero tint.
+With blur off, use the excluded `kanso-media-backdrop` layer. Neither
+setting changes the panel's own acrylic or the global blur configuration.
+
+Map the raised panel after the backdrop submits its first buffer, including
+on namespace changes. Give the floating frame an elevated fill, a bright
+edge and an outer shadow. Clicks over the shadow or outside the panel
+dismiss Media even when both effects are off.
 
 Select Set up instant replay to start buffering. Leave the panel to begin
 or resume capture. Opening the panel pauses capture so its contents stay
@@ -99,7 +104,8 @@ scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --f
 
 The test stalls discovery and checks opening and dismissal before the probe
 finishes. With the shipped Wayfire blur configuration, check the composited
-desktop edge and panel text on first open, repeated opens and after restoring
-blur. Verify outside-click dismissal. The full replay test covers a red window with a blue fullscreen client,
-uses the shipped shortcuts, checks the duration and decoded pixels of both
+desktop edge and panel text on first and repeated opens. Verify all four
+effect combinations, independent persistence and shadow dismissal.
+The full replay test covers a red window with a blue fullscreen client, uses
+the shipped shortcuts, checks the duration and decoded pixels of both
 exports, then verifies the saved desktop preference and lock cleanup.

@@ -48,10 +48,16 @@ def exercise(control, runtime, full, stack):
         stack.callback(child.terminate)
 
     def geometry(app="kanso-media"):
-        return next((v["geometry"] for v in call(control, "window-rules/list-views")
+        rect = next((v["geometry"] for v in call(control, "window-rules/list-views")
                      if v["mapped"] and v["app-id"] == app), None)
+        if rect and app == "kanso-media":
+            # Controls are relative to the raised panel, excluding its shadow.
+            margin = 36
+            rect = dict(x=rect["x"] + margin, y=rect["y"] + margin,
+                        width=rect["width"] - 2 * margin, height=rect["height"] - 2 * margin)
+        return rect
 
-    def check_acrylic():
+    def check_acrylic(tint=True, blur=True):
         # Check the composited pixels. An input hole in a misordered
         # backdrop would let every click test pass through a blurred panel.
         panel = wait_for(geometry, "panel above acrylic")
@@ -64,13 +70,13 @@ def exercise(control, runtime, full, stack):
             start = (int(y) * width + int(x)) * 3
             return rgb[start:start + count * 3:3]
 
-        # A red window against the desktop should fade across its edge.
-        # A shadow fill lighter than Wayfire's alpha threshold leaks a
-        # sharp copy of that edge. Check the title stays crisp as well.
+        # Tint reduces the contrast of the red window against the desktop.
+        # Blur smooths the transition even on a fully transparent surface.
         edge = row(target["x"] - 64, target["y"] + 100, 128)
         span = max(edge) - min(edge)
         step = max(abs(a - b) for a, b in zip(edge, edge[1:]))
-        assert span > 50 and step < span / 4, (span, step)
+        assert span > 50 and (span < 105 if tint else span > 180), (tint, span)
+        assert (step < span / 4 if blur else step > span / 2), (blur, span, step)
         title = b"".join(row(panel["x"] + 20, panel["y"] + y, 240) for y in range(18, 62))
         assert max(title) - min(title) > 125, "panel behind backdrop"
 
@@ -134,10 +140,12 @@ print('[]')
     time.sleep(0.1)
     assert not geometry()
     print("PASS  Immediate open and dismissal during stalled discovery")
-    for _ in range(3):
+    for i in range(3):
         shortcut("LEFTMETA", "G")
         check_acrylic()
-        call(control, "stipc/move_cursor", x=30, y=30)
+        panel = geometry()
+        x = int(panel["x"]) - 10 if i else 30
+        call(control, "stipc/move_cursor", x=x, y=int(panel["y"]) + 50)
         time.sleep(0.06)
         call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
         wait_for(lambda: not geometry() and not geometry("kanso-media-shade"), "outside click")
@@ -145,18 +153,17 @@ print('[]')
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
-    # Change the effect in place. Re-enabling blur must keep the panel
-    # interactive, and all three choices must reach the saved settings.
+    # Toggle each effect with the other one both on and off.
     click(panel["width"] - 82, panel["height"] - 38)  # Settings
     settings = wait_for(lambda: (g := geometry()) and g["width"] < panel["width"] and g, "settings")
-    for mode, row in (("Tint", 2), ("Clear", 3), ("Blur", 1)):
-        click(settings["width"] - 75, settings["height"] - 250)
-        time.sleep(0.12)
-        click(settings["width"] - 150, settings["height"] - 250 - 36 * row)
-        wait_for(lambda: cli("--check")["background"] == mode, mode)
-        surface = "kanso-media-shade" if mode == "Blur" else "kanso-media-backdrop"
+    for offset, tint, blur in ((150, False, True), (47, False, False),
+                               (150, True, False), (47, True, True)):
+        click(settings["width"] - offset, settings["height"] - 245)
+        expected = {"tint": tint, "blur": blur}
+        wait_for(lambda: cli("--check")["background"] == expected, str(expected))
+        surface = "kanso-media-shade" if blur else "kanso-media-backdrop"
         wait_for(lambda: geometry(surface), surface)
-    check_acrylic()
+        check_acrylic(tint, blur)
     click(240, 40)  # Done
     wait_for(lambda: (g := geometry()) and g["width"] == panel["width"], "home after effects")
     print("PASS  Background choices, immediate remapping and persistence")

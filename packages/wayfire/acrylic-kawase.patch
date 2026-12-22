@@ -61,7 +61,7 @@ index 3df35188..03403f8f 100644
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff --git a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
-index 2d81bb02..76df8320 100644
+index 2d81bb02..bfb6f086 100644
 --- a/plugins/blur/blur-base.cpp
 +++ b/plugins/blur/blur-base.cpp
 @@ -8,6 +8,46 @@
@@ -127,9 +127,11 @@ index 2d81bb02..76df8320 100644
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -39,8 +81,21 @@ uniform float sat;
+@@ -38,9 +80,23 @@ precision highp float;
+ uniform float sat;
  uniform float alpha_threshold;
  uniform float alpha_exponent;
++uniform bool full_surface_blur;
  uniform sampler2D bg_texture;
 +uniform vec4 bg_bounds;
 +uniform float noise_strength;
@@ -149,7 +151,7 @@ index 2d81bb02..76df8320 100644
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,14 +105,144 @@ vec3 saturation(vec3 rgb, float adjustment)
+@@ -50,14 +106,144 @@ vec3 saturation(vec3 rgb, float adjustment)
      return mix(intensity, rgb, adjustment);
  }
  
@@ -165,6 +167,9 @@ index 2d81bb02..76df8320 100644
 -    vec4 bp = texture2D(bg_texture, uvpos[1]);
 -    bp = vec4(saturation(bp.rgb, sat), bp.a);
      vec4 wp = get_pixel(uvpos[0]);
+-    float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
+-    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
+-    gl_FragColor = wp + (1.0 - wp.a) * c;
 +    // Opaque client pixels cannot show either the background or its grain.
 +    if (wp.a == 1.0)
 +    {
@@ -172,9 +177,7 @@ index 2d81bb02..76df8320 100644
 +        return;
 +    }
 +
-     float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
--    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
--    gl_FragColor = wp + (1.0 - wp.a) * c;
++    float blur_alpha = full_surface_blur ? 1.0 : clamp(wp.a / alpha_threshold, 0.0, 1.0);
 +    float blur_weight = pow(blur_alpha, alpha_exponent);
 +
 +    if (blur_clip_rect.z > 0.0 && blur_clip_rect.w > 0.0)
@@ -298,7 +301,7 @@ index 2d81bb02..76df8320 100644
  })";
  
  wf_blur_base::wf_blur_base(std::string name)
-@@ -82,20 +267,41 @@ wf_blur_base::wf_blur_base(std::string name)
+@@ -82,20 +268,41 @@ wf_blur_base::wf_blur_base(std::string name)
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -340,7 +343,7 @@ index 2d81bb02..76df8320 100644
  }
  
  int wf_blur_base::calculate_blur_radius()
-@@ -103,6 +309,36 @@ int wf_blur_base::calculate_blur_radius()
+@@ -103,6 +310,36 @@ int wf_blur_base::calculate_blur_radius()
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -377,7 +380,7 @@ index 2d81bb02..76df8320 100644
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -112,13 +348,30 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+@@ -112,13 +349,30 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
      width  = std::max(width, 1);
      height = std::max(height, 1);
  
@@ -411,7 +414,7 @@ index 2d81bb02..76df8320 100644
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,25 +389,39 @@ static int round_up(int x, int mod)
+@@ -136,25 +390,39 @@ static int round_up(int x, int mod)
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
@@ -465,7 +468,7 @@ index 2d81bb02..76df8320 100644
  }
  
  wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
-@@ -166,13 +433,35 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -166,13 +434,35 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -507,7 +510,7 @@ index 2d81bb02..76df8320 100644
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
      GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
      GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
-@@ -181,8 +470,8 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+@@ -181,8 +471,8 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      GL_CALL(glBlitFramebuffer(
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
@@ -518,7 +521,7 @@ index 2d81bb02..76df8320 100644
  
      return subbox;
  }
-@@ -194,19 +483,25 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -194,19 +484,25 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
          return;
      }
  
@@ -554,7 +557,7 @@ index 2d81bb02..76df8320 100644
      /* Make sure the result is always fb[0], because that's what is used in render()
       * */
      if (r != 0)
-@@ -217,6 +512,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -217,6 +513,46 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
      prepared_geometry = wf::from_integer_box(damage_box);
  }
  
@@ -601,11 +604,18 @@ index 2d81bb02..76df8320 100644
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -225,7 +560,14 @@ static wf::pointf_t get_center(wf::geometry_t g)
+@@ -225,7 +561,21 @@ static wf::pointf_t get_center(wf::geometry_t g)
  void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, const wf::regionf_t& damage,
      const wf::render_target_t& background_source_fb, const wf::render_target_t& target_fb)
  {
 -    wf::gles_texture_t blurred_background = wf::gles_texture_t::from_aux(fb[0]);
++    render_with_mask(src_tex, src_box, damage, background_source_fb, target_fb, false);
++}
++
++void wf_blur_base::render_with_mask(wf::gles_texture_t src_tex, wf::geometry_t src_box, const wf::regionf_t& damage,
++    const wf::render_target_t& background_source_fb, const wf::render_target_t& target_fb,
++    bool full_surface_blur)
++{
 +    if (!fb[0].get_buffer())
 +    {
 +        // Both the full target and cropped allocations failed. Composite
@@ -617,7 +627,7 @@ index 2d81bb02..76df8320 100644
      wf::gles::ensure_render_buffer_fb_id(target_fb);
      blend_program.use(src_tex.type);
  
-@@ -248,9 +590,8 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -248,9 +598,8 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.attrib_pointer("position", 2, 0, vertex_data_pos);
      blend_program.attrib_pointer("uv_in", 2, 0, vertex_data_uv);
  
@@ -629,13 +639,14 @@ index 2d81bb02..76df8320 100644
  
      // How it works:
      // 1. translate UV coordinates to (-0.5, -0.5) ~ (0.5, 0.5) range
-@@ -279,16 +620,68 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -279,16 +628,69 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.uniformMatrix4f("mvp", wf::gles::render_target_aligned_orthographic_projection(target_fb));
      /* XXX: core should give us the number of texture units used */
      blend_program.uniform1i("bg_texture", 1);
 +    const auto crop = crop_size(wf::dimensions(prepared_geometry), degrade_opt, fb[0].get_size());
 +    blend_program.uniform4f("bg_bounds", sample_bounds(crop, fb[0].get_size()));
      blend_program.uniform1f("sat", saturation_opt);
++    blend_program.uniform1i("full_surface_blur", full_surface_blur);
      blend_program.uniform1f("alpha_threshold", alpha_threshold_opt);
      blend_program.uniform1f("alpha_exponent", alpha_exponent_opt);
  
@@ -698,7 +709,7 @@ index 2d81bb02..76df8320 100644
  
      wf::gles::for_each_scissor_rect(target_fb, damage, [&]
      {
-@@ -305,6 +698,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -305,6 +707,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.deactivate();
  }
  
@@ -773,7 +784,7 @@ index 2d81bb02..76df8320 100644
  {
      if (algorithm_name == "box")
 diff --git a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
-index 4c27a419..bfd8c8ec 100644
+index 4c27a419..6692e170 100644
 --- a/plugins/blur/blur.cpp
 +++ b/plugins/blur/blur.cpp
 @@ -1,11 +1,27 @@
@@ -2540,7 +2551,7 @@ index 4c27a419..bfd8c8ec 100644
          instructions.push_back(render_instruction_t{
                      .instance = this,
                      .target   = target,
-@@ -206,53 +1751,234 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -206,53 +1751,241 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
                  });
      }
  
@@ -2707,7 +2718,14 @@ index 4c27a419..bfd8c8ec 100644
 +                            shared_panel->shared_blur_geometry);
 +                    } else
 +                    {
-+                        self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
++                        // The Media backdrop covers its entire output even with tint off.
++                        // Keep the usual per-pixel mask on the panel and other views.
++                        auto view = wf::node_to_view(self);
++                        const bool full_surface_blur = view &&
++                            view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT &&
++                            view->get_app_id() == "kanso-media-shade";
++                        self->provider()->render_with_mask(tex, render_geometry, data.damage,
++                            data.target, data.target, full_surface_blur);
 +                    }
 +                }
              }
@@ -2804,7 +2822,7 @@ index 4c27a419..bfd8c8ec 100644
      direct_scanout try_scanout(wf::output_t *output) override
      {
          // Enable direct scanout if it is possible
-@@ -275,22 +2001,160 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
+@@ -275,22 +2008,160 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -2973,7 +2991,7 @@ index 4c27a419..bfd8c8ec 100644
      };
  
    public:
-@@ -298,16 +2162,31 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -298,16 +2169,31 @@ class wayfire_blur : public wf::plugin_interface_t
      wf::button_callback button_toggle;
      wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
      {
@@ -3006,7 +3024,7 @@ index 4c27a419..bfd8c8ec 100644
      std::unique_ptr<wf_blur_base> blur_algorithm;
  
      void add_transformer(wayfire_view view)
-@@ -353,6 +2232,29 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -353,6 +2239,29 @@ class wayfire_blur : public wf::plugin_interface_t
          }
  
          wf::get_core().connect(&on_render_pass_begin);
@@ -3036,7 +3054,7 @@ index 4c27a419..bfd8c8ec 100644
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -389,7 +2291,7 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -389,7 +2298,7 @@ class wayfire_blur : public wf::plugin_interface_t
  
          for (auto& view : wf::get_core().get_all_views())
          {
@@ -3045,7 +3063,7 @@ index 4c27a419..bfd8c8ec 100644
              {
                  add_transformer(view);
              }
-@@ -398,6 +2300,13 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -398,6 +2307,13 @@ class wayfire_blur : public wf::plugin_interface_t
  
      void fini() override
      {
@@ -3060,7 +3078,7 @@ index 4c27a419..bfd8c8ec 100644
          wf::get_core().bindings->rem_binding(&button_toggle);
  
 diff --git a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
-index ed6a8850..ac94356e 100644
+index ed6a8850..3e8c658d 100644
 --- a/plugins/blur/blur.hpp
 +++ b/plugins/blur/blur.hpp
 @@ -111,6 +111,15 @@ class wf_blur_base
@@ -3079,7 +3097,7 @@ index ed6a8850..ac94356e 100644
      /* renders the in texture to the out framebuffer.
       * assumes a properly bound and initialized GL program */
      void render_iteration(wf::region_t blur_region,
-@@ -132,6 +141,40 @@ class wf_blur_base
+@@ -132,6 +141,45 @@ class wf_blur_base
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
@@ -3107,6 +3125,11 @@ index ed6a8850..ac94356e 100644
 +        const wf::regionf_t& damage, const wf::render_target_t& background_source_fb,
 +        const wf::render_target_t& target_fb, wf::auxilliary_buffer_t& blur_fb,
 +        wf::geometry_t blur_geometry);
++
++    /** Use the entire surface as the blur mask only for full-output backdrops. */
++    void render_with_mask(wf::gles_texture_t src_tex, wf::geometry_t src_box,
++        const wf::regionf_t& damage, const wf::render_target_t& background_source_fb,
++        const wf::render_target_t& target_fb, bool full_surface_blur);
 +
 +    /**
 +     * Render a view with solid opaque backing (no background blur sampling or noise grain).

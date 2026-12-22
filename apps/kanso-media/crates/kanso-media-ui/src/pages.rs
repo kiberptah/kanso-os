@@ -440,19 +440,20 @@ impl Media {
         self.sources();
         let s = self.state.borrow();
         let opts = self.options.borrow();
-        let backgrounds = [Background::Blur, Background::Tint, Background::Clear];
-        self.body.add(&choice(
-            "Overlay background",
-            &["Tint and blur", "Tint only", "Off"],
-            backgrounds
-                .iter()
-                .position(|v| *v == opts.background)
-                .unwrap(),
-            move |a, i| {
-                a.persist(|o| o.background = backgrounds[i]);
-                a.set_background(backgrounds[i]);
-            },
-        ));
+        let effect = |label, active, set: fn(&mut Background, bool)| {
+            let toggle = ui::settings::toggle(active);
+            toggle.connect_active_notify(move |toggle| {
+                app(|a| {
+                    a.persist(|o| set(&mut o.background, toggle.is_active()));
+                    a.set_background(a.options.borrow().background);
+                });
+            });
+            ui::setting(label, &toggle)
+        };
+        let effects = gtk::Box::new(Orientation::Horizontal, 20);
+        effects.add(&effect("Tint", opts.background.tint, |b, on| b.tint = on));
+        effects.add(&effect("Blur", opts.background.blur, |b, on| b.blur = on));
+        self.body.add(&ui::setting("Overlay background", &effects));
         let quality = choice(
             "Video quality",
             &["720p · 30 fps", "1080p · 30 fps", "1080p · 60 fps"],
