@@ -242,22 +242,23 @@ index 5b722d3..83e6495 100644
  void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target );
  GtkTargetEntry  *flow_grid_get_dnd_target ( GtkWidget *self );
 diff --git a/src/gui/taskbaroverflow.c b/src/gui/taskbaroverflow.c
-index a35723c..9a970f8 100644
+index a35723c..4428a4e 100644
 --- a/src/gui/taskbaroverflow.c
 +++ b/src/gui/taskbaroverflow.c
-@@ -248,6 +248,10 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+@@ -248,6 +248,11 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
        "  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n"
        "}\n"
        "grid#tray_drawer_grid { padding: 8px; }\n"
-+      "button#tray_drawer_btn.tray-drop, grid#tray_drawer_grid.tray-drop {\n"
-+      "  box-shadow: inset 0 0 0 2px @kanso_accent;\n"
++      "button#tray_drawer_btn.tray-drop {\n"
++      "  background-color: @kanso_accent_hover;\n"
++      "  border-color: transparent;\n"
++      "  box-shadow: none;\n"
 +      "}\n"
-+      "button#tray_drawer_btn.tray-drop { background-color: @kanso_accent_hover; }\n"
        "grid#taskbar_overflow_app_grid {\n"
        "  background-color: transparent;\n"
        "  background-image: none;\n"
 diff --git a/src/gui/tray.c b/src/gui/tray.c
-index 794c9ac..131c1e4 100644
+index 794c9ac..0dd4fde 100644
 --- a/src/gui/tray.c
 +++ b/src/gui/tray.c
 @@ -6,6 +6,7 @@
@@ -268,14 +269,12 @@ index 794c9ac..131c1e4 100644
  #include "gui/taskbaroverflow.h"
  #include "gui/tray.h"
  #include "gui/trayitem.h"
-@@ -264,23 +265,70 @@ static void tray_drag_hover ( GtkWidget *self, gboolean over )
+@@ -264,23 +265,68 @@ static void tray_drag_hover ( GtkWidget *self, gboolean over )
    if(over == priv->highlighted)
      return;
    priv->highlighted = over;
 +  if(priv->chevron)
 +    css_set_class(priv->chevron, "tray-drop", over);
-+  if(priv->drawer_grid)
-+    css_set_class(priv->drawer_grid, "tray-drop", over);
    if(over)
    {
 -    gtk_drag_highlight(priv->chevron);
@@ -343,7 +342,7 @@ index 794c9ac..131c1e4 100644
    tray_drag_hover(self, FALSE);
    if(priv->hover_opened && priv->chevron && priv->drawer_grid)
      bar_flyout_close(priv->drawer);
-@@ -301,11 +349,10 @@ void tray_bind_drawer_drag ( GtkWidget *tray, GtkWidget *chevron,
+@@ -301,11 +347,10 @@ void tray_bind_drawer_drag ( GtkWidget *tray, GtkWidget *chevron,
 
  /* Insert beside the closest tile, including adopted tray controls. In the
   * drawer, tiles always run across the row even on a vertical bar. */
@@ -357,7 +356,7 @@ index 794c9ac..131c1e4 100644
    gdouble best = G_MAXDOUBLE;
    GList *children = gtk_container_get_children(GTK_CONTAINER(grid));
 
-@@ -324,12 +371,11 @@ static void tray_insert_at ( GtkWidget *tray, GtkWidget *src, GtkWidget *grid,
+@@ -324,12 +369,11 @@ static void tray_insert_at ( GtkWidget *tray, GtkWidget *src, GtkWidget *grid,
      {
        best = distance;
        ref = item;
@@ -372,7 +371,7 @@ index 794c9ac..131c1e4 100644
  }
 
  static gboolean tray_contains ( GtkWidget *widget, gdouble x, gdouble y )
-@@ -350,8 +396,7 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
+@@ -350,8 +394,7 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
    GtkWidget *panel = priv->drawer_grid;
    const gchar *key = tray_child_base_key(child);
 
@@ -382,7 +381,7 @@ index 794c9ac..131c1e4 100644
      return FLOW_GRID_DROP_LOCAL;
 
    gboolean from_panel = grid == panel;
-@@ -384,23 +429,37 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
+@@ -384,23 +427,37 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
    gboolean over = !from_panel && gtk_widget_get_mapped(btn) &&
        gtk_widget_translate_coordinates(btn, bar, 0, 0, &bx, &by) &&
        tray_contains(btn, x-bx, y-by);

@@ -244,8 +244,8 @@ The controller owns the layer window, attached styling, input and motion.
   right. It opens on click or when a tray icon is dragged over it.
 - **Tray dragging** keeps the icon under the pointer across surfaces while
   its neighbors slide into place. Preview a transfer with **Hide in drawer**
-  or **Show on taskbar** and an accent line at the insertion point. Highlight
-  the chevron and drawer when they can receive the icon. Commit on release.
+  or **Show on taskbar** and an accent line at the insertion point. Use a soft
+  fill on the chevron and leave the drawer frame unchanged. Commit on release.
   Dropping outside both surfaces preserves the original placement and order.
 - **Motion** slides the intact panel perpendicular to the current taskbar
   edge. Use the [shared animator](../packages/sfwbar/extruded-surfaces.patch)

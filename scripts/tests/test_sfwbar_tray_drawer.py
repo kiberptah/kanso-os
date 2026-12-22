@@ -137,7 +137,7 @@ def exercise(binary, runtime, display, control, path):
         shutil.copytree(skel / folder, config / folder, dirs_exist_ok=True)
     # Use a distinctive accent for the drop indicators in the test theme.
     with (config / "kanso/tokens-dark.css").open("a") as tokens:
-        tokens.write("\n@define-color kanso_accent #ff00ff;\n")
+        tokens.write("\n@define-color kanso_accent #ff00ff;\n@define-color kanso_accent_hover #00ffff;\n")
     (Path.home() / ".config").symlink_to(config)
     bar = config / "sfwbar/sfwbar.config"
     bar.parent.mkdir(exist_ok=True)
@@ -168,11 +168,13 @@ def exercise(binary, runtime, display, control, path):
         ppm = subprocess.check_output([*args, "-"], env=env, timeout=3)
         raw = ppm.split(b"\n", 3)[3]
         assert len(raw) == rect["width"] * rect["height"] * 3
-        marks = {"arrow": [], "app": [], "network": [], "alert": [], "second": [], "cue": []}
+        marks = {"arrow": [], "app": [], "network": [], "alert": [], "second": [], "cue": [], "fill": [], "frame": []}
         for index, (r, g, b) in enumerate(zip(raw[::3], raw[1::3], raw[2::3])):
             x, y = index % rect["width"], index // rect["width"]
             inset = min(x, y, rect["width"] - x, rect["height"] - y)
             if inset < 4:
+                if r > 180 and b > 180 and g < 100:
+                    marks["frame"].append((x, y))
                 continue
             point = (x + rect["x"], y + rect["y"])
             if r > 175 and g > 175 and b > 175:
@@ -185,9 +187,9 @@ def exercise(binary, runtime, display, control, path):
                 marks["alert"].append(point)
             elif r > 190 and g > 180 and b < 100:
                 marks["second"].append(point)
-            # Skip the rounded corners of the highlighted drawer frame so
-            # only its insertion marker contributes to the measured center.
-            elif inset >= 8 and r > 180 and b > 180 and g < 100:
+            elif r < 100 and g > 180 and b > 180:
+                marks["fill"].append(point)
+            elif r > 180 and b > 180 and g < 100:
                 marks["cue"].append(point)
         return marks
 
@@ -410,16 +412,20 @@ def exercise(binary, runtime, display, control, path):
                 pinned, _ = reorder(rect, "network")
                 arrow = center(capture(rect)["arrow"])
                 with drag(pinned, arrow):
-                    cue = wait_for(lambda: capture(rect)["cue"], "highlighted chevron")
-                    assert len(cue) >= 30 and all(abs(a - b) <= 3 for a, b in zip(center(cue), arrow))
+                    fill = wait_for(lambda: capture(rect)["fill"], "highlighted chevron")
+                    assert len(fill) > 400 and all(abs(a - b) <= 3 for a, b in zip(center(fill), arrow))
+                    assert not capture(rect)["cue"], "unexpected chevron outline"
                     panel = wait_for(view, "drag hover opened drawer")
                     time.sleep(0.3)
-                    tile = center(capture(panel)["second"])
+                    drawer = capture(panel)
+                    assert not drawer["frame"] and not drawer["cue"], "unexpected drawer outline"
+                    tile = center(drawer["second"])
                     for delta in (-6, 6):
                         move(tile[0] + delta, tile[1])
                         check_marker(panel, tile, after=delta > 0)
                     move(300, 300)
-                    wait_for(lambda: not capture(panel)["cue"] and not capture(rect)["cue"], "left drop target")
+                    wait_for(lambda: not capture(panel)["cue"] and not capture(rect)["fill"]
+                             and not capture(rect)["cue"], "left drop target")
                     assert preference() == "show", "hid before release"
                     move(*arrow)
                     # Inspect the surface before asking grim to composite
