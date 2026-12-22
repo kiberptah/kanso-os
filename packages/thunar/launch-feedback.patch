@@ -181,18 +181,19 @@
  #include "thunar/thunar-util.h"
 
 
-@@ -565,6 +566,8 @@
+@@ -771,6 +772,9 @@
+         }
+     }
 
-   if (THUNAR_ICON_RENDERER (renderer)->highlighting_enabled)
-     thunar_util_clip_view_background (renderer, cr, background_area, widget, flags);
 +  if ((flags & GTK_CELL_RENDERER_SELECTED) != 0)
 +    thunar_standard_view_draw_launch (renderer, cr, widget, background_area);
-
-   if (GTK_IS_TREE_VIEW (widget))
-     thunar_icon_renderer_draw_guides (widget, cr, background_area, cell_area);
++
+   /* release our reference on the icon factory */
+   g_object_unref (G_OBJECT (icon_factory));
+ }
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
-@@ -398,6 +398,14 @@
+@@ -398,6 +398,16 @@
    guint      statusbar_text_idle_id;
    ThunarJob *statusbar_job;
 
@@ -202,12 +203,14 @@
 +  guint       launch_timeout;
 +  guint       launch_tick;
 +  gboolean    launch_opening;
-+  gboolean    launch_animate;
++  gdouble     launch_progress;
++  gint        launch_icon_extent;
++  gint        launch_name_extent;
 +
    /* drag path list */
    GList *drag_g_file_list;
 
-@@ -1141,6 +1149,10 @@
+@@ -1141,6 +1151,10 @@
    if (standard_view->priv->selection_changed_timeout_source != 0)
      g_source_remove (standard_view->priv->selection_changed_timeout_source);
 
@@ -218,7 +221,7 @@
    /* release the scroll_to_file reference (if any) */
    if (G_UNLIKELY (standard_view->priv->scroll_to_file != NULL))
      g_object_unref (G_OBJECT (standard_view->priv->scroll_to_file));
-@@ -1936,6 +1948,88 @@
+@@ -1936,6 +1950,84 @@
  }
 
 
@@ -236,24 +239,18 @@
 +
 +
 +
-+static gdouble
-+launch_strength (ThunarStandardView *view)
-+{
-+  /* Hold briefly, then fade over the remainder of one second. */
-+  gdouble age = (g_get_monotonic_time () - view->priv->launch_start) / (gdouble) G_USEC_PER_SEC;
-+  return CLAMP ((1.0 - age) / 0.7, 0.0, 1.0);
-+}
-+
-+
-+
 +static gboolean
-+pulse_launch_tile (GtkWidget     *widget,
-+                   GdkFrameClock *clock,
-+                   gpointer       data)
++advance_launch_glint (GtkWidget     *widget,
++                      GdkFrameClock *clock,
++                      gpointer       data)
 +{
 +  ThunarStandardView *view = THUNAR_STANDARD_VIEW (widget);
-+  gtk_widget_queue_draw (widget);
-+  if (view->priv->launch_file != NULL && launch_strength (view) > 0)
++  gint64 elapsed = gdk_frame_clock_get_frame_time (clock) - view->priv->launch_start;
++
++  /* Both cell renderers must paint the same frame of the 740 ms focus glint. */
++  view->priv->launch_progress = CLAMP (elapsed / 740000.0, 0.0, 1.0);
++  gtk_widget_queue_draw (gtk_bin_get_child (GTK_BIN (view)));
++  if (view->priv->launch_file != NULL && view->priv->launch_progress < 1.0)
 +    return G_SOURCE_CONTINUE;
 +  view->priv->launch_tick = 0;
 +  return G_SOURCE_REMOVE;
@@ -267,6 +264,7 @@
 +                                      gboolean            opening)
 +{
 +  ThunarStandardViewPrivate *priv = view->priv;
++  gboolean animations;
 +
 +  if (priv->launch_timeout != 0)
 +    g_source_remove (priv->launch_timeout);
@@ -276,9 +274,12 @@
 +  priv->launch_timeout = g_timeout_add (1500, clear_launch_message, view);
 +  g_object_notify (G_OBJECT (view), "statusbar-text");
 +
-+  g_object_get (gtk_widget_get_settings (GTK_WIDGET (view)), "gtk-enable-animations", &priv->launch_animate, NULL);
-+  if (priv->launch_animate && priv->launch_tick == 0)
-+    priv->launch_tick = gtk_widget_add_tick_callback (GTK_WIDGET (view), pulse_launch_tile, NULL, NULL);
++  priv->launch_icon_extent = priv->launch_name_extent = 0;
++  priv->launch_progress = 0.0;
++  if (priv->launch_tick != 0)
++    gtk_widget_remove_tick_callback (GTK_WIDGET (view), priv->launch_tick);
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (view)), "gtk-enable-animations", &animations, NULL);
++  priv->launch_tick = animations ? gtk_widget_add_tick_callback (GTK_WIDGET (view), advance_launch_glint, NULL, NULL) : 0;
 +  gtk_widget_queue_draw (GTK_WIDGET (view));
 +}
 +
@@ -291,15 +292,13 @@
 +                                  const GdkRectangle *area)
 +{
 +  ThunarStandardView *view = THUNAR_STANDARD_VIEW (gtk_widget_get_ancestor (widget, THUNAR_TYPE_STANDARD_VIEW));
-+  if (view == NULL || view->priv->launch_file == NULL
++  if (view == NULL || view->priv->launch_tick == 0 || view->priv->launch_file == NULL
 +      || (cell != view->icon_renderer && cell != view->name_renderer)
 +      || THUNAR_ICON_RENDERER (view->icon_renderer)->file != view->priv->launch_file)
 +    return;
 +
-+  /* Both renderers share one model row. Keep a static outline with reduced motion. */
-+  gdouble strength = view->priv->launch_animate ? launch_strength (view) : 1.0;
-+  if (strength > 0)
-+    thunar_util_draw_launch_outline (cell, cr, widget, area, strength);
++  thunar_util_draw_launch_glint (cell, cr, widget, area, view->priv->launch_progress,
++                                 &view->priv->launch_icon_extent, &view->priv->launch_name_extent);
 +}
 +
 +
@@ -307,7 +306,7 @@
  static gchar *
  thunar_standard_view_get_statusbar_text (ThunarView *view)
  {
-@@ -1944,6 +2038,12 @@
+@@ -1944,6 +2036,12 @@
 
    _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), NULL);
 
@@ -348,18 +347,27 @@
  #include "thunar/thunar-util.h"
 
 
-@@ -254,6 +255,8 @@
-
-   if (THUNAR_TEXT_RENDERER (cell)->highlighting_enabled)
-     thunar_util_clip_view_background (cell, cr, background_area, widget, flags);
-+  if ((flags & GTK_CELL_RENDERER_SELECTED) != 0)
-+    thunar_standard_view_draw_launch (cell, cr, widget, background_area);
+@@ -273,6 +274,9 @@
+   ->default_render_function (cell, cr, widget, background_area, cell_area, flags);
 
    if (is_selected_name)
-     {
++    thunar_standard_view_draw_launch (cell, cr, widget, background_area);
++
++  if (is_selected_name)
+     g_object_set (G_OBJECT (cell),
+                   "weight", prev_weight,
+                   "weight-set", prev_weight_set,
 --- a/thunar/thunar-util.c
 +++ b/thunar/thunar-util.c
-@@ -1109,7 +1109,58 @@
+@@ -66,6 +66,7 @@
+ #include "thunar/thunar-window.h"
+
+ #include <errno.h>
++#include <math.h>
+ #include <glib.h>
+ #include <glib/gstdio.h>
+
+@@ -1109,7 +1110,106 @@
               background_area->y + corner_radius[THUNAR_CELL_BOTTOM_LEFT],
               corner_radius[THUNAR_CELL_BOTTOM_LEFT], 180 * degrees, 270 * degrees);
    cairo_close_path (cr);
@@ -367,58 +375,106 @@
 +
 +
 +
-+void
-+thunar_util_draw_launch_outline (GtkCellRenderer    *cell,
-+                                 cairo_t            *cr,
-+                                 GtkWidget          *widget,
-+                                 const GdkRectangle *area,
-+                                 gdouble             strength)
++/* Match Kanso Settings glint.rs: a diagonal highlight and its narrower
++ * reflection along the edge, both moving with the same cosine easing. */
++static void
++launch_glint_band (cairo_t       *cr,
++                   const GdkRGBA *accent,
++                   gboolean       light,
++                   gdouble        progress,
++                   gint           width,
++                   gint           height,
++                   gboolean       rim)
 +{
-+  GdkRectangle box = *area;
-+  GdkRGBA accent;
++  const gdouble nx = cos (24 * G_PI / 180);
++  const gdouble ny = sin (24 * G_PI / 180);
++  gdouble span = nx * width + ny * height;
++  gdouble half = CLAMP (span * 0.23, 58.0, 155.0) * (rim ? 0.85 : 1.0);
++  gdouble end = (0.5 - 0.5 * cos (G_PI * progress)) * (span + 2 * half);
++  gdouble start = end - 2 * half;
++  gdouble fade = MIN (1.0, MIN (progress / 0.14, (1.0 - progress) / 0.22));
++  gdouble peak = (rim ? (light ? 0.48 : 0.44) : 0.13) * fade * fade * (3 - 2 * fade);
++  gdouble white = rim ? (light ? 0.12 : 0.65) : (light ? 0.25 : 0.84);
++  gdouble r = white + (1 - white) * accent->red;
++  gdouble g = white + (1 - white) * accent->green;
++  gdouble b = white + (1 - white) * accent->blue;
++  gdouble shoulder = rim ? 0.32 : 0.28;
++  gdouble alpha = peak * (rim ? 0.35 : 0.30);
++  cairo_pattern_t *band = cairo_pattern_create_linear (nx * start, ny * start, nx * end, ny * end);
++
++  cairo_pattern_add_color_stop_rgba (band, 0, r, g, b, 0);
++  cairo_pattern_add_color_stop_rgba (band, shoulder, r, g, b, alpha);
++  cairo_pattern_add_color_stop_rgba (band, 0.5, r, g, b, peak);
++  cairo_pattern_add_color_stop_rgba (band, 1 - shoulder, r, g, b, alpha);
++  cairo_pattern_add_color_stop_rgba (band, 1, r, g, b, 0);
++  cairo_set_source (cr, band);
++  cairo_pattern_destroy (band);
++}
++
++
++
++void
++thunar_util_draw_launch_glint (GtkCellRenderer    *cell,
++                               cairo_t            *cr,
++                               GtkWidget          *widget,
++                               const GdkRectangle *area,
++                               gdouble             progress,
++                               gint               *icon_extent,
++                               gint               *name_extent)
++{
 +  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  GdkRectangle box = *area;
++  GdkRGBA accent, bg;
 +  gdouble radius = 0;
 +  gint side = DRAW_ON_ALL_SIDES;
++  gboolean vertical, light;
++  gboolean icon = THUNAR_IS_ICON_RENDERER (cell);
 +
-+  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
-+    gtk_style_context_get_color (style, gtk_style_context_get_state (style), &accent);
-+
-+  /* Extend the joined edge beyond the clip so the icon and name form one tile. */
 +  thunar_util_determine_corner_properties (widget, cell, box.height, box.width, &radius, &side);
 +  if (GTK_IS_TREE_VIEW (widget))
++    side = icon != (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL) ? DRAW_ON_LEFT : DRAW_ON_RIGHT;
++
++  /* GTK clips each cell separately. Share their lengths, never screen positions,
++   * so both halves sample one gradient even while the file scrolls. */
++  vertical = side == DRAW_ON_TOP || side == DRAW_ON_BOTTOM;
++  *(icon ? icon_extent : name_extent) = vertical ? area->height : area->width;
++  if (*icon_extent <= 0 || *name_extent <= 0)
++    return;
++  if (vertical)
 +    {
-+      gboolean rtl = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL;
-+      side = THUNAR_IS_ICON_RENDERER (cell) != rtl ? DRAW_ON_LEFT : DRAW_ON_RIGHT;
++      if (side == DRAW_ON_BOTTOM)
++        box.y -= *icon_extent;
++      box.height = *icon_extent + *name_extent;
 +    }
++  else
++    {
++      if (side == DRAW_ON_RIGHT)
++        box.x -= icon ? *name_extent : *icon_extent;
++      box.width = *icon_extent + *name_extent;
++    }
++
++  light = gtk_style_context_lookup_color (style, "kanso_bg", &bg)
++          && 0.2126 * bg.red + 0.7152 * bg.green + 0.0722 * bg.blue > 0.52;
++  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
++    accent = (GdkRGBA) { 0.43, 0.47, 0.78, 1 };
 +
 +  cairo_save (cr);
 +  gdk_cairo_rectangle (cr, area);
    cairo_clip (cr);
-+  if (side == DRAW_ON_LEFT || side == DRAW_ON_RIGHT)
-+    {
-+      if (side == DRAW_ON_RIGHT)
-+        box.x -= 4;
-+      box.width += 4;
-+    }
-+  else
-+    {
-+      if (side == DRAW_ON_BOTTOM)
-+        box.y -= 4;
-+      box.height += 4;
-+    }
-+  thunar_util_draw_rounded_corners (cr, &box, radius, side);
++  cairo_translate (cr, box.x, box.y);
++  box.x = box.y = 0;
++  thunar_util_draw_rounded_corners (cr, &box, radius, DRAW_ON_ALL_SIDES);
 +  cairo_clip_preserve (cr);
-+  cairo_set_source_rgba (cr, accent.red, accent.green, accent.blue, 0.14 * strength);
-+  cairo_fill_preserve (cr);
-+  accent.alpha *= strength;
-+  gdk_cairo_set_source_rgba (cr, &accent);
-+  cairo_set_line_width (cr, 4);
++  launch_glint_band (cr, &accent, light, progress, box.width, box.height, FALSE);
++  cairo_paint (cr);
++  launch_glint_band (cr, &accent, light, progress, box.width, box.height, TRUE);
++  cairo_set_line_width (cr, 3); /* Clipping leaves the inner 1.5 pixels. */
 +  cairo_stroke (cr);
 +  cairo_restore (cr);
  }
 
 
-@@ -1281,6 +1332,7 @@
+@@ -1281,6 +1381,7 @@
                                                 &radius, &side);
 
        thunar_util_draw_rounded_corners (cr, background_area, radius, side);
@@ -428,15 +484,17 @@
    if (G_UNLIKELY (highlight_color != NULL))
 --- a/thunar/thunar-util.h
 +++ b/thunar/thunar-util.h
-@@ -119,6 +119,12 @@
+@@ -119,6 +119,14 @@
                                       GtkCellRendererState flags,
                                       const gchar         *highlight_color);
  void
-+thunar_util_draw_launch_outline (GtkCellRenderer    *cell,
-+                                 cairo_t            *cr,
-+                                 GtkWidget          *widget,
-+                                 const GdkRectangle *area,
-+                                 gdouble             strength);
++thunar_util_draw_launch_glint (GtkCellRenderer    *cell,
++                               cairo_t            *cr,
++                               GtkWidget          *widget,
++                               const GdkRectangle *area,
++                               gdouble             progress,
++                               gint               *icon_extent,
++                               gint               *name_extent);
 +void
  thunar_util_clip_view_background (GtkCellRenderer     *cell,
                                    cairo_t             *cr,

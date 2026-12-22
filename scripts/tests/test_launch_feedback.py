@@ -113,28 +113,45 @@ def exercise_thunar(control, runtime, binary, icons):
                 return subprocess.check_output(["grim", "-t", "ppm", "-g",
                                                 f"{x + 16},{y - 6} 22x21", "-"], timeout=3)
 
-            def outline():
-                # Sample the outside edges above the icon and below the label.
-                # Both strips exclude the cursor ring, glyph and filename.
-                def strip(y_offset):
-                    ppm = subprocess.check_output(["grim", "-t", "ppm", "-g",
-                                                   f"{x - 25},{y + y_offset} 50x12", "-"], timeout=3)
-                    return ppm.split(b"\n", 3)[3]
+            # The shipped zoom levels give a 112x71 tile or a 467x29 name column.
+            left, top, width, height = (-54, -42, 112, 71) if icons else (-42, -15, 467, 29)
 
-                return strip(-47), strip(22)
+            def tile():
+                ppm = subprocess.check_output(["grim", "-t", "ppm", "-g",
+                                               f"{x + left},{y + top} {width}x{height}", "-"], timeout=3)
+                return ppm.split(b"\n", 3)[3]
 
-            if icons:
-                lit = outline()
-            time.sleep(.25)
+            # Sample both halves of the sweep, then the selection after it clears.
+            start = time.monotonic()
+            frames = []
+            for delay in (.18, .25, .32, .39, .46, .90):
+                time.sleep(max(0, start + delay - time.monotonic()))
+                frames.append(tile())
+            cleared = frames.pop()
             frame = sample()
             time.sleep(.2)
             assert frame != sample(), "ring did not animate"
             wait_for(lambda: "member=Notify" in log.read_text(), "early exit notification")
-            if icons:
-                for active, settled in zip(lit, outline()):
-                    delta = sum(abs(a - b) > 40 for a, b in zip(active, settled))
-                    assert delta >= 90, "missing launch outline or pulse did not clear"
-                print("PASS file tile outline above icon and below label at 75% zoom")
+            settled = tile()
+
+            for rows in (range(7), range(height - 7, height)):
+                # Exclude the pointer ring in Details. In Icons these strips
+                # are above the icon and below the label, clear of the ring.
+                offsets = [3 * (row * width + col) for row in rows for col in range(width)
+                           if icons or not 50 <= col <= 90]
+
+                def changed_columns(active):
+                    return [(i // 3) % width for i in offsets
+                            if max(abs(active[i + c] - settled[i + c]) for c in range(3)) > 10]
+
+                centers = []
+                for active in frames:
+                    columns = changed_columns(active)
+                    if len(columns) >= 45:
+                        centers.append(sum(columns) / len(columns))
+                assert centers and centers[-1] - centers[0] > width * .35, f"missing moving glint: {centers}"
+                assert not changed_columns(cleared), "launch glint did not clear"
+            print("PASS launch glint crosses the selection and clears")
             assert marker.read_text() == "started"
             assert log.read_text().count("member=Notify") == 1
             assert "probe" in log.read_text()

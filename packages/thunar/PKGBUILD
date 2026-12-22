@@ -166,7 +166,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.70
+pkgrel=1.71
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -296,7 +296,7 @@ sha256sums=(
   '4826c2db5008ab25333164cd03a053b6ea975403f932bca8475742f615b85528'
   'd1f984130b22e12cb06328311b4803d4b53e096c4f8e2bb4b59cdb6719213a3d'
   '624e3b42dee81d849620a57d3d3a42a52602421ae81796536aeea6cb25b3087d'
-  'e8b53a6defa968e8fb9c794e305f950e96e21be2e7ed810dc22118bf13097f01'
+  '0c315af664e4882b41ad69b10aeb2c04648e75de6c46d35bef0b460bd4360ce6'
 )
 
 prepare() {
@@ -351,7 +351,7 @@ prepare() {
 
 build() {
   cd "${pkgname}-${pkgver}"
-  ./configure \
+  LIBS=-lm ./configure \
     --prefix=/usr \
     --sysconfdir=/etc \
     --enable-gio-unix \
