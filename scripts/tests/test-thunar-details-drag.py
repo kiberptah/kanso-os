@@ -460,8 +460,8 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             wait_for("folder icon expands in place", lambda: find_cell(win, "SourceDir"))
             indent = int(cell_box("SourceDir")[0] - cell_box("DestDir")[0])
             assert indent == 18, indent
-            # The Papirus front flap drops when open, revealing more of
-            # the sheet. Both states keep the same solid folder body.
+            # Closed folders have a seam and no exposed sheet. The open
+            # folder shows paper and the flap flares equally on both sides.
             move(middle, row_y("item_04.txt"))
 
             def papirus_folders():
@@ -472,9 +472,12 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                 body = pixel(x + indent, closed + 4)
                 return (pixel(x, opened + 4) == body == pixel(x + indent, closed - 2)
                         and pixel(x, opened - 2) != body
-                        # The top of the flap projects beyond the lower edge.
-                        and pixel(x + 8, opened) == body
-                        and pixel(x + 8, opened + 6) == pixel(edge, opened + 6)
+                        and pixel(x + indent, closed - 4) == body
+                        and pixel(x + indent, closed - 6) != body
+                        and all(pixel(x + dx, opened) == body
+                                and pixel(x + dx, opened + 7) != body
+                                for dx in (-10, 9))
+                        and pixel(x + 11, opened + 6) == pixel(edge, opened + 6)
                         and pixel(x, opened + 4) != pixel(middle, opened + 4))
 
             wait_for("Papirus open and closed folder artwork", papirus_folders)

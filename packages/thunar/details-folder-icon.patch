@@ -346,51 +346,129 @@
                 ? is_expanded
 --- a/thunar/thunar-icon-factory.c
 +++ b/thunar/thunar-icon-factory.c
-@@ -949,6 +949,54 @@
+@@ -592,6 +592,132 @@
  
  
  
-+/* Open the Papirus front flap toward the right. Keep the tab and sheet
-+ * upright, and carry the special-folder glyph with the flap. Work in
-+ * device pixels once, before the normal per-file icon cache. */
++/* Retain the active Papirus palette and special-folder glyphs. Use the
++ * layered 24px artwork as the reference even at symbolic-only small sizes.
++ * The normal icon cache handles reuse and invalidation on theme changes. */
 +static GdkPixbuf *
-+thunar_icon_factory_open_flap (GdkPixbuf *icon,
-+                               gint       output_size)
++thunar_icon_factory_folder_shape (GtkIconTheme *theme,
++                                  const gchar  *name,
++                                  gint          size)
 +{
-+  gint             size = gdk_pixbuf_get_width (icon);
-+  gint             top = (size == 24 ? 11 : (size * 5 + 6) / 12);
-+  gdouble          hinge = size * 0.875;
-+  gdouble          shift = size * 0.20;
-+  cairo_matrix_t   tilt;
++  static const gchar *const folders[] = {
++    "folder", "folder-documents", "folder-download", "folder-music",
++    "folder-pictures", "folder-publicshare", "folder-remote", "folder-templates",
++    "folder-videos", "user-home", NULL
++  };
++  gboolean open = g_str_has_suffix (name, "-open");
++  g_autofree gchar *base = open ? g_strndup (name, strlen (name) - 5) : NULL;
++  g_autofree gchar *theme_name = NULL;
++  g_autoptr (GdkPixbuf) source = NULL;
++  const guchar *pixels, *face, *tab;
++  gint stride, channels;
 +  cairo_surface_t *surface;
-+  cairo_t         *cr;
-+  GdkPixbuf       *result;
++  cairo_t *cr;
++  GdkPixbuf *result;
 +
-+  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, output_size, output_size);
++  if (!g_strv_contains (folders, open ? base : name))
++    return NULL;
++
++  g_object_get (gtk_settings_get_default (), "gtk-icon-theme-name", &theme_name, NULL);
++  if (theme_name == NULL || !(g_str_has_prefix (theme_name, "Kanso-") || g_str_has_prefix (theme_name, "Papirus")))
++    return NULL;
++
++  source = gtk_icon_theme_load_icon (theme, name, 24, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
++  if (source == NULL || gdk_pixbuf_get_width (source) != 24 || gdk_pixbuf_get_height (source) != 24)
++    return NULL;
++
++  /* Both samples are on the solid left edge, clear of paper and glyphs. */
++  pixels = gdk_pixbuf_read_pixels (source);
++  stride = gdk_pixbuf_get_rowstride (source);
++  channels = gdk_pixbuf_get_n_channels (source);
++  face = pixels + 15 * stride + 3 * channels;
++  tab = pixels + 6 * stride + 3 * channels;
++
++  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, size, size);
 +  cr = cairo_create (surface);
-+  cairo_scale (cr, (gdouble) output_size / size, (gdouble) output_size / size);
++  cairo_scale (cr, size / 72.0, size / 72.0);
++  if (open)
++    {
++      /* Upright back and paper, with a flared front lip on both sides. */
++      cairo_move_to (cr, 6, 43);
++      cairo_line_to (cr, 6, 12);
++      cairo_curve_to (cr, 6, 10, 7, 9, 9, 9);
++      cairo_line_to (cr, 25, 9);
++      cairo_curve_to (cr, 30, 9, 31, 15, 36, 15);
++      cairo_line_to (cr, 63, 15);
++      cairo_curve_to (cr, 65, 15, 66, 16, 66, 18);
++      cairo_line_to (cr, 66, 43);
++      cairo_close_path (cr);
++      cairo_set_source_rgb (cr, tab[0] / 255., tab[1] / 255., tab[2] / 255.);
++      cairo_fill (cr);
 +
-+  /* Leave room for the projecting corner inside the original icon box. */
-+  cairo_save (cr);
-+  cairo_scale (cr, 0.82, 1);
-+  gdk_cairo_set_source_pixbuf (cr, icon, 0, 0);
-+  cairo_paint (cr);
-+  cairo_set_operator (cr, CAIRO_OPERATOR_ATOP);
-+  cairo_set_source_rgba (cr, 0, 0, 0, 0.23);
-+  cairo_rectangle (cr, 0, top, size, size - top);
++      cairo_move_to (cr, 12, 42);
++      cairo_line_to (cr, 12, 24);
++      cairo_curve_to (cr, 12, 22, 13, 21, 15, 21);
++      cairo_line_to (cr, 57, 21);
++      cairo_curve_to (cr, 59, 21, 60, 22, 60, 24);
++      cairo_line_to (cr, 60, 42);
++      cairo_close_path (cr);
++      const guchar *paper = pixels + 8 * stride + 12 * channels;
++      cairo_set_source_rgb (cr, paper[0] / 255., paper[1] / 255., paper[2] / 255.);
++      cairo_fill (cr);
++
++      cairo_move_to (cr, 2, 36);
++      cairo_curve_to (cr, 1, 33, 3, 33, 5, 33);
++      cairo_line_to (cr, 67, 33);
++      cairo_curve_to (cr, 69, 33, 71, 33, 70, 36);
++      cairo_line_to (cr, 65, 60);
++      cairo_curve_to (cr, 64, 63, 63, 63, 61, 63);
++      cairo_line_to (cr, 11, 63);
++      cairo_curve_to (cr, 9, 63, 8, 63, 7, 60);
++    }
++  else
++    {
++      /* One closed silhouette with a recessed seam below the tab. */
++      cairo_move_to (cr, 7, 55);
++      cairo_line_to (cr, 7, 15);
++      cairo_curve_to (cr, 7, 12, 8, 11, 11, 11);
++      cairo_line_to (cr, 25, 11);
++      cairo_curve_to (cr, 28, 11, 29, 12, 30, 13);
++      cairo_line_to (cr, 35, 18);
++      cairo_line_to (cr, 60, 18);
++      cairo_curve_to (cr, 64, 18, 65, 19, 65, 23);
++      cairo_line_to (cr, 65, 55);
++      cairo_curve_to (cr, 65, 59, 64, 60, 60, 60);
++      cairo_line_to (cr, 12, 60);
++      cairo_curve_to (cr, 8, 60, 7, 59, 7, 55);
++    }
++  cairo_close_path (cr);
++  cairo_set_source_rgb (cr, face[0] / 255., face[1] / 255., face[2] / 255.);
 +  cairo_fill (cr);
-+  cairo_restore (cr);
 +
-+  /* Keep the lower edge on the hinge and slide the upper edge out. */
-+  cairo_matrix_init (&tilt, 0.82, 0, -shift / (hinge - top), 1,
-+                     hinge * shift / (hinge - top), 0);
-+  cairo_transform (cr, &tilt);
-+  cairo_rectangle (cr, 0, top, size, size - top);
-+  cairo_clip (cr);
-+  gdk_cairo_set_source_pixbuf (cr, icon, 0, 0);
-+  cairo_paint (cr);
++  if (!open)
++    {
++      cairo_set_source_rgb (cr, tab[0] / 255., tab[1] / 255., tab[2] / 255.);
++      cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
++      cairo_set_line_width (cr, 2);
++      cairo_move_to (cr, 10, 20);
++      cairo_line_to (cr, 62, 20);
++      cairo_stroke (cr);
++    }
 +
-+  result = gdk_pixbuf_get_from_surface (surface, 0, 0, output_size, output_size);
++  if (!g_str_equal (open ? base : name, "folder"))
++    {
++      /* Preserve the badge from the center of the Papirus front panel. */
++      cairo_scale (cr, 3, 3);
++      cairo_rectangle (cr, 6, open ? 12 : 10, 12, open ? 8 : 10);
++      gdk_cairo_set_source_pixbuf (cr, source, 0, 0);
++      cairo_fill (cr);
++    }
++
++  result = gdk_pixbuf_get_from_surface (surface, 0, 0, size, size);
 +  cairo_destroy (cr);
 +  cairo_surface_destroy (surface);
 +  return result;
@@ -398,10 +476,22 @@
 +
 +
 +
- /**
-  * thunar_icon_factory_load_file_icon:
-  * @factory      : a #ThunarIconFactory instance.
-@@ -1084,9 +1132,39 @@
+ static GdkPixbuf *
+ thunar_icon_factory_lookup_icon (ThunarIconFactory *factory,
+                                  const gchar       *name,
+@@ -656,7 +782,10 @@
+               else
+                 {
+                   /* try to load the pixbuf from the icon info */
+-                  pixbuf = gtk_icon_info_load_icon (icon_info, NULL);
++                  if (!symbolic && (g_str_has_prefix (name, "folder") || g_str_has_prefix (name, "user-home")))
++                    pixbuf = thunar_icon_factory_folder_shape (factory->icon_theme, name, size * scale_factor);
++                  if (pixbuf == NULL)
++                    pixbuf = gtk_icon_info_load_icon (icon_info, NULL);
+                 }
+ 
+               /* cleanup */
+@@ -1084,7 +1213,19 @@
    /* lookup the icon name for the icon in the given state and load the icon */
    if (G_LIKELY (icon == NULL))
      {
@@ -410,8 +500,6 @@
 +      /* Generic folders already resolve to folder-open. Preserve the glyph
 +       * on special folders when the theme ships a matching open variant. */
        icon_name = thunar_file_get_icon_name (file, icon_state, factory->icon_theme);
--      icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
--                                            TRUE, symbolic, context);
 +      if (icon_state == THUNAR_FILE_ICON_STATE_OPEN && icon_name != NULL
 +          && (g_str_has_prefix (icon_name, "folder-") || g_str_equal (icon_name, "user-home"))
 +          && !g_str_has_suffix (icon_name, "-open"))
@@ -420,26 +508,6 @@
 +          if (gtk_icon_theme_has_icon (factory->icon_theme, open_name))
 +            icon_name = open_name;
 +        }
-+      if (!symbolic && icon_state == THUNAR_FILE_ICON_STATE_OPEN
-+          && icon_name != NULL && g_str_has_suffix (icon_name, "-open"))
-+        {
-+          g_autofree gchar *theme = NULL;
-+
-+          g_object_get (gtk_settings_get_default (), "gtk-icon-theme-name", &theme, NULL);
-+          if (theme != NULL && (g_str_has_prefix (theme, "Kanso-") || g_str_has_prefix (theme, "Papirus")))
-+            {
-+              /* Papirus's 16px artwork is symbolic. Use the layered 24px
-+               * source at small zoom levels and fit it to the requested size. */
-+              GdkPixbuf *folder = thunar_icon_factory_load_icon (factory, icon_name, MAX (24, icon_size),
-+                                                                  scale_factor, FALSE, FALSE, NULL);
-+              if (folder != NULL && gdk_pixbuf_get_width (folder) == gdk_pixbuf_get_height (folder))
-+                icon = thunar_icon_factory_open_flap (folder, icon_size * scale_factor);
-+              g_clear_object (&folder);
-+            }
-+        }
-+      if (icon == NULL)
-+        icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
-+                                              TRUE, symbolic, context);
+       icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
+                                             TRUE, symbolic, context);
      }
- 
-   /* skip icon store */

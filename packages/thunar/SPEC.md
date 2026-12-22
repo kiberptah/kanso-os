@@ -181,11 +181,11 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   on confirm without duplicating it if typed), while **Empty File** and
   **Create New Folder** keep a single unrestricted text field.
 * **Expandable Folders in Details view** — In Thunar and the chooser, click
-  a folder icon to expand or collapse it in place. Use the theme’s Papirus
-  `folder-open` icon for expanded generic folders, respecting the accent or
-  gray preference. Use the matching open variant for special folders when
-  available. Angle the front flap to the right while keeping the tab and
-  paper upright. Keep the icon within its original bounds at every zoom.
+  a folder icon to expand or collapse it in place. Use the Papirus palette
+  and preserve special-folder badges. Closed folders have a single seam
+  beneath the tab with no visible paper. Expanded folders show a sheet
+  behind a front flap that flares equally on both sides. Keep both shapes
+  within the same icon bounds at every zoom.
   Indent children and draw one thin vertical guide under each ancestor
   icon. Keep the Name column free of separate arrows. Scale the target
   and indentation with icon zoom.
