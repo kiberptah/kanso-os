@@ -98,10 +98,21 @@ targets and both Thunar actions open the same review window with the file
 path, editable details and Cancel focused.
 Require a regular file with execute permission and a UTF-8 path without control
 characters. Exclude desktop files, remote URIs and multiple selections. Recheck
-on **Add**. Save a private shortcut in `launcher.json` without running, moving
+on **Add**. By default save a private shortcut in `launcher.json` without running, moving
 or copying the executable or creating a desktop file. Pass the original path as
 one argument when launched. **More → Remove from Launcher…** confirms removal
 of the shortcut, its overrides and pin. The executable stays in place.
+
+For standalone binaries **Advanced → Create desktop file** optionally makes
+the shortcut available to other apps. Show the destination under the user’s
+applications folder. Use the shortcut ID for launch so moves keep working.
+Exclude the generated entry from Launcher discovery. Later edits offer
+**Advanced → Edit desktop file**, off by default. **Reset** restores the
+published details or the executable’s defaults and clears the opt-in.
+When removing a published shortcut, show the generated file and remove
+only unchanged launcher metadata. Refuse to overwrite or remove a customized
+file. Test cancellation, creation, private overrides, shared edits, moves,
+duplicate suppression and removal.
 
 While Launcher is running, follow same-filesystem moves and renames of
 executables and their parent folders. Monitor individual names and resolve

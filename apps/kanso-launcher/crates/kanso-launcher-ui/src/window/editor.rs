@@ -5,7 +5,9 @@ use super::*;
 use gtk::gdk::DragAction;
 use gtk::{DestDefaults, Entry, TargetEntry, TargetFlags};
 use kanso_launcher_core::desktop_edit::check_editable;
-use kanso_launcher_core::entries::{check_new_executable, validate_executable, Details, Source};
+use kanso_launcher_core::entries::{
+    check_new_executable, shortcut_desktop_path, validate_executable, Details, Source,
+};
 use kanso_launcher_core::sources::local_path;
 use std::path::Path;
 
@@ -57,7 +59,7 @@ impl LauncherDaemon {
             return Err(reason.into());
         }
         let source = Source::Add(path);
-        let details = source.defaults(&self.index)?;
+        let details = source.defaults(&self.index, &self.config)?;
         self.show_editor(source, details, false)
     }
 
@@ -99,13 +101,25 @@ impl LauncherDaemon {
         details: Details,
         remove: bool,
     ) -> Result<(), String> {
-        let defaults = source.defaults(&self.index)?;
+        let defaults = source.defaults(&self.index, &self.config)?;
         self.hide(false);
         if let Some(existing) = self.editor.upgrade() {
             existing.present();
             return Err("Finish editing the current shortcut first.".into());
         }
         let adding = matches!(source, Source::Add(_));
+        let published = match &source {
+            Source::Shortcut { id, .. }
+                if self
+                    .config
+                    .shortcuts
+                    .get(id)
+                    .is_some_and(|s| s.published.is_some()) =>
+            {
+                Some(shortcut_desktop_path(&self.paths, id)?)
+            }
+            _ => None,
+        };
         let (title, action) = if adding {
             ("Add to Launcher", "Add")
         } else if remove {
@@ -136,6 +150,8 @@ impl LauncherDaemon {
         heading.add(&name_preview);
         let scope = ui::supporting(if adding {
             "Adding this shortcut won’t move or run the file."
+        } else if remove && published.is_some() {
+            "Remove this shortcut and its generated desktop file? The executable will stay in place."
         } else if remove {
             "Remove this shortcut from the launcher? The file will stay where it is."
         } else {
@@ -167,6 +183,11 @@ impl LauncherDaemon {
             Source::Desktop { .. } => {}
         }
 
+        if remove {
+            if let Some(path) = &published {
+                body.add(&file_label(path));
+            }
+        }
         let confirm = ui::button(
             action,
             if remove {
@@ -177,6 +198,7 @@ impl LauncherDaemon {
         );
         let cancel = ui::button("Cancel", Action::Secondary);
         let file_switch = ui::settings::toggle(false);
+        let create = ui::checkbox("Create desktop file");
         let name = field("Name", &details.name);
         let description = field("Description", &details.description);
         let icon = field("Icon", &details.icon);
@@ -206,24 +228,55 @@ impl LauncherDaemon {
             icon_row.add(&choose);
             body.add(&icon_row);
 
-            if let Source::Desktop { path, .. } = &*source.borrow() {
-                body.add(&advanced_options(path, &file_switch, &scope));
-                let reset = ui::button("Reset", Action::Quiet);
-                reset.set_tooltip_text(Some("Use the current desktop file’s details"));
-                let fields = (
-                    name.clone(),
-                    description.clone(),
-                    icon.clone(),
-                    file_switch.clone(),
-                );
-                reset.connect_clicked(move |_| {
-                    fields.0.set_text(&defaults.name);
-                    fields.1.set_text(&defaults.description);
-                    fields.2.set_text(&defaults.icon);
-                    fields.3.set_active(false);
+            let desktop = match &*source.borrow() {
+                Source::Desktop { path, .. } => Some(path.clone()),
+                _ => published.clone().filter(|path| path.is_file()),
+            };
+            if let Some(path) = desktop {
+                body.add(&advanced_options(&path, &file_switch, &scope));
+            } else {
+                let advanced = ui::column(4);
+                let destination = match &*source.borrow() {
+                    Source::Shortcut { id, .. } => shortcut_desktop_path(&self.paths, id)?,
+                    _ => self.paths.data_home().join("applications"),
+                };
+                let tip = "Leave off to keep this shortcut in Kanso Launcher only. Turn on to make it available to other apps.";
+                create.set_tooltip_text(Some(tip));
+                advanced.add(&create);
+                advanced.add(&ui::supporting(
+                    "Other apps can use this shortcut until you remove it.",
+                ));
+                advanced.add(&file_label(&destination));
+                body.add(&ui::settings::disclosure("Advanced", &advanced));
+                let scope = scope.clone();
+                let original = scope.text();
+                create.connect_toggled(move |check| {
+                    scope.set_text(if check.is_active() {
+                        "This also creates a desktop file for other apps."
+                    } else {
+                        &original
+                    });
                 });
-                buttons.add(&reset);
             }
+            let reset = ui::button("Reset", Action::Quiet);
+            reset.set_tooltip_text(Some(
+                "Restore the original details and keep changes in Launcher only",
+            ));
+            let fields = (
+                name.clone(),
+                description.clone(),
+                icon.clone(),
+                file_switch.clone(),
+                create.clone(),
+            );
+            reset.connect_clicked(move |_| {
+                fields.0.set_text(&defaults.name);
+                fields.1.set_text(&defaults.description);
+                fields.2.set_text(&defaults.icon);
+                fields.3.set_active(false);
+                fields.4.set_active(false);
+            });
+            buttons.add(&reset);
         }
         let update_icon = move |e: &Entry| {
             for old in preview.children() {
@@ -282,7 +335,7 @@ impl LauncherDaemon {
                     &state.config,
                     &state.index,
                     &details,
-                    file_switch.is_active(),
+                    file_switch.is_active() || create.is_active(),
                 )
             };
             if let Err(reason) = result {
@@ -692,11 +745,40 @@ mod tests {
             assert_eq!(w.focused_widget(), Some(button(&w, "Cancel").upcast()));
             assert!(load_launcher_config(&paths).shortcuts.is_empty());
             assert!(descendants::<gtk::Switch>(&w).is_empty());
+            descendants::<gtk::Expander>(&w)[0].set_expanded(true);
+            let create = descendants::<gtk::CheckButton>(&w).remove(0);
+            assert!(!create.is_active());
+            create.set_active(true);
+            button(&w, "Reset").emit_clicked();
+            assert!(!create.is_active());
+            create.set_active(action == "Cancel");
             button(&w, action).emit_clicked();
             flush();
         }
         assert_eq!(load_launcher_config(&paths).shortcuts.len(), 1);
         let item = daemon.borrow().index.search("Local program").remove(0);
+        let desktop = shortcut_desktop_path(&paths, &item.id).unwrap();
+        assert!(!desktop.exists());
+        LauncherDaemon::edit_menu_item(&daemon, &item, false).activate();
+        flush();
+        let w = daemon.borrow().editor.upgrade().unwrap();
+        descendants::<gtk::Expander>(&w)[0].set_expanded(true);
+        descendants::<gtk::CheckButton>(&w)[0].set_active(true);
+        button(&w, "Save").emit_clicked();
+        flush();
+        assert!(desktop.is_file());
+        LauncherDaemon::edit_menu_item(&daemon, &item, false).activate();
+        flush();
+        let w = daemon.borrow().editor.upgrade().unwrap();
+        let switch = descendants::<gtk::Switch>(&w).remove(0);
+        assert!(!switch.is_active());
+        switch.set_active(true);
+        descendants::<Entry>(&w)[0].set_text("Shared");
+        button(&w, "Save").emit_clicked();
+        flush();
+        assert!(fs::read_to_string(&desktop)
+            .unwrap()
+            .contains("Name=Shared"));
         LauncherDaemon::edit_menu_item(&daemon, &item, true).activate();
         flush();
         let w = daemon.borrow().editor.upgrade().unwrap();
@@ -704,5 +786,6 @@ mod tests {
         flush();
         assert!(load_launcher_config(&paths).shortcuts.is_empty());
         assert!(path.exists());
+        assert!(!desktop.exists());
     }
 }

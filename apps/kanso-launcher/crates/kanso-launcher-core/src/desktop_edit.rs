@@ -78,6 +78,64 @@ pub fn save(path: &Path, name: &str, description: &str, icon: &str) -> Result<()
     Ok(())
 }
 
+/// Managed shortcut files use a stable launcher ID so a move never requires
+/// rewriting Exec or interpreting an executable path as desktop-file syntax.
+pub(crate) fn sync_shortcut(
+    path: &Path,
+    id: &str,
+    before: Option<&crate::entries::Details>,
+    after: Option<&crate::entries::Details>,
+) -> Result<(), String> {
+    let render = |details: &crate::entries::Details| {
+        let entry = format!("[Desktop Entry]\nType=Application\nX-Kanso-Shortcut=true\nExec=kanso-launcher launch -- {id}\n");
+        edit_fields(&entry, &details.name, &details.description, &details.icon)
+    };
+    let parent = path.parent().ok_or("Missing applications folder.")?;
+    let original = match path.symlink_metadata() {
+        Ok(_) => {
+            let expected = before.ok_or("A file already exists at the shortcut location.")?;
+            let (_, meta) = editable_source(path)?;
+            let expected = render(expected)?;
+            if meta.len() != expected.len() as u64
+                || std::fs::read(path).map_err(file_error)? != expected.as_bytes()
+            {
+                return Err(format!(
+                    "The desktop file was customized. Move it first to keep it. {}",
+                    path.display()
+                ));
+            }
+            Some(meta)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(file_error(err)),
+    };
+    if let Some(details) = after {
+        std::fs::create_dir_all(parent).map_err(file_error)?;
+        let mut staged = NamedTempFile::new_in(parent).map_err(file_error)?;
+        staged
+            .write_all(render(details)?.as_bytes())
+            .map_err(file_error)?;
+        staged.as_file().sync_all().map_err(file_error)?;
+        if let Some(meta) = original {
+            staged
+                .as_file()
+                .set_permissions(meta.permissions())
+                .map_err(file_error)?;
+            check_revision(&meta, path.symlink_metadata().map_err(file_error)?)?;
+            staged.persist(path).map_err(|e| file_error(e.error))?;
+        } else {
+            staged
+                .persist_noclobber(path)
+                .map_err(|e| file_error(e.error))?;
+        }
+    } else if let Some(meta) = original {
+        // Only byte-identical generated metadata belongs to the launcher.
+        check_revision(&meta, path.symlink_metadata().map_err(file_error)?)?;
+        std::fs::remove_file(path).map_err(file_error)?;
+    }
+    Ok(())
+}
+
 fn edit_fields(text: &str, name: &str, description: &str, icon: &str) -> Result<String, String> {
     if name.trim().is_empty() {
         return Err("Enter an app name.".into());

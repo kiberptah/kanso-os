@@ -13,7 +13,7 @@ use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
     pub name: String,
     pub description: String,
@@ -100,6 +100,44 @@ impl AppOverride {
 pub struct Shortcut {
     pub path: PathBuf,
     added_epoch_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<Details>,
+}
+
+pub fn shortcut_desktop_path(paths: &KansoLauncherPaths, id: &str) -> Result<PathBuf, String> {
+    let key = id
+        .strip_prefix("executable:")
+        .filter(|key| !key.is_empty() && key.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("Invalid shortcut ID.")?;
+    Ok(paths
+        .data_home()
+        .join("applications")
+        .join(format!("kanso-shortcut-{key}.desktop")))
+}
+
+fn publish(
+    paths: &KansoLauncherPaths,
+    cfg: &LauncherConfig,
+    updated: &LauncherConfig,
+    id: &str,
+) -> Result<(), String> {
+    let path = shortcut_desktop_path(paths, id)?;
+    let previous = cfg.shortcuts.get(id).and_then(|s| s.published.as_ref());
+    let next = updated.shortcuts.get(id).and_then(|s| s.published.as_ref());
+    let existed = path.try_exists().map_err(|e| e.to_string())?;
+    crate::desktop_edit::sync_shortcut(&path, id, previous, next)?;
+    if updated != cfg {
+        if let Err(err) = save_launcher_config(paths, updated) {
+            let restore = previous.filter(|_| existed);
+            if let Err(rollback) = crate::desktop_edit::sync_shortcut(&path, id, next, restore) {
+                return Err(format!(
+                    "Could not save shortcut ({err}) or restore desktop file ({rollback})."
+                ));
+            }
+            return Err(format!("Could not save shortcut: {err}"));
+        }
+    }
+    Ok(())
 }
 
 impl Shortcut {
@@ -125,6 +163,9 @@ impl Shortcut {
         );
         item.subtitle = None;
         item.icon = None;
+        if let Some(details) = &self.published {
+            AppOverride::between(&Details::from_path(&self.path), details).apply(&mut item);
+        }
         item.categories
             .push(CategoryId::Standard(StandardCategory::Other));
         item.added_epoch_secs = self.added_epoch_secs;
@@ -189,7 +230,7 @@ impl Source {
         })
     }
 
-    pub fn defaults(&self, index: &LauncherIndex) -> Result<Details, String> {
+    pub fn defaults(&self, index: &LauncherIndex, cfg: &LauncherConfig) -> Result<Details, String> {
         match self {
             Self::Desktop { id, path } => index
                 .apps
@@ -197,7 +238,12 @@ impl Source {
                 .find(|a| a.desktop_id == *id && a.desktop_path == *path)
                 .map(Details::from_app)
                 .ok_or_else(|| "This desktop entry has changed. Reopen the editor.".into()),
-            Self::Shortcut { path, .. } | Self::Add(path) => Ok(Details::from_path(path)),
+            Self::Shortcut { id, path, .. } => Ok(cfg
+                .shortcuts
+                .get(id)
+                .and_then(|s| s.published.clone())
+                .unwrap_or_else(|| Details::from_path(path))),
+            Self::Add(path) => Ok(Details::from_path(path)),
         }
     }
 
@@ -210,7 +256,7 @@ impl Source {
         edit_file: bool,
     ) -> Result<(), String> {
         details.validate()?;
-        let mut base = self.defaults(index)?;
+        let mut base = self.defaults(index, cfg)?;
         let mut updated = cfg.clone();
         let id = match self {
             Self::Desktop { id, path } => {
@@ -258,11 +304,21 @@ impl Source {
                     Shortcut {
                         path: path.clone(),
                         added_epoch_secs: now.as_secs(),
+                        published: None,
                     },
                 );
                 id
             }
         };
+        if edit_file && !matches!(self, Self::Desktop { .. }) {
+            updated
+                .shortcuts
+                .get_mut(&id)
+                .ok_or("Missing shortcut.")?
+                .published = Some(details.clone());
+            updated.app_overrides.remove(&id);
+            return publish(paths, cfg, &updated, &id);
+        }
         let changes = AppOverride::between(&base, details);
         if changes == AppOverride::default() {
             updated.app_overrides.remove(&id);
@@ -296,6 +352,9 @@ impl Source {
         unpin_app(&mut updated, id);
         updated.xwayland_apps.remove(id);
         updated.app_overrides.remove(id);
+        if cfg.shortcuts[id].published.is_some() {
+            return publish(paths, cfg, &updated, id);
+        }
         save_launcher_config(paths, &updated)
             .map_err(|err| format!("Could not remove shortcut: {err}"))
     }
@@ -324,7 +383,7 @@ mod tests {
         let index = LauncherIndex::build(&dirs, &cfg);
         let app = index.items.iter().find(|i| i.id == "app.desktop").unwrap();
         let source = Source::existing(app, &cfg).unwrap();
-        let original = source.defaults(&index).unwrap();
+        let original = source.defaults(&index, &cfg).unwrap();
         let details = Details {
             name: "Atlas".into(),
             icon: "custom".into(),
@@ -429,5 +488,59 @@ mod tests {
         assert!(cfg.shortcuts.is_empty() && cfg.pinned_items.is_empty());
         assert!(cfg.xwayland_apps.is_empty() && cfg.app_overrides.is_empty());
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn optional_desktop_file_tracks_the_same_shortcut_and_protects_external_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = KansoLauncherPaths::new(Some(home.path().into()));
+        let binary = home.path().join("App %U $HOME");
+        fs::copy("/usr/bin/true", &binary).unwrap();
+        let details = Details {
+            name: "Published".into(),
+            description: "App".into(),
+            icon: "folder".into(),
+        };
+        let cfg = LauncherConfig::default();
+        let index = LauncherIndex::build(&paths.application_dirs(), &cfg);
+        Source::Add(binary.clone())
+            .save(&paths, &cfg, &index, &details, true)
+            .unwrap();
+        let mut cfg = load_launcher_config(&paths);
+        let id = cfg.shortcuts.keys().next().unwrap().clone();
+        assert!(shortcut_desktop_path(&paths, "executable:../bad").is_err());
+        let desktop = shortcut_desktop_path(&paths, &id).unwrap();
+        let raw = fs::read_to_string(&desktop).unwrap();
+        assert!(raw.contains(&format!("Exec=kanso-launcher launch -- {id}")));
+        assert!(!raw.contains("$HOME"));
+        let mut tracker = crate::relocation::ShortcutTracker::default();
+        tracker.refresh(&paths, &mut cfg);
+        fs::rename(&binary, home.path().join("Moved")).unwrap();
+        assert!(tracker.refresh(&paths, &mut cfg));
+        let index = LauncherIndex::build(&paths.application_dirs(), &cfg);
+        assert_eq!(index.items.len(), 1);
+        let source = Source::existing(&index.items[0], &cfg).unwrap();
+        assert_eq!(source.defaults(&index, &cfg).unwrap(), details);
+        let edited = Details {
+            name: "Edited".into(),
+            ..details
+        };
+        source.save(&paths, &cfg, &index, &edited, false).unwrap();
+        assert_eq!(fs::read_to_string(&desktop).unwrap(), raw);
+        let cfg = load_launcher_config(&paths);
+        source.save(&paths, &cfg, &index, &edited, true).unwrap();
+        let cfg = load_launcher_config(&paths);
+        assert!(cfg.app_overrides.is_empty());
+        let saved = fs::read_to_string(&desktop).unwrap();
+        assert!(saved.contains("Name=Edited"));
+        let customized = format!("{saved}Terminal=true\n");
+        fs::write(&desktop, &customized).unwrap();
+        assert!(source.save(&paths, &cfg, &index, &edited, true).is_err());
+        assert!(source.remove(&paths, &cfg).is_err());
+        assert_eq!(fs::read_to_string(&desktop).unwrap(), customized);
+        fs::write(&desktop, &saved).unwrap();
+        source.remove(&paths, &cfg).unwrap();
+        assert!(!desktop.exists());
+        assert!(home.path().join("Moved").exists());
     }
 }

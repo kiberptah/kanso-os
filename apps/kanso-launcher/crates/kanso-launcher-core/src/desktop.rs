@@ -346,7 +346,9 @@ fn parse_desktop_file(
         return ParsedEntry::Ignored;
     };
 
-    if is_true(values.get("Hidden")) {
+    // Other desktop clients see the exported file. Launcher already has
+    // the original shortcut and must never index its own launch trampoline.
+    if is_true(values.get("X-Kanso-Shortcut")) || is_true(values.get("Hidden")) {
         return ParsedEntry::Hidden;
     }
     if is_true(values.get("NoDisplay")) {

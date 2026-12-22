@@ -161,6 +161,14 @@ def main():
     drag(False)
     cancel()
     prompt = drag(True)
+    advanced = find(prompt, "Advanced")
+    while advanced and not advanced.get_state_set().contains(atspi.StateType.EXPANDABLE):
+        advanced = advanced.get_parent()
+    assert advanced and atspi.Action.do_action(advanced, 0)
+    create = wait_for("create desktop file", lambda: find(prompt, "Create desktop file", atspi.Role.CHECK_BOX))
+    assert not create.get_state_set().contains(atspi.StateType.CHECKED)
+    assert atspi.Action.do_action(create, 0)
+    wait_for("opt in", lambda: create.get_state_set().contains(atspi.StateType.CHECKED))
     assert atspi.Action.do_action(find(prompt, "Add", atspi.Role.PUSH_BUTTON), 0)
     wait_for("saved shortcut", config.exists)
     shortcuts = json.loads(config.read_text())["shortcuts"]
@@ -228,6 +236,14 @@ def main():
     (Path.home() / "ran").unlink()
     activate(moved)
     print("PASS the new location survives launcher restart")
+    exported = Path(GLib.get_user_data_dir()) / "applications" / (
+        "kanso-shortcut-" + shortcut_id.removeprefix("executable:") + ".desktop")
+    info = Gio.DesktopAppInfo.new_from_filename(str(exported))
+    ran = Path.home() / "ran"
+    ran.unlink()
+    assert info.launch([], None)
+    wait_for("desktop file launch", lambda: ran.exists() and ran.read_text() == str(moved))
+    print("PASS other apps can use the desktop file after moves and restart")
 
     ui["focus_thunar"](window)
     dialog = properties("Binary")
