@@ -12,5 +12,5 @@ Use `kanso-launcher search QUERY --json` for end-to-end headless checks.
 
 Assistant aliases share the leading shortcut namespace. Loading pre-assistant
 preferences drops conflicting built-in aliases while retaining user choices.
-The first enabled assistant handles the default shortcut. Accept a fixed
+Only an explicit provider selection handles the default shortcut. Missing selections open setup. Accept a fixed
 HTTPS host or loopback HTTP and zero or one `{query}` placeholder.

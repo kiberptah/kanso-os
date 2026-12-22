@@ -336,7 +336,11 @@ fn engine_dialog(kind: Providers, page: &Rc<Page>, opener: &Button, index: Optio
         move |cfg, v| {
             let engine = WebEngine { name: v[0].clone(), aliases: words(&v[1]), url: v[2].clone() };
             if let Some(i) = index {
-                kind.list(cfg)[i] = engine;
+                if ai {
+                    cfg.set_assistant(i, Some(engine));
+                } else {
+                    cfg.engines[i] = engine;
+                }
             } else {
                 kind.list(cfg).push(engine);
             }
@@ -369,7 +373,7 @@ fn assistants(page: &Rc<Page>) -> GtkBox {
     );
     let (row, controls) = make_setting_row(
         "Default assistant",
-        "Disabling or removing the default selects the next enabled assistant.",
+        "Choose None to keep the default shortcut unassigned.",
     );
     let picker = ui::Dropdown::new(&[], "");
     picker.set_width(180);
@@ -379,27 +383,29 @@ fn assistants(page: &Rc<Page>) -> GtkBox {
     picker.connect_selected(move |i, _| {
         if let Some(page) = target.upgrade().filter(|p| !p.syncing.get()) {
             page.change(|cfg| {
-                if let Some((index, _)) = cfg
-                    .assistants
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| !a.aliases.is_empty())
-                    .nth(i)
-                {
-                    cfg.assistants[..=index].rotate_right(1);
-                }
+                cfg.default_assistant = i.checked_sub(1).and_then(|n| {
+                    cfg.assistants
+                        .iter()
+                        .filter_map(|a| a.aliases.first())
+                        .nth(n)
+                        .cloned()
+                });
             });
         }
     });
     page.controls.borrow_mut().push(Box::new(move |cfg| {
-        let names: Vec<_> = cfg
-            .assistants
-            .iter()
-            .filter(|a| !a.aliases.is_empty())
-            .map(|a| a.name.clone())
-            .collect();
-        picker.button.set_sensitive(!names.is_empty());
-        picker.set_options(&names, names.first().map_or("Off", String::as_str));
+        let mut names = vec!["None".to_string()];
+        names.extend(
+            cfg.assistants
+                .iter()
+                .filter(|a| !a.aliases.is_empty())
+                .map(|a| a.name.clone()),
+        );
+        picker.button.set_sensitive(names.len() > 1);
+        picker.set_options(
+            &names,
+            cfg.selected_assistant().map_or("None", |a| a.name.as_str()),
+        );
     }));
     provider_list(page, &group, Providers::Assistants);
     group
@@ -467,7 +473,11 @@ fn provider_list(page: &Rc<Page>, group: &GtkBox, kind: Providers) {
             remove.connect_clicked(move |_| {
                 if let Some(page) = target.upgrade() {
                     page.change(|cfg| {
-                        kind.list(cfg).remove(i);
+                        if ai {
+                            cfg.set_assistant(i, None);
+                        } else {
+                            cfg.engines.remove(i);
+                        }
                     });
                 }
             });
@@ -1010,6 +1020,12 @@ mod tests {
         assert!(config().inline_url.is_empty());
 
         let ai = &page.anchors["ai"];
+        let picker = &descendants::<gtk::ComboBoxText>(ai)[0];
+        assert_eq!(picker.active_text().as_deref(), Some("None"));
+        picker.set_active(Some(2));
+        assert_eq!(config().selected_assistant().unwrap().name, "Grok");
+        picker.set_active(Some(0));
+        assert!(config().selected_assistant().is_none());
         let (fields, save, _) = open(&button(ai, "Add assistant"));
         fields[0].set_text("Local");
         fields[1].set_text("!gpt");
@@ -1019,11 +1035,15 @@ mod tests {
         assert!(save.is_sensitive());
         click(save);
         assert!(config().assistants.last().unwrap().direct());
+        picker.set_active(Some(config().assistants.len() as u32));
+        assert_eq!(config().selected_assistant().unwrap().name, "Local");
         let (fields, save, _) = open(&button(ai, "Edit Local"));
         fields[2].set_text("http://localhost:8080/");
         click(save);
         assert!(!config().assistants.last().unwrap().direct());
         click(button(ai, "Remove Local"));
+        assert!(config().default_assistant.is_none());
+        assert_eq!(picker.active_text().as_deref(), Some("None"));
         assert_eq!(config().assistants, SearchConfig::default().assistants);
         let web = &page.anchors["web"];
         let (fields, save, _) = open(&button(web, "Add search engine"));

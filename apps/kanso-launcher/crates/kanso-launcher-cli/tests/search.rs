@@ -175,7 +175,6 @@ fn assistant_links_clipboard_and_legacy_shortcuts() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     for (alias, base) in [
-        ("!ai", "https://chatgpt.com/?q="),
         ("!GPT", "https://chatgpt.com/?q="),
         ("!grok", "https://grok.com/?q="),
         ("!claude", "https://claude.ai/new?q="),
@@ -202,7 +201,10 @@ fn assistant_links_clipboard_and_legacy_shortcuts() {
             }
         );
     }
-    assert!(search(home, "!ai").is_empty());
+    for q in ["!ai", "!AI private question"] {
+        assert!(matches!(action(home,q), LaunchAction::ExecCommand {argv,..}
+            if argv == ["kanso-settings", "--page", "launcher#ai"]));
+    }
     configure(
         home,
         json!({"engines":[{"name":"Prior","aliases":["!ai","!p"],"url":"https://prior.invalid/{query}"}]}),
@@ -217,7 +219,7 @@ fn assistant_links_clipboard_and_legacy_shortcuts() {
     }
     configure(
         home,
-        json!({"ai":["ask"],"assistants":[
+        json!({"ai":["ask"],"default_assistant":"!mine","assistants":[
             {"name":"Off","aliases":[],"url":"https://example.org"},
             {"name":"Local","aliases":["!mine"],"url":"http://localhost:8080/?prompt={query}"}
         ]}),

@@ -25,6 +25,17 @@ static SETTINGS: LazyLock<Vec<LauncherItem>> = LazyLock::new(catalog::settings);
 static ACTIONS: LazyLock<Vec<LauncherItem>> = LazyLock::new(catalog::actions);
 const TITLE_PREFIX: i32 = 800;
 
+pub(crate) fn configure_assistant() -> LauncherItem {
+    let mut item = SETTINGS
+        .iter()
+        .find(|item| item.id == "settings:launcher#ai")
+        .expect("AI assistants settings destination")
+        .clone();
+    item.title = "Choose an AI assistant".into();
+    item.subtitle = Some("No default selected. Open Launcher Search to choose one.".into());
+    item
+}
+
 impl LocalSources {
     /// Build off the UI thread. Disabled sources do not read user metadata.
     pub fn load(paths: &KansoLauncherPaths, cfg: &SearchConfig) -> Self {

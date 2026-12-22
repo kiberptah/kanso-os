@@ -114,10 +114,12 @@ supply defaults. `jp` is a convenience alias for [Japanese](https://www.w3.org/I
 
 ### AI assistant shortcuts
 
-In Settings → Launcher Search → AI assistants, choose the default for
-`!ai` and edit or disable shortcuts. Try `!ai explain snapshots`. ChatGPT
-starts as the default. Selecting a provider moves it first. Removing or
-disabling it selects the next enabled provider. Only explicit shortcuts
+The default assistant starts at **None**. Type `!ai` with or without a
+question and press Enter to open Settings → Launcher Search → AI assistants.
+This setup action never sends or copies the question. After choosing a
+provider, try `!ai explain snapshots`. Choosing None, removing the selected
+provider or disabling it clears the assignment. Named shortcuts work
+independently. Only explicit shortcuts
 invoke assistants. They never receive unmatched searches or keystrokes.
 
 | Provider | Defaults | Browser behavior on Enter |

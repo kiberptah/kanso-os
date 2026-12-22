@@ -218,16 +218,16 @@ impl SearchEngine {
             if let Some(engine) = cfg.engines.iter().find(|e| matches(&e.aliases, &key)) {
                 return web(engine, text);
             }
-            let default = matches(&cfg.ai, &key);
-            if let Some(provider) = cfg
-                .assistants
-                .iter()
-                .find(|a| !a.aliases.is_empty() && (default || matches(&a.aliases, &key)))
-            {
-                return assistant(provider, text);
+            if matches(&cfg.ai, &key) {
+                return match cfg.selected_assistant() {
+                    Some(provider) => assistant(provider, text),
+                    None => {
+                        Results::section("Settings", vec![crate::sources::configure_assistant()])
+                    }
+                };
             }
-            if default {
-                return Results::hint("Enable an assistant in Launcher Search.");
+            if let Some(provider) = cfg.assistants.iter().find(|a| matches(&a.aliases, &key)) {
+                return assistant(provider, text);
             }
             if matches(&cfg.calculator, &key) {
                 return Results::answer(answers::calculate(text));

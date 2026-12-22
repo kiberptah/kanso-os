@@ -335,7 +335,20 @@ def exercise_search(client, runtime):
         print("PASS custom translation shortcut and browser handoff on Enter")
 
         opened.unlink()
-        settings.write_text(json.dumps({"ai": ["ask"], "assistants": [
+        destination = runtime / "settings-destination"
+        setup = runtime / "kanso-settings"
+        setup.write_text(f'#!/bin/sh\n[ "$#" = 2 ] && echo "$1 $2" > {destination}\n')
+        setup.chmod(0o700)
+        settings.write_text(json.dumps({"ai": ["ask"]}))
+        client("reload")
+        query("ASK PRIVATE QUESTION")
+        feed(["ENTER"])
+        wait_for(destination.is_file)
+        assert destination.read_text().strip() == "--page launcher#ai"
+        assert not opened.exists()
+        print("PASS unassigned assistant opens only the Settings link")
+
+        settings.write_text(json.dumps({"ai": ["ask"], "default_assistant": "demo", "assistants": [
             {"name": "Demo", "aliases": ["demo"], "url": "https://assistant.invalid/"}
         ]}))
         client("reload")

@@ -25,6 +25,8 @@ pub struct SearchConfig {
     pub time: Vec<String>,
     pub calculator: Vec<String>,
     pub ai: Vec<String>,
+    /// Explicit provider shortcut, independent of the order in the picker.
+    pub default_assistant: Option<String>,
     pub assistants: Vec<WebEngine>,
     pub engines: Vec<WebEngine>,
     pub languages: Vec<Language>,
@@ -113,6 +115,7 @@ impl Default for SearchConfig {
             time: vec!["time".into()],
             calculator: vec!["=".into()],
             ai: vec!["!ai".into()],
+            default_assistant: None,
             assistants: [
                 ("ChatGPT", "!chatgpt !gpt", "https://chatgpt.com/?q={query}"),
                 ("Grok", "!grok", "https://grok.com/?q={query}"),
@@ -169,6 +172,28 @@ impl Default for SearchConfig {
 }
 
 impl SearchConfig {
+    pub fn selected_assistant(&self) -> Option<&WebEngine> {
+        let key = self.default_assistant.as_ref()?;
+        self.assistants.iter().find(|a| a.aliases.contains(key))
+    }
+
+    pub fn set_assistant(&mut self, index: usize, replacement: Option<WebEngine>) {
+        let selected = self
+            .default_assistant
+            .as_ref()
+            .is_some_and(|key| self.assistants[index].aliases.contains(key));
+        if selected {
+            self.default_assistant = replacement
+                .as_ref()
+                .and_then(|a| a.aliases.first().cloned());
+        }
+        if let Some(provider) = replacement {
+            self.assistants[index] = provider;
+        } else {
+            self.assistants.remove(index);
+        }
+    }
+
     pub fn load(dir: &Path) -> Result<Self, String> {
         let bytes = match fs::read(dir.join(FILE_NAME)) {
             Ok(data) => data,
