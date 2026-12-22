@@ -1517,6 +1517,15 @@ pub fn format_relative_time(created_epoch_ms: u64, now_epoch_ms: u64) -> String 
     }
 }
 
+/// Short form of a relative age for a space-constrained notification header.
+pub fn compact_relative_time(age: &str) -> &str {
+    match age {
+        "Yesterday" => "1d",
+        "Just now" => "now",
+        other => other.strip_suffix(" ago").unwrap_or(other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1825,6 +1834,18 @@ mod tests {
         assert_eq!(format_relative_time(0, 7_200_000), "2h ago");
         assert_eq!(format_relative_time(0, 90_000_000), "Yesterday");
         assert_eq!(format_relative_time(0, 260_000_000), "3d ago");
+        for (elapsed, expected) in [
+            (0, "now"),
+            (120_000, "2m"),
+            (7_200_000, "2h"),
+            (90_000_000, "1d"),
+            (260_000_000, "3d"),
+        ] {
+            assert_eq!(
+                compact_relative_time(&format_relative_time(0, elapsed)),
+                expected
+            );
+        }
     }
 
     #[test]

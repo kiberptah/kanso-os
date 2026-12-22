@@ -241,7 +241,7 @@ window.keyboard-focus .kanso-notif-group-header-bubble.kb-focused {
     background-color: @kanso_urgent_subtle;
     color: @kanso_urgent;
     border-radius: 6px;
-    padding: 0px 8px;
+    padding: 0px 4px;
 }
 
 .kanso-notif-tooltip {

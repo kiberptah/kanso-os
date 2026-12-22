@@ -23,8 +23,9 @@ use kanso_notifications_core::history::{
 };
 use kanso_notifications_core::ipc::{send_sibling_hide, DndCommand, IpcRequest, IpcResponse};
 use kanso_notifications_core::model::{
-    format_relative_time, CloseReason, IncomingNotification, NotificationImage, NotificationRecord,
-    NotificationStore, RawImageData, RemovalOutcome, StateSnapshot, Urgency, DEFAULT_ACTION_KEY,
+    compact_relative_time, format_relative_time, CloseReason, IncomingNotification,
+    NotificationImage, NotificationRecord, NotificationStore, RawImageData, RemovalOutcome,
+    StateSnapshot, Urgency, DEFAULT_ACTION_KEY,
 };
 use kanso_notifications_core::paths::KansoNotificationPaths;
 use kanso_notifications_core::taskbar::{
@@ -85,7 +86,7 @@ struct BuiltCard {
     card: GtkBox,
     expand_btn: Option<Button>,
     reply_entry: Option<Entry>,
-    time_tracker: Option<(u64, Label)>,
+    time_tracker: Option<CardTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,7 +227,7 @@ struct DaemonState {
     nav_mark_widgets: Vec<Widget>,
     nav_reply_entries: Vec<Option<Entry>>,
     pending_focus_expand_id: Option<u32>,
-    live_time_labels: Vec<(u64, Label)>,
+    live_time_labels: Vec<CardTime>,
     selected_nav: Option<usize>,
     center_tick_timer: Option<glib::SourceId>,
 
@@ -2867,8 +2868,8 @@ impl DaemonState {
         } else {
             let s = state_rc.borrow();
             let now = now_epoch_ms();
-            for (epoch_ms, lbl) in &s.live_time_labels {
-                lbl.set_text(&format_relative_time(*epoch_ms, now));
+            for time in &s.live_time_labels {
+                time.refresh(now);
             }
         }
 
@@ -3296,9 +3297,10 @@ fn start_center_tick_timer(state_rc: &Rc<RefCell<DaemonState>>) {
                     return glib::ControlFlow::Break;
                 }
                 let now = now_epoch_ms();
-                for (epoch_ms, lbl) in &st.live_time_labels {
-                    lbl.set_text(&format_relative_time(*epoch_ms, now));
+                for time in &st.live_time_labels {
+                    time.refresh(now);
                 }
+                st.sync_center_scroll_height();
                 let outcome = st.store.prune_expired(now);
                 (true, outcome)
             };
@@ -3958,48 +3960,68 @@ enum CardSurface {
     ArchiveCenter,
 }
 
-fn pack_card_metadata(header: &GtkBox, app: Label, badges: GtkBox, age: Label, earlier: bool) {
-    // Start with the smaller minimum width so even a narrow grouped card can fit.
-    let metadata = GtkBox::new(Orientation::Vertical, 0);
-    metadata.set_valign(Align::Center);
-    metadata.add(&badges);
-    let separator = earlier.then(|| {
-        let dot = ui::label("·", "kanso-body ku-muted");
-        dot.set_no_show_all(true);
-        metadata.add(&dot);
-        dot
-    });
-    age.set_halign(Align::End);
-    metadata.add(&age);
-    header.pack_end(&metadata, false, false, 0);
+#[derive(Clone)]
+struct CardTime {
+    epoch_ms: u64,
+    earlier: bool,
+    label: Label,
+    title: GtkBox,
+    app: Label,
+}
 
-    // The name and metadata share a fixed budget after icons, actions and gaps.
-    // Measure the same inline layout in both orientations to avoid oscillation.
-    header.connect_size_allocate(move |_, _| {
-        let available = app.allocated_width() + metadata.allocated_width();
-        let gap = 8 + separator
-            .as_ref()
-            .and_then(|dot| dot.layout())
-            .map_or(0, |layout| layout.pixel_size().0);
-        let inline = app.layout().is_some_and(|name| {
-            !name.is_ellipsized()
-                && name.pixel_size().0 + badges.preferred_width().1 + gap + age.preferred_width().1
-                    <= available
-        });
-        if inline == (metadata.orientation() == Orientation::Horizontal) {
-            return;
+impl CardTime {
+    fn refresh(&self, now: u64) {
+        if let Some(row) = self.label.parent().and_downcast::<GtkBox>() {
+            self.layout(&row, row.allocated_width(), now);
         }
-        if let Some(dot) = &separator {
-            dot.set_visible(inline);
-        }
-        if inline {
-            metadata.set_orientation(Orientation::Horizontal);
-            metadata.set_spacing(if earlier { 4 } else { 8 });
+    }
+
+    fn layout(&self, row: &GtkBox, width: i32, now: u64) -> bool {
+        let age = format_relative_time(self.epoch_ms, now);
+        let prefix = if self.earlier { "Earlier · " } else { "" };
+        let full = format!("{prefix}{age}");
+        let measure = |text: &str| self.label.create_pango_layout(Some(text)).pixel_size().0;
+
+        // The icon, urgent badge and unread dot always belong to the first row.
+        // Reserve a readable prefix of a long name, or the entire name if shorter.
+        let fixed = self.title.preferred_width().0 - self.app.preferred_width().0;
+        let name = self
+            .app
+            .create_pango_layout(Some(&self.app.text()))
+            .pixel_size()
+            .0;
+        let remaining = width - fixed - 8 - name.min(measure("0000000"));
+        let crowded = measure(&full) > remaining;
+        let wrap = crowded
+            && self
+                .label
+                .settings()
+                .and_then(|s| s.gtk_font_name())
+                .is_some_and(|font| {
+                    gtk::pango::FontDescription::from_string(&font).size() > 10 * gtk::pango::SCALE
+                });
+        let text = if crowded && !wrap {
+            format!("{prefix}{}", compact_relative_time(&age))
         } else {
-            metadata.set_orientation(Orientation::Vertical);
-            metadata.set_spacing(0);
+            full
+        };
+        let orientation = if wrap {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
+        let reflow = row.orientation() != orientation;
+        if reflow {
+            row.set_orientation(orientation);
+            row.set_spacing(if wrap { 0 } else { 8 });
+            self.label.set_margin_start(if wrap { 24 } else { 0 });
         }
-    });
+        if self.label.text() != text.as_str() {
+            self.label.set_text(&text);
+            return true;
+        }
+        reflow
+    }
 }
 
 fn build_notification_card(
@@ -4088,12 +4110,14 @@ fn build_notification_card(
     let app_icon_img = build_app_icon_image(state_rc, &rec.app_icon, 16);
 
     let app_label = ui::label(&rec.display_app_name, "kanso-body-medium ku-muted");
+    app_label.set_single_line_mode(true);
     app_label.set_ellipsize(EllipsizeMode::End);
     // Let the name use the space left by the age, badges and controls on every surface.
     app_label.set_max_width_chars(1);
 
-    header.pack_start(&app_icon_img, false, false, 0);
-    header.pack_start(&app_label, true, true, 0);
+    let title = GtkBox::new(Orientation::Horizontal, 8);
+    title.pack_start(&app_icon_img, false, false, 0);
+    title.pack_start(&app_label, true, true, 0);
 
     let close_tip: &'static str = match surface {
         CardSurface::Toast => "Hide banner to Notifications",
@@ -4119,6 +4143,7 @@ fn build_notification_card(
             CardSurface::ArchiveCenter => delete_archived_card(&rc, id),
         });
     }
+    close_btn.set_valign(Align::Start);
     header.pack_end(&close_btn, false, false, 0);
 
     if is_archive {
@@ -4130,6 +4155,7 @@ fn build_notification_card(
         restore_btn.connect_clicked(move |_| {
             restore_archived_card(&rc, id);
         });
+        restore_btn.set_valign(Align::Start);
         header.pack_end(&restore_btn, false, false, 0);
     }
 
@@ -4144,48 +4170,69 @@ fn build_notification_card(
         header.pack_end(&expiry_ring, false, false, 0);
     }
 
-    let time_str = if is_toast {
-        "now".to_string()
-    } else {
-        format_relative_time(rec.updated_epoch_ms, now_epoch_ms())
-    };
-    let time_label = ui::label(&time_str, "kanso-body ku-muted");
-    let urgent = !is_archive && rec.hints.urgency == Urgency::Critical;
-    let earlier = is_restored_active && !is_new_this_open;
-    if urgent || earlier {
-        let badges = GtkBox::new(Orientation::Horizontal, 8);
-        badges.set_halign(Align::End);
-        if urgent {
-            let urgent_box = GtkBox::new(Orientation::Horizontal, 4);
-            urgent_box.set_valign(Align::Center);
-            urgent_box
-                .style_context()
-                .add_class("kanso-notif-urgent-tag");
-            let urgent_icon =
-                Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-            urgent_icon.set_pixel_size(12);
-            urgent_icon.set_valign(Align::Center);
-            urgent_box.add(&urgent_icon);
-            urgent_box.add(&ui::label("Urgent", "kanso-micro-strong"));
-            badges.add(&urgent_box);
-        }
-
-        if earlier {
-            badges.add(&ui::label("Earlier", "kanso-body ku-muted"));
-        }
-        pack_card_metadata(&header, app_label, badges, time_label.clone(), earlier);
-    } else {
-        header.pack_end(&time_label, false, false, 0);
+    if !is_archive && rec.hints.urgency == Urgency::Critical {
+        let urgent_box = GtkBox::new(Orientation::Horizontal, 4);
+        urgent_box.set_valign(Align::Center);
+        urgent_box
+            .style_context()
+            .add_class("kanso-notif-urgent-tag");
+        let urgent_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
+        urgent_icon.set_pixel_size(12);
+        urgent_box.add(&urgent_icon);
+        urgent_box.add(&ui::label("Urgent", "kanso-micro-strong"));
+        title.add(&urgent_box);
     }
-    let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
-
     if is_new_this_open {
         let dot = GtkBox::new(Orientation::Horizontal, 0);
         dot.set_size_request(6, 6);
         dot.set_valign(Align::Center);
         dot.style_context().add_class("kanso-notif-unread-dot");
-        header.pack_end(&dot, false, false, 0);
+        title.add(&dot);
     }
+
+    let time_tracker = if is_toast {
+        header.pack_start(&title, true, true, 0);
+        header.pack_end(&ui::label("now", "kanso-body ku-muted"), false, false, 0);
+        None
+    } else {
+        let row = GtkBox::new(Orientation::Vertical, 0);
+        row.set_valign(Align::Center);
+        let label = ui::label("", "kanso-body ku-muted");
+        label.set_halign(Align::Start);
+        label.set_margin_start(24);
+        row.pack_start(&title, true, true, 0);
+        row.pack_start(&label, false, false, 0);
+        header.pack_start(&row, true, true, 0);
+        let time = CardTime {
+            epoch_ms: rec.updated_epoch_ms,
+            earlier: is_restored_active && !is_new_this_open,
+            label,
+            title,
+            app: app_label,
+        };
+        // Seed the preferred height before the feed locks its scroll height.
+        // Allow for feed borders and scrollbar, card padding and compact actions.
+        let actions = if is_archive { 2 } else { 1 };
+        let initial_width = card_width - 8 - 26 - actions * (30 + 8);
+        let clock = time.clone();
+        row.connect_show(move |row| {
+            clock.layout(row, initial_width, now_epoch_ms());
+        });
+        let clock = time.clone();
+        row.connect_size_allocate(move |row, alloc| {
+            if clock.layout(row, alloc.width(), now_epoch_ms()) {
+                // GTK can ignore a resize requested inside size-allocate. Reclaim the
+                // space freed by the compact age after this allocation has finished.
+                let weak = row.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(row) = weak.upgrade() {
+                        row.queue_resize();
+                    }
+                });
+            }
+        });
+        Some(time)
+    };
 
     card.pack_start(&header, false, false, 0);
 
@@ -7261,6 +7308,18 @@ mod tests {
         record.hints.image = None;
         record.actions.clear();
         let grouped_width = 320 - FEED_INSETS - GROUP_CHILD_INDENT_PX;
+        let large = gtk::Settings::default()
+            .unwrap()
+            .gtk_font_name()
+            .unwrap()
+            .ends_with(" 15");
+        let settle = |host: &gtk::OffscreenWindow| {
+            host.check_resize();
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            host.check_resize();
+        };
         for (surface, width, urgent) in [
             (CardSurface::Toast, 280, false),
             (CardSurface::ActiveCenter, grouped_width, false),
@@ -7288,19 +7347,47 @@ mod tests {
             host.set_default_size(width, -1);
             host.add(&built.card);
             host.show_all();
-            host.check_resize();
+            settle(&host);
             assert_eq!(built.card.allocated_width(), width);
-            let app = header
-                .children()
-                .into_iter()
-                .find_map(|child| child.downcast::<Label>().ok())
-                .unwrap();
+            let app = if let Some(time) = &built.time_tracker {
+                time.app.clone()
+            } else {
+                let title = header.children()[0].clone().downcast::<GtkBox>().unwrap();
+                title.children()[1].clone().downcast::<Label>().unwrap()
+            };
             assert!(app.style_context().has_class("kanso-body-medium"));
             assert!(app.layout().unwrap().is_ellipsized());
             assert!(app.allocated_width() > app.preferred_width().0);
-            if let Some((_, age)) = built.time_tracker {
+            if let Some(time) = built.time_tracker {
+                let age = &time.label;
                 assert!(age.style_context().has_class("kanso-body"));
-                assert!(age.allocated_width() >= age.preferred_width().1);
+                // GTK includes the second-line indent in the request, outside the label allocation.
+                assert!(age.allocated_width() + age.margin_start() >= age.preferred_width().1);
+                assert!(
+                    age.allocated_width()
+                        >= age.create_pango_layout(Some(&age.text())).pixel_size().0
+                );
+                assert_eq!(age.layout().unwrap().line_count(), 1);
+                assert!(
+                    app.allocated_width() >= app.create_pango_layout(Some("Tele…")).pixel_size().0
+                );
+                if !large {
+                    assert_eq!(time.title.allocation().y(), age.allocation().y());
+                }
+                if urgent {
+                    let badge = time.title.children().last().unwrap().clone();
+                    assert!(badge.style_context().has_class("kanso-notif-urgent-tag"));
+                    assert!(badge.allocation().y() < app.allocation().y() + app.allocated_height());
+                    if large {
+                        assert_eq!(age.text(), "Earlier · Yesterday");
+                        assert!(
+                            age.allocation().y() >= app.allocation().y() + app.allocated_height()
+                        );
+                        assert_eq!(age.allocation().x(), app.allocation().x());
+                    } else {
+                        assert_eq!(age.text(), "Earlier · 1d");
+                    }
+                }
             }
             host.hide();
         }
@@ -7310,41 +7397,43 @@ mod tests {
         record.updated_epoch_ms = now_epoch_ms() - 3_600_000;
         record.restored_from_disk = true;
         let built = build_notification_card(state, &record, CardSurface::ActiveCenter, false);
-        let (_, age) = built.time_tracker.unwrap();
-        let metadata = age.parent().unwrap().downcast::<GtkBox>().unwrap();
-        let badges = metadata.children()[0].clone();
+        let time = built.time_tracker.unwrap();
         let host = gtk::OffscreenWindow::new();
         host.set_default_size(357, -1);
         host.add(&built.outer);
         host.show_all();
-        host.check_resize();
-        assert_eq!(age.text(), "1h ago");
-        assert_eq!(metadata.orientation(), Orientation::Horizontal);
-        assert_eq!(badges.allocation().y(), age.allocation().y());
-        let separator = metadata.children()[1].clone();
-        assert!(separator.is_visible());
-        // Leave just enough space for the short timestamp, then refresh it in place.
-        let header = metadata.parent().unwrap();
-        let app = header.downcast_ref::<GtkBox>().unwrap().children()[1].clone();
-        let spare =
-            app.allocated_width() - app.create_pango_layout(Some("Telegram")).pixel_size().0;
+        settle(&host);
+        let age = &time.label;
+        assert_eq!(age.text(), "Earlier · 1h ago");
+        assert_eq!(age.allocation().y(), time.title.allocation().y());
+        assert!(!time.app.layout().unwrap().is_ellipsized());
+
+        // At the same width, cross a day boundary and then return to a shorter age.
+        let row = age.parent().unwrap().downcast::<GtkBox>().unwrap();
+        let spare = time.app.allocated_width()
+            - time
+                .app
+                .create_pango_layout(Some("Telegram"))
+                .pixel_size()
+                .0;
         host.set_default_size(
             built.card.allocated_width() - spare + 2,
             host.allocated_height(),
         );
-        host.check_resize();
-        age.set_text("Yesterday");
-        host.check_resize();
-        host.check_resize(); // Allocate the new orientation.
-        assert_eq!(metadata.orientation(), Orientation::Vertical);
-        assert!(!separator.is_visible());
-        assert!(badges.allocation().y() < age.allocation().y());
-        age.set_text("1h ago");
-        host.check_resize();
-        host.check_resize(); // Allocate the new orientation.
-        assert_eq!(metadata.orientation(), Orientation::Horizontal);
-        assert!(separator.is_visible());
-        assert_eq!(badges.allocation().y(), age.allocation().y());
+        settle(&host);
+        time.refresh(time.epoch_ms + 90_000_000);
+        if large {
+            assert_eq!(row.orientation(), Orientation::Vertical);
+            assert_eq!(age.text(), "Earlier · Yesterday");
+        } else {
+            assert_eq!(row.orientation(), Orientation::Horizontal);
+            assert_eq!(age.text(), "Earlier · 1d");
+        }
+        time.refresh(now_epoch_ms());
+        settle(&host);
+        assert_eq!(row.orientation(), Orientation::Horizontal);
+        assert_eq!(age.text(), "Earlier · 1h ago");
+        assert_eq!(age.allocation().y(), time.title.allocation().y());
         host.hide();
     }
 
