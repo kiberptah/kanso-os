@@ -2,7 +2,7 @@
 
 pkgname=kanso-notifications
 pkgver=0.1.0
-pkgrel=57
+pkgrel=58
 pkgdesc='Kanso OS Native Acrylic Notification Daemon & Center (GTK3 / gtk-layer-shell / GDBus / Rust, zero GNOME/KDE/libadwaita dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -26,7 +26,7 @@ makedepends=(
   'wayland-protocols'
 )
 source=('kanso-notifications-src.tar.gz')
-sha256sums=('0f0ab5f7b6ecb7fec2cc1a9fae784b2dada1d9b021ae8e0e542070cff5340536')
+sha256sums=('e26453d1c3de78226fe9972cc872b0d8cf1cc5eaf741c832c4587d6a2cc893fc')
 
 prepare() {
   cd "${srcdir}/apps/kanso-notifications"

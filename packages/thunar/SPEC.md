@@ -94,6 +94,12 @@ when resizing at the bottom. Short lists use the space they already have.
 
 ## Selection behavior
 
+In Thunar and the chooser, use the same neutral drag frame and translucent
+fill in Details, Icons and Compact. Keep hover and selection grayscale on
+files, folders and sidebar rows, including Places, Recent, Devices and
+Network. Inactive windows keep a subtler selection. Preserve custom file
+highlights, the folder icon color preference and the active tab accent.
+
 * `OpenFile` supports files, directories and multiple selections. For
   sandboxed apps, opening is read-only unless the user allows editing.
   The desktop portal handles document export and permissions.
@@ -326,8 +332,10 @@ multiple folder tabs and change the system accent. Check that the selected
 tab in each pane follows the accent, including during reorder and when the
 window loses focus. Check the title and close icon against the accent on
 hover and press. The current breadcrumb keeps its neutral fill. Check
-Details, Icons and Compact, navigate to a bookmark, and verify that the
-same folder highlights appear in a normal Thunar window and the chooser.
+Details, Icons and Compact with a saturated accent. Drag across files and
+empty space and verify the frame, fill and selected items stay gray. Navigate
+to a bookmark and check that the sidebar selection stays gray and the same
+folder highlights appear in a normal Thunar window and the chooser.
 
 ## Executable launch feedback
 

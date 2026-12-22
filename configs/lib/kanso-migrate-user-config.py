@@ -50,6 +50,8 @@ Migrations:
 
   wayfire-taskbar-flyouts (kanso-desktop-config 0.1.0-233):
     Leave animation of attached taskbar flyouts to sfwbar.
+  thunar-neutral-selection (kanso-desktop-config 0.1.0-239):
+    Replace stock accent-derived Thunar selection and hover colors in both palettes.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -1043,6 +1045,45 @@ def run_floating_menu_migration(
         marker.write_text("1\n", encoding="utf-8")
 
 
+def run_thunar_selection_migration(
+    config_home: Path, state_dir: Path, dry_run: bool, quiet: bool,
+    skel_config_dir: Path = Path("/etc/skel/.config"),
+) -> None:
+    """Update only fills generated from this palette's accent and the old opacity."""
+    marker = state_dir / "thunar-neutral-selection.done"
+    if marker.exists():
+        return
+
+    roles = ("selected_bg", "selected_hover_bg", "selected_bg_backdrop", "hover_bg", "hover_bg_backdrop")
+    for mode, alphas in (("dark", (22, 25, 14, 20, 12)), ("light", (14, 18, 10, 8, 5))):
+        path = config_home / "kanso" / f"tokens-{mode}.css"
+        stock = skel_config_dir / "kanso" / path.name
+        if not path.is_file() or not stock.is_file():
+            continue
+        data = path.read_bytes()
+        accent = re.search(rb"(?m)^@define-color +kanso_accent +#([0-9a-fA-F]{6});", data)
+        if not accent:
+            continue
+        rgb = ", ".join(map(str, bytes.fromhex(accent[1].decode())))
+        defaults = stock.read_bytes()
+        updated = data
+        for role, opacity in zip(roles, alphas):
+            prefix = rb"(?m)^@define-color +kanso_thunar_" + role.encode() + rb" +"
+            new = re.search(prefix + rb"[^;\n]+;", defaults)
+            if new:
+                old = f"rgba({rgb}, 0.{opacity:02});".encode()
+                updated = re.sub(prefix + re.escape(old), new[0], updated)
+        if updated != data:
+            if dry_run or not quiet:
+                print(f"Update Thunar selection colors in {path}")
+            if not dry_run:
+                atomic_write_bytes(path, updated)
+
+    if not dry_run:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n", encoding="utf-8")
+
+
 def run_file_chooser_migration(config_home: Path, state_dir: Path, dry_run: bool, quiet: bool) -> None:
     marker = state_dir / f"{MIGRATION_FILE_CHOOSER}.done"
     if marker.exists():
@@ -1259,6 +1300,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_command_menu_migration(config_home, state_dir, dry_run, quiet)
     run_floating_menu_migration(config_home, state_dir, dry_run, quiet)
+    run_thunar_selection_migration(config_home, state_dir, dry_run, quiet)
     run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
     run_thunar_templates_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_thunar_colored_sidepane_migration(config_home, home_dir, state_dir, dry_run, quiet)

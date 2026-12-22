@@ -4802,12 +4802,12 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_close_pressed         #9f1239;\n\
 @define-color kanso_close_fg              #ffffff;\n\
 \n\
-/* Patched Thunar per-mode translucent selection & hover roles */\n\
-@define-color kanso_thunar_selected_bg          rgba({ar}, {ag}, {ab}, 0.22);\n\
-@define-color kanso_thunar_selected_hover_bg    rgba({ar}, {ag}, {ab}, 0.25);\n\
-@define-color kanso_thunar_selected_bg_backdrop rgba({ar}, {ag}, {ab}, 0.14);\n\
-@define-color kanso_thunar_hover_bg             rgba({ar}, {ag}, {ab}, 0.20);\n\
-@define-color kanso_thunar_hover_bg_backdrop    rgba({ar}, {ag}, {ab}, 0.12);\n\
+/* Thunar selection and hover stay neutral for every accent */\n\
+@define-color kanso_thunar_selected_bg          alpha(@kanso_focus_ring, 0.22);\n\
+@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_focus_ring, 0.25);\n\
+@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_focus_ring, 0.14);\n\
+@define-color kanso_thunar_hover_bg             alpha(@kanso_focus_ring, 0.10);\n\
+@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_focus_ring, 0.06);\n\
 @define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.25);\n\
 @define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.16);\n\
 \n\
@@ -4892,12 +4892,12 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_close_pressed         #9f1239;\n\
 @define-color kanso_close_fg              #ffffff;\n\
 \n\
-/* Patched Thunar per-mode translucent selection & hover roles */\n\
-@define-color kanso_thunar_selected_bg          rgba({ar}, {ag}, {ab}, 0.14);\n\
-@define-color kanso_thunar_selected_hover_bg    rgba({ar}, {ag}, {ab}, 0.18);\n\
-@define-color kanso_thunar_selected_bg_backdrop rgba({ar}, {ag}, {ab}, 0.10);\n\
-@define-color kanso_thunar_hover_bg             rgba({ar}, {ag}, {ab}, 0.08);\n\
-@define-color kanso_thunar_hover_bg_backdrop    rgba({ar}, {ag}, {ab}, 0.05);\n\
+/* Thunar selection and hover stay neutral for every accent */\n\
+@define-color kanso_thunar_selected_bg          alpha(@kanso_focus_ring, 0.14);\n\
+@define-color kanso_thunar_selected_hover_bg    alpha(@kanso_focus_ring, 0.18);\n\
+@define-color kanso_thunar_selected_bg_backdrop alpha(@kanso_focus_ring, 0.10);\n\
+@define-color kanso_thunar_hover_bg             alpha(@kanso_focus_ring, 0.08);\n\
+@define-color kanso_thunar_hover_bg_backdrop    alpha(@kanso_focus_ring, 0.05);\n\
 @define-color kanso_thunar_highlight_alpha          rgba(0, 0, 0, 0.18);\n\
 @define-color kanso_thunar_highlight_alpha_backdrop rgba(0, 0, 0, 0.12);\n\
 \n\
@@ -5841,6 +5841,40 @@ mod tests {
             .contains("@define-color kanso_top_bevel          rgba(255, 255, 255, 0.78);"));
         assert!(light_tokens
             .contains("@define-color kanso_top_bevel_inactive rgba(255, 255, 255, 0.42);"));
+    }
+
+    #[test]
+    fn thunar_selection_stays_neutral_with_a_custom_accent() {
+        let accent = RgbaColor::from_hex_str("#ff0077").unwrap();
+        for (mode, stock) in [
+            (
+                ThemeMode::Dark,
+                include_str!("../../../../../configs/skel/.config/kanso/tokens-dark.css"),
+            ),
+            (
+                ThemeMode::Light,
+                include_str!("../../../../../configs/skel/.config/kanso/tokens-light.css"),
+            ),
+        ] {
+            let css = render_tokens_css(mode, 0.5, 0.4, 0.5, 0.6, accent);
+            assert_eq!(read_token_color(&css, "kanso_accent").unwrap(), accent);
+            let (r, g, b) = read_token_color(&css, "kanso_focus_ring")
+                .unwrap()
+                .to_rgb_u8();
+            assert_eq!((r, g), (g, b));
+            for role in [
+                "selected_bg",
+                "selected_hover_bg",
+                "selected_bg_backdrop",
+                "hover_bg",
+                "hover_bg_backdrop",
+            ] {
+                let prefix = format!("@define-color kanso_thunar_{role} ");
+                let line = css.lines().find(|s| s.starts_with(&prefix)).unwrap();
+                assert!(line.contains("alpha(@kanso_focus_ring, "), "{line}");
+                assert!(stock.lines().any(|s| s == line), "{line}");
+            }
+        }
     }
 
     #[test]

@@ -204,7 +204,10 @@ def main() -> None:
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(skel / folder, dst)
-    (config / "kanso/tokens.css").write_text('@import url("tokens-dark.css");\n', encoding="utf-8")
+    # A saturated accent exposes accidental use of the desktop color in the frame.
+    (config / "kanso/tokens.css").write_text(
+        '@import url("tokens-dark.css");\n@define-color kanso_accent #ff0077;\n', encoding="utf-8"
+    )
     (config / "gtk-3.0/gtk.css").write_text(
         '@import url("../kanso/tokens.css");\n@import url("../kanso/gtk-3.0.css");\n',
         encoding="utf-8",
@@ -336,6 +339,8 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                         r, g, b = fill
                         if min(r, b) <= g + 20:
                             return False
+                    elif len(set(fill)) != 1:
+                        return False
                 plain = pixel(middle, rows["SourceDir"])
                 if pixel(middle, rows["item_01.txt"]) == plain:
                     return False
@@ -403,6 +408,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                 fill = pixel(x2 - 5, blank + 4)
                 outside = pixel(x2 + 5, blank + 4)
                 return (len({border, fill, outside}) == 3
+                        and len(set(border)) == len(set(fill)) == 1
                         and all(pixel(x, y) == border for x in (x1, x2) for y in range(y1, y2 + 1))
                         and all(pixel(x, y) == border for y in (y1, y2) for x in range(x1, x2 + 1)))
 

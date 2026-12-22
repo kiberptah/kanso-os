@@ -2,7 +2,7 @@
 # kanso:optional
 pkgname=kanso-studio
 pkgver=0.1.0
-pkgrel=120
+pkgrel=121
 pkgdesc='Interactive Kanso design reference and GTK3 component gallery'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-studio-src.tar.gz')
-sha256sums=('65e761bff06498c623601d17f54939592e413c04911799c9784d9a2fdc7ef27e')
+sha256sums=('9897630c49d177b646741314ac28ac079814e82d605690d3f924f6e79afccc98')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"

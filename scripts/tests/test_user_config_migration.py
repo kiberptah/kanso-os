@@ -301,6 +301,37 @@ class TestUserConfigMigration(unittest.TestCase):
         migrate(self.config, self.state, False, True, SKEL_CONFIG)
         self.assertEqual((theme / "extruded.css").read_text(), extra)
 
+    def test_thunar_selection_migrates_only_generated_colors_once(self):
+        migrate = _load_migrate_module().run_thunar_selection_migration
+        theme = self.config / "kanso"
+        theme.mkdir()
+        custom = (
+            "@define-color kanso_accent #3db5bb;\n"
+            "@define-color kanso_thunar_selected_hover_bg rgba(61, 181, 187, 0.55);\n"
+            "@define-color kanso_thunar_selected_bg_backdrop rgba(5, 6, 7, 0.14);\n"
+        )
+        old = {}
+        for mode, selection, hover in (("dark", "0.22", "0.20"), ("light", "0.14", "0.08")):
+            path = theme / f"tokens-{mode}.css"
+            old[path] = (
+                custom
+                + f"@define-color kanso_thunar_selected_bg rgba(61, 181, 187, {selection});\n"
+                + f"@define-color kanso_thunar_hover_bg rgba(61, 181, 187, {hover});\n"
+            )
+            path.write_text(old[path])
+
+        migrate(self.config, self.state, True, True, SKEL_CONFIG)
+        self.assertEqual({path: path.read_text() for path in old}, old)
+        migrate(self.config, self.state, False, True, SKEL_CONFIG)
+        for path in old:
+            stock = (SKEL_CONFIG / "kanso" / path.name).read_text().splitlines(keepends=True)
+            expected = "".join(line for line in stock if line.startswith((
+                "@define-color kanso_thunar_selected_bg ", "@define-color kanso_thunar_hover_bg ")))
+            self.assertEqual(path.read_text(), custom + expected)
+            path.write_text(old[path])
+        migrate(self.config, self.state, False, True, SKEL_CONFIG)
+        self.assertEqual({path: path.read_text() for path in old}, old)
+
     def test_command_menus_keep_overrides_and_custom_shell_radius(self):
         migrate = _load_migrate_module().run_command_menu_migration
         target = self.config / "kanso"

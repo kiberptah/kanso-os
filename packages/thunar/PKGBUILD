@@ -168,7 +168,7 @@
 #     local executable. Kanso Launcher handles confirmation.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.77
+pkgrel=1.78
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -299,7 +299,7 @@ sha256sums=(
   'd79004e63b496c1d45ac65c4e4158385b1bf33ed5bf348a2ec3fb419db8374eb'
   '4826c2db5008ab25333164cd03a053b6ea975403f932bca8475742f615b85528'
   'd1f984130b22e12cb06328311b4803d4b53e096c4f8e2bb4b59cdb6719213a3d'
-  '624e3b42dee81d849620a57d3d3a42a52602421ae81796536aeea6cb25b3087d'
+  '43a9fd4a1bbcae7fe2b8b9e55cb052edbb6edc1c3fed267930bbbea607b65f76'
   '6dda0d27499405eeca80ea3ebaf3a1c5a1a0a70fe5e24f3ae4347278b86137d9'
   '89fa2d0449e96364f38349c3bce15e4b07f00f47423ddb4b6861cafcf3d2a78f'
 )

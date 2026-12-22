@@ -317,7 +317,7 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(p_dark["pixdecor"]["top_bevel_color"], "1.000 1.000 1.000 0.150")
             self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 1.000 1.000 0.067")
 
-    def test_gtk3_thunar_translucent_and_accent_highlight_rules(self) -> None:
+    def test_gtk3_thunar_translucent_highlight_rules(self) -> None:
         gtk3_css = (SKEL_DIR / ".config" / "kanso" / "gtk-3.0.css").read_text(encoding="utf-8")
         # Inner Thunar views & chrome must be transparent so Acrylic glass shows through
         for selector in (
@@ -819,8 +819,15 @@ Gtk.init([])
 win = Gtk.Window()
 ctx = win.get_style_context()
 ctx.add_class("thunar")
+layout = Gtk.Box()
+win.add(layout)
+sidebar = Gtk.Box()
+layout.add(sidebar)
+sidebar.get_style_context().add_class("shortcuts-pane")
+tree = Gtk.TreeView()
+sidebar.add(tree)
 tab = Gtk.Box()
-win.add(tab)
+layout.add(tab)
 face = tab.get_style_context()
 face.add_class("kanso-pane-tab")
 face.add_class("active")
@@ -828,12 +835,23 @@ close = Gtk.Button()
 close.get_style_context().add_class("kanso-pane-tab-close")
 tab.add(close)
 
-def check_tab():
+def check_thunar():
     fill = ctx.lookup_color("kanso_accent")[1]
     fg = ctx.lookup_color("kanso_accent_fg")[1]
     assert face.get_property("background-color", face.get_state()) == fill
     for control in (face, close.get_style_context()):
         assert control.get_color(control.get_state()) == fg
+    flags = Gtk.StateFlags
+    for state, role in (
+        (flags.SELECTED, "selected_bg"),
+        (flags.SELECTED | flags.PRELIGHT, "selected_hover_bg"),
+        (flags.SELECTED | flags.BACKDROP, "selected_bg_backdrop"),
+        (flags.PRELIGHT, "hover_bg"),
+        (flags.PRELIGHT | flags.BACKDROP, "hover_bg_backdrop"),
+    ):
+        ok, color = ctx.lookup_color("kanso_thunar_" + role)
+        assert ok and color.red == color.green == color.blue and 0 < color.alpha < 1, role
+        assert tree.get_style_context().get_property("background-color", state) == color, role
 
 g = Gio.Settings.new("org.gnome.desktop.interface")
 g.set_string("gtk-theme", "Kanso-a-dark")
@@ -847,7 +865,7 @@ def rgb(name):
 
 assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0xE4, 0xE4, 0xE7), rgb("accent_bg_color")
-check_tab()
+check_thunar()
 
 # Update Dark accent color -> flip Kanso-a-dark -> Kanso-b-dark (zero restart)
 dark_tok = pathlib.Path({str(home / ".config" / "kanso" / "tokens-dark.css")!r})
@@ -857,7 +875,7 @@ while Gtk.events_pending():
     Gtk.main_iteration()
 assert rgb("window_bg_color") == (28, 28, 28), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0x44, 0x99, 0xFF), rgb("accent_bg_color")
-check_tab()
+check_thunar()
 
 # Switch Dark -> Light -> Kanso-a (zero restart)
 g.set_string("gtk-theme", "Kanso-a")
@@ -865,7 +883,7 @@ while Gtk.events_pending():
     Gtk.main_iteration()
 assert rgb("window_bg_color") == (246, 246, 246), rgb("window_bg_color")
 assert rgb("accent_bg_color") == (0x3F, 0x3F, 0x46), rgb("accent_bg_color")
-check_tab()
+check_thunar()
 """
             proc = subprocess.run(
                 [sys.executable, "-c", code],

@@ -1,9 +1,12 @@
 --- a/thunar/thunar-application.c
 +++ b/thunar/thunar-application.c
-@@ -728,6 +728,8 @@
+@@ -728,6 +728,11 @@
                                     /* remove extra borders */
                                     ".preview-pane { border-left-width: 0px; border-right-width: 0px; border-bottom-width: 0px; }"
                                     ".standard-view { border-left-width: 0px; border-right-width: 0px; }"
++                                   /* Icons and Compact use Exo's rubberband style class. */
++                                   ".standard-view .rubberband { border-color: @kanso_focus_ring;"
++                                   " background-color: @kanso_thunar_selected_bg; }"
 +                                   /* Details paints one band across the tree and its selection gutter. */
 +                                   ".standard-view > treeview.view rubberband { background: none; border: none; }"
                                     /* make border thicker during DnD */
@@ -91,7 +94,7 @@
    /* Crossing into the gutter can be the last event before the pointer
     * stops. GTK need not send a motion to the scrolled window as well. */
    if (event->type == GDK_LEAVE_NOTIFY && event->any.window == gtk_widget_get_window (widget)
-@@ -877,6 +935,53 @@
+@@ -877,6 +935,57 @@
             && event->any.window == gtk_tree_view_get_bin_window (GTK_TREE_VIEW (widget)))
      details_view->hover_y = event->type == GDK_ENTER_NOTIFY ? event->crossing.y : event->motion.y;
 
@@ -102,7 +105,7 @@
 +
 +/* Paint once after the rows, empty background and gutter. GtkTreeView
 + * still owns selection, autoscroll and clearing the band on release or
-+ * Escape. Match the theme's accent outline and translucent fill. */
++ * Escape. Match the neutral Exo frame and translucent selection fill. */
 +static gboolean
 +thunar_details_view_draw_band (GtkWidget *widget,
 +                               cairo_t   *cr,
@@ -112,7 +115,7 @@
 +  GtkTreeView       *tree = GTK_TREE_VIEW (view->tree_view);
 +  GtkWidget         *child = GTK_WIDGET (tree);
 +  GtkStyleContext   *context;
-+  GdkRGBA            accent;
++  GdkRGBA            outline, fill;
 +  GtkAllocation      allocation;
 +  GdkRectangle       band;
 +  gint               top, margin;
@@ -131,21 +134,25 @@
 +  cairo_rectangle (cr, allocation.x, allocation.y + top, allocation.width + margin, allocation.height - top);
 +  cairo_clip (cr);
 +  context = gtk_widget_get_style_context (child);
-+  if (!gtk_style_context_lookup_color (context, "kanso_accent", &accent)
-+      && !gtk_style_context_lookup_color (context, "accent_color", &accent))
-+    gtk_style_context_get_color (context, gtk_style_context_get_state (context), &accent);
++  if (!gtk_style_context_lookup_color (context, "kanso_focus_ring", &outline))
++    gtk_style_context_get_color (context, gtk_style_context_get_state (context), &outline);
++  if (!gtk_style_context_lookup_color (context, "kanso_thunar_selected_bg", &fill))
++    {
++      fill = outline;
++      fill.alpha *= 0.2;
++    }
 +  gdk_cairo_rectangle (cr, &band);
-+  cairo_set_source_rgba (cr, accent.red, accent.green, accent.blue, accent.alpha * 0.2);
++  gdk_cairo_set_source_rgba (cr, &fill);
 +  cairo_fill (cr);
 +  cairo_rectangle (cr, band.x + 0.5, band.y + 0.5, band.width - 1, band.height - 1);
-+  gdk_cairo_set_source_rgba (cr, &accent);
++  gdk_cairo_set_source_rgba (cr, &outline);
 +  cairo_set_line_width (cr, 1);
 +  cairo_stroke (cr);
 +  cairo_restore (cr);
    return FALSE;
  }
 
-@@ -1057,6 +1162,7 @@
+@@ -1057,6 +1166,7 @@
          return FALSE;
 
        details_view->gutter_y = by;
@@ -153,7 +160,7 @@
 
        /* GTK only arms rubber banding over an unselected row. Modifier
         * presses preserve the old selection, so lift that row just for
-@@ -1145,7 +1251,7 @@
+@@ -1145,7 +1255,7 @@
    gtk_widget_set_has_tooltip (GTK_WIDGET (details_view->tree_view), TRUE);
    g_signal_connect (details_view->tree_view, "query-tooltip", G_CALLBACK (thunar_details_view_folder_tooltip), details_view);
    g_signal_connect (details_view->tree_view, "event-after", G_CALLBACK (thunar_details_view_folder_event_after), details_view);
@@ -162,7 +169,7 @@
    thunar_details_view_update_gutter (GTK_WIDGET (details_view->tree_view));
    g_signal_connect (details_view->tree_view, "style-updated",
                      G_CALLBACK (thunar_details_view_update_gutter), NULL);
-@@ -1154,6 +1260,7 @@
+@@ -1154,6 +1264,7 @@
                                                     | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
    g_signal_connect (details_view, "realize", G_CALLBACK (thunar_details_view_gutter_realized), NULL);
    g_signal_connect_after (details_view, "draw", G_CALLBACK (thunar_details_view_draw_gutter), NULL);
