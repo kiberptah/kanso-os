@@ -86,13 +86,17 @@ impl KansoPaths {
     }
 
     /// Shared with daemons that honor XDG_CONFIG_HOME. Keep --home isolated.
-    pub fn xdg_kanso_dir(&self) -> PathBuf {
+    pub fn xdg_config_dir(&self) -> PathBuf {
         if self.is_live_home() {
             if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-                return PathBuf::from(dir).join("kanso");
+                return PathBuf::from(dir);
             }
         }
-        self.kanso_dir()
+        self.config_dir()
+    }
+
+    pub fn xdg_kanso_dir(&self) -> PathBuf {
+        self.xdg_config_dir().join("kanso")
     }
 
     pub fn audio_routing_json(&self) -> PathBuf {

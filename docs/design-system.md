@@ -238,6 +238,10 @@ The controller owns the layer window, attached styling, input and motion.
   handler. Keep the panel closed until a new click or pointer entry.
 - **Hover** treats the trigger and panel as one area. Cancel pending timers
   on click or unmap. A pinned panel stays open across pointer movement.
+- **Directional controls** point toward the desktop when closed and back
+  toward the taskbar when open. The tray chevron opens upward on a bottom
+  bar, downward on a top bar, rightward on the left and leftward on the
+  right. It opens on click or when a tray icon is dragged over it.
 - **Motion** slides the intact panel perpendicular to the current taskbar
   edge. Use the [shared animator](../packages/sfwbar/extruded-surfaces.patch)
   for opening and closing. Release input on dismissal, keep the seam joined
@@ -248,7 +252,9 @@ All these panels use `kanso-extruded-flyout`. [Wayfire](../configs/skel/.config/
 excludes that role from overlay fades. Run `python3 scripts/lint.py --only ui`
 to check ownership, trigger bindings and compositor rules. The [isolated
 playback test](../scripts/tests/test_sfwbar_media.py) checks the slide frame,
-rapid reopening, reduced motion and click behavior.
+rapid reopening, reduced motion and click behavior. The [tray drawer
+test](../scripts/tests/test_sfwbar_tray_drawer.py) checks the rendered
+chevron and panel seam on all four edges.
 
 #### Floating command menus
 

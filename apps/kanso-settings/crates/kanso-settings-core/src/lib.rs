@@ -18,6 +18,7 @@ pub(crate) mod systemd_user;
 pub mod taskbar;
 pub mod time;
 pub mod tools;
+pub mod tray_icons;
 pub mod typography;
 pub mod updates;
 pub mod wallpaper;

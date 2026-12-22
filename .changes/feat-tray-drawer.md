@@ -1,0 +1,1 @@
+Keep background app icons in a tray drawer that opens toward the desktop on every taskbar edge. Drag icons to pin or hide them, or choose placement and attention indicators in Settings → Taskbar → Tray icons.

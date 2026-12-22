@@ -1,0 +1,1993 @@
+diff --git a/meson.build b/meson.build
+index a1815d6..e1ce7df 100644
+--- a/meson.build
++++ b/meson.build
+@@ -133,6 +133,7 @@ libsrc = [
+     'src/gui/taskbarshell.c',
+     'src/gui/toplevel.c',
+     'src/gui/tray.c',
++    'src/gui/trayicons.c',
+     'src/gui/trayitem.c',
+     'src/gui/trayorder.c',
+     'src/gui/traywidgetitem.c',
+diff --git a/src/gui/barflyout.c b/src/gui/barflyout.c
+index 6ee567e..39a2d68 100644
+--- a/src/gui/barflyout.c
++++ b/src/gui/barflyout.c
+@@ -11,7 +11,8 @@ struct _BarFlyout {
+   GtkWidget *window, *anchor, *pending, *host;
+   KansoExtrudeSeam seam;
+   guint opening, closing;
+-  gboolean pinned, inside;
++  gint start;
++  gboolean pinned, inside, keyboard;
+ };
+
+ static BarFlyout *active;
+@@ -113,7 +114,10 @@ void bar_flyout_close ( BarFlyout *f )
+   if(!f->anchor)
+     return;
+   css_set_active_source(f->anchor, CSS_ACTIVE_SRC_POPUP, FALSE);
++  gtk_widget_queue_draw(f->anchor);
+   f->anchor = NULL;
++  if(f->keyboard)
++    gtk_layer_set_keyboard_mode(GTK_WINDOW(f->window), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+   f->inside = f->pinned = FALSE;
+   active = NULL;
+   if(backdrop)
+@@ -180,6 +184,14 @@ static gboolean panel_crossing ( GtkWidget *widget, GdkEventCrossing *event,
+   return FALSE;
+ }
+
++static gboolean key_press ( GtkWidget *win, GdkEventKey *event, BarFlyout *f )
++{
++  if(event->keyval != GDK_KEY_Escape || !f->anchor)
++    return FALSE;
++  bar_flyout_close(f);
++  return TRUE;
++}
++
+ static void build ( BarFlyout *f )
+ {
+   GtkWidget *panel = f->build();
+@@ -190,7 +202,9 @@ static void build ( BarFlyout *f )
+     gtk_widget_set_visual(win, visual);
+   gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+   gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+-  gtk_window_set_accept_focus(GTK_WINDOW(win), FALSE);
++  gtk_window_set_accept_focus(GTK_WINDOW(win), f->keyboard);
++  if(f->keyboard)
++    g_signal_connect(win, "key-press-event", G_CALLBACK(key_press), f);
+   gtk_layer_init_for_window(GTK_WINDOW(win));
+   gtk_layer_set_namespace(GTK_WINDOW(win), "kanso-extruded-flyout");
+   gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
+@@ -237,6 +251,8 @@ static void position ( BarFlyout *f, GtkWidget *bar )
+   gint offset = gtk_layer_get_anchor(host, along) ? gtk_layer_get_margin(host, along) :
+       (screen - length)/2;
+   gint start = CLAMP(center - span/2, 0, MAX(0, length - span));
++  f->start = start;
++  g_object_set_data(G_OBJECT(win), "kanso-overflow-edge", GINT_TO_POINTER(edge + 1));
+   gtk_layer_set_monitor(win, monitor);
+   for(gint i=0; i<GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; i++)
+   {
+@@ -247,12 +263,13 @@ static void position ( BarFlyout *f, GtkWidget *bar )
+   bar_set_outline_gap(bar, f->window, start, start+span);
+ }
+
+-static void present ( BarFlyout *f, GtkWidget *button, gboolean pin, gboolean hover )
++static void present ( BarFlyout *f, GtkWidget *button, gboolean pin, gboolean hover,
++    gboolean drag )
+ {
+   GtkWidget *bar = gtk_widget_get_ancestor(button, BAR_TYPE);
+   if(!bar || !gtk_widget_get_mapped(button) || bar_is_busy(bar) ||
+       (!pin && bar_has_foreign_outline_gap(bar, f->window)) ||
+-      gtk_grab_get_current() || (hover && active && active->pinned))
++      (!drag && gtk_grab_get_current()) || (hover && active && active->pinned))
+     return;
+   if(active && (active != f || f->anchor != button))
+     bar_flyout_close(active);
+@@ -268,9 +285,12 @@ static void present ( BarFlyout *f, GtkWidget *button, gboolean pin, gboolean ho
+     }
+     f->anchor = button;
+     active = f;
++    gtk_widget_queue_draw(button);
+     position(f, bar);
+     css_set_active_source(button, CSS_ACTIVE_SRC_POPUP, TRUE);
+     gtk_widget_input_shape_combine_region(f->window, NULL);
++    if(f->keyboard && pin && !drag)
++      gtk_layer_set_keyboard_mode(GTK_WINDOW(f->window), GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
+     if(animations_enabled(f->window))
+       kanso_extrude_anim_open(f->window, f->seam, NULL, NULL);
+     else
+@@ -287,7 +307,7 @@ static void present ( BarFlyout *f, GtkWidget *button, gboolean pin, gboolean ho
+
+ void bar_flyout_notify ( BarFlyout *f, GtkWidget *button )
+ {
+-  present(f, button, FALSE, FALSE);
++  present(f, button, FALSE, FALSE, FALSE);
+ }
+
+ static gboolean hover_open ( gpointer data )
+@@ -297,7 +317,7 @@ static gboolean hover_open ( gpointer data )
+   f->opening = 0;
+   f->pending = NULL;
+   if(*f->hover && button)
+-    present(f, button, FALSE, TRUE);
++    present(f, button, FALSE, TRUE, FALSE);
+   return G_SOURCE_REMOVE;
+ }
+
+@@ -332,7 +352,7 @@ static void toggle ( GtkWidget *button, BarFlyout *f )
+   if(f->anchor == button && f->pinned)
+     bar_flyout_close(f);
+   else
+-    present(f, button, TRUE, FALSE);
++    present(f, button, TRUE, FALSE, FALSE);
+ }
+
+ static void unmapped ( GtkWidget *button, BarFlyout *f )
+@@ -360,3 +380,53 @@ void bar_flyout_bind ( BarFlyout *f, GtkWidget *button )
+   g_signal_connect(button, "unmap", G_CALLBACK(unmapped), f);
+   g_signal_connect(button, "destroy", G_CALLBACK(unmapped), f);
+ }
++
++GtkWidget *bar_flyout_panel ( BarFlyout *f, gboolean keyboard )
++{
++  if(!f->window)
++  {
++    f->keyboard = keyboard;
++    build(f);
++  }
++  return gtk_bin_get_child(GTK_BIN(f->window));
++}
++
++void bar_flyout_open ( BarFlyout *f, GtkWidget *button )
++{
++  /* A tray drag already owns the pointer grab. */
++  present(f, button, TRUE, FALSE, TRUE);
++}
++
++gboolean bar_flyout_offset ( BarFlyout *f, GtkWidget *button, gint *start )
++{
++  if(!f || !button || f->anchor != button)
++    return FALSE;
++  if(start)
++    *start = f->start;
++  return TRUE;
++}
++
++void bar_flyout_reposition ( BarFlyout *f )
++{
++  if(f->anchor && f->host)
++    position(f, f->host);
++}
++
++void bar_flyout_close_for_widget ( GtkWidget *widget )
++{
++  if(active && gtk_widget_get_toplevel(widget) == active->window)
++    bar_flyout_close(active);
++}
++
++/* Call after destroying the per-output trigger and detaching its items. */
++void bar_flyout_free ( BarFlyout *f )
++{
++  bar_flyout_close(f);
++  release_gap(f);
++  if(f->window)
++  {
++    kanso_extrude_anim_cancel(f->window);
++    gtk_widget_destroy(f->window);
++  }
++  g_free(f);
++}
+diff --git a/src/gui/barflyout.h b/src/gui/barflyout.h
+index 06e1693..2fce253 100644
+--- a/src/gui/barflyout.h
++++ b/src/gui/barflyout.h
+@@ -11,3 +11,10 @@ void bar_flyout_notify ( BarFlyout *flyout, GtkWidget *button );
+ void bar_flyout_close ( BarFlyout *flyout );
+ void bar_flyout_capture ( GtkWidget *target, guint button );
+ void bar_flyout_other_surface ( GtkWidget *bar, GtkWidget *owner );
++/* Per-output panels can populate their grid even while closed. */
++GtkWidget *bar_flyout_panel ( BarFlyout *flyout, gboolean keyboard );
++void bar_flyout_free ( BarFlyout *flyout );
++void bar_flyout_open ( BarFlyout *flyout, GtkWidget *button );
++void bar_flyout_close_for_widget ( GtkWidget *widget );
++gboolean bar_flyout_offset ( BarFlyout *flyout, GtkWidget *button, gint *start );
++void bar_flyout_reposition ( BarFlyout *flyout );
+diff --git a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+index 2e42aa9..9dccf1c 100644
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -113,6 +113,7 @@ static void flow_grid_destroy( GtkWidget *self )
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+
+   flow_grid_anim_stop(self);
++  flow_grid_set_drag_panel(self, NULL);
+   priv->drag_active = FALSE;
+   priv->drag_src = NULL;
+   priv->press_child = NULL;
+@@ -349,8 +350,11 @@ static void flow_grid_grid_alloc_cb ( GtkWidget *grid, GdkRectangle *alloc,
+       FlowGridAnimItem *item = val;
+       GtkAllocation c_alloc;
+
+-      if(gtk_widget_get_parent(item->child) != priv->grid ||
+-          !gtk_widget_get_visible(item->child))
++      GtkWidget *parent = gtk_widget_get_parent(item->child);
++      if(priv->drag_panel && parent != grid &&
++          (parent == priv->grid || parent == priv->drag_panel))
++        continue;
++      if(parent != grid || !gtk_widget_get_visible(item->child))
+       {
+         if(priv->top_child == item->child)
+           priv->top_child = NULL;
+@@ -389,6 +393,31 @@ static void flow_grid_init ( FlowGrid *self )
+   g_free(sig);
+ }
+
++/* A second grid can display items from the same ordered list. Animate
++ * only siblings of the grabbed item, keeping its surface until release. */
++void flow_grid_set_drag_panel ( GtkWidget *self, GtkWidget *grid )
++{
++  FlowGridPrivate *priv = flow_grid_get_instance_private(FLOW_GRID(self));
++
++  if(priv->drag_panel == grid)
++    return;
++  if(priv->drag_panel)
++  {
++    g_signal_handlers_disconnect_by_func(priv->drag_panel,
++        G_CALLBACK(flow_grid_grid_draw_cb), self);
++    g_signal_handlers_disconnect_by_func(priv->drag_panel,
++        G_CALLBACK(flow_grid_grid_alloc_cb), self);
++  }
++  g_set_weak_pointer(&priv->drag_panel, grid);
++  if(grid)
++  {
++    g_signal_connect_object(grid, "draw", G_CALLBACK(flow_grid_grid_draw_cb),
++        self, 0);
++    g_signal_connect_object(grid, "size-allocate", G_CALLBACK(flow_grid_grid_alloc_cb),
++        self, G_CONNECT_AFTER);
++  }
++}
++
+ void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target )
+ {
+   FlowGridPrivate *priv;
+@@ -603,6 +632,11 @@ gboolean flow_grid_update ( GtkWidget *self )
+         GtkWidget *cur_parent = gtk_widget_get_parent(child);
+         if(cur_parent && cur_parent != priv->grid)
+         {
++          /* Drawer spring coordinates have no meaning in the bar window. */
++          if(priv->top_child == child)
++            priv->top_child = NULL;
++          if(priv->anim_items)
++            g_hash_table_remove(priv->anim_items, child);
+           g_object_ref(child);
+           gtk_container_remove(GTK_CONTAINER(cur_parent), child);
+           if(priv->overflow_restore_cb)
+@@ -1096,6 +1130,8 @@ static gboolean flow_grid_anim_tick_cb ( GtkWidget *self,
+   }
+
+   gtk_widget_queue_draw(self);
++  if(priv->drag_panel)
++    gtk_widget_queue_draw(priv->drag_panel);
+
+   if(!moving)
+   {
+@@ -1198,7 +1234,7 @@ static gboolean flow_grid_event_coords ( GtkWidget *self, GdkEvent *ev,
+   GdkWindow *ev_win, *grid_win, *top_win, *w;
+   gdouble ex, ey, gx = 0.0, gy = 0.0;
+
+-  if(!ev || !gdk_event_get_coords(ev, &ex, &ey))
++  if(!self || !ev || !gdk_event_get_coords(ev, &ex, &ey))
+     return FALSE;
+
+   ev_win = ev->any.window;
+@@ -1294,7 +1330,7 @@ static gboolean flow_grid_drag_snapshot ( GtkWidget *self )
+     FlowGridDragSlot slot;
+
+     if(!flow_grid_child_is_visible(child) ||
+-        gtk_widget_get_parent(child) != priv->grid)
++        gtk_widget_get_parent(child) != gtk_widget_get_parent(priv->drag_src))
+       continue;
+     gtk_widget_get_allocation(child, &slot.alloc);
+     if(slot.alloc.width <= 0 || slot.alloc.height <= 0)
+@@ -1588,6 +1624,8 @@ static void flow_grid_drag_recompute_targets ( GtkWidget *self )
+
+   flow_grid_anim_ensure_tick(self);
+   gtk_widget_queue_draw(self);
++  if(priv->drag_panel)
++    gtk_widget_queue_draw(priv->drag_panel);
+ }
+
+ static GtkWidget *flow_grid_drag_visual_widget ( GtkWidget *press_src )
+@@ -1660,7 +1698,7 @@ static gboolean flow_grid_drag_start ( GtkWidget *self, gdouble gx, gdouble gy )
+   gtk_widget_unset_state_flags(vis, GTK_STATE_FLAG_ACTIVE);
+   gtk_widget_set_state_flags(vis, GTK_STATE_FLAG_PRELIGHT, FALSE);
+
+-  toplevel = gtk_widget_get_ancestor(priv->press_src, GTK_TYPE_WINDOW);
++  toplevel = gtk_widget_get_ancestor(self, GTK_TYPE_WINDOW);
+   if(toplevel)
+   {
+     if(IS_BAR(toplevel))
+@@ -1679,6 +1717,16 @@ static gboolean flow_grid_drag_start ( GtkWidget *self, gdouble gx, gdouble gy )
+   return TRUE;
+ }
+
++static FlowGridDrop flow_grid_drag_target ( GtkWidget *self,
++    FlowGridPrivate *priv, gboolean release )
++{
++  FlowGridClass *klass = FLOW_GRID_GET_CLASS(self);
++  if(!klass->drag_target || !priv->drag_panel)
++    return FLOW_GRID_DROP_LOCAL;
++  return klass->drag_target(self, priv->drag_src, priv->drag_cursor_x,
++      priv->drag_cursor_y, release);
++}
++
+ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+ {
+   FlowGridPrivate *priv;
+@@ -1687,6 +1735,7 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+   gdouble final_x = 0.0, final_y = 0.0;
+   gdouble drag_w = 0.0, drag_h = 0.0;
+   gboolean insert_after = FALSE, cursor_in_target = FALSE;
++  FlowGridDrop drop = FLOW_GRID_DROP_CANCEL;
+   gint n, target_idx, orig_idx;
+
+   g_return_if_fail(IS_FLOW_GRID(self));
+@@ -1702,6 +1751,9 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+   drag_src = priv->drag_src;
+   press_src = priv->press_src;
+   orig_idx = priv->drag_orig_idx;
++  if(commit)
++    drop = flow_grid_drag_target(self, priv, TRUE);
++  commit = drop == FLOW_GRID_DROP_LOCAL;
+
+   if(priv->drag_slots && priv->drag_slots->len >= 1 &&
+       orig_idx >= 0 && orig_idx < (gint)priv->drag_slots->len)
+@@ -1785,8 +1837,9 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+   }
+
+   if(ref_child && drag_src)
+-  {
+     flow_grid_children_order(self, ref_child, drag_src, insert_after);
++  if(ref_child || drop == FLOW_GRID_DROP_TRANSFER)
++  {
+     flow_grid_invalidate(self);
+     flow_grid_update(self);
+     g_signal_emit(self, flow_grid_signals[FLOW_GRID_SIGNAL_REORDER_END], 0);
+@@ -1808,7 +1861,12 @@ static void flow_grid_drag_cancel ( GtkWidget *self )
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+
+   if(priv->drag_active)
++  {
++    /* Losing the grabbed item can route the release to a neighbouring
++     * icon. Do not activate it as a side effect of cancelling the drag. */
++    priv->suppress_release = priv->drag_panel != NULL;
+     flow_grid_drag_finish(self, FALSE);
++  }
+   else
+   {
+     if(priv->press_child || priv->press_src)
+@@ -1830,6 +1888,7 @@ static gboolean flow_grid_drag_press_cb ( GtkWidget *src, GdkEventButton *ev,
+
+   if(ev->type != GDK_BUTTON_PRESS || ev->button != 1)
+     return FALSE;
++  priv->suppress_release = FALSE;
+   if(gtk_get_event_widget((GdkEvent *)ev) != src)
+     return FALSE;
+   if(priv->sort || priv->shared_dnd_target || priv->drag_active)
+@@ -1837,12 +1896,14 @@ static gboolean flow_grid_drag_press_cb ( GtkWidget *src, GdkEventButton *ev,
+
+   child = g_object_get_data(G_OBJECT(src), "flow-item-child");
+   if(!child || !flow_grid_child_is_visible(child) ||
+-      gtk_widget_get_parent(child) != priv->grid ||
++      (gtk_widget_get_parent(child) != priv->grid &&
++       (!priv->drag_panel || gtk_widget_get_parent(child) != priv->drag_panel)) ||
+       flow_grid_n_children(self) <
+         (guint)taskbar_drag_min_slot_count(priv->allow_single_drag))
+     return FALSE;
+
+-  if(!flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
++  if(!flow_grid_event_coords(gtk_widget_get_parent(child), (GdkEvent *)ev,
++        &gx, &gy))
+     return FALSE;
+
+   priv->press_child = child;
+@@ -1879,7 +1940,8 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+     return FALSE;
+   }
+
+-  if(!flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
++  if(!flow_grid_event_coords(gtk_widget_get_parent(priv->press_child),
++        (GdkEvent *)ev, &gx, &gy))
+     return FALSE;
+
+   priv->drag_cursor_x = gx;
+@@ -1898,10 +1960,10 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+           gtk_widget_get_parent(giter->data) == priv->grid)
+         grid_visible++;
+
+-    if(!flow_grid_motion_can_start_drag(grid_visible))
++    if(!priv->drag_panel && !flow_grid_motion_can_start_drag(grid_visible))
+       return FALSE;
+
+-    mode = flow_grid_peek_drag_mode(self);
++    mode = priv->drag_panel ? FLOW_GRID_DRAG_2D : flow_grid_peek_drag_mode(self);
+
+     if(mode == FLOW_GRID_DRAG_HORIZ)
+     {
+@@ -1922,6 +1984,7 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+
+     if(!flow_grid_drag_start(self, gx, gy))
+       return FALSE;
++    flow_grid_drag_target(self, priv, FALSE);
+     return TRUE;
+   }
+
+@@ -1933,6 +1996,7 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+     gtk_widget_set_state_flags(vis, GTK_STATE_FLAG_PRELIGHT, FALSE);
+   }
+   flow_grid_drag_recompute_targets(self);
++  flow_grid_drag_target(self, priv, FALSE);
+
+   return TRUE;
+ }
+@@ -1949,6 +2013,11 @@ static gboolean flow_grid_drag_release_cb ( GtkWidget *widget,
+
+   if(ev->button != 1)
+     return FALSE;
++  if(priv->suppress_release)
++  {
++    priv->suppress_release = FALSE;
++    return TRUE;
++  }
+
+   child = g_object_get_data(G_OBJECT(widget), "flow-item-child");
+   if(!child)
+@@ -1956,7 +2025,8 @@ static gboolean flow_grid_drag_release_cb ( GtkWidget *widget,
+
+   if(priv->drag_active && priv->drag_src == child)
+   {
+-    if(flow_grid_event_coords(self, (GdkEvent *)ev, &gx, &gy))
++    if(flow_grid_event_coords(gtk_widget_get_parent(child), (GdkEvent *)ev,
++          &gx, &gy))
+     {
+       priv->drag_cursor_x = gx;
+       priv->drag_cursor_y = gy;
+diff --git a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+index f9c6e6b..5b722d3 100644
+--- a/src/gui/flowgrid.h
++++ b/src/gui/flowgrid.h
+@@ -22,6 +22,12 @@ enum {
+   FLOW_GRID_AXIS_COLS,
+ };
+
++typedef enum {
++  FLOW_GRID_DROP_LOCAL,
++  FLOW_GRID_DROP_CANCEL,
++  FLOW_GRID_DROP_TRANSFER,
++} FlowGridDrop;
++
+ typedef struct _FlowGrid FlowGrid;
+ typedef struct _FlowGridClass FlowGridClass;
+
+@@ -35,6 +41,8 @@ struct _FlowGridClass
+   BaseWidgetClass parent_class;
+
+   gboolean limit;
++  FlowGridDrop (*drag_target)( GtkWidget *self, GtkWidget *child,
++      gdouble x, gdouble y, gboolean release );
+ };
+
+ typedef struct _FlowGridPrivate FlowGridPrivate;
+@@ -52,6 +60,7 @@ struct _FlowGridPrivate
+   GtkTargetEntry *dnd_target;
+   GtkWidget *parent;
+   GtkWidget *grid;
++  GtkWidget *drag_panel;
+   GtkWidget *drag_src;
+   gboolean drag_layout_pending;
+   gint64 drag_swap_time;
+@@ -61,6 +70,7 @@ struct _FlowGridPrivate
+   GtkWidget *press_src;
+   gdouble press_x, press_y;
+   gboolean drag_active;
++  gboolean suppress_release;
+   gint drag_orig_idx;
+   gint drag_target_idx;
+   gint drag_mode;
+@@ -111,6 +121,7 @@ GtkWidget *flow_grid_get_press_child ( GtkWidget *self );
+ gboolean flow_grid_promote_press_to_drag ( GtkWidget *self );
+ GtkWidget *flow_grid_get_parent ( GtkWidget *self );
+ void flow_grid_set_parent ( GtkWidget *self, GtkWidget *parent );
++void flow_grid_set_drag_panel ( GtkWidget *self, GtkWidget *grid );
+ void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target );
+ GtkTargetEntry  *flow_grid_get_dnd_target ( GtkWidget *self );
+ void flow_grid_children_order ( GtkWidget *self, GtkWidget *ref,
+diff --git a/src/gui/taskbar-overflow-math.h b/src/gui/taskbar-overflow-math.h
+index c8dd5d4..6f07d68 100644
+--- a/src/gui/taskbar-overflow-math.h
++++ b/src/gui/taskbar-overflow-math.h
+@@ -306,8 +306,8 @@ static inline void taskbar_overflow_compute_dual_plan (
+     app_spacing = 0;
+   if(tray_spacing < 0)
+     tray_spacing = 0;
+-  if(button_px < 1)
+-    button_px = 1;
++  /* The first spill can reuse an already reserved drawer. */
++  button_px = MAX(0, button_px);
+   if(avail_px < 0)
+     avail_px = 0;
+
+@@ -440,6 +440,33 @@ static inline void taskbar_overflow_compute_dual_plan (
+   }
+ }
+
++/* Budget the two triggers independently. The first pass keeps the existing
++ * pool priority. If both pools spill, reserve the chevron and let the same
++ * planner budget the app button as well. Neither depends on last frame. */
++static inline void taskbar_overflow_compute_split_plan (
++    const gint *apps, gint n_apps, gint spacing, gint tracks,
++    const gint *fixed, gint n_fixed, const gint *sni, gint n_sni,
++    gint tray_spacing, gint tray_tracks, gint hidden, gint avail, gint button,
++    TaskbarOverflowMode mode, TaskbarOverflowDualPlan *out )
++{
++  gint reserved = hidden ? button : 0;
++  gint first = hidden && (!n_apps || mode == TASKBAR_OVERFLOW_MODE_TRAY) ? 0 : button;
++  taskbar_overflow_compute_dual_plan(apps, n_apps, spacing, tracks, fixed,
++      n_fixed, sni, n_sni, tray_spacing, tray_tracks, avail - reserved,
++      first, mode, out);
++  if(out->overflow_apps && (hidden || out->overflow_tray) &&
++      reserved + first < 2 * button)
++  {
++    reserved = button;
++    taskbar_overflow_compute_dual_plan(apps, n_apps, spacing, tracks, fixed,
++        n_fixed, sni, n_sni, tray_spacing, tray_tracks, avail - reserved,
++        button, mode, out);
++  }
++  out->used_px += reserved;
++  out->overflow_tray += hidden;
++  out->show_button = out->overflow_apps > 0;
++}
++
+ /* Compute grid columns and rows for a section in the extruded overflow popover. */
+ static inline void taskbar_overflow_popover_grid_dims ( gint overflow_count,
+     gboolean vertical_bar, gboolean labels, gint *out_cols, gint *out_rows )
+diff --git a/src/gui/taskbaroverflow.c b/src/gui/taskbaroverflow.c
+index b98e417..a35723c 100644
+--- a/src/gui/taskbaroverflow.c
++++ b/src/gui/taskbaroverflow.c
+@@ -1,12 +1,12 @@
+ /* This entire file is licensed under GNU General Public License v3.0
+  *
+- * Kanso OS — Unified Bar Overflow Button & Smooth Extruded Popover for sfwbar.
++ * Kanso OS — Taskbar app overflow and hidden tray icons for sfwbar.
+  *
+  * Coordinates both SNI tray icons (apps with tray icons) and taskbar app
+  * buttons on each Bar while strictly keeping system widgets (Start,
+  * Workspaces, Audio, Language, Clock, Notifications, Show Desktop) on screen:
+  *   - TASKBAR_OVERFLOW_MODE_TRAY (default): moves SNI tray icons into the
+- *     '⋯' overflow popover first so taskbar apps stay on the bar (falling
++ *     tray drawer first so taskbar apps stay on the bar (falling
+  *     back to spilling apps only if monitor bounds still require it).
+  *   - TASKBAR_OVERFLOW_MODE_APPS: moves taskbar app icons into the '⋯'
+  *     overflow popover first so SNI tray icons stay on the bar (falling back
+@@ -41,6 +41,8 @@
+ #include "gui/taskbar-overflow-math.h"
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
++#include "gui/barflyout.h"
++#include "gui/trayicons.h"
+ #include "gui/tray.h"
+ #include "gui/trayitem.h"
+ #include "gui/winpreview.h"
+@@ -62,7 +64,10 @@ struct _TaskbarOverflow {
+   GtkWidget *win;         /* layer-shell popover (kanso-extruded-overflow) */
+   GtkWidget *box;         /* .kanso-extruded container (single GdkWindow) */
+   GtkWidget *tray_grid;   /* GtkGrid holding overflowed SNI TrayItems */
+-  GtkWidget *sep;         /* subtle divider when both tray & apps overflow */
++  GtkWidget *chevron;
++  BarFlyout *drawer;
++  gboolean attention, drop_target;
++  gint hidden_count;
+   GtkWidget *app_grid;    /* GtkGrid holding overflowed taskbar apps */
+   GtkWidget *backdrop;    /* transparent click-outside backdrop */
+
+@@ -146,7 +151,7 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       ".ov-hidden {\n"
+       "  -GtkWidget-visible: false;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn {\n"
++      "button.overflow-trigger {\n"
+       "  background-color: transparent;\n"
+       "  background-image: none;\n"
+       "  border: 1px solid transparent;\n"
+@@ -160,8 +165,8 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       "  color: @kanso_fg;\n"
+       "  transition: background-color 120ms ease-out, border-color 120ms ease-out;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn image,\n"
+-      "button#taskbar_overflow_btn image#taskbar_overflow_icon {\n"
++      "button.overflow-trigger image,\n"
++      "button.overflow-trigger image#taskbar_overflow_icon {\n"
+       "  min-width: 0px;\n"
+       "  min-height: 0px;\n"
+       "  padding: 0px;\n"
+@@ -169,55 +174,55 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       "  -GtkWidget-halign: center;\n"
+       "  -GtkWidget-valign: center;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-bottom:hover {\n"
++      "button.overflow-trigger.ov-edge-bottom:hover {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "  box-shadow: inset 0 -2px 0 @kanso_border_hi;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-top:hover {\n"
++      "button.overflow-trigger.ov-edge-top:hover {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "  box-shadow: inset 0 2px 0 @kanso_border_hi;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-left:hover {\n"
++      "button.overflow-trigger.ov-edge-left:hover {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "  box-shadow: inset 2px 0 0 @kanso_border_hi;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-right:hover {\n"
++      "button.overflow-trigger.ov-edge-right:hover {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "  box-shadow: inset -2px 0 0 @kanso_border_hi;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-bottom.active,\n"
+-      "button#taskbar_overflow_btn.ov-edge-bottom:active {\n"
++      "button.overflow-trigger.ov-edge-bottom.active,\n"
++      "button.overflow-trigger.ov-edge-bottom:active {\n"
+       "  background-color: @kanso_hover;\n"
+       "  border-color: @kanso_border;\n"
+       "  box-shadow: inset 0 -2px 0 @kanso_bar_indicator;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-top.active,\n"
+-      "button#taskbar_overflow_btn.ov-edge-top:active {\n"
++      "button.overflow-trigger.ov-edge-top.active,\n"
++      "button.overflow-trigger.ov-edge-top:active {\n"
+       "  background-color: @kanso_hover;\n"
+       "  border-color: @kanso_border;\n"
+       "  box-shadow: inset 0 2px 0 @kanso_bar_indicator;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-left.active,\n"
+-      "button#taskbar_overflow_btn.ov-edge-left:active {\n"
++      "button.overflow-trigger.ov-edge-left.active,\n"
++      "button.overflow-trigger.ov-edge-left:active {\n"
+       "  background-color: @kanso_hover;\n"
+       "  border-color: @kanso_border;\n"
+       "  box-shadow: inset 2px 0 0 @kanso_bar_indicator;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.ov-edge-right.active,\n"
+-      "button#taskbar_overflow_btn.ov-edge-right:active {\n"
++      "button.overflow-trigger.ov-edge-right.active,\n"
++      "button.overflow-trigger.ov-edge-right:active {\n"
+       "  background-color: @kanso_hover;\n"
+       "  border-color: @kanso_border;\n"
+       "  box-shadow: inset -2px 0 0 @kanso_bar_indicator;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.has-focused:not(.active):not(:hover) {\n"
++      "button.overflow-trigger.has-focused:not(.active):not(:hover) {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "}\n"
+-      "button#taskbar_overflow_btn.urgent {\n"
++      "button.overflow-trigger.urgent {\n"
+       "  background-color: @kanso_urgent_subtle;\n"
+       "  border-color: @kanso_urgent_edge;\n"
+       "}\n"
+@@ -242,21 +247,16 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       "  border-radius: 10px;\n"
+       "  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n"
+       "}\n"
+-      "grid#taskbar_overflow_tray_grid,\n"
++      "grid#tray_drawer_grid { padding: 8px; }\n"
+       "grid#taskbar_overflow_app_grid {\n"
+       "  background-color: transparent;\n"
+       "  background-image: none;\n"
+       "  border: none;\n"
+       "  box-shadow: none;\n"
+       "}\n"
+-      "separator#taskbar_overflow_sep {\n"
+-      "  background-color: @kanso_border;\n"
+-      "  min-height: 1px;\n"
+-      "  margin: 4px 2px;\n"
+-      "}\n"
+-      "window#taskbar_overflow button#tray_item,\n"
+-      "window#taskbar_overflow button#tray_active,\n"
+-      "window#taskbar_overflow button#tray_attention {\n"
++      "grid#tray_drawer_grid button#tray_item,\n"
++      "grid#tray_drawer_grid button#tray_active,\n"
++      "grid#tray_drawer_grid button#tray_attention {\n"
+       "  background-color: transparent;\n"
+       "  background-image: none;\n"
+       "  border: 1px solid transparent;\n"
+@@ -270,21 +270,21 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       "  -GtkWidget-vexpand: false;\n"
+       "  transition: background-color 120ms ease-out, border-color 120ms ease-out;\n"
+       "}\n"
+-      "window#taskbar_overflow button#tray_item:hover,\n"
+-      "window#taskbar_overflow button#tray_active:hover,\n"
+-      "window#taskbar_overflow button#tray_attention:hover {\n"
++      "grid#tray_drawer_grid button#tray_item:hover,\n"
++      "grid#tray_drawer_grid button#tray_active:hover,\n"
++      "grid#tray_drawer_grid button#tray_attention:hover {\n"
+       "  background-color: @kanso_subtle_hover;\n"
+       "  border-color: @kanso_subtle_border;\n"
+       "}\n"
+-      "window#taskbar_overflow button#tray_item:active,\n"
+-      "window#taskbar_overflow button#tray_active:active,\n"
+-      "window#taskbar_overflow button#tray_attention:active {\n"
++      "grid#tray_drawer_grid button#tray_item:active,\n"
++      "grid#tray_drawer_grid button#tray_active:active,\n"
++      "grid#tray_drawer_grid button#tray_attention:active {\n"
+       "  background-color: @kanso_pressed;\n"
+       "  border-color: @kanso_border;\n"
+       "}\n"
+-      "window#taskbar_overflow button#tray_item grid,\n"
+-      "window#taskbar_overflow button#tray_active grid,\n"
+-      "window#taskbar_overflow button#tray_attention grid {\n"
++      "grid#tray_drawer_grid button#tray_item grid,\n"
++      "grid#tray_drawer_grid button#tray_active grid,\n"
++      "grid#tray_drawer_grid button#tray_attention grid {\n"
+       "  -GtkWidget-halign: center;\n"
+       "  -GtkWidget-valign: center;\n"
+       "}\n"
+@@ -368,15 +368,162 @@ static void taskbar_overflow_set_scale_live ( GtkWidget *w, gpointer data )
+         data);
+ }
+
+-static void taskbar_overflow_update_btn_edge_classes ( TaskbarOverflow *ov,
++static void taskbar_overflow_update_btn_edge_classes ( GtkWidget *button,
+     gint edge )
+ {
+-  if(!ov || !ov->btn)
++  css_set_class(button, "ov-edge-bottom", edge == GTK_POS_BOTTOM);
++  css_set_class(button, "ov-edge-top", edge == GTK_POS_TOP);
++  css_set_class(button, "ov-edge-left", edge == GTK_POS_LEFT);
++  css_set_class(button, "ov-edge-right", edge == GTK_POS_RIGHT);
++}
++
++/* Each output has a distinct grid of live SNI widgets. Keep those widgets
++ * in their original FlowGrid model for ordering, actions and restoration. */
++static GtkWidget *drawer_grid_new ( void )
++{
++  GtkWidget *grid = gtk_grid_new();
++  gtk_widget_set_name(grid, "tray_drawer_grid");
++  gtk_grid_set_column_homogeneous(GTK_GRID(grid), TRUE);
++  gtk_grid_set_row_homogeneous(GTK_GRID(grid), TRUE);
++  gtk_grid_set_row_spacing(GTK_GRID(grid), 2);
++  gtk_grid_set_column_spacing(GTK_GRID(grid), 2);
++  return grid;
++}
++
++static void drawer_preferences_changed ( void )
++{
++  for(GList *it = overflow_instances; it; it = it->next)
++    taskbar_overflow_schedule_recompute(it->data);
++}
++
++static gboolean drawer_settings ( GtkWidget *button, GdkEventButton *event,
++    TaskbarOverflow *ov )
++{
++  if(event->button != 3 || event->type != GDK_BUTTON_PRESS)
++    return FALSE;
++  bar_flyout_close(ov->drawer);
++  g_autoptr(GError) error = NULL;
++  gchar *argv[] = { "kanso-settings", "--page", "taskbar#tray-icons", NULL };
++  if(!g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error))
++    g_warning("Cannot open tray settings: %s", error->message);
++  return TRUE;
++}
++
++static void drawer_dot ( GtkWidget *w, cairo_t *cr )
++{
++  GdkRGBA color;
++  GtkStyleContext *ctx = gtk_widget_get_style_context(w);
++  if(!gtk_style_context_lookup_color(ctx, "kanso_urgent", &color))
++    gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &color);
++  gdk_cairo_set_source_rgba(cr, &color);
++  cairo_arc(cr, gtk_widget_get_allocated_width(w) - 6, 6, 3, 0, 2 * G_PI);
++  cairo_fill(cr);
++}
++
++static gboolean drawer_item_draw ( GtkWidget *button, cairo_t *cr, gpointer data )
++{
++  if(gtk_widget_get_ancestor(button, TRAY_TYPE))
++    return FALSE;
++  GtkStyleContext *ctx = gtk_widget_get_style_context(button);
++  if(gtk_style_context_has_class(ctx, "attention"))
++    drawer_dot(button, cr);
++  if(gtk_widget_has_visible_focus(button))
++  {
++    GdkRGBA color;
++    if(gtk_style_context_lookup_color(ctx, "kanso_focus_ring", &color))
++    {
++      gdk_cairo_set_source_rgba(cr, &color);
++      cairo_set_line_width(cr, 2);
++      cairo_rectangle(cr, 2, 2, gtk_widget_get_allocated_width(button)-4,
++          gtk_widget_get_allocated_height(button)-4);
++      cairo_stroke(cr);
++    }
++  }
++  return FALSE;
++}
++
++static gboolean drawer_draw ( GtkWidget *button, cairo_t *cr, TaskbarOverflow *ov )
++{
++  GtkStyleContext *ctx = gtk_widget_get_style_context(button);
++  GdkRGBA color;
++  gboolean open = bar_flyout_offset(ov->drawer, button, NULL);
++  gint w = gtk_widget_get_allocated_width(button);
++  gint h = gtk_widget_get_allocated_height(button);
++  gdouble r = CLAMP(MIN(w, h) * 0.20, 4.0, 11.0);
++  /* Start with an upward chevron. Rotate toward the desktop in the
++   * closed state, back toward the host edge when the panel is open. */
++  gdouble angle = ov->edge == GTK_POS_LEFT ? G_PI_2 :
++      ov->edge == GTK_POS_RIGHT ? -G_PI_2 : ov->edge == GTK_POS_TOP ? G_PI : 0;
++  gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &color);
++  cairo_save(cr);
++  cairo_translate(cr, w * 0.5, h * 0.5);
++  cairo_rotate(cr, angle + (open ? G_PI : 0));
++  gdk_cairo_set_source_rgba(cr, &color);
++  cairo_set_line_width(cr, CLAMP(r * 0.30, 1.6, 3.0));
++  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++  cairo_move_to(cr, -r, r * 0.5);
++  cairo_line_to(cr, 0, -r * 0.5);
++  cairo_line_to(cr, r, r * 0.5);
++  cairo_stroke(cr);
++  cairo_restore(cr);
++  if(ov->attention && !open)
++    drawer_dot(button, cr);
++  return FALSE;
++}
++
++static void drawer_update ( TaskbarOverflow *ov )
++{
++  gboolean visible = ov->overflow_tray_count > 0 || ov->drop_target;
++  css_set_class(ov->chevron, "ov-hidden", !visible);
++  gtk_widget_set_visible(ov->chevron, visible);
++  if(!visible)
++    return;
++  g_autofree gchar *tip = g_strdup_printf("Hidden tray icons (%d)%s",
++      ov->overflow_tray_count, ov->attention ? " · Needs attention" : "");
++  gtk_widget_set_tooltip_text(ov->chevron, tip);
++  atk_object_set_name(gtk_widget_get_accessible(ov->chevron), tip);
++  gtk_widget_queue_draw(ov->chevron);
++}
++
++static void drawer_drag_begin ( GtkWidget *tray, GtkWidget *child, TaskbarOverflow *ov )
++{
++  if(ov->overflow_tray_count || !IS_TRAY_ITEM(child) || !tray_item_get_order_key(child) ||
++      tray_icons_fixed(tray_item_get_order_key(child)) ||
++      ov->last_avail_px - ov->plan.used_px < ov->last_btn_span + 2 + ov->last_layout_spacing)
+     return;
+-  css_set_class(ov->btn, "ov-edge-bottom", edge == GTK_POS_BOTTOM);
+-  css_set_class(ov->btn, "ov-edge-top", edge == GTK_POS_TOP);
+-  css_set_class(ov->btn, "ov-edge-left", edge == GTK_POS_LEFT);
+-  css_set_class(ov->btn, "ov-edge-right", edge == GTK_POS_RIGHT);
++  ov->drop_target = TRUE;
++  gtk_widget_set_size_request(ov->tray_grid, 48, 48);
++  css_set_class(ov->tray_grid, "ov-hidden", FALSE);
++  gtk_widget_show(ov->tray_grid);
++  drawer_update(ov);
++}
++
++static void drawer_drag_finish ( GtkWidget *tray, TaskbarOverflow *ov )
++{
++  if(ov->drop_target)
++  {
++    ov->drop_target = FALSE;
++    gtk_widget_set_size_request(ov->tray_grid, -1, -1);
++  }
++  taskbar_overflow_schedule_recompute(ov);
++}
++
++static void drawer_init ( TaskbarOverflow *ov )
++{
++  static const gboolean hover = FALSE;
++  tray_icons_watch(drawer_preferences_changed);
++  ov->drawer = bar_flyout_new(drawer_grid_new, &hover);
++  ov->tray_grid = bar_flyout_panel(ov->drawer, TRUE);
++  ov->chevron = g_object_ref_sink(gtk_button_new());
++  gtk_widget_set_name(ov->chevron, "tray_drawer_btn");
++  gtk_widget_set_no_show_all(ov->chevron, TRUE);
++  gtk_widget_set_focus_on_click(ov->chevron, FALSE);
++  css_set_class(ov->chevron, "ov-hidden", TRUE);
++  css_set_class(ov->chevron, "overflow-trigger", TRUE);
++  g_signal_connect_after(ov->chevron, "draw", G_CALLBACK(drawer_draw), ov);
++  g_signal_connect(ov->chevron, "button-press-event", G_CALLBACK(drawer_settings), ov);
++  bar_flyout_bind(ov->drawer, ov->chevron);
+ }
+
+ static gboolean taskbar_overflow_icon_draw_cb ( GtkWidget *icon,
+@@ -462,6 +609,9 @@ static void taskbar_overflow_sync_btn_metrics ( TaskbarOverflow *ov,
+     want_h = -1;
+   }
+
++  gtk_widget_set_hexpand(ov->chevron, vertical);
++  gtk_widget_set_vexpand(ov->chevron, !vertical);
++  gtk_widget_set_size_request(ov->chevron, want_w, want_h);
+   ov->last_btn_span = btn_span;
+   ov->last_btn_icon_px = icon_px;
+   {
+@@ -612,6 +762,7 @@ static gboolean taskbar_overflow_ensure_button_attached ( TaskbarOverflow *ov )
+
+   if(ov->host_grid && ov->host_grid != parent_grid)
+   {
++    grid_remove_aux(ov->host_grid, ov->chevron);
+     grid_remove_aux(ov->host_grid, ov->btn);
+     g_object_remove_weak_pointer(G_OBJECT(ov->host_grid),
+         (gpointer *)&ov->host_grid);
+@@ -636,11 +787,14 @@ static gboolean taskbar_overflow_ensure_button_attached ( TaskbarOverflow *ov )
+   }
+   else if(ov->tray && (link = g_list_find(children, ov->tray)))
+   {
++    while(link->prev && (link->prev->data == ov->btn || link->prev->data == ov->chevron))
++      link = link->prev;
+     anchor = link->prev ? GTK_WIDGET(link->prev->data) : ov->tray;
+   }
+   g_list_free(children);
+
+-  if(!anchor || !grid_insert_after(parent_grid, anchor, ov->btn))
++  if(!anchor || !grid_insert_after(parent_grid, anchor, ov->btn) ||
++      !grid_insert_after(parent_grid, ov->btn, ov->chevron))
+     return FALSE;
+
+   if(ov->host_grid != parent_grid)
+@@ -785,7 +939,7 @@ static gint taskbar_overflow_compute_avail_px ( TaskbarOverflow *ov,
+     GtkWidget *sib = GTK_WIDGET(iter->data);
+     gint s_min = 0, s_nat = 0, take;
+
+-    if(sib == ov->shell || sib == ov->tray || sib == ov->btn ||
++    if(sib == ov->shell || sib == ov->tray || sib == ov->btn || sib == ov->chevron ||
+         !gtk_widget_get_visible(sib))
+       continue;
+
+@@ -1001,7 +1155,8 @@ static gboolean taskbar_overflow_compute_bar_plan ( TaskbarOverflow *ov,
+   dir = bar_get_edge(bar);
+   vertical = (dir == GTK_POS_LEFT || dir == GTK_POS_RIGHT);
+   ov->edge = dir;
+-  taskbar_overflow_update_btn_edge_classes(ov, dir);
++  taskbar_overflow_update_btn_edge_classes(ov->btn, dir);
++  taskbar_overflow_update_btn_edge_classes(ov->chevron, dir);
+
+   bar_thick = (live_thickness > 0) ?
+       live_thickness : bar_get_target_thickness_px(bar);
+@@ -1035,6 +1190,7 @@ static gboolean taskbar_overflow_compute_bar_plan ( TaskbarOverflow *ov,
+     n_apps = (gint)g_list_length(shell_items);
+   }
+
++  ov->hidden_count = 0;
+   if(ov->tray && tray_in_layout)
+   {
+     if(override_tray_items)
+@@ -1050,10 +1206,12 @@ static gboolean taskbar_overflow_compute_bar_plan ( TaskbarOverflow *ov,
+     tray_spacing = taskbar_overflow_grid_spacing(ov->tray, vertical);
+     for(iter = tray_items; iter; iter = g_list_next(iter))
+     {
+-      if(IS_TRAY_ITEM(iter->data))
+-        n_sni++;
+-      else
++      if(!IS_TRAY_ITEM(iter->data) || tray_icons_fixed(tray_item_get_order_key(iter->data)))
+         n_fixed_tray++;
++      else if(tray_icons_hidden(tray_item_get_order_key(iter->data)))
++        ov->hidden_count++;
++      else
++        n_sni++;
+     }
+   }
+
+@@ -1073,9 +1231,9 @@ static gboolean taskbar_overflow_compute_bar_plan ( TaskbarOverflow *ov,
+   for(iter = tray_items; iter; iter = g_list_next(iter))
+   {
+     GtkWidget *w = GTK_WIDGET(iter->data);
+-    if(IS_TRAY_ITEM(w))
++    if(IS_TRAY_ITEM(w) && !tray_icons_fixed(tray_item_get_order_key(w)))
+     {
+-      if(is < n_sni)
++      if(!tray_icons_hidden(tray_item_get_order_key(w)) && is < n_sni)
+         sni_sizes[is++] = taskbar_overflow_measure_sni_span(ov, w, vertical,
+             bar_thick);
+     }
+@@ -1088,11 +1246,11 @@ static gboolean taskbar_overflow_compute_bar_plan ( TaskbarOverflow *ov,
+       taskbar_overflow_css_axis_margin(ov->btn, vertical) +
+       ov->last_layout_spacing;
+
+-  taskbar_overflow_compute_dual_plan(
++  taskbar_overflow_compute_split_plan(
+       app_sizes, n_apps, app_spacing, app_tracks,
+       fixed_tray_sizes, n_fixed_tray,
+       sni_sizes, n_sni, tray_spacing, tray_tracks,
+-      avail_px, btn_span, (TaskbarOverflowMode)mode, &ov->plan);
++      ov->hidden_count, avail_px, btn_span, (TaskbarOverflowMode)mode, &ov->plan);
+
+   g_free(app_sizes);
+   g_free(sni_sizes);
+@@ -1277,22 +1435,6 @@ static void taskbar_overflow_ensure_windows ( TaskbarOverflow *ov )
+   gtk_widget_set_name(ov->box, "taskbar_overflow_box");
+   gtk_container_add(GTK_CONTAINER(ov->win), ov->box);
+
+-  ov->tray_grid = gtk_grid_new();
+-  gtk_widget_set_name(ov->tray_grid, "taskbar_overflow_tray_grid");
+-  gtk_widget_set_no_show_all(ov->tray_grid, TRUE);
+-  css_set_class(ov->tray_grid, "ov-hidden", TRUE);
+-  gtk_grid_set_row_spacing(GTK_GRID(ov->tray_grid), 2);
+-  gtk_grid_set_column_spacing(GTK_GRID(ov->tray_grid), 2);
+-  gtk_grid_set_column_homogeneous(GTK_GRID(ov->tray_grid), TRUE);
+-  gtk_grid_set_row_homogeneous(GTK_GRID(ov->tray_grid), TRUE);
+-  gtk_box_pack_start(GTK_BOX(ov->box), ov->tray_grid, FALSE, FALSE, 0);
+-
+-  ov->sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+-  gtk_widget_set_name(ov->sep, "taskbar_overflow_sep");
+-  gtk_widget_set_no_show_all(ov->sep, TRUE);
+-  css_set_class(ov->sep, "ov-hidden", TRUE);
+-  gtk_box_pack_start(GTK_BOX(ov->box), ov->sep, FALSE, FALSE, 0);
+-
+   ov->app_grid = gtk_grid_new();
+   gtk_widget_set_name(ov->app_grid, "taskbar_overflow_app_grid");
+   gtk_widget_set_no_show_all(ov->app_grid, TRUE);
+@@ -1805,7 +1947,7 @@ static void taskbar_overflow_toggle ( TaskbarOverflow *ov )
+   GList *iter;
+
+   if(!ov || !ov->bar ||
+-      (ov->overflow_tray_count + ov->overflow_apps_count) <= 0)
++      ov->overflow_apps_count <= 0)
+     return;
+
+   if(ov->open)
+@@ -1951,6 +2093,8 @@ static gboolean taskbar_overflow_sync_section_grid ( TaskbarOverflow *ov,
+
+   taskbar_overflow_popover_grid_dims(count, vertical, !is_tray && labels,
+       &cols, &rows);
++  if(is_tray)
++    cols = MIN(count, 4);
+   if(cols < 1)
+     cols = 1;
+
+@@ -1965,6 +2109,9 @@ static gboolean taskbar_overflow_sync_section_grid ( TaskbarOverflow *ov,
+     if(btn)
+     {
+       GtkStyleContext *bctx = gtk_widget_get_style_context(btn);
++      if(is_tray && !g_signal_handler_find(btn, G_SIGNAL_MATCH_FUNC,
++            0, 0, NULL, G_CALLBACK(drawer_item_draw), NULL))
++        g_signal_connect_after(btn, "draw", G_CALLBACK(drawer_item_draw), NULL);
+       if(gtk_style_context_has_class(bctx, "urgent") ||
+           gtk_style_context_has_class(bctx, "attention"))
+         *out_urgent = TRUE;
+@@ -2042,22 +2189,16 @@ static void taskbar_overflow_refresh_trigger_and_popover ( TaskbarOverflow *ov,
+     gboolean layout_changed )
+ {
+   gint total;
+-  gboolean any_urgent = FALSE, any_focused = FALSE, show_sep;
++  gboolean any_urgent = FALSE, any_focused = FALSE;
+   GList *children, *iter;
+
+   if(!ov)
+     return;
+
+-  total = ov->overflow_tray_count + ov->overflow_apps_count;
++  total = ov->overflow_apps_count;
+
+   if(total <= 0)
+   {
+-    if(ov->sep)
+-    {
+-      css_set_class(ov->sep, "ov-hidden", TRUE);
+-      if(gtk_widget_get_visible(ov->sep))
+-        gtk_widget_hide(ov->sep);
+-    }
+     if(ov->btn)
+     {
+       css_set_class(ov->btn, "ov-hidden", TRUE);
+@@ -2072,23 +2213,6 @@ static void taskbar_overflow_refresh_trigger_and_popover ( TaskbarOverflow *ov,
+     return;
+   }
+
+-  /* Aggregate urgent/attention/focused state across both popover grids. */
+-  if(ov->tray_grid)
+-  {
+-    children = gtk_container_get_children(GTK_CONTAINER(ov->tray_grid));
+-    for(iter = children; iter; iter = g_list_next(iter))
+-    {
+-      GtkWidget *btn = taskbar_overflow_child_button(GTK_WIDGET(iter->data));
+-      if(btn)
+-      {
+-        GtkStyleContext *bctx = gtk_widget_get_style_context(btn);
+-        if(gtk_style_context_has_class(bctx, "urgent") ||
+-            gtk_style_context_has_class(bctx, "attention"))
+-          any_urgent = TRUE;
+-      }
+-    }
+-    g_list_free(children);
+-  }
+   if(ov->app_grid)
+   {
+     children = gtk_container_get_children(GTK_CONTAINER(ov->app_grid));
+@@ -2108,34 +2232,10 @@ static void taskbar_overflow_refresh_trigger_and_popover ( TaskbarOverflow *ov,
+     g_list_free(children);
+   }
+
+-  show_sep = (ov->overflow_tray_count > 0 && ov->overflow_apps_count > 0);
+-  if(ov->sep)
+-  {
+-    css_set_class(ov->sep, "ov-hidden", !show_sep);
+-    if(show_sep && !gtk_widget_get_visible(ov->sep))
+-    {
+-      gtk_widget_show(ov->sep);
+-      layout_changed = TRUE;
+-    }
+-    else if(!show_sep && gtk_widget_get_visible(ov->sep))
+-    {
+-      gtk_widget_hide(ov->sep);
+-      layout_changed = TRUE;
+-    }
+-  }
+-
+   taskbar_overflow_ensure_button_attached(ov);
+   if(ov->btn)
+   {
+-    const gchar *fmt;
+-    gchar *tip;
+-    if(ov->overflow_tray_count > 0 && ov->overflow_apps_count == 0)
+-      fmt = "Hidden tray icons (%d)";
+-    else if(ov->overflow_apps_count > 0 && ov->overflow_tray_count == 0)
+-      fmt = "More apps (%d)";
+-    else
+-      fmt = "Hidden items (%d)";
+-    tip = g_strdup_printf(fmt, total);
++    gchar *tip = g_strdup_printf("More apps (%d)", total);
+     css_set_class(ov->btn, "ov-hidden", FALSE);
+     css_set_class(ov->btn, "urgent", any_urgent);
+     css_set_class(ov->btn, "has-focused", any_focused);
+@@ -2196,18 +2296,22 @@ static void taskbar_overflow_grid_prepare_cb ( GtkWidget *grid_widget,
+
+   if(is_tray)
+   {
+-    gint sni_idx = 0;
+-    if(ov->plan.overflow_tray <= 0)
+-      return;
+-    /* Tuck the leading SNI tray icons (closest to '⋯') into overflow;
+-     * NEVER overflow adopted system widgets (Audio, Language). */
+-    for(iter = active_items; iter; iter = g_list_next(iter))
++    /* Preserve the user's order and keep explicit/automatic choices
++     * separate from leading icons temporarily displaced by pressure. */
++    gint spill = ov->plan.overflow_tray - ov->hidden_count;
++    for(iter = active_items; iter; iter = iter->next)
+     {
+-      if(IS_TRAY_ITEM(iter->data))
++      if(!IS_TRAY_ITEM(iter->data))
++        continue;
++      const gchar *key = tray_item_get_order_key(iter->data);
++      if(tray_icons_fixed(key))
++        continue;
++      if(tray_icons_hidden(key))
++        g_hash_table_add(overflow_set, iter->data);
++      else if(spill > 0)
+       {
+-        if(sni_idx < ov->plan.overflow_tray)
+-          g_hash_table_add(overflow_set, iter->data);
+-        sni_idx++;
++        g_hash_table_add(overflow_set, iter->data);
++        spill--;
+       }
+     }
+   }
+@@ -2229,7 +2333,7 @@ static void taskbar_overflow_grid_sync_cb ( GtkWidget *grid_widget,
+ {
+   TaskbarOverflow *ov = data;
+   gboolean is_tray, vertical, labels = FALSE, changed = FALSE;
+-  gboolean dummy_urgent = FALSE, dummy_focused = FALSE;
++  gboolean urgent = FALSE, focused = FALSE;
+   gint count, bar_thick, icon_px, tile_px;
+   BarResizeMetrics m;
+
+@@ -2244,10 +2348,10 @@ static void taskbar_overflow_grid_sync_cb ( GtkWidget *grid_widget,
+   else
+     ov->overflow_apps_count = count;
+
+-  if(count > 0)
++  if(!is_tray && count > 0)
+     taskbar_overflow_ensure_windows(ov);
+
+-  if(ov->win)
++  if(is_tray || ov->win)
+   {
+     vertical = (ov->edge == GTK_POS_LEFT || ov->edge == GTK_POS_RIGHT);
+     if(ov->shell)
+@@ -2272,7 +2376,7 @@ static void taskbar_overflow_grid_sync_cb ( GtkWidget *grid_widget,
+       tile_px = taskbar_overflow_popover_tile_px(m.icon_px);
+       if(taskbar_overflow_sync_section_grid(ov, ov->app_grid, overflow_items,
+             FALSE, vertical, labels, tile_px, icon_px,
+-            &dummy_urgent, &dummy_focused))
++            &urgent, &focused))
+         changed = TRUE;
+       if(changed && count > 0)
+         css_widget_cascade(ov->app_grid, NULL);
+@@ -2283,10 +2387,20 @@ static void taskbar_overflow_grid_sync_cb ( GtkWidget *grid_widget,
+       tile_px = taskbar_overflow_popover_tray_tile_px(m.tray_icon_px);
+       if(taskbar_overflow_sync_section_grid(ov, ov->tray_grid, overflow_items,
+             TRUE, vertical, FALSE, tile_px, icon_px,
+-            &dummy_urgent, &dummy_focused))
++            &urgent, &focused))
+         changed = TRUE;
++      ov->attention = urgent && tray_icons_attention();
++      if(ov->drop_target && !count)
++      {
++        css_set_class(ov->tray_grid, "ov-hidden", FALSE);
++        gtk_widget_show(ov->tray_grid);
++      }
++      drawer_update(ov);
+       if(changed && count > 0)
++      {
+         css_widget_cascade(ov->tray_grid, NULL);
++        bar_flyout_reposition(ov->drawer);
++      }
+     }
+   }
+
+@@ -2383,9 +2497,11 @@ TaskbarOverflow *taskbar_overflow_new ( GtkWidget *bar )
+   ov->applied_gap_start = -1;
+   ov->applied_gap_end = -1;
+
++  drawer_init(ov);
+   ov->btn = gtk_button_new();
+   g_object_ref_sink(ov->btn);
+   gtk_widget_set_name(ov->btn, "taskbar_overflow_btn");
++  css_set_class(ov->btn, "overflow-trigger", TRUE);
+   gtk_widget_set_no_show_all(ov->btn, TRUE);
+   css_set_class(ov->btn, "ov-hidden", TRUE);
+   gtk_widget_set_focus_on_click(ov->btn, FALSE);
+@@ -2393,7 +2509,7 @@ TaskbarOverflow *taskbar_overflow_new ( GtkWidget *bar )
+   gtk_widget_set_valign(ov->btn, GTK_ALIGN_FILL);
+   gtk_widget_add_events(ov->btn, GDK_BUTTON_PRESS_MASK |
+       GDK_BUTTON_RELEASE_MASK | GDK_ENTER_NOTIFY_MASK);
+-  atk_object_set_name(gtk_widget_get_accessible(ov->btn), "Hidden tray icons");
++  atk_object_set_name(gtk_widget_get_accessible(ov->btn), "More apps");
+
+   ov->btn_icon = gtk_image_new();
+   gtk_widget_set_name(ov->btn_icon, "taskbar_overflow_icon");
+@@ -2447,10 +2563,15 @@ void taskbar_overflow_bind_tray ( TaskbarOverflow *ov, GtkWidget *tray )
+     return;
+   if(ov->tray)
+   {
++    tray_bind_drawer_drag(ov->tray, NULL, NULL, NULL);
++    g_signal_handlers_disconnect_by_data(ov->tray, ov);
+     flow_grid_set_overflow_handler(ov->tray, NULL, NULL, NULL, NULL, NULL);
+     g_object_remove_weak_pointer(G_OBJECT(ov->tray), (gpointer *)&ov->tray);
+   }
+   ov->tray = tray;
++  g_signal_connect(tray, "reorder-begin", G_CALLBACK(drawer_drag_begin), ov);
++  g_signal_connect(tray, "reorder-finish", G_CALLBACK(drawer_drag_finish), ov);
++  tray_bind_drawer_drag(tray, ov->chevron, ov->tray_grid, ov->drawer);
+   g_object_add_weak_pointer(G_OBJECT(tray), (gpointer *)&ov->tray);
+   flow_grid_set_overflow_handler(tray,
+       taskbar_overflow_grid_prepare_cb,
+@@ -2499,6 +2620,8 @@ void taskbar_overflow_destroy ( TaskbarOverflow *ov )
+   }
+   if(ov->tray)
+   {
++    tray_bind_drawer_drag(ov->tray, NULL, NULL, NULL);
++    g_signal_handlers_disconnect_by_data(ov->tray, ov);
+     flow_grid_set_overflow_handler(ov->tray, NULL, NULL, NULL, NULL, NULL);
+     g_object_remove_weak_pointer(G_OBJECT(ov->tray), (gpointer *)&ov->tray);
+     ov->tray = NULL;
+@@ -2511,7 +2634,11 @@ void taskbar_overflow_destroy ( TaskbarOverflow *ov )
+   g_clear_pointer(&ov->backdrop, gtk_widget_destroy);
+   ov->box = NULL;
+   ov->tray_grid = NULL;
+-  ov->sep = NULL;
++  if(ov->host_grid)
++    grid_remove_aux(ov->host_grid, ov->chevron);
++  gtk_widget_destroy(ov->chevron);
++  g_object_unref(ov->chevron);
++  bar_flyout_free(ov->drawer);
+   ov->app_grid = NULL;
+
+   if(ov->btn)
+diff --git a/src/gui/tray.c b/src/gui/tray.c
+index 5907552..794c9ac 100644
+--- a/src/gui/tray.c
++++ b/src/gui/tray.c
+@@ -9,6 +9,7 @@
+ #include "gui/taskbaroverflow.h"
+ #include "gui/tray.h"
+ #include "gui/trayitem.h"
++#include "gui/trayicons.h"
+ #include "gui/trayorder.h"
+ #include "gui/traywidgetitem.h"
+
+@@ -245,6 +246,164 @@ static void tray_reorder_end_cb ( GtkWidget *self, gpointer data )
+       tray_sync_from_source(GTK_WIDGET(iter->data), self);
+ }
+
++static gboolean tray_drag_open ( gpointer data )
++{
++  TrayPrivate *priv = tray_get_instance_private(TRAY(data));
++  priv->hover_timer = 0;
++  if(priv->chevron && priv->drawer_grid && flow_grid_get_drag_child(data))
++  {
++    bar_flyout_open(priv->drawer, priv->chevron);
++    priv->hover_opened = bar_flyout_offset(priv->drawer, priv->chevron, NULL);
++  }
++  return G_SOURCE_REMOVE;
++}
++
++static void tray_drag_hover ( GtkWidget *self, gboolean over )
++{
++  TrayPrivate *priv = tray_get_instance_private(TRAY(self));
++  if(over == priv->highlighted)
++    return;
++  priv->highlighted = over;
++  if(over)
++  {
++    gtk_drag_highlight(priv->chevron);
++    if(!priv->hover_opened)
++      priv->hover_timer = g_timeout_add(300, tray_drag_open, self);
++  }
++  else
++  {
++    g_clear_handle_id(&priv->hover_timer, g_source_remove);
++    if(priv->chevron)
++      gtk_drag_unhighlight(priv->chevron);
++  }
++}
++
++static void tray_drag_finish ( GtkWidget *self, gpointer data )
++{
++  TrayPrivate *priv = tray_get_instance_private(TRAY(self));
++  tray_drag_hover(self, FALSE);
++  if(priv->hover_opened && priv->chevron && priv->drawer_grid)
++    bar_flyout_close(priv->drawer);
++  priv->hover_opened = FALSE;
++}
++
++void tray_bind_drawer_drag ( GtkWidget *tray, GtkWidget *chevron,
++    GtkWidget *drawer_grid, BarFlyout *flyout )
++{
++  TrayPrivate *priv = tray_get_instance_private(TRAY(tray));
++  tray_drag_finish(tray, NULL);
++  g_set_weak_pointer(&priv->chevron, chevron);
++  g_set_weak_pointer(&priv->drawer_grid, drawer_grid);
++  priv->drawer = flyout;
++  flow_grid_set_drag_panel(tray, drawer_grid);
++  flow_grid_set_allow_single_drag(tray, drawer_grid != NULL);
++}
++
++/* Insert beside the closest tile, including adopted tray controls. In the
++ * drawer, tiles always run across the row even on a vertical bar. */
++static void tray_insert_at ( GtkWidget *tray, GtkWidget *src, GtkWidget *grid,
++    gdouble x, gdouble y, gboolean vertical )
++{
++  GtkWidget *ref = NULL;
++  gboolean after = FALSE;
++  gdouble best = G_MAXDOUBLE;
++  GList *children = gtk_container_get_children(GTK_CONTAINER(grid));
++
++  for(GList *it = children; it; it = it->next)
++  {
++    GtkWidget *item = it->data;
++    gint ix, iy;
++    if(!IS_FLOW_ITEM(item) || !gtk_widget_get_mapped(item) ||
++        !gtk_widget_translate_coordinates(item, gtk_widget_get_toplevel(grid),
++            0, 0, &ix, &iy))
++      continue;
++    gdouble dx = x - ix - gtk_widget_get_allocated_width(item) * 0.5;
++    gdouble dy = y - iy - gtk_widget_get_allocated_height(item) * 0.5;
++    gdouble distance = dx*dx + dy*dy;
++    if(distance < best)
++    {
++      best = distance;
++      ref = item;
++      after = vertical ? dy > 0 : dx > 0;
++    }
++  }
++  g_list_free(children);
++  if(ref)
++    flow_grid_children_order(tray, ref, src, after);
++}
++
++static gboolean tray_contains ( GtkWidget *widget, gdouble x, gdouble y )
++{
++  return x >= 0 && x < gtk_widget_get_allocated_width(widget) &&
++      y >= 0 && y < gtk_widget_get_allocated_height(widget);
++}
++
++/* Wayland keeps the pointer grab on the original surface. Use the same
++ * logical offsets as BarFlyout, never global pointer coordinates. */
++static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
++    gdouble x, gdouble y, gboolean release )
++{
++  TrayPrivate *priv = tray_get_instance_private(TRAY(self));
++  GtkWidget *bar = gtk_widget_get_ancestor(self, BAR_TYPE);
++  GtkWidget *grid = gtk_widget_get_parent(child);
++  GtkWidget *btn = priv->chevron;
++  GtkWidget *panel = priv->drawer_grid;
++  const gchar *key = tray_child_base_key(child);
++
++  if(!bar || !btn || !panel || !IS_TRAY_ITEM(child) || !key ||
++      tray_icons_fixed(key))
++    return FLOW_GRID_DROP_LOCAL;
++
++  gboolean from_panel = grid == panel;
++  GtkWidget *win = gtk_widget_get_toplevel(panel);
++  gint edge = bar_get_edge(bar), start = 0, bx, by;
++  gboolean vertical = edge == GTK_POS_LEFT || edge == GTK_POS_RIGHT;
++  gboolean open = bar_flyout_offset(priv->drawer, btn, &start);
++  if(from_panel && !open)
++    return FLOW_GRID_DROP_CANCEL;
++
++  /* Event coordinates are relative to the source grid's GdkWindow. */
++  GdkWindow *window = gtk_widget_get_window(grid);
++  while(window && window != gdk_window_get_toplevel(window))
++  {
++    gdk_window_coords_to_parent(window, x, y, &x, &y);
++    window = gdk_window_get_parent(window);
++  }
++
++  gint px = !vertical ? start : edge == GTK_POS_LEFT ?
++      gtk_widget_get_allocated_width(bar) : -gtk_widget_get_allocated_width(win);
++  gint py = vertical ? start : edge == GTK_POS_TOP ?
++      gtk_widget_get_allocated_height(bar) : -gtk_widget_get_allocated_height(win);
++  if(from_panel)
++  {
++    x += px;
++    y += py;
++  }
++  gboolean in_bar = tray_contains(bar, x, y);
++  gboolean in_panel = open && tray_contains(win, x-px, y-py);
++  gboolean over = !from_panel && gtk_widget_get_mapped(btn) &&
++      gtk_widget_translate_coordinates(btn, bar, 0, 0, &bx, &by) &&
++      tray_contains(btn, x-bx, y-by);
++  if(!release)
++  {
++    tray_drag_hover(self, over);
++    return FLOW_GRID_DROP_LOCAL;
++  }
++
++  if(from_panel ? in_panel : in_bar && !over)
++    return FLOW_GRID_DROP_LOCAL;
++  if(!(from_panel ? in_bar : over || in_panel))
++    return FLOW_GRID_DROP_CANCEL;
++
++  if(!tray_icons_set_shown(key, from_panel))
++    return FLOW_GRID_DROP_CANCEL;
++  if(from_panel)
++    tray_insert_at(self, child, base_widget_get_child(self), x, y, vertical);
++  else if(in_panel)
++    tray_insert_at(self, child, panel, x-px, y-py, FALSE);
++  return FLOW_GRID_DROP_TRANSFER;
++}
++
+ static void tray_bind_overflow_cb ( GtkWidget *self, gpointer data )
+ {
+   GtkWidget *bar;
+@@ -346,6 +505,7 @@ static void tray_destroy ( GtkWidget *self )
+   g_return_if_fail(IS_TRAY(self));
+   priv = tray_get_instance_private(TRAY(self));
+   tray_instances = g_list_remove(tray_instances, self);
++  tray_bind_drawer_drag(self, NULL, NULL, NULL);
+   sni_listener_remove(self);
+   if(priv->timer_h)
+   {
+@@ -362,6 +522,7 @@ static void tray_class_init ( TrayClass *kclass )
+   BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
+   BASE_WIDGET_CLASS(kclass)->mirror = tray_mirror;
+   FLOW_GRID_CLASS(kclass)->limit = FALSE;
++  FLOW_GRID_CLASS(kclass)->drag_target = tray_drag_target;
+   sni_init();
+ }
+
+@@ -379,6 +540,7 @@ static void tray_init ( Tray *self )
+       GTK_GRID(base_widget_get_child(GTK_WIDGET(self))), FALSE);
+   g_signal_connect(G_OBJECT(self), "reorder-end",
+       G_CALLBACK(tray_reorder_end_cb), NULL);
++  g_signal_connect(self, "reorder-finish", G_CALLBACK(tray_drag_finish), NULL);
+   /* Reconcile both pools on cancellation and unchanged drops too. */
+   g_signal_connect(G_OBJECT(self), "reorder-finish",
+       G_CALLBACK(tray_bind_overflow_cb), NULL);
+diff --git a/src/gui/tray.h b/src/gui/tray.h
+index 371232e..02bbe46 100644
+--- a/src/gui/tray.h
++++ b/src/gui/tray.h
+@@ -2,6 +2,7 @@
+ #define __TRAY_H__
+
+ #include "flowgrid.h"
++#include "barflyout.h"
+ #include "sni.h"
+
+ #define TRAY_TYPE            (tray_get_type())
+@@ -28,12 +29,18 @@ typedef struct _TrayPrivate TrayPrivate;
+ struct _TrayPrivate
+ {
+   guint timer_h;
++  GtkWidget *chevron, *drawer_grid;
++  BarFlyout *drawer;
++  guint hover_timer;
++  gboolean hover_opened, highlighted;
+   gboolean sni_enabled;
+ };
+
+ GType tray_get_type ( void );
+
+ GtkWidget *tray_new ( void );
++void tray_bind_drawer_drag ( GtkWidget *tray, GtkWidget *chevron,
++    GtkWidget *drawer_grid, BarFlyout *flyout );
+ void tray_set_sni_enabled ( GtkWidget *self, gboolean enabled );
+ GtkWidget *tray_adopt_widget ( GtkWidget *self, GtkWidget *widget,
+     const gchar *key, gint config_index );
+diff --git a/src/gui/trayicons.c b/src/gui/trayicons.c
+new file mode 100644
+index 0000000..08d27ea
+--- /dev/null
++++ b/src/gui/trayicons.c
+@@ -0,0 +1,101 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#include "gui/trayicons.h"
++
++static GKeyFile *settings;
++static GFile *file;
++static GFileMonitor *monitor;
++static void (*notify)(void);
++
++/* Store per-application choices separately from positional #2, #3... keys.
++ * Hex keeps arbitrary UTF-8 IDs legal both in GKeyFile and in Settings. */
++static gchar *encode ( const gchar *key )
++{
++  GString *hex = g_string_new(NULL);
++  for(const guchar *p = (const guchar *)key; *p; p++)
++    g_string_append_printf(hex, "%02x", *p);
++  return g_string_free(hex, FALSE);
++}
++
++static gboolean load ( void )
++{
++  g_autoptr(GKeyFile) next = g_key_file_new();
++  g_autoptr(GError) error = NULL;
++  if(!g_key_file_load_from_file(next, g_file_peek_path(file),
++        G_KEY_FILE_KEEP_COMMENTS, &error) &&
++      !g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
++  {
++    g_warning("Tray preferences: %s", error->message);
++    return FALSE;
++  }
++  g_clear_pointer(&settings, g_key_file_unref);
++  settings = g_steal_pointer(&next);
++  return TRUE;
++}
++
++static void on_change ( GFileMonitor *source, GFile *from, GFile *to,
++    GFileMonitorEvent event, gpointer data )
++{
++  if((g_file_equal(from, file) || (to && g_file_equal(to, file))) && load())
++    notify();
++}
++
++void tray_icons_watch ( void (*changed)(void) )
++{
++  if(file)
++    return;
++  notify = changed;
++  g_autofree gchar *path = g_build_filename(g_get_user_config_dir(), "sfwbar", NULL);
++  g_mkdir_with_parents(path, 0700);
++  g_autoptr(GFile) dir = g_file_new_for_path(path);
++  file = g_file_get_child(dir, "tray-icons.ini");
++  g_autoptr(GError) error = NULL;
++  monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_WATCH_MOVES, NULL, &error);
++  if(monitor)
++    g_signal_connect(monitor, "changed", G_CALLBACK(on_change), NULL);
++  else
++    g_warning("Tray preference monitor: %s", error->message);
++  load();
++}
++
++static gboolean enabled ( const gchar *name )
++{
++  g_autoptr(GError) error = NULL;
++  return !settings || g_key_file_get_boolean(settings, "tray", name, &error) || error;
++}
++
++gboolean tray_icons_attention ( void )
++{
++  return enabled("attention");
++}
++
++gboolean tray_icons_hidden ( const gchar *key )
++{
++  if(tray_icons_fixed(key))
++    return FALSE;
++  if(key && *key && settings)
++  {
++    g_autofree gchar *id = encode(key);
++    g_autofree gchar *mode = g_key_file_get_string(settings, "icons", id, NULL);
++    if(!g_strcmp0(mode, "show") || !g_strcmp0(mode, "hide"))
++      return !g_strcmp0(mode, "hide");
++  }
++  return enabled("hide-new") && g_strcmp0(key, "sni:nm-applet") &&
++      g_strcmp0(key, "sni:kanso-bluetooth") && g_strcmp0(key, "sni:blueman");
++}
++
++gboolean tray_icons_set_shown ( const gchar *key, gboolean shown )
++{
++  if(!key || !*key || tray_icons_fixed(key) || !file || !load())
++    return FALSE;
++  g_autofree gchar *id = encode(key);
++  g_autoptr(GError) error = NULL;
++  g_key_file_set_string(settings, "icons", id, shown ? "show" : "hide");
++  if(!g_key_file_save_to_file(settings, g_file_peek_path(file), &error))
++  {
++    g_warning("Cannot save tray preferences: %s", error->message);
++    load();
++    return FALSE;
++  }
++  notify();
++  return TRUE;
++}
+diff --git a/src/gui/trayicons.h b/src/gui/trayicons.h
+new file mode 100644
+index 0000000..d6a6b04
+--- /dev/null
++++ b/src/gui/trayicons.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#pragma once
++#include <gio/gio.h>
++
++void tray_icons_watch ( void (*changed)(void) );
++gboolean tray_icons_attention ( void );
++gboolean tray_icons_hidden ( const gchar *base_key );
++gboolean tray_icons_set_shown ( const gchar *base_key, gboolean shown );
++
++static inline gboolean tray_icons_fixed ( const gchar *base_key )
++{
++  /* Kanso Media publishes an active item only during capture or replay. */
++  return !g_strcmp0(base_key, "sni:kanso-media");
++}
+diff --git a/src/gui/trayitem.c b/src/gui/trayitem.c
+index 57153ec..70893b9 100644
+--- a/src/gui/trayitem.c
++++ b/src/gui/trayitem.c
+@@ -4,10 +4,11 @@
+  */
+
+ #include "gui/bar.h"
++#include "gui/barflyout.h"
++#include "gui/trayorder.h"
+ #include "gui/css.h"
+ #include "gui/flowgrid.h"
+ #include "gui/menu.h"
+-#include "gui/monitor.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaroverflow.h"
+ #include "gui/trayitem.h"
+@@ -26,6 +27,11 @@ void tray_item_update ( GtkWidget *self )
+   if(!priv->invalid)
+     return;
+   priv->invalid = FALSE;
++  flow_item_set_active(self, g_strcmp0(priv->sni->string[SNI_PROP_STATUS],
++        "Passive") != 0);
++  /* Properties arrive independently. Only remember stable IDs automatically. */
++  if(priv->sni->string[SNI_PROP_ID] && *priv->sni->string[SNI_PROP_ID])
++    tray_order_remember(priv->order_key);
+
+   if( (tooltip = sni_item_tooltip(priv->sni)) ||
+       (tooltip = priv->sni->string[SNI_PROP_TITLE]) )
+@@ -137,10 +143,8 @@ static gboolean tray_item_action_exec ( GtkWidget *self, gint slot,
+     GdkEvent *ev )
+ {
+   TrayItemPrivate *priv;
+-  GtkAllocation alloc, walloc;
+-  GdkRectangle geo;
+   gchar *method = NULL, *dir;
+-  gint32 x, y, delta;
++  gint32 delta;
+
+   g_return_val_if_fail(IS_TRAY_ITEM(self), FALSE);
+   priv = tray_item_get_instance_private(TRAY_ITEM(self));
+@@ -169,64 +173,52 @@ static gboolean tray_item_action_exec ( GtkWidget *self, gint slot,
+     return TRUE;
+   }
+
+-  if(ev->type == GDK_BUTTON_RELEASE)
++  if(ev->type == GDK_BUTTON_RELEASE || ev->type == GDK_KEY_PRESS)
+   {
+-    g_debug("sni %s: button: %d", priv->sni->dest, ev->button.button);
+-    if((ev->button.button == 1 &&
++    g_debug("sni %s: button: %d", priv->sni->dest, slot);
++    if((slot == 1 &&
+           (priv->sni->menu || tray_item_is_bluetooth(priv->sni))) ||
+-        ev->button.button == 3)
++        slot == 3)
+     {
+       if(priv->sni->menu_path)
+         menu_popup(self, priv->sni->menu_obj, ev, NULL, NULL);
+       else
+         method = "ContextMenu";
+     }
+-    else if(ev->button.button == 1)
++    else if(slot == 1)
+       method = "Activate";
+-    else if(ev->button.button == 2)
++    else if(slot == 2)
+       method = "SecondaryActivate";
+     else
+       return FALSE;
+
+-    gdk_monitor_get_geometry(monitor_from_widget(self), &geo);
+-    gtk_widget_get_allocation(self, &alloc);
+-    gtk_widget_get_allocation(gtk_widget_get_toplevel(self), &walloc);
+-
+-    switch(bar_get_toplevel_dir(self))
+-    {
+-      case GTK_POS_RIGHT:
+-        x = geo.width - walloc.width + ev->button.x + alloc.x;
+-        y = ev->button.y + alloc.y;
+-        break;
+-      case GTK_POS_LEFT:
+-        x = walloc.width;
+-        y = ev->button.y + alloc.y;
+-        break;
+-      case GTK_POS_TOP:
+-        y = walloc.height;
+-        x = ev->button.x + alloc.x;
+-        break;
+-      default:
+-        y = geo.height - walloc.height;
+-        x = ev->button.x + alloc.x;
+-    }
+-
+-    // call event at 0,0 to avoid menu popping up under the bar
++    /* Let the compositor position the app menu. */
+     if(method)
+     {
+-      g_debug("sni: calling %s on %s at ( %d, %d )", method, priv->sni->dest,
+-          x,y);
+       sni_item_call_with_activation(priv->sni, self, priv->sni->path,
+           priv->sni->iface, method, g_variant_new("(ii)", 0, 0));
+-      if(taskbar_overflow_widget_is_in_popover(self) &&
+-          g_strcmp0(method, "ContextMenu") != 0)
++      if(taskbar_overflow_widget_is_in_popover(self) && g_strcmp0(method, "ContextMenu"))
+         taskbar_overflow_close_all_animated();
++      bar_flyout_close_for_widget(self);
+     }
+     return TRUE;
+   }
+   return FALSE;
+ }
+
++static gboolean tray_item_key ( GtkWidget *button, GdkEventKey *key, GtkWidget *self )
++{
++  if(gtk_widget_get_ancestor(button, BAR_TYPE))
++    return FALSE;
++  if(key->keyval == GDK_KEY_Return || key->keyval == GDK_KEY_KP_Enter ||
++      key->keyval == GDK_KEY_space)
++    return tray_item_action_exec(self, 1, (GdkEvent *)key);
++  if(key->keyval == GDK_KEY_Menu ||
++      (key->keyval == GDK_KEY_F10 && (key->state & GDK_SHIFT_MASK)))
++    return tray_item_action_exec(self, 3, (GdkEvent *)key);
++  return FALSE;
++}
++
+ static gint tray_item_compare ( GtkWidget *a, GtkWidget *b, GtkWidget *parent )
+ {
+   TrayItemPrivate *p1,*p2;
+@@ -293,6 +285,7 @@ GtkWidget *tray_item_new( sni_item_t *sni, GtkWidget *tray )
+   priv->button = gtk_button_new();
+   gtk_container_add(GTK_CONTAINER(self), priv->button);
+   gtk_widget_set_name(priv->button, "tray_item");
++  g_signal_connect(priv->button, "key-press-event", G_CALLBACK(tray_item_key), self);
+   gtk_widget_style_get(priv->button, "direction", &dir, NULL);
+   box = gtk_grid_new();
+   gtk_container_add(GTK_CONTAINER(priv->button), box);
+diff --git a/src/gui/trayorder.c b/src/gui/trayorder.c
+index a183e34..a83edb3 100644
+--- a/src/gui/trayorder.c
++++ b/src/gui/trayorder.c
+@@ -160,6 +160,17 @@ gint tray_order_last_sni_index ( void )
+   return last;
+ }
+
++/* Insert a newly discovered app exactly where tray_apply_order places
++ * unsaved items, leaving absent applications and fixed widgets alone. */
++void tray_order_remember ( const gchar *key )
++{
++  if(!key || tray_order_index(key) >= 0)
++    return;
++  saved_order = g_list_insert(saved_order, g_strdup(key),
++      tray_order_last_sni_index() + 1);
++  tray_order_save();
++}
++
+ void tray_order_sync ( GList *ordered_keys )
+ {
+   GList *dedup = NULL, *new_list = NULL;
+diff --git a/src/gui/trayorder.h b/src/gui/trayorder.h
+index 8e5a13d..237ce3d 100644
+--- a/src/gui/trayorder.h
++++ b/src/gui/trayorder.h
+@@ -7,6 +7,7 @@ void tray_order_init ( void );
+ gboolean tray_order_has_saved ( void );
+ gint tray_order_index ( const gchar *key );
+ gint tray_order_last_sni_index ( void );
++void tray_order_remember ( const gchar *key );
+ void tray_order_sync ( GList *ordered_keys );
+
+ #endif
+diff --git a/src/sniitem.c b/src/sniitem.c
+index 4841db8..069ee2b 100644
+--- a/src/sniitem.c
++++ b/src/sniitem.c
+@@ -11,6 +11,7 @@
+ struct sni_prop_wrapper {
+   guint prop;
+   sni_item_t *sni;
++  GCancellable *cancel;
+ };
+
+ static GList *sni_items;
+@@ -69,7 +70,9 @@ gchar *sni_item_icon ( sni_item_t *item )
+   {
+     if(item->string[SNI_PROP_ATTN] && item->string[SNI_PROP_ATTN][0])
+       return item->string[SNI_PROP_ATTN];
+-    return item->string[SNI_PROP_ATTNPIX];
++    /* An attention request does not require separate artwork. */
++    if(item->string[SNI_PROP_ATTNPIX] && *item->string[SNI_PROP_ATTNPIX])
++      return item->string[SNI_PROP_ATTNPIX];
+   }
+   if(item->string[SNI_PROP_ICON] && item->string[SNI_PROP_ICON][0])
+     return item->string[SNI_PROP_ICON];
+@@ -187,6 +190,13 @@ void sni_item_prop_cb ( GDBusConnection *con, GAsyncResult *res,
+ {
+   GVariant *result, *inner;
+
++  /* Replies may finish after the application has left the drawer. */
++  g_autoptr(GCancellable) cancel = wrap->cancel;
++  if(g_cancellable_is_cancelled(cancel))
++  {
++    g_free(wrap);
++    return;
++  }
+   wrap->sni->ref--;
+
+   if( (result = g_dbus_connection_call_finish(con, res, NULL)) )
+@@ -259,6 +269,7 @@ void sni_item_get_prop ( GDBusConnection *con, sni_item_t *sni,
+   wrap = g_malloc(sizeof(struct sni_prop_wrapper));
+   wrap->prop = prop;
+   wrap->sni = sni;
++  wrap->cancel = g_object_ref(sni->cancel);
+   wrap->sni->ref++;
+
+   g_dbus_connection_call(con, sni->dest, sni->path,
+@@ -340,15 +351,17 @@ void sni_item_free ( sni_item_t *sni )
+   gint i;
+
+   g_dbus_connection_signal_unsubscribe(sni_get_connection(), sni->signal);
+-  LISTENER_CALL(sni_destroy, sni);
++  sni_items = g_list_remove(sni_items, sni);
+   g_cancellable_cancel(sni->cancel);
++  LISTENER_CALL(sni_destroy, sni);
+   g_object_unref(sni->cancel);
+   for(i=0; i<3; i++)
+     scale_image_cache_remove(sni->string[SNI_PROP_ICONPIX+i]);
+   for(i=0; i<SNI_MAX_STRING; i++)
+     g_free(sni->string[i]);
+
+-  gtk_widget_destroy(sni->menu_obj);
++  if(sni->menu_obj)
++    gtk_widget_destroy(sni->menu_obj);
+   g_free(sni->menu_path);
+   g_free(sni->tooltip);
+   g_free(sni->uid);
+diff --git a/src/snimenu.c b/src/snimenu.c
+index 8d39801..65fbea5 100644
+--- a/src/snimenu.c
++++ b/src/snimenu.c
+@@ -8,6 +8,7 @@
+ #include <unistd.h>
+ #include "sni.h"
+ #include "gui/menu.h"
++#include "gui/barflyout.h"
+ #include "gui/menuitem.h"
+ #include "gui/scaleimage.h"
+
+@@ -185,6 +186,11 @@ static void sni_menu_item_activate_cb ( GtkWidget *item, gpointer data )
+       "com.canonical.dbusmenu", "Event",
+       g_variant_new("(isvu)", id, "clicked", g_variant_new_int32(0),
+         gtk_get_current_event_time()));
++  /* Release the drawer's keyboard focus for a window opened by the command.
++   * Dismissing the menu with Escape leaves the drawer available. */
++  GtkWidget *caller = g_object_get_data(G_OBJECT(sni->menu_obj), "caller");
++  if(caller && !gtk_menu_item_get_submenu(GTK_MENU_ITEM(item)))
++    bar_flyout_close_for_widget(caller);
+ }
+
+ static GtkWidget *sni_menu_item_new ( guint32 id, GVariant *dict,
+diff --git a/tray-drawer-test.c b/tray-drawer-test.c
+new file mode 100644
+index 0000000..0b12bf4
+--- /dev/null
++++ b/tray-drawer-test.c
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: GPL-3.0-only */
++#include "gui/taskbar-overflow-math.h"
++#include "gui/trayicons.h"
++#include <glib/gstdio.h>
++
++static void check_layout ( void )
++{
++  gint apps[] = { 50, 50, 50, 50, 50 };
++  gint fixed[] = { 34, 34 };
++  gint sni[] = { 30, 30, 30, 30 };
++  TaskbarOverflowDualPlan p;
++
++  for(gint mode = 0; mode <= 1; mode++)
++    for(gint hidden = 0; hidden <= 2; hidden++)
++      for(gint n = 0; n <= 4; n++)
++        for(gint a = 0; a <= 5; a++)
++          for(gint width = 142; width <= 510; width++)
++          {
++            taskbar_overflow_compute_split_plan(apps, a, 2, 1, fixed, 2,
++                sni, n, 2, 1, hidden, width, 36, mode, &p);
++            g_assert_cmpint(p.visible_apps + p.overflow_apps, ==, a);
++            g_assert_cmpint(p.visible_tray + p.overflow_tray, ==, n + hidden);
++            g_assert_cmpint(p.overflow_tray, >=, hidden);
++            g_assert_cmpint(p.show_button, ==, p.overflow_apps > 0);
++            gint used = 70 + 32*p.visible_tray + MAX(0, 52*p.visible_apps - 2)
++                + 36*(p.overflow_tray > 0) + 36*(p.overflow_apps > 0);
++            g_assert_cmpint(p.used_px, ==, used);
++            g_assert_cmpint(used, <=, width);
++            if(70 + n*32 + MAX(0, a*52 - 2) + 36*(hidden > 0) <= width)
++            {
++              g_assert_cmpint(p.visible_apps, ==, a);
++              g_assert_cmpint(p.visible_tray, ==, n);
++            }
++            if(mode == TASKBAR_OVERFLOW_MODE_TRAY && p.overflow_apps)
++              g_assert_cmpint(p.visible_tray, ==, 0);
++            if(mode == TASKBAR_OVERFLOW_MODE_APPS && p.overflow_tray > hidden)
++              g_assert_cmpint(p.visible_apps, ==, 0);
++          }
++}
++
++static gint changes;
++static void changed ( void ) { changes++; }
++
++int main ( void )
++{
++  check_layout();
++  g_autofree gchar *root = g_dir_make_tmp("tray-test-XXXXXX", NULL);
++  g_assert_nonnull(root);
++  g_setenv("XDG_CONFIG_HOME", root, TRUE);
++  tray_icons_watch(changed);
++  g_assert_true(tray_icons_attention());
++  g_assert_false(tray_icons_hidden("sni:nm-applet"));
++  g_assert_false(tray_icons_hidden("sni:kanso-bluetooth"));
++  g_assert_false(tray_icons_hidden("sni:kanso-media"));
++  g_assert_false(tray_icons_set_shown("sni:kanso-media", FALSE));
++  g_assert_true(tray_icons_hidden("sni:TelegramDesktop"));
++  g_assert_true(tray_icons_set_shown("sni:TelegramDesktop", TRUE));
++  g_assert_false(tray_icons_hidden("sni:TelegramDesktop"));
++  g_assert_cmpint(changes, ==, 1);
++  g_autofree gchar *dir = g_build_filename(root, "sfwbar", NULL);
++  g_autofree gchar *file = g_build_filename(dir, "tray-icons.ini", NULL);
++  g_assert_true(g_file_set_contents(file,
++      "[tray]\nattention=false\nhide-new=false\n[icons]\n736e693a50726f6265=hide\n", -1, NULL));
++  g_assert_true(tray_icons_set_shown("sni:nm-applet", FALSE));
++  g_assert_true(tray_icons_hidden("sni:Probe"));
++  g_assert_false(tray_icons_hidden("sni:Other"));
++  g_assert_true(tray_icons_hidden("sni:nm-applet"));
++  g_assert_false(tray_icons_attention());
++  g_remove(file);
++  g_rmdir(dir);
++  g_rmdir(root);
++  return 0;
++}

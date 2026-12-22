@@ -13,9 +13,12 @@ use kanso_settings_core::taskbar::{
     TaskbarLayer, TaskbarMonitorMode, TaskbarOverflowMode, TASKBAR_MAX_THICKNESS_PX,
     TASKBAR_MIN_THICKNESS_PX,
 };
+use kanso_settings_core::tray_icons::TrayIcons;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
+
+mod tray;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TaskbarPageSettings {
@@ -42,6 +45,7 @@ struct TaskbarPageSettings {
     show_workspace_switcher: bool,
     workspace_scroll_wrap: bool,
     show_tray: bool,
+    tray_icons: TrayIcons,
     show_audio_button: bool,
     show_keyboard_layout: bool,
     show_notifications_button: bool,
@@ -50,6 +54,12 @@ struct TaskbarPageSettings {
 }
 
 impl TaskbarPageSettings {
+    fn load(paths: &KansoPaths) -> Self {
+        let mut page = Self::from_taskbar(&load_taskbar_config(paths));
+        page.tray_icons = TrayIcons::load(paths).unwrap_or_default();
+        page
+    }
+
     fn from_taskbar(cfg: &TaskbarConfig) -> Self {
         Self {
             locked: cfg.locked,
@@ -73,6 +83,7 @@ impl TaskbarPageSettings {
             show_workspace_switcher: cfg.show_workspace_switcher,
             workspace_scroll_wrap: cfg.workspace_scroll_wrap,
             show_tray: cfg.show_tray,
+            tray_icons: TrayIcons::default(),
             show_audio_button: cfg.show_audio_button,
             show_keyboard_layout: cfg.show_keyboard_layout,
             show_notifications_button: cfg.show_notifications_button,
@@ -145,6 +156,7 @@ struct TaskbarHandles {
     show_workspace_switcher: Switch,
     workspace_scroll_wrap: Switch,
     show_tray: Switch,
+    tray: Rc<tray::Section>,
     show_audio: Switch,
     show_keyboard_layout: Switch,
     show_notifications: Switch,
@@ -160,12 +172,12 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             ("Window list", "taskbar#window-list"),
             ("Modules", "taskbar#modules"),
             ("Clock", "taskbar#clock"),
+            ("Tray icons", "taskbar#tray-icons"),
         ],
         "The taskbar updates automatically.",
     );
 
-    let initial_tb = load_taskbar_config(&paths);
-    let state = Rc::new(RefCell::new(TaskbarPageSettings::from_taskbar(&initial_tb)));
+    let state = Rc::new(RefCell::new(TaskbarPageSettings::load(&paths)));
     let history = Rc::new(RefCell::new(UndoStack::new(state.borrow().clone())));
     let suppress = Rc::new(Cell::new(false));
     let pending_apply: Rc<RefCell<Option<SourceId>>> = Rc::new(RefCell::new(None));
@@ -288,7 +300,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
 
     let (overflow_row, overflow_ctrl) = make_setting_row(
         "Hide on Overflow",
-        "When the taskbar runs out of room, move these items into the overflow menu first while keeping system widgets visible.",
+        "Choose what moves first when space runs out. Tray icons move to the drawer and taskbar apps move to the overflow menu.",
     );
     let overflow_dd = DropdownButton::new(
         &[
@@ -523,6 +535,9 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     );
     body.pack_start(&mod_card, false, false, 0);
 
+    let tray = tray::Section::new(&paths, &state, &footer, &record_history_now);
+    body.pack_start(&tray.card, false, false, 0);
+
     // ── Bottom Actions ──────────────────────────────────────────────────────
     let bottom_actions = GtkBox::new(Orientation::Horizontal, 8);
     let btn_restart = kanso_ui::button("Restart Taskbar", kanso_ui::Action::Secondary);
@@ -552,6 +567,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         show_workspace_switcher,
         workspace_scroll_wrap,
         show_tray,
+        tray,
         show_audio,
         show_keyboard_layout,
         show_notifications,
@@ -559,33 +575,47 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
         show_desktop,
     });
 
-    type RestoreTaskbarFn = Rc<dyn Fn(TaskbarPageSettings, &str)>;
+    type RestoreTaskbarFn = Rc<dyn Fn(TaskbarPageSettings, &str) -> bool>;
     let restore_taskbar: RestoreTaskbarFn = {
         let paths = paths.clone();
         let state = state.clone();
         let handles = handles.clone();
         let suppress = suppress.clone();
         let footer = footer.clone();
+        let pending_apply = pending_apply.clone();
         Rc::new(move |target: TaskbarPageSettings, msg: &str| {
+            let mut current = state.borrow().clone();
+            if let Err(err) = target.tray_icons.apply(&paths, &current.tray_icons) {
+                footer.set_status_warn(&format!("Could not update tray icons: {err}"));
+                return false;
+            }
+            // Tray preferences reload in place. Only restart for a bar change.
+            current.tray_icons = target.tray_icons.clone();
+            let pending = pending_apply.borrow_mut().take();
+            if current != target || pending.is_some() {
+                if let Some(id) = pending {
+                    id.remove();
+                }
+                if let Err(err) = persist_taskbar_settings(&paths, &target) {
+                    footer.set_status_warn(&format!("Failed to update sfwbar: {err}"));
+                    return false;
+                }
+                schedule_refocus_own_window();
+            }
             *state.borrow_mut() = target.clone();
-            let _ = persist_taskbar_settings(&paths, &target);
             sync_widgets(&handles, &target, &suppress);
-            schedule_refocus_own_window();
             footer.set_status_ok(msg);
+            true
         })
     };
 
     let do_undo: Rc<dyn Fn() -> bool> = {
         let state = state.clone();
         let history = history.clone();
-        let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
         let restore_taskbar = restore_taskbar.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
         Rc::new(move || {
-            if let Some(id) = pending_apply.borrow_mut().take() {
-                id.remove();
-            }
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
@@ -597,39 +627,37 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
                 }
                 h.undo()
             };
-            if let Some(cfg) = target {
-                restore_taskbar(cfg, "Undid last Taskbar change.");
-                refresh_undo_buttons();
-                true
-            } else {
-                refresh_undo_buttons();
-                false
-            }
+            let applied = target.is_some_and(|cfg| {
+                let restored = restore_taskbar(cfg, "Undid last Taskbar change.");
+                if !restored {
+                    history.borrow_mut().redo();
+                }
+                restored
+            });
+            refresh_undo_buttons();
+            applied
         })
     };
 
     let do_redo: Rc<dyn Fn() -> bool> = {
         let history = history.clone();
-        let pending_apply = pending_apply.clone();
         let pending_history = pending_history.clone();
         let restore_taskbar = restore_taskbar.clone();
         let refresh_undo_buttons = refresh_undo_buttons.clone();
         Rc::new(move || {
-            if let Some(id) = pending_apply.borrow_mut().take() {
-                id.remove();
-            }
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
             let target = history.borrow_mut().redo();
-            if let Some(cfg) = target {
-                restore_taskbar(cfg, "Redid Taskbar change.");
-                refresh_undo_buttons();
-                true
-            } else {
-                refresh_undo_buttons();
-                false
-            }
+            let applied = target.is_some_and(|cfg| {
+                let restored = restore_taskbar(cfg, "Redid Taskbar change.");
+                if !restored {
+                    history.borrow_mut().undo();
+                }
+                restored
+            });
+            refresh_undo_buttons();
+            applied
         })
     };
 
@@ -938,6 +966,13 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             if !ui_font.trim().is_empty() {
                 defaults.font_family = ui_font;
             }
+            if let Err(err) = defaults
+                .tray_icons
+                .apply(&paths, &state.borrow().tray_icons)
+            {
+                footer.set_status_warn(&format!("Could not reset tray icons: {err}"));
+                return;
+            }
             *state.borrow_mut() = defaults.clone();
             sync_widgets(&handles, &defaults, &suppress);
             schedule();
@@ -962,7 +997,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
             if let Some(id) = pending_history.borrow_mut().take() {
                 id.remove();
             }
-            let reloaded = TaskbarPageSettings::from_taskbar(&load_taskbar_config(&paths));
+            let reloaded = TaskbarPageSettings::load(&paths);
             *state.borrow_mut() = reloaded.clone();
             sync_widgets(&handles, &reloaded, &suppress);
             history.borrow_mut().reset(reloaded);
@@ -986,6 +1021,7 @@ pub fn build_taskbar_page(paths: KansoPaths) -> BuiltPage {
     .with_anchor("window-list", &list_card)
     .with_anchor("modules", &mod_card)
     .with_anchor("clock", &time_link_row)
+    .with_anchor("tray-icons", &handles.tray.card)
 }
 
 fn add_switch_row(card: &GtkBox, title: &str, description: &str, initial: bool) -> Switch {
@@ -1072,6 +1108,7 @@ fn sync_widgets(h: &TaskbarHandles, cfg: &TaskbarPageSettings, suppress: &Rc<Cel
     h.workspace_scroll_wrap
         .set_sensitive(cfg.show_workspace_switcher);
     h.show_tray.set_active(cfg.show_tray);
+    h.tray.sync();
     h.show_audio.set_active(cfg.show_audio_button);
     h.show_keyboard_layout.set_active(cfg.show_keyboard_layout);
     h.show_notifications
