@@ -14,6 +14,16 @@ import ui_policy  # noqa: E402
 
 
 class NativeUiPolicy(unittest.TestCase):
+    def test_direct_file_pickers(self):
+        for code in ("gtk::FileChooserDialog::with_buttons(args);", "FileChooserNative::builder()",
+                     "use gtk::FileChooserWidget as Custom;", "gtk_file_chooser_dialog_new(args);",
+                     "gtk::FileChooserButton::new(args);"):
+            self.assertTrue(ui_policy.direct_file_picker(ui_policy.production(code)), code)
+        for code in ('// FileChooserDialog', 'let s = "FileChooserNative";',
+                     'ui::file_picker::open(parent, title, "_Open");',
+                     '#[test] fn probe() { gtk::FileChooserDialog::new(args); }'):
+            self.assertFalse(ui_policy.direct_file_picker(ui_policy.production(code)), code)
+
     def test_command_menu_ownership(self):
         self.assertEqual(list(ui_policy.custom_controls("let popup = gtk::Menu::new();")),
                          ["Menu.popup"])

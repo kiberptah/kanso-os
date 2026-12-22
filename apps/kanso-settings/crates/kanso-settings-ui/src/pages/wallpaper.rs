@@ -6,9 +6,9 @@ use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, Button, DestDefaults, DrawingArea, FileChooserAction, FileChooserDialog,
-    FileFilter, Image, Label, Orientation, Overlay, PolicyType, ReliefStyle, ResponseType,
-    ScrolledWindow, ShadowType, StateFlags, TargetEntry, TargetFlags, Window,
+    Align, Box as GtkBox, Button, DestDefaults, DrawingArea, FileFilter, Image, Label, Orientation,
+    Overlay, PolicyType, ReliefStyle, ScrolledWindow, ShadowType, StateFlags, TargetEntry,
+    TargetFlags, Window,
 };
 use kanso_settings_core::acrylic::{read_current_wallpaper, RgbaColor, ThemeMode};
 use kanso_settings_core::paths::KansoPaths;
@@ -679,12 +679,13 @@ where
         let current_wp = current_wp.clone();
         let import_images = import_images.clone();
         Rc::new(move |anchor: &gtk::Widget| {
-            let parent_win = anchor.toplevel().and_then(|w| w.downcast::<Window>().ok());
+            let Some(parent) = anchor.toplevel().and_then(|w| w.downcast::<Window>().ok()) else {
+                return;
+            };
             let initial_dir = initial_chooser_dir(&paths, &current_wp.borrow());
-            import_images(run_preview_file_chooser(
-                parent_win.as_ref(),
-                initial_dir.as_deref(),
-            ));
+            let picker = wallpaper_picker(&parent, initial_dir.as_deref());
+            let import_images = import_images.clone();
+            kanso_ui::file_picker::present(&picker, move |files| import_images(files));
         })
     };
 
@@ -1291,19 +1292,8 @@ fn initial_chooser_dir(paths: &KansoPaths, current: &Path) -> Option<PathBuf> {
     None
 }
 
-fn run_preview_file_chooser(
-    parent_win: Option<&Window>,
-    initial_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let dialog = FileChooserDialog::with_buttons(
-        Some("Choose Wallpaper"),
-        parent_win,
-        FileChooserAction::Open,
-        &[
-            ("Cancel", ResponseType::Cancel),
-            ("Apply", ResponseType::Accept),
-        ],
-    );
+fn wallpaper_picker(parent: &Window, initial_dir: Option<&Path>) -> kanso_ui::file_picker::Picker {
+    let dialog = kanso_ui::file_picker::open(parent, "Choose Wallpaper", "_Apply");
     dialog.set_select_multiple(true);
     if let Some(dir) = initial_dir {
         let _ = dialog.set_current_folder(dir);
@@ -1334,65 +1324,7 @@ fn run_preview_file_chooser(
     all_filter.add_pattern("*");
     dialog.add_filter(all_filter);
 
-    // Live image preview sidebar inside the file chooser.
-    let preview_box = GtkBox::new(Orientation::Vertical, 8);
-    preview_box.set_valign(Align::Center);
-    preview_box.set_margin_start(12);
-    preview_box.set_margin_end(12);
-    preview_box.set_size_request(236, -1);
-
-    let preview_img = Image::new();
-    preview_img.set_size_request(220, 148);
-    let preview_meta = Label::new(None);
-    preview_meta.style_context().add_class("kanso-caption");
-    preview_meta.style_context().add_class("kanso-muted");
-    preview_meta.set_halign(Align::Center);
-
-    preview_box.pack_start(&preview_img, false, false, 0);
-    preview_box.pack_start(&preview_meta, false, false, 0);
-    preview_box.show_all();
-
-    dialog.set_preview_widget(&preview_box);
-    dialog.set_use_preview_label(false);
-    dialog.set_preview_widget_active(false);
-
-    {
-        let preview_img = preview_img.clone();
-        let preview_meta = preview_meta.clone();
-        dialog.connect_update_preview(move |chooser| {
-            let Some(file) = chooser.preview_filename() else {
-                chooser.set_preview_widget_active(false);
-                return;
-            };
-            if !file.is_file() {
-                chooser.set_preview_widget_active(false);
-                return;
-            }
-            if let Ok(pb) = Pixbuf::from_file_at_scale(&file, 220, 148, true) {
-                preview_img.set_from_pixbuf(Some(&pb));
-                if let Some((fmt, w, h)) = Pixbuf::file_info(&file) {
-                    let fmt_name = fmt
-                        .name()
-                        .map(|s| s.to_ascii_uppercase())
-                        .unwrap_or_else(|| fallback_ext_label(&file));
-                    preview_meta.set_text(&format!("{w} × {h} · {fmt_name}"));
-                } else {
-                    preview_meta.set_text("");
-                }
-                chooser.set_preview_widget_active(true);
-            } else {
-                chooser.set_preview_widget_active(false);
-            }
-        });
-    }
-
-    let picked = if dialog.run() == ResponseType::Accept {
-        dialog.filenames()
-    } else {
-        Vec::new()
-    };
-    dialog.close();
-    picked
+    dialog
 }
 
 // ── Cairo Rendering Helpers ─────────────────────────────────────────────────

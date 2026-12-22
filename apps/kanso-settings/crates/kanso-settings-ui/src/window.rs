@@ -372,6 +372,7 @@ pub fn mark_page_dirty(page_id: &str) {
 }
 
 pub fn launch_gui(paths: KansoPaths, opts: LaunchOptions) -> ExitCode {
+    kanso_ui::file_picker::enable_portal();
     let existing_req = opts.initial.clone().unwrap_or_else(ActivateRequest::status);
     let mut guard = match acquire_or_notify(&paths, existing_req) {
         Ok(InstanceAcquisition::Primary(guard)) => Some(guard),

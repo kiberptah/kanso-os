@@ -3,10 +3,7 @@
 //! toplevel so the fields and native file chooser work under Wayfire.
 use super::*;
 use gtk::gdk::DragAction;
-use gtk::{
-    DestDefaults, Entry, FileChooserAction, FileChooserNative, ResponseType, TargetEntry,
-    TargetFlags,
-};
+use gtk::{DestDefaults, Entry, TargetEntry, TargetFlags};
 use kanso_launcher_core::desktop_edit::check_editable;
 use kanso_launcher_core::entries::{validate_executable, Details, Source};
 use kanso_launcher_core::sources::local_path;
@@ -366,47 +363,23 @@ fn current_icon_path(spec: &str) -> Option<PathBuf> {
     })
 }
 
-fn choose_icon(parent: &Window, entry: &Entry) -> FileChooserNative {
-    let dialog = FileChooserNative::new(
-        Some("Choose an icon"),
-        Some(parent),
-        FileChooserAction::Open,
-        Some("_Choose"),
-        Some("_Cancel"),
-    );
-    dialog.set_modal(true);
-    dialog.set_local_only(true);
+fn choose_icon(parent: &Window, entry: &Entry) -> ui::file_picker::Picker {
+    let dialog = ui::file_picker::open(parent, "Choose an icon", "_Choose");
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Images"));
     filter.add_pixbuf_formats();
     dialog.add_filter(filter);
     let current = current_icon_path(&entry.text());
     if let Some(path) = &current {
-        if path.is_file() {
-            dialog.set_filename(path);
-        } else if let Some(folder) = path.parent().filter(|dir| dir.is_dir()) {
-            dialog.set_current_folder(folder);
-        }
+        ui::file_picker::select_file(&dialog, path);
     }
-    // A NativeDialog is not a toplevel widget. Hold it for the request
-    // and close the portal request if its editor is destroyed first.
-    let chooser = dialog.clone();
-    let close = Cell::new(Some(parent.connect_destroy(move |_| chooser.destroy())));
-    let parent = parent.downgrade();
     let entry = entry.clone();
-    dialog.connect_response(move |dialog, response| {
-        if let (Some(parent), Some(id)) = (parent.upgrade(), close.take()) {
-            parent.disconnect(id);
+    ui::file_picker::present(&dialog, move |paths| {
+        // Choosing the preselection keeps the icon theme-aware.
+        if let Some(path) = paths.first().filter(|p| Some(*p) != current.as_ref()) {
+            entry.set_text(&path.to_string_lossy());
         }
-        if response == ResponseType::Accept {
-            // Accepting the preselection should keep a theme name theme-aware.
-            if let Some(path) = dialog.filename().filter(|p| Some(p) != current.as_ref()) {
-                entry.set_text(&path.to_string_lossy());
-            }
-        }
-        dialog.destroy();
     });
-    dialog.show();
     dialog
 }
 
@@ -445,6 +418,7 @@ mod tests {
     #[ignore = "requires an isolated GTK display"]
     fn icon_chooser_starts_at_the_current_image() {
         use glib::translate::IntoGlib;
+        use gtk::ResponseType;
 
         #[track_caller]
         fn wait_until(ready: impl Fn() -> bool) {

@@ -23,7 +23,10 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
 4. Toggle Dark, Light and opaque. Check that exported pixels stay identical.
 5. Save a flat PNG directly. With live edits, preserve the original PNG and
    offer project saving. Export a composite without marking edits saved.
-   Exercise collisions, cancellation, failure and recoverability in isolation.
+   Use the shared desktop picker for documents, layer imports, palettes
+   and exports. Start in the current document’s folder and suggest the
+   intended filename on Save. Exercise collisions, cancellation, failure
+   and recoverability in isolation.
 6. Run desktop tests only via scripts/run-isolated-session.py. Run the CLI
    smoke checks without a display.
 7. Copy and cut an off-center elliptical area. Paste in place, including

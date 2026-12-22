@@ -339,10 +339,16 @@ alongside Settings actions and a dropdown. **Experiments → Menu variants**
   Release the dim layer even when the parent hides.
 
 For file selection, use the [desktop FileChooser portal](../packages/thunar/SPEC.md#routing-and-lifecycle)
-so Kanso can show Thunar and honor user routing preferences. In GTK3 use
-`GtkFileChooserNative` with portal access enabled in the calling app.
-Attach it to its parent and test selection and cancellation through the
-broker. A direct `GtkFileChooserDialog` bypasses the desktop setting.
+so Kanso can show Thunar and honor user routing preferences. GTK3 apps
+use [kanso_ui::file_picker](../apps/kanso-ui/src/file_picker.rs). Pass the
+parent, initial location and filters. Let the backend supply previews.
+Test selection, cancellation and save conflicts through the broker.
+
+The interactive Wayfire session defaults `GTK_USE_PORTAL` to `1` for
+desktop children and D-Bus and systemd activation. Respect an explicit
+value such as `0` for an incompatible app. Keep this out of greeter
+defaults and unset it for the broker and GTK file chooser backends.
+Applications with private file dialogs still control their own UI.
 
 For Thunar's native C dialogs, `kanso-desktop-config` ships the shared
 component styles under `/usr/share/kanso/ui/`. The package adapts the

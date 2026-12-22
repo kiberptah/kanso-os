@@ -5,6 +5,7 @@ use gtk::{Box, Button, IconSize, Image, Label, Orientation};
 pub mod category;
 pub mod dialog;
 mod dropdown;
+pub mod file_picker;
 pub mod focus;
 pub mod foundation;
 pub use dropdown::Dropdown;

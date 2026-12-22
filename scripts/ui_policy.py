@@ -47,6 +47,15 @@ def production(text: str) -> str:
     return RUST_LITERAL.sub(lambda m: " " if m["comment"] else m[0], "\n".join(parts))
 
 
+def direct_file_picker(text: str) -> bool:
+    # Match imports too, including "as" aliases and fully qualified builders.
+    code = RUST_LITERAL.sub(" ", text)
+    return bool(re.search(
+        r"\b(?:FileChooser(?:Native|Dialog|Widget|Button)(?:Builder)?|"
+        r"gtk_file_chooser_(?:native|dialog|widget|button)_new\w*)\b", code
+    ))
+
+
 def custom_controls(text: str):
     for response in re.finditer(r"(\bDialog::with_buttons|(?<=\.)add_buttons?)\s*\(", text):
         yield response[1]
@@ -183,7 +192,13 @@ def violations(root: Path):
         if not isinstance(path, str) or (manifest.parent / path).resolve() != library:
             yield f"{manifest.relative_to(root)}: depend directly on apps/kanso-ui"
         src = manifest.parent / "src"
-        code = "\n".join(production(p.read_text(encoding="utf-8")) for p in src.rglob("*.rs"))
+        sources = []
+        for path in src.rglob("*.rs"):
+            text = production(path.read_text(encoding="utf-8"))
+            if direct_file_picker(text):
+                yield f"{path.relative_to(root)}: use kanso_ui::file_picker for desktop file selection"
+            sources.append(text)
+        code = "\n".join(sources)
         if not re.search(r"\bfoundation::(?:initialize|bind_window)\(", code):
             yield f"{app}: initialize shared window focus"
         if app == "kanso-settings" and "Theme::load(" not in code:

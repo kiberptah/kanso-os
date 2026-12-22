@@ -1,6 +1,5 @@
 use crate::*;
 use files::{stamp, Stamp, WriteMode};
-use gtk::ResponseType;
 use std::{fs, path::Path};
 pub struct Tab {
     stamp: Option<Stamp>,
@@ -139,39 +138,15 @@ pub fn add(a: &Rc<App>, doc: Document, path: Option<PathBuf>, dirty: bool) {
     switch(a, i);
 }
 pub fn choose(a: &Rc<App>, title: &str, name: Option<&str>) -> Option<PathBuf> {
-    use gtk::FileChooserAction::{Open, Save};
-    let dialog = gtk::FileChooserDialog::new(
-        Some(title),
-        Some(&a.window),
-        if name.is_some() { Save } else { Open },
-    );
-    ku::foundation::bind_window(&dialog);
-    dialog.set_modal(true);
-    if let Some(name) = name {
-        dialog.set_current_name(name)
-    }
+    let picker = match name {
+        Some(name) => ku::file_picker::save(&a.window, title, name),
+        None => ku::file_picker::open(&a.window, title, "_Open"),
+    };
     let path = a.tabs.borrow()[a.current.get()].path.clone();
     if let Some(dir) = path.as_deref().and_then(Path::parent) {
-        dialog.set_current_folder(dir);
+        picker.set_current_folder(dir);
     }
-    dialog.add_action_widget(&ku::button("Cancel", Action::Quiet), ResponseType::Cancel);
-    dialog.add_action_widget(
-        &ku::button(
-            if name.is_some() { "Save" } else { "Open" },
-            Action::Primary,
-        ),
-        ResponseType::Accept,
-    );
-    dialog.set_default_response(ResponseType::Accept);
-    dialog.show_all();
-    let ok = dialog.run() == ResponseType::Accept;
-    let file = dialog.filename();
-    dialog.close();
-    if ok {
-        file
-    } else {
-        None
-    }
+    ku::file_picker::run_one(picker)
 }
 pub fn destination(a: &Rc<App>, path: &Path) -> Option<WriteMode> {
     if path.symlink_metadata().is_err() {

@@ -47,6 +47,20 @@ task-specific labels, selection, navigation and recovery in the app. Every
 scrolled container uses the shared 4 px thumb inside a 14 px target. Document a
 justified local control in the [exception registry](../../docs/design-system/exceptions.toml).
 
+## File selection
+
+Use `file_picker::open` or `file_picker::save` with the parent window.
+Call `file_picker::enable_portal()` at process startup before GTK and
+worker threads if the app also supports direct launches outside the session.
+Configure filters and multiple selection before `file_picker::present`.
+Its callback receives accepted local paths. Closing the parent cancels
+the request. For synchronous document workflows use `run_one`.
+Use `select_file` for preselection, including the missing-file fallback.
+
+Run `scripts/tests/test-native-pickers.py [directory-with-binaries]`
+to verify Thunar on private Wayfire, including Cancel,
+multiple images, default save names and safe handling of existing files.
+
 ## Verification and packaging
 
 This library exposes no executable or CLI flags. Run these checks from the

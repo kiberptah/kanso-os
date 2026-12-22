@@ -71,7 +71,7 @@ def wait_for(what, condition):
     raise RuntimeError(f"Timed out waiting for {what}")
 
 
-def start_session(thunar):
+def start_session(thunar, *, with_settings=False):
     os.environ.update(GDK_BACKEND="wayland", GIO_USE_VOLUME_MONITOR="unix")
     config = Path(os.environ["XDG_CONFIG_HOME"])
     skel = ROOT / "configs/skel/.config"
@@ -114,7 +114,12 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
     Atspi.init()
     launch(thunar, "--kanso-portal", NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
     has_owner(BACKEND)
-    # Restrict the real broker to this checkout's chooser, even before installation.
+    # GTK3 portal clients also read their desktop settings through the broker.
+    if with_settings:
+        launch("/usr/lib/xdg-desktop-portal-gtk")
+        has_owner("org.freedesktop.impl.portal.desktop.gtk")
+        shutil.copy("/usr/share/xdg-desktop-portal/portals/gtk.portal", RUNTIME)
+    # Prefer this checkout's chooser, even before installation.
     shutil.copy(ROOT / "packages/thunar/kanso.portal", RUNTIME)
     shutil.copy(skel / "xdg-desktop-portal/portals.conf", RUNTIME)
     launch(os.environ.get("KANSO_TEST_PORTAL", "/usr/lib/xdg-desktop-portal"),

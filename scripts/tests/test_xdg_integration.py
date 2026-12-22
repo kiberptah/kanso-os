@@ -75,6 +75,18 @@ class TestXdgIntegration(unittest.TestCase):
         order = script.split("local ordered_local=(", 1)[1].split(")", 1)[0].split()
         self.assertLess(order.index("thunar"), order.index("kanso-desktop-config"))
 
+    def test_native_picker_default_is_scoped_to_the_user_desktop(self) -> None:
+        session = SESSION_BIN.read_text(encoding="utf-8")
+        enable = session.index('export GTK_USE_PORTAL="${GTK_USE_PORTAL-1}"')
+        self.assertGreater(enable, session.index('exec /usr/bin/wayfire'))
+        self.assertLess(enable, session.index('dbus-update-activation-environment --systemd GTK_USE_PORTAL'))
+        self.assertRegex(session, r'unset-environment .* GTK_USE_PORTAL ')
+        dropin = REPO_ROOT / "configs/etc/systemd/user/kanso-portal-backend.conf"
+        self.assertIn("UnsetEnvironment=GTK_USE_PORTAL", dropin.read_text().splitlines())
+        recipe = DESKTOP_PKGBUILD.read_text()
+        self.assertIn("xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-kanso", recipe)
+        self.assertIn("${_portal}.service.d/kanso-portal-backend.conf", recipe)
+
     def test_thunar_portal_activation_matches_the_file_chooser_route(self) -> None:
         package = REPO_ROOT / "packages/thunar"
         name = "org.freedesktop.impl.portal.desktop.kanso"

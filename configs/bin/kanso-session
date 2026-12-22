@@ -107,6 +107,13 @@ if [[ "${_is_greeter}" -eq 1 ]]; then
     exec /usr/bin/wayfire "$@" >/dev/null 2>&1
 fi
 
+# GTK3 native choosers opt into the desktop portal per process. Cover both
+# Wayfire children and D-Bus/systemd activation, outside the greeter.
+export GTK_USE_PORTAL="${GTK_USE_PORTAL-1}"
+if ! dbus-update-activation-environment --systemd GTK_USE_PORTAL; then
+    echo "kanso-session: could not publish GTK_USE_PORTAL to activated apps" >&2
+fi
+
 # Interactive user session: keep kanso-session as a lightweight supervisor wrapper so
 # when Wayfire exits (logout, poweroff, or compositor crash) or receives SIGTERM/SIGINT/SIGHUP,
 # systemd --user stops kanso-session.target / graphical-session.target cleanly.
@@ -120,7 +127,7 @@ _cleanup_session() {
     _cleanup_done=1
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user stop kanso-session.target graphical-session.target >/dev/null 2>&1 || true
-        systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY WAYFIRE_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true
+        systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY WAYFIRE_SOCKET XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GTK_USE_PORTAL >/dev/null 2>&1 || true
     fi
 }
 # shellcheck disable=SC2329 # invoked via TERM/HUP/INT traps below

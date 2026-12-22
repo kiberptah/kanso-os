@@ -151,6 +151,7 @@ struct Args {
     dry_run: bool,
 }
 fn main() -> std::process::ExitCode {
+    ku::file_picker::enable_portal();
     match run(Args::parse()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

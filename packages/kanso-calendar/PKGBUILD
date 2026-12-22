@@ -2,7 +2,7 @@
 
 pkgname=kanso-calendar
 pkgver=0.1.0
-pkgrel=32
+pkgrel=33
 pkgdesc='Kanso OS Taskbar-Attached Acrylic Calendar, Plans, Timer & Zones Widget (GTK3 / gtk-layer-shell / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -24,7 +24,7 @@ makedepends=(
   'pkgconf'
 )
 source=('kanso-calendar-src.tar.gz')
-sha256sums=('7db08f409597a2d433759ffc54439a80ea8ee5e81648e097a02c672b827f15b4')
+sha256sums=('86fbc4b4367f8a8fbd0f69b46ad23df4a8a64042759f60aa0d1322ae3acfdb89')
 
 prepare() {
   cd "${srcdir}/apps/kanso-calendar"

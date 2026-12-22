@@ -24,7 +24,7 @@ static ORIGINAL_GTK_PORTAL: std::sync::OnceLock<Option<std::ffi::OsString>> =
 
 pub fn enable_file_portal() {
     ORIGINAL_GTK_PORTAL.get_or_init(|| env::var_os("GTK_USE_PORTAL"));
-    env::set_var("GTK_USE_PORTAL", "1");
+    kanso_ui::file_picker::enable_portal();
 }
 
 pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
