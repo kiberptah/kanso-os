@@ -112,6 +112,46 @@ the language, optional script and optional region form of BCP 47. The
 [ISO 639 codes](https://www.loc.gov/standards/iso639-2/php/code_list.php)
 supply defaults. `jp` is a convenience alias for [Japanese](https://www.w3.org/International/articles/language-tags/).
 
+### AI assistant shortcuts
+
+In Settings → Launcher Search → AI assistants, choose the default for
+`!ai` and edit or disable shortcuts. Try `!ai explain snapshots`. ChatGPT
+starts as the default. Selecting a provider moves it first. Removing or
+disabling it selects the next enabled provider. Only explicit shortcuts
+invoke assistants. They never receive unmatched searches or keystrokes.
+
+| Provider | Defaults | Browser behavior on Enter |
+| --- | --- | --- |
+| ChatGPT | `!chatgpt`, `!gpt` | Direct link |
+| Grok | `!grok` | Direct link |
+| Claude | `!claude` | Direct link |
+| Perplexity | `!perplexity`, `!p` | Direct link |
+| Gemini | `!gemini`, `!gem` | Copy and open |
+| Kimi | `!kimi` | Copy and open |
+| Qwen | `!qwen`, `!quan` | Copy and open |
+| DeepSeek | `!deepseek`, `!ds` | Copy and open |
+
+A direct link such as `https://chatgpt.com/?q={query}` includes the
+percent-encoded prompt. The site may send it immediately, prefill a draft,
+or lose it during sign-in. The link may appear in browser history. For
+copy and open, use a plain chat address without `{query}`. Enter replaces
+the clipboard with the prompt and opens that address. Paste with Ctrl+V.
+Clipboard managers may retain the text. Use HTTPS or HTTP on loopback for
+a local service. No API key or browser extension is required.
+
+**Provider compatibility review (December 2026).** These are best-effort
+links. Reliable native prompt parameters for Gemini, Kimi, Qwen and
+DeepSeek could not be confirmed. Check provider documentation and
+[community link tests](https://github.com/ail-spec/ail) at each quarterly
+review or when a shortcut breaks. See also the [Gemini URL discussion](https://discuss.ai.google.dev/t/opening-gemini-from-a-link-or-button-with-a-prompt-what-works-today/204335).
+Test a harmless prompt such as `tea & coffee + 日本語` signed in and out,
+with extensions disabled. Record whether the site preserves the text,
+prefills or submits. Update the defaults, table and tests if a more reliable
+URL becomes available. Keep copy and open for inconsistent behavior.
+Automated checks verify URL construction and clipboard delivery with a fake
+browser. They cannot verify third-party behavior. Existing saved provider
+lists keep their own URLs when defaults change.
+
 ## 3. CLI & IPC Interface
 
 | Command | Behavior |

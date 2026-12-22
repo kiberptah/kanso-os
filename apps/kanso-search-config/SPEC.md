@@ -9,3 +9,8 @@ Check with `cargo test --locked`. Check default and custom shortcuts, two
 separate namespaces for triggers and target aliases, URL templates, language
 tag syntax, precedence, recovery from invalid edits and atomic round trips.
 Use `kanso-launcher search QUERY --json` for end-to-end headless checks.
+
+Assistant aliases share the leading shortcut namespace. Loading pre-assistant
+preferences drops conflicting built-in aliases while retaining user choices.
+The first enabled assistant handles the default shortcut. Accept a fixed
+HTTPS host or loopback HTTP and zero or one `{query}` placeholder.

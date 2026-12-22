@@ -300,24 +300,45 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn engine_dialog(page: &Rc<Page>, opener: &Button, index: Option<usize>) {
-    let cfg = page.current();
-    let engine = index.map(|i| &cfg.engines[i]);
+#[derive(Clone, Copy, PartialEq)]
+enum Providers {
+    Web,
+    Assistants,
+}
+
+impl Providers {
+    fn list(self, cfg: &mut SearchConfig) -> &mut Vec<WebEngine> {
+        match self {
+            Self::Web => &mut cfg.engines,
+            Self::Assistants => &mut cfg.assistants,
+        }
+    }
+}
+
+fn engine_dialog(kind: Providers, page: &Rc<Page>, opener: &Button, index: Option<usize>) {
+    let mut cfg = page.current();
+    let engines = kind.list(&mut cfg);
+    let engine = index.map(|i| &engines[i]);
+    let ai = kind == Providers::Assistants;
     page.dialog(
         opener,
-        if engine.is_some() { "Edit search engine" } else { "Add search engine" },
-        "Include {query} in the HTTPS address. Separate shortcuts with commas or clear them to turn this engine off.",
+        match (ai, engine.is_some()) {
+            (true,true) => "Edit assistant", (true,false) => "Add assistant",
+            (false,true) => "Edit search engine", (false,false) => "Add search engine",
+        },
+        if ai { "Include {query} once to send the prompt in the URL. Omit it to copy and open. Use HTTPS or local HTTP. Separate shortcuts with commas or clear them to disable." } else {
+        "Include {query} in the HTTPS address. Separate shortcuts with commas or clear them to turn this engine off." },
         &[
             ("Name", engine.map_or_else(String::new, |e| e.name.clone())),
             ("Shortcuts", engine.map_or_else(String::new, |e| e.aliases.join(", "))),
-            ("Search URL", engine.map_or_else(String::new, |e| e.url.clone())),
+            (if ai { "Assistant URL" } else { "Search URL" }, engine.map_or_else(String::new, |e| e.url.clone())),
         ],
         move |cfg, v| {
             let engine = WebEngine { name: v[0].clone(), aliases: words(&v[1]), url: v[2].clone() };
             if let Some(i) = index {
-                cfg.engines[i] = engine;
+                kind.list(cfg)[i] = engine;
             } else {
-                cfg.engines.push(engine);
+                kind.list(cfg).push(engine);
             }
         },
     );
@@ -334,13 +355,72 @@ fn web_search(page: &Rc<Page>) -> GtkBox {
         "When nothing matches locally, suggest the first enabled engine.",
         |cfg| &mut cfg.web_fallback,
     );
+    provider_list(page, &group, Providers::Web);
+    group
+}
+
+fn assistants(page: &Rc<Page>) -> GtkBox {
+    let group = make_section("AI assistants", Some("Enter opens your browser. Direct links may submit immediately and appear in browser history. Copy and open replaces the clipboard so you can paste with Ctrl+V."));
+    page.shortcut(
+        &group,
+        "Default shortcut",
+        |_| "explain snapshots".into(),
+        |c| &mut c.ai,
+    );
+    let (row, controls) = make_setting_row(
+        "Default assistant",
+        "Disabling or removing the default selects the next enabled assistant.",
+    );
+    let picker = ui::Dropdown::new(&[], "");
+    picker.set_width(180);
+    controls.add(&picker.button);
+    group.add(&row);
+    let target = Rc::downgrade(page);
+    picker.connect_selected(move |i, _| {
+        if let Some(page) = target.upgrade().filter(|p| !p.syncing.get()) {
+            page.change(|cfg| {
+                if let Some((index, _)) = cfg
+                    .assistants
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| !a.aliases.is_empty())
+                    .nth(i)
+                {
+                    cfg.assistants[..=index].rotate_right(1);
+                }
+            });
+        }
+    });
+    page.controls.borrow_mut().push(Box::new(move |cfg| {
+        let names: Vec<_> = cfg
+            .assistants
+            .iter()
+            .filter(|a| !a.aliases.is_empty())
+            .map(|a| a.name.clone())
+            .collect();
+        picker.button.set_sensitive(!names.is_empty());
+        picker.set_options(&names, names.first().map_or("Off", String::as_str));
+    }));
+    provider_list(page, &group, Providers::Assistants);
+    group
+}
+
+fn provider_list(page: &Rc<Page>, group: &GtkBox, kind: Providers) {
+    let ai = kind == Providers::Assistants;
     let list = ui::column(4);
-    let add = ui::button("Add search engine", Action::Secondary);
+    let add = ui::button(
+        if ai {
+            "Add assistant"
+        } else {
+            "Add search engine"
+        },
+        Action::Secondary,
+    );
     add.set_halign(gtk::Align::Start);
     let weak = Rc::downgrade(page);
     add.connect_clicked(move |b| {
         if let Some(page) = weak.upgrade() {
-            engine_dialog(&page, b, None);
+            engine_dialog(kind, &page, b, None);
         }
     });
     group.add(&list);
@@ -349,39 +429,49 @@ fn web_search(page: &Rc<Page>) -> GtkBox {
     let weak = Rc::downgrade(page);
     let previous = RefCell::new(Vec::new());
     page.controls.borrow_mut().push(Box::new(move |cfg| {
-        if *previous.borrow() == cfg.engines {
+        let engines = kind.list(cfg);
+        if *previous.borrow() == *engines {
             return;
         }
-        previous.replace(cfg.engines.clone());
+        previous.replace(engines.clone());
         for child in list.children() {
             list.remove(&child);
         }
-        for (i, engine) in cfg.engines.iter().enumerate() {
+        for (i, engine) in engines.iter().enumerate() {
             let detail = if engine.aliases.is_empty() {
                 "Off".into()
             } else {
                 engine.aliases.join(", ")
             };
             let (row, controls, sample) = shortcut_row(&engine.name);
-            sample.set_text(&detail);
+            if ai && !engine.aliases.is_empty() {
+                let mode = if engine.direct() {
+                    "Direct link"
+                } else {
+                    "Copy and open"
+                };
+                sample.set_text(&format!("{detail} · {mode}"));
+            } else {
+                sample.set_text(&detail);
+            }
             let edit = ui::icon_button("document-edit-symbolic", &format!("Edit {}", engine.name));
             let remove =
                 ui::icon_button("list-remove-symbolic", &format!("Remove {}", engine.name));
             let target = weak.clone();
             edit.connect_clicked(move |b| {
                 if let Some(page) = target.upgrade() {
-                    engine_dialog(&page, b, Some(i));
+                    engine_dialog(kind, &page, b, Some(i));
                 }
             });
             let target = weak.clone();
             remove.connect_clicked(move |_| {
                 if let Some(page) = target.upgrade() {
                     page.change(|cfg| {
-                        cfg.engines.remove(i);
+                        kind.list(cfg).remove(i);
                     });
                 }
             });
-            if i > 0 && !engine.aliases.is_empty() {
+            if !ai && i > 0 && !engine.aliases.is_empty() {
                 let first = ui::icon_button(
                     "go-top-symbolic",
                     &format!("Move {} to the top", engine.name),
@@ -400,7 +490,6 @@ fn web_search(page: &Rc<Page>) -> GtkBox {
         }
         list.show_all();
     }));
-    group
 }
 
 fn language_dialog(page: &Rc<Page>, opener: &Button, index: Option<usize>) {
@@ -646,6 +735,7 @@ pub fn build_launcher_page(paths: &KansoPaths) -> BuiltPage {
         &[
             ("Shortcuts", "launcher#shortcuts"),
             ("Web search", "launcher#web"),
+            ("AI assistants", "launcher#ai"),
             ("Translation", "launcher#translation"),
             ("Search results", "launcher#sources"),
         ],
@@ -702,6 +792,8 @@ pub fn build_launcher_page(paths: &KansoPaths) -> BuiltPage {
     body.add(&shortcuts);
     let web = web_search(&page);
     body.add(&web);
+    let ai = assistants(&page);
+    body.add(&ai);
     let translation = translation(&page);
     body.add(&translation);
     let sources = make_section(
@@ -784,6 +876,7 @@ pub fn build_launcher_page(paths: &KansoPaths) -> BuiltPage {
     .with_anchor("sources", &sources)
     .with_anchor("shortcuts", &shortcuts)
     .with_anchor("web", &web)
+    .with_anchor("ai", &ai)
     .with_anchor("translation", &translation)
 }
 
@@ -916,6 +1009,22 @@ mod tests {
         assert!(history.undo());
         assert!(config().inline_url.is_empty());
 
+        let ai = &page.anchors["ai"];
+        let (fields, save, _) = open(&button(ai, "Add assistant"));
+        fields[0].set_text("Local");
+        fields[1].set_text("!gpt");
+        fields[2].set_text("http://localhost:8080/?q={query}");
+        assert!(!save.is_sensitive());
+        fields[1].set_text("!mine, !local");
+        assert!(save.is_sensitive());
+        click(save);
+        assert!(config().assistants.last().unwrap().direct());
+        let (fields, save, _) = open(&button(ai, "Edit Local"));
+        fields[2].set_text("http://localhost:8080/");
+        click(save);
+        assert!(!config().assistants.last().unwrap().direct());
+        click(button(ai, "Remove Local"));
+        assert_eq!(config().assistants, SearchConfig::default().assistants);
         let web = &page.anchors["web"];
         let (fields, save, _) = open(&button(web, "Add search engine"));
         fields[0].set_text("Example");

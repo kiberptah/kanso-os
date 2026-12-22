@@ -38,6 +38,10 @@ pub enum LaunchAction {
     OpenUrl {
         url: String,
     },
+    CopyAndOpen {
+        text: String,
+        url: String,
+    },
     FocusWindow {
         id: i64,
     },

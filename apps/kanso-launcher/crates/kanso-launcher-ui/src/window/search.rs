@@ -413,6 +413,9 @@ impl LauncherDaemon {
             let label = match item.kind {
                 ItemKind::Setting => "Open setting",
                 ItemKind::Window => "Switch to window",
+                ItemKind::Web if matches!(item.action, LaunchAction::CopyAndOpen { .. }) => {
+                    "Copy prompt and open"
+                }
                 ItemKind::Web => "Open in browser",
                 ItemKind::Command => "Run command",
                 ItemKind::PowerAction => "Review action",

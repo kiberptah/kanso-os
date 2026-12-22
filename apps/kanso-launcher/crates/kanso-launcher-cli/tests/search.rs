@@ -169,3 +169,64 @@ fn check_and_search_reject_conflicting_aliases() {
             .contains("tx"));
     }
 }
+
+#[test]
+fn assistant_links_clipboard_and_legacy_shortcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for (alias, base) in [
+        ("!ai", "https://chatgpt.com/?q="),
+        ("!GPT", "https://chatgpt.com/?q="),
+        ("!grok", "https://grok.com/?q="),
+        ("!claude", "https://claude.ai/new?q="),
+        ("!p", "https://www.perplexity.ai/search?q="),
+    ] {
+        assert_eq!(
+            action(home, &format!("{alias} 猫 &+#")),
+            LaunchAction::OpenUrl {
+                url: format!("{base}%E7%8C%AB%20%26%2B%23"),
+            }
+        );
+    }
+    for (alias, url) in [
+        ("!gem", "https://gemini.google.com/app"),
+        ("!ds", "https://chat.deepseek.com/"),
+        ("!qwen", "https://chat.qwen.ai/"),
+        ("!kimi", "https://www.kimi.com/"),
+    ] {
+        assert_eq!(
+            action(home, &format!("{alias} 猫 &+#")),
+            LaunchAction::CopyAndOpen {
+                url: url.into(),
+                text: "猫 &+#".into()
+            }
+        );
+    }
+    assert!(search(home, "!ai").is_empty());
+    configure(
+        home,
+        json!({"engines":[{"name":"Prior","aliases":["!ai","!p"],"url":"https://prior.invalid/{query}"}]}),
+    );
+    for alias in ["!ai", "!P"] {
+        assert_eq!(
+            action(home, &format!("{alias} old")),
+            LaunchAction::OpenUrl {
+                url: "https://prior.invalid/old".into()
+            }
+        );
+    }
+    configure(
+        home,
+        json!({"ai":["ask"],"assistants":[
+            {"name":"Off","aliases":[],"url":"https://example.org"},
+            {"name":"Local","aliases":["!mine"],"url":"http://localhost:8080/?prompt={query}"}
+        ]}),
+    );
+    assert_eq!(
+        action(home, "ask hello"),
+        LaunchAction::OpenUrl {
+            url: "http://localhost:8080/?prompt=hello".into()
+        }
+    );
+    assert!(search(home, "!ai hello").is_empty());
+}

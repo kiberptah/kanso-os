@@ -34,6 +34,7 @@ pub(super) fn settings() -> Vec<LauncherItem> {
         ("launcher", "Launcher search", "start menu|search|search bar"),
         ("launcher#sources", "Search sources", "recent files|search history|frequent apps"),
         ("launcher#shortcuts", "Search shortcuts", "launcher shortcuts|aliases|calculator|file search"),
+        ("launcher#ai", "AI assistants", "default assistant|ai shortcuts|chatbots"),
         ("launcher#web", "Web search", "search engines|bangs|browser shortcuts"),
         ("launcher#translation", "Translation", "translate|language aliases"),
         ("workspaces#layout", "Workspaces", "virtual desktops|rows|columns"),

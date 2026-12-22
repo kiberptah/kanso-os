@@ -24,6 +24,8 @@ pub struct SearchConfig {
     pub command: Vec<String>,
     pub time: Vec<String>,
     pub calculator: Vec<String>,
+    pub ai: Vec<String>,
+    pub assistants: Vec<WebEngine>,
     pub engines: Vec<WebEngine>,
     pub languages: Vec<Language>,
     pub translation_url: String,
@@ -85,6 +87,12 @@ pub fn default_languages() -> Vec<Language> {
         .collect()
 }
 
+impl WebEngine {
+    pub fn direct(&self) -> bool {
+        self.url.contains("{query}")
+    }
+}
+
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
@@ -104,6 +112,28 @@ impl Default for SearchConfig {
             command: vec![">".into()],
             time: vec!["time".into()],
             calculator: vec!["=".into()],
+            ai: vec!["!ai".into()],
+            assistants: [
+                ("ChatGPT", "!chatgpt !gpt", "https://chatgpt.com/?q={query}"),
+                ("Grok", "!grok", "https://grok.com/?q={query}"),
+                ("Gemini", "!gemini !gem", "https://gemini.google.com/app"),
+                ("Claude", "!claude", "https://claude.ai/new?q={query}"),
+                ("Kimi", "!kimi", "https://www.kimi.com/"),
+                ("Qwen", "!qwen !quan", "https://chat.qwen.ai/"),
+                ("DeepSeek", "!deepseek !ds", "https://chat.deepseek.com/"),
+                (
+                    "Perplexity",
+                    "!perplexity !p",
+                    "https://www.perplexity.ai/search?q={query}",
+                ),
+            ]
+            .into_iter()
+            .map(|(name, aliases, url)| WebEngine {
+                name: name.into(),
+                aliases: aliases.split_whitespace().map(String::from).collect(),
+                url: url.into(),
+            })
+            .collect(),
             engines: [
                 ("Google", "!g", "https://www.google.com/search?q={query}"),
                 (
@@ -145,8 +175,20 @@ impl SearchConfig {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Cannot read search preferences. {e}")),
         };
-        let config: Self = serde_json::from_slice(&bytes)
+        let data: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Invalid search preferences. {e}"))?;
+        let legacy = data.get("assistants").is_none() && data.get("ai").is_none();
+        let mut config: Self =
+            serde_json::from_value(data).map_err(|e| format!("Invalid search preferences. {e}"))?;
+        if legacy {
+            // Existing user-defined shortcuts always win over new built-ins.
+            let used: std::collections::HashSet<_> = config.triggers()?.into_keys().collect();
+            let free = |alias: &String| !used.contains(&alias.to_lowercase());
+            config.ai.retain(free);
+            for assistant in &mut config.assistants {
+                assistant.aliases.retain(free);
+            }
+        }
         config.validate()?;
         Ok(config)
     }
@@ -161,7 +203,7 @@ impl SearchConfig {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    fn triggers(&self) -> Result<HashMap<String, &str>, String> {
         let mut triggers = HashMap::new();
         for (name, aliases) in [
             ("File search", &self.files),
@@ -190,6 +232,34 @@ impl SearchConfig {
             }
             register(&mut targets, &language.code, &language.aliases)?;
             register(&mut triggers, &language.code, &language.shortcuts)?;
+        }
+        Ok(triggers)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut triggers = self.triggers()?;
+        register(&mut triggers, "Default assistant", &self.ai)?;
+        for assistant in &self.assistants {
+            if assistant.name.trim().is_empty() {
+                return Err("Give each assistant a name.".into());
+            }
+            register(&mut triggers, &assistant.name, &assistant.aliases)?;
+            let url = &assistant.url;
+            let Some(parsed) = parse_url(url) else {
+                return Err("Enter a valid assistant address without credentials.".into());
+            };
+            let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            let authority = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://").filter(|_| local))
+                .and_then(|s| s.split(['/', '?', '#']).next());
+            if authority.is_none_or(|a| a.is_empty() || a.contains(['{', '}']))
+                || url.replacen("{query}", "", 1).contains(['{', '}'])
+            {
+                return Err(
+                    "Use HTTPS or local HTTP with a fixed host and at most one {query}.".into(),
+                );
+            }
         }
         validate_template(&self.translation_url, true)?;
         if !self.inline_url.is_empty() {
@@ -327,6 +397,25 @@ mod tests {
             .is_empty());
         fs::write(dir.path().join(FILE_NAME), "broken").unwrap();
         assert!(SearchConfig::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn assistant_templates() {
+        let mut cfg = SearchConfig::default();
+        for bad in [
+            "http://example.org/",
+            "https://{query}.example.org/",
+            "https://host/?a={query}&b={query}",
+            "https://host/{prompt}",
+            "https://me:token@host/",
+        ] {
+            cfg.assistants[0].url = bad.into();
+            assert!(cfg.validate().is_err(), "{bad}");
+        }
+        cfg.assistants[0].url = "http://127.0.0.1:8080/".into();
+        cfg.validate().unwrap();
+        cfg.ai.push("!Gpt".into());
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

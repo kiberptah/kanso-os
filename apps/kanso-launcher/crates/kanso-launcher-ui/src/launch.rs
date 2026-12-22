@@ -36,6 +36,10 @@ pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
         LaunchAction::OpenUrl { url } => {
             spawn_detached(&["gio".into(), "open".into(), url.clone()], None)
         }
+        LaunchAction::CopyAndOpen { text, url } => {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(text);
+            spawn_detached(&["gio".into(), "open".into(), url.clone()], None)
+        }
         LaunchAction::FocusWindow { id } => activation::switch_to(*id),
         LaunchAction::CopyText { text } => {
             // Search actions run on the GTK thread. Keep the resident process

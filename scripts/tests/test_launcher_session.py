@@ -334,6 +334,21 @@ def exercise_search(client, runtime):
         )
         print("PASS custom translation shortcut and browser handoff on Enter")
 
+        opened.unlink()
+        settings.write_text(json.dumps({"ai": ["ask"], "assistants": [
+            {"name": "Demo", "aliases": ["demo"], "url": "https://assistant.invalid/"}
+        ]}))
+        client("reload")
+        query("ASK HELLO WORLD")
+        time.sleep(0.15)
+        assert not opened.exists()
+        feed(["ENTER"])
+        wait_for(opened.is_file)
+        assert opened.read_text().strip() == "https://assistant.invalid/"
+        if shutil.which("wl-paste"):
+            assert subprocess.check_output(["wl-paste", "--no-newline"], timeout=3) == b"hello world"
+        print("PASS default assistant copies on Enter and opens a prompt-free URL")
+
         # Inspect the single debounced POST and supply a local translation.
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))

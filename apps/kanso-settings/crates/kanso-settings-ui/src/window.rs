@@ -1658,7 +1658,7 @@ mod tests {
             }
             if page_id == "launcher" {
                 let search_page = &handle.pages.borrow()[page_id];
-                for anchor in ["sources", "shortcuts", "web", "translation"] {
+                for anchor in ["sources", "shortcuts", "web", "ai", "translation"] {
                     assert!(
                         search_page.anchors[anchor].is_ancestor(&search_page.scroller),
                         "missing launcher#{anchor}"

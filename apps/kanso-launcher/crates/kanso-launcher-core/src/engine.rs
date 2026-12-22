@@ -114,6 +114,30 @@ fn web(engine: &WebEngine, text: &str) -> Results {
     )
 }
 
+fn assistant(engine: &WebEngine, text: &str) -> Results {
+    let name = &engine.name;
+    if text.is_empty() {
+        return Results::hint(format!("Enter a prompt for {name}."));
+    }
+    let title = format!("Ask {name}");
+    let item = if engine.direct() {
+        browser_item(&title, text, &engine.url)
+    } else {
+        LauncherItem::result(
+            "assistant",
+            ItemKind::Web,
+            &title,
+            "Enter replaces your clipboard with the prompt. Paste it with Ctrl+V in the browser.",
+            "web-browser-symbolic",
+            LaunchAction::CopyAndOpen {
+                text: text.into(),
+                url: engine.url.clone(),
+            },
+        )
+    };
+    Results::section("AI assistant", vec![item])
+}
+
 fn translate(cfg: &SearchConfig, language: &Language, text: &str) -> Results {
     let code = &language.code;
     let name = language_name(code).unwrap_or(code);
@@ -193,6 +217,17 @@ impl SearchEngine {
             }
             if let Some(engine) = cfg.engines.iter().find(|e| matches(&e.aliases, &key)) {
                 return web(engine, text);
+            }
+            let default = matches(&cfg.ai, &key);
+            if let Some(provider) = cfg
+                .assistants
+                .iter()
+                .find(|a| !a.aliases.is_empty() && (default || matches(&a.aliases, &key)))
+            {
+                return assistant(provider, text);
+            }
+            if default {
+                return Results::hint("Enable an assistant in Launcher Search.");
             }
             if matches(&cfg.calculator, &key) {
                 return Results::answer(answers::calculate(text));
@@ -303,10 +338,18 @@ impl SearchEngine {
             return Results::pending(Lookup::Path(path), "Checking path…");
         }
         if q.starts_with('!') {
+            let key = q.to_lowercase();
             let examples = cfg
                 .engines
                 .iter()
-                .filter_map(|e| e.aliases.first().map(|a| format!("{a}  {}", e.name)))
+                .chain(&cfg.assistants)
+                .filter_map(|e| {
+                    e.aliases
+                        .iter()
+                        .find(|a| a.to_lowercase().starts_with(&key))
+                        .map(|a| format!("{a}  {}", e.name))
+                })
+                .take(6)
                 .collect::<Vec<_>>();
             return Results::hint(if examples.is_empty() {
                 "Configure shortcuts in Launcher Search.".into()

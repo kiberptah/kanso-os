@@ -1,0 +1,1 @@
+Choose a default AI assistant for `!ai` or use named shortcuts like `!gpt` and `!gemini`. Edit provider URLs and aliases in Settings → Launcher Search → AI assistants. Plain addresses copy the prompt on Enter for pasting in the browser.
