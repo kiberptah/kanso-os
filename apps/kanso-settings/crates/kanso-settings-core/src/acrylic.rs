@@ -1553,6 +1553,13 @@ pub fn render_geometry_css(window_radius: i32) -> String {
 }}\n\
 \n\
 /* GTK3/GTK4 popovers, context menus, tooltips, and Kanso dropdowns */\n\
+window.popup:not(.kanso-extruded-shell) decoration,\n\
+menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
+.menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
+.context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
+.csd menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
+.csd .menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
+.csd .context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),\n\
 popover.background,\n\
 .csd popover.background,\n\
 menu,\n\
@@ -2895,7 +2902,9 @@ fn apply_appearance_pipeline(
             let mode_bg = quantize_2dp(mat.surface_opacity);
             let (_, mode_pop) = derived_token_alphas(mode, mode_bg);
             let win_reduce = kvantum_reduction_pct(mode_bg);
-            let menu_reduce = kvantum_reduction_pct(mode_pop);
+            // Match the GTK menu mix, whose doubled alpha saturates at 1.
+            let menu_alpha = mode_pop + 0.4 * mode_pop.min(1.0 - mode_pop);
+            let menu_reduce = kvantum_reduction_pct(menu_alpha);
             let next =
                 sync_kvantum_theme_kvconfig_split(&existing, win_reduce, menu_reduce, accent);
             if mode == cfg.mode || existing_user.as_deref() != Some(next.as_str()) {
@@ -4753,6 +4762,7 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_bg           rgba(22, 22, 22, {bg_a:.2});\n\
 @define-color kanso_bg_elevated  rgba(32, 32, 32, {in_a:.2});\n\
 @define-color kanso_bg_popover   rgba(28, 28, 28, {pop_a:.2});\n\
+@define-color kanso_bg_menu      mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);\n\
 @define-color kanso_bg_bar       rgba(22, 22, 22, {bar_a:.2});\n\
 @define-color kanso_border       rgba(255, 255, 255, 0.11);\n\
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);\n\
@@ -4842,6 +4852,7 @@ pub fn render_tokens_css_with_all_chrome(
 @define-color kanso_bg           rgba(246, 246, 246, {bg_a:.2});\n\
 @define-color kanso_bg_elevated  rgba(255, 255, 255, {in_a:.2});\n\
 @define-color kanso_bg_popover   rgba(250, 250, 250, {pop_a:.2});\n\
+@define-color kanso_bg_menu      mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);\n\
 @define-color kanso_bg_bar       rgba(246, 246, 246, {bar_a:.2});\n\
 @define-color kanso_border       rgba(0, 0, 0, 0.16);\n\
 @define-color kanso_border_hi    rgba(0, 0, 0, 0.26);\n\
@@ -5690,14 +5701,14 @@ mod tests {
         .unwrap();
         assert!(dark_kv.contains("translucent_windows=true\n"));
         assert!(dark_kv.contains("reduce_window_opacity=30\n"));
-        assert!(dark_kv.contains("reduce_menu_opacity=30\n"));
+        assert!(dark_kv.contains("reduce_menu_opacity=18\n"));
         assert!(dark_kv.contains("[Menu]\nframe.top=10\n"));
         assert!(paths
             .kvantum_user_theme_dir(true)
             .join("KansoAcrylicDark.svg")
             .exists());
 
-        // Light Kvantum uses Light's own split reductions (18 window / 8 menu at default 0.82/0.92)
+        // Light Kvantum uses Light's own split reductions (18 window / 5 menu at default 0.82/0.952)
         let light_kv = fs::read_to_string(
             paths
                 .kvantum_user_theme_dir(false)
@@ -5706,7 +5717,7 @@ mod tests {
         .unwrap();
         assert!(light_kv.contains("translucent_windows=true\n"));
         assert!(light_kv.contains("reduce_window_opacity=18\n"));
-        assert!(light_kv.contains("reduce_menu_opacity=8\n"));
+        assert!(light_kv.contains("reduce_menu_opacity=5\n"));
 
         // Performance in Dark makes Dark Kvantum opaque while leaving Light Kvantum untouched
         cfg.apply_preset(AcrylicPreset::Performance);
@@ -5727,7 +5738,7 @@ mod tests {
         )
         .unwrap();
         assert!(light_kv_after.contains("reduce_window_opacity=18\n"));
-        assert!(light_kv_after.contains("reduce_menu_opacity=8\n"));
+        assert!(light_kv_after.contains("reduce_menu_opacity=5\n"));
     }
 
     #[test]

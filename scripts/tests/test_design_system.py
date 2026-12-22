@@ -263,15 +263,27 @@ class TestDesignSystem(unittest.TestCase):
         menu_sel = "menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded)"
         csd_menu_sel = ".csd " + menu_sel
 
-        # Clear adw-gtk3 outer drop shadow and outline ring on popup CSD decorations.
-        self.assertEqual(overlay[".csd.popup decoration"]["box-shadow"], "none")
-        self.assertEqual(overlay[".csd.popup decoration"]["border"], "none")
-
-        # Beat adw-gtk3 .csd menu specificity so live shell outline & radius apply.
-        self.assertEqual(overlay[csd_menu_sel]["background-color"], "@kanso_bg_popover")
-        self.assertEqual(overlay[csd_menu_sel]["border"], "1px solid @kanso_shell_outline")
-        self.assertEqual(overlay[csd_menu_sel]["border-radius"], "10px")
-        self.assertEqual(overlay[csd_menu_sel]["box-shadow"], "inset 0 2px 0 @kanso_top_bevel")
+        # The shared layer also covers .ku-actions, which has its own density.
+        shared = lint.parse_css_rules((THEME / "extruded.css").read_text())
+        surface = csd_menu_sel.replace(":not(.ku-actions)", "")
+        decoration = "window.popup:not(.kanso-extruded-shell) decoration"
+        shadow = "0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow"
+        bevel = "inset 0 2px 0 @kanso_top_bevel"
+        self.assertEqual(shared[decoration]["box-shadow"], shadow)
+        self.assertEqual(shared[decoration]["border"], "none")
+        self.assertEqual(shared[surface]["background-color"], "@kanso_bg_menu")
+        self.assertEqual(shared[surface]["border"], "1px solid @kanso_shell_outline")
+        self.assertEqual(shared[surface]["border-radius"], "10px")
+        self.assertEqual(shared[surface]["box-shadow"], bevel)
+        for node in (surface, decoration):
+            self.assertEqual(geometry[node]["border-radius"], "10px")
+        for mode in ("dark", "light"):
+            self.assertIn("@define-color kanso_bg_menu      mix(@kanso_bg_popover, "
+                          "alpha(@kanso_bg_popover, 2), 0.4);", (THEME / f"tokens-{mode}.css").read_text())
+        gtk4 = lint.parse_css_rules((THEME / "gtk-4.0.css").read_text())
+        self.assertEqual(gtk4["popover > contents"]["background-color"], "@kanso_bg_popover")
+        self.assertEqual(gtk4["popover.menu > contents"]["background-color"], "@kanso_bg_menu")
+        self.assertEqual(" ".join(gtk4["popover.menu > contents"]["box-shadow"].split()), f"{bevel}, {shadow}")
         self.assertEqual(overlay[csd_menu_sel]["margin"], "0")
         self.assertEqual(overlay[csd_menu_sel]["padding"], "4px")
         self.assertEqual(geometry[csd_menu_sel]["border-radius"], "10px")

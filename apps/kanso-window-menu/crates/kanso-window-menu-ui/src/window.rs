@@ -191,9 +191,21 @@ impl DaemonState {
         );
         set_css_class(&self.frame, "floating", !extruded);
 
+        // Layer-shell has no GTK popup decoration. Reserve transparent space
+        // around the frame, keeping its anchor and the backdrop cutout fixed.
+        let (out_w, out_h) = self.last_output_size;
+        let extent = if extruded { 0 } else { 28 };
+        let left = placement.x.clamp(0, extent);
+        let top = placement.y.clamp(0, extent);
+        self.frame.set_margin_start(left);
+        self.frame.set_margin_top(top);
+        self.frame
+            .set_margin_end((out_w - placement.x - menu_w).clamp(0, extent));
+        self.frame
+            .set_margin_bottom((out_h - placement.y - menu_h).clamp(0, extent));
         if layer_shell::is_supported() {
-            layer_shell::set_margin(&self.window, Edge::Left, placement.x);
-            layer_shell::set_margin(&self.window, Edge::Top, placement.y);
+            layer_shell::set_margin(&self.window, Edge::Left, placement.x - left);
+            layer_shell::set_margin(&self.window, Edge::Top, placement.y - top);
         }
 
         self.last_menu_rect = Some(Rect::new(placement.x, placement.y, menu_w, menu_h));
@@ -224,6 +236,7 @@ impl DaemonState {
         set_css_class(&self.frame, "floating", !initial_extruded);
 
         // Measure natural size before placing so seam clamping & edge-flipping are exact on frame 1.
+        self.frame.set_margin(0);
         let (_, nat) = self.window.preferred_size();
         let menu_w = nat.width.max(188);
         let menu_h = nat.height.max(120);
@@ -236,8 +249,8 @@ impl DaemonState {
             layer_shell::set_keyboard_mode(&self.window, KeyboardMode::Exclusive);
         }
 
-        self.apply_surface_placement(placement, menu_w, menu_h);
         self.last_output_size = (out_w, out_h);
+        self.apply_surface_placement(placement, menu_w, menu_h);
         self.target = Some(target);
         self.visible = true;
 
@@ -730,13 +743,20 @@ fn build_daemon_state(paths: KansoWindowMenuPaths) -> Rc<RefCell<DaemonState>> {
     // Keep placement & backdrop cutout synced with the menu window's real allocated dimensions
     {
         let state_rc = state.clone();
-        window.connect_size_allocate(move |_, alloc| {
+        window.connect_size_allocate(move |window, _| {
             if let Ok(mut s) = state_rc.try_borrow_mut() {
                 if !s.visible {
                     return;
                 }
+                let alloc = s.frame.allocation();
                 let w = alloc.width().max(1);
                 let h = alloc.height().max(1);
+                // Clicks over the shadow belong to the dismiss backdrop.
+                if let Some(surface) = window.window() {
+                    let region =
+                        Region::create_rectangle(&RectangleInt::new(alloc.x(), alloc.y(), w, h));
+                    surface.input_shape_combine_region(&region, 0, 0);
+                }
                 let changed = s
                     .last_menu_rect
                     .is_some_and(|r| r.width != w || r.height != h);
@@ -957,6 +977,29 @@ mod tests {
                     .as_deref(),
                 Some("Restore")
             );
+        }
+
+        // A detached menu reserves shadow space outside the hit target.
+        // Reusing the window for an attached menu must leave no seam gap.
+        {
+            let s = state.borrow();
+            assert_eq!(s.frame.margin_start(), 28);
+            assert_eq!(s.frame.margin_top(), 28);
+            let frame = s.last_menu_rect.unwrap();
+            assert_eq!((frame.x, frame.y), (322, 42));
+        }
+        let mut attached = sample_target(0, false, true);
+        attached.kanso_header = Some(kanso_window_menu_core::model::HeaderSpan {
+            left: 0,
+            right: 1920,
+            bottom: 40,
+        });
+        show_for_target(state, attached);
+        {
+            let s = state.borrow();
+            assert_eq!(s.frame.margin_top(), 0);
+            assert_eq!(s.frame.margin_start(), 0);
+            assert!(s.frame.style_context().has_class("seam-top"));
         }
 
         // Non-resizable target disables Maximize (0) and Comfort Size (1).

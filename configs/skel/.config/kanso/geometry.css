@@ -58,6 +58,13 @@
 }
 
 /* GTK3/GTK4 popovers, context menus, tooltips, and Kanso dropdowns */
+window.popup:not(.kanso-extruded-shell) decoration,
+menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd .menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd .context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
 popover.background,
 .csd popover.background,
 menu,

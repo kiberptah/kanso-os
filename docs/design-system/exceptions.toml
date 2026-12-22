@@ -35,7 +35,7 @@ allow = [
 ]
 
 [kanso-launcher]
-reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners. Launcher and Power menus retain 44 px rows and tile, focus and destructive states pending their own review. Over pinned icons and app labels, these menus cast a broader shadow and increase intermediate popover opacity while preserving fully transparent and opaque settings."
+reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners. Launcher and Power menus retain 44 px rows and tile, focus and destructive states pending their own review."
 allow = [
     "pinned_ui.rs control Menu.submenu",
     "style.rs override menu.kanso-context-menu",

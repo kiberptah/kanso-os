@@ -28,6 +28,7 @@ REQUIRED_SEMANTIC_TOKENS: tuple[str, ...] = (
     "kanso_bg",
     "kanso_bg_elevated",
     "kanso_bg_popover",
+    "kanso_bg_menu",
     "kanso_bg_bar",
     "kanso_bg_recessed",
     "kanso_border",

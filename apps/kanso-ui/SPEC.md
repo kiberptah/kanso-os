@@ -30,7 +30,7 @@ Repeated binds preserve the current focus cue and reuse the existing handlers.
 Use `with_frame` and `update_frame` for anchor-specific styling. Keep these
 callbacks cheap and avoid capturing the owning window or daemon.
 
-The loader reads installed and user colors, type, attached surfaces, shared
+The loader reads installed and user colors, type, attached surfaces and floating menus, shared
 components, local rules, generated geometry and frame adjustments in that
 order. It watches the user theme directory and its `gtk-3.0` sibling. When
 a profile is missing it watches the nearest available parent until the user

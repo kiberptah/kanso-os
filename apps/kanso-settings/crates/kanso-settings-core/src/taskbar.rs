@@ -1743,7 +1743,7 @@ mod tests {
         assert!(rendered_def.contains("group = popup"));
         assert!(rendered_def.contains("action[RightClick] = TaskbarMenu()"));
         assert!(rendered_def.contains("window.popup,"));
-        assert!(rendered_def.contains("menu#taskbar_menu:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;"));
+        assert!(rendered_def.contains("menu#taskbar_menu:not(.kanso-extruded) {\n  background-color: @kanso_bg_menu;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;"));
         assert!(rendered_def.contains("menu#taskbar_menu menuitem arrow {"));
         assert!(rendered_def.contains("box#bar_drop_preview {"));
         assert!(rendered_def.contains("window#bar_tooltip {"));
@@ -2484,7 +2484,7 @@ mod tests {
 
         // Floating submenus and detached popups keep popover fallback via :not(.kanso-extruded)
         assert!(rendered.contains(
-            "menu#taskbar_menu:not(.kanso-extruded) {\n  background-color: @kanso_bg_popover;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}"
+            "menu#taskbar_menu:not(.kanso-extruded) {\n  background-color: @kanso_bg_menu;\n  border: 1px solid @kanso_shell_outline;\n  border-radius: 10px;\n  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n}"
         ));
         assert!(rendered.contains("menu.kanso-extruded {\n  padding: 6px;\n}"));
         assert!(rendered.contains("menu.kanso-extruded menuitem,"));

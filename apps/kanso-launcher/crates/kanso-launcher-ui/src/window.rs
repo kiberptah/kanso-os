@@ -5661,6 +5661,20 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
     .unwrap();
 
     let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+    // This test uses its own home. Keep the isolated runner's theme and
+    // shared popup rules even when the host has an older release installed.
+    let theme =
+        std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("kanso");
+    fs::create_dir_all(paths.kanso_config_dir()).unwrap();
+    for name in [
+        "tokens-dark.css",
+        "tokens-light.css",
+        "theme-state",
+        "extruded.css",
+        "geometry.css",
+    ] {
+        fs::copy(theme.join(name), paths.kanso_config_dir().join(name)).unwrap();
+    }
     let mut cfg = LauncherConfig {
         pinned_initialized: true,
         ..LauncherConfig::default()

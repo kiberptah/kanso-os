@@ -21,7 +21,7 @@
    * **Close** — closes the target window via `window-rules/close-view` with subtle danger hover styling.
 3. **Extruded Header Surface & Detached Floating Fallback:**
    * For windows using Kanso's server-side (`pixdecor`) header (detected from `view.base-geometry` vs `view.geometry`), renders as a canonical Kanso extruded surface (`~/.config/kanso/extruded.css`: `.kanso-extruded-shell` + `.kanso-extruded.host-window.seam-top` with optional `.flush-left`/`.flush-right` at screen edges) flush against the exact bottom edge of the header (`y = base_geometry.y`, 0px gap) and horizontally clamped strictly within the header's visible span so the seam never overhangs.
-   * For CSD windows (or when there is insufficient room below the header / header is narrower than the menu), automatically falls back to a detached floating Acrylic popover (`.kanso-extruded.floating`) at the cursor position.
+   * For CSD windows (or when there is insufficient room below the header / header is narrower than the menu), automatically falls back to a detached floating Acrylic popover (`.kanso-extruded.floating`) at the cursor position. Reserve the [menu shadow](../../docs/design-system.md#floating-command-menus) outside the clickable frame and remove that space when the menu attaches to a header.
    * Uses a transparent click-outside backdrop (`namespace = "kanso-window-menu-backdrop"`) with an exact cutout around the menu frame, dismissing on outside button press (never on button release, so CSD right-click press events keep the menu open).
    * Supports full keyboard navigation (`Up`, `Down`, `Home`, `End`, `Enter`/`Space`, `Escape`) and auto-dismisses if the target window unmaps.
 4. **Unified Kanso Acrylic Design System:**

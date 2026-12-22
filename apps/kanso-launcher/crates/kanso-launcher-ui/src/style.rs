@@ -9,19 +9,11 @@ window.popup,
 window.popup.background,
 window.menu,
 window.menu.background,
-window.popup decoration,
 window.menu decoration {
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-}
-
-/* GTK reserves shadow margins on the popup decoration. A shadow on the
-   menu itself would be clipped to the command area. */
-window.popup decoration {
-    border-radius: 10px;
-    box-shadow: 0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
 }
 
 .kanso-search-bar {
@@ -91,12 +83,7 @@ window.popup decoration {
 
 menu.kanso-power-menu,
 menu.kanso-context-menu {
-    /* Boost contrast over tiles most at half opacity, preserving both endpoints. */
-    background-color: mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);
-    border: 1px solid @kanso_shell_outline;
-    border-radius: 10px;
     padding: 6px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     min-width: 0px;
 }
 

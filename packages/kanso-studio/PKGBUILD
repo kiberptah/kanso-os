@@ -2,7 +2,7 @@
 # kanso:optional
 pkgname=kanso-studio
 pkgver=0.1.0
-pkgrel=119
+pkgrel=120
 pkgdesc='Interactive Kanso design reference and GTK3 component gallery'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -10,7 +10,7 @@ license=('MIT')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-studio-src.tar.gz')
-sha256sums=('5f2fc0af7e47a4d62f3c5af5a16136b9a8e3d2055fe95cc142db4c0431c39564')
+sha256sums=('65e761bff06498c623601d17f54939592e413c04911799c9784d9a2fdc7ef27e')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"
@@ -28,6 +28,7 @@ check() {
   cd "$srcdir/apps/$pkgname"
   export KANSO_STUDIO_TEST_THEME="$srcdir/configs/skel/.config/kanso"
   CARGO_TARGET_DIR=target cargo test --frozen --workspace
+  export XDG_CONFIG_HOME="$srcdir/configs/skel/.config"
   env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-studio --check
   env -u WAYLAND_DISPLAY -u DISPLAY target/release/kanso-studio --page gradients --dry-run
 }

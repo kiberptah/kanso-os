@@ -211,7 +211,7 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across the `apps/kanso-launcher` workspace.
 * Headless CLI checks (`kanso-launcher check`, `kanso-launcher list --json`, `kanso-launcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Run the ignored GTK cases via `make test-ui-apps` in isolated sessions. Check a long custom category and its count in a narrow pane at 150% text size in both themes.
-* In Dark and Light, open a pinned tile's context menu and its **More** submenu over colorful icons. Check that the icons do not interfere with commands. The default menu fill is 70% opaque in Dark and 95.2% in Light. Fully transparent and opaque settings preserve their endpoints. Check the same treatment on the Power menu.
+* In Dark and Light, open a pinned tile's context menu and its **More** submenu over colorful icons. Check that the icons do not interfere with commands. Check the [shared command menu fill and opacity endpoints](../../docs/design-system.md#floating-command-menus). Check the same treatment on the Power menu.
 * Check that all three menus mirror the window outline when **Follow Window Outline** is enabled. With it off, verify a custom shell outline and a disabled shell outline without changing the menu fill.
 * Check that the shadow follows the rounded edges and fades gradually below the bottom edge of each popup in both themes. The shadow belongs to the GTK popup decoration. Opening **More** or moving the pointer into it must leave the parent menu in place.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.

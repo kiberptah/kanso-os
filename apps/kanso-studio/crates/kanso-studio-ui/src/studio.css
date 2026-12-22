@@ -822,8 +822,7 @@ scale.ku-scale.horizontal.slider-slim-8 slider {
     box-shadow: inset 0 0 0 1px @kanso_subtle_border;
 }
 
-window.studio-menu-window.popup,
-window.studio-menu-window.popup decoration {
+window.studio-menu-window.popup {
     background-color: transparent;
     background-image: none;
     border: none;
@@ -833,18 +832,18 @@ window.studio-menu-window.popup decoration {
 
 .studio-menu-card,
 menu.studio-menu-popup {
-    background-color: @kanso_bg_popover;
-    background-image: none;
-    border: 1px solid @kanso_shell_outline;
-    border-radius: 10px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     color: @kanso_fg;
     margin: 0;
     padding: 6px;
 }
+/* Inline samples have no popup decoration to carry their shadow. */
 .studio-menu-card {
     min-width: 236px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel, 0 3px 8px alpha(@kanso_shadow, 0.45);
+    background-color: @kanso_bg_menu;
+    border: 1px solid @kanso_shell_outline;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel,
+                0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
 }
 .narrow .studio-menu-card {
     min-width: 212px;

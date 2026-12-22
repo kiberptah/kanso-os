@@ -1,4 +1,4 @@
-/* Kanso OS — Shared Extruded Surface Design Primitive
+/* Kanso OS — Shared Shell Surfaces
  * System-wide styling for surfaces that grow seamlessly out of a parent surface
  * (taskbar menus, hover previews, volume OSD, volume flyout, notification center,
  * launcher, calendar, and future app headerbar/sidebar/toolbar extrusions).
@@ -182,4 +182,26 @@ window.kanso-extruded-shell decoration {
 .kanso-extruded-bevel.floating {
     border-width: 1px;
     border-radius: 10px;
+}
+
+/* Floating command menus. GTK3 reserves space outside the input area only
+ * when the shadow is on the popup decoration. Keep attached seams flat. */
+window.popup:not(.kanso-extruded-shell) decoration {
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+    box-shadow: 0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
+}
+
+menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd menu:not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd .menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded),
+.csd .context-menu:not(popover):not(window):not(.ku-popup):not(.float-sample):not(.kanso-extruded) {
+    background-color: @kanso_bg_menu;
+    background-image: none;
+    border: 1px solid @kanso_shell_outline;
+    border-radius: 10px;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
 }

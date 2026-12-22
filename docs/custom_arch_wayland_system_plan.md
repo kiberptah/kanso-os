@@ -312,9 +312,9 @@ controls, see [native menus and dialogs](design-system.md#menus-and-dialogs).
 Wayfire supplies Kawase blur, vibrancy, contrast, tint and noise behind
 Wayland `xdg_popup` and shell surfaces. The [acrylic patch](../packages/wayfire/acrylic-kawase.patch)
 clips blur to `wlr_xdg_surface.geometry` to exclude client shadow margins.
-GTK paints the [popover material](design-system.md#color-and-materials)
-using `@kanso_bg_popover`, a 1 px `@kanso_shell_outline` and a 2 px inset
-`@kanso_top_bevel`. Settings resolves the fill per mode. Launcher uses native
+GTK paints [floating command menus](design-system.md#floating-command-menus)
+with `@kanso_bg_menu`, derived from the per-mode `@kanso_bg_popover`.
+Settings resolves the fill and live shell outline. Launcher uses native
 `GtkMenu` surfaces for context and power menus so Wayfire can blur the grid
 behind them without stacking translucent fills.
 
@@ -323,7 +323,7 @@ behind them without stacking translucent fills.
 * **Firefox / Thunderbird (Gecko):** Gecko paints opaque XUL `menupopup` surfaces by default; translucent menus would require fragile per-profile `userChrome.css` overrides outside system token sync, so Firefox menus remain app-styled.
 * **Third-party GTK3 `GtkPopover` widgets:** GTK3 draws `GtkPopover` inside the parent window's single surface (unlike GTK3 `GtkMenu` and GTK4 `GtkPopover`, which create standalone `xdg_popup` surfaces). Wayfire cannot blur parent widgets behind an in-window GTK3 `GtkPopover`, and double-compositing raises effective opacity; Kanso's own `kanso-launcher` avoids this by using `GtkMenu`.
 * **Sandboxed, custom-toolkit & XWayland (`type is "x-or"`) apps *(Flatpak without host CSS access, `libadwaita`, Steam, Wine/Proton, Blender, SDL/games, legacy X11)*:** Draw opaque/custom menus or mix helper overlays under `x-or`; intentionally excluded from compositor popup blur to prevent frosted artifacts on non-menu overlays.
-* **Popup chrome** applies separately from `pixdecor`, which decorates only toplevel windows. The standard GTK overlays omit outer drop shadows to keep noise out of shadow margins. Settings supplies the shell radius through `geometry.css`. The two Kvantum themes use their own menu artwork.
+* **Popup chrome** applies separately from `pixdecor`, which decorates only toplevel windows. GTK uses the shared two-layer menu shadow. Settings supplies the shell radius through `geometry.css`. Kvantum rounds the menu fill to whole percentages (70% Dark, 95% Light by default) and keeps its own shadow-free SVG frame.
 * **Broad `type is "unmanaged"` matching:** Wayland context menus, dropdowns, and tooltips share `type is "unmanaged"`; all translucent Wayland popups receive Acrylic blur, so third-party popups with unusual CSD padding should be monitored for clipping edge cases.
 * **Qt / Kvantum maintenance & reload semantics:** Qt menus require custom Kvantum SVG assets (`KansoAcrylicDark.svg` / `KansoAcrylicLight.svg`) for the rounded border and `2px` top light bevel, and `.kvconfig` opacity sync (`reduce_menu_opacity`) only takes effect in newly launched Qt apps rather than hot-reloading already-running Qt processes.
 

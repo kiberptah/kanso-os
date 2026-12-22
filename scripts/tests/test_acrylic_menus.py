@@ -90,7 +90,10 @@ class AcrylicContextMenuTests(unittest.TestCase):
 
         for css in (gtk3, gtk4, sfwbar, notifications, switcher, window_menu):
             self.assertIn("border: 1px solid @kanso_shell_outline;", css)
-            self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", css)
+            shadow = "box-shadow: inset 0 2px 0 @kanso_top_bevel"
+            if css == window_menu:
+                shadow += ",\n                0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow"
+            self.assertIn(shadow + ";", css)
         # Verify inherited chrome in its canonical file and ensure each shell loads it.
         extruded = (REPO_ROOT / "configs/skel/.config/kanso/extruded.css").read_text(encoding="utf-8")
         self.assertIn("border-color: @kanso_shell_outline;", extruded)
@@ -221,7 +224,7 @@ class AcrylicContextMenuTests(unittest.TestCase):
         # Floating submenus, preview menus, and system-wide GTK3 context menus use @kanso_shell_outline
         self.assertIn(
             "menu#taskbar_menu:not(.kanso-extruded) {\n"
-            "  background-color: @kanso_bg_popover;\n"
+            "  background-color: @kanso_bg_menu;\n"
             "  border: 1px solid @kanso_shell_outline;\n"
             "  border-radius: 10px;\n"
             "  box-shadow: inset 0 2px 0 @kanso_top_bevel;",
@@ -233,12 +236,12 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn('@import url("extruded.css");', gtk4)
         self.assertNotIn("bar-docked", gtk3)
         self.assertIn(
-            "popover.background,\nmenu,\n.context-menu {\n"
+            ".csd popover.background,\npopover.background {\n"
             "    background-color: @kanso_bg_popover;\n"
             "    border: 1px solid @kanso_shell_outline;",
             gtk3,
         )
-        self.assertIn(".csd.popup decoration,", gtk3)
+        self.assertIn(".csd.popup decoration {", gtk3)
         self.assertIn(
             ".csd menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded),",
             gtk3,
@@ -266,9 +269,12 @@ class AcrylicContextMenuTests(unittest.TestCase):
         self.assertIn("menu.kanso-context-menu", style_rs)
         self.assertIn("LiveStyle::with_frame", style_rs)
         self.assertIn("border-color: @kanso_shell_outline;", (REPO_ROOT / "configs/skel/.config/kanso/extruded.css").read_text())
-        self.assertIn("background-color: @kanso_bg_popover;", style_rs)
-        self.assertIn("border: 1px solid @kanso_shell_outline;", style_rs)
-        self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", style_rs)
+        shared = (REPO_ROOT / "configs/skel/.config/kanso/extruded.css").read_text()
+        self.assertIn("background-color: @kanso_bg_menu;", shared)
+        self.assertIn("border: 1px solid @kanso_shell_outline;", shared)
+        self.assertIn("box-shadow: inset 0 2px 0 @kanso_top_bevel;", shared)
+        self.assertNotIn("mix(@kanso_bg_popover", style_rs)
+        self.assertNotIn("window.popup decoration", style_rs)
 
     def test_kanso_launcher_dynamic_bevel_side_syncs_with_taskbar_edge(self) -> None:
         taskbar_rs = (

@@ -98,7 +98,7 @@ or its local backing instead. Let inactive windows recede without losing selecti
 | Window | `@kanso_bg` with a top bevel. Settings owns shell and window radii. |
 | Elevated | `@kanso_bg_elevated` with a soft top highlight. A `.ku-panel` has 14 px corners. Let the sidebar tint rise from clear below the header to full by the first row. Keep the fade fixed while the list scrolls. |
 | Attached | Use `.kanso-extruded` with the parent fill, normally `@kanso_bg_bar`. Match the host with `.host-window` or `.host-elevated`. Square the joining edge with `.seam-*`, omit its border and bevel the opposite edge. Square screen corners with `.flush-*`. Use `.floating` when detached. |
-| Floating | Use `@kanso_bg_popover` for menus. Give native floating surfaces a light shadow and avoid a second frame. See [menus and dialogs](#menus-and-dialogs). |
+| Floating | Use `@kanso_bg_menu` for command menus and `@kanso_bg_popover` for other popovers. Give each surface one frame. See [menus and dialogs](#menus-and-dialogs). |
 | Recessed | Give entries, wells, switch tracks and slider rails an inset face. Use `@kanso_bg_recessed` for fields and wells. |
 | Raised | Light buttons, dropdowns and grips from above. Put the shallow shadow below the face. Keep choice rows flat. |
 
@@ -250,6 +250,28 @@ to check ownership, trigger bindings and compositor rules. The [isolated
 playback test](../scripts/tests/test_sfwbar_media.py) checks the slide frame,
 rapid reopening, reduced motion and click behavior.
 
+#### Floating command menus
+
+Context menus, submenus, Power and section actions share the launcher’s
+[menu surface](../configs/skel/.config/kanso/extruded.css) in both themes.
+Use the same surface at every row density.
+
+- Fill the menu once with `@kanso_bg_menu`. The palette mixes 40% of the
+  double-alpha popover color (capped at full opacity) into the original.
+  Default opacity is 70% in Dark and 95.2% in Light. Fully transparent
+  and opaque settings stay at their endpoints.
+- Use a 1 px `@kanso_shell_outline`, the live shell radius (10 px by
+  default) and a 2 px inset top bevel in `@kanso_top_bevel`. Follow the
+  user's window outline, separate shell outline or disabled outline setting.
+- Cast two shadows in `@kanso_shadow`, `0 3px 7px` and `0 8px 18px`.
+  GTK3 reserves space for both on the transparent popup decoration.
+  GTK4 draws them on `popover.menu > contents`. Keep the shadow outside
+  the input region and leave the parent in place when a submenu opens.
+- Keep attached panels flush with their parent. Dropdowns, tooltips,
+  dialogs and interactive popovers retain their own treatments. See the
+  [toolkit limits](custom_arch_wayland_system_plan.md#acrylic-context-menus-popups--tracked-tradeoffs)
+  for Kvantum and app-drawn menus.
+
 #### Command menu spacing
 
 **Snug (C)** is the application menu standard. At the default text size,
@@ -308,9 +330,8 @@ alongside Settings actions and a dropdown. **Experiments → Menu variants**
   in-window popovers for interactive content (sharing the parent surface). Do
   not add custom focusable popup layers for interactive blur.
   Anchor a context menu at the invocation point and offer a keyboard path.
-  Keep the default shadow light on Kanso's own floating controls. Shared
-  `.ku-actions` menus have 12 px corners. GTK and Kvantum toolkit popups
-  keep their [platform treatment](custom_arch_wayland_system_plan.md#acrylic-context-menus-popups--tracked-tradeoffs).
+  Use the [shared menu surface](#floating-command-menus) for commands,
+  including `.ku-actions`. Keep the lighter shadow on other floating controls.
 - Present a modal with `dialog::present` above a dimmed, insensitive parent.
   Use an 18 px floating card with an acrylic fill by default. Opaque mode
   changes only the fill. Keep focus inside. For destructive actions focus
@@ -466,7 +487,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `progress` | Production | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
 | `navigation` | Production | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
 | `scrolling` | Production | [Minimal thumb, hit area and drag](#scrolling) |
-| `floating` | Production | [Light elevation and menu placement](#menus-and-dialogs). Strong elevation is a comparison. |
+| `floating` | Production | [Popup placement](#menus-and-dialogs) and an elevation comparison. See [Menus](#floating-command-menus) for production styling. |
 | `dialogs` | Production | [Floating modal, safe default and focus restoration](#menus-and-dialogs) |
 | `sound` | Examples | [Quiet hierarchy](#layout-and-typography), current device, mute and disclosure |
 | `examples` | Examples | [Retained dependent values](#fields-and-values) |

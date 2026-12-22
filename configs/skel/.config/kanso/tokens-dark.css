@@ -6,6 +6,7 @@
 @define-color kanso_bg           rgba(22, 22, 22, 0.50);
 @define-color kanso_bg_elevated  rgba(32, 32, 32, 0.35);
 @define-color kanso_bg_popover   rgba(28, 28, 28, 0.50);
+@define-color kanso_bg_menu      mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);
 @define-color kanso_bg_bar       rgba(22, 22, 22, 0.50);
 @define-color kanso_border       rgba(255, 255, 255, 0.11);
 @define-color kanso_border_hi    rgba(255, 255, 255, 0.18);

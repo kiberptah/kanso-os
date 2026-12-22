@@ -519,7 +519,7 @@ icon-only header switcher.
 Open Production → Menus (`--page menu-reference`) in both themes. Verify that
 the taskbar sample uses Default (A). Open Snug (C) for GTK commands and
 Quick bar (F) for a Thunar selection. The five icons appear only on F.
-Both Open With submenus use C. Activate Pin to taskbar, toggle Show Hidden Files and
+Both Open With submenus use C. Verify that the floating examples, submenus and **Jump to** share the [command menu surface](../../docs/design-system.md#floating-command-menus). Activate Pin to taskbar, toggle Show Hidden Files and
 choose Wallpaper under **Jump to**. Only the preview should respond.
 Change the taskbar edge dropdown and confirm it keeps the selected value.
 Use **Compare variants** and **View default** to move between the two pages.

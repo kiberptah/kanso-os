@@ -38,8 +38,8 @@ class KvantumAcrylicMenuTests(unittest.TestCase):
 
     def test_kvantum_kvconfigs_match_acrylic_opacity_and_10px_menu_frame(self) -> None:
         for theme, win_reduce, menu_reduce in (
-            ("KansoAcrylicDark", 50, 50),
-            ("KansoAcrylicLight", 18, 8),
+            ("KansoAcrylicDark", 50, 30),
+            ("KansoAcrylicLight", 18, 5),
         ):
             cfg = (REPO_ROOT / "configs/kvantum" / theme / f"{theme}.kvconfig").read_text(
                 encoding="utf-8"

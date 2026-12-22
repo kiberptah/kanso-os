@@ -17,11 +17,12 @@ window.kanso-wmenu-backdrop {
 
 .kanso-wmenu-frame:not(.kanso-extruded),
 .kanso-wmenu-frame.floating {
-    background-color: @kanso_bg_popover;
+    background-color: @kanso_bg_menu;
     color: @kanso_fg;
     border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel,
+                0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
 }
 
 separator.kanso-wmenu-sep {
@@ -47,6 +48,9 @@ mod tests {
         assert!(STATIC_WINDOW_MENU_CSS.contains("padding: 8px 12px;"));
         assert!(STATIC_WINDOW_MENU_CSS.contains("margin: 4px 8px;"));
         assert!(STATIC_WINDOW_MENU_CSS.contains("border: 1px solid @kanso_shell_outline;"));
-        assert!(STATIC_WINDOW_MENU_CSS.contains("box-shadow: inset 0 2px 0 @kanso_top_bevel;"));
+        assert!(STATIC_WINDOW_MENU_CSS.contains(
+            "box-shadow: inset 0 2px 0 @kanso_top_bevel,
+                0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;"
+        ));
     }
 }

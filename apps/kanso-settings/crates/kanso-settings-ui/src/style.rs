@@ -15,7 +15,6 @@ window.popup,
 window.popup.background,
 window.menu,
 window.menu.background,
-window.popup decoration,
 window.menu decoration,
 window.kanso-dropdown-popup-window,
 window.kanso-dropdown-popup-window.background {
