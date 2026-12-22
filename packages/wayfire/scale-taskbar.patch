@@ -128,15 +128,3 @@ index d7d36418..fa61e039 100644
 +            confirm_selection(target);
          });
      }
-@@ -3047,4 +3063,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
-         if (current_focus_view)
-         {
-+            // Scale already animates the visible thumbnail back to full size.
-+            // Restore it directly so animate does not also zoom it from the panel.
-+            if (user_selected_view && current_focus_view->minimized && scale_data.count(current_focus_view))
-+            {
-+                current_focus_view->set_minimized(false);
-+            }
-+
-             wf::get_core().default_wm->focus_raise_view(current_focus_view);
-             select_view(current_focus_view);

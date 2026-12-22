@@ -4,6 +4,7 @@
 scripts/run-isolated-session.py -- python3 scripts/tests/test_sfwbar_wayfire_session.py /usr/bin/sfwbar
 """
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -311,7 +312,8 @@ label#language { min-width: 100px; min-height: 48px; }
             proc.wait(timeout=4)
 
 
-def run_session(scenario, *, extra_plugins="", extra_config=""):
+@contextmanager
+def wayfire_session(*, extra_plugins="", extra_config=""):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]).resolve()
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
         raise RuntimeError("run inside scripts/run-isolated-session.py")
@@ -331,10 +333,15 @@ def run_session(scenario, *, extra_plugins="", extra_config=""):
         # activation environment the display created inside this test.
         subprocess.run(["dbus-update-activation-environment", f"WAYLAND_DISPLAY={display}"], check=True)
         with connect(path) as control:
-            scenario(Path(sys.argv[1]).resolve(strict=True), runtime, display, control, path)
+            yield runtime, display, control, path
     finally:
         compositor.terminate()
         compositor.wait(timeout=5)
+
+
+def run_session(scenario, *, extra_plugins="", extra_config=""):
+    with wayfire_session(extra_plugins=extra_plugins, extra_config=extra_config) as session:
+        scenario(Path(sys.argv[1]).resolve(strict=True), *session)
 
 
 if __name__ == "__main__":

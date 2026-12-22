@@ -20,6 +20,11 @@ test-wayfire-ipc: ## Exercise Wayfire subscription recovery and backpressure in 
 	$(PYTHON) scripts/test-wayfire-daemons.py
 	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_sfwbar_wayfire_session.py "$(SFWBAR)"
 
+.PHONY: test-wayfire-scale
+test-wayfire-scale: ## Check Super+Tab drag and taskbar selection in private sessions
+	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_scale_dnd.py
+	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_sfwbar_scale.py "$(SFWBAR)"
+
 test-ui-visuals: ## Check live GTK reloads and four shared widget visual baselines in isolation
 	bash scripts/test-ui-visuals.sh
 

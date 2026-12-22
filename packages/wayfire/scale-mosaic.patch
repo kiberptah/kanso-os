@@ -6880,7 +6880,7 @@ index c9e2d16b..854cf73c 100644
  
          auto active_view = wf::get_active_view_for_output(output);
          if (active_view)
-@@ -1348,63 +3155,200 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1348,63 +3155,209 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              current_focus_view = nullptr;
          }
  
@@ -7032,6 +7032,15 @@ index c9e2d16b..854cf73c 100644
          workarea_changed.disconnect();
          view_geometry_changed.disconnect();
 +        on_workspace_grid_changed.disconnect();
++
++        // Ungrabbing can immediately deliver drag enter to the thumbnail.
++        // Restore first, without a second zoom from the panel. Scale keeps
++        // its visibility reference until the exit animation finishes.
++        if (user_selected_view && current_focus_view && current_focus_view->minimized &&
++            scale_data.count(current_focus_view))
++        {
++            current_focus_view->set_minimized(false);
++        }
  
          grab->ungrab_input();
          output->deactivate_plugin(&grab_interface);
@@ -7055,7 +7064,7 @@ index c9e2d16b..854cf73c 100644
 +            const bool on_cur_ws = all_workspaces ||
 +                (top && (top->sticky || output->wset()->get_view_main_workspace(top) == cur_ws));
 +
-+            if (e.first->minimized && (!user_selected_view || e.first != current_focus_view))
++            if (e.first->minimized)
              {
 -                e.second.visibility =
 -                    view_scale_data::view_visibility_t::HIDING;
@@ -7090,7 +7099,7 @@ index c9e2d16b..854cf73c 100644
              }
          }
  
-@@ -1423,6 +3367,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1423,6 +3376,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Completely end scale, including animation */
      void finalize()
      {
@@ -7099,7 +7108,7 @@ index c9e2d16b..854cf73c 100644
          if (active)
          {
              /* only emit the signal if deactivate() was not called before */
-@@ -1431,21 +3377,45 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1431,21 +3386,45 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
              if (drag_helper->view)
              {
@@ -7145,7 +7154,7 @@ index c9e2d16b..854cf73c 100644
          output->deactivate_plugin(&grab_interface);
  
          wf::scene::update(wf::get_core().scene(),
-@@ -1482,6 +3452,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1482,6 +3461,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      void fini() override
      {
          finalize();
