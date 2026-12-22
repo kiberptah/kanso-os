@@ -1,7 +1,7 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-media
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Kanso OS native capture, instant replay, sound and performance overlay'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -12,7 +12,7 @@ depends=('gtk3' 'gtk-layer-shell' 'glibc' 'glib2' 'libgcc' 'gdk-pixbuf2' 'libevd
          'kanso-notifications' 'grim' 'slurp' 'satty' 'wl-clipboard' 'xdg-utils' 'libnotify')
 makedepends=('cargo' 'pkgconf' 'wayland-protocols' 'glm' 'vulkan-headers')
 source=('kanso-media-src.tar.gz')
-sha256sums=('4349be53b924fec7016054391592748dbfcec85aa12ccccd3376750465b65d5b')
+sha256sums=('aba7eabfa06806b585d760ed848f742f366113f3fe303708576f3df60b180409')
 
 prepare() {
   cd "${srcdir}/apps/kanso-media"
@@ -25,7 +25,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   make -C capture
   make -C performance
-  cargo build --frozen --release --bin kanso-media
+  cargo build --frozen --release --bins
 }
 check() {
   cd "${srcdir}/apps/kanso-media"
@@ -36,8 +36,10 @@ check() {
 package() {
   cd "${srcdir}/apps/kanso-media"
   make -C performance DESTDIR="${pkgdir}" install
-  install -Dm755 target/release/kanso-media capture/kanso-media-capture -t "${pkgdir}/usr/bin/"
+  install -Dm755 target/release/kanso-media{,-daemon} capture/kanso-media-capture -t "${pkgdir}/usr/bin/"
   install -Dm644 kanso-media.desktop -t "${pkgdir}/usr/share/applications/"
   install -Dm644 kanso-media.service -t "${pkgdir}/usr/lib/systemd/user/"
+  install -d "${pkgdir}/usr/lib/systemd/user/kanso-session.target.wants"
+  ln -s ../kanso-media.service "${pkgdir}/usr/lib/systemd/user/kanso-session.target.wants/kanso-media.service"
   install -Dm644 SPEC.md -t "${pkgdir}/usr/share/doc/kanso-media/"
 }

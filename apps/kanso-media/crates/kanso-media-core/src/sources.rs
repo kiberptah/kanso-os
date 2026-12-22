@@ -59,6 +59,9 @@ fn stream_list() -> Vec<(u32, String)> {
 }
 impl Sources {
     pub fn load() -> Result<Self> {
+        // Snapshot the foreground before slower discovery calls. A Media
+        // layer can already have keyboard focus, so select only toplevels.
+        let views = query("window-rules/list-views");
         let listing = Command::new("kanso-media-capture").arg("list").output()?;
         ensure!(
             listing.status.success(),
@@ -77,7 +80,7 @@ impl Sources {
         if data.outputs.len() == 1 {
             data.selected.display = Some(data.outputs[0].name.clone())
         }
-        if let Some(views) = query("window-rules/list-views") {
+        if let Some(views) = views {
             if let Some(list) = views.as_array() {
                 if let Some(active) = list
                     .iter()

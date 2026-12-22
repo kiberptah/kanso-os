@@ -27,9 +27,18 @@ pub enum Sound {
     Silent,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub enum Background {
+    #[default]
+    Blur,
+    Tint,
+    Clear,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    pub background: Background,
     pub desktop: bool,
     pub duration: u32,
     pub sound: Sound,
@@ -47,6 +56,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            background: Background::default(),
             desktop: false,
             duration: 60,
             sound: Sound::App,

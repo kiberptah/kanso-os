@@ -331,6 +331,7 @@ def migrate_wayfire_flyouts(data: bytes) -> tuple[bytes, list[str]]:
         if hashlib.sha256(value).hexdigest() in {
             "a3625e925a0bf739330c9a0f27416f5b13629f95d5c21187c67fbf3f5e758ab1",
             "9c0f6911ab5b1a22d056f94e1d71570787698836369445f92e5bf63a9db9d12d",
+            "0f01672a9c8c04b109efb415874ec2786a7370ee5d9daa54a060b6da2f11f17e",
             "4f7b70fb3b10644aea59bb1eb109a8cb7b09edca8ace976c2befa637a93d5451",
         }:
             ini.set_value(idx, match, value.decode() + ' & !(app_id is "kanso-extruded-flyout")')
@@ -403,6 +404,25 @@ def migrate_wayfire_media_keys(data: bytes) -> tuple[bytes, list[str]]:
             used_keys.update(new_tokens)
             changes.append(f"[command] {bkey} = {binding_val} -> {cmd_val}")
 
+    return ini.data(), changes
+
+
+def migrate_media_shade(data: bytes) -> tuple[bytes, list[str]]:
+    """Give the blurred backdrop the same instant mapping as the clear one."""
+    ini = _IniLines(data)
+    changes = []
+    for section, key, existing in (
+        ("animate", "fade_enabled_for", b' & !(app_id is "kanso-media-performance")'),
+        ("pixdecor", "ignore_views", b' | app_id is "kanso-media-backdrop"'),
+    ):
+        entry = ini.find(section, key)
+        if not entry:
+            continue
+        value = entry[1].group("value")
+        if existing in value and b'"kanso-media-shade"' not in value:
+            addition = re.sub(rb'kanso-media-[a-z]+', b'kanso-media-shade', existing)
+            ini.set_value(*entry, value.replace(existing, existing + addition, 1).decode())
+            changes.append(f"[{section}] {key} includes Kanso Media shade")
     return ini.data(), changes
 
 
@@ -1460,7 +1480,8 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     for name, migrate in ((MIGRATION_MEDIA_KEYS, migrate_wayfire_media_keys),
                           (MIGRATION_REMOVE_LAUNCH, remove_wayfire_launch_feedback),
                           (MIGRATION_FLYOUTS, migrate_wayfire_flyouts),
-                          (MIGRATION_MEDIA_OVERLAY, migrate_media_overlay)):
+                          (MIGRATION_MEDIA_OVERLAY, migrate_media_overlay),
+                          ("wayfire-media-shade", migrate_media_shade)):
         marker = state_dir / f"{name}.done"
         if marker.exists() or not wayfire_ini.is_file():
             continue

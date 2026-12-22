@@ -341,7 +341,7 @@ impl Live {
             !matches!(p.producer.try_wait(), Ok(None)) || !matches!(p.encoder.try_wait(), Ok(None))
         })
     }
-    pub fn finish(mut self) -> Timeline {
+    pub fn stop_producers(&mut self) {
         for p in &mut self.pipes {
             if matches!(p.producer.try_wait(), Ok(None)) {
                 // The unreaped child owns this PID. Let it finish writing the last raw frame.
@@ -350,6 +350,9 @@ impl Live {
                 }
             }
         }
+    }
+    pub fn finish(mut self) -> Timeline {
+        self.stop_producers();
         let deadline = Instant::now() + Duration::from_millis(400);
         for p in &mut self.pipes {
             while matches!(p.producer.try_wait(), Ok(None)) && Instant::now() < deadline {

@@ -7,6 +7,10 @@ repository.workspace = true
 
 [[bin]]
 name = "kanso-media"
+path = "src/client.rs"
+
+[[bin]]
+name = "kanso-media-daemon"
 path = "src/main.rs"
 
 [dependencies]

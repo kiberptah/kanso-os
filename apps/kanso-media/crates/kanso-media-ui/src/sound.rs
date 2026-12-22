@@ -535,7 +535,13 @@ pub fn panel() -> gtk::Box {
         .connect_clicked(glib::clone!(@weak v => move |_| v.send(Change::Microphone)));
     let source = Rc::new(RefCell::new(None));
     let active = source.clone();
-    panel.connect_map(move |_| {
+    panel.connect_map(move |widget| {
+        if widget
+            .toplevel()
+            .is_some_and(|w| w.is::<gtk::OffscreenWindow>())
+        {
+            return;
+        }
         v.refresh();
         player.refresh();
         let v = v.clone();

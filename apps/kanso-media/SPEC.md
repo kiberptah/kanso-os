@@ -35,7 +35,20 @@ No streaming service, cloud upload or permanent desktop archive.
 
 ## Capture and controls
 
-The default Super+G opens Media on demand through the user service.
+The session starts the Media service with both desktop layers hidden.
+Paint the first frame off screen once without sampling devices or capturing
+content. Super+G uses a lightweight socket client. On open, signal all
+capture producers to stop before mapping the layers. Let video encoders
+finish and enumerate sources in the background. Defer early capture actions
+until fresh sources are ready. Discard pending actions on dismissal and
+ignore obsolete discovery results.
+
+In Capture settings, Overlay background defaults to Tint and blur. The
+shade uses the theme shadow color with the current Wayfire blur. Tint only
+bypasses backdrop blur. Off keeps outside-click dismissal on a transparent
+input surface. Changes take effect immediately and survive service restarts.
+The panel retains its own acrylic in every mode.
+
 Select Set up instant replay to start buffering. Leave the panel to begin
 or resume capture. Opening the panel pauses capture so its contents stay
 out of the video. Reopening holds the last 60 seconds until dismissal.
@@ -82,6 +95,7 @@ scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/audio.py
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --full
 ```
 
-The full replay test covers a red window with a blue fullscreen client,
+The test stalls discovery and checks opening and dismissal before the probe
+finishes. The full replay test covers a red window with a blue fullscreen client,
 uses the shipped shortcuts, checks the duration and decoded pixels of both
 exports, then verifies the saved desktop preference and lock cleanup.

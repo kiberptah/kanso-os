@@ -2,10 +2,15 @@
 Description=Kanso Media overlay and capture service
 PartOf=graphical-session.target
 After=graphical-session.target
+ConditionUser=!@system
+StartLimitIntervalSec=60
+StartLimitBurst=5
 ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
+Restart=on-failure
+RestartSec=1
 ExecStart=/usr/bin/kanso-media daemon
 RuntimeDirectory=kanso-media
 RuntimeDirectoryMode=0700

@@ -5,13 +5,13 @@ mod shortcuts;
 mod sound;
 mod tray;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Result};
 use gtk::{gdk, glib, prelude::*};
 use kanso_media_core::{
     engine::{self, Engine, Job, Request, State},
     runtime,
-    sources::Selection,
-    Options,
+    sources::{Selection, Sources},
+    Background, Options,
 };
 use kanso_ui as ui;
 use std::{
@@ -27,107 +27,18 @@ use std::{
     time::Duration,
 };
 
-fn main() -> Result<()> {
-    let action = std::env::args().nth(1).unwrap_or_else(|| "toggle".into());
-    match action.as_str() {
-        "--check" | "--dry-run" => {
-            if action == "--check" {
-                for program in [
-                    "kanso-media-capture",
-                    "parec",
-                    "pactl",
-                    "grim",
-                    "slurp",
-                    "satty",
-                    "wl-copy",
-                ] {
-                    ensure!(
-                        glib::find_program_in_path(program).is_some(),
-                        "Missing {program}"
-                    );
-                }
-                let encoders = Command::new("ffmpeg")
-                    .args(["-hide_banner", "-encoders"])
-                    .output()?;
-                let names = String::from_utf8_lossy(&encoders.stdout);
-                for encoder in ["libx264", "aac", "png"] {
-                    ensure!(
-                        names
-                            .lines()
-                            .any(|line| line.split_whitespace().nth(1) == Some(encoder)),
-                        "FFmpeg encoder unavailable: {encoder}"
-                    );
-                }
-            }
-            println!("{}", serde_json::to_string(&Options::read())?);
-            return Ok(());
-        }
-        "--help" | "-h" => {
-            println!("kanso-media [toggle|save|record|pause|mic-mute|status|lock|daemon|--check|--dry-run]");
-            return Ok(());
-        }
-        "mic-mute" => {
-            ensure!(
-                Command::new("kanso-media-key")
-                    .arg("mic-mute")
-                    .status()?
-                    .success(),
-                "Could not mute microphone"
-            );
-            return Ok(());
-        }
-        "daemon" => return daemon(),
-        "toggle" | "save" | "record" | "pause" | "status" | "lock" => {}
-        _ => bail!("Unknown command. See kanso-media --help"),
-    }
-    let path = runtime()?.join("kanso-media.sock");
-    let mut socket = match UnixStream::connect(&path) {
-        Ok(s) => s,
-        Err(_) if action == "lock" => return Ok(()),
-        Err(_) if action == "status" => {
-            println!("{{\"running\":false}}");
-            return Ok(());
-        }
-        Err(_) => {
-            ensure!(
-                Command::new("systemctl")
-                    .args(["--user", "start", "kanso-media.service"])
-                    .status()?
-                    .success(),
-                "Cannot start Kanso Media"
-            );
-            let mut conn = None;
-            for _ in 0..100 {
-                if let Ok(s) = UnixStream::connect(&path) {
-                    conn = Some(s);
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            conn.context("Media service did not start")?
-        }
-    };
-    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    socket.write_all(action.as_bytes())?;
-    socket.shutdown(std::net::Shutdown::Write)?;
-    let mut response = String::new();
-    socket.read_to_string(&mut response)?;
-    ensure!(!response.is_empty(), "No response from Media");
-    if action == "status" {
-        println!("{response}")
-    }
-    Ok(())
-}
 enum Event {
     Command(String, UnixStream),
-    Updated(Box<State>, Option<String>),
+    Opening(u64),
+    Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool),
     Screenshot(Arc<AtomicBool>, Option<String>),
     Message(String),
 }
-type Task = (Request, Options, Selection, Option<UnixStream>);
+type Task = (u64, Request, Options, Selection, Option<UnixStream>);
 fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) {
     let mut engine = Engine::default();
+    let mut epoch = 0;
     loop {
         let (error, job, reply) = match receiver.recv_timeout(Duration::from_millis(500)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -146,16 +57,23 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                     None,
                 )
             }
-            Ok((cmd, settings, source, socket)) => match engine.handle(cmd, settings, source) {
-                Ok(job) => (None, job, socket),
-                Err(e) => (Some(e.to_string()), None, socket),
-            },
+            Ok((id, cmd, settings, source, socket)) => {
+                epoch = id;
+                if matches!(cmd, Request::Open) {
+                    engine.prepare_open();
+                    let _ = events.send_blocking(Event::Opening(epoch));
+                }
+                match engine.handle(cmd, settings, source) {
+                    Ok(job) => (None, job, socket),
+                    Err(e) => (Some(e.to_string()), None, socket),
+                }
+            }
         };
         if let Some(mut ack) = reply {
             let _ = ack.write_all(b"ok");
         }
         if events
-            .send_blocking(Event::Updated(Box::new(engine.state()), error))
+            .send_blocking(Event::Updated(epoch, Box::new(engine.state()), error))
             .is_err()
         {
             break;
@@ -178,6 +96,12 @@ struct Media {
     notice: gtk::Label,
     hint: gtk::Label,
     generation: Cell<u64>,
+    epoch: Cell<u64>,
+    opening: Cell<bool>,
+    discovering: Cell<bool>,
+    deferred: Cell<Option<fn(&Media)>>,
+    sources: RefCell<Sources>,
+    source_label: glib::WeakRef<gtk::Label>,
     tray: tray::Tray,
     performance: gtk::Box,
     sound: gtk::Box,
@@ -201,10 +125,114 @@ impl Media {
             self.message(&format!("Could not store preferences. {e}"))
         }
     }
+    fn set_background(&self, background: Background) {
+        let class = self.backdrop.style_context();
+        if background == Background::Clear {
+            class.remove_class("media-tint");
+        } else {
+            class.add_class("media-tint");
+        }
+        let name = if background == Background::Blur {
+            "kanso-media-shade"
+        } else {
+            "kanso-media-backdrop"
+        };
+        // Changing a mapped namespace raises the backdrop. Remap the panel
+        // last to keep its controls above the compositor blur.
+        let visible = self.window.is_visible();
+        if visible {
+            self.window.hide();
+        }
+        layer_shell::set_namespace(&self.backdrop, name);
+        if visible {
+            self.window.show();
+        }
+    }
+    fn prepare(&self) {
+        self.selection.replace(Selection::default());
+        self.sources.replace(Sources::default());
+        self.home();
+        // Measure hidden children now, including theme icons and text. Never
+        // map a layer, request focus or start capture during session startup.
+        if let Some(content) = self.window.child() {
+            content.show_all();
+            let _ = content.preferred_size();
+        }
+    }
+    // First paint resolves symbolic icons and rasterizes text. Use the actual
+    // panel off screen once, without mapping either layer on the desktop.
+    fn warm_first_frame(&self) {
+        let Some(frame) = self.window.child() else {
+            return;
+        };
+        let warm = gtk::OffscreenWindow::new();
+        self.window.remove(&frame);
+        warm.add(&frame);
+        warm.show();
+        let (_, size) = warm.preferred_size();
+        warm.size_allocate(&gtk::Allocation::new(0, 0, size.width, size.height));
+        if let Ok(context) =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, size.width, size.height)
+                .and_then(gtk::cairo::Context::new)
+        {
+            warm.draw(&context);
+        }
+        warm.remove(&frame);
+        warm.close();
+        self.window.add(&frame);
+    }
+    fn present(&self) {
+        self.opening.set(false);
+        self.discovering.set(true);
+        let epoch = self.epoch.get();
+        glib::MainContext::default().spawn_local(async move {
+            let result = gtk::gio::spawn_blocking(Sources::load).await;
+            app(|a| {
+                if epoch != a.epoch.get() || !a.window.is_visible() {
+                    return;
+                }
+                a.discovering.set(false);
+                let sources = match result {
+                    Ok(Ok(sources)) => sources,
+                    _ => {
+                        a.message("Could not list capture sources");
+                        Sources::default()
+                    }
+                };
+                let target = a
+                    .state
+                    .borrow()
+                    .fixed
+                    .clone()
+                    .unwrap_or_else(|| sources.selected.clone());
+                a.selection.replace(target);
+                a.sources.replace(sources);
+                a.update_source_label();
+                if let Some(run) = a.deferred.take() {
+                    run(a);
+                }
+            });
+        });
+        self.backdrop.show_all();
+        self.window.show();
+    }
+    // Keep the panel, shortcuts and audio responsive during enumeration.
+    // Deliver an early capture click once the current selection is known.
+    fn with_sources(&self, action: fn(&Media)) {
+        if self.discovering.get() {
+            self.deferred.set(Some(action));
+        } else {
+            action(self);
+        }
+    }
     fn hide(&self) {
+        self.opening.set(false);
+        self.discovering.set(false);
+        self.deferred.take();
         shortcuts::cancel();
         self.window.hide();
         self.backdrop.hide();
+        self.window.display().flush();
         self.clear();
     }
     fn clear(&self) {
@@ -225,6 +253,11 @@ impl Media {
     fn send(&self, cmd: Request) {
         if matches!(cmd, Request::Open) {
             self.cancel_shot();
+            self.opening.set(true);
+            self.epoch.set(self.epoch.get() + 1);
+        }
+        if matches!(cmd, Request::Close) {
+            self.epoch.set(self.epoch.get() + 1);
         }
         let recording = self.state.borrow().recording;
         if matches!(cmd, Request::Close | Request::Enable(_))
@@ -237,6 +270,7 @@ impl Media {
             performance::suppress(true)
         }
         let _ = self.worker.send((
+            self.epoch.get(),
             cmd,
             self.options.borrow().clone(),
             self.selection.borrow().clone(),
@@ -244,7 +278,7 @@ impl Media {
         ));
     }
     fn toggle(&self) {
-        self.send(if self.window.is_visible() {
+        self.send(if self.window.is_visible() || self.opening.get() {
             Request::Close
         } else {
             Request::Open
@@ -302,7 +336,7 @@ impl Media {
                 let mut response = "ok".to_string();
                 match action.as_str() {
                     "toggle" => self.toggle(),
-                    "record" => self.send(Request::Record),
+                    "record" => self.record(),
                     "pause" => self.send(Request::Pause),
                     "save" => self.send(Request::QuickSave),
                     "status" => {
@@ -311,11 +345,13 @@ impl Media {
                             "recording":s.recording,"held_seconds":s.frozen.duration.min(60.)}).to_string();
                     }
                     "lock" => {
+                        self.epoch.set(self.epoch.get() + 1);
                         self.cancel_shot();
                         self.hide();
                         self.state.replace(State::default());
                         self.notice.set_text("");
                         let _ = self.worker.send((
+                            self.epoch.get(),
                             Request::Lock,
                             Options::default(),
                             Selection::default(),
@@ -331,24 +367,38 @@ impl Media {
                 self.tray.update(recording, replay);
                 self.state.borrow_mut().recording = recording;
             }
-            Event::Updated(next, error) => {
+            Event::Opening(id) => {
+                if self.epoch.get() == id && self.opening.get() {
+                    if self.body.children().is_empty() {
+                        self.prepare();
+                    }
+                    self.present();
+                }
+            }
+            Event::Updated(id, next, error) => {
+                if self.epoch.get() != id {
+                    return;
+                }
                 self.tray.update(next.recording, next.replay);
                 let visible = next.visible;
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );
-                if visible {
-                    self.selection.replace(next.sources.selected.clone());
+                let was_visible = self.state.borrow().visible;
+                if let Some(fixed) = &next.fixed {
+                    self.selection.replace(fixed.clone());
                 }
+                let redraw =
+                    was_visible || next.replay || next.ended.is_some() || next.recording.is_some();
                 self.state.replace(*next);
-                if visible {
+                if !visible {
+                    self.hide();
+                    self.prepare();
+                } else if !self.window.is_visible() {
+                    self.prepare();
+                    self.present();
+                } else if redraw && self.main_page.get() {
                     self.home();
-                    if !self.window.is_visible() {
-                        self.backdrop.show_all();
-                        self.window.show_all();
-                    }
-                } else {
-                    self.hide()
                 }
                 if let Some(msg) = error {
                     self.message(&msg)
@@ -397,7 +447,7 @@ fn layer(name: &str, backdrop: bool) -> gtk::Window {
     }
     w
 }
-fn daemon() -> Result<()> {
+fn main() -> Result<()> {
     let (_guard, listener) = kanso_ipc::bind(&runtime()?.join("kanso-media.sock"))?;
     gtk::init()?;
     ensure!(
@@ -424,7 +474,10 @@ fn daemon() -> Result<()> {
         }
     });
     let window = layer("kanso-media", false);
-    let _style = ui::foundation::initialize(&window, "");
+    let _style = ui::foundation::initialize(
+        &window,
+        "window.kanso-extruded-shell.media-tint { background-color: @kanso_shadow; }",
+    );
     let backdrop = layer("kanso-media-backdrop", true);
     backdrop.set_accept_focus(false);
     backdrop.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
@@ -494,6 +547,12 @@ fn daemon() -> Result<()> {
             notice,
             hint,
             generation: Cell::new(0),
+            epoch: Cell::default(),
+            opening: Cell::default(),
+            discovering: Cell::default(),
+            deferred: Cell::default(),
+            sources: RefCell::default(),
+            source_label: glib::WeakRef::new(),
             tray,
             performance: performance::panel(),
             sound: sound::panel(),
@@ -505,6 +564,11 @@ fn daemon() -> Result<()> {
             worker: tasks,
             tx,
         });
+    });
+    app(|a| {
+        a.set_background(a.options.borrow().background);
+        a.prepare();
+        a.warm_first_frame();
     });
     glib::MainContext::default().spawn_local(async move {
         while let Ok(e) = events.recv().await {

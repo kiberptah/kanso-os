@@ -8,7 +8,7 @@ use gtk::{
 use kanso_media_core::{
     capture::{Timeline, Track},
     export::{self, Clip},
-    Sound,
+    Background, Sound,
 };
 use kanso_ui::{self as ui, Action};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -73,6 +73,7 @@ const SOUNDS: [Sound; 3] = [Sound::App, Sound::System, Sound::Silent];
 
 impl Media {
     fn begin(&self, title: &str) {
+        self.deferred.take();
         shortcuts::cancel();
         if let Some(parent) = self
             .hint
@@ -98,6 +99,37 @@ impl Media {
     fn finish(&self) {
         self.body.show_all();
     }
+    pub fn record(&self) {
+        if self.state.borrow().recording.is_some() {
+            self.send(Request::Record);
+        } else {
+            self.with_sources(|a| a.send(Request::Record));
+        }
+    }
+    pub fn update_source_label(&self) {
+        let Some(label) = self.source_label.upgrade() else {
+            return;
+        };
+        let state = self.state.borrow();
+        let selected = self.selection.borrow();
+        let target = state.ended.as_ref().unwrap_or(&selected);
+        let window = target
+            .window
+            .as_ref()
+            .map_or("No window", |w| w.app_id.as_str());
+        let display = target.display.as_deref().unwrap_or("No display");
+        let description = if state.ended.is_some() {
+            format!("Source closed · Save before closing · {window} and {display}")
+        } else if state.replay && state.visible {
+            format!("Held  ·  {window} and {display}")
+        } else if !state.visible || self.discovering.get() {
+            "Finding capture sources…".into()
+        } else {
+            format!("Window  ·  {window}      Display  ·  {display}")
+        };
+        label.set_text(&description);
+        label.set_tooltip_text(Some(&description));
+    }
     pub fn home(&self) {
         self.begin("");
         let s = self.state.borrow();
@@ -111,7 +143,7 @@ impl Media {
                 "media-record-symbolic"
             },
             Action::Secondary,
-            |a| a.send(Request::Record),
+            Self::record,
         );
         bar.add(&rec);
         if let Some((_, paused)) = s.recording {
@@ -122,23 +154,19 @@ impl Media {
                 |a| a.send(Request::Pause),
             ));
         } else {
-            bar.add(&icon(
-                "pan-down-symbolic",
-                "Recording options",
-                Self::record_options,
-            ));
+            bar.add(&icon("pan-down-symbolic", "Recording options", |a| {
+                a.with_sources(Self::record_options)
+            }));
         }
         bar.add(&button(
             "Screenshot",
             "camera-photo-symbolic",
             Action::Secondary,
-            Self::shoot,
+            |a| a.with_sources(Self::shoot),
         ));
-        bar.add(&icon(
-            "pan-down-symbolic",
-            "Screenshot options",
-            Self::shot_options,
-        ));
+        bar.add(&icon("pan-down-symbolic", "Screenshot options", |a| {
+            a.with_sources(Self::shot_options)
+        }));
         let library = button(
             "Captures",
             "folder-pictures-symbolic",
@@ -147,11 +175,9 @@ impl Media {
         );
         library.set_halign(gtk::Align::End);
         bar.pack_start(&library, true, true, 0);
-        bar.add(&icon(
-            "emblem-system-symbolic",
-            "Capture settings",
-            Self::settings,
-        ));
+        bar.add(&icon("emblem-system-symbolic", "Capture settings", |a| {
+            a.with_sources(Self::settings)
+        }));
         bar.add(&icon("window-close-symbolic", "Close Media", |a| {
             a.send(Request::Close)
         }));
@@ -177,7 +203,7 @@ impl Media {
         toggle.connect_state_set(|_, on| {
             app(|a| {
                 if on {
-                    a.enable()
+                    a.with_sources(Self::enable)
                 } else {
                     a.send(Request::Disable)
                 }
@@ -194,17 +220,11 @@ impl Media {
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
         let dest = if opts.desktop { display } else { window };
-        let desc = if s.ended.is_some() {
-            format!("Source closed · Save before closing · {window} and {display}")
-        } else if active {
-            format!("Held  ·  {window} and {display}")
-        } else {
-            format!("Window  ·  {window}      Display  ·  {display}")
-        };
-        let source = ui::label(&desc, "kanso-caption ku-muted");
+        let source = ui::label("", "kanso-caption ku-muted");
         source.set_ellipsize(gtk::pango::EllipsizeMode::End);
         source.set_max_width_chars(35);
-        source.set_tooltip_text(Some(&desc));
+        self.source_label.set(Some(&source));
+        self.update_source_label();
         left.add(&source);
         if available > 0. {
             let image = gtk::Image::new();
@@ -256,7 +276,7 @@ impl Media {
                     "Set up instant replay",
                     "media-playlist-repeat-symbolic",
                     Action::Secondary,
-                    Self::enable,
+                    |a| a.with_sources(Self::enable),
                 );
                 turn.set_halign(gtk::Align::Center);
                 center.add(&turn);
@@ -323,7 +343,7 @@ impl Media {
     }
     fn sources(&self) {
         let state = self.state.borrow();
-        let s = &state.sources;
+        let s = self.sources.borrow();
         let target = self.selection.borrow();
         let locked = state.replay || state.recording.is_some();
         let mut names = vec!["None".into()];
@@ -337,7 +357,7 @@ impl Media {
             |a, i| {
                 a.selection.borrow_mut().stream = i
                     .checked_sub(1)
-                    .and_then(|n| a.state.borrow().sources.streams.get(n).map(|(id, _)| *id));
+                    .and_then(|n| a.sources.borrow().streams.get(n).map(|(id, _)| *id));
             },
         );
 
@@ -360,19 +380,13 @@ impl Media {
             &names.iter().map(String::as_str).collect::<Vec<_>>(),
             index,
             move |a, i| {
-                let s = a.state.borrow();
+                let s = a.sources.borrow();
                 let mut target = a.selection.borrow_mut();
-                target.window = i
-                    .checked_sub(1)
-                    .and_then(|n| s.sources.windows.get(n))
-                    .cloned();
-                target.stream = target
-                    .window
-                    .as_ref()
-                    .and_then(|w| s.sources.match_stream(w));
+                target.window = i.checked_sub(1).and_then(|n| s.windows.get(n)).cloned();
+                target.stream = target.window.as_ref().and_then(|w| s.match_stream(w));
                 let label = target
                     .stream
-                    .and_then(|id| s.sources.streams.iter().find(|v| v.0 == id))
+                    .and_then(|id| s.streams.iter().find(|v| v.0 == id))
                     .map(|(id, name)| format!("{name} · {id}"))
                     .unwrap_or_else(|| "None".to_string());
                 stream_selector.set_label_quiet(&label);
@@ -388,14 +402,9 @@ impl Media {
                 .position(|v| Some(*v) == target.display.as_deref())
                 .unwrap_or(0),
             |a, i| {
-                a.selection.borrow_mut().display = i.checked_sub(1).and_then(|n| {
-                    a.state
-                        .borrow()
-                        .sources
-                        .outputs
-                        .get(n)
-                        .map(|d| d.name.clone())
-                })
+                a.selection.borrow_mut().display = i
+                    .checked_sub(1)
+                    .and_then(|n| a.sources.borrow().outputs.get(n).map(|d| d.name.clone()))
             },
         );
         for row in [
@@ -431,6 +440,19 @@ impl Media {
         self.sources();
         let s = self.state.borrow();
         let opts = self.options.borrow();
+        let backgrounds = [Background::Blur, Background::Tint, Background::Clear];
+        self.body.add(&choice(
+            "Overlay background",
+            &["Tint and blur", "Tint only", "Off"],
+            backgrounds
+                .iter()
+                .position(|v| *v == opts.background)
+                .unwrap(),
+            move |a, i| {
+                a.persist(|o| o.background = backgrounds[i]);
+                a.set_background(backgrounds[i]);
+            },
+        ));
         let quality = choice(
             "Video quality",
             &["720p · 30 fps", "1080p · 30 fps", "1080p · 60 fps"],
@@ -496,10 +518,11 @@ impl Media {
             return;
         }
         let state = self.state.borrow();
-        let source = state.ended.as_ref().unwrap_or(&state.sources.selected);
+        let selected = self.selection.borrow();
+        let source = state.ended.as_ref().unwrap_or(&selected);
         let label = if state.frozen.has(Track::App) {
-            state
-                .sources
+            self.sources
+                .borrow()
                 .streams
                 .iter()
                 .find(|(index, _)| Some(*index) == source.stream)
@@ -552,7 +575,7 @@ impl Media {
             "Start recording",
             "media-record-symbolic",
             Action::Primary,
-            |a| a.send(Request::Record),
+            Self::record,
         ));
         self.finish()
     }
@@ -603,7 +626,7 @@ impl Media {
             "Take screenshot",
             "camera-photo-symbolic",
             Action::Primary,
-            Self::shoot,
+            |a| a.with_sources(Self::shoot),
         ));
         self.finish()
     }

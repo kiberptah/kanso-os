@@ -42,8 +42,8 @@ def check_clip(path, expected, color):
 
 
 def exercise(control, runtime, full, stack):
-    def start(*args):
-        child = subprocess.Popen(args)
+    def start(*args, **kwargs):
+        child = subprocess.Popen(args, **kwargs)
         stack.callback(child.wait, timeout=3)
         stack.callback(child.terminate)
 
@@ -76,11 +76,57 @@ def exercise(control, runtime, full, stack):
 
     start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
-    start("kanso-media", "daemon")
+    # Stall a real discovery step until the panel opens and dismisses.
+    # A synchronous probe or a stale response will fail this sequence.
+    gate = runtime / "gate"
+    gate.mkdir()
+    probe = gate / "pactl"
+    probe.write_text("""#!/usr/bin/env python3
+import os, time
+from pathlib import Path
+gate = Path(__file__).parent
+(gate / 'started').touch()
+for _ in range(400):
+    if (gate / 'release').exists():
+        break
+    time.sleep(0.02)
+(gate / 'finished').touch()
+print('[]')
+""")
+    probe.chmod(0o700)
+    start("kanso-media", "daemon", env=dict(os.environ, PATH=f"{gate}:{os.environ['PATH']}"))
     wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
+    wait_for(lambda: cli("status")["running"], "awake service")
+    assert not geometry() and not geometry("kanso-media-shade")
+    shortcut("LEFTMETA", "G")
+    wait_for(geometry, "Super+G while discovering")
+    wait_for((gate / "started").exists, "slow source probe")
+    wait_for(lambda: geometry("kanso-media-shade"), "default shaded backdrop")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "dismiss during discovery")
+    assert not (gate / "finished").exists()
+    (gate / "release").touch()
+    wait_for((gate / "finished").exists, "discovery released")
+    time.sleep(0.1)
+    assert not geometry()
+    print("PASS  Immediate open and dismissal during stalled discovery")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
+    # Change the effect in place. Re-enabling blur must keep the panel
+    # interactive, and all three choices must reach the saved settings.
+    click(panel["width"] - 82, panel["height"] - 38)  # Settings
+    settings = wait_for(lambda: (g := geometry()) and g["width"] < panel["width"] and g, "settings")
+    for mode, row in (("Tint", 2), ("Clear", 3), ("Blur", 1)):
+        click(settings["width"] - 75, settings["height"] - 250)
+        time.sleep(0.12)
+        click(settings["width"] - 150, settings["height"] - 250 - 36 * row)
+        wait_for(lambda: cli("--check")["background"] == mode, mode)
+        surface = "kanso-media-shade" if mode == "Blur" else "kanso-media-backdrop"
+        wait_for(lambda: geometry(surface), surface)
+    click(240, 40)  # Done
+    wait_for(lambda: (g := geometry()) and g["width"] == panel["width"], "home after effects")
+    print("PASS  Background choices, immediate remapping and persistence")
     click(175, 240)  # Set up instant replay
     wait_for(lambda: (rect := geometry()) and rect["width"] < panel["width"], "enable prompt")
     click(240, 40)  # Enable and close
@@ -91,7 +137,7 @@ def exercise(control, runtime, full, stack):
     time.sleep(65 if full else 3)
     shortcut("LEFTMETA", "G")
     wait_for(geometry, "held replay")
-    held = cli("status")["held_seconds"]
+    held = wait_for(lambda: cli("status")["held_seconds"], "flushed replay")
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000")

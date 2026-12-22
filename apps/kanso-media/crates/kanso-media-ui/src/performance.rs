@@ -91,7 +91,13 @@ impl Performance {
 
     fn watch(self: &Rc<Self>, label: &gtk::Label) {
         let weak = Rc::downgrade(self);
-        label.connect_map(move |_| {
+        label.connect_map(move |widget| {
+            if widget
+                .toplevel()
+                .is_some_and(|w| w.is::<gtk::OffscreenWindow>())
+            {
+                return;
+            }
             let Some(perf) = weak.upgrade() else { return };
             if perf.timer.borrow().is_some() {
                 return;

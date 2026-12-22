@@ -81,14 +81,13 @@ pub struct State {
     pub recording_display: bool,
     pub recording: Option<(u64, bool)>,
     pub frozen: Timeline,
-    pub sources: Sources,
+    pub fixed: Option<Selection>,
 }
 #[derive(Default)]
 pub struct Engine {
     visible: bool,
     replay: Option<Session>,
     record: Option<Session>,
-    sources: Sources,
     held: Timeline,
     ended: Option<Selection>,
 }
@@ -115,10 +114,23 @@ impl Engine {
             } else {
                 Timeline::default()
             },
-            sources: self.sources.clone(),
+            fixed: self
+                .replay
+                .as_ref()
+                .or(self.record.as_ref())
+                .map(|s| s.selection.clone()),
         }
     }
-    fn show(&mut self) -> Result<()> {
+    // Stop every producer before the overlay can appear on the display.
+    // The encoders may still be flushing when GTK maps the window.
+    pub fn prepare_open(&mut self) {
+        for session in [&mut self.replay, &mut self.record].into_iter().flatten() {
+            if let Some(live) = &mut session.live {
+                live.stop_producers();
+            }
+        }
+    }
+    fn show(&mut self) {
         if let Some(r) = &mut self.replay {
             r.hold();
             self.held = r.timeline.clone();
@@ -127,12 +139,6 @@ impl Engine {
             r.hold();
         }
         self.visible = true;
-        self.sources = Sources::default();
-        self.sources = Sources::load()?;
-        if let Some(r) = self.replay.as_ref().or(self.record.as_ref()) {
-            self.sources.selected = r.selection.clone();
-        }
-        Ok(())
     }
     fn close(&mut self) -> Result<()> {
         self.visible = false;
@@ -191,7 +197,7 @@ impl Engine {
         selection: Selection,
     ) -> Result<Option<Job>> {
         match cmd {
-            Request::Open => self.show()?,
+            Request::Open => self.show(),
             Request::Close => self.close()?,
             Request::Enable(mic) => {
                 ensure!(selection.display.is_some(), "Select a display in Settings");
@@ -277,7 +283,7 @@ impl Engine {
                 } else if self.ended.is_some() {
                     return Ok(Some((self.held.clone(), Clip::new(&options, false))));
                 } else {
-                    self.show()?;
+                    self.show();
                     ensure!(false, "Turn on instant replay to start collecting a minute")
                 }
             }
