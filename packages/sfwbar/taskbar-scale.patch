@@ -1,0 +1,197 @@
+diff --git a/src/actionlib.c b/src/actionlib.c
+index f2b7ae17..fac56e9a 100644
+--- a/src/actionlib.c
++++ b/src/actionlib.c
+@@ -733,7 +733,7 @@ static value_t action_taskbar_item ( vm_t *vm, value_t p[], gint np )
+     focused = preview_root_uid(views, wintree_get_focus()) == win->uid;
+     g_array_unref(views);
+   }
+-  if(focused && !(win->state & WS_MINIMIZED))
++  if(focused && !(win->state & WS_MINIMIZED) && !wayfire_scale_active(win->uid))
+     wintree_minimize(win->uid);
+   else
+     wintree_focus(win->uid);
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+index 5bf88db1..caff49b9 100644
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -363,6 +363,11 @@ static void winpreview_peek_revert ( void )
+   winpreview_cancel_peek_timer();
+   if(!peek_active)
+     return;
++  if(wayfire_scale_active(peek_current_uid))
++  {
++    winpreview_peek_commit();
++    return;
++  }
+
+   orig_uid = peek_orig_focus_uid;
+   cur_uid = peek_current_uid;
+@@ -398,7 +403,8 @@ static void winpreview_peek_card ( preview_card_t *card )
+   gpointer old_min_uid = NULL;
+
+   winpreview_cancel_peek_timer();
+-  if(!card || !card->win_uid)
++  /* Only an explicit click may activate a window during Super+Tab. */
++  if(!card || !card->win_uid || wayfire_scale_active(card->win_uid))
+     return;
+   win = wintree_from_id(card->win_uid);
+   if(!win)
+@@ -1354,7 +1360,7 @@ static gboolean preview_activate_card ( preview_card_t *card, guint button,
+     /* User explicitly selected this window: keep it focused and unminimized */
+     winpreview_peek_commit();
+     wintree_focus(uid);
+-    if(old_min_uid && wintree_from_id(old_min_uid))
++    if(old_min_uid && !wayfire_scale_active(old_min_uid) && wintree_from_id(old_min_uid))
+       wintree_minimize(old_min_uid);
+     winpreview_wl_flush();
+     winpreview_hide_now();
+diff --git a/src/ipc/foreign-toplevel.c b/src/ipc/foreign-toplevel.c
+index 7262f6ca..4fa7c8be 100644
+--- a/src/ipc/foreign-toplevel.c
++++ b/src/ipc/foreign-toplevel.c
+@@ -5,6 +5,7 @@
+
+ #include <gdk/gdkwayland.h>
+ #include "wintree.h"
++#include "ipc/wayfire-workspaces.h"
+ #include "wayland.h"
+ #include "gui/monitor.h"
+ #include "wlr-foreign-toplevel-management-unstable-v1.h"
+@@ -21,7 +22,10 @@ gboolean foreign_toplevel_is_active ( void )
+
+ void foreign_toplevel_activate ( gpointer tl )
+ {
+-  zwlr_foreign_toplevel_handle_v1_unset_minimized(tl);
++  /* Scale restores the selection as it exits. Restoring it first would
++   * trigger an extra layout and animation while the overview is open. */
++  if(!wayfire_scale_active(tl))
++    zwlr_foreign_toplevel_handle_v1_unset_minimized(tl);
+   zwlr_foreign_toplevel_handle_v1_activate(tl,gdk_wayland_seat_get_wl_seat(
+         gdk_display_get_default_seat(gdk_display_get_default())));
+ }
+@@ -166,12 +170,6 @@ static const struct zwlr_foreign_toplevel_manager_v1_listener
+   .finished = toplevel_manager_handle_finished,
+ };
+
+-static void foreign_toplevel_focus ( gpointer id )
+-{
+-  zwlr_foreign_toplevel_handle_v1_unset_minimized(id);
+-  foreign_toplevel_activate(id);
+-}
+-
+ static void foreign_toplevel_set_rectangle ( gpointer id, gpointer surface,
+     gint x, gint y, gint width, gint height )
+ {
+@@ -192,7 +190,7 @@ static struct wintree_api ft_wintree_api = {
+     zwlr_foreign_toplevel_handle_v1_unset_maximized,
+   .close = (void (*)(void *))
+     zwlr_foreign_toplevel_handle_v1_close,
+-  .focus = foreign_toplevel_focus,
++  .focus = foreign_toplevel_activate,
+   .set_rectangle = foreign_toplevel_set_rectangle
+ };
+
+diff --git a/src/ipc/wayfire-workspaces.c b/src/ipc/wayfire-workspaces.c
+index a07e2150..32faa6ff 100644
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -51,6 +51,7 @@ typedef struct _wf_ws_output {
+   gchar *name;
+   gdouble geo_x, geo_y, geo_w, geo_h;
+   gint wset_index;
++  gboolean scale_active;
+ } wf_ws_output_t;
+
+ typedef struct _wf_ws_wset {
+@@ -751,6 +752,7 @@ static wf_ws_output_t *wf_output_upsert ( struct json_object *json )
+     o->geo_h = json_double_by_name(geo, "height", o->geo_h);
+   }
+
++  o->scale_active = json_bool_by_name(json, "scale-active", o->scale_active);
+   o->wset_index = (gint)json_int_by_name(json, "wset-index", o->wset_index);
+
+   g_debug("wayfire-ws: output id=%d name=%s geo=%.0fx%.0f wset=%d",
+@@ -961,16 +963,23 @@ static wf_ws_view_t *wf_view_upsert ( struct json_object *json,
+   return v;
+ }
+
+-static gboolean wf_uid_is_bound ( gpointer uid )
++static wf_ws_view_t *wf_view_for_uid ( gpointer uid )
+ {
+   GList *iter;
+   for(iter = wf_views; iter; iter = g_list_next(iter))
+   {
+     wf_ws_view_t *v = iter->data;
+     if(v->bound_uid == uid)
+-      return TRUE;
++      return v;
+   }
+-  return FALSE;
++  return NULL;
++}
++
++gboolean wayfire_scale_active ( gpointer uid )
++{
++  wf_ws_view_t *view = wf_view_for_uid(uid);
++  wf_ws_output_t *output = wf_output_find_by_id(view ? view->output_id : focused_output_id);
++  return output && output->scale_active;
+ }
+
+ static gint wf_pair_score ( const wf_ws_view_t *v, const window_t *win )
+@@ -1037,7 +1046,7 @@ static void wf_ws_apply_to_wintree ( void )
+     for(witer = wintree_get_list(); witer; witer = g_list_next(witer))
+     {
+       window_t *win = witer->data;
+-      if(!win || wf_uid_is_bound(win->uid))
++      if(!win || wf_view_for_uid(win->uid))
+         continue;
+       for(iter = wf_views; iter; iter = g_list_next(iter))
+       {
+@@ -1575,6 +1584,17 @@ static void wf_ws_dispatch_event ( struct json_object *json )
+   if(!event)
+     return;
+
++  if(!g_strcmp0(event, "plugin-activation-state-changed"))
++  {
++    if(!g_strcmp0(json_string_by_name(json, "plugin"), "scale"))
++    {
++      wf_ws_output_t *output = wf_output_find_by_id(json_int_by_name(json, "output", -1));
++      if(output)
++        output->scale_active = json_bool_by_name(json, "state", FALSE);
++    }
++    return;
++  }
++
+   if(!g_strcmp0(event, "wset-workspace-changed"))
+   {
+     wf_ws_handle_workspace_changed(json);
+@@ -1714,6 +1734,8 @@ static void wf_ws_dispatch_event ( struct json_object *json )
+
+ static void wf_ws_close_event_socket ( void )
+ {
++  for(GList *it = wf_outputs; it; it = it->next)
++    ((wf_ws_output_t *)it->data)->scale_active = FALSE;
+   wf_ws_cancel_geom_sync();
+   if(wf_launcher_views)
+   {
+@@ -2713,6 +2735,7 @@ static void wf_ws_connect_event_socket ( void )
+     "wset-workspace-changed",
+     "output-wset-changed",
+     "output-gain-focus",
++    "plugin-activation-state-changed",
+     "output-added",
+     "output-removed",
+     "output-layout-changed",
+diff --git a/src/ipc/wayfire-workspaces.h b/src/ipc/wayfire-workspaces.h
+index 19c031db..b3e95293 100644
+--- a/src/ipc/wayfire-workspaces.h
++++ b/src/ipc/wayfire-workspaces.h
+@@ -5,6 +5,7 @@
+ #include "ipc/preview-tree.h"
+
+ GArray *wayfire_preview_views ( void );
++gboolean wayfire_scale_active ( gpointer uid );
+
+ typedef struct _wf_ws_window_rect {
+   gint ws_x;

@@ -311,15 +311,15 @@ label#language { min-width: 100px; min-height: 48px; }
             proc.wait(timeout=4)
 
 
-def run_session(scenario):
+def run_session(scenario, *, extra_plugins="", extra_config=""):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"]).resolve()
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
         raise RuntimeError("run inside scripts/run-isolated-session.py")
     path = runtime / "control.sock"
     config = runtime / "headless.ini"
-    config.write_text("[core]\nplugins = autostart ipc ipc-rules stipc foreign-toplevel\nxwayland = false\n"
+    config.write_text(f"[core]\nplugins = autostart ipc ipc-rules stipc foreign-toplevel {extra_plugins}\nxwayland = false\n"
                       "[input]\nxkb_layout = us,ru\nxkb_rules = evdev\n"
-                      "[autostart]\nautostart_wf_shell = false\n")
+                      "[autostart]\nautostart_wf_shell = false\n" + extra_config)
     env = dict(os.environ, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="gles2",
                _WAYFIRE_SOCKET=str(path))
     compositor = subprocess.Popen(["wayfire", "-c", config], env=env, stdout=subprocess.DEVNULL)

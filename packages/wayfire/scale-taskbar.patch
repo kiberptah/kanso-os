@@ -1,0 +1,142 @@
+diff --git a/plugins/common/scale-selection.hpp b/plugins/common/scale-selection.hpp
+new file mode 100644
+index 00000000..0ebb0cfc
+--- /dev/null
++++ b/plugins/common/scale-selection.hpp
+@@ -0,0 +1,13 @@
++#pragma once
++#include <wayfire/toplevel-view.hpp>
++
++namespace wf
++{
++// A panel explicitly activated a window. Normal focus changes (including
++// application self-activation) must not dismiss the overview.
++struct foreign_toplevel_activate_signal
++{
++    wayfire_toplevel_view view;
++    bool carried_out = false;
++};
++}
+diff --git a/plugins/ipc-rules/ipc-rules-common.hpp b/plugins/ipc-rules/ipc-rules-common.hpp
+index 90ec5866..e55f2d88 100644
+--- a/plugins/ipc-rules/ipc-rules-common.hpp
++++ b/plugins/ipc-rules/ipc-rules-common.hpp
+@@ -27,4 +27,5 @@ static inline wf::json_t output_to_json(wf::output_t *o)
+     response["workarea"]   = wf::ipc::geometry_to_json(o->workarea->get_workarea());
+     response["wset-index"] = o->wset()->get_index();
++    response["scale-active"] = o->is_plugin_active("scale");
+     response["workspace"]["x"] = o->wset()->get_current_workspace().x;
+     response["workspace"]["y"] = o->wset()->get_current_workspace().y;
+diff --git a/plugins/protocols/foreign-toplevel.cpp b/plugins/protocols/foreign-toplevel.cpp
+index 2fe7bf86..dc5018c1 100644
+--- a/plugins/protocols/foreign-toplevel.cpp
++++ b/plugins/protocols/foreign-toplevel.cpp
+@@ -14,4 +14,5 @@
+
+ #include "toplevel-common.hpp"
++#include "scale-selection.hpp"
+
+ class wayfire_foreign_toplevel;
+@@ -176,5 +177,14 @@ class wayfire_foreign_toplevel
+         toplevel_handle_v1_activate_request.set_callback([&] (auto)
+         {
+-            wf::get_core().default_wm->focus_request(view);
++            wf::foreign_toplevel_activate_signal request{view};
++            if (auto output = view->get_output())
++            {
++                output->emit(&request);
++            }
++
++            if (!request.carried_out)
++            {
++                wf::get_core().default_wm->focus_request(view);
++            }
+         });
+
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index d7d36418..fa61e039 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -34,4 +34,5 @@
+ #include "wayfire/plugins/ipc/ipc-activator.hpp"
+ #include "scale.hpp"
++#include "scale-selection.hpp"
+ #include "scale-title-overlay.hpp"
+ #include "scale-workspace-logic.hpp"
+@@ -352,4 +353,5 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         output->connect(&update_cb);
+         output->connect(&on_plugin_activated);
++        output->connect(&on_panel_activate);
+     }
+
+@@ -364,4 +366,31 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     };
+
++    void confirm_selection(wayfire_toplevel_view top)
++    {
++        user_selected_view = true;
++        current_focus_view = top;
++        fade_out_all_except(top);
++        fade_in(top);
++        initial_focus_view.reset();
++        deactivate();
++    }
++
++    wf::signal::connection_t<wf::foreign_toplevel_activate_signal> on_panel_activate =
++        [this] (wf::foreign_toplevel_activate_signal *ev)
++    {
++        if (!active || drag_helper->view)
++        {
++            return;
++        }
++
++        auto top = wf::find_topmost_parent(ev->view);
++        if (top && top->is_mapped() && top->get_output() == output)
++        {
++            ev->carried_out = true;
++            wf::get_core().seat->focus_output(output);
++            confirm_selection(top);
++        }
++    };
++
+     void handle_cancel()
+     {
+@@ -957,13 +986,5 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         {
+           case BTN_LEFT:
+-            // Focus the view under the mouse
+-            user_selected_view = true;
+-            current_focus_view = top;
+-            fade_out_all_except(top);
+-            fade_in(top);
+-
+-            // End scale
+-            initial_focus_view.reset();
+-            deactivate();
++            confirm_selection(top);
+             break;
+
+@@ -1106,10 +1127,5 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             }
+
+-            user_selected_view = true;
+-            current_focus_view = target;
+-            fade_out_all_except(target);
+-            fade_in(target);
+-            initial_focus_view.reset();
+-            deactivate();
++            confirm_selection(target);
+         });
+     }
+@@ -3047,4 +3063,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (current_focus_view)
+         {
++            // Scale already animates the visible thumbnail back to full size.
++            // Restore it directly so animate does not also zoom it from the panel.
++            if (user_selected_view && current_focus_view->minimized && scale_data.count(current_focus_view))
++            {
++                current_focus_view->set_minimized(false);
++            }
++
+             wf::get_core().default_wm->focus_raise_view(current_focus_view);
+             select_view(current_focus_view);

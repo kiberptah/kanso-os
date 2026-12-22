@@ -1694,10 +1694,10 @@ index 00000000..8da4909f
 +} // namespace wf
 diff --git a/plugins/scale/scale-app-icon.hpp b/plugins/scale/scale-app-icon.hpp
 new file mode 100644
-index 00000000..feb7fac1
+index 00000000..a4a6a963
 --- /dev/null
 +++ b/plugins/scale/scale-app-icon.hpp
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,227 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -1724,7 +1724,6 @@ index 00000000..feb7fac1
 +    double icon_x = 0.0;
 +    double icon_y = 0.0;
 +    double r_tl = 0.0;
-+    double r_br = 0.0;
 +    bool valid = false;
 +};
 +
@@ -1755,9 +1754,6 @@ index 00000000..feb7fac1
 +
 +    const double min_dim = static_cast<double>(std::min(clamped_w, clamped_h));
 +    const double r_tl    = std::clamp(corner_r, 0.0, min_dim * 0.5);
-+    const double r_br    = (corner_r > 0.0)
-+        ? std::clamp(std::max(corner_r * 0.9, 8.0), 8.0, std::min(12.0, min_dim * 0.36))
-+        : 0.0;
 +
 +    const double corner_nudge = std::min(2.5, corner_r * 0.12);
 +    const double max_x  = std::max(3.0, static_cast<double>(clamped_w - icon_sz) - 3.0);
@@ -1772,7 +1768,6 @@ index 00000000..feb7fac1
 +    m.icon_x    = std::round(icon_x * 2.0) * 0.5;
 +    m.icon_y    = std::round(icon_y * 2.0) * 0.5;
 +    m.r_tl      = r_tl;
-+    m.r_br      = r_br;
 +    m.valid     = true;
 +    return m;
 +}
@@ -1931,18 +1926,35 @@ index 00000000..feb7fac1
 +} // namespace scale_ext
 +} // namespace wf
 diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
-index 091d1838..e2c8a9e7 100644
+index 091d1838..102a2484 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
-@@ -25,6 +25,7 @@
- namespace
- {
+@@ -27,6 +27,24 @@ namespace
  constexpr int HEADER_SHADOW_DEPTH = 6;
-+constexpr int BADGE_SHADOW_DEPTH  = 6;
  constexpr int RING_PAD            = 6;
  
++// Blur the icon silhouette in two passes, in logical pixels. The triangular
++// weights sum to 36 on each axis. Only runs when the cached texture changes.
++cairo_pattern_t *blur_icon_alpha(cairo_t *cr, cairo_pattern_t *source, bool horizontal)
++{
++    cairo_push_group_with_content(cr, CAIRO_CONTENT_ALPHA);
++    cairo_set_operator(cr, CAIRO_OPERATOR_ADD);
++    for (int i = -5; i <= 5; ++i)
++    {
++        cairo_save(cr);
++        cairo_translate(cr, horizontal ? i : 0, horizontal ? 0 : i + 1);
++        cairo_set_source(cr, source);
++        cairo_paint_with_alpha(cr, (6 - std::abs(i)) / 36.0);
++        cairo_restore(cr);
++    }
++
++    return cairo_pop_group(cr);
++}
++
  template<typename T>
-@@ -138,6 +139,42 @@ wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
+ std::optional<T> read_pixdecor_option(const std::string& key)
+ {
+@@ -138,6 +156,42 @@ wf::geometry_t union_geometry(const wf::geometry_t& a, const wf::geometry_t& b)
      double y2 = std::max(a.y + a.height, b.y + b.height);
      return {x1, y1, x2 - x1, y2 - y1};
  }
@@ -1985,7 +1997,7 @@ index 091d1838..e2c8a9e7 100644
  }
  
  wayfire_toplevel_view scale_show_title_t::lock_live_toplevel(
-@@ -198,15 +235,18 @@ class title_overlay_node_t : public node_t
+@@ -198,15 +252,18 @@ class title_overlay_node_t : public node_t
      /* Current cached draw geometries in output-local coordinates */
      wf::geometry_t ring_geometry{0, 0, 0, 0};
      wf::geometry_t pill_draw_geometry{0, 0, 0, 0};
@@ -2004,7 +2016,7 @@ index 091d1838..e2c8a9e7 100644
  
      /* Cache keys for avoiding redundant Cairo rasterization */
      int cached_ring_w = 0;
-@@ -216,6 +256,9 @@ class title_overlay_node_t : public node_t
+@@ -216,6 +273,9 @@ class title_overlay_node_t : public node_t
      wf::color_t cached_ring_color{0, 0, 0, 0};
  
      std::string cached_title;
@@ -2014,7 +2026,7 @@ index 091d1838..e2c8a9e7 100644
      std::string cached_font;
      int cached_font_size = 0;
      int cached_header_w = 0;
-@@ -233,6 +276,21 @@ class title_overlay_node_t : public node_t
+@@ -233,6 +293,15 @@ class title_overlay_node_t : public node_t
      wf::color_t cached_bevel_color{0, 0, 0, 0};
      int cached_btn_w = 0;
  
@@ -2022,21 +2034,15 @@ index 091d1838..e2c8a9e7 100644
 +    uint64_t cached_badge_icon_gen = 0;
 +    int cached_badge_w = 0;
 +    int cached_badge_h = 0;
-+    int cached_badge_shadow_r = 0;
-+    int cached_badge_shadow_b = 0;
 +    int cached_badge_icon_sz = 0;
 +    double cached_badge_radius = 0.0;
 +    float cached_badge_scale = 0.0f;
-+    wf::color_t cached_badge_bg_color{0, 0, 0, 0};
 +    wf::color_t cached_badge_text_color{0, 0, 0, 0};
-+    wf::color_t cached_badge_border_color{0, 0, 0, 0};
-+    double cached_badge_bevel_w = 0.0;
-+    wf::color_t cached_badge_bevel_color{0, 0, 0, 0};
 +
      wf::wl_idle_call idle_update_title;
      wf::signal::connection_t<wf::view_title_changed_signal> on_title_changed =
          [this] (wf::view_title_changed_signal*)
-@@ -246,6 +304,21 @@ class title_overlay_node_t : public node_t
+@@ -246,6 +315,21 @@ class title_overlay_node_t : public node_t
          update_overlay();
      };
  
@@ -2058,7 +2064,7 @@ index 091d1838..e2c8a9e7 100644
      wayfire_toplevel_view lock_view() const
      {
          if (detached)
-@@ -266,18 +339,22 @@ class title_overlay_node_t : public node_t
+@@ -266,18 +350,22 @@ class title_overlay_node_t : public node_t
          detached = true;
          idle_update_title.disconnect();
          on_title_changed.disconnect();
@@ -2090,16 +2096,13 @@ index 091d1838..e2c8a9e7 100644
          view_weak.reset();
  
          if (old_bbox.width > 0 && old_bbox.height > 0)
-@@ -435,8 +512,189 @@ class title_overlay_node_t : public node_t
+@@ -435,8 +523,77 @@ class title_overlay_node_t : public node_t
          cairo_surface_destroy(surface);
      }
  
 -    /* Render a Kanso window-header-style bar (centered bold title + flush right close button,
 -     * top rounded corners matching the window, top light bevel, and bottom hairline divider). */
-+    /* Render a flush top-left corner app-icon badge matching the exact geometry,
-+     * material, bevel, border, and icon placement of the Kanso hover header so
-+     * every window displays its app icon even when not hovered (and never shifts
-+     * when hovering expands the header bar). */
++    // Float the icon over the preview at the same position as the hover header.
 +    bool ensure_badge_texture(wayfire_toplevel_view top, int bbox_w, int bbox_h,
 +        double corner_r, float output_scale)
 +    {
@@ -2114,159 +2117,50 @@ index 091d1838..e2c8a9e7 100644
 +
 +        const std::string app_id = top->get_app_id();
 +        const uint64_t icon_gen  = parent.app_icons.generation();
-+        const wf::color_t bg     = parent.bg_color;
-+        const wf::color_t tc     = parent.text_color;
-+        const wf::color_t bc     = parent.border_color;
-+        double bevel_w           = 2.0;
-+        wf::color_t bevel_color{1.0, 1.0, 1.0, 0.36};
-+        resolve_header_bevel(bg, bevel_w, bevel_color);
-+
-+        const int shadow_r = std::min(BADGE_SHADOW_DEPTH, std::max(0, bbox_w - metrics.badge_w));
-+        const int shadow_b = std::min(BADGE_SHADOW_DEPTH, std::max(0, bbox_h - metrics.badge_h));
-+
++        const wf::color_t tc = parent.text_color;
 +        if (badge_texture.get_texture() &&
 +            cached_badge_app_id == app_id &&
 +            cached_badge_icon_gen == icon_gen &&
 +            cached_badge_w == metrics.badge_w &&
 +            cached_badge_h == metrics.badge_h &&
-+            cached_badge_shadow_r == shadow_r &&
-+            cached_badge_shadow_b == shadow_b &&
 +            cached_badge_icon_sz == metrics.icon_size &&
 +            std::fabs(cached_badge_radius - corner_r) < 1e-3 &&
 +            std::fabs(cached_badge_scale - output_scale) < 1e-3f &&
-+            colors_equal(cached_badge_bg_color, bg) &&
-+            colors_equal(cached_badge_text_color, tc) &&
-+            colors_equal(cached_badge_border_color, bc) &&
-+            std::fabs(cached_badge_bevel_w - bevel_w) < 1e-3 &&
-+            colors_equal(cached_badge_bevel_color, bevel_color))
++            colors_equal(cached_badge_text_color, tc))
 +        {
 +            return true;
 +        }
 +
-+        cached_badge_app_id       = app_id;
-+        cached_badge_icon_gen     = icon_gen;
-+        cached_badge_w            = metrics.badge_w;
-+        cached_badge_h            = metrics.badge_h;
-+        cached_badge_shadow_r     = shadow_r;
-+        cached_badge_shadow_b     = shadow_b;
-+        cached_badge_icon_sz      = metrics.icon_size;
-+        cached_badge_radius       = corner_r;
-+        cached_badge_scale        = output_scale;
-+        cached_badge_bg_color     = bg;
-+        cached_badge_text_color   = tc;
-+        cached_badge_border_color = bc;
-+        cached_badge_bevel_w      = bevel_w;
-+        cached_badge_bevel_color  = bevel_color;
++        cached_badge_app_id     = app_id;
++        cached_badge_icon_gen   = icon_gen;
++        cached_badge_w          = metrics.badge_w;
++        cached_badge_h          = metrics.badge_h;
++        cached_badge_icon_sz    = metrics.icon_size;
++        cached_badge_radius     = corner_r;
++        cached_badge_scale      = output_scale;
++        cached_badge_text_color = tc;
 +
-+        const int logical_surf_w = metrics.badge_w + shadow_r;
-+        const int logical_surf_h = metrics.badge_h + shadow_b;
-+        const int surf_w = std::max(1, (int)std::ceil(logical_surf_w * output_scale));
-+        const int surf_h = std::max(1, (int)std::ceil(logical_surf_h * output_scale));
-+
++        const int surf_w = std::ceil(metrics.badge_w * output_scale);
++        const int surf_h = std::ceil(metrics.badge_h * output_scale);
 +        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
 +        cairo_t *cr = cairo_create(surface);
-+        cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 +        cairo_scale(cr, output_scale, output_scale);
-+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-+        cairo_paint(cr);
-+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-+
-+        const double bw   = (double)metrics.badge_w;
-+        const double bh   = (double)metrics.badge_h;
-+        const double r_tl = metrics.r_tl;
-+        const double r_br = metrics.r_br;
-+
-+        // Soft separation shadow cast onto the window preview beneath and right of the badge,
-+        // strictly clipped inside the window's top-left corner so it never bleeds outside.
-+        if (shadow_r > 0 || shadow_b > 0)
-+        {
-+            cairo_save(cr);
-+            cairo_rounded_rect_corners(cr, 0.0, 0.0,
-+                (double)logical_surf_w, (double)logical_surf_h,
-+                r_tl, 0.0, 0.0, 0.0);
-+            cairo_clip(cr);
-+
-+            struct shadow_layer_t
-+            {
-+                double spread;
-+                double dy;
-+                double alpha;
-+            };
-+            static constexpr shadow_layer_t layers[] = {
-+                {4.5, 1.5, 0.05},
-+                {2.5, 1.0, 0.09},
-+                {1.0, 0.5, 0.14},
-+            };
-+            for (const auto& layer : layers)
-+            {
-+                const double sr_br = (r_br > 0.0) ? (r_br + layer.spread * 0.55) : 0.0;
-+                cairo_rounded_rect_corners(cr, -2.0, -2.0,
-+                    bw + 2.0 + layer.spread, bh + 2.0 + layer.spread + layer.dy,
-+                    0.0, 0.0, sr_br, 0.0);
-+                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, layer.alpha);
-+                cairo_fill(cr);
-+            }
-+
-+            cairo_restore(cr);
-+        }
-+
-+        // Clip everything inside the badge's flush top-left corner geometry
-+        cairo_save(cr);
-+        cairo_rounded_rect_corners(cr, 0.0, 0.0, bw, bh, r_tl, 0.0, r_br, 0.0);
++        cairo_rounded_rect_corners(cr, 0, 0, metrics.badge_w, metrics.badge_h,
++            metrics.r_tl, 0, 0, 0);
 +        cairo_clip(cr);
-+
-+        // 1. Background fill using SOURCE so shadow underneath never muddies translucency
-+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-+        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, bg.a);
-+        cairo_rectangle(cr, 0.0, 0.0, bw, bh);
-+        cairo_fill(cr);
-+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-+
-+        // 2. Signature Kanso top light bevel matching pixdecor/top_bevel_*
-+        if (bevel_w > 0.05 && bevel_color.a > 0.001)
-+        {
-+            const double bevel_r = std::clamp(r_tl, 0.0, std::min(bw * 0.5, bh));
-+            const double inset   = bevel_w * 0.5;
-+            cairo_new_path(cr);
-+            if (bevel_r > inset)
-+            {
-+                cairo_arc(cr, bevel_r, bevel_r, bevel_r - inset, M_PI, M_PI * 1.5);
-+                cairo_line_to(cr, bw, inset);
-+            } else
-+            {
-+                cairo_move_to(cr, 0.0, inset);
-+                cairo_line_to(cr, bw, inset);
-+            }
-+
-+            cairo_set_source_rgba(cr, bevel_color.r, bevel_color.g, bevel_color.b,
-+                bevel_color.a * 0.85);
-+            cairo_set_line_width(cr, bevel_w);
-+            cairo_stroke(cr);
-+        }
-+
-+        // 3. Crisp 1px inner separator hairline wrapping right edge, r_br curve, and bottom edge
-+        cairo_set_source_rgba(cr, bc.r, bc.g, bc.b, bc.a);
-+        cairo_set_line_width(cr, 1.0);
-+        cairo_new_path(cr);
-+        cairo_move_to(cr, bw - 0.5, 0.0);
-+        if (r_br > 0.5)
-+        {
-+            cairo_line_to(cr, bw - 0.5, bh - r_br);
-+            cairo_arc(cr, bw - r_br, bh - r_br, r_br - 0.5, 0.0, M_PI * 0.5);
-+            cairo_line_to(cr, 0.0, bh - 0.5);
-+        } else
-+        {
-+            cairo_line_to(cr, bw - 0.5, bh - 0.5);
-+            cairo_line_to(cr, 0.0, bh - 0.5);
-+        }
-+
-+        cairo_stroke(cr);
-+
-+        // 4. Crisp resolved app icon (or geometric fallback) at shared top-left coordinates
++        cairo_push_group(cr);
 +        parent.app_icons.draw_app_icon(cr, app_id,
-+            metrics.icon_x, metrics.icon_y, (double)metrics.icon_size, output_scale, tc);
-+
-+        cairo_restore(cr);
++            metrics.icon_x, metrics.icon_y, metrics.icon_size, output_scale, tc);
++        auto icon = cairo_pop_group(cr);
++        auto horizontal = blur_icon_alpha(cr, icon, true);
++        auto shadow = blur_icon_alpha(cr, horizontal, false);
++        cairo_set_source_rgba(cr, 0, 0, 0, 0.65);
++        cairo_mask(cr, shadow);
++        cairo_set_source(cr, icon);
++        cairo_paint(cr);
++        cairo_pattern_destroy(shadow);
++        cairo_pattern_destroy(horizontal);
++        cairo_pattern_destroy(icon);
 +
 +        cairo_surface_flush(surface);
 +        badge_texture = wf::owned_texture_t{surface};
@@ -2282,7 +2176,7 @@ index 091d1838..e2c8a9e7 100644
      void ensure_header_texture(wayfire_toplevel_view top, int bbox_w, int bbox_h,
          double corner_r, position header_pos, float output_scale, bool close_hov)
      {
-@@ -451,6 +709,8 @@ class title_overlay_node_t : public node_t
+@@ -451,6 +608,8 @@ class title_overlay_node_t : public node_t
              title = "Window";
          }
  
@@ -2291,7 +2185,7 @@ index 091d1838..e2c8a9e7 100644
          const std::string font_name = parent.title_font;
          const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
          const bool has_close = parent.show_close_button;
-@@ -463,20 +723,14 @@ class title_overlay_node_t : public node_t
+@@ -463,20 +622,14 @@ class title_overlay_node_t : public node_t
              ? std::clamp(bbox_w - 24, 96, 440)
              : std::max(64, bbox_w);
  
@@ -2319,7 +2213,7 @@ index 091d1838..e2c8a9e7 100644
  
          int base_btn_w = 46;
          if (auto bw = read_pixdecor_option<int>("button_width"))
-@@ -491,21 +745,14 @@ class title_overlay_node_t : public node_t
+@@ -491,21 +644,14 @@ class title_overlay_node_t : public node_t
              ? std::clamp(base_btn_w, 32, std::max(32, (int)std::round(header_w * 0.30)))
              : 0;
  
@@ -2345,7 +2239,7 @@ index 091d1838..e2c8a9e7 100644
              cached_font == font_name &&
              cached_font_size == font_size &&
              cached_header_w == header_w &&
-@@ -526,6 +773,9 @@ class title_overlay_node_t : public node_t
+@@ -526,6 +672,9 @@ class title_overlay_node_t : public node_t
          }
  
          cached_title             = title;
@@ -2355,7 +2249,7 @@ index 091d1838..e2c8a9e7 100644
          cached_font              = font_name;
          cached_font_size         = font_size;
          cached_header_w          = header_w;
-@@ -649,47 +899,59 @@ class title_overlay_node_t : public node_t
+@@ -649,47 +798,59 @@ class title_overlay_node_t : public node_t
              cairo_stroke(cr);
          }
  
@@ -2450,7 +2344,7 @@ index 091d1838..e2c8a9e7 100644
          if (has_close && btn_w > 0)
          {
              const double corner_nudge = (header_pos != position::CENTER)
-@@ -734,16 +996,23 @@ class title_overlay_node_t : public node_t
+@@ -734,16 +895,23 @@ class title_overlay_node_t : public node_t
          }
  
          auto old_bbox = total_geometry;
@@ -2481,7 +2375,7 @@ index 091d1838..e2c8a9e7 100644
              if (old_bbox.width > 0 && old_bbox.height > 0)
              {
                  this->do_push_damage(old_bbox);
-@@ -753,16 +1022,16 @@ class title_overlay_node_t : public node_t
+@@ -753,16 +921,16 @@ class title_overlay_node_t : public node_t
          }
  
          auto top = find_topmost_parent(view);
@@ -2506,7 +2400,7 @@ index 091d1838..e2c8a9e7 100644
  
              auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
              if (!box_view || box_view == top)
-@@ -782,6 +1051,7 @@ class title_overlay_node_t : public node_t
+@@ -782,6 +950,7 @@ class title_overlay_node_t : public node_t
  
          const bool hovered = is_hovered_view(top);
          const wf::color_t hc = parent.highlight_color;
@@ -2514,7 +2408,7 @@ index 091d1838..e2c8a9e7 100644
  
          show_ring = hovered && (hc.a > 0.001);
          switch (parent.show_view_title_overlay)
-@@ -799,13 +1069,13 @@ class title_overlay_node_t : public node_t
+@@ -799,13 +968,13 @@ class title_overlay_node_t : public node_t
              break;
          }
  
@@ -2534,7 +2428,7 @@ index 091d1838..e2c8a9e7 100644
  
              auto box_view = scale_show_title_t::lock_live_toplevel(parent.active_box_view);
              if (!box_view || box_view == top)
-@@ -827,13 +1097,7 @@ class title_overlay_node_t : public node_t
+@@ -827,13 +996,7 @@ class title_overlay_node_t : public node_t
          auto out_rect = parent.output ? parent.output->get_relative_geometry() : wf::geometry_t{0, 0, 0, 0};
          if (bbox.width <= 0 || bbox.height <= 0 || (!hovered && !(out_rect & bbox)))
          {
@@ -2549,7 +2443,7 @@ index 091d1838..e2c8a9e7 100644
              if (old_bbox.width > 0 && old_bbox.height > 0)
              {
                  this->do_push_damage(old_bbox);
-@@ -843,10 +1107,29 @@ class title_overlay_node_t : public node_t
+@@ -843,10 +1006,29 @@ class title_overlay_node_t : public node_t
          }
  
          const float output_scale = parent.output->handle->scale;
@@ -2568,8 +2462,8 @@ index 091d1838..e2c8a9e7 100644
 +                badge_draw_geometry = {
 +                    std::round(bbox.x),
 +                    std::round(bbox.y),
-+                    (double)(cached_badge_w + cached_badge_shadow_r),
-+                    (double)(cached_badge_h + cached_badge_shadow_b),
++                    (double)cached_badge_w,
++                    (double)cached_badge_h,
 +                };
 +            } else
 +            {
@@ -2583,7 +2477,7 @@ index 091d1838..e2c8a9e7 100644
  
          if (show_ring)
          {
-@@ -943,7 +1226,9 @@ class title_overlay_node_t : public node_t
+@@ -943,7 +1125,9 @@ class title_overlay_node_t : public node_t
              }
          }
  
@@ -2594,7 +2488,7 @@ index 091d1838..e2c8a9e7 100644
  
          if (old_bbox.width > 0 && old_bbox.height > 0)
          {
-@@ -962,6 +1247,7 @@ class title_overlay_node_t : public node_t
+@@ -962,6 +1146,7 @@ class title_overlay_node_t : public node_t
      {
          auto top = find_topmost_parent(view_);
          top->connect(&on_title_changed);
@@ -2602,7 +2496,7 @@ index 091d1838..e2c8a9e7 100644
          parent.register_node(this);
  
          idle_update_title.set_callback([this] () { update_overlay(); });
-@@ -1018,7 +1304,7 @@ class title_overlay_render_instance_t : public render_instance_t
+@@ -1018,7 +1203,7 @@ class title_overlay_render_instance_t : public render_instance_t
      void schedule_instructions(std::vector<render_instruction_t>& instructions,
          const wf::render_target_t& target, wf::regionf_t& damage) override
      {
@@ -2611,7 +2505,7 @@ index 091d1838..e2c8a9e7 100644
          {
              return;
          }
-@@ -1059,7 +1345,13 @@ class title_overlay_render_instance_t : public render_instance_t
+@@ -1059,7 +1244,13 @@ class title_overlay_render_instance_t : public render_instance_t
              ->get_transformer<wf::scene::view_2d_transformer_t>("scale");
          const float alpha = tr ? (float)tr->alpha : 1.0f;
  
@@ -2626,7 +2520,7 @@ index 091d1838..e2c8a9e7 100644
          // cleanly wraps the outer perimeter of both the header and the window.
          if (self->show_pill && self->pill_texture.get_texture())
          {
-@@ -1206,6 +1498,22 @@ void scale_show_title_t::init(wf::output_t *output)
+@@ -1206,6 +1397,22 @@ void scale_show_title_t::init(wf::output_t *output)
      output->connect(&add_title_overlay);
      output->connect(&rem_title_overlay);
      output->connect(&scale_end);
@@ -2649,7 +2543,7 @@ index 091d1838..e2c8a9e7 100644
  }
  
  void scale_show_title_t::ensure_overlay_root()
-@@ -1235,6 +1543,8 @@ void scale_show_title_t::ensure_overlay_root()
+@@ -1235,6 +1442,8 @@ void scale_show_title_t::ensure_overlay_root()
  
  void scale_show_title_t::fini()
  {
@@ -2658,7 +2552,7 @@ index 091d1838..e2c8a9e7 100644
      post_motion.disconnect();
      post_absolute_motion.disconnect();
      auto nodes_copy = overlay_nodes;
-@@ -1255,6 +1565,7 @@ void scale_show_title_t::fini()
+@@ -1255,6 +1464,7 @@ void scale_show_title_t::fini()
          overlay_root.reset();
      }
  
@@ -2666,7 +2560,7 @@ index 091d1838..e2c8a9e7 100644
      last_title_overlay.reset();
      active_box_view.reset();
  }
-@@ -1264,6 +1575,7 @@ void scale_show_title_t::set_overview_active(bool active)
+@@ -1264,6 +1474,7 @@ void scale_show_title_t::set_overview_active(bool active)
      overview_active = active;
      if (active)
      {
@@ -2741,10 +2635,10 @@ index dcacca37..15ae400e 100644
 +    depends: [ipc, scale])
 diff --git a/test/plugins/scale/scale-app-icon-test.cpp b/test/plugins/scale/scale-app-icon-test.cpp
 new file mode 100644
-index 00000000..f434b106
+index 00000000..82ea325b
 --- /dev/null
 +++ b/test/plugins/scale/scale-app-icon-test.cpp
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,638 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -2949,8 +2843,8 @@ index 00000000..f434b106
 +    CHECK(std_m.icon_y >= 3.0);
 +    CHECK(std_m.icon_y + std_m.icon_size <= std_m.badge_h - 3.0);
 +    CHECK(std_m.r_tl == doctest::Approx(10.0));
-+    CHECK(std_m.r_br >= 8.0);
-+    CHECK(std_m.r_br <= 12.0);
++    CHECK(std_m.icon_y >= 5);
++    CHECK(std_m.icon_y + std_m.icon_size + 6 <= std_m.badge_h);
 +
 +    // Narrow preview clamps badge inside bbox without overflowing
 +    const auto narrow = compute_icon_badge_metrics(34, 28, 38, 6.0);
@@ -2964,7 +2858,7 @@ index 00000000..f434b106
 +    const auto square = compute_icon_badge_metrics(500, 300, 38, 0.0);
 +    REQUIRE(square.valid);
 +    CHECK(square.r_tl == doctest::Approx(0.0));
-+    CHECK(square.r_br == doctest::Approx(0.0));
++    CHECK(square.icon_size == std_m.icon_size);
 +
 +    // Too-tiny boxes are gracefully skipped
 +    CHECK_FALSE(compute_icon_badge_metrics(16, 16, 38, 4.0).valid);
@@ -3287,6 +3181,21 @@ index 00000000..f434b106
 +        static_cast<int>(bbox_b.x), static_cast<int>(bbox_b.y), 46, 40, is_green);
 +    CHECK(red_tl_unhovered >= 120);
 +    CHECK(green_tl_unhovered >= 120);
++
++    // The old clipped title bar covered this entire region. Keep the outer
++    // edge clear and check for a soft shadow just beneath the red silhouette.
++    const auto is_content = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return r >= 198 && g >= 198 && b >= 198;
++    };
++    const auto is_shadow = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return r > 100 && r < 190 && r == g && g == b;
++    };
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x + 39, (int)bbox_a.y + 10, 5, 18, is_content) == 90);
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x + 16, (int)bbox_a.y + 30, 12, 5, is_shadow) >= 12);
 +
 +    // Top-right of unhovered windows must remain unpainted window content (not full header bar)
 +    const int dark_tr_unhovered = count_matching_pixels(unhovered_px, out_w, out_h,

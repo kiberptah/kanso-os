@@ -1,0 +1,1 @@
+Super+Tab now shows app icons with soft shadows over window previews. Clicking a single-window taskbar icon or a preview selects the window and exits the overview. Grouped icons still toggle their previews.
