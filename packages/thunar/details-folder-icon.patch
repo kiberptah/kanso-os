@@ -346,7 +346,62 @@
                 ? is_expanded
 --- a/thunar/thunar-icon-factory.c
 +++ b/thunar/thunar-icon-factory.c
-@@ -1084,7 +1084,19 @@
+@@ -949,6 +949,54 @@
+ 
+ 
+ 
++/* Open the Papirus front flap toward the right. Keep the tab and sheet
++ * upright, and carry the special-folder glyph with the flap. Work in
++ * device pixels once, before the normal per-file icon cache. */
++static GdkPixbuf *
++thunar_icon_factory_open_flap (GdkPixbuf *icon,
++                               gint       output_size)
++{
++  gint             size = gdk_pixbuf_get_width (icon);
++  gint             top = (size == 24 ? 11 : (size * 5 + 6) / 12);
++  gdouble          hinge = size * 0.875;
++  gdouble          shift = size * 0.20;
++  cairo_matrix_t   tilt;
++  cairo_surface_t *surface;
++  cairo_t         *cr;
++  GdkPixbuf       *result;
++
++  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, output_size, output_size);
++  cr = cairo_create (surface);
++  cairo_scale (cr, (gdouble) output_size / size, (gdouble) output_size / size);
++
++  /* Leave room for the projecting corner inside the original icon box. */
++  cairo_save (cr);
++  cairo_scale (cr, 0.82, 1);
++  gdk_cairo_set_source_pixbuf (cr, icon, 0, 0);
++  cairo_paint (cr);
++  cairo_set_operator (cr, CAIRO_OPERATOR_ATOP);
++  cairo_set_source_rgba (cr, 0, 0, 0, 0.23);
++  cairo_rectangle (cr, 0, top, size, size - top);
++  cairo_fill (cr);
++  cairo_restore (cr);
++
++  /* Keep the lower edge on the hinge and slide the upper edge out. */
++  cairo_matrix_init (&tilt, 0.82, 0, -shift / (hinge - top), 1,
++                     hinge * shift / (hinge - top), 0);
++  cairo_transform (cr, &tilt);
++  cairo_rectangle (cr, 0, top, size, size - top);
++  cairo_clip (cr);
++  gdk_cairo_set_source_pixbuf (cr, icon, 0, 0);
++  cairo_paint (cr);
++
++  result = gdk_pixbuf_get_from_surface (surface, 0, 0, output_size, output_size);
++  cairo_destroy (cr);
++  cairo_surface_destroy (surface);
++  return result;
++}
++
++
++
+ /**
+  * thunar_icon_factory_load_file_icon:
+  * @factory      : a #ThunarIconFactory instance.
+@@ -1084,9 +1132,39 @@
    /* lookup the icon name for the icon in the given state and load the icon */
    if (G_LIKELY (icon == NULL))
      {
@@ -355,6 +410,8 @@
 +      /* Generic folders already resolve to folder-open. Preserve the glyph
 +       * on special folders when the theme ships a matching open variant. */
        icon_name = thunar_file_get_icon_name (file, icon_state, factory->icon_theme);
+-      icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
+-                                            TRUE, symbolic, context);
 +      if (icon_state == THUNAR_FILE_ICON_STATE_OPEN && icon_name != NULL
 +          && (g_str_has_prefix (icon_name, "folder-") || g_str_equal (icon_name, "user-home"))
 +          && !g_str_has_suffix (icon_name, "-open"))
@@ -363,6 +420,26 @@
 +          if (gtk_icon_theme_has_icon (factory->icon_theme, open_name))
 +            icon_name = open_name;
 +        }
-       icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
-                                             TRUE, symbolic, context);
++      if (!symbolic && icon_state == THUNAR_FILE_ICON_STATE_OPEN
++          && icon_name != NULL && g_str_has_suffix (icon_name, "-open"))
++        {
++          g_autofree gchar *theme = NULL;
++
++          g_object_get (gtk_settings_get_default (), "gtk-icon-theme-name", &theme, NULL);
++          if (theme != NULL && (g_str_has_prefix (theme, "Kanso-") || g_str_has_prefix (theme, "Papirus")))
++            {
++              /* Papirus's 16px artwork is symbolic. Use the layered 24px
++               * source at small zoom levels and fit it to the requested size. */
++              GdkPixbuf *folder = thunar_icon_factory_load_icon (factory, icon_name, MAX (24, icon_size),
++                                                                  scale_factor, FALSE, FALSE, NULL);
++              if (folder != NULL && gdk_pixbuf_get_width (folder) == gdk_pixbuf_get_height (folder))
++                icon = thunar_icon_factory_open_flap (folder, icon_size * scale_factor);
++              g_clear_object (&folder);
++            }
++        }
++      if (icon == NULL)
++        icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
++                                              TRUE, symbolic, context);
      }
+ 
+   /* skip icon store */

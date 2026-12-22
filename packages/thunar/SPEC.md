@@ -184,9 +184,11 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   a folder icon to expand or collapse it in place. Use the theme’s Papirus
   `folder-open` icon for expanded generic folders, respecting the accent or
   gray preference. Use the matching open variant for special folders when
-  available. Indent children and draw one thin vertical guide under each
-  ancestor icon. Keep the Name column free of
-  separate arrows. Scale the target and indentation with icon zoom.
+  available. Angle the front flap to the right while keeping the tab and
+  paper upright. Keep the icon within its original bounds at every zoom.
+  Indent children and draw one thin vertical guide under each ancestor
+  icon. Keep the Name column free of separate arrows. Scale the target
+  and indentation with icon zoom.
   Folder names follow the normal activation preference. Preserve Left and
   Right navigation, modifier selection and dragging from the icon. With
   Expandable Folders off, icons behave like the rest of their rows.
