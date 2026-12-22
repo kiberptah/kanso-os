@@ -84,7 +84,8 @@ def tray_items():
         return items[path][name]
 
     for path, name, rgb in [("/App", "Probe", (0, 32, 255)), ("/Network", "nm-applet", (0, 255, 32)),
-                            ("/Second", "Second", (255, 210, 0))]:
+                            ("/Second", "Second", (255, 210, 0)), ("/Third", "Third", (130, 130, 130)),
+                            ("/Fourth", "Fourth", (112, 112, 112))]:
         pixmap = GLib.Variant("a(iiay)", [(24, 24, bytes((255, *rgb)) * 24**2)])
         items[path] = {"Id": GLib.Variant("s", name), "ItemIsMenu": GLib.Variant("b", False),
                        "IconPixmap": pixmap,
@@ -137,7 +138,7 @@ def exercise(binary, runtime, display, control, path):
         shutil.copytree(skel / folder, config / folder, dirs_exist_ok=True)
     # Use a distinctive accent for the drop indicators in the test theme.
     with (config / "kanso/tokens-dark.css").open("a") as tokens:
-        tokens.write("\n@define-color kanso_accent #ff00ff;\n@define-color kanso_accent_hover #00ffff;\n")
+        tokens.write("\n@define-color kanso_accent #ff00ff;\n@define-color kanso_accent_hover #00ffff;\n@define-color kanso_accent_edge #ff00ff;\n")
     (Path.home() / ".config").symlink_to(config)
     bar = config / "sfwbar/sfwbar.config"
     bar.parent.mkdir(exist_ok=True)
@@ -263,7 +264,7 @@ def exercise(binary, runtime, display, control, path):
 
     def check_hint(point, edge):
         # The caption travels with the cursor. Look beside the tile, toward
-        # the desktop, so the chevron and insertion line cannot pass this.
+        # the desktop, so the chevron and landing slot cannot pass this.
         x, y = point
         region = dict(x=x + 32 if edge == "left" else x - 160,
                       y=y - 6 if edge == "top" else y - 34, width=128, height=40)
@@ -271,14 +272,15 @@ def exercise(binary, runtime, display, control, path):
         wait_for(lambda: len(capture(region, cursor=True)["cue"]) > plain + 900,
                  f"{edge} transfer caption")
 
-    def check_marker(rect, tile, *, vertical=False, after=False):
-        # The bar can be vertical, but drawer tiles always fill a row.
-        axis = int(vertical)
-        marker = wait_for(lambda: capture(rect)["cue"], "insertion marker")
-        pos = center(marker)
-        assert 10 <= (pos[axis] - tile[axis]) * (1 if after else -1) <= 24, (tile, pos)
-        cross = rect["x"] + rect["width"] // 2 if vertical else rect["y"] + rect["height"] // 2
-        assert abs(pos[1 - axis] - cross) <= 3 and len(marker) >= 16, (tile, pos)
+    def preview(rect, peer, expected):
+        def settled():
+            marks = capture(rect)
+            if len(marks["cue"]) < 150 or not marks["app"] or not marks[peer]:
+                return None
+            pos = center(marks["app"]), center(marks[peer])
+            return pos if pos == expected else None
+
+        return wait_for(settled, f"highlighted preview and shifted {peer} at {expected}")
 
     try:
         for edge, size in (("bottom", 100), ("top", 100), ("left", 100), ("right", 100), ("bottom", 8)):
@@ -403,12 +405,21 @@ def exercise(binary, runtime, display, control, path):
                 network = center(initial["network"])
                 vertical = edge in ("left", "right")
                 with drag(start, network):
-                    check_marker(rect, network, vertical=vertical)
+                    step = (0, 37) if vertical else (37, 0)
+                    earlier = tuple(a-b for a, b in zip(network, step))
+                    preview(rect, "network", (network, earlier))
+                    move(*earlier)
+                    preview(rect, "network", (earlier, network))
+                    move(*network)
+                    landing = preview(rect, "network", (network, earlier))
                     check_hint(network, edge)
                     assert preference() is None, "pinned before release"
                 wait_for(lambda: preference() == "show" and capture(rect)["app"], "drag out to pin")
                 click((300, 300))
                 wait_for(lambda: not view(), "close before drag")
+                pinned = capture(rect)
+                assert (center(pinned["app"]), center(pinned["network"])) == landing
+                assert not pinned["cue"], "preview survived release"
                 pinned, _ = reorder(rect, "network")
                 arrow = center(capture(rect)["arrow"])
                 with drag(pinned, arrow):
@@ -418,21 +429,58 @@ def exercise(binary, runtime, display, control, path):
                     panel = wait_for(view, "drag hover opened drawer")
                     time.sleep(0.3)
                     drawer = capture(panel)
-                    assert not drawer["frame"] and not drawer["cue"], "unexpected drawer outline"
-                    tile = center(drawer["second"])
-                    for delta in (-6, 6):
-                        move(tile[0] + delta, tile[1])
-                        check_marker(panel, tile, after=delta > 0)
+                    assert not drawer["frame"], "unexpected drawer outline"
+                    first, last = center(drawer["app"]), center(drawer["second"])
+                    assert first != last
+                    move(*last)
+                    preview(panel, "second", (last, first))
+                    move(*first)
+                    preview(panel, "second", (first, last))
                     move(300, 300)
-                    wait_for(lambda: not capture(panel)["cue"] and not capture(rect)["fill"]
+                    wait_for(lambda: not capture(view())["cue"] and not capture(rect)["fill"]
                              and not capture(rect)["cue"], "left drop target")
                     assert preference() == "show", "hid before release"
                     move(*arrow)
-                    # Inspect the surface before asking grim to composite
-                    # the cursor, which can cover the insertion marker.
                     check_hint(arrow, edge)
                 wait_for(lambda: preference() == "hide" and not capture(rect)["app"], "drop on arrow")
                 wait_for(lambda: not view(), "drag hover dismissed")
+                click(center(capture(rect)["arrow"]))
+                reopened = wait_for(view, "reopen after transfer")
+                time.sleep(0.3)
+                hidden = capture(reopened)
+                assert (center(hidden["app"]), center(hidden["second"])) == (first, last)
+                assert not hidden["cue"]
+                click((300, 300))
+                wait_for(lambda: not view(), "close after transfer")
+                if edge == "bottom":
+                    # Four hidden items grow a second row while dragging the
+                    # last visible item. Drop onto a specific occupied cell.
+                    register("/Third", "/Fourth")
+                    wait_for(lambda: "sni:Fourth" in order.read_text(), "four drawer icons")
+                    time.sleep(0.3)
+                    outside = capture(rect)
+                    with drag(center(outside["network"]), center(outside["arrow"])):
+                        expanded = wait_for(view, "wrapped preview")
+                        time.sleep(0.3)
+                        assert expanded["height"] > reopened["height"] + 20
+                        before = capture(expanded)
+                        target = center(before["app"])
+                        move(*target)
+                        wait_for(lambda: center(capture(expanded)["network"]) == target,
+                                 "network preview in selected cell")
+                        time.sleep(0.3)
+                        during = capture(expanded)
+                        assert during["cue"] and center(during["app"]) != target
+                    wait_for(lambda: not view() and not capture(rect)["network"], "network moved")
+                    click(center(capture(rect)["arrow"]))
+                    final = wait_for(view, "reopen wrapped drawer")
+                    time.sleep(0.3)
+                    after = capture(final)
+                    for name in ("app", "second", "network"):
+                        assert center(after[name]) == center(during[name]), (name, expanded, final)
+                    click((300, 300))
+                    wait_for(lambda: not view(), "close wrapped drawer")
+                    configure("hide-new=true")
                 assert not calls, "drag triggered an app action"
                 print(f"PASS {edge} floating drag, live reorder, cancel, transfer indicators and saved preferences")
             finally:
