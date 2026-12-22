@@ -575,10 +575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kanso-launch-feedback"
-version = "0.1.0"
-
-[[package]]
 name = "kanso-launcher-cli"
 version = "0.1.0"
 dependencies = [
@@ -605,7 +601,6 @@ dependencies = [
  "clap",
  "gtk",
  "kanso-ipc",
- "kanso-launch-feedback",
  "kanso-launcher-core",
  "kanso-ui",
  "kanso-wayfire-ipc",

@@ -477,12 +477,8 @@ pub fn spawn_appimage_once_detached(path: &Path, extra_args: &[String]) -> Resul
 }
 
 fn spawn_detached_raw(path: &Path, extra_args: &[String]) -> Result<(), String> {
-    // This launch was already acknowledged by the file manager. Keep the
-    // handoff marker private to the handler, including after Run Once.
-    const FROM_THUNAR: &str = "KANSO_APPIMAGE_FROM_THUNAR";
     let mut cmd = Command::new(path);
     cmd.args(extra_args)
-        .env_remove(FROM_THUNAR)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -496,12 +492,8 @@ fn spawn_detached_raw(path: &Path, extra_args: &[String]) -> Result<(), String> 
         });
     }
 
-    let child = cmd
-        .spawn()
+    cmd.spawn()
         .map_err(|e| format!("failed to launch '{}': {e}", path.display()))?;
-    if std::env::var_os(FROM_THUNAR).is_none() {
-        kanso_launch_feedback::started(child.id());
-    }
     Ok(())
 }
 

@@ -372,7 +372,6 @@ main() {
         kanso-repo-config
         wayfire
         wayfire-plugins-extra
-        kanso-launch-feedback
         pixdecor
         sfwbar
         thunar

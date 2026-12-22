@@ -5174,7 +5174,6 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
-    crate::launch::observe_desktop_launches();
     let daemon = LauncherDaemon::new(paths);
 
     if show_on_start {

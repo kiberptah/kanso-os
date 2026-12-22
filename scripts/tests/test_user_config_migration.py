@@ -79,18 +79,36 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertIn("close_top_view", proc.stdout)
         self.assertEqual(list(self.config.glob(".wayfire.ini.*")), [])
 
-    def test_launch_feedback_preserves_plugin_order_and_custom_lists(self) -> None:
-        migrate = _load_migrate_module().migrate_wayfire_launch_feedback
-        data = SKEL_WAYFIRE.read_bytes()
-        old = b"".join(line for line in data.splitlines(keepends=True) if b"kanso-launch-feedback" not in line)
-        updated, changes = migrate(old)
-        self.assertTrue(changes)
-        self.assertEqual(updated.replace(b" kanso-launch-feedback", b""), old)
-        self.assertEqual(migrate(updated), (updated, []))
-        flat = old.replace(b"\\\n", b" ")
-        self.assertIn(b"ipc-rules kanso-launch-feedback", migrate(flat)[0])
-        custom = old.replace(b"ipc-rules", b"ipc-rules custom")
-        self.assertEqual(migrate(custom), (custom, []))
+    def test_remove_launch_feedback_preserves_plugin_order_and_custom_lists(self) -> None:
+        migrate = _load_migrate_module().remove_wayfire_launch_feedback
+        skel = SKEL_WAYFIRE.read_bytes()
+        self.assertNotIn(b"kanso-launch-feedback", skel)
+        previous = skel.replace(b"  move \\\n", b"  kanso-launch-feedback \\\n  move \\\n")
+        self.assertNotEqual(previous, skel)
+        self.assertEqual(migrate(previous)[0], skel)
+        self.assertEqual(migrate(skel), (skel, []))
+        for old, new in [
+            (b"ipc-rules kanso-launch-feedback custom", b"ipc-rules custom"),
+            (b"kanso-launch-feedback custom ipc", b"custom ipc"),
+            (b"custom ipc kanso-launch-feedback", b"custom ipc"),
+            (b"custom \\\r\n  ipc kanso-launch-feedback \\\r\n  move", b"custom \\\r\n  ipc \\\r\n  move"),
+            (b"custom \\\r\n  kanso-launch-feedback", b"custom"),
+            (b"custom kanso-launch-feedback-test # kanso-launch-feedback",
+             b"custom kanso-launch-feedback-test # kanso-launch-feedback"),
+        ]:
+            prefix = b"[core]\r\nplugins=  "
+            suffix = b"\r\n[other]\r\nplugins = kanso-launch-feedback\r\n"
+            self.assertEqual(migrate(prefix + old + suffix)[0], prefix + new + suffix)
+        # Installed systems have already completed the original enabling migration.
+        self.marker.parent.mkdir(parents=True)
+        self.marker.with_name("wayfire-launch-feedback.done").write_text("1\n")
+        self.ini.write_bytes(previous)
+        self.assertIn("remove launch feedback plugin", self._run("--dry-run").stdout)
+        self.assertEqual(self.ini.read_bytes(), previous)
+        self._run()
+        self.assertEqual(self.ini.read_bytes(), skel)
+        self._run()
+        self.assertEqual(self.ini.read_bytes(), skel)
 
     def test_flyout_motion_migrates_default_once_and_preserves_custom_filters(self) -> None:
         skel = SKEL_WAYFIRE.read_bytes()

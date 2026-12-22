@@ -7,9 +7,9 @@ scripts/run-isolated-session.py -- python3 scripts/tests/test_launcher_session.p
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -126,10 +126,9 @@ def exercise(binaries: Path, runtime: Path):
             client("launch", desktop, "--action", "invalid", expected=3)
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as feedback:
                 feedback.bind(str(runtime / ("kanso-launch-" + os.environ["WAYLAND_DISPLAY"])))
-                feedback.settimeout(3)
                 client("launch", desktop)
                 wait_for(received)
-                assert feedback.recv(256) == struct.pack("=I", int((runtime / "fail.pid").read_text()))
+                assert (runtime / "fail.pid").is_file()
                 helper = runtime / "gio-test"
                 helper.write_text(f"#!/bin/sh\necho $$ > {runtime}/gio.pid\n")
                 helper.chmod(0o700)
@@ -137,8 +136,8 @@ def exercise(binaries: Path, runtime: Path):
                 entry.write_text(f"[Desktop Entry]\nType=Application\nName=GIO test\nExec={helper}\n")
                 subprocess.run(["gio", "launch", entry], env=env, check=True, timeout=4)
                 wait_for((runtime / "gio.pid").is_file)
-                assert feedback.recv(256) == struct.pack("=I", int((runtime / "gio.pid").read_text()))
-                print("PASS launcher and GIO sent only the spawned child PID")
+                assert not select.select([feedback], [], [], .3)[0], "unexpected pointer ring request"
+                print("PASS launcher and GIO launches without pointer ring requests")
             assert "PRIVATE" not in repr(messages) and "<" not in messages[0][3]
             assert "PRIVATE_STDERR" in log.read_text()
             client("launch", desktop, "--action", "new-window")

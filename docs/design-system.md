@@ -430,15 +430,10 @@ chromatic status colors.
 
 ### Application startup feedback
 
-Show a small accent ring beside the pointer for launcher and taskbar launches.
-In Thunar, use the file glare and status text without a pointer ring,
-including when opening AppImages.
-Leave the normal cursor, focus and input available. Use the Wayfire
-[launch feedback plugin](../packages/kanso-launch-feedback/SPEC.md)
-with the desktop highlight color and a contrasting rim. Clear the ring
-when the corresponding window appears or the process exits. Stop waiting
-silently after ten seconds. Keep confirmations local to the launch surface
-and reserve notifications for failures.
+Keep launch feedback local to the launch surface. Leave the native cursor,
+focus and input available. Do not add a spinner beside the pointer. In
+Thunar, use the file glare and status text, including when opening AppImages.
+Reserve notifications for failures.
 
 ## Studio index
 

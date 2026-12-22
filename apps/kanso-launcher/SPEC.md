@@ -135,13 +135,9 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * Verify taskbar handoffs and ambiguous replies, early exit observation, missing executables, failed portal checks, exact sandbox identification, PID reuse, save prompts, and protected-process parity with `kanso-kill-app`.
 * Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, opens with All Apps (A–Z default, icon switcher to uncollapsed Categories) on the left and Pinned Apps (draggable grid/free-canvas with Big/Small tile sizing) on the right, launches apps detached, and toggles/dismisses cleanly.
 
-## Launch indicator
+## Launch feedback
 
-After spawning, report the child to [launch feedback](../kanso-launch-feedback/SPEC.md).
-This includes taskbar IPC, pinned tiles, search, desktop actions and Restart.
-Focusing an existing window without a spawn must not start an indicator.
-Check a delayed window, early failure notification and successful handoff.
-Also forward GIO desktop launches with a valid PID from the session bus.
-Ignore AppImage prompts, launches with Thunar as the GIO origin and
-malformed signals. Confirm that gio launch shows the indicator without
-restarting the application.
+Launch applications without drawing a spinner beside the pointer or
+forwarding process IDs to the compositor. Check launcher and taskbar
+requests, GIO desktop launches, early failure notifications and successful
+handoffs. A delayed launch must leave the native cursor available.

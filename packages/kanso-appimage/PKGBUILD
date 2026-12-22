@@ -2,7 +2,7 @@
 
 pkgname=kanso-appimage
 pkgver=0.1.0
-pkgrel=24
+pkgrel=25
 pkgdesc='Kanso OS Native AppImage MIME Handler, Safe Integrator, Thumbnailer & Auto-Pruner (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -26,7 +26,7 @@ makedepends=(
 )
 install='kanso-appimage.install'
 source=('kanso-appimage-src.tar.gz')
-sha256sums=('951c402c4856b0188a46a4cbf957758b33d52cf382b99bf33a4417a562c57c6c')
+sha256sums=('6c96a309f3548938f0d115153a6e10731e4de0424a1a32fdf28591cec42cd9d7')
 
 prepare() {
   cd "${srcdir}/apps/kanso-appimage"

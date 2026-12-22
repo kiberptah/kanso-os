@@ -308,9 +308,8 @@ animations off, skip the glint and keep the 1.5 second status message.
 
 Show “Starting <name>…” for direct execution. Use “Opening <name>…” when
 handing off to the AppImage prompt, since the user may still cancel.
-Keep launch feedback local to Thunar. Leave the native pointer alone and
-skip the Wayfire ring for executables, shortcuts and GIO launches. Mark
-AppImage handoffs so Run Once and integration also skip the ring.
+Keep launch feedback local to Thunar. Leave the native pointer alone for
+executables, shortcuts, GIO launches and AppImage handoffs.
 
 Run `scripts/tests/test_launch_feedback.py PLUGIN_DIR THUNAR` with and
 without `--icons` via the isolated session helper. Check one launch per

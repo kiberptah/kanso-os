@@ -1,69 +1,15 @@
 #!/usr/bin/env python3
-"""Run via scripts/run-isolated-session.py -- python3 scripts/tests/test_launch_feedback.py PLUGIN_DIR [THUNAR [--icons]]."""
+"""Run via scripts/run-isolated-session.py -- python3 scripts/tests/test_launch_feedback.py PLUGIN_DIR THUNAR [--icons]."""
 
 import os
 from pathlib import Path
+import select
 import socket
-import struct
 import subprocess
 import sys
 import time
 
 from test_sfwbar_wayfire_session import call, connect, wait_for
-
-
-def exercise(control, endpoint):
-    def move(x, y):
-        call(control, "stipc/move_cursor", x=float(x), y=float(y))
-        time.sleep(.10)
-
-    def pixels(x, y):
-        # grim omits the real pointer. The ring belongs to the render pass.
-        return subprocess.check_output(["grim", "-t", "ppm", "-g", f"{x},{y} 52x48", "-"],
-                                       timeout=3)
-
-    def start(child):
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-            sock.sendto(struct.pack("=I", child.pid), str(endpoint))
-
-    move(100, 100)
-    blank = pixels(100, 85)
-    with subprocess.Popen(["sleep", "15"]) as slow:
-        start(slow)
-        wait_for(lambda: pixels(100, 85) != blank, "startup ring")
-        move(200, 200)
-        assert pixels(100, 85) == blank
-        assert pixels(200, 185) != blank
-        with subprocess.Popen(["sleep", "15"]) as second:
-            start(second)
-            slow.terminate()
-            slow.wait()
-            time.sleep(.15)
-            assert pixels(200, 185) != blank
-            second.terminate()
-        wait_for(lambda: pixels(200, 185) == blank, "exit")
-    print("PASS cursor movement, concurrent startup and exit")
-
-    with subprocess.Popen(["sleep", "15"]) as background:
-        start(background)
-        time.sleep(.15)
-        assert pixels(200, 185) != blank
-        time.sleep(10)
-        assert pixels(200, 185) == blank
-        background.terminate()
-    print("PASS silent timeout")
-
-    with subprocess.Popen(["sh", "-c", "sleep .6; foot -e sleep 6; true"]) as gui:
-        start(gui)
-        wait_for(lambda: pixels(200, 185) != blank, "second startup ring")
-        wait_for(lambda: any(v["app-id"] == "foot" for v in call(
-            control, "window-rules/list-views")), "descendant window")
-        time.sleep(.35)
-        frame = pixels(200, 185)
-        time.sleep(.13)
-        assert pixels(200, 185) == frame and gui.poll() is None
-        gui.terminate()
-    print("PASS descendant window stopped the ring")
 
 
 def exercise_thunar(control, runtime, binary, icons):
@@ -172,7 +118,7 @@ def main():
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
         raise RuntimeError("run inside scripts/run-isolated-session.py")
     conf = runtime / "headless.ini"
-    conf.write_text("[core]\nplugins = autostart ipc ipc-rules stipc kanso-launch-feedback\n"
+    conf.write_text("[core]\nplugins = autostart ipc ipc-rules stipc\n"
                     "xwayland = false\n[autostart]\nautostart_wf_shell = false\n")
     ipc = runtime / "control.sock"
     env = dict(os.environ, _WAYFIRE_SOCKET=str(ipc), WLR_BACKENDS="headless",
@@ -180,20 +126,14 @@ def main():
                WLR_RENDERER="gles2", WLR_RENDER_DRM_DEVICE=os.getenv("WLR_RENDER_DRM_DEVICE", "/dev/dri/renderD128"))
     compositor = subprocess.Popen(["wayfire", "-d", "-c", conf], env=env)
     try:
-        endpoint = wait_for(lambda: next(runtime.glob("kanso-launch-wayland-*"), None), "plugin")
-        os.environ["WAYLAND_DISPLAY"] = endpoint.name.removeprefix("kanso-launch-")
+        display = wait_for(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None), "display")
+        os.environ["WAYLAND_DISPLAY"] = display.name
         wait_for(ipc.is_socket, "IPC")
-        with connect(ipc) as control:
-            if len(sys.argv) > 2:
-                exercise_thunar(control, runtime, Path(sys.argv[2]).resolve(), "--icons" in sys.argv)
-            else:
-                exercise(control, endpoint)
-            original = conf.read_text()
-            conf.write_text(original.replace(" kanso-launch-feedback", ""))
-            wait_for(lambda: not endpoint.exists(), "plugin unload")
-            conf.write_text(original)
-            wait_for(endpoint.is_socket, "plugin reload")
-            print("PASS Wayfire plugin hot reload")
+        # Detect any attempt to signal a leftover overlay on an upgraded system.
+        with connect(ipc) as control, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as feedback:
+            feedback.bind(str(runtime / f"kanso-launch-{display.name}"))
+            exercise_thunar(control, runtime, Path(sys.argv[2]).resolve(), "--icons" in sys.argv)
+            assert not select.select([feedback], [], [], 0)[0], "Thunar requested a pointer ring"
     finally:
         compositor.terminate()
         compositor.wait(timeout=5)

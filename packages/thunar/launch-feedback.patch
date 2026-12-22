@@ -1,15 +1,6 @@
 --- a/thunar/thunar-action-manager.c
 +++ b/thunar/thunar-action-manager.c
-@@ -981,6 +981,8 @@
-   /* create launch context */
-   context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
-   gdk_app_launch_context_set_screen (context, screen);
-+  if (g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
-+    g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context), "KANSO_APPIMAGE_FROM_THUNAR", "1");
-   gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
-   gdk_app_launch_context_set_icon (context, g_app_info_get_icon (app_info));
-
-@@ -1019,6 +1021,10 @@
+@@ -1019,6 +1019,10 @@
            ThunarFile *file = thunar_file_get (G_FILE (lp->data), NULL);
            if (file != NULL)
              {
@@ -158,13 +149,7 @@
      }
 
    /* clean up */
-@@ -1940,10 +1990,15 @@
-   /* create a launch context */
-   context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
-   gdk_app_launch_context_set_screen (context, screen);
-+  if (g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
-+    g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context), "KANSO_APPIMAGE_FROM_THUNAR", "1");
-   gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
+@@ -1944,6 +1994,9 @@
 
    /* otherwise try to execute the application */
    succeed = g_app_info_launch (app_info, &path_list, G_APP_LAUNCH_CONTEXT (context), error);

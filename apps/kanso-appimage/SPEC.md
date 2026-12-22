@@ -73,10 +73,8 @@ Cancel focused and set as the default. Exercise `uninstall_defaults_to_cancel`
 in an isolated GTK session using a sample record. Closing the window must
 leave the removal unconfirmed.
 
-## Launch indicator
+## Launch feedback
 
-Report the detached child to [launch feedback](../kanso-launch-feedback/SPEC.md)
-only after a successful spawn outside Thunar. When Thunar sets
-`KANSO_APPIMAGE_FROM_THUNAR`, skip the ring and remove that marker from
-the child's environment. Verify Run Once and integrated launches.
-Opening or cancelling a trust prompt alone must not report an AppImage start.
+Run Once and integrated launches leave the native pointer alone. Test
+that launching a child succeeds without sending a startup ring request,
+including when the old compositor socket is still present.

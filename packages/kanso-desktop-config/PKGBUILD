@@ -2,11 +2,12 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=236
+pkgrel=237
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
+replaces=('kanso-launch-feedback')
 depends=(
   '7zip'
   'adw-gtk-theme'
@@ -20,7 +21,6 @@ depends=(
   'gvfs-smb'
   'kanso-appimage'
   'kanso-flatpak'
-  'kanso-launch-feedback'
   'kanso-prompter'
   'kanso-screenshot-freeze'
   'kanso-share-picker'

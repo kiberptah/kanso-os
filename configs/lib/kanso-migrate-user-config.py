@@ -72,7 +72,7 @@ MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
-MIGRATION_LAUNCH = "wayfire-launch-feedback"
+MIGRATION_REMOVE_LAUNCH = "wayfire-remove-launch-feedback"
 MIGRATION_FLYOUTS = "wayfire-taskbar-flyouts"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
 MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
@@ -276,28 +276,41 @@ def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
     return ini.data(), changes
 
 
-def migrate_wayfire_launch_feedback(data: bytes) -> tuple[bytes, list[str]]:
-    """Wayfire and WCM can reorder and flatten the default plugin list."""
+def remove_wayfire_launch_feedback(data: bytes) -> tuple[bytes, list[str]]:
+    """Remove the retired plugin from flat and continued lists, keeping custom entries."""
     ini = _IniLines(data)
     entry = ini.find("core", "plugins")
     if entry is None:
         return data, []
-    idx, match = entry
-    value = match.group("value")
-    end = idx
-    while value.endswith(b"\\") and end + 1 < len(ini.lines):
-        end += 1
-        value = value[:-1] + b" " + ini.lines[end].strip()
-    previous = (b"alpha animate autostart blur command expo ext-toplevel foreign-toplevel grid "
-                b"gtk-shell idle ipc ipc-rules move obs pixdecor place resize scale session-lock "
-                b"shortcuts-inhibit vswitch window-rules wm-actions xdg-activation")
-    if sorted(value.split()) != sorted(previous.split()):
-        return data, []
-    for line in range(idx, end + 1):
-        if b"ipc-rules" in ini.lines[line]:
-            ini.lines[line] = ini.lines[line].replace(b"ipc-rules", b"ipc-rules kanso-launch-feedback", 1)
+    first, match = entry
+    token = re.compile(rb"(?<!\S)kanso-launch-feedback(?=\s|$)[ \t]*")
+    for idx in range(first, len(ini.lines)):
+        body, eol = _split_eol(ini.lines[idx])
+        prefix = match.group("prefix") if idx == first else b""
+        value = body[len(prefix):]
+        continued = value.rstrip().endswith(b"\\")
+        # Leave comments and similarly named plugins untouched.
+        comment = re.search(rb"(?<!\S)[#;]", value)
+        end = comment.start() if comment else len(value)
+        updated, removed = token.subn(b"", value[:end])
+        if removed:
+            if idx != first and updated.strip() == b"\\" and not comment:
+                ini.lines[idx] = b""
+            elif idx != first and not updated.strip() and not comment:
+                # The removed plugin was the last line of a continued list.
+                prev = idx - 1
+                while prev > first and not ini.lines[prev]:
+                    prev -= 1
+                head, _ = _split_eol(ini.lines[prev])
+                ini.lines[prev] = head.rstrip()[:-1].rstrip() + eol
+                ini.lines[idx] = b""
+            else:
+                value = updated + value[end:] if comment else updated.rstrip()
+                ini.lines[idx] = prefix + value + eol
+        if not continued:
             break
-    return ini.data(), ["[core] enable launch feedback"]
+    result = ini.data()
+    return result, ["[core] remove launch feedback plugin"] if result != data else []
 
 
 def migrate_wayfire_flyouts(data: bytes) -> tuple[bytes, list[str]]:
@@ -1167,7 +1180,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_thunar_colored_sidepane_migration(config_home, home_dir, state_dir, dry_run, quiet)
 
     for name, migrate in ((MIGRATION_MEDIA_KEYS, migrate_wayfire_media_keys),
-                          (MIGRATION_LAUNCH, migrate_wayfire_launch_feedback),
+                          (MIGRATION_REMOVE_LAUNCH, remove_wayfire_launch_feedback),
                           (MIGRATION_FLYOUTS, migrate_wayfire_flyouts)):
         marker = state_dir / f"{name}.done"
         if marker.exists() or not wayfire_ini.is_file():
