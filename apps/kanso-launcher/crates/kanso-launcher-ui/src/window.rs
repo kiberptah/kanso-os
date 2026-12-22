@@ -5720,10 +5720,19 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                     .get::<gdk::RGBA>()
                     .unwrap()
             };
-            // The launcher should transmit at most a fifth of the usual popup backdrop.
-            let popup = style.lookup_color("kanso_bg_popover").unwrap();
-            let fill = color("background-color");
-            assert!(1.0 - fill.alpha() <= (1.0 - popup.alpha()) / 5.0 + 1e-6);
+            // Exercise both theme defaults and the user's full opacity range.
+            for (base, expected) in [(0.0, 0.0), (0.5, 0.70), (0.92, 0.952), (1.0, 1.0)] {
+                let palette = gtk::CssProvider::new();
+                let css = format!("@define-color kanso_bg_popover rgba(28, 28, 28, {base});");
+                palette.load_from_data(css.as_bytes()).unwrap();
+                style.add_provider(&palette, gtk::STYLE_PROVIDER_PRIORITY_USER + 2);
+                let actual = color("background-color").alpha();
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "base {base}, got {actual}"
+                );
+                style.remove_provider(&palette);
+            }
             assert_eq!(
                 color("border-top-color"),
                 style.lookup_color("kanso_border_hi").unwrap()

@@ -84,8 +84,8 @@ window.menu decoration {
 
 menu.kanso-power-menu,
 menu.kanso-context-menu {
-    /* Keep colorful tiles from showing through commands on the acrylic launcher. */
-    background-color: mix(@kanso_bg_popover, @popover_bg_color, 0.8);
+    /* Boost contrast over tiles most at half opacity, preserving both endpoints. */
+    background-color: mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);
     border: 1px solid @kanso_border_hi;
     border-radius: 10px;
     padding: 6px;
