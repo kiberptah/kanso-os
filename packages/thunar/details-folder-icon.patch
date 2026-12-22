@@ -291,7 +291,7 @@
  
 --- a/thunar/thunar-icon-renderer.c
 +++ b/thunar/thunar-icon-renderer.c
-@@ -489,6 +489,91 @@
+@@ -489,6 +489,42 @@
  
  
  
@@ -331,59 +331,10 @@
 +
 +
 +
-+/* Papirus uses nearly identical silhouettes for folder and folder-open.
-+ * Use an outlined, tilted front flap for the expanded disclosure state. */
-+static void
-+thunar_icon_renderer_open_folder (GtkWidget          *widget,
-+                                  cairo_t            *cr,
-+                                  const GdkRectangle *area)
-+{
-+  GtkStyleContext *style = gtk_widget_get_style_context (widget);
-+  GdkRGBA          tint;
-+  gchar           *theme;
-+  gboolean         gray;
-+
-+  /* Base Kanso themes have gray folders. Accent overlays follow the palette. */
-+  g_object_get (gtk_widget_get_settings (widget), "gtk-icon-theme-name", &theme, NULL);
-+  gray = g_strcmp0 (theme, "Kanso-Dark") == 0 || g_strcmp0 (theme, "Kanso-Light") == 0;
-+  g_free (theme);
-+  if (!gtk_style_context_lookup_color (style, gray ? "kanso_fg_muted" : "kanso_accent_text", &tint))
-+    gtk_style_context_get_color (style, gtk_style_context_get_state (style), &tint);
-+
-+  /* Keep the same alpha, state masks and emblem handling as file icons. */
-+  cairo_push_group (cr);
-+  cairo_translate (cr, area->x, area->y);
-+  cairo_scale (cr, area->width / 24.0, area->height / 24.0);
-+  gdk_cairo_set_source_rgba (cr, &tint);
-+  cairo_set_line_width (cr, 2);
-+  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
-+  cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
-+  cairo_move_to (cr, 19, 10);
-+  cairo_line_to (cr, 19, 8);
-+  cairo_curve_to (cr, 19, 7, 18, 6, 17, 6);
-+  cairo_line_to (cr, 11, 6);
-+  cairo_line_to (cr, 9, 4);
-+  cairo_line_to (cr, 5, 4);
-+  cairo_curve_to (cr, 3.5, 4, 3, 5, 3, 6);
-+  cairo_line_to (cr, 3, 18);
-+  cairo_curve_to (cr, 3, 19, 4, 20, 5, 20);
-+  cairo_line_to (cr, 18, 20);
-+  cairo_curve_to (cr, 19, 20, 19.5, 19.5, 20, 18);
-+  cairo_line_to (cr, 22, 11);
-+  cairo_curve_to (cr, 22, 10, 21.5, 10, 21, 10);
-+  cairo_line_to (cr, 9, 10);
-+  cairo_curve_to (cr, 8, 10, 7.5, 10.5, 7, 12);
-+  cairo_line_to (cr, 6, 15);
-+  cairo_stroke (cr);
-+  cairo_pop_group_to_source (cr);
-+}
-+
-+
-+
  static void
  thunar_icon_renderer_render (GtkCellRenderer     *renderer,
                               cairo_t             *cr,
-@@ -530,6 +615,9 @@
+@@ -530,6 +566,9 @@
    if (THUNAR_ICON_RENDERER (renderer)->highlighting_enabled)
      thunar_util_clip_view_background (renderer, cr, background_area, widget, flags);
  
@@ -393,16 +344,25 @@
    /* determine the icon state */
    icon_state = (icon_renderer->drop_file != icon_renderer->file)
                 ? is_expanded
-@@ -614,7 +702,11 @@
-       g_object_unref (G_OBJECT (clipboard));
- 
-       /* render the invalid parts of the icon */
--      thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
-+      if (icon_state == THUNAR_FILE_ICON_STATE_OPEN && GTK_IS_TREE_VIEW (widget)
-+          && gtk_tree_view_get_level_indentation (GTK_TREE_VIEW (widget)) > 0)
-+        thunar_icon_renderer_open_folder (widget, cr, &icon_area);
-+      else
-+        thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
-       cairo_paint_with_alpha (cr, alpha);
- 
-       /* check if we should render an insensitive icon */
+--- a/thunar/thunar-icon-factory.c
++++ b/thunar/thunar-icon-factory.c
+@@ -1084,7 +1084,19 @@
+   /* lookup the icon name for the icon in the given state and load the icon */
+   if (G_LIKELY (icon == NULL))
+     {
++      g_autofree gchar *open_name = NULL;
++
++      /* Generic folders already resolve to folder-open. Preserve the glyph
++       * on special folders when the theme ships a matching open variant. */
+       icon_name = thunar_file_get_icon_name (file, icon_state, factory->icon_theme);
++      if (icon_state == THUNAR_FILE_ICON_STATE_OPEN && icon_name != NULL
++          && (g_str_has_prefix (icon_name, "folder-") || g_str_equal (icon_name, "user-home"))
++          && !g_str_has_suffix (icon_name, "-open"))
++        {
++          open_name = g_strconcat (icon_name, "-open", NULL);
++          if (gtk_icon_theme_has_icon (factory->icon_theme, open_name))
++            icon_name = open_name;
++        }
+       icon = thunar_icon_factory_load_icon (factory, icon_name, icon_size, scale_factor,
+                                             TRUE, symbolic, context);
+     }
