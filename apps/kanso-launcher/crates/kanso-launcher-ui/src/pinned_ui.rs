@@ -430,6 +430,13 @@ fn rounded_rect_path(cr: &Context, x: f64, y: f64, w: f64, h: f64, radius: f64) 
     cr.close_path();
 }
 
+// Some desktop entries include an extension on a theme name (e.g. foo.png).
+// Try the exact name first, including for reverse-DNS application IDs.
+pub(super) fn theme_icon_names(spec: &str) -> impl Iterator<Item = &str> {
+    let stem = Path::new(spec).file_stem().and_then(|s| s.to_str());
+    std::iter::once(spec).chain(stem.filter(|&s| s != spec))
+}
+
 fn resolve_app_pixbuf(spec: &str, theme: Option<&IconTheme>, size: i32) -> Option<Pixbuf> {
     let p = Path::new(spec);
     if p.is_absolute() && p.is_file() {
@@ -438,19 +445,11 @@ fn resolve_app_pixbuf(spec: &str, theme: Option<&IconTheme>, size: i32) -> Optio
         }
     }
 
-    if let Some(theme) = theme {
-        if let Ok(Some(pb)) = theme.load_icon(spec, size, IconLookupFlags::FORCE_SIZE) {
-            return Some(pb);
-        }
-        // Some desktop entries include a file extension on an icon theme name (e.g. foo.png).
-        if let Some(stem) = Path::new(spec).file_stem().and_then(|s| s.to_str()) {
-            if stem != spec {
-                if let Ok(Some(pb)) = theme.load_icon(stem, size, IconLookupFlags::FORCE_SIZE) {
-                    return Some(pb);
-                }
-            }
-        }
-    }
-
-    None
+    let theme = theme?;
+    theme_icon_names(spec).find_map(|name| {
+        theme
+            .load_icon(name, size, IconLookupFlags::FORCE_SIZE)
+            .ok()
+            .flatten()
+    })
 }

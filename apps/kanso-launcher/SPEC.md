@@ -70,7 +70,10 @@
 
 Use **More → Edit…** on any app row, search result for an app or pinned tile.
 Change the name, description and icon. Enter an icon theme name or choose a
-local image. Preview the result before saving. **Reset** loads the desktop
+local image. The image picker opens in the current icon’s folder and selects
+the file, resolving names through the active theme. Choosing the same file
+keeps its theme name. If a local image is missing, open its folder when
+available. Preview the result before saving. **Reset** loads the desktop
 file’s current details into the form. Cancel and Escape discard pending edits.
 
 By default, `app_overrides` in `launcher.json` stores only differences from

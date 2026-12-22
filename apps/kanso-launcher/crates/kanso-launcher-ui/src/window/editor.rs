@@ -12,6 +12,8 @@ use kanso_launcher_core::entries::{validate_executable, Details, Source};
 use kanso_launcher_core::sources::local_path;
 use std::path::Path;
 
+const PREVIEW_ICON_SIZE: i32 = 48;
+
 impl LauncherDaemon {
     pub(super) fn connect_executable_drop(&self) {
         let targets = [TargetEntry::new("text/uri-list", TargetFlags::OTHER_APP, 0)];
@@ -214,8 +216,8 @@ impl LauncherDaemon {
             for old in preview.children() {
                 preview.remove(&old);
             }
-            let image =
-                IconCache::new(48).image_for(Some(&e.text()), IconTheme::default().as_ref());
+            let image = IconCache::new(PREVIEW_ICON_SIZE)
+                .image_for(Some(&e.text()), IconTheme::default().as_ref());
             preview.add(&image);
             image.show();
         };
@@ -348,7 +350,23 @@ fn labeled(title: &str, entry: &Entry) -> GtkBox {
     row
 }
 
-fn choose_icon(parent: &Window, entry: &Entry) {
+fn current_icon_path(spec: &str) -> Option<PathBuf> {
+    let spec = spec.trim();
+    if Path::new(spec).is_absolute() {
+        return Some(PathBuf::from(spec));
+    }
+    if spec.is_empty() || spec.contains('/') {
+        return None;
+    }
+    let theme = IconTheme::default()?;
+    crate::pinned_ui::theme_icon_names(spec).find_map(|name| {
+        theme
+            .lookup_icon(name, PREVIEW_ICON_SIZE, gtk::IconLookupFlags::FORCE_SIZE)?
+            .filename()
+    })
+}
+
+fn choose_icon(parent: &Window, entry: &Entry) -> FileChooserDialog {
     let dialog = FileChooserDialog::new(
         Some("Choose an icon"),
         Some(parent),
@@ -362,19 +380,31 @@ fn choose_icon(parent: &Window, entry: &Entry) {
     filter.set_name(Some("Images"));
     filter.add_pixbuf_formats();
     dialog.add_filter(filter);
+    let current = current_icon_path(&entry.text());
+    if let Some(path) = &current {
+        if path.is_file() {
+            dialog.set_filename(path);
+        } else if let Some(folder) = path.parent().filter(|dir| dir.is_dir()) {
+            dialog.set_current_folder(folder);
+        }
+    }
     dialog.add_action_widget(&ui::button("Cancel", Action::Quiet), ResponseType::Cancel);
-    dialog.add_action_widget(&ui::button("Choose", Action::Primary), ResponseType::Accept);
+    let choose = ui::button("Choose", Action::Primary);
+    choose.set_can_default(true);
+    dialog.add_action_widget(&choose, ResponseType::Accept);
     dialog.set_default_response(ResponseType::Accept);
     let entry = entry.clone();
     dialog.connect_response(move |dialog, response| {
         if response == ResponseType::Accept {
-            if let Some(path) = dialog.filename() {
+            // Accepting the preselection should keep a theme name theme-aware.
+            if let Some(path) = dialog.filename().filter(|p| Some(p) != current.as_ref()) {
                 entry.set_text(&path.to_string_lossy());
             }
         }
         dialog.close();
     });
     dialog.show_all();
+    dialog
 }
 
 #[cfg(test)]
@@ -406,6 +436,66 @@ mod tests {
         while gtk::events_pending() {
             gtk::main_iteration_do(false);
         }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn icon_chooser_starts_at_the_current_image() {
+        #[track_caller]
+        fn wait_until(ready: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready() {
+                assert!(Instant::now() < deadline, "icon chooser did not update");
+                flush();
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let parent = Window::new(WindowType::Toplevel);
+        let entry = ui::entry();
+        parent.add(&entry);
+        parent.show_all();
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("My icon.svg");
+        fs::write(
+            &image,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#,
+        )
+        .unwrap();
+        let themed = current_icon_path("folder").unwrap();
+        assert!(themed.is_file());
+        assert_eq!(current_icon_path("folder.png"), Some(themed.clone()));
+        assert!(current_icon_path("").is_none());
+        assert!(current_icon_path("kanso-nonexistent-icon").is_none());
+        for (spec, file) in [
+            ("folder", themed.as_path()),
+            (image.to_str().unwrap(), image.as_path()),
+        ] {
+            entry.set_text(spec);
+            let dialog = choose_icon(&parent, &entry);
+            wait_until(|| dialog.filename().as_deref() == Some(file));
+            assert_eq!(dialog.current_folder().as_deref(), file.parent());
+            dialog.response(ResponseType::Accept);
+            flush();
+            assert_eq!(entry.text(), spec);
+        }
+        let missing = dir.path().join("old.svg");
+        entry.set_text(missing.to_str().unwrap());
+        for (response, expected) in [
+            (ResponseType::Cancel, &missing),
+            (ResponseType::Accept, &image),
+        ] {
+            let dialog = choose_icon(&parent, &entry);
+            wait_until(|| dialog.current_folder().as_deref() == Some(dir.path()));
+            dialog.set_filename(&image);
+            wait_until(|| dialog.filename().as_ref() == Some(&image));
+            dialog.response(response);
+            flush();
+            assert_eq!(entry.text(), expected.to_str().unwrap());
+        }
+        parent.close();
     }
 
     #[test]
