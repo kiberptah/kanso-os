@@ -61,7 +61,7 @@
 +  cairo_save(cr);
 +  cairo_translate(cr, w / 2, h / 2);
 +  cairo_scale(cr, MIN(w,h) / 32, MIN(w,h) / 32);
-+  if(button->phase == BUSY)
++  if(button->phase == BUSY || button->phase == PROGRESS)
 +    cairo_scale(cr, 0.75, 0.75);
 +  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 +  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);

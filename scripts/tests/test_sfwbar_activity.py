@@ -90,7 +90,8 @@ def exercise(binary, runtime, display, control, path):
         spinner = ring_width(pixels())
         send("progress", 0.45)
         progress = pixels()
-        assert abs(spinner - 0.75 * ring_width(progress)) <= 2, "spinner diameter"
+        assert abs(spinner - ring_width(progress)) <= 1, "matching ring diameters"
+        assert 22 <= spinner <= 25, "compact spinner diameter"
         assert progress != normal and not moving()
         send("progress", 1.1)
         assert pixels() == progress
