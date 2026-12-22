@@ -136,6 +136,8 @@
 #     drags and recover Exo drag handlers after missed button releases.
 #   - details-header-gutter.patch: keep the selection gutter below the
 #     header and let the first column sort all the way to the pane edge.
+#   - details-selection-frame.patch: draw the drag-selection frame over
+#     file rows, the leading gutter and empty space in one pass.
 #   - details-folder-icon.patch: expand Details rows from the folder icon
 #     and connect nested rows with vertical guides.
 #   - sidebar-recent-places-and-collapsible.patch: add a dedicated "Recent"
@@ -164,7 +166,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.67
+pkgrel=1.68
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -241,6 +243,7 @@ source=(
   'selection-quick-bar.patch'
   'details-folder-icon.patch'
   'details-header-gutter.patch'
+  'details-selection-frame.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -291,6 +294,7 @@ sha256sums=(
   'd79004e63b496c1d45ac65c4e4158385b1bf33ed5bf348a2ec3fb419db8374eb'
   '4826c2db5008ab25333164cd03a053b6ea975403f932bca8475742f615b85528'
   'd1f984130b22e12cb06328311b4803d4b53e096c4f8e2bb4b59cdb6719213a3d'
+  '624e3b42dee81d849620a57d3d3a42a52602421ae81796536aeea6cb25b3087d'
 )
 
 prepare() {
@@ -334,6 +338,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/selection-quick-bar.patch"
   patch -Np1 -i "${srcdir}/details-folder-icon.patch"
   patch -Np1 -i "${srcdir}/details-header-gutter.patch"
+  patch -Np1 -i "${srcdir}/details-selection-frame.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

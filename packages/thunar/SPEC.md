@@ -205,6 +205,9 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Keep this space available with expansion disabled or columns scrolled.
   Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.
+  Draw the selection rectangle over the entire list, including the gutter
+  and blank space below the last file. Keep all four edges visible as the
+  frame crosses the last row or shrinks. Release or Escape clears the frame.
   Extend hover, selection and custom file and folder backgrounds through
   the gutter to the pane edge. Keep hover aligned with the row even at
   fractional pointer positions and clear it when entering the header.
@@ -214,7 +217,8 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Keep the bottom gap available for selection and background menus.
   Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
   transfers, nested icon toggles, guide alignment, keyboard navigation,
-  selection in both directions and recovery after a missed button release.
+  selection in both directions, frame visibility and cleanup, and recovery
+  after a missed button release.
   Keep Exo's drag handlers synchronized and flush
   pending selection updates before collecting the dragged files.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar

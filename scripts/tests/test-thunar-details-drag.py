@@ -389,6 +389,50 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             wait_for("Name label restores ascending order", lambda: row_y("DestDir") < row_y("SourceDir"))
             print("  [ok] Name uses the full header width above the row selection gutter")
 
+            # Check the frame itself while the button is held. Selected rows
+            # alone cannot tell us whether empty space obscured the rectangle.
+            last_y = int(row_y("item_11.txt"))
+            bottom = last_y + 72
+            blank = last_y + 34
+            right = left + 230
+            strip = edge + (left - edge) // 2
+
+            def frame_visible(x1, y1, x2, y2):
+                pixel = screenshot()
+                border = pixel(x2, blank + 4)
+                fill = pixel(x2 - 5, blank + 4)
+                outside = pixel(x2 + 5, blank + 4)
+                return (len({border, fill, outside}) == 3
+                        and all(pixel(x, y) == border for x in (x1, x2) for y in range(y1, y2 + 1))
+                        and all(pixel(x, y) == border for y in (y1, y2) for x in range(x1, x2 + 1)))
+
+            def frame_cleared():
+                pixel = screenshot()
+                return all(pixel(x, y) == pixel(middle, y)
+                           for x in range(strip, right + 1) for y in (blank, blank + 4, bottom))
+
+            move(right, bottom)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+            move(right - 20, bottom - 10)
+            move(left + 130, blank)
+            wait_for("frame entirely below files", lambda: frame_visible(left + 130, blank, right, bottom))
+            move(left + 130, last_y)
+            wait_for("frame across last row", lambda: frame_visible(left + 130, last_y, right, bottom))
+            key_tap("KEY_ESC")
+            wait_for("Escape clears frame", frame_cleared)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+
+            move(strip, last_y)
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+            move(left + 35, blank)
+            move(right, bottom)
+            wait_for("frame from gutter through empty space", lambda: frame_visible(strip, last_y, right, bottom))
+            move(right - 50, bottom - 15)
+            wait_for("shrinking frame", lambda: frame_visible(strip, last_y, right - 50, bottom - 15))
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+            wait_for("release clears frame", frame_cleared)
+            print("  [ok] Selection frame spans rows, gutter and empty space and clears on Escape or release")
+
             # 1. Trigger lost button-release during rubber-banding (left press in empty
             #    space + right-click popup + release + Escape + empty-space click), then
             #    verify dragging works on the VERY FIRST attempt AND stays working!
