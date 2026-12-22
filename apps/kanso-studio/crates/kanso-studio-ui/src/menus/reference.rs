@@ -16,16 +16,14 @@ fn trigger(title: &str, menu: &gtk::Menu) -> gtk::MenuButton {
 }
 
 fn section_menu(status: &gtk::Label) -> gtk::MenuButton {
-    let menu = styled(gtk::Menu::new(), "ku-actions");
-    menu.set_reserve_toggle_size(false);
+    let menu = actions_menu();
     menu.set_halign(gtk::Align::End);
     for title in ["Theme and accent", "Wallpaper", "Acrylic glass"] {
-        let item = gtk::MenuItem::with_label(title);
         let feedback = status.clone();
-        item.connect_activate(move |_| feedback.set_text(&format!("Preview section · {title}")));
-        menu.append(&item);
+        append_command(&menu, title, move || {
+            feedback.set_text(&format!("Preview section · {title}"))
+        });
     }
-    menu.show_all();
     trigger("Jump to", &menu)
 }
 

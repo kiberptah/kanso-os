@@ -2,9 +2,7 @@ use super::{
     make_page_scaffold, make_section, make_setting_row, make_setting_row_with_label, BuiltPage,
 };
 use crate::bluetooth::{self, Discovery, Watch};
-use gtk::{
-    gio, glib, prelude::*, Box as GtkBox, Button, Label, Menu, MenuButton, MenuItem, Orientation,
-};
+use gtk::{gio, glib, prelude::*, Box as GtkBox, Button, Label, Orientation};
 use kanso_settings_core::bluetooth::{Action, Adapter, Device, Snapshot};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -440,16 +438,8 @@ impl Page {
         });
         ctrl.add(&main);
         if d.saved() || d.connected {
-            let more = MenuButton::new();
-            more.set_image(Some(&gtk::Image::from_icon_name(
-                Some("view-more-symbolic"),
-                gtk::IconSize::Button,
-            )));
-            more.set_always_show_image(true);
-            more.set_tooltip_text(Some("Device options"));
-            kanso_ui::set_action(&more, kanso_ui::Action::Quiet);
-            more.style_context().add_class("ku-icon");
-            let menu = kanso_ui::styled(Menu::new(), "ku-actions");
+            let menu = kanso_ui::actions_menu();
+            let more = kanso_ui::icon_menu_button("view-more-symbolic", "Device options", &menu);
             let mut actions = Vec::new();
             if d.connected && primary != Action::Disconnect {
                 actions.push(Action::Disconnect);
@@ -462,19 +452,15 @@ impl Page {
             }
             actions.push(Action::Forget);
             for action in actions {
-                let item = MenuItem::with_label(action.label());
                 let weak = Rc::downgrade(self);
                 let path = d.path.clone();
                 let opener = more.downgrade();
-                item.connect_activate(move |_| {
+                kanso_ui::append_command(&menu, action.label(), move || {
                     if let (Some(p), Some(button)) = (weak.upgrade(), opener.upgrade()) {
                         p.device_action(button.upcast_ref(), &path, action);
                     }
                 });
-                menu.append(&item);
             }
-            menu.show_all();
-            more.set_popup(Some(&menu));
             ctrl.add(&more);
         }
         list.pack_start(&row, false, false, 0);

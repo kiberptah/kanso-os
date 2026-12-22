@@ -59,6 +59,7 @@ struct App {
     rail: gtk::Box,
     side: gtk::Box,
     layer_actions: gtk::Box,
+    layer_menu: gtk::Menu,
     colors: gtk::Box,
     sidebar: gtk::Box,
     heading: gtk::Box,
@@ -234,6 +235,7 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
         colors: ku::column(6),
         side: ku::column(4),
         layer_actions: row(3),
+        layer_menu: ku::context_menu(),
         pane: ku::segmented(&["Layers", "Filters", "History"], 0).compact(),
         status: ku::label("", "kanso-caption"),
         notify: ku::label("", "kanso-caption"),
@@ -383,6 +385,12 @@ fn compose(a: &Rc<App>) {
     for (name, tip, action) in sidebar::ACTIONS {
         a.layer_actions.add(&icon(a, name, tip, *action))
     }
+    append_commands(a, &a.layer_menu, sidebar::LAYER_CMDS);
+    a.layer_actions.add(&ku::icon_menu_button(
+        "view-more-symbolic",
+        "Layer actions",
+        &a.layer_menu,
+    ));
     drawer.add(&a.layer_actions);
     {
         let b = a.clone();

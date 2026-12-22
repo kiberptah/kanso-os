@@ -485,13 +485,11 @@ fn build_native_popup(
     status: &gtk::Label,
     on_toggle_hidden: &Rc<dyn Fn()>,
 ) -> gtk::Menu {
-    let menu = gtk::Menu::new();
-    menu.set_reserve_toggle_size(false);
+    let menu = context_menu();
     menu.set_width_request(228);
     style_popup_menu(&menu, variant);
 
-    let submenu = gtk::Menu::new();
-    submenu.set_reserve_toggle_size(false);
+    let submenu = context_menu();
     submenu.set_width_request(176);
     style_popup_menu(
         &submenu,

@@ -29,10 +29,38 @@ class NativeUiPolicy(unittest.TestCase):
                          ["Menu.popup"])
         self.assertEqual(list(ui_policy.custom_controls(
             'let popup = kanso_ui::styled(gtk::Menu::new(), "ku-actions");'
-        )), [])
+        )), ["Menu.popup"])
+        self.assertEqual(list(ui_policy.custom_controls("""
+            let commands = kanso_ui::context_menu();
+            let more = ui::actions_menu();
+            let button = ui::icon_menu_button(icon, name, &more);
+            let item = gtk::MenuItem::with_label(label);
+            let model = gio::Menu::new();
+            let sample = "gtk::Menu::new()";
+            // gtk::Popover::new(Some(&anchor));
+        """)), [])
+        for expression, kind in [
+            ("gtk::Menu::builder().build()", "Menu"),
+            ("Menu::from_model(&model)", "Menu"),
+            ("Commands::default()", "Menu"),
+            ("gtk::builders::MenuBuilder::new().build()", "Menu"),
+            ("gtk::ffi::gtk_menu_new()", "Menu"),
+            ("Panel::new(Some(&button))", "Popover"),
+            ("glib::Object::builder::<gtk::Popover>().build()", "Popover"),
+            ("gtk::PopoverMenu::new()", "PopoverMenu"),
+        ]:
+            with self.subTest(expression=expression):
+                code = f"use gtk::Menu as Commands; type Panel = gtk::Popover; let popup = {expression};"
+                self.assertEqual(list(ui_policy.custom_controls(code)), [kind + ".popup"])
+        self.assertEqual(list(ui_policy.custom_controls("""
+impl Picker {
+    fn open() { let menu = gtk::Window::new(gtk::WindowType::Popup); }
+}
+        """)), ["PopupWindow.Picker"])
         self.assertCountEqual(list(ui_policy.style_rules(
-            'menu.mine, menuitem.mine:hover, .menu-icon { padding: 2px; }'
-        )), [("override", "menu.mine"), ("override", "menuitem.mine:hover")])
+            'menu.mine, menuitem.mine:hover, popover.mine, .menu-icon { padding: 2px; }'
+        )), [("override", "menu.mine"), ("override", "menuitem.mine:hover"),
+             ("override", "popover.mine")])
 
     def test_scoped_nodes_and_comma_lists_are_checked_individually(self):
         rules = ui_policy.style_rules("""
@@ -143,6 +171,17 @@ class NativeUiPolicy(unittest.TestCase):
             self.assertIn("explain", next(ui_policy.violations(root)))
             registry.write_text(registry.read_text() + 'reason = "Editor inside the canvas"\n')
             self.assertEqual(list(ui_policy.violations(root)), [])
+            main.write_text(init)
+            self.assertIn("stale", next(ui_policy.violations(root)))
+            panel = "let search = gtk::Popover::new(Some(&anchor));"
+            main.write_text(init + panel)
+            registry.write_text("")
+            self.assertIn("kanso_ui::context_menu()", next(ui_policy.violations(root)))
+            registry.write_text('[kanso-test]\nreason = "Search field"\n'
+                                'allow = ["main.rs control Popover.search"]\n')
+            self.assertEqual(list(ui_policy.violations(root)), [])
+            main.write_text(init + panel + panel)
+            self.assertIn("Popover.search #2", next(ui_policy.violations(root)))
             main.write_text(init)
             self.assertIn("stale", next(ui_policy.violations(root)))
             for entry in ("", "allow = []"):

@@ -87,7 +87,7 @@ fn settings() {
 
 impl Tray {
     fn new(bus: gio::DBusConnection) -> Self {
-        let menu = Menu::new();
+        let menu = kanso_ui::context_menu();
         // SAFETY: app_indicator_new returns an owned GObject. All calls are on
         // GTK's main thread with live objects and static NUL-terminated strings.
         let indicator = unsafe {

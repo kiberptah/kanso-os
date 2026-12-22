@@ -256,6 +256,18 @@ Context menus, submenus, Power and section actions share the launcher’s
 [menu surface](../configs/skel/.config/kanso/extruded.css) in both themes.
 Use the same surface at every row density.
 
+In native Kanso GTK3 apps, build command menus and submenus with
+`kanso_ui::context_menu()`. Use `actions_menu()` for Settings actions.
+Add simple items with `append_command()` or attach native GTK menu items for
+icons, checks and submenus. Use `icon_menu_button()` for an icon trigger.
+GTK handles arrow keys, activation and Escape. For a row context menu,
+support both right-click and the keyboard's Menu key or Shift+F10.
+
+Keep interactive panels such as search, sliders and color editors separate.
+Record custom popovers, popup windows and any exception to the shared menu
+constructor in the [exception registry](design-system/exceptions.toml).
+The UI lint check examines the constructor even inside a styling helper.
+
 - Fill the menu once with `@kanso_bg_menu`. The palette mixes 40% of the
   double-alpha popover color (capped at full opacity) into the original.
   Default opacity is 70% in Dark and 95.2% in Light. Fully transparent
@@ -300,7 +312,7 @@ The labels, icons and checkmark columns determine menu width.
 | Thunar | Use [F on file and folder selections](../packages/thunar/selection-quick-bar.patch). Keep C on backgrounds, in Trash, in file choosers, on tabs and sidebars, and in submenus. |
 | Taskbar, app icons, workspaces, keyboard layouts, clock, sound, Now Playing, overflow and tray commands | Use the Default (A) block in [sfwbar.config](../configs/skel/.config/sfwbar/sfwbar.config) for every menu and submenu rendered by sfwbar. [Settings](../apps/kanso-settings/crates/kanso-settings-core/src/taskbar.rs) embeds that block when writing any bar layout. Keep the workspace canvas and interactive panels separate. |
 | Launcher and Power | Existing [launcher rules](../apps/kanso-launcher/crates/kanso-launcher-ui/src/style.rs) have 44 px rows. |
-| Window title bar | [Window menu](../apps/kanso-window-menu/crates/kanso-window-menu-ui/src/window.rs) uses compact choice buttons with 2 px spacing. |
+| Window title bar | The [window menu](../apps/kanso-window-menu/SPEC.md) is a separate shell panel anchored by Wayfire window geometry. It uses compact choice buttons with 2 px spacing. |
 | Settings section jumps and device commands | Shared [`.ku-actions`](../apps/kanso-ui/src/components.css) uses 34 px rows. |
 | Choosing a value | Use the shared dropdown below. Its list joins the trigger and marks the current choice. |
 

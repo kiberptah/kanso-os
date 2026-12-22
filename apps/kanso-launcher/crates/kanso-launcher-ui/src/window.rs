@@ -287,13 +287,11 @@ impl LauncherDaemon {
 
         // Native Wayland xdg_popup GtkMenus so Wayfire applies full Acrylic Kawase blur + noise
         // directly behind the menus (blurring the launcher contents underneath).
-        let power_menu = Menu::new();
-        power_menu.set_reserve_toggle_size(false);
+        let power_menu = kanso_ui::context_menu();
         power_menu.style_context().add_class("kanso-power-menu");
         power_menu.set_attach_widget(Some(&power_btn));
 
-        let context_menu = Menu::new();
-        context_menu.set_reserve_toggle_size(false);
+        let context_menu = kanso_ui::context_menu();
         context_menu.style_context().add_class("kanso-context-menu");
         context_menu.set_attach_widget(Some(&window));
 

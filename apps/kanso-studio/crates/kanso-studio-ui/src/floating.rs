@@ -51,8 +51,7 @@ fn soften_corners(cr: &gtk::cairo::Context, frame: gtk::Allocation) {
 }
 
 fn menu_surface(strong: &gtk::Switch) -> gtk::Menu {
-    let menu = gtk::Menu::new();
-    menu.set_reserve_toggle_size(false);
+    let menu = context_menu();
     menu.set_width_request(200);
     elevation(&menu, strong);
     if let Some(window) = menu.toplevel() {

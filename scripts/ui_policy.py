@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 # Only interactive controls with a shared constructor or styling helper.
 CONTROL = re.compile(
-    r"\b(Button|Menu|MenuButton|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
+    r"\b(Button|MenuButton|CheckButton|RadioButton|ToggleButton|Switch|Entry|Scale|SearchEntry|"
     r"SpinButton|ProgressBar|ComboBoxText|ScrolledWindow)::(?:new|default|with_\w+|builder)\s*\("
 )
 STYLED_CLASSES = re.compile(r'[^;]*?\)\s*,\s*"([^"]+)"\s*,?\s*\)')
 CONTROL_NODE = re.compile(
-    r"(?<![.#\w-])(?:button|menu|menuitem|entry|switch|scale|scrollbar|radiobutton|checkbutton|"
+    r"(?<![.#\w-])(?:button|menu|menuitem|popover|entry|switch|scale|scrollbar|radiobutton|checkbutton|"
     r"progressbar|levelbar|combobox|spinbutton|scrolledwindow)(?![\w-])"
 )
 # Keep Rust strings intact when finding test item boundaries, including CSS
@@ -56,7 +57,44 @@ def direct_file_picker(text: str) -> bool:
     ))
 
 
+def custom_popups(text: str):
+    """Review the popup widget itself, even inside styled(..., "ku-...")."""
+    code = RUST_LITERAL.sub(" ", text)
+    types = ("Menu", "Popover", "PopoverMenu")
+    names = {kind + suffix: kind for kind in types for suffix in ("", "Builder")}
+    aliases = re.findall(r"\b(\w+)\s+as\s+(\w+)\b", code)
+    aliases.extend((source, alias) for alias, source in re.findall(
+        r"\btype\s+(\w+)\s*=\s*(?:gtk::)?(\w+)\s*;", code
+    ))
+    for source, alias in aliases:
+        if source in names:
+            names[alias] = names[source]
+    for match in re.finditer(
+        r"(?<!gio::)\b(?P<type>\w+)\s*::\s*(?:new|default|builder|from_model|new_from_model)\s*\("
+        r"|\bObject::(?:new|builder)::<(?:gtk::)?(?P<object>\w+)>\s*\("
+        r"|\bgtk_(?P<ffi>menu|popover|popover_menu)_new\w*\s*\(", code
+    ):
+        kind = names.get(match["type"] or match["object"])
+        if match["ffi"]:
+            kind = match["ffi"].title().replace("_", "")
+        if kind:
+            before = code[max(0, match.start() - 150):match.start()]
+            binding = re.search(r"\blet (?:mut )?(\w+)\s*=\s*[^;{}]*$", before)
+            yield f"{kind}.{binding[1] if binding else 'anonymous'}"
+
+    # Hand-built popup windows also need review. Identify each picker by its
+    # enclosing type or free function, even when two use the same local name.
+    for match in re.finditer(r"\bWindowType\s*::\s*Popup\b", code):
+        owners = re.findall(r"^(?:pub(?:\(\w+\))?\s+)?(?:impl|fn)\s+(\w+)", code[:match.start()], re.M)
+        yield f"PopupWindow.{owners[-1] if owners else 'anonymous'}"
+
+
 def custom_controls(text: str):
+    # A second popup in the same file cannot reuse an approved local binding.
+    for name, count in Counter(custom_popups(text)).items():
+        yield name
+        for index in range(2, count + 1):
+            yield f"{name} #{index}"
     for response in re.finditer(r"(\bDialog::with_buttons|(?<=\.)add_buttons?)\s*\(", text):
         yield response[1]
     for match in CONTROL.finditer(text):
@@ -234,7 +272,10 @@ def violations(root: Path):
             yield f"{app}: remove duplicate exceptions in {registry.name}"
         actual = set(exceptions_in(src, faces))
         for item in sorted(actual - allowed):
-            yield f"{app}: use shared controls or document this exception in {registry.name}: {item}"
+            helper = "shared controls"
+            if re.search(r" control (?:Menu|Popover|PopoverMenu|PopupWindow)\.", item):
+                helper = "kanso_ui::context_menu() for commands"
+            yield f"{app}: use {helper} or document this exception in {registry.name}: {item}"
         for item in sorted(allowed - actual):
             yield f"{app}: remove stale exception: {item}"
     for app in records:

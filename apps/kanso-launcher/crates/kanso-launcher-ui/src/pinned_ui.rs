@@ -3,7 +3,7 @@ use gtk::gdk_pixbuf::Pixbuf;
 use gtk::pango::EllipsizeMode;
 use gtk::prelude::*;
 use gtk::{
-    Align, Box as GtkBox, IconLookupFlags, IconTheme, Image, Label, Menu, MenuItem, Orientation,
+    Align, Box as GtkBox, IconLookupFlags, IconTheme, Image, Label, MenuItem, Orientation,
     SeparatorMenuItem, StyleContext,
 };
 use kanso_launcher_core::config::PinnedTileSize;
@@ -323,8 +323,7 @@ pub fn build_context_submenu_item(
     label_text: &str,
     items: Vec<MenuItem>,
 ) -> MenuItem {
-    let submenu = Menu::new();
-    submenu.set_reserve_toggle_size(false);
+    let submenu = kanso_ui::context_menu();
     submenu.style_context().add_class("kanso-context-menu");
     for child in items {
         submenu.append(&child);

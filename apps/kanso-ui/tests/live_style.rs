@@ -102,6 +102,22 @@ fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
     let fill = || ctx.lookup_color("ku_primary_fill").unwrap();
     let padding = || ctx.padding(StateFlags::NORMAL).left;
     let height = || label.layout().unwrap().pixel_size().1;
+    let commands = kanso_ui::context_menu();
+    let actions = kanso_ui::actions_menu();
+    assert!(actions.style_context().has_class("ku-actions"));
+    let check_menu_fill = |alpha: f64| {
+        let expected = ctx.lookup_color("kanso_bg_menu").unwrap();
+        assert!((expected.alpha() - alpha).abs() < 0.001);
+        for menu in [&commands, &actions] {
+            assert!(!menu.must_reserve_toggle_size());
+            let fill = menu
+                .style_context()
+                .style_property_for_state("background-color", StateFlags::NORMAL)
+                .get::<RGBA>()
+                .unwrap();
+            assert_eq!(fill, expected);
+        }
+    };
     assert!(!root.exists(), "loading defaults must not create a profile");
     fs::create_dir_all(&dir).unwrap();
     fs::create_dir_all(ini.parent().unwrap()).unwrap();
@@ -121,6 +137,7 @@ fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
     wait_for("new profile", || color() == dark_color && padding() == 7);
     assert_eq!(color(), dark_color);
     assert_ne!(fill(), color());
+    check_menu_fill(0.70);
     assert_eq!(padding(), 7);
     assert_eq!(config.gtk_icon_theme_name().as_deref(), Some("Kanso-Dark"));
     let initial_height = height();
@@ -129,6 +146,7 @@ fn live_style_tracks_atomic_replacements_and_preserves_last_good_css() {
     let light_color = RGBA::parse("#ba6421").unwrap();
     wait_for("Light palette", || color() == light_color);
     assert_eq!(fill(), light_color);
+    check_menu_fill(0.952);
     replace(
         &ini,
         "[Settings]\ngtk-font-name=Google Sans 15\ngtk-icon-theme-name=Kanso-Light\n",

@@ -37,6 +37,11 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
    the compact document row and the safe default in the close dialog.
 9. Check rendered icon colors in Dark and Light. Turn off tool colors and
    reopen Paint. Verify monochrome icons, selection and unchanged history.
+10. Right-click a layer or object, then try Shift+F10 on a different row.
+    Verify that each opens the Layers toolbar menu for that target. Check
+    keyboard navigation and Escape. Open the palette actions from Color and
+    run a command. Close the brush settings with Escape, then use Ctrl+K
+    to enter a query and run the first match.
 
 ## Workspace and editing
 

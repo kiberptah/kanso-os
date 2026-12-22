@@ -215,7 +215,7 @@ pub fn rebuild(a: &Rc<App>) {
                         100.,
                         |a, v| a.options.borrow_mut().smoothing = v / 100.,
                     ));
-                    popup(&a.controls, &extra);
+                    show_panel(&a.controls, &extra);
                 });
                 bar.add(&advanced);
             }

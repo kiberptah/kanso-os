@@ -1504,17 +1504,13 @@ fn section_menu(title: &str, links: &[(&str, &'static str)]) -> MenuButton {
     if let Some(a) = jump.accessible() {
         a.set_name(&format!("Jump to a section in {title}"));
     }
-    let menu = kanso_ui::styled(gtk::Menu::new(), "ku-actions");
-    menu.set_reserve_toggle_size(false);
+    let menu = kanso_ui::actions_menu();
     menu.set_halign(Align::End);
     for &(name, target) in links {
-        let item = gtk::MenuItem::with_label(name);
-        item.connect_activate(move |_| {
+        kanso_ui::append_command(&menu, name, move || {
             glib::idle_add_local_once(move || crate::window::navigate_to_page(target));
         });
-        menu.append(&item);
     }
-    menu.show_all();
     jump.set_popup(Some(&menu));
     jump
 }

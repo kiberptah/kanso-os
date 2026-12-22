@@ -50,6 +50,15 @@ policies. Verify drags on both axes and interrupted gestures with
 `tests/scrollbar.rs` as part of `make test-ui-visuals`. Document a
 justified local control in the [exception registry](../../docs/design-system/exceptions.toml).
 
+## Command menus
+
+Use [the shared menu rules](../../docs/design-system.md#floating-command-menus)
+for floating commands. `context_menu()` returns a native GTK menu with room
+for checkmarks only when needed. `actions_menu()` adds the Settings density.
+`append_command()` connects a label to a callback and makes the item visible.
+`icon_menu_button()` attaches the menu to a labeled, keyboard-accessible trigger.
+Use `menu()` or `Dropdown` for selecting a value.
+
 ## File selection
 
 Use `file_picker::open` or `file_picker::save` with the parent window.

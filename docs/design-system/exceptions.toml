@@ -8,6 +8,7 @@
 
 [platform]
 gtk3 = "Interactive popovers share their parent surface. Use native menus for commands that need independent Wayfire blur."
+window-menu = "The title-bar menu runs outside the target application. It uses a layer-shell panel positioned from Wayfire geometry because it has no GTK widget in the target window to anchor a menu to."
 qt = "Kvantum uses separate menu artwork. Reopen Qt applications to pick up opacity changes."
 browser = "Gecko and Chromium supply their own menu content. Opaque browser menus cannot show the blur underneath."
 sandbox = "Sandboxed apps may lack access to host CSS. XWayland helper surfaces and custom renderers have separate drawing and blur rules."
@@ -37,7 +38,6 @@ allow = [
 [kanso-launcher]
 reason = "Pinned vertical scrollbars add frame-specific clearance margins for the beveled shell corners. Launcher and Power menus retain 44 px rows and tile, focus and destructive states pending their own review."
 allow = [
-    "pinned_ui.rs control Menu.submenu",
     "style.rs override menu.kanso-context-menu",
     "style.rs override menu.kanso-context-menu separator.kanso-context-sep",
     "style.rs override menu.kanso-power-menu",
@@ -68,17 +68,20 @@ allow = [
     "style.rs override menuitem.kanso-power-item:active",
     "style.rs override menuitem.kanso-power-item:focus",
     "style.rs override menuitem.kanso-power-item:hover",
-    "window.rs control Menu.context_menu",
-    "window.rs control Menu.power_menu",
     "style.rs override .kanso-pinned-pane .kanso-scroll scrollbar.vertical",
 ]
 
 [kanso-settings]
-reason = "The live GTK wrapper supplies colors at theme priority. A hidden radio represents custom shortcuts. Digit editors share a frame. Swatches, recording and validation states, font and wallpaper previews, undo, device states and value badges retain page-specific geometry and focus cues. The Bluetooth tray exports a menu model to the panel through AppIndicator."
+reason = "The live GTK wrapper supplies colors at theme priority. A hidden radio represents custom shortcuts. Digit editors share a frame. Swatches, recording and validation states, font and wallpaper previews, undo, device states and value badges retain page-specific geometry and focus cues. The color editor has interactive fields. Font, locale, keyboard layout and time zone pickers need searchable lists."
 allow = [
-    "bluetooth/tray.rs control Menu.menu",
     "pages/appearance.rs control kanso-accent-circle-btn",
     "pages/color_picker.rs control kanso-accent-circle-btn",
+    "pages/color_picker.rs control Popover.popover",
+    "pages/language.rs control PopupWindow.LayoutAddPickerButton",
+    "pages/language.rs control PopupWindow.LocalePickerButton",
+    "pages/mod.rs control PopupWindow.FontPickerButton",
+    "pages/time_section.rs control PopupWindow.TimezonePickerButton",
+    "style.rs override popover.kanso-color-popover",
     "pages/language.rs control RadioButton.other_shortcut",
     "pages/mod.rs control Entry.entry",
     "pages/wallpaper.rs control kanso-wallpaper-add-tile",
@@ -160,11 +163,10 @@ allow = [
 ]
 
 [kanso-studio]
-reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs and illustration stay in the preview process. Native preview menus demonstrate elevation and experimental menu density."
+reason = "The gallery monitors its own palette, lab and comparison sheets independently of the desktop. Its alternative indicators, view tabs and illustration stay in the preview process. Native preview menus demonstrate elevation and experimental menu density. The tooltip compares elevation in its own window. The volume popover contains a working slider."
 allow = [
-    "floating.rs control Menu.menu",
-    "menus.rs control Menu.menu",
-    "menus.rs control Menu.submenu",
+    "floating.rs control PopupWindow.page",
+    "pages.rs control Popover.pop",
     "indicators.rs control RadioButton.disabled",
     "indicators.rs control RadioButton.play",
     "indicators.rs control RadioButton.wait",
@@ -197,8 +199,9 @@ allow = [
 ]
 
 [kanso-paint]
-reason = "Paint needs bounded pixel steps with direct wheel input. Optional hues distinguish tool families in its single icon column. Selection, focus and actions retain shared styling."
+reason = "Paint uses an interactive popover for command search and brush settings. It needs bounded pixel steps with direct wheel input. Optional hues distinguish tool families in its single icon column. Selection, focus and actions retain shared styling."
 allow = [
+    "commands.rs control Popover.pop",
     "paint.css literal .paint-color-tools .paint-selection image",
     "paint.css literal .paint-color-tools .paint-drawing image",
     "paint.css literal .paint-color-tools .paint-color image",

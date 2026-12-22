@@ -43,14 +43,17 @@ pub fn settings(a: &Rc<App>) {
     a.prefs.replace(next);
     refresh(a);
 }
-pub fn popup(anchor: &impl IsA<gtk::Widget>, panel: &gtk::Box) {
+/// In-window panels with interactive fields (command search and brush settings).
+pub fn show_panel(anchor: &impl IsA<gtk::Widget>, panel: &gtk::Box) {
     let pop = gtk::Popover::new(Some(anchor));
     pop.add(panel);
-    pop.connect_closed(|p| p.set_relative_to(gtk::Widget::NONE));
+    // The closed signal can precede the end of the dismissal animation.
+    // Let GTK release the keyboard grab before detaching the panel.
+    pop.connect_hide(|p| p.set_relative_to(gtk::Widget::NONE));
     pop.show_all();
     pop.popup()
 }
-pub fn popup_action(a: &Rc<App>, title: &str, f: fn(&Rc<App>)) -> gtk::Button {
+fn search_result(a: &Rc<App>, title: &str, f: fn(&Rc<App>)) -> gtk::Button {
     let b = ku::button(title, Action::Quiet);
     b.set_halign(gtk::Align::Fill);
     if let Some(l) = b.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
@@ -71,6 +74,18 @@ pub fn popup_action(a: &Rc<App>, title: &str, f: fn(&Rc<App>)) -> gtk::Button {
     b
 }
 pub type Command = (&'static str, fn(&Rc<App>));
+
+pub fn append_commands(a: &Rc<App>, menu: &gtk::Menu, actions: &[Command]) {
+    for &(label, action) in actions {
+        let app = Rc::downgrade(a);
+        ku::append_command(menu, label, move || {
+            if let Some(a) = app.upgrade() {
+                action(&a);
+            }
+        });
+    }
+}
+
 const COMMANDS: &[Command] = &[
     ("New image    Ctrl+N", new_image),
     ("Open…    Ctrl+O", open),
@@ -120,7 +135,7 @@ pub fn menu(a: &Rc<App>) {
     panel.add(&entry);
     let list = ku::column(2);
     for &(name, f) in COMMANDS.iter().chain(sidebar::LAYER_CMDS) {
-        list.add(&popup_action(a, name, f))
+        list.add(&search_result(a, name, f))
     }
     let scroll = scroll(&list, false);
     scroll.set_min_content_height(370);
@@ -149,7 +164,7 @@ pub fn menu(a: &Rc<App>) {
             b.emit_clicked()
         }
     });
-    popup(&a.bar.children()[0], &panel);
+    show_panel(&a.bar.children()[0], &panel);
     entry.grab_focus();
 }
 fn import(a: &Rc<App>) {

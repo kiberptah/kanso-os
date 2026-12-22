@@ -218,11 +218,7 @@ fn edit_active(a: &Rc<App>) {
     }
 }
 
-fn options(a: &Rc<App>) -> gtk::Button {
-    let more = ku::icon_button(
-        "view-more-horizontal-symbolic",
-        "Color values, palettes and history",
-    );
+fn options(a: &Rc<App>) -> gtk::MenuButton {
     let actions: &[Command] = &[
         ("RGB values…", |a| picker::precise(a, false)),
         ("HSV values…", |a| picker::precise(a, true)),
@@ -243,20 +239,13 @@ fn options(a: &Rc<App>) -> gtk::Button {
         ("Undo palette edit", |a| history(a, true)),
         ("Redo palette edit", |a| history(a, false)),
     ];
-    let app = Rc::downgrade(a);
-    more.connect_clicked(move |b| {
-        if let Some(a) = app.upgrade() {
-            let content = ku::column(2);
-            content.set_border_width(8);
-            for &(label, action) in actions {
-                let item = popup_action(&a, label, action);
-                item.style_context().add_class("ku-compact");
-                content.add(&item)
-            }
-            popup(b, &content)
-        }
-    });
-    more
+    let menu = ku::context_menu();
+    append_commands(a, &menu, actions);
+    ku::icon_menu_button(
+        "view-more-horizontal-symbolic",
+        "Color values, palettes and history",
+        &menu,
+    )
 }
 
 fn index(p: &PaletteUi, area: &gtk::DrawingArea, x: f64) -> Option<usize> {

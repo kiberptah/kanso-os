@@ -185,15 +185,49 @@ pub fn icon_button(name: &str, description: &str) -> Button {
 
 /// Retain the image for controls that update in place with their device state.
 pub fn icon_button_with_image(name: &str, description: &str) -> (Button, Image) {
-    let image = icon(name);
     let b = styled(Button::new(), "ku-button ku-quiet ku-icon");
+    let image = configure_icon(&b, name, description);
+    (b, image)
+}
+
+fn configure_icon(b: &Button, name: &str, description: &str) -> Image {
+    let image = icon(name);
     b.set_always_show_image(true);
     b.set_image(Some(&image));
     b.set_tooltip_text(Some(description));
     if let Some(accessible) = b.accessible() {
         accessible.set_name(description);
     }
-    (b, image)
+    image
+}
+
+/// Native floating commands and submenus. GTK owns the popup surface, grab
+/// and keyboard navigation. Reserve a check column only when an item needs it.
+pub fn context_menu() -> gtk::Menu {
+    let menu = styled(gtk::Menu::new(), "ku-context-menu");
+    menu.set_reserve_toggle_size(false);
+    menu
+}
+
+/// The taller Settings variant shares the same popup surface.
+pub fn actions_menu() -> gtk::Menu {
+    styled(context_menu(), "ku-actions")
+}
+
+/// Append an ordinary command. Rich items can be appended directly to the menu.
+pub fn append_command(menu: &gtk::Menu, label: &str, activate: impl Fn() + 'static) {
+    let item = gtk::MenuItem::with_label(label);
+    item.connect_activate(move |_| activate());
+    menu.append(&item);
+    item.show_all();
+}
+
+/// Anchor a command menu to an accessible icon button for pointer and keyboard use.
+pub fn icon_menu_button(name: &str, description: &str, menu: &gtk::Menu) -> gtk::MenuButton {
+    let b = styled(gtk::MenuButton::new(), "ku-button ku-quiet ku-icon");
+    configure_icon(b.upcast_ref(), name, description);
+    b.set_popup(Some(menu));
+    b
 }
 
 /// Single selection with GTK's keyboard navigation and selection semantics.

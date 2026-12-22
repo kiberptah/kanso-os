@@ -50,6 +50,85 @@ fn drain() {
 }
 #[test]
 #[ignore = "requires an isolated GTK display"]
+fn command_menus_and_search() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(100, 100, false), None);
+    sidebar::new_layer(&a);
+    drain();
+
+    let layers = find::<gtk::MenuButton>(a.layer_actions.upcast_ref()).remove(0);
+    assert_eq!(layers.popup().as_ref(), Some(&a.layer_menu));
+    assert!(a.layer_menu.style_context().has_class("ku-context-menu"));
+    assert_eq!(a.layer_menu.children().len(), sidebar::LAYER_CMDS.len());
+    let title = a.state.borrow().doc.layers[0].name.clone();
+    let row = find::<gtk::Button>(a.side.upcast_ref())
+        .into_iter()
+        .find(|b| {
+            find::<gtk::Label>(b.upcast_ref())
+                .iter()
+                .any(|l| l.text() == title)
+        })
+        .unwrap();
+    assert_eq!(a.state.borrow().layer, 1);
+    row.grab_focus();
+    let win = a.window.window().unwrap();
+    let press = |key: gdk::keys::Key, mods: Mods| {
+        let keymap = gdk::Keymap::for_display(&win.display()).unwrap();
+        for kind in [gdk::EventType::KeyPress, gdk::EventType::KeyRelease] {
+            let mut event = gdk::Event::new(kind);
+            event.set_device(win.display().default_seat().unwrap().keyboard().as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = win.to_glib_full();
+            k.keyval = *key;
+            k.hardware_keycode = keymap.entries_for_keyval(*key)[0].keycode() as u16;
+            k.state = mods.bits();
+            gtk::main_do_event(&mut event);
+        }
+        drain();
+    };
+    press(keys::F10, Mods::SHIFT_MASK);
+    assert_eq!(a.state.borrow().layer, 0);
+    assert!(a.layer_menu.is_mapped());
+    assert_eq!(
+        a.layer_menu.selected_item(),
+        a.layer_menu.children().first().cloned()
+    );
+    a.layer_menu.popdown();
+
+    let colors = find::<gtk::MenuButton>(a.colors.upcast_ref()).remove(0);
+    let palette = colors.popup().unwrap();
+    assert!(palette.style_context().has_class("ku-context-menu"));
+    let undo = find::<gtk::MenuItem>(palette.upcast_ref())
+        .into_iter()
+        .find(|item| item.label().as_deref() == Some("Undo palette edit"))
+        .unwrap();
+    palette.activate_item(&undo, true);
+    assert_eq!(a.status.text(), "No palette edits to undo");
+
+    // Dismissing the brush panel must release GTK's keyboard grab.
+    let more = find::<gtk::Button>(a.controls.upcast_ref())
+        .into_iter()
+        .find(|b| b.label().as_deref() == Some("More…"))
+        .unwrap();
+    more.emit_clicked();
+    drain();
+    press(keys::Escape, Mods::empty());
+    press(keys::k, Mods::CONTROL_MASK);
+    let search = a
+        .window
+        .focused_widget()
+        .unwrap()
+        .downcast::<gtk::Entry>()
+        .unwrap();
+    assert!(search.ancestor(gtk::Popover::static_type()).is_some());
+    search.set_text("New layer");
+    search.emit_activate();
+    assert_eq!(a.state.borrow().doc.layers.len(), 3);
+    a.window.hide()
+}
+#[test]
+#[ignore = "requires an isolated GTK display"]
 fn wheel_history_and_tabs() {
     ku::foundation::assert_isolated_session();
     gtk::init().unwrap();

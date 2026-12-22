@@ -10,7 +10,6 @@ pub const ACTIONS: &[SidebarAction] = &[
     ("go-up-symbolic", "Raise", |a| order(a, true)),
     ("go-down-symbolic", "Lower", |a| order(a, false)),
     ("edit-delete-symbolic", "Remove layer or object", remove),
-    ("view-more-symbolic", "Layer actions", layer_menu),
 ];
 const BLENDS: [Blend; 7] = [
     Blend::Normal,
@@ -198,13 +197,6 @@ pub fn merge(a: &Rc<App>) {
         Err(message) => error(a, &message),
     }
 }
-fn layer_menu(a: &Rc<App>) {
-    let panel = ku::column(2);
-    for &(title, cmd) in LAYER_CMDS {
-        panel.add(&popup_action(a, title, cmd))
-    }
-    popup(&a.sidebar, &panel)
-}
 pub const LAYER_CMDS: &[Command] = &[
     ("Rename…", rename),
     ("Group objects    Ctrl+G", |a| {
@@ -279,13 +271,12 @@ fn layers(a: &Rc<App>) {
         }
     }
 }
-fn select(a: &Rc<App>, li: usize, index: Option<usize>) {
+fn select(a: &Rc<App>, li: usize, index: Option<usize>, m: gdk::ModifierType) {
     let mut s = a.state.borrow_mut();
     if s.layer != li || index.is_none() {
         s.select_layer(li)
     }
     if let Some(i) = index {
-        let m = gtk::current_event_state().unwrap_or_else(gdk::ModifierType::empty);
         if m.contains(gdk::ModifierType::CONTROL_MASK) {
             if s.selected.contains(&i) {
                 s.selected.retain(|n| *n != i)
@@ -305,6 +296,46 @@ fn select(a: &Rc<App>, li: usize, index: Option<usize>) {
     refresh(a);
     a.canvas.grab_focus()
 }
+
+fn row_menu(
+    a: &Rc<App>,
+    button: &gtk::Button,
+    li: usize,
+    index: Option<usize>,
+    press: Option<&gdk::EventButton>,
+) -> bool {
+    // Selecting a target rebuilds the rows. Anchor to the persistent window
+    // while the invoking button still has valid coordinates.
+    let (x, y) = press.map_or((0, button.allocated_height()), |event| {
+        let (x, y) = event.position();
+        (x as i32, y as i32)
+    });
+    let Some((x, y)) = button.translate_coordinates(&a.window, x, y) else {
+        return false;
+    };
+    let Some(window) = a.window.window() else {
+        return false;
+    };
+    // Shift in Shift+F10 is part of the shortcut, not a range selection.
+    select(
+        a,
+        li,
+        index,
+        press.map_or_else(gdk::ModifierType::empty, |e| e.state()),
+    );
+    a.layer_menu.popup_at_rect(
+        &window,
+        &gdk::Rectangle::new(x, y, 1, 1),
+        gdk::Gravity::NorthWest,
+        gdk::Gravity::NorthWest,
+        gtk::current_event().as_ref(),
+    );
+    if press.is_none() {
+        a.layer_menu.select_first(true);
+    }
+    true
+}
+
 fn item(
     a: &Rc<App>,
     s: &State,
@@ -319,7 +350,14 @@ fn item(
     let current =
         s.layer == li && index.map_or_else(|| s.selected.is_empty(), |i| s.selected.contains(&i));
     select_class(&line, current);
-    let b = button(a, "", Action::Quiet, move |a| select(a, li, index));
+    let b = button(a, "", Action::Quiet, move |a| {
+        select(
+            a,
+            li,
+            index,
+            gtk::current_event_state().unwrap_or_else(gdk::ModifierType::empty),
+        )
+    });
     let title = row(6);
     if let Some(i) = index {
         line.set_margin_start(20);
@@ -365,7 +403,7 @@ fn item(
             "view-filter-symbolic",
             "Edit layer filters",
             move |a| {
-                select(a, li, None);
+                select(a, li, None, gdk::ModifierType::empty());
                 show(a, 1)
             },
         ))
@@ -411,14 +449,14 @@ fn item(
         },
     ));
     let app = a.clone();
-    b.connect_button_press_event(move |_, e| {
-        if e.button() == 3 {
-            select(&app, li, index);
-            layer_menu(&app);
-            return glib::Propagation::Stop;
+    b.connect_popup_menu(move |button| row_menu(&app, button, li, index, None));
+    let app = a.clone();
+    b.connect_button_press_event(move |button, e| {
+        if e.triggers_context_menu() {
+            return row_menu(&app, button, li, index, Some(e)).into();
         }
         if e.event_type() == gdk::EventType::DoubleButtonPress {
-            select(&app, li, index);
+            select(&app, li, index, e.state());
             rename(&app);
             return glib::Propagation::Stop;
         }
