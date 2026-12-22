@@ -1,0 +1,1 @@
+- Outline the activated file icon and name together in Thunar, including when opening an AppImage prompt. Keep a static outline with reduced motion.

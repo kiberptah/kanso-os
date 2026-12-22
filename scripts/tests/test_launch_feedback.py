@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run via scripts/run-isolated-session.py -- python3 scripts/tests/test_launch_feedback.py PLUGIN_DIR [THUNAR]."""
+"""Run via scripts/run-isolated-session.py -- python3 scripts/tests/test_launch_feedback.py PLUGIN_DIR [THUNAR [--icons]]."""
 
 import os
 from pathlib import Path
@@ -66,13 +66,15 @@ def exercise(control, endpoint):
     print("PASS descendant window stopped the ring")
 
 
-def exercise_thunar(control, runtime, binary):
+def exercise_thunar(control, runtime, binary, icons):
     # The shipped Details layout places the first filename below the column headings.
     root = Path(__file__).resolve().parents[2]
     settings = Path("xfce4/xfconf/xfce-perchannel-xml/thunar.xml")
     target = Path(os.environ["XDG_CONFIG_HOME"]) / settings
     target.parent.mkdir(parents=True, exist_ok=True)
     template = (root / "configs/skel/.config" / settings).read_text()
+    if icons:
+        template = template.replace("ThunarDetailsView", "ThunarIconView").replace("100_PERCENT", "75_PERCENT")
     target.write_text(template.replace('value="741"', 'value="540"'))
     directory = Path.home() / "Programs"
     directory.mkdir()
@@ -97,7 +99,8 @@ def exercise_thunar(control, runtime, binary):
             view = wait_for(lambda: next((v for v in call(control, "window-rules/list-views")
                                          if v["app-id"].lower() == "thunar"), None), "Thunar")
             time.sleep(.5)
-            x, y = int(view["geometry"]["x"]) + 242, int(view["geometry"]["y"]) + 117
+            dx, dy = (238, 124) if icons else (242, 117)
+            x, y = int(view["geometry"]["x"]) + dx, int(view["geometry"]["y"]) + dy
             call(control, "stipc/move_cursor", x=float(x), y=float(y))
             time.sleep(.12)
             for _ in range(2):
@@ -110,11 +113,28 @@ def exercise_thunar(control, runtime, binary):
                 return subprocess.check_output(["grim", "-t", "ppm", "-g",
                                                 f"{x + 16},{y - 6} 22x21", "-"], timeout=3)
 
+            def outline():
+                # Sample the outside edges above the icon and below the label.
+                # Both strips exclude the cursor ring, glyph and filename.
+                def strip(y_offset):
+                    ppm = subprocess.check_output(["grim", "-t", "ppm", "-g",
+                                                   f"{x - 25},{y + y_offset} 50x12", "-"], timeout=3)
+                    return ppm.split(b"\n", 3)[3]
+
+                return strip(-47), strip(22)
+
+            if icons:
+                lit = outline()
             time.sleep(.25)
             frame = sample()
             time.sleep(.2)
             assert frame != sample(), "ring did not animate"
             wait_for(lambda: "member=Notify" in log.read_text(), "early exit notification")
+            if icons:
+                for active, settled in zip(lit, outline()):
+                    delta = sum(abs(a - b) > 40 for a, b in zip(active, settled))
+                    assert delta >= 90, "missing launch outline or pulse did not clear"
+                print("PASS file tile outline above icon and below label at 75% zoom")
             assert marker.read_text() == "started"
             assert log.read_text().count("member=Notify") == 1
             assert "probe" in log.read_text()
@@ -142,7 +162,7 @@ def main():
         wait_for(ipc.is_socket, "IPC")
         with connect(ipc) as control:
             if len(sys.argv) > 2:
-                exercise_thunar(control, runtime, Path(sys.argv[2]).resolve())
+                exercise_thunar(control, runtime, Path(sys.argv[2]).resolve(), "--icons" in sys.argv)
             else:
                 exercise(control, endpoint)
             original = conf.read_text()

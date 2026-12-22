@@ -8,6 +8,17 @@
    gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
    gdk_app_launch_context_set_icon (context, g_app_info_get_icon (app_info));
 
+@@ -1019,6 +1020,10 @@
+           ThunarFile *file = thunar_file_get (G_FILE (lp->data), NULL);
+           if (file != NULL)
+             {
++              /* A MIME handler may still need confirmation, e.g. Run Once. */
++              if (path_list->next == NULL && GTK_IS_WIDGET (action_mgr->widget)
++                  && g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
++                thunar_window_launch_feedback (action_mgr->widget, file, TRUE);
+               thunar_file_add_to_recent (file);
+               g_object_unref (file);
+             }
 --- a/thunar/thunar-file.c
 +++ b/thunar/thunar-file.c
 @@ -50,6 +50,10 @@
@@ -120,7 +131,7 @@
 +              g_child_watch_add (pid, thunar_launch_exited, launch);
 +              thunar_launch_started (pid);
 +              if (GTK_IS_WIDGET (parent))
-+                thunar_window_launch_feedback (GTK_WIDGET (parent), file);
++                thunar_window_launch_feedback (GTK_WIDGET (parent), file, FALSE);
 +            }
 +        }
 +      else
@@ -130,7 +141,7 @@
      }
 
    /* clean up */
-@@ -1940,6 +2031,7 @@
+@@ -1940,10 +2031,14 @@
    /* create a launch context */
    context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
    gdk_app_launch_context_set_screen (context, screen);
@@ -138,6 +149,13 @@
    gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
 
    /* otherwise try to execute the application */
+   succeed = g_app_info_launch (app_info, &path_list, G_APP_LAUNCH_CONTEXT (context), error);
++  if (succeed && GTK_IS_WIDGET (parent)
++      && g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
++    thunar_window_launch_feedback (GTK_WIDGET (parent), file, TRUE);
+
+   /* destroy the launch context */
+   g_object_unref (context);
 --- a/thunar/thunar-file.h
 +++ b/thunar/thunar-file.h
 @@ -168,6 +168,12 @@
@@ -155,122 +173,305 @@
                       GFile       *working_directory,
 --- a/thunar/thunar-icon-renderer.c
 +++ b/thunar/thunar-icon-renderer.c
-@@ -652,9 +652,30 @@
-         }
-       g_object_unref (G_OBJECT (clipboard));
+@@ -27,6 +27,7 @@
+ #include "thunar/thunar-icon-factory.h"
+ #include "thunar/thunar-icon-renderer.h"
+ #include "thunar/thunar-private.h"
++#include "thunar/thunar-standard-view.h"
+ #include "thunar/thunar-util.h"
 
-+      /* Fade the accent over the icon's own alpha mask, without reflow. */
-+      const gint64 *start = g_object_get_data (G_OBJECT (icon_renderer->file), "kanso-launch-start");
-+      const gdouble pulse = start != NULL ? 1.0 - (g_get_monotonic_time () - *start) / 480000.0 : 0;
-+
-       /* render the invalid parts of the icon */
-       thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
-       cairo_paint_with_alpha (cr, alpha);
-+      gboolean animate = FALSE;
-+      if (pulse > 0)
-+        g_object_get (gtk_widget_get_settings (widget), "gtk-enable-animations", &animate, NULL);
-+      if (animate)
-+        {
-+          GdkRGBA accent;
-+          GtkStyleContext *style = gtk_widget_get_style_context (widget);
-+          cairo_pattern_t *mask = cairo_pattern_reference (cairo_get_source (cr));
-+          if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
-+            gtk_style_context_get_color (style, gtk_style_context_get_state (style), &accent);
-+          accent.alpha *= 0.75 * pulse * pulse;
-+          cairo_save (cr);
-+          gdk_cairo_set_source_rgba (cr, &accent);
-+          cairo_mask (cr, mask);
-+          cairo_restore (cr);
-+          cairo_pattern_destroy (mask);
-+        }
 
-       /* check if we should render an insensitive icon */
-       if (G_UNLIKELY (gtk_widget_get_state_flags (widget) == GTK_STATE_FLAG_INSENSITIVE || !gtk_cell_renderer_get_sensitive (renderer)))
+@@ -565,6 +566,8 @@
+
+   if (THUNAR_ICON_RENDERER (renderer)->highlighting_enabled)
+     thunar_util_clip_view_background (renderer, cr, background_area, widget, flags);
++  if ((flags & GTK_CELL_RENDERER_SELECTED) != 0)
++    thunar_standard_view_draw_launch (renderer, cr, widget, background_area);
+
+   if (GTK_IS_TREE_VIEW (widget))
+     thunar_icon_renderer_draw_guides (widget, cr, background_area, cell_area);
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
-@@ -1944,6 +1944,14 @@
+@@ -398,6 +398,14 @@
+   guint      statusbar_text_idle_id;
+   ThunarJob *statusbar_job;
 
-   _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), NULL);
-
-+  /* A late selection job must not overwrite the launch acknowledgement. */
-+  for (GList *lp = standard_view->priv->selected_files; lp != NULL; lp = lp->next)
-+    {
-+      const gint64 *start = g_object_get_data (G_OBJECT (lp->data), "kanso-launch-start");
-+      if (start != NULL && g_get_monotonic_time () - *start < 1500000)
-+        return g_strdup_printf (_("Starting %s…"), thunar_file_get_display_name (lp->data));
-+    }
++  /* Launch acknowledgement belongs to the originating tab. */
++  ThunarFile *launch_file;
++  gint64      launch_start;
++  guint       launch_timeout;
++  guint       launch_tick;
++  gboolean    launch_opening;
++  gboolean    launch_animate;
 +
-   g_mutex_lock (&standard_view->priv->statusbar_text_mutex);
-   if (standard_view->priv->statusbar_text == 0)
-     text = g_strdup ("  ");
---- a/thunar/thunar-window.c
-+++ b/thunar/thunar-window.c
-@@ -11957,6 +11957,57 @@
+   /* drag path list */
+   GList *drag_g_file_list;
 
+@@ -1141,6 +1149,10 @@
+   if (standard_view->priv->selection_changed_timeout_source != 0)
+     g_source_remove (standard_view->priv->selection_changed_timeout_source);
+
++  if (standard_view->priv->launch_timeout != 0)
++    g_source_remove (standard_view->priv->launch_timeout);
++  g_clear_object (&standard_view->priv->launch_file);
++
+   /* release the scroll_to_file reference (if any) */
+   if (G_UNLIKELY (standard_view->priv->scroll_to_file != NULL))
+     g_object_unref (G_OBJECT (standard_view->priv->scroll_to_file));
+@@ -1936,6 +1948,88 @@
+ }
 
 
 +static gboolean
 +clear_launch_message (gpointer data)
 +{
-+  g_object_notify (G_OBJECT (data), "statusbar-text");
++  ThunarStandardView *view = THUNAR_STANDARD_VIEW (data);
++
++  view->priv->launch_timeout = 0;
++  g_clear_object (&view->priv->launch_file);
++  g_object_notify (G_OBJECT (view), "statusbar-text");
++  gtk_widget_queue_draw (GTK_WIDGET (view));
 +  return G_SOURCE_REMOVE;
 +}
 +
 +
 +
++static gdouble
++launch_strength (ThunarStandardView *view)
++{
++  /* Hold briefly, then fade over the remainder of one second. */
++  gdouble age = (g_get_monotonic_time () - view->priv->launch_start) / (gdouble) G_USEC_PER_SEC;
++  return CLAMP ((1.0 - age) / 0.7, 0.0, 1.0);
++}
++
++
++
 +static gboolean
-+pulse_launch_icon (GtkWidget     *widget,
++pulse_launch_tile (GtkWidget     *widget,
 +                   GdkFrameClock *clock,
 +                   gpointer       data)
 +{
-+  ThunarFile *file = data;
-+  const gint64 *start = g_object_get_data (G_OBJECT (file), "kanso-launch-start");
-+
++  ThunarStandardView *view = THUNAR_STANDARD_VIEW (widget);
 +  gtk_widget_queue_draw (widget);
-+  return start != NULL && g_get_monotonic_time () - *start < 480000;
++  if (view->priv->launch_file != NULL && launch_strength (view) > 0)
++    return G_SOURCE_CONTINUE;
++  view->priv->launch_tick = 0;
++  return G_SOURCE_REMOVE;
 +}
 +
 +
 +
 +void
-+thunar_window_launch_feedback (GtkWidget  *widget,
-+                               ThunarFile *file)
++thunar_standard_view_launch_feedback (ThunarStandardView *view,
++                                      ThunarFile         *file,
++                                      gboolean            opening)
 +{
-+  GtkWidget *top = gtk_widget_get_toplevel (widget);
-+  GtkWidget *view;
-+  gint64 *start;
-+  gboolean animate;
++  ThunarStandardViewPrivate *priv = view->priv;
 +
-+  if (!THUNAR_IS_WINDOW (top))
-+    return;
-+  view = THUNAR_WINDOW (top)->view;
-+  if (!THUNAR_IS_STANDARD_VIEW (view))
-+    return;
-+
-+  start = g_new (gint64, 1);
-+  *start = g_get_monotonic_time ();
-+  g_object_set_data_full (G_OBJECT (file), "kanso-launch-start", start, g_free);
++  if (priv->launch_timeout != 0)
++    g_source_remove (priv->launch_timeout);
++  g_set_object (&priv->launch_file, file);
++  priv->launch_opening = opening;
++  priv->launch_start = g_get_monotonic_time ();
++  priv->launch_timeout = g_timeout_add (1500, clear_launch_message, view);
 +  g_object_notify (G_OBJECT (view), "statusbar-text");
-+  g_timeout_add_full (G_PRIORITY_DEFAULT, 1500, clear_launch_message, g_object_ref (view), g_object_unref);
 +
-+  g_object_get (gtk_widget_get_settings (widget), "gtk-enable-animations", &animate, NULL);
-+  if (animate)
-+    gtk_widget_add_tick_callback (view, pulse_launch_icon, g_object_ref (file), g_object_unref);
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (view)), "gtk-enable-animations", &priv->launch_animate, NULL);
++  if (priv->launch_animate && priv->launch_tick == 0)
++    priv->launch_tick = gtk_widget_add_tick_callback (GTK_WIDGET (view), pulse_launch_tile, NULL, NULL);
++  gtk_widget_queue_draw (GTK_WIDGET (view));
 +}
 +
 +
 +
++void
++thunar_standard_view_draw_launch (GtkCellRenderer    *cell,
++                                  cairo_t            *cr,
++                                  GtkWidget          *widget,
++                                  const GdkRectangle *area)
++{
++  ThunarStandardView *view = THUNAR_STANDARD_VIEW (gtk_widget_get_ancestor (widget, THUNAR_TYPE_STANDARD_VIEW));
++  if (view == NULL || view->priv->launch_file == NULL
++      || (cell != view->icon_renderer && cell != view->name_renderer)
++      || THUNAR_ICON_RENDERER (view->icon_renderer)->file != view->priv->launch_file)
++    return;
++
++  /* Both renderers share one model row. Keep a static outline with reduced motion. */
++  gdouble strength = view->priv->launch_animate ? launch_strength (view) : 1.0;
++  if (strength > 0)
++    thunar_util_draw_launch_outline (cell, cr, widget, area, strength);
++}
++
++
++
+ static gchar *
+ thunar_standard_view_get_statusbar_text (ThunarView *view)
+ {
+@@ -1944,6 +2038,12 @@
+
+   _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), NULL);
+
++  /* A late selection job must not overwrite the launch acknowledgement. */
++  if (standard_view->priv->launch_file != NULL
++      && g_list_find (standard_view->priv->selected_files, standard_view->priv->launch_file) != NULL)
++    return g_strdup_printf (standard_view->priv->launch_opening ? _("Opening %s…") : _("Starting %s…"),
++                            thunar_file_get_display_name (standard_view->priv->launch_file));
++
+   g_mutex_lock (&standard_view->priv->statusbar_text_mutex);
+   if (standard_view->priv->statusbar_text == 0)
+     text = g_strdup ("  ");
+--- a/thunar/thunar-standard-view.h
++++ b/thunar/thunar-standard-view.h
+@@ -216,6 +216,15 @@
+ thunar_standard_view_get_search_query (ThunarStandardView *standard_view);
+
  void
++thunar_standard_view_launch_feedback (ThunarStandardView *view,
++                                      ThunarFile         *file,
++                                      gboolean            opening);
++void
++thunar_standard_view_draw_launch (GtkCellRenderer    *cell,
++                                  cairo_t            *cr,
++                                  GtkWidget          *widget,
++                                  const GdkRectangle *area);
++void
+ thunar_standard_view_update_statusbar_text (ThunarStandardView *standard_view);
+
+ void
+--- a/thunar/thunar-text-renderer.c
++++ b/thunar/thunar-text-renderer.c
+@@ -22,6 +22,7 @@
+ #endif
+
+ #include "thunar/thunar-text-renderer.h"
++#include "thunar/thunar-standard-view.h"
+ #include "thunar/thunar-util.h"
+
+
+@@ -254,6 +255,8 @@
+
+   if (THUNAR_TEXT_RENDERER (cell)->highlighting_enabled)
+     thunar_util_clip_view_background (cell, cr, background_area, widget, flags);
++  if ((flags & GTK_CELL_RENDERER_SELECTED) != 0)
++    thunar_standard_view_draw_launch (cell, cr, widget, background_area);
+
+   if (is_selected_name)
+     {
+--- a/thunar/thunar-util.c
++++ b/thunar/thunar-util.c
+@@ -1109,7 +1109,58 @@
+              background_area->y + corner_radius[THUNAR_CELL_BOTTOM_LEFT],
+              corner_radius[THUNAR_CELL_BOTTOM_LEFT], 180 * degrees, 270 * degrees);
+   cairo_close_path (cr);
++}
++
++
++
++void
++thunar_util_draw_launch_outline (GtkCellRenderer    *cell,
++                                 cairo_t            *cr,
++                                 GtkWidget          *widget,
++                                 const GdkRectangle *area,
++                                 gdouble             strength)
++{
++  GdkRectangle box = *area;
++  GdkRGBA accent;
++  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  gdouble radius = 0;
++  gint side = DRAW_ON_ALL_SIDES;
++
++  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
++    gtk_style_context_get_color (style, gtk_style_context_get_state (style), &accent);
++
++  /* Extend the joined edge beyond the clip so the icon and name form one tile. */
++  thunar_util_determine_corner_properties (widget, cell, box.height, box.width, &radius, &side);
++  if (GTK_IS_TREE_VIEW (widget))
++    {
++      gboolean rtl = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL;
++      side = THUNAR_IS_ICON_RENDERER (cell) != rtl ? DRAW_ON_LEFT : DRAW_ON_RIGHT;
++    }
++
++  cairo_save (cr);
++  gdk_cairo_rectangle (cr, area);
+   cairo_clip (cr);
++  if (side == DRAW_ON_LEFT || side == DRAW_ON_RIGHT)
++    {
++      if (side == DRAW_ON_RIGHT)
++        box.x -= 4;
++      box.width += 4;
++    }
++  else
++    {
++      if (side == DRAW_ON_BOTTOM)
++        box.y -= 4;
++      box.height += 4;
++    }
++  thunar_util_draw_rounded_corners (cr, &box, radius, side);
++  cairo_clip_preserve (cr);
++  cairo_set_source_rgba (cr, accent.red, accent.green, accent.blue, 0.14 * strength);
++  cairo_fill_preserve (cr);
++  accent.alpha *= strength;
++  gdk_cairo_set_source_rgba (cr, &accent);
++  cairo_set_line_width (cr, 4);
++  cairo_stroke (cr);
++  cairo_restore (cr);
+ }
+
+
+@@ -1281,6 +1332,7 @@
+                                                &radius, &side);
+
+       thunar_util_draw_rounded_corners (cr, background_area, radius, side);
++      cairo_clip (cr);
+     }
+
+   if (G_UNLIKELY (highlight_color != NULL))
+--- a/thunar/thunar-util.h
++++ b/thunar/thunar-util.h
+@@ -119,6 +119,12 @@
+                                      GtkCellRendererState flags,
+                                      const gchar         *highlight_color);
+ void
++thunar_util_draw_launch_outline (GtkCellRenderer    *cell,
++                                 cairo_t            *cr,
++                                 GtkWidget          *widget,
++                                 const GdkRectangle *area,
++                                 gdouble             strength);
++void
+ thunar_util_clip_view_background (GtkCellRenderer     *cell,
+                                   cairo_t             *cr,
+                                   const GdkRectangle  *background_area,
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -11958,6 +11958,19 @@
+
+
+ void
++thunar_window_launch_feedback (GtkWidget  *widget,
++                               ThunarFile *file,
++                               gboolean    opening)
++{
++  GtkWidget *top = gtk_widget_get_toplevel (widget);
++
++  if (THUNAR_IS_WINDOW (top) && THUNAR_IS_STANDARD_VIEW (THUNAR_WINDOW (top)->view))
++    thunar_standard_view_launch_feedback (THUNAR_STANDARD_VIEW (THUNAR_WINDOW (top)->view), file, opening);
++}
++
++
++
++void
  thunar_window_update_statusbar (ThunarWindow *window)
  {
+   thunar_standard_view_update_statusbar_text (THUNAR_STANDARD_VIEW (window->view));
 --- a/thunar/thunar-window.h
 +++ b/thunar/thunar-window.h
-@@ -189,6 +189,9 @@
+@@ -189,6 +189,10 @@
  void
  thunar_window_setup_search_drop_target (GtkWidget *widget);
  void
 +thunar_window_launch_feedback (GtkWidget  *widget,
-+                               ThunarFile *file);
++                               ThunarFile *file,
++                               gboolean    opening);
 +void
  thunar_window_update_statusbar (ThunarWindow *window);
  void

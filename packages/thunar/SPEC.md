@@ -296,14 +296,20 @@ same folder highlights appear in a normal Thunar window and the chooser.
 
 ## Executable launch feedback
 
-On Wayland, after trust and execution checks succeed, briefly pulse the
-activated executable or desktop file icon using the accent and show
-“Starting <name>…” in the status bar. Skip the pulse with GTK animations
-disabled. Pass the spawned PID to Wayfire, including GIO launches that
-supply one. The AppImage handler reports its own child after confirmation.
+After a successful Wayland launch, outline the executable or desktop
+shortcut in the active tab using the accent. Join the icon and filename
+into one outline in Icons, Compact and Details. Hold for 300 ms, then
+fade over 700 ms. With GTK animations off, keep a static outline until the
+1.5 second status message clears. Preserve selection and custom highlights.
 
-In an isolated session double-click a delayed executable, then try Enter
-on a desktop shortcut. Check one launch per activation, the status message,
-icon pulse and pointer ring. Verify that immediate spawn failures keep
-their native error, early nonzero exits notify once, and successful
-handoffs, cancelled prompts and timeouts stay quiet.
+Show “Starting <name>…” for direct execution. Use “Opening <name>…” when
+handing off to the AppImage prompt, since the user may still cancel.
+Only the AppImage handler reports the actual child to Wayfire. Other GIO
+launches that supply a PID also receive the pointer ring.
+
+Run `scripts/tests/test_launch_feedback.py PLUGIN_DIR THUNAR` with and
+without `--icons` via the isolated session helper. Check one launch per
+double-click, the outline above and below the tile, ring movement and
+early failure notification. Check Enter on a desktop shortcut, reduced
+motion, and cancellation of an AppImage prompt. Immediate spawn failures
+keep their native error. Successful handoffs and timeouts stay quiet.
