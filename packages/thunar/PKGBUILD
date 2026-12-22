@@ -134,6 +134,8 @@
 #   - details-view-drag-fix.patch: drag files from any Details column and
 #     start rubber-band selection in the leading margin. Preserve modifier
 #     drags and recover Exo drag handlers after missed button releases.
+#   - details-folder-icon.patch: expand Details rows from the folder icon
+#     and connect nested rows with vertical guides.
 #   - sidebar-recent-places-and-collapsible.patch: add a dedicated "Recent"
 #     sidebar category directly under Places and before Devices with
 #     "Recent Files" (recent:///, text-x-generic icon) pinned on
@@ -160,7 +162,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.62
+pkgrel=1.63
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -235,6 +237,7 @@ source=(
   'xdg-desktop-portal-kanso.service'
   'close-tabs-dialog.patch'
   'selection-quick-bar.patch'
+  'details-folder-icon.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -283,6 +286,7 @@ sha256sums=(
   'd088c7fe1b7a77f67c8cbeca3493aa7ed84eb08ecf67044e23b9612af0fc60ee'
   '1989a8300eca42f120f75dba7cfef463223f848c30792e0d36a702573e304f82'
   'd79004e63b496c1d45ac65c4e4158385b1bf33ed5bf348a2ec3fb419db8374eb'
+  '7e2402d3dd4cb2e72d472c1be0152568b00c1802d13b8e699699a36e0f1f021e'
 )
 
 prepare() {
@@ -324,6 +328,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/kanso-wallpaper.patch"
   patch -Np1 -i "${srcdir}/close-tabs-dialog.patch"
   patch -Np1 -i "${srcdir}/selection-quick-bar.patch"
+  patch -Np1 -i "${srcdir}/details-folder-icon.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

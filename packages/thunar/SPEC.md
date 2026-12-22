@@ -47,7 +47,7 @@ window's saved session.
 
 Right-click files, folders, empty space, Places and breadcrumbs for
 Thunar's native commands. File operations take effect immediately and
-survive Cancel. Double-clicking a folder navigates into it. Double-clicking
+survive Cancel. Double-clicking a folder name navigates into it. Double-clicking
 a file or pressing Enter in the listing confirms the selection for the
 caller. To launch a file explicitly, use its context menu.
 
@@ -180,28 +180,37 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   displayed as a read-only dimmed label to the right of the entry (re-attached
   on confirm without duplicating it if typed), while **Empty File** and
   **Create New Folder** keep a single unrestricted text field.
+* **Expandable Folders in Details view** — In Thunar and the chooser, click
+  a folder icon to expand or collapse it in place. Show an open outline in
+  the folder palette while expanded. Indent children and draw one thin
+  vertical guide under each ancestor icon. Keep the Name column free of
+  separate arrows. Scale the target and indentation with icon zoom.
+  Folder names follow the normal activation preference. Preserve Left and
+  Right navigation, modifier selection and dragging from the icon. With
+  Expandable Folders off, icons behave like the rest of their rows.
 * **Details (List) view file dragging** — Drag a file or folder from any
   column. An unselected row replaces the prior selection. Dragging a selected
   row carries the entire selection. Preserve Ctrl+click toggles, Ctrl+drag
   copies, Alt+drag and Shift range selection.
-  Reserve half an expander width before the first column, to the left of
-  the folder arrows. Extend the adjacent column label’s hover and pressed
+  Reserve half the theme’s expander width before the first column.
+  Extend the adjacent column label’s hover and pressed
   backgrounds and bottom border to the pane edge. Keep the resize targets
   for the sidebar and horizontal split on the preceding pane so the whole
   strip can start a selection.
-  Keep this space available when expanders are hidden or
-  columns scroll. Dragging there selects the rows from start to finish, even
+  Keep this space available with expansion disabled or columns scrolled.
+  Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.
   Extend hover, selection and custom file and folder backgrounds through
   the gutter to the pane edge. Keep hover aligned with the row even at
   fractional pointer positions and clear it when entering the header.
   Keep the one-pixel row gap clear. When a colored row is selected or
-  hovered, preserve its custom color behind the arrow and icon and blend
+  hovered, preserve its custom color behind the guides and icon and blend
   into the interaction color across the name.
   Keep the bottom gap available for selection and background menus.
   Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
-  transfers, folder arrows, selection in both directions and recovery after
-  a missed button release. Keep Exo's drag handlers synchronized and flush
+  transfers, nested icon toggles, guide alignment, keyboard navigation,
+  selection in both directions and recovery after a missed button release.
+  Keep Exo's drag handlers synchronized and flush
   pending selection updates before collecting the dragged files.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar
   displays categories in order **Places** -> **Recent** -> **Devices**

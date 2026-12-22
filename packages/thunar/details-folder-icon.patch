@@ -1,0 +1,408 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -210,6 +210,8 @@
+   ExoTreeView *tree_view;
+ 
+   gboolean expandable_folders;
++  GtkTreeRowReference *pressed_folder;
++  GdkCursor           *folder_cursor;
+   gint     gutter_y;
+   gint     hover_y;
+ 
+@@ -625,6 +627,137 @@
+ 
+ 
+ 
++/* Use the actual Name cell, including its indentation and horizontal
++ * scroll offset. The icon is packed first at its natural width. */
++static GtkTreePath *
++thunar_details_view_folder_at (ThunarDetailsView *view,
++                               gint               x,
++                               gint               y)
++{
++  GtkTreeView       *tree = GTK_TREE_VIEW (view->tree_view);
++  GtkTreeModel      *model = gtk_tree_view_get_model (tree);
++  GtkTreeViewColumn *column;
++  GtkTreePath       *path;
++  GtkTreeIter        iter;
++  GdkRectangle       cell;
++  gint               width;
++
++  if (!view->expandable_folders
++      || !gtk_tree_view_get_path_at_pos (tree, x, y, &path, &column, NULL, NULL))
++    return NULL;
++
++  if (column == view->columns[THUNAR_COLUMN_NAME])
++    {
++      gtk_tree_view_get_cell_area (tree, path, column, &cell);
++      gtk_cell_renderer_get_preferred_width (THUNAR_STANDARD_VIEW (view)->icon_renderer,
++                                             GTK_WIDGET (tree), NULL, &width);
++      if (gtk_widget_get_direction (GTK_WIDGET (tree)) == GTK_TEXT_DIR_RTL)
++        cell.x += MAX (0, cell.width - width);
++      cell.width = MIN (cell.width, width);
++      if (x >= cell.x && x < cell.x + cell.width
++          && gtk_tree_model_get_iter (model, &iter, path)
++          && gtk_tree_model_iter_has_child (model, &iter))
++        return path;
++    }
++
++  gtk_tree_path_free (path);
++  return NULL;
++}
++
++
++
++/* Let Exo finish selection and drag bookkeeping before changing the tree.
++ * A row reference follows sorting and becomes invalid on removal. */
++static void
++thunar_details_view_folder_event_after (GtkWidget         *widget,
++                                        GdkEvent          *event,
++                                        ThunarDetailsView *view)
++{
++  GtkTreeView *tree = GTK_TREE_VIEW (widget);
++  GtkTreePath *path;
++  GtkTreePath *pressed;
++
++  /* Exo supplies the row cursor in single-click mode. */
++  if (event->type == GDK_MOTION_NOTIFY && event->any.window == gtk_tree_view_get_bin_window (tree)
++      && !exo_tree_view_get_single_click (view->tree_view))
++    {
++      path = thunar_details_view_folder_at (view, event->motion.x, event->motion.y);
++      if (path != NULL)
++        {
++          if (view->folder_cursor == NULL)
++            view->folder_cursor = gdk_cursor_new_from_name (gtk_widget_get_display (widget), "pointer");
++          if (gdk_window_get_cursor (event->any.window) != view->folder_cursor)
++            gdk_window_set_cursor (event->any.window, view->folder_cursor);
++          gtk_tree_path_free (path);
++        }
++      else if (view->folder_cursor != NULL && gdk_window_get_cursor (event->any.window) == view->folder_cursor)
++        gdk_window_set_cursor (event->any.window, NULL);
++    }
++
++  if (event->type != GDK_BUTTON_RELEASE || event->button.button != 1 || view->pressed_folder == NULL)
++    return;
++
++  pressed = gtk_tree_row_reference_get_path (view->pressed_folder);
++  g_clear_pointer (&view->pressed_folder, gtk_tree_row_reference_free);
++  if (pressed == NULL)
++    return;
++
++  if (event->any.window == gtk_tree_view_get_bin_window (tree))
++    {
++      path = thunar_details_view_folder_at (view, event->button.x, event->button.y);
++      if (path != NULL && gtk_tree_path_compare (pressed, path) == 0)
++        {
++          if (gtk_tree_view_row_expanded (tree, path))
++            gtk_tree_view_collapse_row (tree, path);
++          else
++            gtk_tree_view_expand_row (tree, path, FALSE);
++        }
++      gtk_tree_path_free (path);
++    }
++  gtk_tree_path_free (pressed);
++}
++
++
++
++static gboolean
++thunar_details_view_folder_tooltip (GtkWidget         *widget,
++                                    gint               x,
++                                    gint               y,
++                                    gboolean           keyboard,
++                                    GtkTooltip        *tooltip,
++                                    ThunarDetailsView *view)
++{
++  GtkTreeView *tree = GTK_TREE_VIEW (widget);
++  GtkTreePath *path;
++
++  if (keyboard)
++    return FALSE;
++
++  gtk_tree_view_convert_widget_to_bin_window_coords (tree, x, y, &x, &y);
++  path = thunar_details_view_folder_at (view, x, y);
++  if (path == NULL)
++    return FALSE;
++
++  gtk_tooltip_set_text (tooltip, gtk_tree_view_row_expanded (tree, path) ? _("Collapse folder") : _("Expand folder"));
++  gtk_tree_path_free (path);
++  return TRUE;
++}
++
++
++
++static void
++thunar_details_view_update_indent (ThunarDetailsView *view)
++{
++  gint width;
++
++  gtk_cell_renderer_get_preferred_width (THUNAR_STANDARD_VIEW (view)->icon_renderer,
++                                         GTK_WIDGET (view->tree_view), NULL, &width);
++  /* Leave a small gap between each guide and the next level's icons. */
++  gtk_tree_view_set_level_indentation (GTK_TREE_VIEW (view->tree_view), MAX (16, width / 2 + 5));
++}
++
++
++
+ /* Use the same events and integer bin coordinates as GtkTreeView. Querying
+  * the device at paint time can round into the next row or get ahead of GTK. */
+ static gboolean
+@@ -884,6 +1017,13 @@
+   details_view->tree_view = EXO_TREE_VIEW (exo_tree_view_new ());
+   details_view->gutter_y = -1;
+   details_view->hover_y = -1;
++  gtk_tree_view_set_show_expanders (GTK_TREE_VIEW (details_view->tree_view), FALSE);
++  thunar_details_view_update_indent (details_view);
++  g_signal_connect_object (THUNAR_STANDARD_VIEW (details_view)->icon_renderer, "notify::size",
++                           G_CALLBACK (thunar_details_view_update_indent), details_view, G_CONNECT_SWAPPED);
++  gtk_widget_set_has_tooltip (GTK_WIDGET (details_view->tree_view), TRUE);
++  g_signal_connect (details_view->tree_view, "query-tooltip", G_CALLBACK (thunar_details_view_folder_tooltip), details_view);
++  g_signal_connect (details_view->tree_view, "event-after", G_CALLBACK (thunar_details_view_folder_event_after), details_view);
+   g_signal_connect (details_view->tree_view, "event", G_CALLBACK (thunar_details_view_track_hover), details_view);
+   thunar_details_view_update_gutter (GTK_WIDGET (details_view->tree_view));
+   g_signal_connect (details_view->tree_view, "style-updated",
+@@ -1015,6 +1155,8 @@
+       thunar_details_view_configure_column_header (details_view->columns[column]);
+     }
+ 
++  gtk_tree_view_set_expander_column (GTK_TREE_VIEW (details_view->tree_view), details_view->columns[THUNAR_COLUMN_NAME]);
++
+   /* configure the tree selection */
+   selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (details_view->tree_view));
+   gtk_tree_selection_set_mode (selection, GTK_SELECTION_MULTIPLE);
+@@ -1125,6 +1267,8 @@
+   if (details_view->idle_id)
+     g_source_remove (details_view->idle_id);
+ 
++  g_clear_object (&details_view->folder_cursor);
++  g_clear_pointer (&details_view->pressed_folder, gtk_tree_row_reference_free);
+   g_clear_pointer (&details_view->ctrl_deselect_path, gtk_tree_path_free);
+ 
+   g_signal_handlers_disconnect_by_func (G_OBJECT (THUNAR_STANDARD_VIEW (details_view)->preferences),
+@@ -1501,6 +1645,7 @@
+                                 ThunarDetailsView *details_view)
+ {
+   details_view->suppress_selection_active = FALSE;
++  g_clear_pointer (&details_view->pressed_folder, gtk_tree_row_reference_free);
+   g_clear_pointer (&details_view->ctrl_deselect_path, gtk_tree_path_free);
+ }
+ 
+@@ -1589,10 +1734,6 @@
+   GtkTreeModel      *model = gtk_tree_view_get_model (tree_view);
+   GtkTreeIter        iter;
+   ThunarFile        *file = NULL;
+-  gint               expander_size, horizontal_separator;
+-  gboolean           on_expander = FALSE, activate_on_single_click = FALSE;
+-  GdkRectangle       rect;
+-  gint               edge_to_expander_region_width;
+   guint              mod_mask;
+   guint              mods;
+   gboolean           has_modifier;
+@@ -1601,6 +1742,9 @@
+   details_view->suppress_selection_active = FALSE;
+   g_clear_pointer (&details_view->ctrl_deselect_path, gtk_tree_path_free);
+ 
++  if (event->type == GDK_BUTTON_PRESS)
++    g_clear_pointer (&details_view->pressed_folder, gtk_tree_row_reference_free);
++
+   /* check if the event is for the bin window */
+   if (G_UNLIKELY (event->window != gtk_tree_view_get_bin_window (tree_view)))
+     {
+@@ -1644,42 +1788,16 @@
+       gboolean shift = (mods & GDK_SHIFT_MASK) != 0;
+       gboolean is_selected = gtk_tree_selection_path_is_selected (selection, path);
+ 
+-      /* find out if the expander was clicked;
+-       * only needed if expandable folders is enabled */
+-      if (gtk_tree_view_get_show_expanders (tree_view))
+-        {
+-          gtk_tree_view_get_visible_rect (tree_view, &rect);
+-          gtk_widget_style_get (GTK_WIDGET (tree_view),
+-                                "expander-size", &expander_size,
+-                                "horizontal-separator", &horizontal_separator,
+-                                NULL);
+-          edge_to_expander_region_width = horizontal_separator / 2 + gtk_tree_path_get_depth (path) * expander_size;
+-          if (G_LIKELY (gtk_widget_get_direction (GTK_WIDGET (tree_view)) == GTK_TEXT_DIR_LTR))
+-            on_expander = (event->x <= edge_to_expander_region_width);
+-          else
+-            on_expander = (rect.width - event->x <= edge_to_expander_region_width);
+-        }
+-
+-      /* grab the tree view */
+       gtk_widget_grab_focus (GTK_WIDGET (tree_view));
+ 
+-      /* if single click is enabled and the click was directed
+-       * towards the expander then expand/collapse the row but do not
+-       * activate it */
+-      g_object_get (tree_view, "single-click", &activate_on_single_click, NULL);
+-      if (!has_modifier && on_expander && activate_on_single_click)
+-        {
+-          /* select the path and also set the cursor */
+-          gtk_tree_selection_select_path (selection, path);
+-          gtk_tree_view_set_cursor (tree_view, path, NULL, FALSE);
+-
+-          if (gtk_tree_view_row_expanded (tree_view, path))
+-            gtk_tree_view_collapse_row (tree_view, path);
+-          else
+-            gtk_tree_view_expand_row (tree_view, path, FALSE);
+-
+-          gtk_tree_path_free (path);
+-          return TRUE;
++      if (!has_modifier && column == name_column)
++        {
++          GtkTreePath *folder = thunar_details_view_folder_at (details_view, event->x, event->y);
++          if (folder != NULL)
++            {
++              details_view->pressed_folder = gtk_tree_row_reference_new (model, folder);
++              gtk_tree_path_free (folder);
++            }
+         }
+ 
+       /* Select before Exo decides between a file drag and a rubber band.
+@@ -2049,6 +2167,10 @@
+ 
+   _thunar_return_if_fail (THUNAR_IS_DETAILS_VIEW (details_view));
+ 
++  /* Exo single-click and GTK double-click activation both precede event-after. */
++  if (details_view->pressed_folder != NULL)
++    return;
++
+   /* ensure that the path is selected on double-click events */
+   thunar_details_view_select_path (THUNAR_STANDARD_VIEW (details_view), path);
+ 
+@@ -2389,7 +2511,7 @@
+  * @expandable_folders : %TRUE to enable expansion of folders.
+  *
+  * Sets @expandable_folders in @details_view.
+- * Accordingly, updates view to show expanders and tree-lines.
++ * The folder icon provides disclosure in place of GTK arrows.
+  **/
+ static void
+ thunar_details_view_set_expandable_folders (ThunarDetailsView *details_view,
+@@ -2399,9 +2521,6 @@
+ 
+   details_view->expandable_folders = expandable_folders;
+ 
+-  gtk_tree_view_set_show_expanders (GTK_TREE_VIEW (details_view->tree_view), details_view->expandable_folders);
+-  gtk_tree_view_set_enable_tree_lines (GTK_TREE_VIEW (details_view->tree_view), details_view->expandable_folders);
+-
+   if (details_view->expandable_folders == FALSE)
+     gtk_tree_view_collapse_all (GTK_TREE_VIEW (details_view->tree_view));
+ 
+--- a/thunar/thunar-icon-renderer.c
++++ b/thunar/thunar-icon-renderer.c
+@@ -489,6 +489,91 @@
+ 
+ 
+ 
++/* The first renderer's background spans the indentation. Draw continuous
++ * guides under the ancestor icons, including through selected rows. */
++static void
++thunar_icon_renderer_draw_guides (GtkWidget          *widget,
++                                  cairo_t            *cr,
++                                  const GdkRectangle *background,
++                                  const GdkRectangle *cell)
++{
++  gint             step = gtk_tree_view_get_level_indentation (GTK_TREE_VIEW (widget));
++  gboolean         rtl = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL;
++  gint             indent = rtl ? background->x + background->width - cell->x - cell->width
++                                : cell->x - background->x;
++  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  GdkRGBA          color;
++  gint             offset;
++
++  if (step <= 0 || indent < step)
++    return;
++
++  if (!gtk_style_context_lookup_color (style, "kanso_border", &color))
++    {
++      gtk_style_context_get_color (style, GTK_STATE_FLAG_NORMAL, &color);
++      color.alpha *= 0.15;
++    }
++
++  cairo_save (cr);
++  gdk_cairo_set_source_rgba (cr, &color);
++  for (offset = step; offset <= indent; offset += step)
++    cairo_rectangle (cr, cell->x + cell->width / 2 + (rtl ? offset : -offset),
++                     background->y, 1, background->height);
++  cairo_fill (cr);
++  cairo_restore (cr);
++}
++
++
++
++/* Papirus uses nearly identical silhouettes for folder and folder-open.
++ * Use an outlined, tilted front flap for the expanded disclosure state. */
++static void
++thunar_icon_renderer_open_folder (GtkWidget          *widget,
++                                  cairo_t            *cr,
++                                  const GdkRectangle *area)
++{
++  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  GdkRGBA          tint;
++  gchar           *theme;
++  gboolean         gray;
++
++  /* Base Kanso themes have gray folders. Accent overlays follow the palette. */
++  g_object_get (gtk_widget_get_settings (widget), "gtk-icon-theme-name", &theme, NULL);
++  gray = g_strcmp0 (theme, "Kanso-Dark") == 0 || g_strcmp0 (theme, "Kanso-Light") == 0;
++  g_free (theme);
++  if (!gtk_style_context_lookup_color (style, gray ? "kanso_fg_muted" : "kanso_accent_text", &tint))
++    gtk_style_context_get_color (style, gtk_style_context_get_state (style), &tint);
++
++  /* Keep the same alpha, state masks and emblem handling as file icons. */
++  cairo_push_group (cr);
++  cairo_translate (cr, area->x, area->y);
++  cairo_scale (cr, area->width / 24.0, area->height / 24.0);
++  gdk_cairo_set_source_rgba (cr, &tint);
++  cairo_set_line_width (cr, 2);
++  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
++  cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
++  cairo_move_to (cr, 19, 10);
++  cairo_line_to (cr, 19, 8);
++  cairo_curve_to (cr, 19, 7, 18, 6, 17, 6);
++  cairo_line_to (cr, 11, 6);
++  cairo_line_to (cr, 9, 4);
++  cairo_line_to (cr, 5, 4);
++  cairo_curve_to (cr, 3.5, 4, 3, 5, 3, 6);
++  cairo_line_to (cr, 3, 18);
++  cairo_curve_to (cr, 3, 19, 4, 20, 5, 20);
++  cairo_line_to (cr, 18, 20);
++  cairo_curve_to (cr, 19, 20, 19.5, 19.5, 20, 18);
++  cairo_line_to (cr, 22, 11);
++  cairo_curve_to (cr, 22, 10, 21.5, 10, 21, 10);
++  cairo_line_to (cr, 9, 10);
++  cairo_curve_to (cr, 8, 10, 7.5, 10.5, 7, 12);
++  cairo_line_to (cr, 6, 15);
++  cairo_stroke (cr);
++  cairo_pop_group_to_source (cr);
++}
++
++
++
+ static void
+ thunar_icon_renderer_render (GtkCellRenderer     *renderer,
+                              cairo_t             *cr,
+@@ -530,6 +615,9 @@
+   if (THUNAR_ICON_RENDERER (renderer)->highlighting_enabled)
+     thunar_util_clip_view_background (renderer, cr, background_area, widget, flags);
+ 
++  if (GTK_IS_TREE_VIEW (widget))
++    thunar_icon_renderer_draw_guides (widget, cr, background_area, cell_area);
++
+   /* determine the icon state */
+   icon_state = (icon_renderer->drop_file != icon_renderer->file)
+                ? is_expanded
+@@ -614,7 +702,11 @@
+       g_object_unref (G_OBJECT (clipboard));
+ 
+       /* render the invalid parts of the icon */
+-      thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
++      if (icon_state == THUNAR_FILE_ICON_STATE_OPEN && GTK_IS_TREE_VIEW (widget)
++          && gtk_tree_view_get_level_indentation (GTK_TREE_VIEW (widget)) > 0)
++        thunar_icon_renderer_open_folder (widget, cr, &icon_area);
++      else
++        thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
+       cairo_paint_with_alpha (cr, alpha);
+ 
+       /* check if we should render an insensitive icon */

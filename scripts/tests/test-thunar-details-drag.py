@@ -7,7 +7,7 @@ Verifies:
 2. Dragging an already-selected single file or multi-selection from non-Name
    columns (Size / Type / Date Modified) works cleanly.
 3. Unselected files and folders drag from any column. The leading gutter
-   rubber-bands in a full viewport without interfering with folder arrows.
+   rubber-bands in a full viewport without interfering with folder icon toggles.
 4. Ctrl+drag copies both already-selected and unselected files without losing
    selection; plain Ctrl+click still adds/removes rows from selection.
 5. Plain Name-column drag continues to move files cleanly.
@@ -304,7 +304,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                 _, y, _, height = cell_box(name)
                 return y + height // 2
 
-            # Sample the actual gutter, expander and blank part of the Name
+            # Sample the actual gutter, icon cell and blank part of the Name
             # column. Both seams must match, including after hover changes.
             tree = find_main_tree(win)
             edge = int(abs_box(win, tree.get_parent())[0])
@@ -449,6 +449,50 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             assert (dest / "SourceDir" / "inside.txt").is_file()
             print("  [ok] Unselected files and folders drag from Size, Type and Date Modified")
 
+            # At 38% zoom, the 24 px folder icon starts just inside Name.
+            # Click its trailing half, outside the old arrow's hit region.
+            icon = left + 21
+            click(icon, row_y("DestDir"), mod_key="KEY_LEFTCTRL")
+            assert not find_cell(win, "nested.txt")
+            click(left + 52, row_y("DestDir"))
+            assert not find_cell(win, "nested.txt")
+            click(icon, row_y("DestDir"))
+            wait_for("folder icon expands in place", lambda: find_cell(win, "SourceDir"))
+            indent = int(cell_box("SourceDir")[0] - cell_box("DestDir")[0])
+            assert indent == 18, indent
+            click(icon + indent, row_y("SourceDir"))
+            wait_for("nested folder icon expands", lambda: find_cell(win, "inside.txt"))
+            assert cell_box("inside.txt")[0] == cell_box("DestDir")[0] + 2 * indent
+
+            # Each guide is one pixel wide and continues under its parent.
+            move(middle, row_y("DestDir"))
+
+            def guides_visible():
+                pixel = screenshot()
+                y = int(row_y("inside.txt"))
+                return all(pixel(x - 1, y) == pixel(x + 1, y) != pixel(x, y)
+                           for x in (left + 15, left + 15 + indent))
+
+            wait_for("two vertical guides under the open folders", guides_visible)
+            click(icon + indent, row_y("SourceDir"))
+            wait_for("nested icon collapses", lambda: not find_cell(win, "inside.txt"))
+            click(icon, row_y("DestDir"))
+            wait_for("parent icon collapses", lambda: not find_cell(win, "nested.txt"))
+            key_tap("KEY_RIGHT")
+            wait_for("keyboard expands", lambda: find_cell(win, "nested.txt"))
+            key_tap("KEY_LEFT")
+            wait_for("keyboard collapses", lambda: not find_cell(win, "nested.txt"))
+            print("  [ok] Nested icon toggles, indentation, vertical guides and keyboard expansion")
+
+            extra = work / "IconDrag"
+            extra.mkdir()
+            (extra / "payload").touch()
+            wait_for("folder to drag", lambda: find_cell(win, extra.name))
+            drag(icon, row_y(extra.name), column_x("Name"), row_y("DestDir"))
+            wait_for("drag from folder icon", lambda: (dest / extra.name / "payload").is_file())
+            assert not extra.exists()
+            print("  [ok] Dragging from the icon still moves the folder")
+
             # Check a full viewport with no blank rows at the bottom.
             wayfire("window-rules/configure-view", id=vid, geometry={"x": 80, "y": 80, "width": 960, "height": 320})
             time.sleep(0.35)
@@ -461,10 +505,10 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             names = {file.name for file in work.iterdir()}
             assert len(names) * row_height > height
             gutter = left - gap // 2
-            arrow = left + 9  # Center of the unchanged 18 px expander
-            click(arrow, row_y("DestDir"))
+            icon = left + 12
+            click(icon, row_y("DestDir"))
             wait_for("folder expanded", lambda: find_cell(win, "nested.txt"))
-            click(arrow, row_y("DestDir"))
+            click(icon, row_y("DestDir"))
             wait_for("folder collapsed", lambda: not find_cell(win, "nested.txt"))
 
             def selected():
@@ -481,7 +525,7 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             click(gutter, row_y("DestDir"))
             wait_for("gutter click clears selection", lambda: not selected())
             assert not find_cell(win, "nested.txt")
-            print("  [ok] Gutter selects in both directions independently of folder arrows and file drags")
+            print("  [ok] Gutter selects in both directions independently of folder icon toggles and file drags")
             wayfire("window-rules/configure-view", id=vid, geometry={"x": 80, "y": 80, "width": 960, "height": 620})
             time.sleep(0.35)
 
@@ -538,6 +582,25 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             drag(edge - 4, y, edge + 20, y)
             wait_for("sidebar resized", lambda: abs_box(win, tree.get_parent())[0] > edge + 15)
             print("  [ok] The sidebar resize target stays clear of the selection strip")
+
+            def preference(name: str, state: bool):
+                subprocess.run(["xfconf-query", "-c", "thunar", "-p", name, "-s", str(state).lower()], check=True)
+                time.sleep(0.2)
+
+            icon = abs_box(win, tree)[0] + 15
+            preference("/misc-expandable-folders", False)
+            click(icon, row_y("DestDir"))
+            assert not find_cell(win, "nested.txt")
+            preference("/misc-expandable-folders", True)
+            preference("/misc-single-click", True)
+            click(icon, row_y("DestDir"))
+            wait_for("single-click icon expands", lambda: find_cell(win, "nested.txt"))
+            assert "ListDragWork" in win.get_name()
+            click(icon, row_y("DestDir"))
+            wait_for("single-click icon collapses", lambda: not find_cell(win, "nested.txt"))
+            click(icon + 45, row_y("DestDir"))
+            wait_for("single-click label navigates", lambda: "DestDir" in win.get_name())
+            print("  [ok] Expandable Folders and single-click navigation preferences")
 
         log_text = thunar_log.read_text(encoding="utf-8", errors="replace")
         assert "is not blocked" not in log_text, f"Unexpected GLib unblock warning in Thunar log:\n{log_text}"
