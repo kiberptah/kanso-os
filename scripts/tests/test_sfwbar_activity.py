@@ -59,6 +59,12 @@ def exercise(binary, runtime, display, control, path):
         return {frame[i:i + 3] for row in range(15, 23)
                 for i in range(3 * (52 * row + 22), 3 * (52 * row + 30), 3)}
 
+    def ring_width(frame):
+        # Sample across the center, including the dim track on both sides.
+        row = frame[19 * 52 * 3:20 * 52 * 3:3]
+        ink = [x for x in range(6, 42) if abs(row[x] - row[24]) > 10]
+        return max(ink) - min(ink) + 1
+
     def moving():
         first = pixels()
         time.sleep(0.21)
@@ -81,8 +87,10 @@ def exercise(binary, runtime, display, control, path):
         send("busy")
         assert moving(), "spinner did not move"
         assert len(center(normal)) > 1 and len(center(pixels())) == 1, "artwork behind spinner"
+        spinner = ring_width(pixels())
         send("progress", 0.45)
         progress = pixels()
+        assert abs(spinner - 0.75 * ring_width(progress)) <= 2, "spinner diameter"
         assert progress != normal and not moving()
         send("progress", 1.1)
         assert pixels() == progress
