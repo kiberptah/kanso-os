@@ -13,6 +13,9 @@ pub fn settings(a: &Rc<App>) {
     body.add(&ku::supporting(
         "Turn off the acrylic background in Paint. The canvas always uses a solid backing.",
     ));
+    let colors = ku::checkbox("Color-code tool icons");
+    colors.set_active(!a.prefs.borrow().monochrome_tools);
+    body.add(&colors);
     let snap = ku::checkbox("Snap to nearby edges and centers");
     snap.set_active(a.options.borrow().snap);
     body.add(&snap);
@@ -24,6 +27,7 @@ pub fn settings(a: &Rc<App>) {
     }
     let next = Prefs {
         opaque: opaque.is_active(),
+        monochrome_tools: !colors.is_active(),
         no_snap: !snap.is_active(),
         no_recovery: !recover.is_active(),
     };
@@ -34,12 +38,7 @@ pub fn settings(a: &Rc<App>) {
         error(a, &e);
         return;
     }
-    let ctx = a.window.style_context();
-    if next.opaque {
-        ctx.add_class("solid")
-    } else {
-        ctx.remove_class("solid")
-    }
+    next.apply_appearance(&a.window);
     a.options.borrow_mut().snap = !next.no_snap;
     a.prefs.replace(next);
     refresh(a);

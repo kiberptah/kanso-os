@@ -1,7 +1,7 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-paint
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Native Kanso image editor with editable objects, layers and live filters'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -9,7 +9,7 @@ license=('MIT')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango' 'shared-mime-info')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-paint-src.tar.gz')
-sha256sums=('dbd519b2ea66d457b924b97af5a1521af4d0b3ec716c15d5010d5a2166b7ba5e')
+sha256sums=('099326a062114326e3cdf8e951c7e302ac93b627c08fba3a723002b1453d3c0e')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"

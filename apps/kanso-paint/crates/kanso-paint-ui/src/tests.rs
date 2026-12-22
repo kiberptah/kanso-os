@@ -404,3 +404,70 @@ fn filter_wheel_obeys_fractional_steps() {
     assert_eq!(a.state.borrow().doc.filters[0].amount, 0.5);
     a.window.hide()
 }
+
+// Inspect the painted glyph, since GTK can resolve a symbolic name to a
+// fixed-color fallback even when the style context has the right foreground.
+fn tool_rgb(a: &App, tool: Tool) -> [u8; 3] {
+    let i = TOOLS.iter().position(|t| t.0 == tool).unwrap();
+    let image = find::<gtk::Image>(&a.rail.children()[i]).remove(0);
+    let mut surface = gtk::cairo::ImageSurface::create(
+        gtk::cairo::Format::ARgb32,
+        image.allocated_width(),
+        image.allocated_height(),
+    )
+    .unwrap();
+    image.draw(&gtk::cairo::Context::new(&surface).unwrap());
+    let data = surface.data().unwrap();
+    let ink = data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from_ne_bytes(*p))
+        .max()
+        .unwrap();
+    let [alpha, r, g, b] = ink.to_be_bytes();
+    assert!(alpha > 128, "missing {tool:?} glyph");
+    [r, g, b].map(|v| (u32::from(v) * 255 / u32::from(alpha)) as u8)
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn tool_colors_group_glyphs_and_can_be_disabled() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(64, 64, false), None);
+    drain();
+    for &(tool, ..) in TOOLS {
+        let [r, g, b] = tool_rgb(&a, tool);
+        match tool {
+            Tool::Move | Tool::Select | Tool::Wand | Tool::Crop => assert!(b > g && g > r),
+            Tool::Brush | Tool::Pencil | Tool::Eraser => assert!(r > g && g > b),
+            Tool::Fill | Tool::Gradient | Tool::Picker | Tool::Clone => assert!(g > b && b > r),
+            Tool::Text | Tool::Shape | Tool::Line => assert!(b > r && r > g),
+            Tool::Pan | Tool::Zoom => assert_eq!([r, g, b], [r; 3]),
+        }
+    }
+    set_tool(&a, Tool::Clone);
+    answer("Apply", |top| {
+        let colors = find::<gtk::CheckButton>(top)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Color-code tool icons"))
+            .unwrap();
+        assert!(colors.is_active());
+        colors.set_active(false);
+    });
+    settings(&a);
+    drain();
+    assert!(a.prefs.borrow().monochrome_tools);
+    assert_eq!(a.tabs.borrow()[0].history.cursor, 0);
+    assert_eq!(a.options.borrow().tool, Tool::Clone);
+    assert!(!a.window.style_context().has_class("paint-color-tools"));
+    a.window.hide();
+    let (b, _style2) = workspace(blank(64, 64, false), None);
+    drain();
+    for &(tool, ..) in TOOLS {
+        let [r, g, b] = tool_rgb(&b, tool);
+        assert_eq!([r, g, b], [r; 3]);
+    }
+    b.window.hide()
+}

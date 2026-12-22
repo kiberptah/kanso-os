@@ -95,8 +95,24 @@ use widgets::*;
 #[serde(default)]
 struct Prefs {
     opaque: bool,
+    monochrome_tools: bool,
     no_snap: bool,
     no_recovery: bool,
+}
+impl Prefs {
+    fn apply_appearance(&self, window: &gtk::Window) {
+        let ctx = window.style_context();
+        for (class, enabled) in [
+            ("solid", self.opaque),
+            ("paint-color-tools", !self.monochrome_tools),
+        ] {
+            if enabled {
+                ctx.add_class(class);
+            } else {
+                ctx.remove_class(class);
+            }
+        }
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -193,9 +209,7 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
         .ok()
         .and_then(|b| serde_json::from_slice::<Prefs>(&b).ok())
         .unwrap_or_default();
-    if prefs.opaque {
-        win.style_context().add_class("solid")
-    }
+    prefs.apply_appearance(&win);
     let state = State::new(doc);
     let tab = Tab::new(state.clone(), path);
     let app = Rc::new(App {

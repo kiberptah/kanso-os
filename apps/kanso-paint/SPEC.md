@@ -32,6 +32,8 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
 8. Check non-Latin shortcuts, unchanged typing in an entry, sparse brush
    motion, uniform stroke opacity and interrupted pointer capture. Verify
    the compact document row and the safe default in the close dialog.
+9. Check rendered icon colors in Dark and Light. Turn off tool colors and
+   reopen Paint. Verify monochrome icons, selection and unchanged history.
 
 ## Workspace and editing
 
@@ -43,6 +45,11 @@ to target primary or secondary. Right-drag paints the other color.
 Brush, Clone and Eraser smooth fast turns and stop at the release point.
 Set Smoothing to zero for straight segments between samples. Pencil stays
 pixel-aligned. Each tab remembers its current paint target, zoom and pan.
+
+The left toolbar groups selection and crop in blue, freehand tools in amber,
+fill, gradient, eyedropper and clone in teal, and editable objects in violet.
+Pan and Zoom stay neutral. Spacing and the active tool highlight remain
+visible with **Color-code tool icons** turned off in Paint Settings.
 
 Shortcuts follow Latin layouts such as AZERTY and QWERTZ. With another
 script active, Paint uses the same physical key in a configured Latin

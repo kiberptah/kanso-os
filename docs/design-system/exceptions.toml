@@ -197,7 +197,11 @@ allow = [
 ]
 
 [kanso-paint]
-reason = "Paint needs precise spin controls with direct wheel input over pixel sizes. A normal Kanso entry has no bounded increments."
+reason = "Paint needs bounded pixel steps with direct wheel input. Optional hues distinguish tool families in its single icon column. Selection, focus and actions retain shared styling."
 allow = [
+    "paint.css literal .paint-color-tools .paint-selection image",
+    "paint.css literal .paint-color-tools .paint-drawing image",
+    "paint.css literal .paint-color-tools .paint-color image",
+    "paint.css literal .paint-color-tools .paint-objects image",
     "widgets.rs control SpinButton.field",
 ]

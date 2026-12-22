@@ -1,19 +1,19 @@
 use crate::*;
 
 pub const TOOLS: &[(Tool, char, &str, &str)] = &[
-    (Tool::Move, 'v', "tool-pointer", "Move and transform"),
+    (Tool::Move, 'v', "edit-select", "Move and transform"),
     (Tool::Select, 's', "edit-select-all", "Select region"),
     (Tool::Wand, 'w', "tool-magic", "Magic wand"),
     (Tool::Crop, 'c', "image-crop", "Crop"),
     (Tool::Brush, 'b', "draw-brush", "Brush"),
     (Tool::Pencil, 'p', "tool-pencil", "Pencil"),
-    (Tool::Eraser, 'e', "draw-eraser", "Eraser"),
-    (Tool::Fill, 'f', "color-fill", "Bucket fill"),
+    (Tool::Eraser, 'e', "tool-eraser", "Eraser"),
+    (Tool::Fill, 'f', "tool-paint", "Bucket fill"),
     (Tool::Gradient, 'g', "color-gradient", "Gradient"),
-    (Tool::Picker, 'i', "color-picker", "Eyedropper"),
+    (Tool::Picker, 'i', "color-select", "Eyedropper"),
     (Tool::Clone, 'k', "edit-clone", "Clone stamp"),
-    (Tool::Text, 't', "draw-text", "Text"),
-    (Tool::Shape, 'u', "draw-rectangle", "Shape"),
+    (Tool::Text, 't', "tool-text", "Text"),
+    (Tool::Shape, 'u', "tool-rectangle", "Shape"),
     (Tool::Line, 'l', "tool-line", "Line and arrow"),
     (Tool::Pan, 'h', "object-move", "Pan"),
     (Tool::Zoom, 'z', "zoom", "Zoom"),
@@ -70,9 +70,51 @@ pub fn set_color(a: &Rc<App>, color: Color, secondary: bool) {
     colors::record(a, color);
     commit(a, "Change color");
 }
+
+fn tool_family(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Move | Tool::Select | Tool::Wand | Tool::Crop => "paint-selection",
+        Tool::Brush | Tool::Pencil | Tool::Eraser => "paint-drawing",
+        Tool::Fill | Tool::Gradient | Tool::Picker | Tool::Clone => "paint-color",
+        Tool::Text | Tool::Shape | Tool::Line => "paint-objects",
+        Tool::Pan | Tool::Zoom => "paint-navigation",
+    }
+}
+
+// Papirus only supplies fixed-color artwork for these two tools. Use the
+// image's live foreground and GTK's logical coordinates at every scale.
+fn paint_symbol(tool: Tool, image: &gtk::Widget, cr: &gtk::cairo::Context) -> glib::Propagation {
+    let fg = image.style_context().color(image.state_flags());
+    let (r, g, b, a) = (fg.red(), fg.green(), fg.blue(), fg.alpha());
+    let size = image.allocated_width().min(image.allocated_height()) as f64;
+    cr.translate(
+        (image.allocated_width() as f64 - size) * 0.5,
+        (image.allocated_height() as f64 - size) * 0.5,
+    );
+    cr.scale(size / 16., size / 16.);
+    cr.set_source_rgba(r, g, b, a);
+    if tool == Tool::Gradient {
+        let ramp = gtk::cairo::LinearGradient::new(1., 0., 15., 0.);
+        ramp.add_color_stop_rgba(0., r, g, b, a);
+        ramp.add_color_stop_rgba(1., r, g, b, 0.);
+        cr.rectangle(1.5, 2.5, 13., 11.);
+        cr.set_line_width(1.);
+        let _ = cr.stroke_preserve();
+        let _ = cr.set_source(&ramp);
+    } else {
+        cr.arc(8., 4., 3., 0., std::f64::consts::TAU);
+        cr.rectangle(6.5, 5., 3., 5.);
+        cr.rectangle(2., 9., 12., 3.);
+        cr.rectangle(1., 13., 14., 2.);
+    }
+    let _ = cr.fill();
+    glib::Propagation::Stop
+}
+
 pub fn rebuild(a: &Rc<App>) {
     let tool = a.options.borrow().tool;
     if a.rail.children().is_empty() {
+        let mut previous = None;
         for &(item, key, name, title) in TOOLS {
             let b = icon(
                 a,
@@ -82,9 +124,17 @@ pub fn rebuild(a: &Rc<App>) {
             );
             b.set_valign(gtk::Align::Center);
             b.style_context().add_class("ku-compact");
-            if matches!(item, Tool::Brush | Tool::Text | Tool::Pan) {
+            if matches!(item, Tool::Gradient | Tool::Clone) {
+                if let Some(image) = b.image() {
+                    image.connect_draw(move |w, cr| paint_symbol(item, w, cr));
+                }
+            }
+            let family = tool_family(item);
+            b.style_context().add_class(family);
+            if previous.is_some_and(|prev| prev != family) {
                 b.set_margin_top(6)
             }
+            previous = Some(family);
             a.rail.add(&b);
         }
         a.rail.show_all()

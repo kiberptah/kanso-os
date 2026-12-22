@@ -16,6 +16,12 @@
 }
 .paint-scroll, .paint-scroll viewport {background-color: transparent;}
 .paint-current label {color: @kanso_fg;}
+/* Tint only the tool glyphs. The live foreground lightens them in Dark and
+   deepens them in Light. Navigation keeps the normal foreground. */
+.paint-color-tools .paint-selection image { color: mix(#168aff, @kanso_fg, 0.50); }
+.paint-color-tools .paint-drawing image { color: mix(#ff9500, @kanso_fg, 0.55); }
+.paint-color-tools .paint-color image { color: mix(#00c393, @kanso_fg, 0.55); }
+.paint-color-tools .paint-objects image { color: mix(#a965ff, @kanso_fg, 0.50); }
 .paint-inspector {
   padding: 10px;
 }
