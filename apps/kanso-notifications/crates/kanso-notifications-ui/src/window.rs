@@ -4039,42 +4039,17 @@ fn build_notification_card(
         card.style_context().add_class("clickable");
     }
 
-    // 1. Compact Header Strip: [app icon] [app name] [urgent tag] ... [dot/earlier] [time] [ring?] [↩?] [X]
+    // 1. Compact Header Strip: [app icon] [app name] ... [dot] [badges + time] [ring?] [↩?] [X]
     let header = GtkBox::new(Orientation::Horizontal, 8);
     let app_icon_img = build_app_icon_image(state_rc, &rec.app_icon, 16);
 
-    let app_label = Label::new(Some(&rec.display_app_name));
-    app_label.set_halign(Align::Start);
-    app_label.set_xalign(0.0);
+    let app_label = ui::label(&rec.display_app_name, "kanso-body-medium ku-muted");
     app_label.set_ellipsize(EllipsizeMode::End);
-    if !is_toast {
-        app_label.set_max_width_chars(1);
-        app_label.set_hexpand(true);
-        app_label.set_halign(Align::Fill);
-    } else {
-        app_label.set_max_width_chars(24);
-    }
-    app_label.style_context().add_class("kanso-caption-strong");
-    app_label.style_context().add_class("ku-muted");
+    // Let the name use the space left by the age, badges and controls on every surface.
+    app_label.set_max_width_chars(1);
 
     header.pack_start(&app_icon_img, false, false, 0);
-    header.pack_start(&app_label, !is_toast, !is_toast, 0);
-
-    if !is_archive && rec.hints.urgency == Urgency::Critical {
-        let urgent_box = GtkBox::new(Orientation::Horizontal, 4);
-        urgent_box.set_valign(Align::Center);
-        urgent_box
-            .style_context()
-            .add_class("kanso-notif-urgent-tag");
-        let urgent_icon = Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
-        urgent_icon.set_pixel_size(12);
-        urgent_icon.set_valign(Align::Center);
-        let urgent_tag = Label::new(Some("Urgent"));
-        urgent_tag.style_context().add_class("kanso-micro-strong");
-        urgent_box.pack_start(&urgent_icon, false, false, 0);
-        urgent_box.pack_start(&urgent_tag, false, false, 0);
-        header.pack_start(&urgent_box, false, false, 0);
-    }
+    header.pack_start(&app_label, true, true, 0);
 
     let close_tip: &'static str = match surface {
         CardSurface::Toast => "Hide banner to Notifications",
@@ -4130,10 +4105,40 @@ fn build_notification_card(
     } else {
         format_relative_time(rec.updated_epoch_ms, now_epoch_ms())
     };
-    let time_label = Label::new(Some(&time_str));
-    time_label.style_context().add_class("kanso-micro");
-    time_label.style_context().add_class("ku-muted");
-    header.pack_end(&time_label, false, false, 0);
+    let time_label = ui::label(&time_str, "kanso-body ku-muted");
+    let urgent = !is_archive && rec.hints.urgency == Urgency::Critical;
+    let earlier = is_restored_active && !is_new_this_open;
+    if urgent || earlier {
+        // Use the height of the close button instead of squeezing the name between badges.
+        let metadata = GtkBox::new(Orientation::Vertical, 0);
+        metadata.set_valign(Align::Center);
+        let badges = GtkBox::new(Orientation::Horizontal, 8);
+        badges.set_halign(Align::End);
+        if urgent {
+            let urgent_box = GtkBox::new(Orientation::Horizontal, 4);
+            urgent_box.set_valign(Align::Center);
+            urgent_box
+                .style_context()
+                .add_class("kanso-notif-urgent-tag");
+            let urgent_icon =
+                Image::from_icon_name(Some("dialog-warning-symbolic"), IconSize::Menu);
+            urgent_icon.set_pixel_size(12);
+            urgent_icon.set_valign(Align::Center);
+            urgent_box.add(&urgent_icon);
+            urgent_box.add(&ui::label("Urgent", "kanso-micro-strong"));
+            badges.add(&urgent_box);
+        }
+
+        if earlier {
+            badges.add(&ui::label("Earlier", "kanso-caption ku-muted"));
+        }
+        time_label.set_halign(Align::End);
+        metadata.add(&badges);
+        metadata.add(&time_label);
+        header.pack_end(&metadata, false, false, 0);
+    } else {
+        header.pack_end(&time_label, false, false, 0);
+    }
     let time_tracker = (!is_toast).then_some((rec.updated_epoch_ms, time_label));
 
     if is_new_this_open {
@@ -4142,11 +4147,6 @@ fn build_notification_card(
         dot.set_valign(Align::Center);
         dot.style_context().add_class("kanso-notif-unread-dot");
         header.pack_end(&dot, false, false, 0);
-    } else if is_restored_active {
-        let earlier = Label::new(Some("Earlier ·"));
-        earlier.style_context().add_class("kanso-micro");
-        earlier.style_context().add_class("ku-muted");
-        header.pack_end(&earlier, false, false, 0);
     }
 
     card.pack_start(&header, false, false, 0);
@@ -7214,6 +7214,60 @@ mod tests {
         host.hide();
     }
 
+    fn verify_card_header_layout(state: &Rc<RefCell<DaemonState>>, id: u32) {
+        // Long names yield to a full age and the controls, even at the narrowest widths.
+        const FEED_INSETS: i32 = 2 + 16 + 14; // Frame, scrolling feed padding and scrollbar.
+        let mut record = state.borrow().store.get(id).unwrap().clone();
+        record.display_app_name = "A very long application name ".repeat(4);
+        record.updated_epoch_ms = now_epoch_ms() - 90_000_000; // Yesterday
+        record.hints.image = None;
+        record.actions.clear();
+        let grouped_width = 320 - FEED_INSETS - GROUP_CHILD_INDENT_PX;
+        for (surface, width, urgent) in [
+            (CardSurface::Toast, 280, false),
+            (CardSurface::ActiveCenter, grouped_width, false),
+            (CardSurface::ActiveCenter, grouped_width, true),
+            (CardSurface::ArchiveCenter, 320 - FEED_INSETS, false),
+        ] {
+            let mut record = record.clone();
+            if urgent {
+                record.hints.urgency = Urgency::Critical;
+                record.id = u32::MAX; // Outside the current session's unread set.
+                record.restored_from_disk = true;
+            }
+            let built = build_notification_card(
+                state,
+                &record,
+                surface,
+                surface == CardSurface::ActiveCenter,
+            );
+            let header = built.card.children()[0]
+                .clone()
+                .downcast::<GtkBox>()
+                .unwrap();
+            built.event_box.remove(&built.card);
+            let host = gtk::OffscreenWindow::new();
+            host.set_default_size(width, -1);
+            host.add(&built.card);
+            host.show_all();
+            host.check_resize();
+            assert_eq!(built.card.allocated_width(), width);
+            let app = header
+                .children()
+                .into_iter()
+                .find_map(|child| child.downcast::<Label>().ok())
+                .unwrap();
+            assert!(app.style_context().has_class("kanso-body-medium"));
+            assert!(app.layout().unwrap().is_ellipsized());
+            assert!(app.allocated_width() > app.preferred_width().0);
+            if let Some((_, age)) = built.time_tracker {
+                assert!(age.style_context().has_class("kanso-body"));
+                assert!(age.allocated_width() >= age.preferred_width().1);
+            }
+            host.hide();
+        }
+    }
+
     fn verify_center_shared_controls_keyboard_escape_recovery_and_reduced_motion() {
         use gtk::gdk;
         use gtk::gdk::keys::constants as keys;
@@ -7242,6 +7296,12 @@ mod tests {
         fs::create_dir_all(&temp_dir.0).unwrap();
 
         let paths = KansoNotificationPaths::new(Some(temp_dir.0.clone()));
+        // Use the isolated runner's palette with the disposable notification history.
+        let theme = KansoNotificationPaths::new(None).theme_state();
+        if theme.exists() {
+            fs::create_dir_all(paths.kanso_dir()).unwrap();
+            fs::copy(theme, paths.theme_state()).unwrap();
+        }
         let state = build_daemon_state(paths);
 
         let flush = || {
@@ -7366,6 +7426,8 @@ mod tests {
             preview_png_path.to_string_lossy().into_owned(),
         ));
         let extra_id = handle_incoming_notification(&state, extra_incoming);
+
+        verify_card_header_layout(&state, extra_id);
 
         // Add external screen-share inhibitor so Resume banner shows.
         state
