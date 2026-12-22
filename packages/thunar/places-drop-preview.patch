@@ -1,0 +1,237 @@
+--- a/thunar/thunar-shortcuts-view.c
++++ b/thunar/thunar-shortcuts-view.c
+@@ -232,6 +232,11 @@
+   guint               pressed_eject_button : 1;
+   ThunarShortcutGroup pressed_header_group;
+ 
++  GtkTreePath *preview_path;
++  gchar *preview_text;
++  gboolean preview_insert;
++  gboolean preview_after;
++
+   /* drop site support */
+   guint  drop_data_ready : 1; /* whether the drop data was received already */
+   guint  drop_occurred : 1;
+@@ -287,6 +292,125 @@
+ 
+ 
+ 
++/* Draw the preview in the bin window. Keep the model and hit testing
++ * stationary so opening the gap cannot change the pending operation. */
++static gboolean
++thunar_shortcuts_view_draw (GtkWidget *widget,
++                            cairo_t   *cr)
++{
++  ThunarShortcutsView *view = THUNAR_SHORTCUTS_VIEW (widget);
++  GtkWidgetClass *parent = GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class);
++  GtkTreeView *tree = GTK_TREE_VIEW (widget);
++  GdkWindow *bin = gtk_tree_view_get_bin_window (tree);
++  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  GdkRectangle row;
++  GdkRGBA accent, ink;
++  PangoLayout *layout;
++  gint width, height, y, h, tw, th, left;
++  gboolean result;
++  cairo_pattern_t *rows = NULL;
++
++  if (view->preview_text == NULL || !gtk_cairo_should_draw_window (cr, bin))
++    return parent->draw (widget, cr);
++
++  gtk_tree_view_get_background_area (tree, view->preview_path, NULL, &row);
++  if (row.height <= 0)
++    return parent->draw (widget, cr);
++
++  width = gdk_window_get_width (bin);
++  height = gdk_window_get_height (bin);
++  gtk_style_context_get_color (style, GTK_STATE_FLAG_NORMAL, &ink);
++  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent)
++      && !gtk_style_context_lookup_color (style, "theme_selected_bg_color", &accent))
++    accent = ink;
++
++  cairo_save (cr);
++  if (view->preview_insert)
++    cairo_push_group (cr);
++  result = parent->draw (widget, cr);
++  if (view->preview_insert)
++    rows = cairo_pop_group (cr);
++  gtk_cairo_transform_to_window (cr, widget, bin);
++
++  h = row.height;
++  if (view->preview_insert)
++    {
++      gint split = row.y + (view->preview_after ? h : 0);
++      gint up = CLAMP (MAX (h / 6, split + h - height), 0, h);
++      y = split - up;
++
++      /* Move the two halves of GTK's own rendering apart. */
++      for (gint i = 0; i < 2; ++i)
++        {
++          cairo_save (cr);
++          cairo_rectangle (cr, 0, i ? y + h : 0, width, i ? height - y - h : y);
++          cairo_clip (cr);
++          cairo_translate (cr, 0, i ? h - up : -up);
++          cairo_set_source (cr, rows);
++          cairo_paint (cr);
++          cairo_restore (cr);
++        }
++      cairo_pattern_destroy (rows);
++    }
++  else
++    y = row.y;
++
++  cairo_rectangle (cr, 0, 0, width, height);
++  cairo_clip (cr);
++  cairo_set_source_rgba (cr, accent.red, accent.green, accent.blue,
++                         view->preview_insert ? 0.18 : 0.40);
++  cairo_set_line_width (cr, MAX (1, h - 2));
++  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
++  cairo_move_to (cr, h / 2.0 + 3, y + h / 2.0);
++  cairo_line_to (cr, width - h / 2.0 - 3, y + h / 2.0);
++  cairo_stroke (cr);
++
++  layout = gtk_widget_create_pango_layout (widget, view->preview_text);
++  pango_layout_set_single_paragraph_mode (layout, TRUE);
++  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
++  left = view->preview_insert ? MIN (72, width / 2) : 12;
++  pango_layout_set_width (layout, MAX (1, width - left - 12) * PANGO_SCALE);
++  pango_layout_get_pixel_size (layout, &tw, &th);
++  if (view->preview_insert)
++    {
++      GdkPixbuf *icon = gtk_icon_theme_load_icon (gtk_icon_theme_get_for_screen (gtk_widget_get_screen (widget)),
++                                                  "folder", 18, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
++      if (icon != NULL)
++        {
++          gdk_cairo_set_source_pixbuf (cr, icon, left - 25, y + (h - 18) / 2);
++          cairo_paint_with_alpha (cr, 0.7);
++          g_object_unref (icon);
++        }
++      ink.alpha *= 0.75;
++    }
++  else
++    {
++      /* An immediate, non-interactive tooltip cannot steal the drag. */
++      gint bubble = MIN (width - 8, tw + 20);
++      gint top = y - h + (h - th - 8) / 2;
++      if (top < 0)
++        top += 2 * h;
++      h = th + 8;
++      y = MAX (0, top);
++      left = (width - tw) / 2;
++      gdk_cairo_set_source_rgba (cr, &accent);
++      cairo_set_line_width (cr, h);
++      cairo_move_to (cr, (width - bubble + h) / 2.0, y + h / 2.0);
++      cairo_line_to (cr, (width + bubble - h) / 2.0, y + h / 2.0);
++      cairo_stroke (cr);
++      if (!gtk_style_context_lookup_color (style, "kanso_accent_fg", &ink))
++        gtk_style_context_get_color (style, GTK_STATE_FLAG_SELECTED, &ink);
++    }
++  gdk_cairo_set_source_rgba (cr, &ink);
++  cairo_move_to (cr, left, y + (h - th) / 2);
++  pango_cairo_show_layout (cr, layout);
++  g_object_unref (layout);
++  cairo_restore (cr);
++  return result;
++}
++
++
++
+ static void
+ thunar_shortcuts_view_class_init (ThunarShortcutsViewClass *klass)
+ {
+@@ -303,6 +427,7 @@
+   gtkwidget_class->button_press_event = thunar_shortcuts_view_button_press_event;
+   gtkwidget_class->button_release_event = thunar_shortcuts_view_button_release_event;
+   gtkwidget_class->key_release_event = thunar_shortcuts_view_key_release_event;
++  gtkwidget_class->draw = thunar_shortcuts_view_draw;
+   gtkwidget_class->drag_begin = thunar_shortcuts_view_drag_begin;
+   gtkwidget_class->drag_data_received = thunar_shortcuts_view_drag_data_received;
+   gtkwidget_class->drag_drop = thunar_shortcuts_view_drag_drop;
+@@ -507,6 +632,9 @@
+   /* release our reference on the model */
+   g_object_unref (view->model);
+ 
++  g_clear_pointer (&view->preview_path, gtk_tree_path_free);
++  g_clear_pointer (&view->preview_text, g_free);
++
+   /* release drop path list (if drag_leave wasn't called) */
+   thunar_g_list_free_full (view->drop_file_list);
+ 
+@@ -976,7 +1104,8 @@
+     }
+   else
+     {
+-      gdk_drag_status (context, 0, timestamp);
++      /* Show feedback even if the pointer has stopped moving. */
++      thunar_shortcuts_view_drag_motion (widget, context, x, y, timestamp);
+     }
+ }
+ 
+@@ -1162,8 +1291,8 @@
+         }
+       else
+         {
+-          /* compute the drop position */
+-          thunar_shortcuts_view_compute_drop_actions (view, context, x, y, &path, &action, &position);
++          if (view->drop_file_list != NULL)
++            thunar_shortcuts_view_compute_drop_actions (view, context, x, y, &path, &action, &position);
+         }
+     }
+   else if (target == gdk_atom_intern_static_string ("GTK_TREE_MODEL_ROW"))
+@@ -1193,8 +1322,45 @@
+       return FALSE;
+     }
+ 
+-  /* check if we have a drop path */
+-  if (G_LIKELY (path != NULL))
++  if (target == gdk_atom_intern_static_string ("text/uri-list"))
++    {
++      g_clear_pointer (&view->preview_path, gtk_tree_path_free);
++      g_clear_pointer (&view->preview_text, g_free);
++      if (path != NULL && action != 0 && view->drop_file_list != NULL)
++        {
++          view->preview_path = path;
++          view->preview_after = position == GTK_TREE_VIEW_DROP_AFTER;
++          view->preview_insert = view->preview_after || position == GTK_TREE_VIEW_DROP_BEFORE;
++          if (view->preview_insert)
++            {
++              gchar *name = g_file_get_basename (view->drop_file_list->data);
++              gchar *label = name != NULL ? g_filename_display_name (name) : g_strdup (_("Folder"));
++              guint count = g_list_length (view->drop_file_list);
++              view->preview_text = count > 1 ? g_strdup_printf ("%s +%u", label, count - 1) : g_strdup (label);
++              g_free (label);
++              g_free (name);
++            }
++          else
++            {
++              GtkTreeIter iter;
++              model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++              if (gtk_tree_model_get_iter (model, &iter, path))
++                {
++                  gchar *name;
++                  gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_NAME, &name, -1);
++                  view->preview_text = g_strdup_printf (action == GDK_ACTION_MOVE ? _("Move to %s")
++                                                        : action == GDK_ACTION_COPY ? _("Copy to %s")
++                                                        : action == GDK_ACTION_LINK ? _("Link in %s")
++                                                        : _("Choose action for %s"), name);
++                  g_free (name);
++                }
++            }
++        }
++      else
++        g_clear_pointer (&path, gtk_tree_path_free);
++      gtk_widget_queue_draw (widget);
++    }
++  else if (G_LIKELY (path != NULL))
+     {
+       /* highlight the appropriate row */
+       gtk_tree_view_set_drag_dest_row (GTK_TREE_VIEW (view), path, position);
+@@ -1224,6 +1390,9 @@
+   /* reset the "drop-file" of the icon renderer */
+   g_object_set (G_OBJECT (view->icon_renderer), "drop-file", NULL, NULL);
+ 
++  g_clear_pointer (&view->preview_path, gtk_tree_path_free);
++  g_clear_pointer (&view->preview_text, g_free);
++
+   /* reset the "drop data ready" status and free the URI list */
+   if (G_LIKELY (view->drop_data_ready))
+     {

@@ -170,7 +170,7 @@
 #     follow the launcher’s thumb drag and cursor behavior.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.80
+pkgrel=1.81
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -252,6 +252,7 @@ source=(
   'launch-feedback.patch'
   'add-to-launcher.patch'
   'scrollbar-drag.patch'
+  'places-drop-preview.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -306,6 +307,7 @@ sha256sums=(
   '6dda0d27499405eeca80ea3ebaf3a1c5a1a0a70fe5e24f3ae4347278b86137d9'
   '89fa2d0449e96364f38349c3bce15e4b07f00f47423ddb4b6861cafcf3d2a78f'
   'f0d5d73d7846b6c6c55468b1e673b8d748c8e0564a283f779c471280db3936ab'
+  'cdc1637fb52970ecf8cdebbec618c9c16ad8f5a0459573703b1e888a341c1ac4'
 )
 
 prepare() {
@@ -353,6 +355,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/launch-feedback.patch"
   patch -Np1 -i "${srcdir}/add-to-launcher.patch"
   patch -Np1 -i "${srcdir}/scrollbar-drag.patch"
+  patch -Np1 -i "${srcdir}/places-drop-preview.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

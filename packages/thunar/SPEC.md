@@ -278,6 +278,12 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   after a missed button release.
   Keep Exo's drag handlers synchronized and flush
   pending selection updates before collecting the dragged files.
+* **Places drop preview:** Drag a folder between shortcuts. Rows separate
+  around a translucent folder and name at the insertion point. Release to
+  add a shortcut without moving the folder. Over a valid destination, the
+  row takes the system accent and an immediate tooltip names the action
+  and destination. Check Desktop, Trash, copy modifiers and cancellation.
+  The preview must disappear on leave and must never change hit testing.
 * **Sidebar Recent and collapsible categories:** The shortcuts sidebar
   displays categories in order **Places** -> **Recent** -> **Devices**
   -> **Network** using colored Papirus icons by default

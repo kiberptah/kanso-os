@@ -381,6 +381,15 @@ def main():
     click_menu_item(right_click_cell(win, "Notes"), "Remove Shortcut")
     wait_for("Notes removed", lambda: "Notes" not in places_rows(win))
 
+    # The ghost leaves the source intact. A center drop moves it instead.
+    assert (home / "Notes").is_dir()
+    notes_cell = wait_for("Notes in view", lambda: find_view_cell(win, "Notes"))
+    desktop_cell = wait_for("Desktop target", lambda: find_sidebar_cell(win, "Desktop"))
+    drag_points(*cell_point(win, notes_cell, 0.5), *cell_point(win, desktop_cell, 0.5))
+    wait_for("Notes moved into Desktop", lambda: (home / "Desktop/Notes").is_dir())
+    assert not (home / "Notes").exists()
+    assert places_rows(win) == expected_initial, places_rows(win)
+
     # 4. Drag-and-drop reorder across default places and user bookmarks
     drag_sidebar_row(win, "Downloads", "Computer", 0.2)
     wait_for("Downloads at top", lambda: places_rows(win)[0] == "Downloads")
