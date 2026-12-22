@@ -1,0 +1,1 @@
+Polish Paint’s tool strip, tabs, inspector and dialogs for narrow windows and larger text. Align shortcut hints, preserve multi-selection in layer menus and keep control navigation from moving artwork.

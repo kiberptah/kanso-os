@@ -70,3 +70,34 @@ fn cyrillic_commands_tools_and_typing() {
     assert_eq!(entry.text(), "и");
     a.window.hide()
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn focused_controls_keep_canvas_keys() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(24, 24, false), None);
+    a.state.borrow_mut().selected = vec![0];
+    set_tool(&a, Tool::Move);
+    let original = a.state.borrow().doc.clone();
+    let button = a.rail.children()[0].clone();
+    button.grab_focus();
+    press(&a, k::Right, 114, Mods::empty());
+    assert_eq!(original, a.state.borrow().doc);
+    assert_eq!(a.tabs.borrow()[0].history.cursor, 0);
+    let hex = crate::tests::find::<gtk::Entry>(a.colors.upcast_ref()).remove(0);
+    hex.grab_focus();
+    let color = hex.text();
+    hex.set_text("#ff1122");
+    press(&a, k::Escape, 9, Mods::empty());
+    assert_eq!(hex.text(), color);
+    hex.grab_focus();
+    hex.set_text("not a hex color");
+    press(&a, k::Return, 36, Mods::empty());
+    assert!(hex.is_focus() && hex.style_context().has_class("error"));
+    hex.set_text("#00ff00");
+    press(&a, k::Return, 36, Mods::empty());
+    assert_eq!(a.options.borrow().color, [0, 255, 0, 255]);
+    assert!(a.canvas.is_focus());
+    a.window.hide()
+}

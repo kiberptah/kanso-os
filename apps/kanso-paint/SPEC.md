@@ -41,12 +41,21 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
     Verify that each opens the Layers toolbar menu for that target. Check
     keyboard navigation and Escape. Open the palette actions from Color and
     run a command. Close the brush settings with Escape, then use Ctrl+K
-    to enter a query and run the first match.
+    to enter a query and run the first available match. Check that Down
+    focuses a result, Escape clears a query and an empty search can close.
+11. At 10 and 15 pt in both themes, exercise all 16 tools at 800 px and
+    full width. Check for clipped labels, overlapping controls and sidebar
+    width changes. Open enough long filenames to overflow the tab strip.
+    Switch in both directions and check the active tab and unsaved mark.
+    Long paths wrap in dialogs and can scroll without hiding the buttons.
+12. With Move active and an object selected, use arrow keys on controls.
+    Verify the artwork stays still. Check Enter and Escape in the color
+    field, including invalid input and a return to canvas focus.
 
 ## Workspace and editing
 
 The left tool column stays one icon wide. The top strip changes with the
-tool. Brush hardness and smoothing are under More. Scroll on the Size field
+tool and wraps related controls together when space is tight. Brush hardness and smoothing are under More. Scroll on the Size field
 to step by one pixel, or hold Ctrl for five. Precision trackpad deltas
 accumulate. Brackets also adjust the current brush size. Click a color slot
 to target primary or secondary. Right-drag paints the other color.
@@ -87,7 +96,8 @@ active keyboard layout.
 Layers contain ordered paint buffers, text and shapes. Select an item directly
 with Move. Shift-click adds objects. Group members move together and remain
 individually accessible from Layers. Drag rows to reorder or transfer items.
-Select a layer heading for layer operations. The eye and lock work independently.
+Select a layer heading for layer operations. A context menu on a selected
+object keeps the rest of the selection. The eye and lock work independently.
 Use Edit text or double-click a label to reopen its editor. Paint on top of a
 shape to create a pixel item. Erase works on pixels. Use Rasterize a copy to
 retain a hidden editable source. Cropping changes the frame and preserves

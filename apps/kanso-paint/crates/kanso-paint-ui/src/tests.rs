@@ -1,7 +1,7 @@
 use super::*;
 use gdk::{keys::constants as keys, ModifierType as Mods};
 use glib::translate::ToGlibPtr;
-fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Vec<T> {
+pub(super) fn find<T: IsA<gtk::Widget>>(w: &gtk::Widget) -> Vec<T> {
     let mut out = Vec::new();
     if let Ok(child) = w.clone().downcast::<T>() {
         out.push(child)
@@ -122,7 +122,35 @@ fn command_menus_and_search() {
         .downcast::<gtk::Entry>()
         .unwrap();
     assert!(search.ancestor(gtk::Popover::static_type()).is_some());
+    let panel = search.ancestor(gtk::Popover::static_type()).unwrap();
+    settle_layout();
+    let mut end = None;
+    for b in find::<gtk::Button>(&panel) {
+        let labels = find::<gtk::Label>(b.upcast_ref());
+        if let [label, shortcut] = labels.as_slice() {
+            let left = label.allocation();
+            let right = shortcut.allocation();
+            assert!(left.x() + left.width() < right.x());
+            assert_eq!(left.y(), right.y());
+            assert_eq!(
+                *end.get_or_insert(right.x() + right.width()),
+                right.x() + right.width()
+            );
+        }
+    }
+    assert!(end.is_some());
+    search.set_text("no such command");
+    drain();
+    assert!(find::<gtk::Label>(&panel)
+        .iter()
+        .any(|l| l.is_visible() && l.text().starts_with("No matching commands")));
+    press(keys::Escape, Mods::empty());
+    assert!(search.text().is_empty());
+    assert!(panel.is_mapped());
     search.set_text("New layer");
+    press(keys::Down, Mods::empty());
+    assert!(a.window.focused_widget().unwrap().is::<gtk::Button>());
+    search.grab_focus();
     search.emit_activate();
     assert_eq!(a.state.borrow().doc.layers.len(), 3);
     a.window.hide()
@@ -549,4 +577,130 @@ fn tool_colors_group_glyphs_and_can_be_disabled() {
         assert_eq!([r, g, b], [r; 3]);
     }
     b.window.hide()
+}
+
+fn settle_layout() {
+    // Allow GTK to finish the resize queued by changing the tool or pane.
+    for _ in 0..5 {
+        drain();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    drain();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn tool_and_dialog_layout() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(24, 24, false), None);
+    settle_layout();
+    let overlay = a.window.child().unwrap();
+    let wide = overlay.allocated_width();
+    for width in [800, wide] {
+        overlay.set_margin_end((wide - width).max(0));
+        for &(tool, ..) in TOOLS {
+            set_tool(&a, tool);
+            settle_layout();
+            let bar = &a.controls;
+            assert!(
+                bar.allocated_width() + bar.margin_start() + bar.margin_end()
+                    <= a.canvas.allocated_width(),
+                "{tool:?} at {width}"
+            );
+            let boxes: Vec<_> = bar.children().iter().map(|w| w.allocation()).collect();
+            for (i, item) in boxes.iter().enumerate() {
+                assert!(item.y() + item.height() <= bar.allocated_height());
+                for other in &boxes[..i] {
+                    assert!(item.intersect(other).is_none(), "{tool:?} at {width}");
+                }
+            }
+            for label in find::<gtk::Label>(bar.upcast_ref()) {
+                assert!(
+                    !label.layout().unwrap().is_ellipsized(),
+                    "{tool:?} {:?}",
+                    label.text()
+                );
+                assert!(
+                    label.layout().unwrap().pixel_size().0 <= label.allocated_width() + 1,
+                    "{tool:?} {:?}",
+                    label.text()
+                );
+            }
+        }
+    }
+    let width = a.sidebar.allocated_width();
+    for &kind in filters::Kind::ALL {
+        a.state.borrow_mut().layer_mut().filters = vec![filters::Filter::new(kind)];
+        sidebar::show(&a, 1);
+        settle_layout();
+        assert_eq!(width, a.sidebar.allocated_width(), "{kind:?}");
+    }
+    for i in [1, 2, 0] {
+        sidebar::show(&a, i);
+        settle_layout();
+        assert_eq!(width, a.sidebar.allocated_width());
+    }
+    answer("Cancel", |top| {
+        settle_layout();
+        let view = &find::<gtk::TextView>(top)[0];
+        assert!(view.left_margin() >= 12 && view.top_margin() >= 8);
+        assert_eq!(view.left_margin(), view.right_margin());
+        assert_eq!(view.wrap_mode(), gtk::WrapMode::WordChar);
+        assert!(top.allocated_width() <= 800 && top.allocated_height() <= 560);
+    });
+    edit_text(&a, 0., 0., 200., false);
+    answer("OK", |top| {
+        settle_layout();
+        assert!(top.allocated_width() <= 800 && top.allocated_height() <= 560);
+        let label = find::<gtk::Label>(top)
+            .into_iter()
+            .find(|l| l.text().contains("long_filename"))
+            .unwrap();
+        assert!(label.layout().unwrap().line_count() > 1);
+        assert!(!label.layout().unwrap().is_ellipsized());
+    });
+    error(&a, &"long_filename".repeat(140));
+    a.window.hide();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn long_tabs_reveal_active_document_and_keep_the_dirty_marker() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(24, 24, false), None);
+    for n in 0..9 {
+        add(
+            &a,
+            blank(24, 24, false),
+            Some(format!("{}-{n}.kpaint", "very_long_name".repeat(8)).into()),
+            true,
+        );
+    }
+    for index in [9, 0, 8, 1] {
+        switch(&a, index);
+        settle_layout();
+        let tab = &a.heading.children()[index];
+        let bounds = tab.allocation();
+        let view = tab
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .unwrap()
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap();
+        let adj = view.hadjustment();
+        assert!(
+            bounds.x() as f64 >= adj.value()
+                && (bounds.x() + bounds.width()) as f64 <= adj.value() + adj.page_size(),
+            "tab {index} {bounds:?}, scroll {} page {}",
+            adj.value(),
+            adj.page_size()
+        );
+        if index != 0 {
+            let label = find::<gtk::Label>(tab).remove(0);
+            assert!(label.text().ends_with('•'));
+            assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Middle);
+        }
+    }
+    a.window.hide()
 }

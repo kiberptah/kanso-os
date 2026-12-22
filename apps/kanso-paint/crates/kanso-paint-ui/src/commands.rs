@@ -9,10 +9,12 @@ pub fn settings(a: &Rc<App>) {
     let body = ku::column(12);
     let opaque = ku::checkbox("Opaque panels");
     opaque.set_active(a.prefs.borrow().opaque);
-    body.add(&opaque);
-    body.add(&ku::supporting(
-        "Turn off the acrylic background in Paint. The canvas always uses a solid backing.",
-    ));
+    let material = ku::column(3);
+    material.add(&opaque);
+    let help = ku::supporting("Disable acrylic around the canvas.");
+    help.set_margin_start(30);
+    material.add(&help);
+    body.add(&material);
     let colors = ku::checkbox("Color-code tool icons");
     colors.set_active(!a.prefs.borrow().monochrome_tools);
     body.add(&colors);
@@ -44,21 +46,53 @@ pub fn settings(a: &Rc<App>) {
     refresh(a);
 }
 /// In-window panels with interactive fields (command search and brush settings).
-pub fn show_panel(anchor: &impl IsA<gtk::Widget>, panel: &gtk::Box) {
+pub fn show_panel(anchor: &impl IsA<gtk::Widget>, panel: &gtk::Box) -> gtk::Popover {
     let pop = gtk::Popover::new(Some(anchor));
     pop.add(panel);
     // The closed signal can precede the end of the dismissal animation.
     // Let GTK release the keyboard grab before detaching the panel.
     pop.connect_hide(|p| p.set_relative_to(gtk::Widget::NONE));
     pop.show_all();
-    pop.popup()
+    pop.popup();
+    pop
 }
-fn search_result(a: &Rc<App>, title: &str, f: fn(&Rc<App>)) -> gtk::Button {
-    let b = ku::button(title, Action::Quiet);
-    b.set_halign(gtk::Align::Fill);
-    if let Some(l) = b.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
-        l.set_xalign(0.)
+#[derive(Clone, Copy)]
+pub struct Command {
+    name: &'static str,
+    shortcut: &'static str,
+    run: fn(&Rc<App>),
+    pub enabled: fn(&App) -> bool,
+}
+pub const fn command(name: &'static str, shortcut: &'static str, run: fn(&Rc<App>)) -> Command {
+    Command {
+        name,
+        shortcut,
+        run,
+        enabled: |_| true,
     }
+}
+impl Command {
+    pub const fn when(mut self, enabled: fn(&App) -> bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+    fn row(self) -> gtk::Box {
+        let line = row(24);
+        line.pack_start(&ku::body(self.name), true, true, 0);
+        if !self.shortcut.is_empty() {
+            line.add(&ku::label(self.shortcut, "kanso-body ku-muted"));
+        }
+        line
+    }
+}
+
+fn search_result(a: &Rc<App>, command: Command) -> gtk::Button {
+    let b = ku::action_button(gtk::Button::new(), Action::Quiet);
+    b.add(&command.row());
+    if let Some(access) = b.accessible() {
+        access.set_name(command.name);
+    }
+    b.set_sensitive((command.enabled)(a));
     let weak = Rc::downgrade(a);
     b.connect_clicked(move |b| {
         if let Some(pop) = b
@@ -68,64 +102,79 @@ fn search_result(a: &Rc<App>, title: &str, f: fn(&Rc<App>)) -> gtk::Button {
             pop.popdown()
         }
         if let Some(a) = weak.upgrade() {
-            f(&a)
+            (command.run)(&a)
         }
     });
     b
 }
-pub type Command = (&'static str, fn(&Rc<App>));
 
 pub fn append_commands(a: &Rc<App>, menu: &gtk::Menu, actions: &[Command]) {
-    for &(label, action) in actions {
+    for &cmd in actions {
         let app = Rc::downgrade(a);
-        ku::append_command(menu, label, move || {
+        let run = move || {
             if let Some(a) = app.upgrade() {
-                action(&a);
+                (cmd.run)(&a);
             }
-        });
+        };
+        if !cmd.shortcut.is_empty() {
+            let item = gtk::MenuItem::new();
+            if let Some(access) = item.accessible() {
+                access.set_name(cmd.name);
+            }
+            item.add(&cmd.row());
+            item.connect_activate(move |_| run());
+            menu.append(&item);
+            item.show_all();
+        } else {
+            ku::append_command(menu, cmd.name, run);
+        }
     }
 }
 
 const COMMANDS: &[Command] = &[
-    ("New image    Ctrl+N", new_image),
-    ("Open…    Ctrl+O", open),
-    ("Save    Ctrl+S", |a| {
+    command("New image", "Ctrl+N", new_image),
+    command("Open…", "Ctrl+O", open),
+    command("Save", "Ctrl+S", |a| {
         save(a, false);
     }),
-    ("Save as…    Ctrl+Shift+S", |a| {
+    command("Save as…", "Ctrl+Shift+S", |a| {
         save(a, true);
     }),
-    ("Export…    Ctrl+Shift+E", export),
-    ("Import as layer…", import),
-    ("Close image    Ctrl+W", close),
-    ("Undo    Ctrl+Z", |a| undo(a, -1)),
-    ("Redo    Ctrl+Shift+Z  /  Ctrl+Y", |a| undo(a, 1)),
-    ("History    F6", |a| sidebar::show(a, 2)),
-    ("Cut    Ctrl+X", |a| copy(a, false, true)),
-    ("Copy    Ctrl+C", |a| copy(a, false, false)),
-    ("Copy flattened    Ctrl+Shift+C", |a| copy(a, true, false)),
-    ("Paste    Ctrl+V", |a| paste(a, false)),
-    ("Paste into new image    Ctrl+Alt+V", |a| paste(a, true)),
-    ("Select all    Ctrl+A", select_all),
-    ("Deselect    Ctrl+D", deselect),
-    ("Invert selection    Ctrl+I", invert),
-    ("Delete selection    Delete", delete),
-    ("Transform    Ctrl+T", canvas::begin_transform),
-    ("Crop to selection    Ctrl+Shift+X", canvas::apply_crop),
-    ("Resize image…    Ctrl+R", |a| dimensions(a, false, true)),
-    ("Canvas size…    Ctrl+Shift+R", |a| {
+    command("Export…", "Ctrl+Shift+E", export),
+    command("Import as layer…", "", import),
+    command("Close image", "Ctrl+W", close),
+    command("Undo", "Ctrl+Z", |a| undo(a, -1)).when(|a| a.undo.is_sensitive()),
+    command("Redo", "Ctrl+Shift+Z  /  Ctrl+Y", |a| undo(a, 1)).when(|a| a.redo.is_sensitive()),
+    command("History", "F6", |a| sidebar::show(a, 2)),
+    command("Cut", "Ctrl+X", |a| copy(a, false, true)),
+    command("Copy", "Ctrl+C", |a| copy(a, false, false)),
+    command("Copy flattened", "Ctrl+Shift+C", |a| copy(a, true, false)),
+    command("Paste", "Ctrl+V", |a| paste(a, false)),
+    command("Paste into new image", "Ctrl+Alt+V", |a| paste(a, true)),
+    command("Select all", "Ctrl+A", select_all),
+    command("Deselect", "Ctrl+D", deselect),
+    command("Invert selection", "Ctrl+I", invert),
+    command("Delete selection", "Delete", delete),
+    command("Transform", "Ctrl+T", canvas::begin_transform),
+    command("Crop to selection", "Ctrl+Shift+X", canvas::apply_crop)
+        .when(|a| a.state.borrow().selection.is_some()),
+    command("Resize image…", "Ctrl+R", |a| dimensions(a, false, true)),
+    command("Canvas size…", "Ctrl+Shift+R", |a| {
         dimensions(a, false, false)
     }),
-    ("Rotate image clockwise", |a| rotate_image(a, true)),
-    ("Rotate image counterclockwise", |a| rotate_image(a, false)),
-    ("New layer    Ctrl+Shift+N", sidebar::new_layer),
-    ("Duplicate    Ctrl+J", sidebar::duplicate),
-    ("Filters    F8", |a| sidebar::show(a, 1)),
-    ("Flatten image", flatten),
-    ("Fit image    Ctrl+0", canvas::fit),
-    ("Actual size    Ctrl+1", |a| canvas::zoom(a, 0.)),
-    ("Toggle sidebar    F9", toggle_side),
-    ("Paint Settings", settings),
+    command("Rotate image clockwise", "", |a| rotate_image(a, true)),
+    command("Rotate image counterclockwise", "", |a| {
+        rotate_image(a, false)
+    }),
+    command("New layer", "Ctrl+Shift+N", sidebar::new_layer),
+    command("Duplicate", "Ctrl+J", sidebar::duplicate),
+    command("Layers", "F7", |a| sidebar::show(a, 0)),
+    command("Filters", "F8", |a| sidebar::show(a, 1)),
+    command("Flatten image", "", flatten),
+    command("Fit image", "Ctrl+0", canvas::fit),
+    command("Actual size", "Ctrl+1", |a| canvas::zoom(a, 0.)),
+    command("Toggle sidebar", "F9", toggle_side),
+    command("Paint Settings", "", settings),
 ];
 pub fn menu(a: &Rc<App>) {
     let panel = ku::column(6);
@@ -134,38 +183,69 @@ pub fn menu(a: &Rc<App>) {
     entry.set_placeholder_text(Some("Find a command…"));
     panel.add(&entry);
     let list = ku::column(2);
-    for &(name, f) in COMMANDS.iter().chain(sidebar::LAYER_CMDS) {
-        list.add(&search_result(a, name, f))
+    let mut results = Vec::new();
+    for &cmd in COMMANDS.iter().chain(sidebar::LAYER_CMDS) {
+        let button = search_result(a, cmd);
+        list.add(&button);
+        results.push((
+            format!("{} {}", cmd.name, cmd.shortcut).to_lowercase(),
+            button,
+        ));
     }
+    let empty = ku::supporting("No matching commands. Try another search.");
+    empty.set_margin_start(12);
+    empty.set_margin_top(8);
+    empty.set_no_show_all(true);
+    list.add(&empty);
+    list.show_all();
     let scroll = scroll(&list, false);
     scroll.set_min_content_height(370);
-    scroll.set_min_content_width(360);
+    // Keep the entry, result labels and shortcut column still while filtering.
+    scroll.set_width_request((list.preferred_width().1 + 14).max(360));
     panel.add(&scroll);
-    let items = list.clone();
+    let adjustment = scroll.vadjustment();
     entry.connect_changed(move |w| {
-        let query = w.text().to_lowercase();
-        for child in items.children() {
-            if let Some(button) = child.downcast_ref::<gtk::Button>() {
-                button.set_visible(
-                    button
-                        .label()
-                        .is_some_and(|s| s.to_lowercase().contains(&query)),
-                )
-            }
+        let query = w.text().trim().to_lowercase();
+        let mut found = false;
+        for (name, button) in &results {
+            let matches = query.split_whitespace().all(|term| name.contains(term));
+            button.set_visible(matches);
+            found |= matches;
         }
+        empty.set_visible(!found);
+        adjustment.set_value(0.);
+    });
+    let first = move || {
+        list.children()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.is_visible() && b.is_sensitive())
+    };
+    let select = first.clone();
+    entry.connect_key_press_event(move |_, e| {
+        if e.keyval() == k::Down {
+            if let Some(b) = select() {
+                b.grab_focus()
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
     });
     entry.connect_activate(move |_| {
-        if let Some(b) = list
-            .children()
-            .iter()
-            .find(|c| c.is_visible())
-            .and_then(|c| c.downcast_ref::<gtk::Button>())
-        {
+        if let Some(b) = first() {
             b.emit_clicked()
         }
     });
-    show_panel(&a.bar.children()[0], &panel);
+    let pop = show_panel(&a.bar.children()[0], &panel);
     entry.grab_focus();
+    pop.connect_key_press_event(move |_, e| {
+        if e.keyval() == k::Escape && !entry.text().is_empty() {
+            entry.set_text("");
+            entry.grab_focus();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
 }
 fn import(a: &Rc<App>) {
     let Some(path) = choose(a, "Import as layer", None) else {
@@ -435,6 +515,13 @@ pub fn connect_keys(a: &Rc<App>) {
         {
             return glib::Propagation::Proceed;
         }
+        let focus = w.focused_widget();
+        if focus
+            .as_ref()
+            .is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some())
+        {
+            return glib::Propagation::Proceed;
+        }
         if mods.contains(Mods::CONTROL_MASK) && matches!(key, k::s | k::o | k::n | k::w) {
             if let Some(spin) = w
                 .focused_widget()
@@ -444,13 +531,38 @@ pub fn connect_keys(a: &Rc<App>) {
             }
             return dispatch(&app, key, mods).into();
         }
-        if w.focused_widget()
-            .is_some_and(|f| f.is::<gtk::Entry>() || f.is::<gtk::TextView>())
-        {
-            if matches!(key, k::Escape | k::Return | k::KP_Enter) {
-                app.canvas.grab_focus()
+        if let Some(f) = focus.filter(|f| f != &app.canvas) {
+            if let Some(spin) = f.downcast_ref::<gtk::SpinButton>() {
+                match key {
+                    k::Escape => {
+                        spin.set_text(&format!("{:.*}", spin.digits() as usize, spin.value()))
+                    }
+                    k::Return | k::KP_Enter => spin.update(),
+                    _ => return glib::Propagation::Proceed,
+                }
+                app.canvas.grab_focus();
+                return glib::Propagation::Stop;
             }
-            return glib::Propagation::Proceed;
+            if f.is::<gtk::Entry>() || f.is::<gtk::TextView>() {
+                return glib::Propagation::Proceed;
+            }
+            // Keep native activation, navigation and editing with the focused
+            // control. Space and the arrow keys also have canvas bindings.
+            if matches!(
+                key,
+                k::space
+                    | k::Return
+                    | k::KP_Enter
+                    | k::Left
+                    | k::Right
+                    | k::Up
+                    | k::Down
+                    | k::Delete
+                    | k::BackSpace
+                    | k::Escape
+            ) {
+                return glib::Propagation::Proceed;
+            }
         }
         dispatch(&app, key, mods).into()
     });

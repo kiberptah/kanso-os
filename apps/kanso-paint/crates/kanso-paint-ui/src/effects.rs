@@ -254,7 +254,7 @@ impl Parameter {
     }
     fn bounds(self, f: &Filter) -> (&'static str, f64, f64, f64, f64) {
         match self {
-            Self::Strength => ("Strength %", 0., 100., 1., f.strength * 100.),
+            Self::Strength => ("Strength (%)", 0., 100., 1., f.strength * 100.),
             Self::Amount => {
                 let (lo, hi) = f.kind.range();
                 let label = match f.kind {

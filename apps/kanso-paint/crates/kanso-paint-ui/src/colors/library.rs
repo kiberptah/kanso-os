@@ -220,24 +220,24 @@ fn edit_active(a: &Rc<App>) {
 
 fn options(a: &Rc<App>) -> gtk::MenuButton {
     let actions: &[Command] = &[
-        ("RGB values…", |a| picker::precise(a, false)),
-        ("HSV values…", |a| picker::precise(a, true)),
-        ("New palette…", |a| {
+        command("RGB values…", "", |a| picker::precise(a, false)),
+        command("HSV values…", "", |a| picker::precise(a, true)),
+        command("New palette…", "", |a| {
             add_palette(a, Palette::new("New palette", []))
         }),
-        ("Save a copy…", |a| {
+        command("Save a copy…", "", |a| {
             let mut p = current(a);
             p.name.push_str(" copy");
             add_palette(a, p)
         }),
-        ("Rename palette…", rename),
-        ("Remove palette…", remove),
-        ("Edit swatch…", edit_active),
-        ("From image…", extract),
-        ("Import…", import),
-        ("Export…", export),
-        ("Undo palette edit", |a| history(a, true)),
-        ("Redo palette edit", |a| history(a, false)),
+        command("Rename palette…", "", rename),
+        command("Remove palette…", "", remove),
+        command("Edit swatch…", "", edit_active),
+        command("From image…", "", extract),
+        command("Import…", "", import),
+        command("Export…", "", export),
+        command("Undo palette edit", "", |a| history(a, true)),
+        command("Redo palette edit", "", |a| history(a, false)),
     ];
     let menu = ku::context_menu();
     append_commands(a, &menu, actions);

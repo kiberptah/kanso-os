@@ -22,6 +22,9 @@
 .paint-color-tools .paint-drawing image { color: mix(#ff9500, @kanso_fg, 0.55); }
 .paint-color-tools .paint-color image { color: mix(#00c393, @kanso_fg, 0.55); }
 .paint-color-tools .paint-objects image { color: mix(#a965ff, @kanso_fg, 0.50); }
+.paint-tools flowboxchild {
+  padding: 0;
+}
 .paint-inspector {
   padding: 10px;
 }
@@ -40,4 +43,10 @@ paned.paint-workspace > separator:selected {
   background-size: 2px 36px;
   background-position: center;
   background-repeat: no-repeat;
+}
+
+.paint-text, .paint-text text {
+  background-color: @kanso_bg_recessed;
+  color: @kanso_fg;
+  border-radius: 10px;
 }

@@ -197,13 +197,32 @@ pub fn build(a: &Rc<App>) {
     hide.set_tooltip_text(Some("Collapse or expand the color picker"));
     let slots = [slot(a, false), slot(a, true)];
     let entry = ku::entry();
-    entry.set_width_chars(8);
+    entry.set_width_chars(10);
     entry.set_max_width_chars(10);
     entry.set_tooltip_text(Some("Hex color · #RRGGBB or #RRGGBBAA"));
     if let Some(access) = entry.accessible() {
         access.set_name("Hex color")
     }
     let app = Rc::downgrade(a);
+    entry.connect_changed(|w| {
+        let ctx = w.style_context();
+        if parse_hex(&w.text()).is_some() {
+            ctx.remove_class("error");
+        }
+    });
+    entry.connect_key_press_event({
+        let app = Rc::downgrade(a);
+        move |w, e| {
+            if e.keyval() == gdk::keys::constants::Escape {
+                if let Some(a) = app.upgrade() {
+                    w.set_text(&hex(active(&a)));
+                    a.canvas.grab_focus();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }
+    });
     entry.connect_activate(move |w| {
         if let Some(a) = app.upgrade() {
             if let Some(c) = parse_hex(&w.text()) {
@@ -211,6 +230,7 @@ pub fn build(a: &Rc<App>) {
                 select(&a, c);
                 a.canvas.grab_focus()
             } else {
+                w.style_context().add_class("error");
                 w.select_region(0, -1);
                 a.status.set_text("Enter RGB or RGBA as hex digits")
             }

@@ -43,13 +43,16 @@ fn history(a: &Rc<App>) {
     ));
     for (i, step) in h.entries.iter().enumerate().rev() {
         let b = button(a, "", Action::Quiet, move |a| jump(a, i));
-        let line = row(10);
+        let line = row(8);
         let mut parts = format!("{:02}", i + 1);
         if i == h.cursor {
             parts = "✓".into()
         }
-        line.add(&ku::label(&parts, "kanso-caption"));
-        line.add(&short(&step.name, 21));
+        let number = ku::label(&parts, "kanso-caption");
+        number.set_width_chars(3);
+        number.set_xalign(0.5);
+        line.add(&number);
+        line.pack_start(&short(&step.name, 21), true, true, 0);
         b.add(&line);
         if i > h.cursor {
             line.set_opacity(0.55)
@@ -198,18 +201,41 @@ pub fn merge(a: &Rc<App>) {
     }
 }
 pub const LAYER_CMDS: &[Command] = &[
-    ("Rename…", rename),
-    ("Group objects    Ctrl+G", |a| {
+    command("Rename…", "", rename),
+    command("Group objects", "Ctrl+G", |a| {
         edit(a, "Group", |s| s.group(false))
+    })
+    .when(|a| {
+        let s = a.state.borrow();
+        s.selected.len() > 1 && s.target_unlocked()
     }),
-    ("Ungroup    Ctrl+Shift+G", |a| {
+    command("Ungroup", "Ctrl+Shift+G", |a| {
         edit(a, "Ungroup", |s| s.group(true))
+    })
+    .when(|a| {
+        let s = a.state.borrow();
+        s.target_unlocked()
+            && s.selected
+                .iter()
+                .any(|i| s.layer().objects[*i].group.is_some())
     }),
-    ("Edit text…", |a| edit_text(a, 0., 0., 0., true)),
-    ("Rasterize a copy", |a| rasterize_target(a, true)),
-    ("Rasterize", |a| rasterize_target(a, false)),
-    ("Merge down", merge),
-    ("Move to new layer", |a| {
+    command("Edit text…", "", |a| edit_text(a, 0., 0., 0., true)).when(|a| {
+        let s = a.state.borrow();
+        s.selected.len() == 1
+            && s.target_unlocked()
+            && s.object()
+                .is_some_and(|o| matches!(o.kind, Content::Text { .. }))
+    }),
+    command("Rasterize a copy", "", |a| rasterize_target(a, true)).when(can_rasterize),
+    command("Rasterize", "", |a| rasterize_target(a, false)).when(can_rasterize),
+    command("Merge down", "", merge).when(|a| {
+        let s = a.state.borrow();
+        s.layer > 0
+            && s.doc.layers[s.layer - 1..=s.layer]
+                .iter()
+                .all(|l| l.visible && !l.locked && !l.objects.iter().any(|o| o.locked))
+    }),
+    command("Move to new layer", "", |a| {
         edit(a, "Move to new layer", |s| {
             if !s.selected.is_empty() && s.target_unlocked() {
                 let items = s.selection_objects();
@@ -218,11 +244,53 @@ pub const LAYER_CMDS: &[Command] = &[
                 s.layer_mut().objects = items
             }
         })
+    })
+    .when(|a| {
+        let s = a.state.borrow();
+        !s.selected.is_empty() && s.target_unlocked()
     }),
 ];
+fn can_rasterize(a: &App) -> bool {
+    let s = a.state.borrow();
+    s.target_unlocked() && (!s.selected.is_empty() || !s.layer().objects.iter().any(|o| o.locked))
+}
+
 fn layers(a: &Rc<App>) {
     let state = a.state.borrow();
+    for (item, cmd) in a.layer_menu.children().iter().zip(LAYER_CMDS) {
+        item.set_sensitive((cmd.enabled)(a));
+    }
     let layer = state.layer();
+    let can_order = |delta| {
+        if state.selected.is_empty() {
+            !layer.locked
+                && state
+                    .layer
+                    .checked_add_signed(delta)
+                    .is_some_and(|i| i < state.doc.layers.len())
+        } else {
+            state.target_unlocked()
+                && state.selected.iter().any(|i| {
+                    i.checked_add_signed(delta)
+                        .is_some_and(|j| j < layer.objects.len() && !state.selected.contains(&j))
+                })
+        }
+    };
+    let can_remove = if state.selected.is_empty() {
+        !layer.locked && !layer.objects.iter().any(|o| o.locked)
+    } else {
+        state.target_unlocked()
+    };
+    let enabled = [
+        true,
+        state.selected.is_empty() || state.target_unlocked(),
+        can_order(1),
+        can_order(-1),
+        can_remove,
+    ];
+    for (button, enabled) in a.layer_actions.children().iter().zip(enabled) {
+        button.set_sensitive(enabled);
+    }
     let line = row(6);
     let name = choice(
         a,
@@ -251,10 +319,12 @@ fn layers(a: &Rc<App>) {
     line.add(&ku::body("%"));
     line.set_sensitive(!layer.locked);
     a.side.add(&line);
-    if !state.doc.filters.is_empty() {
+    let count = state.doc.filters.len();
+    if count > 0 {
+        let unit = if count == 1 { "filter" } else { "filters" };
         a.side.add(&button(
             a,
-            &format!("Whole image · {} filters", state.doc.filters.len()),
+            &format!("Whole image · {count} {unit}"),
             Action::Quiet,
             |a| {
                 a.global.set(true);
@@ -317,12 +387,13 @@ fn row_menu(
         return false;
     };
     // Shift in Shift+F10 is part of the shortcut, not a range selection.
-    select(
-        a,
-        li,
-        index,
-        press.map_or_else(gdk::ModifierType::empty, |e| e.state()),
-    );
+    let keep_selection = {
+        let s = a.state.borrow();
+        s.layer == li && index.is_some_and(|i| s.selected.contains(&i))
+    };
+    if !keep_selection {
+        select(a, li, index, gdk::ModifierType::empty());
+    }
     a.layer_menu.popup_at_rect(
         &window,
         &gdk::Rectangle::new(x, y, 1, 1),
@@ -390,7 +461,7 @@ fn item(
             },
         ));
     }
-    let label = short(name, 12);
+    let label = short(name, 24);
     if index.is_none() {
         label.style_context().add_class("kanso-body-medium")
     }

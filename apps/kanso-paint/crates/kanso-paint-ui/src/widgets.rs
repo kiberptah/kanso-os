@@ -2,7 +2,7 @@ use crate::*;
 pub fn row(gap: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, gap)
 }
-pub fn clear(b: &gtk::Box) {
+pub fn clear(b: &impl IsA<gtk::Container>) {
     for child in b.children() {
         b.remove(&child)
     }
@@ -97,6 +97,7 @@ pub fn toggle(
 pub fn short(text: &str, width: i32) -> gtk::Label {
     let l = ku::body(text);
     l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    l.set_single_line_mode(true);
     l.set_max_width_chars(width);
     l.set_tooltip_text(Some(text));
     l
@@ -125,6 +126,9 @@ pub fn modal(
     let cancel_default =
         matches!(confirm.1, Action::Destructive) || matches!(other, Some((_, Action::Destructive)));
     let result = Rc::new(Cell::new(0));
+    if confirm.0 == "OK" && other.is_none() {
+        cancel.set_no_show_all(true);
+    }
     buttons.add(&cancel);
     if let Some((text, role)) = other {
         let alt = ku::button(text, role);
@@ -143,25 +147,26 @@ pub fn modal(
     let main = glib::MainLoop::new(None, false);
     let quit = main.clone();
     content.connect_destroy(move |_| quit.quit());
+    fn first_input(widget: &gtk::Widget) -> Option<gtk::Widget> {
+        if widget.is::<gtk::TextView>()
+            || widget.is::<gtk::Entry>()
+            || widget.is::<gtk::CheckButton>()
+        {
+            return Some(widget.clone());
+        }
+        widget
+            .downcast_ref::<gtk::Container>()?
+            .children()
+            .iter()
+            .find_map(first_input)
+    }
     let focus = if cancel_default {
         cancel.clone().upcast()
     } else {
-        body.children()
-            .into_iter()
-            .find(|w| w.can_focus())
-            .unwrap_or_else(|| ok.clone().upcast())
+        first_input(body.upcast_ref()).unwrap_or_else(|| ok.clone().upcast())
     };
     // Use a persistent header action as opener. The initiating canvas or
     // transient menu item may already be gone by the time this closes.
-    let focus = body
-        .children()
-        .iter()
-        .find_map(|w| {
-            w.downcast_ref::<gtk::ScrolledWindow>()
-                .and_then(|v| v.child())
-        })
-        .filter(|w| w.is::<gtk::TextView>())
-        .unwrap_or(focus);
     ku::dialog::present(
         &a.undo,
         title,
@@ -183,7 +188,14 @@ pub fn question(
     alt: Option<(&str, Action)>,
 ) -> u8 {
     let body = ku::column(8);
-    body.add(&ku::supporting(text));
+    let message = ku::supporting(text);
+    message.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    message.set_max_width_chars(44);
+    let view = scroll(&message, false);
+    view.set_propagate_natural_width(true);
+    view.set_propagate_natural_height(true);
+    view.set_max_content_height(240);
+    body.add(&view);
     modal(a, title, &body, confirm, alt)
 }
 pub fn error(a: &Rc<App>, message: &str) {
@@ -205,7 +217,16 @@ pub fn number(label: &str, v: f64, min: f64, max: f64) -> gtk::SpinButton {
     field.style_context().add_class("ku-entry");
     field.set_numeric(true);
     field.set_value(v);
-    field.set_width_chars(4);
+    let digits = min
+        .floor()
+        .to_string()
+        .len()
+        .max(max.ceil().to_string().len()) as i32;
+    field.set_width_chars(digits.max(4));
+    field.connect_digits_notify(move |field| {
+        let decimals = field.digits() as i32;
+        field.set_width_chars((digits + decimals + i32::from(decimals != 0)).max(4));
+    });
     if let Some(access) = field.accessible() {
         access.set_name(label)
     }
@@ -239,11 +260,11 @@ pub fn field(
     max: f64,
     f: impl Fn(&Rc<App>, f64) + 'static,
 ) -> gtk::Box {
-    let line = row(4);
-    line.add(&ku::body(label));
     let input = number(label, value, min, max);
     let a = a.clone();
     input.connect_value_changed(move |w| f(&a, w.value()));
+    let line = row(8);
+    line.pack_start(&ku::body(label), true, true, 0);
     line.add(&input);
     line
 }

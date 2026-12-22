@@ -212,9 +212,9 @@ pub(super) fn precise(a: &Rc<App>, use_hsv: bool) {
     };
     let channels = if use_hsv {
         [
-            ("Hue °", 360.),
-            ("Saturation %", 100.),
-            ("Value %", 100.),
+            ("Hue (°)", 360.),
+            ("Saturation (%)", 100.),
+            ("Value (%)", 100.),
             ("Alpha", 255.),
         ]
     } else {

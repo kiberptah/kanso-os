@@ -111,6 +111,33 @@ fn paint_symbol(tool: Tool, image: &gtk::Widget, cr: &gtk::cairo::Context) -> gl
     glib::Propagation::Stop
 }
 
+// Keep related controls together. A FlowBox sizes each column according to
+// its widest child, including controls on subsequent rows.
+pub fn fit_strip(bar: &gtk::FlowBox, available: i32) {
+    let widths: Vec<_> = bar
+        .children()
+        .iter()
+        .map(|w| w.preferred_width().1)
+        .collect();
+    let columns = (1..=widths.len())
+        .rev()
+        .find(|&n| {
+            let cells = (0..n)
+                .map(|i| widths.iter().skip(i).step_by(n).max().unwrap())
+                .sum::<i32>();
+            cells
+                + (n as i32 - 1) * bar.column_spacing() as i32
+                + bar.margin_start()
+                + bar.margin_end()
+                <= available
+        })
+        .unwrap_or(1) as u32;
+    if columns != bar.min_children_per_line() || columns != bar.max_children_per_line() {
+        bar.set_min_children_per_line(columns);
+        bar.set_max_children_per_line(columns);
+    }
+}
+
 pub fn rebuild(a: &Rc<App>) {
     let tool = a.options.borrow().tool;
     if a.rail.children().is_empty() {
@@ -164,7 +191,9 @@ pub fn rebuild(a: &Rc<App>) {
     }
     let opts = a.options.borrow().clone();
     let title = TOOLS.iter().find(|e| e.0 == tool).unwrap().3;
-    bar.add(&ku::label(title, "kanso-body-medium"));
+    let heading = ku::label(title, "kanso-body-medium");
+    heading.set_height_request(38);
+    bar.add(&heading);
     let size = || {
         bar.add(&field(a, "Size (px)", opts.size, 1., 2048., |a, v| {
             a.options.borrow_mut().size = v
@@ -188,20 +217,24 @@ pub fn rebuild(a: &Rc<App>) {
             size();
             bar.add(&field(
                 a,
-                "Opacity %",
+                "Opacity (%)",
                 opts.opacity * 100.,
                 1.,
                 100.,
                 |a, v| a.options.borrow_mut().opacity = v / 100.,
             ));
             if tool != Tool::Pencil {
-                let advanced = button(a, "More…", Action::Secondary, |a| {
+                let advanced = ku::button("More…", Action::Secondary);
+                let weak = Rc::downgrade(a);
+                advanced.connect_clicked(move |button| {
+                    let Some(a) = weak.upgrade() else { return };
+                    let a = &a;
                     let opts = a.options.borrow().clone();
-                    let extra = ku::column(10);
+                    let extra = ku::column(ku::GAP);
                     extra.set_border_width(12);
                     extra.add(&field(
                         a,
-                        "Hardness %",
+                        "Hardness (%)",
                         opts.hardness * 100.,
                         0.,
                         100.,
@@ -209,13 +242,13 @@ pub fn rebuild(a: &Rc<App>) {
                     ));
                     extra.add(&field(
                         a,
-                        "Smoothing %",
+                        "Smoothing (%)",
                         opts.smoothing * 100.,
                         0.,
                         100.,
                         |a, v| a.options.borrow_mut().smoothing = v / 100.,
                     ));
-                    show_panel(&a.controls, &extra);
+                    show_panel(button, &extra);
                 });
                 bar.add(&advanced);
             }
@@ -250,7 +283,7 @@ pub fn rebuild(a: &Rc<App>) {
                         o.stroke = i != 0
                     },
                 ));
-                bar.add(&field(a, "Radius", opts.radius, 0., 4096., |a, v| {
+                bar.add(&field(a, "Radius (px)", opts.radius, 0., 4096., |a, v| {
                     a.options.borrow_mut().radius = v
                 }));
             } else {
@@ -310,7 +343,7 @@ pub fn rebuild(a: &Rc<App>) {
             ));
             bar.add(&button(a, "Cancel", Action::Quiet, deselect));
         }
-        Tool::Text => bar.add(&ku::body("Click to type or drag a text box")),
+        Tool::Text => bar.add(&ku::body("Click or drag a box")),
         Tool::Move => object_bar(a),
         Tool::Zoom | Tool::Pan => {
             bar.add(&button(a, "Fit", Action::Secondary, canvas::fit));
@@ -320,9 +353,19 @@ pub fn rebuild(a: &Rc<App>) {
         }
     }
     for child in bar.children() {
-        child.set_valign(gtk::Align::Center)
+        child.set_can_focus(false);
+        // Allow stacked number fields to align their right edges.
+        let field = child
+            .downcast_ref::<gtk::FlowBoxChild>()
+            .and_then(|c| c.child())
+            .is_some_and(|w| w.is::<gtk::Box>() && !w.style_context().has_class("ku-toggle"));
+        if !field {
+            child.set_halign(gtk::Align::Start);
+        }
+        child.set_valign(gtk::Align::Center);
     }
     bar.show_all();
+    fit_strip(bar, a.canvas.allocated_width().max(270));
     a.status.set_text(match tool {
         Tool::Move => "Shift-click to select several  ·  Ctrl-drag to copy",
         Tool::Clone => "Ctrl-click to sample, then drag to clone",
@@ -414,11 +457,18 @@ fn object_bar(a: &Rc<App>) {
                 }
             }));
             if *shape == Shape::Rectangle {
-                bar.add(&object_field(a, "Radius", *radius, 0., 4096., |o, v| {
-                    if let Content::Shape { radius, .. } = &mut o.kind {
-                        *radius = v
-                    }
-                }))
+                bar.add(&object_field(
+                    a,
+                    "Radius (px)",
+                    *radius,
+                    0.,
+                    4096.,
+                    |o, v| {
+                        if let Content::Shape { radius, .. } = &mut o.kind {
+                            *radius = v
+                        }
+                    },
+                ))
             }
         }
         _ => (),
@@ -472,21 +522,23 @@ fn transform(a: &Rc<App>) {
         return;
     };
     let body = ku::column(8);
+    let sizes = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
     let fields = [
         ("X", o.x, -65536.),
         ("Y", o.y, -65536.),
         ("Width", o.w, 1.),
         ("Height", o.h, 1.),
-        ("Angle °", o.angle, -360.),
+        ("Angle (°)", o.angle, -360.),
     ]
     .map(|(label, v, min)| {
         let n = number(
             label,
             v,
             min,
-            if label == "Angle °" { 360. } else { 65536. },
+            if label == "Angle (°)" { 360. } else { 65536. },
         );
         n.set_digits(2);
+        sizes.add_widget(&n);
         body.add(&ku::setting(label, &n));
         n
     });
@@ -549,15 +601,30 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
     else {
         return;
     };
-    let body = ku::column(10);
-    let view = gtk::TextView::new();
+    let body = ku::column(ku::GAP);
+    let view = ku::styled(gtk::TextView::new(), "ku-editor kanso-body");
+    view.set_left_margin(12);
+    view.set_right_margin(12);
+    view.set_top_margin(8);
+    view.set_bottom_margin(8);
+    if let Some(access) = view.accessible() {
+        access.set_name("Text");
+    }
+    view.style_context().add_class("paint-text");
     view.set_wrap_mode(gtk::WrapMode::WordChar);
     view.set_size_request(400, 110);
     let buf = view.buffer().unwrap();
     buf.set_text(text);
     buf.select_range(&buf.end_iter(), &buf.start_iter());
     let text_scroll = scroll(&view, false);
-    text_scroll.set_min_content_height(120);
+    // Fit whole lines at the live UI text size, including the top inset.
+    let scroll = text_scroll.downgrade();
+    view.connect_style_updated(move |view| {
+        if let Some(scroll) = scroll.upgrade() {
+            let line = view.create_pango_layout(Some("Ag")).pixel_size().1;
+            scroll.set_min_content_height(8 + 6 * line);
+        }
+    });
     body.add(&text_scroll);
     view.connect_map(|v| v.grab_focus());
     let fontlist = view
@@ -572,7 +639,8 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
     family.set_width(220);
     let px = number("Font size (px)", *size, 1., 4096.);
     let line = row(8);
-    line.add(&family.button);
+    family.button.set_halign(gtk::Align::Fill);
+    line.pack_start(&family.button, true, true, 0);
     line.add(&ku::body("Size (px)"));
     line.add(&px);
     body.add(&line);
@@ -582,7 +650,7 @@ pub fn edit_text(a: &Rc<App>, x: f64, y: f64, width: f64, existing: bool) {
     let line = row(8);
     line.add(b.widget());
     line.add(it.widget());
-    line.add(alignment.widget());
+    line.pack_start(alignment.widget(), true, true, 0);
     body.add(&line);
     let wrap = ku::checkbox("Wrap at box width");
     wrap.set_active(wrapped.unwrap_or_else(|| {

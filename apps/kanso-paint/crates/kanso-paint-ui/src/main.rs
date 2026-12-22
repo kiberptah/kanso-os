@@ -55,7 +55,7 @@ struct App {
     status: gtk::Label,
     window: gtk::Window,
     bar: gtk::Box,
-    controls: gtk::Box,
+    controls: gtk::FlowBox,
     rail: gtk::Box,
     side: gtk::Box,
     layer_actions: gtk::Box,
@@ -229,7 +229,7 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
         canvas: gtk::DrawingArea::new(),
         bar: row(6),
         heading: row(4),
-        controls: row(8),
+        controls: gtk::FlowBox::new(),
         rail: ku::column(1),
         sidebar: ku::column(8),
         colors: ku::column(6),
@@ -285,17 +285,7 @@ fn compose(a: &Rc<App>) {
     }
     a.bar.set_valign(gtk::Align::Center);
     let tabs = scroll(&a.heading, true);
-    let heading = a.heading.clone();
-    tabs.hadjustment().connect_changed(move |adj| {
-        if let Some(group) = heading
-            .children()
-            .into_iter()
-            .find(|w| w.style_context().has_class("paint-current"))
-        {
-            let bounds = group.allocation();
-            adj.clamp_page(bounds.x().into(), (bounds.x() + bounds.width()).into());
-        }
-    });
+
     a.bar.pack_start(&tabs, true, true, 0);
     a.bar.add(&button(a, "Save", Action::Secondary, |a| {
         save(a, false);
@@ -328,18 +318,52 @@ fn compose(a: &Rc<App>) {
     a.rail.set_halign(gtk::Align::Center);
     a.rail.set_border_width(3);
     let center = ku::column(8);
-    let top = scroll(&a.controls, true);
-    top.style_context().add_class("paint-panel");
-    center.add(&top);
-    a.controls.set_border_width(4);
+    let top = &a.controls;
+    top.set_selection_mode(gtk::SelectionMode::None);
+    top.set_min_children_per_line(1);
+    top.set_column_spacing(12);
+    top.set_margin_start(12);
+    top.set_margin_end(12);
+    top.set_margin_top(4);
+    top.set_margin_bottom(4);
+    top.set_row_spacing(4);
+    top.set_halign(gtk::Align::Start);
+    top.style_context().add_class("paint-tools");
+    let strip = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    ku::style_scroll(&strip);
+    strip.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+    strip.style_context().add_class("paint-panel");
+    strip.style_context().add_class("paint-scroll");
+    strip.add(top);
+    let controls = top.clone();
+    strip.connect_size_allocate(move |_, bounds| controls::fit_strip(&controls, bounds.width()));
+    center.add(&strip);
     a.canvas.set_size_request(270, 220);
     a.canvas.set_can_focus(true);
     center.pack_start(&a.canvas, true, true, 0);
     let foot = row(4);
+    let info = row(16);
+    foot.pack_start(&info, true, true, 0);
+    info.set_valign(gtk::Align::Center);
+    info.connect_size_allocate(|info, bounds| {
+        let em = info.create_pango_layout(Some("0")).pixel_size().0;
+        let stacked = bounds.width() < 48 * em;
+        let direction = if stacked {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        if info.orientation() != direction {
+            info.set_orientation(direction);
+            info.set_spacing(if stacked { 0 } else { 16 });
+        }
+    });
     for l in [&a.status, &a.notify] {
         l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        l.set_width_chars(8);
-        foot.pack_start(l, true, true, 0)
+        l.set_width_chars(4);
+        l.set_single_line_mode(true);
+        l.connect_label_notify(|l| l.set_tooltip_text(Some(&l.text())));
+        info.pack_start(l, true, true, 0)
     }
     foot.add(&icon(a, "zoom-out-symbolic", "Zoom out", |a| {
         canvas::zoom(a, 0.8)
@@ -370,7 +394,11 @@ fn compose(a: &Rc<App>) {
     split.pack1(&center, true, false);
     split.pack2(&a.sidebar, false, false);
     work.pack_start(&split, true, true, 0);
-    a.sidebar.set_size_request(290, -1);
+    // Leave room for both the blend row and filter controls in every pane.
+    a.sidebar.connect_style_updated(|sidebar| {
+        let em = sidebar.create_pango_layout(Some("M")).pixel_size().0;
+        sidebar.set_width_request((200 + 9 * em).max(304));
+    });
     panel(&a.colors);
     a.sidebar.add(&a.colors);
     colors::build(a);

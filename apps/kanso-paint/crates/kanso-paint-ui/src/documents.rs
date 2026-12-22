@@ -69,7 +69,9 @@ pub fn titles(a: &Rc<App>) {
     for (i, t) in tabs.iter().enumerate() {
         let group = row(0);
         let btn = button(a, "", Action::Quiet, move |a| switch(a, i));
-        btn.add(&short(&t.title(), 20));
+        let name = short(&t.title(), 20);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        btn.add(&name);
         group.add(&btn);
         group.add(&icon(
             a,
@@ -84,7 +86,17 @@ pub fn titles(a: &Rc<App>) {
             w.style_context().add_class("ku-compact");
         }
         if index == i && tabs.len() > 1 {
-            select_class(&group, true)
+            select_class(&group, true);
+            // Switching between equal-width tabs need not change the adjustment.
+            group.connect_size_allocate(|group, bounds| {
+                if let Some(view) = group
+                    .ancestor(gtk::ScrolledWindow::static_type())
+                    .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+                {
+                    view.hadjustment()
+                        .clamp_page(bounds.x().into(), (bounds.x() + bounds.width()).into());
+                }
+            });
         }
         a.heading.add(&group)
     }
