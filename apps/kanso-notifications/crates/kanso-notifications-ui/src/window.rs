@@ -3958,6 +3958,50 @@ enum CardSurface {
     ArchiveCenter,
 }
 
+fn pack_card_metadata(header: &GtkBox, app: Label, badges: GtkBox, age: Label, earlier: bool) {
+    // Start with the smaller minimum width so even a narrow grouped card can fit.
+    let metadata = GtkBox::new(Orientation::Vertical, 0);
+    metadata.set_valign(Align::Center);
+    metadata.add(&badges);
+    let separator = earlier.then(|| {
+        let dot = ui::label("·", "kanso-body ku-muted");
+        dot.set_no_show_all(true);
+        metadata.add(&dot);
+        dot
+    });
+    age.set_halign(Align::End);
+    metadata.add(&age);
+    header.pack_end(&metadata, false, false, 0);
+
+    // The name and metadata share a fixed budget after icons, actions and gaps.
+    // Measure the same inline layout in both orientations to avoid oscillation.
+    header.connect_size_allocate(move |_, _| {
+        let available = app.allocated_width() + metadata.allocated_width();
+        let gap = 8 + separator
+            .as_ref()
+            .and_then(|dot| dot.layout())
+            .map_or(0, |layout| layout.pixel_size().0);
+        let inline = app.layout().is_some_and(|name| {
+            !name.is_ellipsized()
+                && name.pixel_size().0 + badges.preferred_width().1 + gap + age.preferred_width().1
+                    <= available
+        });
+        if inline == (metadata.orientation() == Orientation::Horizontal) {
+            return;
+        }
+        if let Some(dot) = &separator {
+            dot.set_visible(inline);
+        }
+        if inline {
+            metadata.set_orientation(Orientation::Horizontal);
+            metadata.set_spacing(if earlier { 4 } else { 8 });
+        } else {
+            metadata.set_orientation(Orientation::Vertical);
+            metadata.set_spacing(0);
+        }
+    });
+}
+
 fn build_notification_card(
     state_rc: &Rc<RefCell<DaemonState>>,
     rec: &NotificationRecord,
@@ -4109,9 +4153,6 @@ fn build_notification_card(
     let urgent = !is_archive && rec.hints.urgency == Urgency::Critical;
     let earlier = is_restored_active && !is_new_this_open;
     if urgent || earlier {
-        // Use the height of the close button instead of squeezing the name between badges.
-        let metadata = GtkBox::new(Orientation::Vertical, 0);
-        metadata.set_valign(Align::Center);
         let badges = GtkBox::new(Orientation::Horizontal, 8);
         badges.set_halign(Align::End);
         if urgent {
@@ -4130,12 +4171,9 @@ fn build_notification_card(
         }
 
         if earlier {
-            badges.add(&ui::label("Earlier", "kanso-caption ku-muted"));
+            badges.add(&ui::label("Earlier", "kanso-body ku-muted"));
         }
-        time_label.set_halign(Align::End);
-        metadata.add(&badges);
-        metadata.add(&time_label);
-        header.pack_end(&metadata, false, false, 0);
+        pack_card_metadata(&header, app_label, badges, time_label.clone(), earlier);
     } else {
         header.pack_end(&time_label, false, false, 0);
     }
@@ -7266,6 +7304,48 @@ mod tests {
             }
             host.hide();
         }
+
+        record.id = u32::MAX;
+        record.display_app_name = "Telegram".into();
+        record.updated_epoch_ms = now_epoch_ms() - 3_600_000;
+        record.restored_from_disk = true;
+        let built = build_notification_card(state, &record, CardSurface::ActiveCenter, false);
+        let (_, age) = built.time_tracker.unwrap();
+        let metadata = age.parent().unwrap().downcast::<GtkBox>().unwrap();
+        let badges = metadata.children()[0].clone();
+        let host = gtk::OffscreenWindow::new();
+        host.set_default_size(357, -1);
+        host.add(&built.outer);
+        host.show_all();
+        host.check_resize();
+        assert_eq!(age.text(), "1h ago");
+        assert_eq!(metadata.orientation(), Orientation::Horizontal);
+        assert_eq!(badges.allocation().y(), age.allocation().y());
+        let separator = metadata.children()[1].clone();
+        assert!(separator.is_visible());
+        // Leave just enough space for the short timestamp, then refresh it in place.
+        let header = metadata.parent().unwrap();
+        let app = header.downcast_ref::<GtkBox>().unwrap().children()[1].clone();
+        let spare =
+            app.allocated_width() - app.create_pango_layout(Some("Telegram")).pixel_size().0;
+        host.set_default_size(
+            built.card.allocated_width() - spare + 2,
+            host.allocated_height(),
+        );
+        host.check_resize();
+        age.set_text("Yesterday");
+        host.check_resize();
+        host.check_resize(); // Allocate the new orientation.
+        assert_eq!(metadata.orientation(), Orientation::Vertical);
+        assert!(!separator.is_visible());
+        assert!(badges.allocation().y() < age.allocation().y());
+        age.set_text("1h ago");
+        host.check_resize();
+        host.check_resize(); // Allocate the new orientation.
+        assert_eq!(metadata.orientation(), Orientation::Horizontal);
+        assert!(separator.is_visible());
+        assert_eq!(badges.allocation().y(), age.allocation().y());
+        host.hide();
     }
 
     fn verify_center_shared_controls_keyboard_escape_recovery_and_reduced_motion() {
