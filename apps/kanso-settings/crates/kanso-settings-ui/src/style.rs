@@ -838,6 +838,9 @@ pub(crate) mod tests {
                     b.y = y;
                 } else if let Some(m) = event.downcast_mut::<gtk::gdk::EventMotion>() {
                     let m = m.as_mut();
+                    if range.has_grab() {
+                        m.state = gtk::gdk::ffi::GDK_BUTTON1_MASK;
+                    }
                     m.window = target.to_glib_full();
                     m.x = x;
                     m.y = y;

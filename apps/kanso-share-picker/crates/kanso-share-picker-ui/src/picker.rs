@@ -521,7 +521,6 @@ impl PickerUi {
         let screens_scroll =
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         screens_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        screens_scroll.set_overlay_scrolling(true);
         ui::attach_scrollbars(&screens_scroll);
         screens_scroll.set_propagate_natural_width(false);
         screens_scroll.set_propagate_natural_height(false);
@@ -568,7 +567,6 @@ impl PickerUi {
         let windows_scroll =
             ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
         windows_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        windows_scroll.set_overlay_scrolling(true);
         ui::attach_scrollbars(&windows_scroll);
         windows_scroll.set_propagate_natural_width(false);
         windows_scroll.set_propagate_natural_height(false);
@@ -1955,6 +1953,14 @@ mod tests {
             }),
             Rc::new(RefCell::new(None)),
         );
+        for grid in [&dual.borrow().screens_grid, &dual.borrow().windows_grid] {
+            let view = grid
+                .ancestor(ScrolledWindow::static_type())
+                .unwrap()
+                .downcast::<ScrolledWindow>()
+                .unwrap();
+            assert!(!view.is_overlay_scrolling());
+        }
         let tabs = dual
             .borrow()
             .tabs_seg

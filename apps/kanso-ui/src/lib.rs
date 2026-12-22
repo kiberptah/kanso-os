@@ -287,24 +287,64 @@ pub fn range_pointer(scale: &gtk::Range) {
 /// Keep the pointer offset within the thumb for the entire drag. Only an
 /// initial press on the empty track centers the thumb under the pointer.
 pub fn scrollbar_drag(bar: &gtk::Range) {
-    use gtk::{gdk::EventType, glib::Propagation};
+    use gtk::{
+        gdk::{self, EventType},
+        glib::Propagation,
+    };
+    use std::{cell::Cell, rc::Rc};
     if bar.style_context().has_class("ku-scrollbar-drag") {
         return;
     }
     bar.style_context().add_class("ku-scrollbar-drag");
-    let anchor = std::cell::Cell::new(None::<f64>);
-    bar.connect_event(move |bar, event| {
-        match event.event_type() {
-            EventType::ButtonRelease if event.button() == Some(1) && anchor.take().is_some() => {
+    let anchor = Rc::new(Cell::new(None::<f64>));
+    let cancel = {
+        let anchor = Rc::clone(&anchor);
+        move |bar: &gtk::Range| {
+            if anchor.take().is_some() {
                 bar.grab_remove();
+            }
+        }
+    };
+    bar.connect_unmap(cancel.clone());
+    bar.connect_event(move |bar, event| {
+        let dragging = anchor.get().is_some();
+        match event.event_type() {
+            EventType::ButtonRelease if dragging && event.button() == Some(1) => {
+                cancel(bar);
                 return Propagation::Stop;
             }
-            EventType::GrabBroken if anchor.take().is_some() => {
-                bar.grab_remove();
+            EventType::GrabBroken => {
+                if event
+                    .downcast_ref::<gdk::EventGrabBroken>()
+                    .is_some_and(|e| !e.is_keyboard())
+                {
+                    cancel(bar);
+                }
                 return Propagation::Proceed;
             }
-            EventType::ButtonPress if event.button() == Some(1) => (),
-            EventType::MotionNotify if anchor.get().is_some() => (),
+            EventType::DoubleButtonPress | EventType::TripleButtonPress
+                if dragging && event.button() == Some(1) =>
+            {
+                return Propagation::Stop
+            }
+            EventType::ButtonPress if event.button() == Some(1) && bar.is_sensitive() => (),
+            EventType::MotionNotify if dragging => {
+                // A popup may have received the release while we held the grab.
+                if !event
+                    .state()
+                    .is_some_and(|s| s.contains(gdk::ModifierType::BUTTON1_MASK))
+                {
+                    cancel(bar);
+                    return Propagation::Proceed;
+                }
+            }
+            // GTK can queue the first motion beyond the rail until the next
+            // input event. The crossing already carries the new coordinates.
+            EventType::LeaveNotify
+                if dragging
+                    && event
+                        .downcast_ref::<gdk::EventCrossing>()
+                        .is_some_and(|e| e.mode() == gdk::CrossingMode::Normal) => {}
             _ => return Propagation::Proceed,
         }
         let Some((x, y)) = event.coords() else {
@@ -328,8 +368,8 @@ pub fn scrollbar_drag(bar: &gtk::Range) {
         if span <= 0. {
             return Propagation::Proceed;
         }
-        let inverted =
-            bar.is_inverted() || (horizontal && bar.direction() == gtk::TextDirection::Rtl);
+        let inverted = bar.is_inverted()
+            ^ (horizontal && bar.is_flippable() && bar.direction() == gtk::TextDirection::Rtl);
         let frac = (adj.value() - adj.lower()) / span;
         let thumb_origin = if inverted {
             (1. - frac) * travel
@@ -363,9 +403,10 @@ pub fn scrollbar_drag(bar: &gtk::Range) {
     });
 }
 
-/// Attach open/closed hand cursors and offset-preserving thumb drag to both
-/// scrollbars of a scrolled window without altering its classes or overlay mode.
+/// Reserve both scrollbar targets and attach drag and pointer handling.
+/// Keep the host's classes, axis policies and edge clearances.
 pub fn attach_scrollbars(view: &gtk::ScrolledWindow) {
+    view.set_overlay_scrolling(false);
     for bar in [view.vscrollbar(), view.hscrollbar()].into_iter().flatten() {
         if let Ok(range) = bar.downcast::<gtk::Range>() {
             scrollbar_drag(&range);
@@ -378,7 +419,6 @@ pub fn attach_scrollbars(view: &gtk::ScrolledWindow) {
 /// open/closed hand cursors, and offset-preserving thumb drag.
 pub fn style_scroll(view: &gtk::ScrolledWindow) {
     view.style_context().add_class("ku-scroll");
-    view.set_overlay_scrolling(false);
     attach_scrollbars(view);
 }
 

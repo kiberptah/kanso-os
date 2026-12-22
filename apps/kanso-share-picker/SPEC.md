@@ -69,8 +69,8 @@
 ### Dialog controls
 
 Use [kanso-ui](../kanso-ui/SPEC.md) for search, actions, keyboard cues
-and scrollbar gestures. Keep overlay scrolling inside the fixed preview
-grid. Draw the monitor map and previews using current palette values,
+and scrollbar gestures. Reserve room for the scrollbar beside each fixed preview
+grid so tab switches and filtering preserve card widths. Draw the monitor map and previews using current palette values,
 with opaque badges over captured pixels. Run
 `shared_search_filters_sources_and_guards_share` in an isolated GTK session
 to verify that an empty result disables Share and clearing the filter

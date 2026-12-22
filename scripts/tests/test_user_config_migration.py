@@ -301,6 +301,43 @@ class TestUserConfigMigration(unittest.TestCase):
         migrate(self.config, self.state, False, True, SKEL_CONFIG)
         self.assertEqual((theme / "extruded.css").read_text(), extra)
 
+    def test_scrollbar_upgrade_keeps_user_palette_and_custom_scrollbars(self):
+        migrate = _load_migrate_module().run_scrollbar_migration
+        previous = ("[%General]\ntransient_scrollbar=true\nscroll_width=10\nscroll_min_extent=36\n"
+                    "[GeneralColors]\nhighlight.color=#abcdef\n")
+        paths = []
+        for mode in ("Dark", "Light"):
+            name = f"KansoAcrylic{mode}"
+            folder = self.config / "Kvantum" / name
+            folder.mkdir(parents=True)
+            path = folder / f"{name}.kvconfig"
+            paths.append(path)
+            path.write_text(previous)
+            svg = folder / f"{name}.svg"
+            stock = KVANTUM_SHARE / name / svg.name
+            if mode == "Dark":
+                svg.symlink_to(stock)
+            else:
+                svg.write_bytes(stock.read_bytes().split(b"  <!-- Kvantum rotates")[0] + b"</svg>\n")
+        migrate(self.config, self.state, True, True, KVANTUM_SHARE)
+        self.assertTrue(all(path.read_text() == previous for path in paths))
+        migrate(self.config, self.state, False, True, KVANTUM_SHARE)
+        for path in paths:
+            self.assertIn("scroll_width=14", path.read_text())
+            self.assertIn("highlight.color=#abcdef", path.read_text())
+            self.assertIn("frame.element=kansoscroll", path.read_text())
+            self.assertIn("kansoscroll-normal", path.with_suffix(".svg").read_text())
+        paths[0].write_text(previous)
+        migrate(self.config, self.state, False, True, KVANTUM_SHARE)
+        self.assertEqual(paths[0].read_text(), previous)
+        paths[0].write_text(previous.replace("width=10", "width=18"))
+        paths[1].write_text(previous)
+        paths[1].with_suffix(".svg").write_text("<svg/>")
+        migrate(self.config, self.state / "custom", False, True, KVANTUM_SHARE)
+        self.assertIn("scroll_width=18", paths[0].read_text())
+        self.assertEqual(paths[1].read_text(), previous)
+        self.assertEqual(paths[1].with_suffix(".svg").read_text(), "<svg/>")
+
     def test_thunar_selection_migrates_only_generated_colors_once(self):
         migrate = _load_migrate_module().run_thunar_selection_migration
         theme = self.config / "kanso"

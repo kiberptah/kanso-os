@@ -37,7 +37,8 @@ impl PickerSessionLayout {
 
 const OUTER_PAD_X: i32 = 44; // 22px start + 22px end inside frame body
 const CARD_SPACING: i32 = 12;
-const CARD_PAD_X: i32 = 16; // 8px start + 8px end inside card
+const SCROLLBAR_WIDTH: i32 = 14;
+const CARD_PAD_X: i32 = 18; // 8 px padding and 1 px border on each side
 const CARD_FOOTER_HEIGHT: i32 = 54; // 8px top + 8px gap + ~30px icon/2-line text + 8px bottom
 const ARRANGEMENT_BLOCK_HEIGHT: i32 = 124; // arrangement card (caption + 84px map + padding) + 12px gap
 const SEARCH_BLOCK_HEIGHT: i32 = 48; // search entry + 12px gap
@@ -99,8 +100,10 @@ pub fn compute_session_layout(
     let mut max_cols = peak_cols.max(1);
     let min_card_w = 216;
     while max_cols > 1 {
-        let needed =
-            OUTER_PAD_X + (max_cols as i32) * min_card_w + ((max_cols as i32) - 1) * CARD_SPACING;
+        let needed = OUTER_PAD_X
+            + SCROLLBAR_WIDTH
+            + (max_cols as i32) * min_card_w
+            + ((max_cols as i32) - 1) * CARD_SPACING;
         if needed <= max_dialog_w {
             break;
         }
@@ -122,8 +125,10 @@ pub fn compute_session_layout(
     let inner_width = (dialog_width - OUTER_PAD_X).max(440);
 
     // 2. Compute each tab's card sizing inside the exact same locked `inner_width`.
-    let screens = build_screens_metrics(monitor_count, inner_width, max_cols);
-    let windows = build_windows_metrics(window_count, inner_width, max_cols);
+    // Keep the same columns and card sizes when filtering hides the scrollbar.
+    let grid_width = inner_width - SCROLLBAR_WIDTH;
+    let screens = build_screens_metrics(monitor_count, grid_width, max_cols);
+    let windows = build_windows_metrics(window_count, grid_width, max_cols);
 
     // 3. Compute each tab's natural body height and lock `body_height` once for both tabs.
     let screens_nat_h = if has_screens {
@@ -368,6 +373,18 @@ pub fn hit_test_arrangement(rects: &[ArrangementRect], px: f64, py: f64) -> Opti
 mod tests {
     use super::*;
     use crate::protocol::{ParsedSources, WaylandOutputInfo};
+
+    #[test]
+    fn overflowing_grids_leave_the_full_scrollbar_target_clear() {
+        for width in [800, 900, 920, 1024, 1920] {
+            let layout = compute_session_layout(12, 60, width, 720);
+            for grid in [layout.screens, layout.windows] {
+                let cols = grid.columns as i32;
+                let used = cols * grid.card_width + (cols - 1) * grid.card_spacing;
+                assert!(used + SCROLLBAR_WIDTH <= layout.inner_width);
+            }
+        }
+    }
 
     #[test]
     fn dual_tab_one_screen_and_many_windows_locks_single_outer_geometry() {

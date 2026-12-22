@@ -10,14 +10,12 @@
  G_END_DECLS;
 
  #endif /* !__THUNAR_GTK_EXTENSIONS_H__ */
---- a/thunar/thunar-gtk-extensions.c
-+++ b/thunar/thunar-gtk-extensions.c
-@@ -462,3 +462,140 @@
-   else
-     return (gint) (allocation.height / 2);
- }
+--- /dev/null
++++ b/thunar/kanso-scrollbars.h
+@@ -0,0 +1,138 @@
++#pragma once
 +
-+
++#include <gtk/gtk.h>
 +
 +/* Match kanso-ui's scrollbar_drag and range_pointer. GtkRange's default
 + * gesture treats the transparent sides of the thumb as track clicks. */
@@ -139,8 +137,8 @@
 +
 +
 +
-+void
-+thunar_gtk_setup_scrollbars (GtkScrolledWindow *window)
++static void
++kanso_setup_scrollbars (GtkScrolledWindow *window)
 +{
 +  GtkWidget *bars[] = { gtk_scrolled_window_get_hscrollbar (window),
 +                        gtk_scrolled_window_get_vscrollbar (window) };
@@ -153,6 +151,46 @@
 +      g_signal_connect (bars[i], "unmap", G_CALLBACK (thunar_gtk_scrollbar_cancel), NULL);
 +    }
 +}
+--- a/thunar/thunar-gtk-extensions.c
++++ b/thunar/thunar-gtk-extensions.c
+@@ -25,6 +25,7 @@
+ #include <stdarg.h>
+ #endif
+
++#include "thunar/kanso-scrollbars.h"
+ #include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-private.h"
+ #include "thunar/thunar-util.h"
+@@ -462,3 +463,11 @@
+   else
+     return (gint) (allocation.height / 2);
+ }
++
++
++
++void
++thunar_gtk_setup_scrollbars (GtkScrolledWindow *window)
++{
++  kanso_setup_scrollbars (window);
++}
+--- a/plugins/thunar-uca/thunar-uca-chooser.c
++++ b/plugins/thunar-uca/thunar-uca-chooser.c
+@@ -25,6 +25,7 @@
+ #include <gdk/gdkkeysyms.h>
+ #include <glib/gi18n-lib.h>
+ #include "thunar/kanso-reorder-list.h"
++#include "thunar/kanso-scrollbars.h"
+ #include <thunar-uca/thunar-uca-chooser.h>
+ #include <thunar-uca/thunar-uca-editor.h>
+ #include <thunar-uca/thunar-uca-model.h>
+@@ -158,6 +159,7 @@
+
+   /* Initialize the template for this instance */
+   gtk_widget_init_template (GTK_WIDGET (uca_chooser));
++  kanso_setup_scrollbars (GTK_SCROLLED_WINDOW (uca_chooser->scrolled_window));
+
+   /* configure the dialog window */
+   g_object_get (gtk_settings_get_for_screen (gtk_widget_get_screen (GTK_WIDGET (uca_chooser))),
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
 @@ -957,6 +957,7 @@

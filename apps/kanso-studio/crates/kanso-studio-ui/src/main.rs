@@ -778,6 +778,9 @@ mod tests {
                 b.y = f64::from(y);
             } else if let Some(m) = event.downcast_mut::<gdk::EventMotion>() {
                 let m = m.as_mut();
+                if bar.has_grab() {
+                    m.state = gtk::gdk::ffi::GDK_BUTTON1_MASK;
+                }
                 m.window = target.to_glib_full();
                 m.x = x;
                 m.y = f64::from(y);

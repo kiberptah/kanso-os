@@ -143,6 +143,33 @@ class TestDesignSystem(unittest.TestCase):
                                 f"{path.relative_to(ROOT)} overrides {dim} on {selector}",
                             )
 
+    def test_native_scrollbar_targets_stay_clear_of_content(self):
+        for path in (ROOT / "apps").glob("*/crates/*-ui/src/**/*.rs"):
+            code = ui_policy.RUST_LITERAL.sub(" ", ui_policy.production(path.read_text()))
+            self.assertNotRegex(code, r"\.(?:set_)?overlay_scrolling\s*\(\s*true\s*\)", str(path))
+
+    def test_kvantum_scrollbar_geometry(self):
+        from configparser import ConfigParser
+        from xml.etree import ElementTree
+
+        for mode in ("Dark", "Light"):
+            name = f"KansoAcrylic{mode}"
+            theme = ROOT / "configs/kvantum" / name
+            config = ConfigParser(interpolation=None)
+            config.read(theme / f"{name}.kvconfig")
+            general = config["%General"]
+            self.assertFalse(general.getboolean("transient_scrollbar"))
+            self.assertEqual(general.getint("scroll_width"), 14)
+            self.assertEqual(general.getint("scroll_min_extent"), 44)
+            slider = config["ScrollbarSlider"]
+            self.assertEqual(slider.getint("frame.left"), 5)
+            self.assertEqual(slider.getint("frame.right"), 5)
+            svg = ElementTree.parse(theme / f"{name}.svg")
+            grip = svg.find(f".//*[@id='{slider['interior.element']}-normal']")
+            self.assertEqual(grip.get("width"), "4")
+            tokens = (THEME / f"tokens-{mode.lower()}.css").read_text()
+            self.assertRegex(tokens, rf"@define-color kanso_fg_disabled\s+{grip.get('fill')};")
+
     def test_gtk_overlays_follow_shared_slider_geometry(self):
         shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
         self.assertEqual(shared["scale.ku-scale.horizontal trough"]["min-height"], "6px")

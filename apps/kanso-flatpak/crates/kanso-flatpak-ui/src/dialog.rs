@@ -380,7 +380,17 @@ impl UnifiedDialogShell {
         let max_ch = self.max_content_height(action_h);
         let raw_ch = nat_ch.max(64);
         let overflows = raw_ch > max_ch;
-        (cw, raw_ch.min(max_ch), action_h, overflows)
+        // Keep the measured content width when the vertical rail appears.
+        let rail = if overflows {
+            self.content_scroller
+                .vscrollbar()
+                .unwrap()
+                .preferred_width()
+                .1
+        } else {
+            0
+        };
+        (cw + rail, raw_ch.min(max_ch), action_h, overflows)
     }
 
     /// Returns `(gtk_w, gtk_h, wayfire_w, wayfire_h)` where `gtk_h` is the exact body height
@@ -2395,6 +2405,7 @@ mod tests {
             ("repo", "Add Repository"),
         ] {
             let shell = UnifiedDialogShell::new("Preview", 500, 72, false, chrome, None);
+            assert!(!shell.content_scroller.is_overlay_scrolling());
             populate_confirm_state(
                 &shell,
                 Rc::new(RefCell::new(Some(build_demo_target(mode)))),

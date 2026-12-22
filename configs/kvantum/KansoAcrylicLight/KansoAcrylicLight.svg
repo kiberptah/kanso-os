@@ -1387,4 +1387,11 @@
     <path d="M 175,710 A 10,10 0 0 1 165,720 L 165,710 Z" fill="#fafafa" />
     <path d="M 175,710 A 10,10 0 0 1 165,720 L 165,719 A 9,9 0 0 0 174,710 Z" fill="#000000" fill-opacity="0.18" />
   </g>
+  <!-- Kvantum rotates the same 4 px grip for horizontal scrollbars. -->
+  <rect id="kansoscroll-normal" width="4" height="4" fill="#6e6e6e" />
+  <g id="kansoscroll-normal-top">
+    <rect width="4" height="4" fill="none" />
+    <path d="M0 4a2 2 0 0 1 4 0Z" fill="#6e6e6e" />
+  </g>
+  <use id="kansoscroll-normal-bottom" xlink:href="#kansoscroll-normal-top" transform="translate(0 4) scale(1 -1)" />
 </svg>

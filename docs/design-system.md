@@ -427,12 +427,18 @@ everywhere — across every native app, shell panel and both GTK3 and GTK4
 overlays. Do not introduce compact or per-app scrollbar dimension overrides.
 Keep the track clear and thickness static on hover, drag and focus.
 Use `transition: none`.
-In native `kanso-ui` views use `style_scroll` for non-overlay layout,
-`grab` and `grabbing` cursors and drag handling. Use `attach_scrollbars`
-when the host already supplies layout and styling. A thumb press preserves
-the grab offset. Only empty-track presses center the thumb. Keep edge
-clearance outside the target. Light the thumb with `@ku_control_focus`
-only for keyboard focus on its scrollable container.
+In native `kanso-ui` views use `style_scroll`, or `attach_scrollbars` when
+the host supplies its own styling. Both reserve space for visible bars
+and provide `grab` and `grabbing` cursors. Keep pane resize handles and
+content outside the target. A thumb press preserves the grab offset.
+Only empty-track presses center the thumb. Continue dragging beyond the
+track until release and clear the drag if the grab is lost or the widget
+unmaps. Light the thumb with `@ku_control_focus` only for keyboard focus
+on its scrollable container.
+
+Both Kanso Kvantum themes reserve the same target and let Qt handle
+pointer gestures and cursors. Keep GTK overlay preferences local to
+Kanso controls so independent applications retain their own behavior.
 
 ### Feedback and motion
 

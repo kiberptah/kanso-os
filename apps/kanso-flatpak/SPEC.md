@@ -67,7 +67,8 @@
 
 Use [kanso-ui](../kanso-ui/SPEC.md) for actions, permission disclosures,
 checkboxes, status panels and progress. Keep the titlebar aligned with
-pixdecor and hide scrollbars during size transitions. Cancel is the default
+pixdecor and hide scrollbars during size transitions. When the content
+overflows, add the scrollbar width to the measured content width. Cancel is the default
 for removal and data deletion starts unchecked. Run
 `confirmation_roles_match_the_default_action` in an isolated GTK session to
 check that the highlighted action matches the default for install, launch,

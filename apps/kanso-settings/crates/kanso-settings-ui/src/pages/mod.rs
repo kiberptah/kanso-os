@@ -342,7 +342,6 @@ impl FontPickerButton {
 
         let scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_overlay_scrolling(false);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(260);
         scroll.style_context().add_class("kanso-font-scroll");

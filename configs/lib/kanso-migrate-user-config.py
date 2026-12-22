@@ -1045,6 +1045,65 @@ def run_floating_menu_migration(
         marker.write_text("1\n", encoding="utf-8")
 
 
+def run_scrollbar_migration(
+    config_home: Path, state_dir: Path, dry_run: bool, quiet: bool,
+    kvantum_share_dir: Path = Path("/usr/share/Kvantum"),
+) -> None:
+    """Update stock Kanso scrollbars without replacing user colors or custom artwork."""
+    marker = state_dir / "kvantum-scrollbars.done"
+    if marker.exists():
+        return
+
+    old_artwork = {
+        "Dark": "761bbcf8e870e0cfe5c066e318e18a9108e9c71a9bd68599b4e393d09b21d7b1",
+        "Light": "5134f671016ed19d9748f72b56174668bf92aee49ae11bd6e6280523481c1a41",
+    }
+    previous = {"transient_scrollbar": b"true", "scroll_width": b"10", "scroll_min_extent": b"36"}
+    for mode in ("Dark", "Light"):
+        name = f"KansoAcrylic{mode}"
+        user = config_home / "Kvantum" / name
+        stock = kvantum_share_dir / name
+        path = user / f"{name}.kvconfig"
+        source = stock / path.name
+        if not path.is_file() or path.is_symlink() or not source.is_file():
+            continue
+        raw = path.read_bytes()
+        if b"[ScrollbarSlider]" in raw or b"[ScrollbarGroove]" in raw:
+            continue
+        ini = _IniLines(raw)
+        if not all((pair := ini.find("%General", k)) and pair[1]["value"] == v for k, v in previous.items()):
+            continue
+        data, section, rest = source.read_bytes().partition(b"[ScrollbarSlider]")
+        defaults = _IniLines(data)
+        if not all(defaults.find("%General", key) for key in previous):
+            continue
+        for key in previous:
+            ini.set_value(*ini.find("%General", key), defaults.find("%General", key)[1]["value"].decode())
+        svg = user / f"{name}.svg"
+        artwork = stock / svg.name
+        if not section or not artwork.is_file():
+            continue
+        # Older profiles can have a copy instead of a link to the system artwork.
+        if svg.is_file() and not svg.samefile(artwork):
+            old = svg.read_bytes()
+            new = artwork.read_bytes()
+            if old != new:
+                if svg.is_symlink() or hashlib.sha256(old).hexdigest() != old_artwork[mode]:
+                    continue
+                if not dry_run:
+                    atomic_write_bytes(svg, new)
+        elif not svg.is_file():
+            continue
+        if dry_run or not quiet:
+            print(f"Update scrollbar geometry in {path}")
+        if not dry_run:
+            atomic_write_bytes(path, ini.data().rstrip() + b"\n\n" + section + rest)
+
+    if not dry_run:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n", encoding="utf-8")
+
+
 def run_thunar_selection_migration(
     config_home: Path, state_dir: Path, dry_run: bool, quiet: bool,
     skel_config_dir: Path = Path("/etc/skel/.config"),
@@ -1300,6 +1359,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_dual_mode_material_v2_migration(config_home, home_dir, state_dir, dry_run, quiet)
     run_command_menu_migration(config_home, state_dir, dry_run, quiet)
     run_floating_menu_migration(config_home, state_dir, dry_run, quiet)
+    run_scrollbar_migration(config_home, state_dir, dry_run, quiet)
     run_thunar_selection_migration(config_home, state_dir, dry_run, quiet)
     run_file_chooser_migration(config_home, state_dir, dry_run, quiet)
     run_thunar_templates_migration(config_home, home_dir, state_dir, dry_run, quiet)

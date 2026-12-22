@@ -49,6 +49,12 @@ def simulate_model_move(items: list[str], old_index: int, new_index: int) -> tup
 
 
 class TestThunarReorderableListDialogs(unittest.TestCase):
+    def test_custom_actions_uses_shared_scrollbars(self) -> None:
+        patch = (THUNAR_DIR / "scrollbar-drag.patch").read_text(encoding="utf-8")
+        chooser = patch.split("+++ b/plugins/thunar-uca/thunar-uca-chooser.c", 1)[1].split("--- a/", 1)[0]
+        self.assertIn('#include "thunar/kanso-scrollbars.h"', chooser)
+        self.assertIn("kanso_setup_scrollbars (GTK_SCROLLED_WINDOW (uca_chooser->scrolled_window))", chooser)
+
     def test_pkgbuild_references_files_and_sha256s(self) -> None:
         pkgbuild = PKGBUILD.read_text(encoding="utf-8")
         for path in (PATCH_FILE, HEADER_FILE, SOURCE_FILE):

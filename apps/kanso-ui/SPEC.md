@@ -44,7 +44,10 @@ Use the shared helpers for actions, latched toolbar toggles (`Toggle`),
 segmented selectors (`Segmented`), entries, dropdowns, indicators, ranges,
 choices, prompts, scrolling and settings groups. Wire
 task-specific labels, selection, navigation and recovery in the app. Every
-scrolled container uses the shared 4 px thumb inside a 14 px target. Document a
+scrolled container uses the shared 4 px thumb inside a 14 px target.
+`style_scroll` and `attach_scrollbars` reserve space without changing axis
+policies. Verify drags on both axes and interrupted gestures with
+`tests/scrollbar.rs` as part of `make test-ui-visuals`. Document a
 justified local control in the [exception registry](../../docs/design-system/exceptions.toml).
 
 ## File selection

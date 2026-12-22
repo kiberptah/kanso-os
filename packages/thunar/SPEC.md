@@ -76,7 +76,9 @@ when resizing at the bottom. Short lists use the space they already have.
 
 Thunar and its file chooser follow the [Kanso scrolling rules](../../docs/design-system.md#scrolling).
 Reserve space for each visible scrollbar in file views, sidebars, previews
-and dialogs. Keep pane resize handles clear of both the scrollbar and the
+and dialogs. The separately built Custom Actions plugin uses the same
+`kanso-scrollbars.h` helper as the main application.
+Keep pane resize handles clear of both the scrollbar and the
 selection gutter. A press beside the painted thumb within its target must
 grab it without selecting a file, opening a shortcut or resizing a pane.
 

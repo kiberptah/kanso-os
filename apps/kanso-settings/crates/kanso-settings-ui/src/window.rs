@@ -782,7 +782,6 @@ fn build_main_window(
 
     let nav_scroll = ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     nav_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    nav_scroll.set_overlay_scrolling(false);
     nav_scroll.set_vexpand(true);
     ui::attach_scrollbars(&nav_scroll);
 
