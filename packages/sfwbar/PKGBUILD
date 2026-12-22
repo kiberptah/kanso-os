@@ -254,7 +254,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.139
+pkgrel=1.140
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -407,7 +407,7 @@ sha256sums=(
   '43f28b59a1d3adeebcd152e982ce7f53c1f0138c1aa7345534a98bbd881d99a2'
   'dc5c9c18b54db8353a9d294acc7ab202220fcf4770ce06d4d35c9fb932536006'
   'ff9998c3380a79d4ab400ffc8fd50996217647e55df5a09a622d96755f2a794e'
-  '927933b409e09f7ecc918c98ca2e35ce90cb1f7681a3353f5edb4518b821907a'
+  '3d8a626ab2cf622cb1673bbfe18f84dbcac8a3c20eea53879e2af77b5e1a4aff'
   'e73924e261cef71aea70c20d3c9c411097c9dca53b869c8119b8f34f79d1ac43'
   '2a2114526d7252ddf4f67a460f3f6b8b3c1a582b7d60f5aacd0634b508fd12a2'
   '64201190b86dfd84110e7161d84fc2eddbbbfe2ef62a14cdb75412497eacd884'

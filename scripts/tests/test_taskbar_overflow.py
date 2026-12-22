@@ -114,6 +114,76 @@ class TaskbarOverflowTests(unittest.TestCase):
             self.assertIn(f'app_id is "{app_id}"', ignore)
             self.assertIn(f'!(app_id is "{app_id}")', fade)
 
+    def test_drag_refresh_keeps_hidden_items_out_of_both_bar_grids(self) -> None:
+        if not shutil.which("cc") or not shutil.which("pkg-config"):
+            self.skipTest("cc or pkg-config not installed")
+        patch = PATCH_PATH.read_text(encoding="utf-8")
+        source = extract_added_file(patch, "src/gui/taskbaroverflow.c")
+        start = source.rindex("static void taskbar_overflow_grid_prepare_cb (")
+        callback = source[start:source.index("\n}", start) + 2]
+        # Run the real callback with only the widget hierarchy and drag state stubbed.
+        harness = r"""
+#include <glib.h>
+#include "taskbar-overflow-math.h"
+typedef struct Widget { struct Widget *parent; gboolean sni, dragging; } GtkWidget;
+typedef struct {
+    GtkWidget *shell, *tray;
+    gboolean plan_valid;
+    TaskbarOverflowDualPlan plan;
+    gint overflow_apps_count, overflow_tray_count;
+} TaskbarOverflow;
+#define base_widget_get_child(w) (w)
+#define gtk_widget_get_parent(w) (((GtkWidget *)(w))->parent)
+#define IS_TRAY_ITEM(w) (((GtkWidget *)(w))->sni)
+#define flow_grid_is_dragging(w) ((w)->dragging)
+#define taskbar_overflow_compute_bar_plan(...) FALSE
+#define taskbar_overflow_schedule_recompute(ov) g_assert_not_reached()
+
+CALLBACK
+
+int main(void)
+{
+    GtkWidget apps = {0}, tray = {0}, popover = {0};
+    TaskbarOverflow ov = {.shell = &apps, .tray = &tray, .plan_valid = TRUE};
+    GHashTable *set = g_hash_table_new(g_direct_hash, g_direct_equal);
+    for(int drag_tray = 0; drag_tray <= 1; drag_tray++) {
+        apps.dragging = !drag_tray;
+        tray.dragging = drag_tray;
+        for(int is_tray = 0; is_tray <= 1; is_tray++) {
+            GtkWidget *grid = is_tray ? &tray : &apps;
+            GtkWidget hidden = {&popover, is_tray}, visible = {grid, is_tray};
+            GtkWidget arriving = {NULL, is_tray}, fixed = {0};
+            GList *items = g_list_append(NULL, &hidden);
+            items = g_list_append(items, &visible);
+            items = g_list_append(items, &arriving);
+            if(is_tray)
+                items = g_list_append(items, &fixed);
+            g_hash_table_remove_all(set);
+            taskbar_overflow_grid_prepare_cb(grid, items, 0, 0, set, &ov);
+            g_assert_cmpuint(g_hash_table_size(set), ==, 2);
+            g_assert_true(g_hash_table_contains(set, &hidden));
+            g_assert_true(g_hash_table_contains(set, &arriving));
+            g_list_free(items);
+        }
+    }
+    g_hash_table_destroy(set);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "taskbar-overflow-math.h").write_text(
+                extract_added_file(patch, "src/gui/taskbar-overflow-math.h"), encoding="utf-8"
+            )
+            test = root / "drag.c"
+            test.write_text(harness.replace("CALLBACK", callback), encoding="utf-8")
+            flags = subprocess.check_output(
+                ["pkg-config", "--cflags", "--libs", "glib-2.0"], text=True
+            ).split()
+            binary = root / "drag"
+            subprocess.run(["cc", "-Wall", "-Werror", str(test), "-o", str(binary), *flags],
+                           check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_c_unit_test_compiles_and_passes(self) -> None:
         if not shutil.which("cc") or not shutil.which("pkg-config"):
             self.skipTest("cc or pkg-config not installed")

@@ -1808,7 +1808,7 @@ new file mode 100644
 index 0000000..2b9b09d
 --- /dev/null
 +++ b/src/gui/taskbaroverflow.c
-@@ -0,0 +1,2633 @@
+@@ -0,0 +1,2641 @@
 +/* This entire file is licensed under GNU General Public License v3.0
 + *
 + * Kanso OS — Unified Bar Overflow Button & Smooth Extruded Popover for sfwbar.
@@ -3958,11 +3958,19 @@ index 0000000..2b9b09d
 +
 +  if(!ov || !overflow_set)
 +    return;
++  is_tray = (grid_widget == ov->tray);
 +  if((ov->shell && flow_grid_is_dragging(ov->shell)) ||
 +      (ov->tray && flow_grid_is_dragging(ov->tray)))
++  {
++    /* FlowGrid rebuilds this set on every refresh. Keep the current bar
++     * slots in both pools, even if icons arrive while dragging. */
++    GtkWidget *bar_grid = base_widget_get_child(grid_widget);
++    for(iter = active_items; iter; iter = g_list_next(iter))
++      if((!is_tray || IS_TRAY_ITEM(iter->data)) &&
++          gtk_widget_get_parent(iter->data) != bar_grid)
++        g_hash_table_add(overflow_set, iter->data);
 +    return;
-+
-+  is_tray = (grid_widget == ov->tray);
++  }
 +
 +  if(!ov->plan_valid)
 +  {
@@ -4678,15 +4686,10 @@ index 895f390..d05ea17 100644
  #include "gui/tray.h"
  #include "gui/trayitem.h"
  #include "gui/trayorder.h"
-@@ -240,6 +242,27 @@ static void tray_reorder_end_cb ( GtkWidget *self, gpointer data )
+@@ -240,6 +242,22 @@ static void tray_reorder_end_cb ( GtkWidget *self, gpointer data )
    for(iter = tray_instances; iter; iter = g_list_next(iter))
      if(iter->data != self)
        tray_sync_from_source(GTK_WIDGET(iter->data), self);
-+  {
-+    GtkWidget *bar = gtk_widget_get_ancestor(self, BAR_TYPE);
-+    if(bar && IS_BAR(bar))
-+      taskbar_overflow_schedule_recompute(bar_get_overflow(bar));
-+  }
 +}
 +
 +static void tray_bind_overflow_cb ( GtkWidget *self, gpointer data )
@@ -4706,7 +4709,7 @@ index 895f390..d05ea17 100644
  }
  
  static void tray_new_item ( sni_item_t *sni, GtkWidget *self )
-@@ -341,6 +364,7 @@ static void tray_class_init ( TrayClass *kclass )
+@@ -341,6 +359,7 @@ static void tray_class_init ( TrayClass *kclass )
    GTK_WIDGET_CLASS(kclass)->destroy = tray_destroy;
    BASE_WIDGET_CLASS(kclass)->action_exec = NULL;
    BASE_WIDGET_CLASS(kclass)->mirror = tray_mirror;
@@ -4714,10 +4717,13 @@ index 895f390..d05ea17 100644
    sni_init();
  }
  
-@@ -358,6 +382,10 @@ static void tray_init ( Tray *self )
+@@ -358,6 +377,13 @@ static void tray_init ( Tray *self )
        GTK_GRID(base_widget_get_child(GTK_WIDGET(self))), FALSE);
    g_signal_connect(G_OBJECT(self), "reorder-end",
        G_CALLBACK(tray_reorder_end_cb), NULL);
++  /* Reconcile both pools on cancellation and unchanged drops too. */
++  g_signal_connect(G_OBJECT(self), "reorder-finish",
++      G_CALLBACK(tray_bind_overflow_cb), NULL);
 +  g_signal_connect(G_OBJECT(self), "realize",
 +      G_CALLBACK(tray_bind_overflow_cb), NULL);
 +  g_signal_connect(G_OBJECT(self), "map",
