@@ -166,7 +166,9 @@ def main():
         advanced = advanced.get_parent()
     assert advanced and atspi.Action.do_action(advanced, 0)
     create = wait_for("create desktop file", lambda: find(prompt, "Create desktop file", atspi.Role.CHECK_BOX))
-    assert not create.get_state_set().contains(atspi.StateType.CHECKED)
+    assert create.get_state_set().contains(atspi.StateType.CHECKED)
+    assert atspi.Action.do_action(create, 0)
+    wait_for("opt out", lambda: not create.get_state_set().contains(atspi.StateType.CHECKED))
     assert atspi.Action.do_action(create, 0)
     wait_for("opt in", lambda: create.get_state_set().contains(atspi.StateType.CHECKED))
     assert atspi.Action.do_action(find(prompt, "Add", atspi.Role.PUSH_BUTTON), 0)
@@ -254,6 +256,8 @@ def main():
     assert atspi.Action.do_action(find(prompt, "Add", atspi.Role.PUSH_BUTTON), 0)
     wait_for("binary shortcut", lambda: len(json.loads(config.read_text())["shortcuts"]) == 2)
     assert {Path(s["path"]) for s in json.loads(config.read_text())["shortcuts"].values()} == {binary, moved}
+    binary_id, = json.loads(config.read_text())["shortcuts"].keys() - {shortcut_id}
+    assert (exported.parent / f"kanso-shortcut-{binary_id.removeprefix('executable:')}.desktop").is_file()
     assert binary.read_bytes() == Path("/usr/bin/true").read_bytes()
     print("PASS Properties adds a native binary alongside the moved shortcut")
     return 0

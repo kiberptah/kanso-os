@@ -240,7 +240,7 @@ impl LauncherDaemon {
                     Source::Shortcut { id, .. } => shortcut_desktop_path(&self.paths, id)?,
                     _ => self.paths.data_home().join("applications"),
                 };
-                let tip = "Leave off to keep this shortcut in Kanso Launcher only. Turn on to make it available to other apps.";
+                let tip = "Clear this option to keep the shortcut in Kanso Launcher only.";
                 create.set_tooltip_text(Some(tip));
                 advanced.add(&create);
                 advanced.add(&ui::supporting(
@@ -252,16 +252,15 @@ impl LauncherDaemon {
                 let original = scope.text();
                 create.connect_toggled(move |check| {
                     scope.set_text(if check.is_active() {
-                        "This also creates a desktop file for other apps."
+                        "Creates a desktop file for other apps without moving or running the executable."
                     } else {
                         &original
                     });
                 });
+                create.set_active(adding);
             }
             let reset = ui::button("Reset", Action::Quiet);
-            reset.set_tooltip_text(Some(
-                "Restore the original details and keep changes in Launcher only",
-            ));
+            reset.set_tooltip_text(Some("Restore the original details and default settings"));
             let fields = (
                 name.clone(),
                 description.clone(),
@@ -274,7 +273,7 @@ impl LauncherDaemon {
                 fields.1.set_text(&defaults.description);
                 fields.2.set_text(&defaults.icon);
                 fields.3.set_active(false);
-                fields.4.set_active(false);
+                fields.4.set_active(adding);
             });
             buttons.add(&reset);
         }
@@ -747,10 +746,10 @@ mod tests {
             assert!(descendants::<gtk::Switch>(&w).is_empty());
             descendants::<gtk::Expander>(&w)[0].set_expanded(true);
             let create = descendants::<gtk::CheckButton>(&w).remove(0);
-            assert!(!create.is_active());
-            create.set_active(true);
+            assert!(create.is_active());
+            create.set_active(false);
             button(&w, "Reset").emit_clicked();
-            assert!(!create.is_active());
+            assert!(create.is_active());
             create.set_active(action == "Cancel");
             button(&w, action).emit_clicked();
             flush();
@@ -763,7 +762,9 @@ mod tests {
         flush();
         let w = daemon.borrow().editor.upgrade().unwrap();
         descendants::<gtk::Expander>(&w)[0].set_expanded(true);
-        descendants::<gtk::CheckButton>(&w)[0].set_active(true);
+        let create = descendants::<gtk::CheckButton>(&w).remove(0);
+        assert!(!create.is_active());
+        create.set_active(true);
         button(&w, "Save").emit_clicked();
         flush();
         assert!(desktop.is_file());
