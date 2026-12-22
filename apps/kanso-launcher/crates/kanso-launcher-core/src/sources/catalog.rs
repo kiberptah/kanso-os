@@ -112,7 +112,7 @@ pub(super) fn settings() -> Vec<LauncherItem> {
 pub(super) fn actions() -> Vec<LauncherItem> {
     let mut items = vec![
         LauncherItem::result(
-            "action:theme",
+            LauncherItem::TOGGLE_THEME_ID,
             ItemKind::SystemAction,
             "Toggle theme",
             "Switch between dark and light",

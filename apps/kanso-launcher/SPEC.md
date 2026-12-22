@@ -76,6 +76,12 @@ with thumbnails for local JPEG, PNG and WebP files up to 16 MiB. Ctrl+Enter
 reveals a file, opens an advertised new window or opens the browser for an
 inline translation. Power search results require confirmation with Cancel focused.
 
+Copying an answer, conversion, color, time, inline translation or file path
+keeps the launcher open with the current query and result selected. The
+button briefly reads **Copied** and typing continues in the search field.
+Toggle theme also stays open. Actions that open or focus another window
+still dismiss the launcher, including **Copy prompt and open**.
+
 Ordinary queries search the application index, Settings destinations and
 local metadata. Each group is optional. Show up to five apps, three Settings
 links, three open Wayfire windows, three places and recent files combined,

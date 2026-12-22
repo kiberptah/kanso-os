@@ -358,6 +358,7 @@ def exercise_search(client, runtime):
         feed(["ENTER"])
         wait_for(opened.is_file)
         assert opened.read_text().strip() == "https://assistant.invalid/"
+        assert not json.loads(client("status", "--json"))["visible"]
         if shutil.which("wl-paste"):
             assert subprocess.check_output(["wl-paste", "--no-newline"], timeout=3) == b"hello world"
         print("PASS default assistant copies on Enter and opens a prompt-free URL")
@@ -382,12 +383,27 @@ def exercise_search(client, runtime):
                 conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + reply)
             time.sleep(0.2)
             feed(["ENTER"])
-            wait_for(lambda: not json.loads(client("status", "--json"))["visible"])
             assert not select.select([server], [], [], 0.1)[0]
+            assert json.loads(client("status", "--json"))["visible"]
         if shutil.which("wl-paste"):
             result = subprocess.check_output(["wl-paste", "--no-newline"], timeout=3)
             assert result.decode() == "猫", result
-        print("PASS opt-in inline translation and copy")
+        print("PASS inline translation copies without closing")
+
+        # Keep typing in the same launcher after copying. The first Escape
+        # clears the query and the second dismisses the launcher.
+        feed(["ESC"])
+        assert json.loads(client("status", "--json"))["visible"]
+        theme = runtime / "kanso-theme-toggle"
+        toggled = runtime / "theme-toggled"
+        theme.write_text(f"#!/bin/sh\ntouch {toggled}\n")
+        theme.chmod(0o700)
+        feed([*"TOGGLE", "SPACE", *"THEME", "ENTER"])
+        wait_for(toggled.is_file)
+        assert json.loads(client("status", "--json"))["visible"]
+        feed(["ESC", "ESC"])
+        wait_for(lambda: not json.loads(client("status", "--json"))["visible"])
+        print("PASS in-place theme action and explicit dismissal after copy")
         history = Path(os.environ["XDG_STATE_HOME"]) / "kanso/launcher-usage.json"
         assert all(name.endswith(".desktop") for name in json.loads(history.read_text()))
 

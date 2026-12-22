@@ -84,6 +84,13 @@ pub struct LauncherSection {
 }
 
 impl LauncherItem {
+    pub const TOGGLE_THEME_ID: &'static str = "action:theme";
+
+    pub fn keeps_launcher_open(&self) -> bool {
+        matches!(self.action, LaunchAction::CopyText { .. })
+            || (self.kind == ItemKind::SystemAction && self.id == Self::TOGGLE_THEME_ID)
+    }
+
     pub fn result(
         id: impl Into<String>,
         kind: ItemKind,

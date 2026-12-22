@@ -22,6 +22,7 @@ pub(super) struct SearchPane {
     snapshot: u64,
     browser: Option<LauncherItem>,
     pub(super) secondary: RefCell<Option<Button>>,
+    copy_button: WeakRef<Button>,
     ordinary: bool,
 }
 
@@ -50,6 +51,7 @@ impl SearchPane {
             snapshot: 0,
             browser: None,
             secondary: RefCell::default(),
+            copy_button: WeakRef::new(),
             ordinary: false,
         };
         pane.reload(paths, true);
@@ -106,6 +108,7 @@ impl SearchPane {
     }
 
     fn clear_preview(&self) {
+        self.copy_button.set(None);
         self.secondary.borrow_mut().take();
         for child in self.preview.children() {
             self.preview.remove(&child);
@@ -323,7 +326,9 @@ impl LauncherDaemon {
     }
 
     fn run_result(&mut self, item: &LauncherItem) {
-        self.hide(false);
+        if !item.keeps_launcher_open() {
+            self.hide(false);
+        }
         let result = if item.kind == ItemKind::Application {
             let result = launch_item(item);
             if result.is_ok() && self.search.engine.config.history {
@@ -336,7 +341,28 @@ impl LauncherDaemon {
         };
         if let Err(err) = result {
             eprintln!("[kanso-launcher] {err}");
+        } else if matches!(item.action, LaunchAction::CopyText { .. }) {
+            self.show_copied();
         }
+    }
+
+    fn show_copied(&self) {
+        self.focus_search_without_selecting();
+        let Some(button) = self.search.copy_button.upgrade() else {
+            return;
+        };
+        let Some(label) = button.label() else { return };
+        if label == "Copied" {
+            return;
+        }
+        button.set_label("Copied");
+        // A new query or selection gets a new preview. Never relabel its button.
+        let original = button.downgrade();
+        glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            if let Some(button) = original.upgrade() {
+                button.set_label(&label);
+            }
+        });
     }
 
     fn confirm_power(&self, item: LauncherItem) {
@@ -427,12 +453,14 @@ impl LauncherDaemon {
             };
             let weak = self.self_weak.clone();
             let primary = item.clone();
-            pane.button(label, Action::Primary, false, move || {
+            let primary_button = pane.button(label, Action::Primary, false, move || {
                 if let Some(d) = weak.upgrade() {
                     Self::activate_result(&d, primary.clone())
                 }
             });
-            if item.kind == ItemKind::Application {
+            if matches!(item.action, LaunchAction::CopyText { .. }) {
+                pane.copy_button.set(Some(&primary_button));
+            } else if item.kind == ItemKind::Application {
                 self.app_actions(&item);
             } else if let LaunchAction::OpenPath { path } = item.action {
                 let weak = self.self_weak.clone();
@@ -444,13 +472,14 @@ impl LauncherDaemon {
                     }
                 });
                 let weak = self.self_weak.clone();
-                pane.button("Copy path", Action::Quiet, false, move || {
+                let copy = pane.button("Copy path", Action::Quiet, false, move || {
                     if let Some(d) = weak.upgrade() {
-                        d.borrow_mut().hide(false);
                         gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD)
                             .set_text(&path.to_string_lossy());
+                        d.borrow().show_copied();
                     }
                 });
+                pane.copy_button.set(Some(&copy));
             }
         } else if self.search.browser.is_none() {
             pane.label("Launcher Search", "kanso-subtitle");
@@ -672,6 +701,29 @@ fn launcher_search_preview_shortcuts_and_cancellation() {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
     };
+    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    let click_copy = |label: &str| {
+        let button = daemon
+            .borrow()
+            .search
+            .buttons()
+            .filter_map(|w| w.downcast::<Button>().ok())
+            .find(|b| b.label().as_deref() == Some(label))
+            .unwrap();
+        let query = entry.text();
+        let before = selected();
+        button.grab_focus();
+        button.emit_clicked();
+        pump(40);
+        assert!(daemon.borrow().visible);
+        assert_eq!(entry.text(), query);
+        assert_eq!(selected(), before);
+        assert_eq!(button.label().as_deref(), Some("Copied"));
+        assert_eq!(
+            daemon.borrow().window.focused_widget(),
+            Some(entry.clone().upcast())
+        );
+    };
     daemon.borrow_mut().show(None, None, None);
     pump(75);
     let original = daemon.borrow().window.size();
@@ -704,10 +756,18 @@ fn launcher_search_preview_shortcuts_and_cancellation() {
     entry.set_text("ff project-notes");
     pump(300);
     assert_eq!(selected().title, "project-notes.txt");
-    assert!(buttons().contains(&"Copy path".to_string()));
+    click_copy("Copy path");
+    assert_eq!(
+        clipboard.wait_for_text().as_deref(),
+        tmp.path().join("project-notes.txt").to_str()
+    );
     entry.set_text("#3b82f6");
     daemon.borrow().move_app_selection(1);
-    assert!(buttons().contains(&"Copy RGB".to_string()));
+    click_copy("Copy RGB");
+    assert_eq!(
+        clipboard.wait_for_text().as_deref(),
+        Some("rgb(59, 130, 246)")
+    );
     entry.set_text("reboot");
     assert_eq!(selected().kind, ItemKind::PowerAction);
     // Exercise the confirmation without activating either power command.
@@ -727,9 +787,30 @@ fn launcher_search_preview_shortcuts_and_cancellation() {
     assert_eq!(daemon.borrow().window.size(), original);
     entry.emit_activate();
     pump(40);
-    assert!(!daemon.borrow().visible);
-    let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+    assert!(daemon.borrow().visible);
+    assert_eq!(entry.text(), "128 * 1024");
     assert_eq!(clipboard.wait_for_text().as_deref(), Some("131072"));
+    assert!(buttons().contains(&"Copied".to_string()));
+    pump(1050);
+    click_copy("Copy answer");
+    entry.set_text("72f to c");
+    let converted = selected().title;
+    entry.emit_activate();
+    assert!(daemon.borrow().visible);
+    assert_eq!(
+        clipboard.wait_for_text().as_deref(),
+        Some(converted.as_str())
+    );
+    entry.set_text("time Tokyo");
+    pump(300);
+    click_copy("Copy time");
+    assert_eq!(
+        clipboard.wait_for_text().as_deref(),
+        Some(selected().title.as_str())
+    );
+    daemon.borrow_mut().hide(false);
+    pump(40);
+    assert!(!daemon.borrow().visible);
     assert_eq!(
         daemon.borrow().search.stack.visible_child_name().as_deref(),
         Some("pinned")
