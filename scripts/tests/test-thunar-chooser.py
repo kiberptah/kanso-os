@@ -117,7 +117,8 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
     # Restrict the real broker to this checkout's chooser, even before installation.
     shutil.copy(ROOT / "packages/thunar/kanso.portal", RUNTIME)
     shutil.copy(skel / "xdg-desktop-portal/portals.conf", RUNTIME)
-    launch("/usr/lib/xdg-desktop-portal", XDG_DESKTOP_PORTAL_DIR=str(RUNTIME))
+    launch(os.environ.get("KANSO_TEST_PORTAL", "/usr/lib/xdg-desktop-portal"),
+           XDG_DESKTOP_PORTAL_DIR=str(RUNTIME))
     has_owner(PORTAL)
     return bus
 
@@ -179,6 +180,31 @@ def test_parent(desktop):
     wait_for("Wayland parent", grouped)
     click(desktop, "Cancel")
     assert wait_for("GtkFileChooserNative response", lambda: replies)[0] == Gtk.ResponseType.CANCEL
+    chooser.destroy()
+
+    # Like the launcher, GTK3 supplies only current_file when preselecting.
+    folder = Path.home() / "Icon collection"
+    folder.mkdir()
+    image = folder / "current icon.svg"
+    image.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>')
+    (folder / "another.svg").write_bytes(image.read_bytes())
+    chooser = Gtk.FileChooserNative.new("Icon test", parent, Gtk.FileChooserAction.OPEN, "_Choose", None)
+    images = Gtk.FileFilter()
+    images.set_name("Images")
+    images.add_pixbuf_formats()
+    chooser.add_filter(images)
+    chooser.set_modal(True)
+    chooser.set_filename(str(image))
+    replies.clear()
+    chooser.connect("response", lambda _, response: replies.append(response))
+    chooser.show()
+    window = wait_for("Thunar icon chooser", lambda: find(desktop, "Icon test"))
+    wait_for("native footer", lambda: find(window, "New Folder", Atspi.Role.BUTTON))
+    wait_for("current icon", lambda: find(window, image.name, Atspi.Role.TABLE_CELL))
+    assert not replies
+    click(window, "Choose")
+    assert wait_for("icon confirmation", lambda: replies)[0] == Gtk.ResponseType.ACCEPT
+    assert chooser.get_filename() == str(image)
     chooser.destroy()
     parent.destroy()
 

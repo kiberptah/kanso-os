@@ -19,6 +19,14 @@ use std::time::{Duration, Instant};
 
 const STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
+static ORIGINAL_GTK_PORTAL: std::sync::OnceLock<Option<std::ffi::OsString>> =
+    std::sync::OnceLock::new();
+
+pub fn enable_file_portal() {
+    ORIGINAL_GTK_PORTAL.get_or_init(|| env::var_os("GTK_USE_PORTAL"));
+    env::set_var("GTK_USE_PORTAL", "1");
+}
+
 pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
     match &item.action {
         LaunchAction::ExecCommand {
@@ -172,6 +180,16 @@ fn spawn_child(
         // Without an X display, keep the original Wayland environment usable.
         if xwayland_available() {
             display.apply(cmd);
+        }
+        // The launcher's GTK preference must not change other applications.
+        match ORIGINAL_GTK_PORTAL.get() {
+            Some(Some(value)) => {
+                cmd.env("GTK_USE_PORTAL", value);
+            }
+            Some(None) => {
+                cmd.env_remove("GTK_USE_PORTAL");
+            }
+            None => {}
         }
         apply_workdir(cmd, working_dir);
         apply_freetype_env(cmd, freetype_props.as_deref());

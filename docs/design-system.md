@@ -338,6 +338,12 @@ alongside Settings actions and a dropdown. **Experiments → Menu variants**
   Cancel and make it the default. Escape or Cancel restores the opener.
   Release the dim layer even when the parent hides.
 
+For file selection, use the [desktop FileChooser portal](../packages/thunar/SPEC.md#routing-and-lifecycle)
+so Kanso can show Thunar and honor user routing preferences. In GTK3 use
+`GtkFileChooserNative` with portal access enabled in the calling app.
+Attach it to its parent and test selection and cancellation through the
+broker. A direct `GtkFileChooserDialog` bypasses the desktop setting.
+
 For Thunar's native C dialogs, `kanso-desktop-config` ships the shared
 component styles under `/usr/share/kanso/ui/`. The package adapts the
 window and keyboard focus selectors to GTK3's `dialog` node. Apply

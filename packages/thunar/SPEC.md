@@ -103,6 +103,10 @@ highlights, the folder icon color preference and the active tab accent.
 * `OpenFile` supports files, directories and multiple selections. For
   sandboxed apps, opening is read-only unless the user allows editing.
   The desktop portal handles document export and permissions.
+  For a host app opening one file, Kanso’s portal forwards GTK3’s
+  `current_file` hint and fills in the parent folder if absent. Select a
+  regular file directly inside the starting folder and wait for confirmation.
+  Verify with the native GTK client in `scripts/tests/test-thunar-chooser.py`.
 * `SaveFile` accepts a suggested name or file, selects the stem for
   editing and handles name collisions safely. When the destination file
   already exists, the conflict dialog offers **Save as New** (with an

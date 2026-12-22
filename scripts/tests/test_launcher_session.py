@@ -75,7 +75,7 @@ def exercise(binaries: Path, runtime: Path):
                        'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
         "test-fail": "echo $$ > fail.pid; echo PRIVATE_STDERR >&2\necho failed >> calls\nexit 9",
         "no-window": f'echo "$1" >> {runtime}/activations',
-        "test-good": "echo action >> calls",
+        "test-good": 'echo "${GTK_USE_PORTAL-unset}" > child-portal\necho action >> calls',
     }.items():
         helper = runtime / name
         helper.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
@@ -142,6 +142,7 @@ def exercise(binaries: Path, runtime: Path):
             assert "PRIVATE_STDERR" in log.read_text()
             client("launch", desktop, "--action", "new-window")
             wait_for(lambda: (runtime / "calls").read_text() == "failed\naction\n")
+            assert (runtime / "child-portal").read_text().strip() == env.get("GTK_USE_PORTAL", "unset")
             exercise_activation(client, runtime)
             exercise_search(client, runtime)
             client("quit")

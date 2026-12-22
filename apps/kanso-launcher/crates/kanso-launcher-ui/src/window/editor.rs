@@ -4,7 +4,7 @@
 use super::*;
 use gtk::gdk::DragAction;
 use gtk::{
-    DestDefaults, Entry, FileChooserAction, FileChooserDialog, ResponseType, TargetEntry,
+    DestDefaults, Entry, FileChooserAction, FileChooserNative, ResponseType, TargetEntry,
     TargetFlags,
 };
 use kanso_launcher_core::desktop_edit::check_editable;
@@ -366,15 +366,15 @@ fn current_icon_path(spec: &str) -> Option<PathBuf> {
     })
 }
 
-fn choose_icon(parent: &Window, entry: &Entry) -> FileChooserDialog {
-    let dialog = FileChooserDialog::new(
+fn choose_icon(parent: &Window, entry: &Entry) -> FileChooserNative {
+    let dialog = FileChooserNative::new(
         Some("Choose an icon"),
         Some(parent),
         FileChooserAction::Open,
+        Some("_Choose"),
+        Some("_Cancel"),
     );
-    ui::foundation::bind_window(&dialog);
     dialog.set_modal(true);
-    dialog.set_destroy_with_parent(true);
     dialog.set_local_only(true);
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Images"));
@@ -388,22 +388,25 @@ fn choose_icon(parent: &Window, entry: &Entry) -> FileChooserDialog {
             dialog.set_current_folder(folder);
         }
     }
-    dialog.add_action_widget(&ui::button("Cancel", Action::Quiet), ResponseType::Cancel);
-    let choose = ui::button("Choose", Action::Primary);
-    choose.set_can_default(true);
-    dialog.add_action_widget(&choose, ResponseType::Accept);
-    dialog.set_default_response(ResponseType::Accept);
+    // A NativeDialog is not a toplevel widget. Hold it for the request
+    // and close the portal request if its editor is destroyed first.
+    let chooser = dialog.clone();
+    let close = Cell::new(Some(parent.connect_destroy(move |_| chooser.destroy())));
+    let parent = parent.downgrade();
     let entry = entry.clone();
     dialog.connect_response(move |dialog, response| {
+        if let (Some(parent), Some(id)) = (parent.upgrade(), close.take()) {
+            parent.disconnect(id);
+        }
         if response == ResponseType::Accept {
             // Accepting the preselection should keep a theme name theme-aware.
             if let Some(path) = dialog.filename().filter(|p| Some(p) != current.as_ref()) {
                 entry.set_text(&path.to_string_lossy());
             }
         }
-        dialog.close();
+        dialog.destroy();
     });
-    dialog.show_all();
+    dialog.show();
     dialog
 }
 
@@ -441,6 +444,8 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn icon_chooser_starts_at_the_current_image() {
+        use glib::translate::IntoGlib;
+
         #[track_caller]
         fn wait_until(ready: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -477,7 +482,7 @@ mod tests {
             let dialog = choose_icon(&parent, &entry);
             wait_until(|| dialog.filename().as_deref() == Some(file));
             assert_eq!(dialog.current_folder().as_deref(), file.parent());
-            dialog.response(ResponseType::Accept);
+            dialog.emit_by_name::<()>("response", &[&ResponseType::Accept.into_glib()]);
             flush();
             assert_eq!(entry.text(), spec);
         }
@@ -491,7 +496,7 @@ mod tests {
             wait_until(|| dialog.current_folder().as_deref() == Some(dir.path()));
             dialog.set_filename(&image);
             wait_until(|| dialog.filename().as_ref() == Some(&image));
-            dialog.response(response);
+            dialog.emit_by_name::<()>("response", &[&response.into_glib()]);
             flush();
             assert_eq!(entry.text(), expected.to_str().unwrap());
         }

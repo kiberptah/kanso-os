@@ -70,7 +70,9 @@
 
 Use **More → Edit…** on any app row, search result for an app or pinned tile.
 Change the name, description and icon. Enter an icon theme name or choose a
-local image. The image picker opens in the current icon’s folder and selects
+local image. Request the desktop file chooser through GTK3’s native dialog.
+Keep the launcher’s portal preference out of launched apps. The Kanso
+Thunar picker opens in the current icon’s folder and selects
 the file, resolving names through the active theme. Choosing the same file
 keeps its theme name. If a local image is missing, open its folder when
 available. Preview the result before saving. **Reset** loads the desktop

@@ -28,6 +28,9 @@ struct DaemonCli {
 
 fn main() -> ExitCode {
     let cli = DaemonCli::parse();
+    // GTK3 reads this process setting when showing a native chooser.
+    // Set it once before GTK or any worker threads start.
+    launch::enable_file_portal();
     let paths = KansoLauncherPaths::new(cli.home);
 
     match window::run_daemon(paths, cli.show_on_start) {

@@ -969,6 +969,19 @@ initial_location (Chooser *c)
     {
       thunar_window_set_current_directory (THUNAR_WINDOW (c->window), initial);
       g_object_unref (initial);
+      /* GTK3 can suggest an existing file for a single Open request.
+       * Select only a direct child of the starting folder. Never activate it. */
+      if (!c->save && !c->directory && !c->multiple
+          && g_variant_lookup (c->options, "current_file", "^&ay", &file)
+          && g_path_is_absolute (file) && g_file_test (file, G_FILE_TEST_IS_REGULAR))
+        {
+          g_autoptr (GFile) target = g_file_new_for_path (file);
+          if (g_file_has_parent (target, dir))
+            {
+              GList files = { target, NULL, NULL };
+              thunar_window_show_and_select_files (THUNAR_WINDOW (c->window), &files);
+            }
+        }
     }
   if (!current (c))
     open_path (c, g_get_home_dir ());
