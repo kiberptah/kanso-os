@@ -47,6 +47,14 @@ fn desktop_launch_pid(data: &glib::Variant) -> Option<u32> {
     if data.type_().as_str() != "(aysxasa{sv})" {
         return None;
     }
+    // Thunar already acknowledges the launch in the originating tab.
+    let extras = glib::VariantDict::new(Some(&data.child_value(4)));
+    if let Ok(Some(origin)) = extras.lookup::<Vec<u8>>("origin-prgname") {
+        let name = origin.strip_suffix(&[0]).unwrap_or(&origin);
+        if name.eq_ignore_ascii_case(b"thunar") {
+            return None;
+        }
+    }
     let desktop = data.child_value(0);
     let bytes = desktop.fixed_array::<u8>().ok()?;
     if bytes
@@ -362,6 +370,21 @@ fn parse_env_var(content: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gio_feedback_skips_file_manager_launches() {
+        for (origin, expected) in [("thunar\0", None), ("Thunar", None), ("gio\0", Some(42))] {
+            let extras = HashMap::from([("origin-prgname", origin.as_bytes().to_variant())]);
+            let event = (
+                b"app.desktop".as_slice(),
+                "",
+                42_i64,
+                Vec::<String>::new(),
+                extras,
+            );
+            assert_eq!(desktop_launch_pid(&event.to_variant()), expected);
+        }
+    }
 
     #[test]
     fn gio_feedback_requires_a_child_and_skips_appimage_prompts() {

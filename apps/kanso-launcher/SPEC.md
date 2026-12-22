@@ -142,5 +142,6 @@ This includes taskbar IPC, pinned tiles, search, desktop actions and Restart.
 Focusing an existing window without a spawn must not start an indicator.
 Check a delayed window, early failure notification and successful handoff.
 Also forward GIO desktop launches with a valid PID from the session bus.
-Ignore AppImage prompts and malformed signals. Confirm that gio launch
-shows the indicator without restarting the application.
+Ignore AppImage prompts, launches with Thunar as the GIO origin and
+malformed signals. Confirm that gio launch shows the indicator without
+restarting the application.

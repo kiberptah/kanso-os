@@ -308,13 +308,14 @@ animations off, skip the glint and keep the 1.5 second status message.
 
 Show “Starting <name>…” for direct execution. Use “Opening <name>…” when
 handing off to the AppImage prompt, since the user may still cancel.
-Only the AppImage handler reports the actual child to Wayfire. Other GIO
-launches that supply a PID also receive the pointer ring.
+Keep launch feedback local to Thunar. Leave the native pointer alone and
+skip the Wayfire ring for executables, shortcuts and GIO launches. Mark
+AppImage handoffs so Run Once and integration also skip the ring.
 
 Run `scripts/tests/test_launch_feedback.py PLUGIN_DIR THUNAR` with and
 without `--icons` via the isolated session helper. Check one launch per
 double-click, light in the gutter, left-to-right motion, no bright edge,
-a soft fade, ring movement and early failure notification. Check Enter on
+a soft fade, no pointer ring and early failure notification. Check Enter on
 a desktop shortcut, reduced motion and cancellation of an AppImage prompt.
 Immediate spawn failures keep their native error. Successful handoffs and
 timeouts stay quiet.

@@ -1,14 +1,15 @@
 --- a/thunar/thunar-action-manager.c
 +++ b/thunar/thunar-action-manager.c
-@@ -981,6 +981,7 @@
+@@ -981,6 +981,8 @@
    /* create launch context */
    context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
    gdk_app_launch_context_set_screen (context, screen);
-+  g_signal_connect (context, "launched", G_CALLBACK (thunar_file_app_launched), NULL);
++  if (g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
++    g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context), "KANSO_APPIMAGE_FROM_THUNAR", "1");
    gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
    gdk_app_launch_context_set_icon (context, g_app_info_get_icon (app_info));
 
-@@ -1019,6 +1020,10 @@
+@@ -1019,6 +1021,10 @@
            ThunarFile *file = thunar_file_get (G_FILE (lp->data), NULL);
            if (file != NULL)
              {
@@ -78,59 +79,19 @@
 
 --- a/thunar/thunar-file.c
 +++ b/thunar/thunar-file.c
-@@ -50,6 +50,10 @@
+@@ -50,6 +50,8 @@
  #include <unistd.h>
  #endif
 
 +#include <gdk/gdkwayland.h>
-+#include <sys/socket.h>
-+#include <sys/un.h>
 +#include "thunar/thunar-window.h"
  #include "thunar/thunar-application.h"
  #include "thunar/thunar-chooser-dialog.h"
  #include "thunar/thunar-dialogs.h"
-@@ -1599,6 +1603,75 @@
+@@ -1599,6 +1601,37 @@
 
 
 
-+/* Advisory only. Never wait on the compositor or transmit filenames. */
-+static void
-+thunar_launch_started (GPid pid)
-+{
-+  const gchar *display = g_getenv ("WAYLAND_DISPLAY");
-+  struct sockaddr_un address = { .sun_family = AF_UNIX };
-+  gint fd;
-+
-+  if (pid <= 1 || display == NULL || strchr (display, '/') != NULL
-+      || g_snprintf (address.sun_path, sizeof (address.sun_path), "%s/kanso-launch-%s",
-+                     g_get_user_runtime_dir (), display) >= (gint) sizeof (address.sun_path))
-+    return;
-+  fd = socket (AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-+  if (fd >= 0)
-+    {
-+      sendto (fd, &pid, sizeof (pid), 0, (struct sockaddr *) &address, sizeof (address));
-+      close (fd);
-+    }
-+}
-+
-+
-+
-+void
-+thunar_file_app_launched (GAppLaunchContext *context,
-+                          GAppInfo          *app,
-+                          GVariant          *platform_data,
-+                          gpointer           data)
-+{
-+  gint pid;
-+
-+  /* The AppImage handler reports the real child after the trust prompt. */
-+  if (platform_data != NULL && g_strcmp0 (g_app_info_get_id (app), "kanso-appimage.desktop") != 0
-+      && g_variant_lookup (platform_data, "pid", "i", &pid))
-+    thunar_launch_started (pid);
-+}
-+
-+
-+
 +typedef struct
 +{
 +  gint64 started;
@@ -165,7 +126,7 @@
  /**
   * thunar_file_execute:
   * @file              : a #ThunarFile instance.
-@@ -1825,10 +1898,28 @@
+@@ -1825,10 +1858,27 @@
            /* TODO: What is needed for AMD discrete GPUs ? */
          }
 
@@ -186,7 +147,6 @@
 +              launch->started = g_get_monotonic_time ();
 +              launch->label = g_strdup (thunar_file_get_display_name (file));
 +              g_child_watch_add (pid, thunar_launch_exited, launch);
-+              thunar_launch_started (pid);
 +              if (GTK_IS_WIDGET (parent))
 +                thunar_window_launch_feedback (GTK_WIDGET (parent), file, FALSE);
 +            }
@@ -198,11 +158,12 @@
      }
 
    /* clean up */
-@@ -1940,10 +2031,14 @@
+@@ -1940,10 +1990,15 @@
    /* create a launch context */
    context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
    gdk_app_launch_context_set_screen (context, screen);
-+  g_signal_connect (context, "launched", G_CALLBACK (thunar_file_app_launched), NULL);
++  if (g_strcmp0 (g_app_info_get_id (app_info), "kanso-appimage.desktop") == 0)
++    g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context), "KANSO_APPIMAGE_FROM_THUNAR", "1");
    gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
 
    /* otherwise try to execute the application */
@@ -213,21 +174,6 @@
 
    /* destroy the launch context */
    g_object_unref (context);
---- a/thunar/thunar-file.h
-+++ b/thunar/thunar-file.h
-@@ -168,6 +168,12 @@
- gboolean
- thunar_file_check_loaded (ThunarFile *file);
-
-+void
-+thunar_file_app_launched (GAppLaunchContext *context,
-+                          GAppInfo          *app,
-+                          GVariant          *platform_data,
-+                          gpointer           data);
-+
- gboolean
- thunar_file_execute (ThunarFile  *file,
-                      GFile       *working_directory,
 --- a/thunar/thunar-icon-renderer.c
 +++ b/thunar/thunar-icon-renderer.c
 @@ -27,6 +27,7 @@

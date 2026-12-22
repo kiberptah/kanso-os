@@ -110,10 +110,6 @@ def exercise_thunar(control, runtime, binary, icons):
                     time.sleep(.04)
             wait_for(marker.exists, "executable double-click")
 
-            def sample():
-                return subprocess.check_output(["grim", "-t", "ppm", "-g",
-                                                f"{x + 16},{y - 6} 22x21", "-"], timeout=3)
-
             # In Details include the fixed leading gutter and every visible column.
             pane_width = int(view["geometry"]["width"]) - 180
             left, top, width, height = (-54, -42, 112, 71) if icons else (-62, -14, pane_width, 28)
@@ -130,17 +126,16 @@ def exercise_thunar(control, runtime, binary, icons):
                 time.sleep(max(0, start + delay - time.monotonic()))
                 frames.append(tile())
             cleared = frames.pop()
-            frame = sample()
+            # The child is still running after the local glare clears. With
+            # no compositor ring the pixels beside the pointer stay steady.
             time.sleep(.2)
-            assert frame != sample(), "ring did not animate"
+            assert cleared == tile(), "unexpected spinner during Thunar launch"
             wait_for(lambda: "member=Notify" in log.read_text(), "early exit notification")
             settled = tile()
+            assert cleared == settled, "Thunar displayed a pointer overlay until child exit"
 
             for rows in (range(7), range(height - 7, height)):
-                # Exclude the pointer ring in Details. In Icons these strips
-                # are above the icon and below the label, clear of the ring.
-                offsets = [3 * (row * width + col) for row in rows for col in range(width)
-                           if icons or not 74 <= col <= 110]
+                offsets = [3 * (row * width + col) for row in rows for col in range(width)]
 
                 def delta(active, i):
                     return max(abs(active[i + c] - settled[i + c]) for c in range(3))
@@ -166,7 +161,7 @@ def exercise_thunar(control, runtime, binary, icons):
             assert marker.read_text() == "started"
             assert log.read_text().count("member=Notify") == 1
             assert "probe" in log.read_text()
-            print("PASS one Thunar double-click launch, ring and early failure notification")
+            print("PASS one Thunar double-click launch, no ring and one early failure notification")
         finally:
             thunar.terminate()
             monitor.terminate()

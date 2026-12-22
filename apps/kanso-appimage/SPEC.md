@@ -76,5 +76,7 @@ leave the removal unconfirmed.
 ## Launch indicator
 
 Report the detached child to [launch feedback](../kanso-launch-feedback/SPEC.md)
-only after a successful spawn. Verify Run Once and integrated launches.
+only after a successful spawn outside Thunar. When Thunar sets
+`KANSO_APPIMAGE_FROM_THUNAR`, skip the ring and remove that marker from
+the child's environment. Verify Run Once and integrated launches.
 Opening or cancelling a trust prompt alone must not report an AppImage start.
