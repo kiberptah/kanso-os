@@ -125,6 +125,23 @@ when resizing at the bottom. Short lists use the space they already have.
   caller. Accepted destinations must resolve to local file URIs, including
   accessible GVfs mounts. The calling application writes the files.
 
+## Side Preview
+
+Align pictures and icons to the top of the right pane, centered horizontally.
+Keep the filename, file type and metadata just below the picture. The draggable
+divider sets a maximum picture height and the height of text previews. Shorter
+pictures leave the extra space below the details. Resizing the pane or switching
+files preserves the user's limit. Double-click the divider to reset it.
+
+When switching local images, keep the previous preview intact until the new
+picture and details can appear together. Update Dimensions and Size in place.
+Ignore transient deselection during a row click and late results from earlier
+selections. A real deselection shows the empty state.
+
+Run `scripts/tests/test-thunar-standalone-preview-resizable-split.py [path-to-thunar]`
+to check spacing, native image sizes, rapid image changes, dragging and reset,
+and restoration of the saved height across selections and launches.
+
 ## Closing multiple tabs
 
 Use one Kanso modal card for closing a window or the other split pane.

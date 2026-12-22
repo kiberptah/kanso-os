@@ -379,6 +379,26 @@ def is_magenta(r: int, g: int, b: int) -> bool:
     return r > 150 and b > 150 and g < 90
 
 
+def check_preview_spacing(origin, pane, details, filename, image):
+    top = image[1] - origin["y"] - pane.y
+    title = find(details, filename, Atspi.Role.LABEL)
+    assert title is not None
+    gap = origin["y"] + bounds(title).y - (image[1] + image[3])
+    assert 10 <= top <= 18, f"{filename}: image starts {top}px below pane top"
+    assert 20 <= gap <= 32, f"{filename}: filename starts {gap}px below image"
+
+
+def image_labels(details, path, dimensions):
+    size = GLib.format_size_full(path.stat().st_size, GLib.FormatSizeFlags.IEC_UNITS)
+    labels = (
+        find(details, "Dimensions", Atspi.Role.LABEL),
+        find_label_containing(details, dimensions),
+        find(details, "Size", Atspi.Role.LABEL),
+        find(details, size, Atspi.Role.LABEL),
+    )
+    return labels if all(labels) else None
+
+
 def get_xfconf_int(prop: str) -> int | None:
     res = subprocess.run(
         ["xfconf-query", "-c", "thunar", "-p", prop],
@@ -417,6 +437,9 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
     make_solid_png(folder / "hero-wide.png", 1200, 1200, 0x14D2D7FF)
     # Tiny 64x64 vivid magenta image (must stay <= 1:1 native pixels, never upscaled)
     make_solid_png(folder / "tiny-icon.png", 64, 64, 0xDC28D2FF)
+    make_solid_png(folder / "landscape-a.png", 1920, 1080, 0x14D2D7FF)
+    make_solid_png(folder / "landscape-b.png", 1280, 720, 0xDC28D2FF)
+    make_solid_png(folder / "portrait.png", 600, 1200, 0x14D2D7FF)
     # Multi-line text file
     (folder / "notes.txt").write_text(
         "".join(f"Line {i:02d}: Kanso resizable side preview verification text\n" for i in range(1, 81)),
@@ -590,7 +613,38 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
             assert 56 <= tiny_bbox[2] <= 70 and 56 <= tiny_bbox[3] <= 70, (
                 f"Expected tiny 64x64 image to stay ~64x64 (not upscaled), got {tiny_bbox[2]}x{tiny_bbox[3]}"
             )
+            check_preview_spacing(origin, p_area, details_scroll, tiny_cell.get_name(), tiny_bbox)
             print(f"  [ok] Tiny 64x64 image preserved at native 1:1 ({tiny_bbox[2]}x{tiny_bbox[3]})")
+
+            # Switch between screenshots under a tall saved split. Both values
+            # update in place without displacing Size or rebuilding the labels.
+            labels = image_labels(details_scroll, folder / "tiny-icon.png", "64 × 64")
+            assert labels
+            landscape = find_row_cell(win, "landscape-a.png")
+            click_point(*screen_center(win, landscape))
+            wide = wait_for("landscape details", lambda: image_labels(
+                details_scroll, folder / "landscape-a.png", "1920 × 1080"))
+            assert labels == wide, "Image metadata widgets were replaced"
+            wide_y = [bounds(label).y for label in wide]
+            shot = capture_shot("05-dark-landscape", screenshot_dir)
+            x, y = int(origin["x"] + p_area.x), int(origin["y"] + p_area.y)
+            bbox = measure_color_bbox(shot, x, y, x + p_area.width, y + p_area.height, is_cyan)
+            assert bbox and abs(bbox[2] - (p_area.width - 28)) <= 2
+            assert abs(bbox[3] - bbox[2] * 9 / 16) <= 1
+            check_preview_spacing(origin, p_area, details_scroll, landscape.get_name(), bbox)
+            for key in ["KEY_DOWN", "KEY_UP"] * 4 + ["KEY_DOWN"]:
+                wayfire("stipc/feed_key", key=key, state=True)
+                wayfire("stipc/feed_key", key=key, state=False)
+            final = wait_for("latest image details", lambda: image_labels(
+                details_scroll, folder / "landscape-b.png", "1280 × 720"))
+            assert final == wide and [bounds(label).y for label in final] == wide_y
+            shot = capture_shot("05-dark-switched", screenshot_dir)
+            switched = measure_color_bbox(shot, x, y, x + p_area.width, y + p_area.height, is_magenta)
+            assert switched == bbox, (switched, bbox)
+            check_preview_spacing(origin, p_area, details_scroll, "landscape-b.png", switched)
+            assert image_labels(details_scroll, folder / "landscape-b.png", "1280 × 720") == wide
+            assert get_xfconf_int("/last-preview-separator-position") == custom_details_y - p_area.y - 1
+            print("  [ok] Top-aligned images, stable metadata and latest selection after rapid switching")
 
             # 8. Deselect -> empty state hides details, reselect -> preserves dragged split position
             tree = find_main_tree_table(win)
@@ -620,9 +674,10 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
         install_theme_mode(config, "light")
         proc2, win2 = launch_thunar_maximized(thunar_bin, folder, desktop, thunar_log)
         try:
-            hero_cell2 = wait_for("hero-wide.png row (relaunch)", lambda: find_row_cell(win2, "hero-wide.png"))
-            click_point(*screen_center(win2, hero_cell2))
-            wait_for("1200 × 1200 (relaunch)", lambda: find_label_containing(win2, "1200 × 1200"))
+            # A portrait can use the full saved height even at the initial narrow width.
+            portrait = wait_for("portrait row (relaunch)", lambda: find_row_cell(win2, "portrait.png"))
+            click_point(*screen_center(win2, portrait))
+            wait_for("600 × 1200 (relaunch)", lambda: find_label_containing(win2, "600 × 1200"))
 
             preview_paned2 = wait_for("preview paned (relaunch)", lambda: find_right_preview_split_pane(win2))
             details_scroll2 = wait_for("details pane (relaunch)", lambda: find_preview_details_scroll(preview_paned2))
@@ -634,15 +689,21 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
             assert abs(d_restored.y - custom_details_y) <= 16, (
                 f"Expected persisted split y≈{custom_details_y} after relaunch, got {d_restored.y}"
             )
-            # Widen right pane in Light mode too so screenshot shows full spacious preview
+            hero_cell2 = wait_for("hero-wide.png row (relaunch)", lambda: find_row_cell(win2, "hero-wide.png"))
+            click_point(*screen_center(win2, hero_cell2))
+            wait_for("1200 × 1200 (relaunch)", lambda: find_label_containing(win2, "1200 × 1200"))
+            wait_for("square fits narrow pane", lambda:
+                     abs(bounds(details_scroll2).y - p_area2.y - p_area2.width - 1) <= 2)
+            # The full saved height returns once the square fits again.
             drag_pointer(
                 origin2["x"] + p_area2.x - 1,
                 origin2["y"] + p_area2.y + p_area2.height / 2.0,
-                origin2["x"] + origin2["width"] - 720,
+                origin2["x"] + origin2["width"] - 760,
                 origin2["y"] + p_area2.y + p_area2.height / 2.0,
             )
-            wait_for("light mode pane widened", lambda: bounds(preview_paned2).width >= 660)
+            wait_for("light mode pane widened", lambda: bounds(preview_paned2).width >= saved_pos)
             time.sleep(0.3)
+            assert abs(bounds(details_scroll2).y - custom_details_y) <= 16
             capture_shot("06-light-persisted", screenshot_dir)
             print(f"  [ok] Persisted split restored on relaunch (details_y={d_restored.y})")
 
