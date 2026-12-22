@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.87
+pkgrel=1.88
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -87,6 +87,7 @@ source=(
   'xwayland-fullscreen-border-overhang.patch'
   'xwayland-pointer-frame.patch'
   'scale-taskbar.patch'
+  'scale-opening.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -129,6 +130,7 @@ b2sums=(
   '07083220b201f90c4ab040a4390f45660538eee08d0430acfeb1a454c7168ef152b386100ff8ada3b2c075f8342f4f8e97ba94936369f29ac0636c3cc5c6e21b'
   '5d58f9f50dcf16bda91e496520a875d41c46cdfea2e01d77e3f3a3ae29e07fde25bf4f4c8c5afa90d3a5902705ff51728377d8bde22c9dfed58bc84e23cf22e7'
   '4df2cfef31d9eeacf0b786856351de88e038cf89ba17a837bc26c6f50d5ee736a28ec501e9c1fc0fda4a1a678883233ad0103cb1ab42ef010f5f53e4e5008cfa'
+  '1729b8687413feb35b18d4dd3f1623117e56d0e474ac9e9880b9a3b34b7a8b3562f930b6c235d740146fce24b3d221eb0bf81d341d7872deaf78f9ae526c68ba'
 )
 
 prepare() {
@@ -244,6 +246,9 @@ prepare() {
   # Keep relative motion from the previous X11 surface out of popup clicks.
   patch -Np1 -i "${srcdir}/xwayland-pointer-frame.patch"
   patch -Np1 -i "${srcdir}/scale-taskbar.patch"
+
+  # Pace the initial overview from its first repaint and load app icons off the render thread.
+  patch -Np1 -i "${srcdir}/scale-opening.patch"
 }
 
 build() {

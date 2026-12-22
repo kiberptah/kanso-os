@@ -1,0 +1,952 @@
+diff --git a/plugins/scale/scale-app-icon.cpp b/plugins/scale/scale-app-icon.cpp
+index 8da4909f..25cf92f5 100644
+--- a/plugins/scale/scale-app-icon.cpp
++++ b/plugins/scale/scale-app-icon.cpp
+@@ -3,12 +3,15 @@
+ #include <gdk-pixbuf/gdk-pixbuf.h>
+ #include <librsvg/rsvg.h>
+ #include <sys/stat.h>
++#include <wayfire/util/log.hpp>
+
+ #include <algorithm>
+ #include <cctype>
++#include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+ #include <fstream>
++#include <iterator>
+ #include <queue>
+ #include <sstream>
+ #include <unordered_set>
+@@ -1441,11 +1444,6 @@ void draw_fallback_app_icon(cairo_t *cr, double x, double y, double size,
+     cairo_restore(cr);
+ }
+
+-scale_app_icon_cache_t::~scale_app_icon_cache_t()
+-{
+-    clear();
+-}
+-
+ void scale_app_icon_cache_t::set_custom_search_paths(
+     std::string custom_theme,
+     std::vector<std::filesystem::path> custom_apps,
+@@ -1458,26 +1456,11 @@ void scale_app_icon_cache_t::set_custom_search_paths(
+     custom_app_dirs    = std::move(custom_apps);
+     custom_icon_dirs   = std::move(custom_icons);
+     custom_pixmap_dirs = std::move(custom_pixmaps);
+-    ++cache_generation;
+-}
+-
+-void scale_app_icon_cache_t::clear_surfaces()
+-{
+-    for (auto& [k, entry] : surfaces)
+-    {
+-        if (entry.surface)
+-        {
+-            cairo_surface_destroy(entry.surface);
+-        }
+-    }
+-
+-    surfaces.clear();
+ }
+
+ void scale_app_icon_cache_t::clear()
+ {
+-    clear_surfaces();
+-    resolved_paths.clear();
++    surfaces.clear();
+     desktop_index.clear();
+     initialized          = false;
+     settings_fingerprint = 0;
+@@ -1496,7 +1479,6 @@ void scale_app_icon_cache_t::refresh_if_changed()
+             pixmap_dirs    = custom_pixmap_dirs;
+             desktop_index.build(app_dirs);
+             initialized = true;
+-            ++cache_generation;
+         }
+
+         return;
+@@ -1534,25 +1516,12 @@ void scale_app_icon_cache_t::refresh_if_changed()
+         desktop_index.build(app_dirs);
+     }
+
+-    resolved_paths.clear();
+-    clear_surfaces();
++    surfaces.clear();
+     initialized = true;
+-    ++cache_generation;
+ }
+
+-std::string scale_app_icon_cache_t::resolve_path_cached(const std::string& app_id, int phys_px)
++std::string scale_app_icon_cache_t::resolve_path(const std::string& app_id, int phys_px)
+ {
+-    if (!initialized)
+-    {
+-        refresh_if_changed();
+-    }
+-
+-    const std::string key = to_lower_ascii(trim_ws(app_id)) + "|" + std::to_string(phys_px);
+-    if (auto it = resolved_paths.find(key); it != resolved_paths.end())
+-    {
+-        return it->second;
+-    }
+-
+     std::string found;
+     for (const auto& candidate : desktop_index.icon_candidates(app_id))
+     {
+@@ -1577,76 +1546,185 @@ std::string scale_app_icon_cache_t::resolve_path_cached(const std::string& app_i
+         }
+     }
+
+-    resolved_paths.emplace(key, found);
+     return found;
+ }
+
+-const scale_app_icon_cache_t::cached_surface_t *scale_app_icon_cache_t::get_surface_cached(
+-    const std::string& app_id, int phys_px)
++scale_app_icon_cache_t::request_t scale_app_icon_cache_t::request(
++    const std::string& app_id, double size, float output_scale)
++{
++    const int pixels = std::lround(size * std::max(1.0f, output_scale));
++    return {trim_ws(app_id), std::max(8, pixels)};
++}
++
++void scale_app_icon_cache_t::load(const request_t& key)
+ {
+     if (!initialized)
+     {
+         refresh_if_changed();
+     }
+
+-    const std::string key = to_lower_ascii(trim_ws(app_id)) + "|" + std::to_string(phys_px);
+-    if (auto it = surfaces.find(key); it != surfaces.end())
++    if (surfaces.count(key))
+     {
+-        return &it->second;
++        return;
++    }
++
++    const auto path = resolve_path(key.first, key.second);
++    auto& entry = surfaces[key];
++    if (!path.empty())
++    {
++        if (auto *surface = render_icon_file_to_surface(path, key.second))
++        {
++            entry.surface.reset(surface, cairo_surface_destroy);
++        }
++
++        entry.is_symbolic = path_is_symbolic_icon(path);
+     }
++}
+
+-    if (surfaces.size() >= MAX_CACHED_SURFACES)
++scale_app_icon_cache_t::icons_t scale_app_icon_cache_t::load_batch(const requests_t& requests)
++{
++    refresh_if_changed();
++    // Keep previously used entries for workspace switches, but only evict
++    // entries outside this batch. A missing icon is a cacheable result too.
++    if (surfaces.size() + requests.size() > MAX_CACHED_SURFACES)
+     {
+-        clear_surfaces();
++        for (auto it = surfaces.begin(); it != surfaces.end();)
++        {
++            it = requests.count(it->first) ? std::next(it) : surfaces.erase(it);
++        }
+     }
+
+-    const std::string path = resolve_path_cached(app_id, phys_px);
+-    cached_surface_t entry;
+-    if (!path.empty())
++    for (const auto& key : requests)
+     {
+-        entry.surface     = render_icon_file_to_surface(path, phys_px);
+-        entry.is_symbolic = path_is_symbolic_icon(path);
++        load(key);
+     }
+
+-    auto [it, inserted] = surfaces.emplace(key, entry);
+-    return &it->second;
++    return surfaces;
+ }
+
+ void scale_app_icon_cache_t::draw_app_icon(cairo_t *cr, const std::string& app_id,
+-    double x, double y, double size, float output_scale,
+-    const wf::color_t& text_color)
++    double x, double y, double size, float output_scale, const wf::color_t& text_color)
++{
++    const auto key = request(app_id, size, output_scale);
++    load(key);
++    draw(cr, surfaces.at(key), x, y, size, text_color);
++}
++
++void scale_app_icon_cache_t::draw(cairo_t *cr, const cached_surface_t& icon,
++    double x, double y, double size, const wf::color_t& text_color)
+ {
+     if (!cr || size <= 0.0)
+     {
+         return;
+     }
+
+-    const float clamped_scale = std::max(1.0f, output_scale);
+-    const int phys_px = std::max(8, static_cast<int>(std::lround(size * clamped_scale)));
+-    const auto *cached = get_surface_cached(app_id, phys_px);
+-    if (!cached || !cached->surface)
++    if (!icon.surface)
+     {
+         draw_fallback_app_icon(cr, x, y, size, text_color);
+         return;
+     }
+
++    const int phys_px = cairo_image_surface_get_width(icon.surface.get());
+     cairo_save(cr);
+     cairo_translate(cr, x, y);
+     const double draw_scale = size / static_cast<double>(phys_px);
+     cairo_scale(cr, draw_scale, draw_scale);
+
+-    if (cached->is_symbolic)
++    if (icon.is_symbolic)
+     {
+         cairo_set_source_rgba(cr, text_color.r, text_color.g, text_color.b, text_color.a);
+-        cairo_mask_surface(cr, cached->surface, 0.0, 0.0);
++        cairo_mask_surface(cr, icon.surface.get(), 0.0, 0.0);
+     } else
+     {
+-        cairo_set_source_surface(cr, cached->surface, 0.0, 0.0);
++        cairo_set_source_surface(cr, icon.surface.get(), 0.0, 0.0);
+         cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+         cairo_paint(cr);
+     }
+
+     cairo_restore(cr);
+ }
++
++void scale_icon_loader_t::begin(bool animate)
++{
++    requests.clear();
++    dirty = false;
++    asynchronous = animate;
++}
++
++void scale_icon_loader_t::request(const std::string& app_id, double size, float output_scale)
++{
++    if (requests.size() < MAX_CACHED_SURFACES &&
++        requests.insert(scale_app_icon_cache_t::request(app_id, size, output_scale)).second)
++    {
++        dirty = true;
++    }
++}
++
++bool scale_icon_loader_t::collect() try
++{
++    if (loading.valid())
++    {
++        if (loading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
++        {
++            return false;
++        }
++
++        auto snapshot = loading.get();
++        if (!dirty)
++        {
++            ready = std::move(snapshot);
++            ++revision;
++        }
++    }
++
++    if (!dirty)
++    {
++        return true;
++    }
++
++    dirty = false;
++    // No Wayfire objects or live views cross the thread boundary. Reopen,
++    // relayout and app-id changes coalesce while the current batch finishes.
++    auto load = [&cache = resolver, batch = requests]
++    {
++        return cache.load_batch(batch);
++    };
++
++    if (asynchronous)
++    {
++        loading = std::async(std::launch::async, std::move(load));
++        return false;
++    }
++
++    // With animations disabled the first frame must already contain the badges.
++    ready = load();
++    ++revision;
++    return true;
++}
++
++catch (const std::exception& error)
++{
++    // Keep the compositor responsive if the theme disappears mid-scan
++    // or the OS cannot start another thread. Retry on the next activation.
++    LOGW("Scale icon loading failed: ", error.what());
++    ready.clear();
++    dirty = false;
++    ++revision;
++    return true;
++}
++
++void scale_icon_loader_t::draw_app_icon(cairo_t *cr, const std::string& app_id,
++    double x, double y, double size, float output_scale, const wf::color_t& text_color)
++{
++    const auto key = scale_app_icon_cache_t::request(app_id, size, output_scale);
++    auto it = ready.find(key);
++    if (it == ready.end())
++    {
++        draw_fallback_app_icon(cr, x, y, size, text_color);
++        return;
++    }
++
++    scale_app_icon_cache_t::draw(cr, it->second, x, y, size, text_color);
++}
+ } // namespace scale_ext
+ } // namespace wf
+diff --git a/plugins/scale/scale-app-icon.hpp b/plugins/scale/scale-app-icon.hpp
+index a4a6a963..19329592 100644
+--- a/plugins/scale/scale-app-icon.hpp
++++ b/plugins/scale/scale-app-icon.hpp
+@@ -5,7 +5,11 @@
+ #include <cmath>
+ #include <cstdint>
+ #include <filesystem>
++#include <future>
++#include <map>
++#include <memory>
+ #include <optional>
++#include <set>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -156,7 +160,6 @@ class scale_app_icon_cache_t
+ {
+   public:
+     scale_app_icon_cache_t() = default;
+-    ~scale_app_icon_cache_t();
+
+     scale_app_icon_cache_t(const scale_app_icon_cache_t&) = delete;
+     scale_app_icon_cache_t& operator =(const scale_app_icon_cache_t&) = delete;
+@@ -177,11 +180,6 @@ class scale_app_icon_cache_t
+      */
+     void refresh_if_changed();
+
+-    /**
+-     * Current cache generation (incremented whenever theme or desktop entries reload).
+-     */
+-    uint64_t generation() const { return cache_generation; }
+-
+     /**
+      * Draw the resolved app icon for @app_id into @cr at logical rect
+      * (x, y, size, size) with HiDPI pixel precision @output_scale.
+@@ -192,13 +190,22 @@ class scale_app_icon_cache_t
+
+     void clear();
+
+-  private:
++    using request_t = std::pair<std::string, int>;
++    static request_t request(const std::string& app_id, double size, float output_scale);
++
+     struct cached_surface_t
+     {
+-        cairo_surface_t *surface = nullptr;
++        std::shared_ptr<cairo_surface_t> surface;
+         bool is_symbolic = false;
+     };
+
++    using icons_t = std::map<request_t, cached_surface_t>;
++    using requests_t = std::set<request_t>;
++    icons_t load_batch(const requests_t& requests);
++    static void draw(cairo_t *cr, const cached_surface_t& icon, double x, double y,
++        double size, const wf::color_t& text_color);
++
++  private:
+     bool initialized = false;
+     bool use_custom_paths = false;
+     std::string custom_root_theme;
+@@ -209,19 +216,39 @@ class scale_app_icon_cache_t
+     std::string active_theme;
+     uint64_t settings_fingerprint = 0;
+     uint64_t app_dirs_fingerprint = 0;
+-    uint64_t cache_generation = 1;
+
+     std::vector<std::filesystem::path> app_dirs;
+     std::vector<std::filesystem::path> icon_base_dirs;
+     std::vector<std::filesystem::path> pixmap_dirs;
+     desktop_icon_index_t desktop_index;
+
+-    std::unordered_map<std::string, std::string> resolved_paths;
+-    std::unordered_map<std::string, cached_surface_t> surfaces;
++    icons_t surfaces;
++    std::string resolve_path(const std::string& app_id, int phys_px);
+
+-    void clear_surfaces();
+-    std::string resolve_path_cached(const std::string& app_id, int phys_px);
+-    const cached_surface_t *get_surface_cached(const std::string& app_id, int phys_px);
++    void load(const request_t& key);
++};
++
++/** One batch at a time. Only the worker uses the resolver. The compositor
++ * draws from a read-only snapshot, never from a cache being updated. */
++class scale_icon_loader_t
++{
++  public:
++    void begin(bool animate);
++    void request(const std::string& app_id, double size, float output_scale);
++    bool collect();
++    uint64_t generation() const { return revision; }
++    void draw_app_icon(cairo_t *cr, const std::string& app_id,
++        double x, double y, double size, float output_scale, const wf::color_t& text_color);
++
++  private:
++    scale_app_icon_cache_t resolver;
++    scale_app_icon_cache_t::icons_t ready;
++    scale_app_icon_cache_t::requests_t requests;
++    bool asynchronous = true;
++    bool dirty = false;
++    uint64_t revision = 0;
++    // Destroyed first so the last worker has exited before its resolver goes away.
++    std::future<scale_app_icon_cache_t::icons_t> loading;
+ };
+ } // namespace scale_ext
+ } // namespace wf
+diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
+index 102a2484..4ee1cb07 100644
+--- a/plugins/scale/scale-title-overlay.cpp
++++ b/plugins/scale/scale-title-overlay.cpp
+@@ -537,6 +537,8 @@ class title_overlay_node_t : public node_t
+         }
+
+         const std::string app_id = top->get_app_id();
++        parent.app_icons.request(app_id, metrics.icon_size, output_scale);
++        parent.load_icons();
+         const uint64_t icon_gen  = parent.app_icons.generation();
+         const wf::color_t tc = parent.text_color;
+         if (badge_texture.get_texture() &&
+@@ -609,7 +611,6 @@ class title_overlay_node_t : public node_t
+         }
+
+         const std::string app_id    = top->get_app_id();
+-        const uint64_t icon_gen     = parent.app_icons.generation();
+         const std::string font_name = parent.title_font;
+         const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
+         const bool has_close = parent.show_close_button;
+@@ -630,6 +631,13 @@ class title_overlay_node_t : public node_t
+                 std::max(bbox_w, header_w), bbox_h, header_h, corner_r)
+             : wf::scale_ext::icon_badge_metrics_t{};
+         const bool has_icon = want_header_icon && icon_metrics.valid;
++        if (has_icon)
++        {
++            parent.app_icons.request(app_id, icon_metrics.icon_size, output_scale);
++            parent.load_icons();
++        }
++
++        const uint64_t icon_gen = parent.app_icons.generation();
+
+         int base_btn_w = 46;
+         if (auto bw = read_pixdecor_option<int>("button_width"))
+@@ -1285,6 +1293,7 @@ scale_show_title_t::scale_show_title_t() :
+
+     scale_end{[this] (auto)
+     {
++        icon_timer.disconnect();
+         overview_active         = false;
+         animations_running      = false;
+         dragging                = false;
+@@ -1464,20 +1473,60 @@ void scale_show_title_t::fini()
+         overlay_root.reset();
+     }
+
+-    app_icons.clear();
++    icon_timer.disconnect();
+     last_title_overlay.reset();
+     active_box_view.reset();
+ }
+
+-void scale_show_title_t::set_overview_active(bool active)
++void scale_show_title_t::begin_overview(bool animate)
+ {
+-    overview_active = active;
+-    if (active)
++    overview_active = true;
++    app_icons.begin(animate);
++    ensure_overlay_root();
++    update_title_overlay_opt();
++}
++
++void scale_show_title_t::prepare_icon(wayfire_toplevel_view view, double scale)
++{
++    if (!show_app_icon)
+     {
+-        app_icons.refresh_if_changed();
+-        ensure_overlay_root();
+-        update_title_overlay_opt();
++        return;
++    }
++
++    const auto geom = view->get_geometry();
++    const int w = std::lround(geom.width * scale), h = std::lround(geom.height * scale);
++    const auto metrics = wf::scale_ext::compute_icon_badge_metrics(w, h,
++        compute_header_height(h, std::clamp((int)title_font_size, 9, 28)), 0);
++    if (metrics.valid)
++    {
++        app_icons.request(view->get_app_id(), metrics.icon_size, output->handle->scale);
++    }
++}
++
++void scale_show_title_t::load_icons()
++{
++    // Start the batch during layout. Check it again once titles become
++    // visible. Only late results need a timer to repaint their fallback.
++    if (!show_app_icon || icon_timer.is_connected() || app_icons.collect() || animations_running)
++    {
++        return;
+     }
++
++    icon_timer.set_timeout(16, [this]
++    {
++        if (!app_icons.collect())
++        {
++            return true;
++        }
++
++        if (overview_active && !animations_running && !dragging && show_app_icon)
++        {
++            update_all_nodes();
++        }
++
++        // Updating the visible set may have queued another size or app id.
++        return !app_icons.collect();
++    });
+ }
+
+ void scale_show_title_t::set_dragging(bool is_dragging)
+@@ -1605,6 +1654,7 @@ void scale_show_title_t::set_animating(bool animating)
+         update_all_nodes();
+     } else
+     {
++        load_icons();
+         if (pointer_controls_hover)
+         {
+             update_title_overlay_mouse(true);
+diff --git a/plugins/scale/scale-title-overlay.hpp b/plugins/scale/scale-title-overlay.hpp
+index aa4127b0..155f59e1 100644
+--- a/plugins/scale/scale-title-overlay.hpp
++++ b/plugins/scale/scale-title-overlay.hpp
+@@ -9,6 +9,7 @@
+ #include <vector>
+
+ #include <wayfire/plugin.hpp>
++#include <wayfire/util.hpp>
+ #include <wayfire/output.hpp>
+ #include <wayfire/plugins/scale-signal.hpp>
+
+@@ -49,7 +50,9 @@ class scale_show_title_t
+     void fini();
+
+     /* Called by wayfire_scale when overview opens/closes */
+-    void set_overview_active(bool active);
++    void begin_overview(bool animate);
++    void prepare_icon(wayfire_toplevel_view view, double scale);
++    void load_icons();
+
+     /* Called by wayfire_scale when keyboard navigation or initial focus selects a view */
+     void set_keyboard_highlight(wayfire_toplevel_view view);
+@@ -129,7 +132,8 @@ class scale_show_title_t
+     std::vector<wf::scene::title_overlay_node_t*> overlay_nodes;
+
+     /* Cached Freedesktop .desktop + icon-theme resolver/renderer */
+-    wf::scale_ext::scale_app_icon_cache_t app_icons;
++    wf::scale_ext::scale_icon_loader_t app_icons;
++    wf::wl_timer<true> icon_timer;
+
+     static wayfire_toplevel_view lock_live_toplevel(
+         const std::weak_ptr<wf::view_interface_t>& wp);
+diff --git a/plugins/scale/scale-workspace-logic.hpp b/plugins/scale/scale-workspace-logic.hpp
+index 627704a1..d472201a 100644
+--- a/plugins/scale/scale-workspace-logic.hpp
++++ b/plugins/scale/scale-workspace-logic.hpp
+@@ -2,6 +2,7 @@
+
+ #include <algorithm>
+ #include <cctype>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
+ #include <linux/input-event-codes.h>
+@@ -15,6 +16,40 @@ namespace wf
+ {
+ namespace scale_ext
+ {
++/**
++ * Time the initial zoom from the first repaint. A late GPU frame should not
++ * consume several steps of the steep part of the easing curve at once.
++ * Leave room for ordinary frame jitter, and limit the total extension to a
++ * quarter of the requested duration even on a persistently slow output.
++ */
++struct opening_clock_t
++{
++    using clock = std::chrono::steady_clock;
++    std::optional<clock::time_point> previous;
++    double elapsed_ms = 0;
++    double deferred_ms = 0;
++
++    double advance(clock::time_point now, int duration_ms, int refresh_mhz)
++    {
++        if (duration_ms <= 0)
++        {
++            return 1.0;
++        }
++
++        const double interval = 1e6 / (refresh_mhz > 0 ? refresh_mhz : 60000);
++        const double delta = previous ?
++            std::chrono::duration<double, std::milli>(now - *previous).count() : 0.0;
++        previous = now;
++
++        const double limit = std::max(1000.0 / 60, 1.25 * interval);
++        const double excess = std::max(0.0, delta - limit);
++        const double delay = std::min(excess, std::max(0.0, 0.25 * duration_ms - deferred_ms));
++        deferred_ms += delay;
++        elapsed_ms += delta - delay;
++        return std::clamp(elapsed_ms / duration_ms, 0.0, 1.0);
++    }
++};
++
+ /**
+  * Map a Linux input keycode (top-row 1..0 or numpad KP1..KP0) to a 0-based
+  * linear workspace index (0..9). Returns std::nullopt for non-digit keys.
+diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
+index 3b0f0aab..9280f727 100644
+--- a/plugins/scale/scale.cpp
++++ b/plugins/scale/scale.cpp
+@@ -178,6 +178,8 @@ struct view_scale_data
+     };
+
+     view_visibility_t visibility = view_visibility_t::VISIBLE;
++    bool opening_motion = false;
++    bool opening_fade = false;
+     bool was_minimized = false; /* flag to indicate if this view was originally minimized */
+ };
+
+@@ -253,6 +255,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"}};
+     wf::animation::simple_animation_t selector_anim{
+         wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"}};
++    wf::option_wrapper_t<wf::animation_description_t> duration{"scale/duration"};
++    std::optional<wf::scale_ext::opening_clock_t> opening;
++
++    // Retargeted views and focus fades start from their last displayed state.
++    // Only transitions planned before the first frame share the opening clock.
++    bool starting_overview() const
++    {
++        return opening && !opening->previous;
++    }
++
+     std::map<wayfire_toplevel_view, view_scale_data> scale_data;
+     wf::option_wrapper_t<int> spacing{"scale/spacing"};
+     wf::option_wrapper_t<int> outer_margin{"scale/outer_margin"};
+@@ -682,6 +694,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (std::fabs(alpha - 1.0) > 1e-4)
+         {
+             set_hook();
++            scale_data[view].opening_fade = starting_overview();
+             scale_data[view].fade_animation.animate(alpha, 1);
+         }
+
+@@ -712,6 +725,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             if (std::fabs(alpha - target_alpha) > 1e-4)
+             {
+                 set_hook();
++                scale_data[v].opening_fade = starting_overview();
+                 scale_data[v].fade_animation.animate(alpha, target_alpha);
+             }
+         }
+@@ -1793,10 +1807,28 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Assign the transformer values to the view transformers */
+     void transform_views()
+     {
++        // Sample once for all windows, including minimized windows fading in,
++        // the dimming layer and the workspace selector.
++        double progress = 1.0;
++        bool finished = false;
++        if (opening)
++        {
++            const wf::animation_description_t desc = duration;
++            const auto t = opening->advance(wf::scale_ext::opening_clock_t::clock::now(),
++                desc.length_ms, output->handle->refresh);
++            finished = t >= 1.0;
++            progress = finished ? 1.0 : desc.easing(t);
++        }
++
++        const auto interpolate = [] (const transition_t& axis, double t)
++        {
++            return (1.0 - t) * axis.start + t * axis.end;
++        };
++
+         if (backdrop_node)
+         {
+             wf::color_t bc = backdrop_color;
+-            const double target_a = (double)backdrop_anim;
++            const double target_a = opening ? interpolate(backdrop_anim, progress) : (double)backdrop_anim;
+             if (backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
+             {
+                 bc.a = target_a;
+@@ -1804,7 +1836,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             }
+         }
+
+-        workspace_selector.set_alpha(static_cast<float>((double)selector_anim));
++        workspace_selector.set_alpha(static_cast<float>(
++            opening ? interpolate(selector_anim, progress) : (double)selector_anim));
+
+         for (auto& e : scale_data)
+         {
+@@ -1820,27 +1853,34 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 continue;
+             }
+
+-            if (view_data.fade_animation.running() ||
++            const bool opening_motion = opening && view_data.opening_motion;
++            const bool opening_fade = opening && view_data.opening_fade;
++            if (opening_motion || opening_fade || view_data.fade_animation.running() ||
+                 view_data.animation.scale_animation.running())
+             {
+                 view->get_transformed_node()->begin_transform_update();
+-                // Timed transitions read the clock independently. Sample once so
+-                // size and position cannot straddle a millisecond boundary.
+                 const auto& motion = view_data.animation.scale_animation;
+-                const auto sample = [progress = motion.progress()] (const transition_t& axis)
++                double view_progress = progress;
++                if (!opening_motion)
+                 {
+-                    return (1.0 - progress) * axis.start + progress * axis.end;
++                    view_progress = motion.progress();
++                }
++
++                const auto sample = [&] (const transition_t& axis)
++                {
++                    return interpolate(axis, view_progress);
+                 };
+
+                 view_data.transformer->scale_x = sample(motion.scale_x);
+                 view_data.transformer->scale_y = sample(motion.scale_y);
+                 view_data.transformer->translation_x = sample(motion.translation_x);
+                 view_data.transformer->translation_y = sample(motion.translation_y);
+-                view_data.transformer->alpha = view_data.fade_animation;
++                view_data.transformer->alpha = opening_fade ?
++                    interpolate(view_data.fade_animation, progress) : (double)view_data.fade_animation;
+
+                 if ((view_data.visibility ==
+                      view_scale_data::view_visibility_t::HIDING) &&
+-                    !view_data.fade_animation.running())
++                    (opening_fade ? finished : !view_data.fade_animation.running()))
+                 {
+                     view_data.visibility =
+                         view_scale_data::view_visibility_t::HIDDEN;
+@@ -1850,6 +1890,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 view->get_transformed_node()->end_transform_update();
+             }
+         }
++
++        if (finished)
++        {
++            opening.reset();
++        }
+     }
+
+     /* Returns a list of views for all workspaces */
+@@ -1967,6 +2012,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         double translation_y,
+         double target_alpha)
+     {
++        view_data.opening_motion = view_data.opening_fade = false;
+         view_data.animation.scale_animation = scale_animation_t{view_data.animation.duration};
+         view_data.animation.scale_animation.scale_x.set(scale_x, scale_x);
+         view_data.animation.scale_animation.scale_y.set(scale_y, scale_y);
+@@ -2017,6 +2063,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         double translation_y,
+         double target_alpha)
+     {
++        view_data.opening_motion = view_data.opening_fade = starting_overview();
+         view_data.animation.scale_animation.scale_x.set(
+             view_data.transformer->scale_x, scale_x);
+         view_data.animation.scale_animation.scale_y.set(
+@@ -2539,6 +2586,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 continue;
+             }
+
++            if (is_current_ws)
++            {
++                show_title.prepare_icon(view, slot.view_scale);
++            }
++
+             // Calculate current transformation of the view, in order to
+             // ensure that new views in the view tree start directly at the
+             // correct position
+@@ -2638,6 +2690,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         if (active && animate && is_current_ws && !planned_slots.empty())
+         {
+             show_title.set_animating(true);
++            show_title.load_icons();
+         }
+
+         // Snapped views are already in place. Sample animated views in pre_hook
+@@ -3089,7 +3142,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     {
+         for (auto& e : scale_data)
+         {
+-            if (!e.second.animation.scale_animation.running())
++            if (!(opening && e.second.opening_motion) && !e.second.animation.scale_animation.running())
+             {
+                 continue;
+             }
+@@ -3106,7 +3159,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Returns true if any scale animation is running */
+     bool animation_running()
+     {
+-        if (backdrop_anim.running() || selector_anim.running())
++        if (opening || backdrop_anim.running() || selector_anim.running())
+         {
+             return true;
+         }
+@@ -3474,7 +3527,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+             wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
+         selector_anim.animate(0.0, 1.0);
+
+-        show_title.set_overview_active(true);
++        opening.emplace();
++        show_title.begin_overview(duration.value().length_ms > 0);
+
+         if (all_workspaces)
+         {
+@@ -3554,6 +3608,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Deactivate and start unscale animation */
+     void deactivate()
+     {
++        opening.reset();
+         active = false;
+         pending_close_view    = nullptr;
+         pending_empty_click   = false;
+@@ -3652,6 +3707,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         on_dnd_destroy.disconnect();
+         stop_drag_timers();
+
++        opening.reset();
+         const bool was_active = active;
+         active = false;
+
+diff --git a/test/plugins/scale/scale-app-icon-test.cpp b/test/plugins/scale/scale-app-icon-test.cpp
+index 82ea325b..1e40dc62 100644
+--- a/test/plugins/scale/scale-app-icon-test.cpp
++++ b/test/plugins/scale/scale-app-icon-test.cpp
+@@ -635,4 +635,67 @@ TEST_CASE("Scale overview draws top-left app icons on unhovered windows and keep
+     auto exit_resp = wf::test::call_method(harness, ipc, "scale/toggle", toggle_req);
+     REQUIRE(exit_resp.has_member("result"));
+     REQUIRE_FALSE(output->is_plugin_active("scale"));
++    (void)harness.capture_output_pixels();
++    (void)harness.capture_output_pixels();
++
++    // Reopen with animation and a changed theme. The cached red icon must
++    // give way to the new green one without pointer input or another toggle.
++    write_solid_png(data_home / "icons/OtherTheme/24x24/apps/red-app.png", 24, 24, 0, 1, 0);
++    write_text_file(data_home / "icons/OtherTheme/index.theme",
++        "[Icon Theme]\nName=OtherTheme\nDirectories=24x24/apps\n");
++    write_text_file(cfg_home / "gtk-3.0/settings.ini",
++        "[Settings]\ngtk-icon-theme-name=OtherTheme\n");
++    auto duration = wf::get_core().config->get_section("scale")->get_option("duration");
++    REQUIRE(duration != nullptr);
++    duration->set_value_str("60ms");
++    REQUIRE(wf::test::call_method(harness, ipc, "scale/toggle", toggle_req).has_member("result"));
++    REQUIRE(output->is_plugin_active("scale"));
++    REQUIRE(harness.run_until([&]
++    {
++        auto pixels = harness.capture_output_pixels();
++        auto box = get_scaled_view_bbox(view_a);
++        return count_matching_pixels(pixels, out_w, out_h, (int)box.x, (int)box.y, 46, 40, is_green) >= 120;
++    }));
++    REQUIRE(wf::test::call_method(harness, ipc, "scale/toggle", toggle_req).has_member("result"));
++    REQUIRE_FALSE(output->is_plugin_active("scale"));
++}
++
++TEST_CASE("Animated scale coalesces late icon requests across rapid reopenings")
++{
++    temp_dir_t root{"kanso-scale-async-icon"};
++    const auto green = root.path / "green.png";
++    write_solid_png(green, 32, 32, 0, 1, 0);
++    write_text_file(root.path / "applications/org.kanso.Green.desktop",
++        "[Desktop Entry]\nType=Application\nName=Green\nIcon=" + green.string() + "\n");
++    scoped_env_t data{"XDG_DATA_HOME", root.path.string()};
++    scoped_env_t dirs{"XDG_DATA_DIRS", root.path.string()};
++
++    wf::scale_ext::scale_icon_loader_t icons;
++    icons.begin(true);
++    icons.request("org.kanso.Unknown", 24, 1);
++    REQUIRE_FALSE(icons.collect());
++    CHECK(icons.generation() == 0);
++
++    // Start a new overview before collecting the first result.
++    icons.begin(true);
++    icons.request("org.kanso.Green", 12, 2);
++    for (int i = 0; i < 2000 && !icons.collect(); ++i)
++    {
++        usleep(1000);
++    }
++
++    REQUIRE(icons.collect());
++    CHECK(icons.generation() == 1);
++    icons.request("org.kanso.Green", 24, 1);
++    CHECK(icons.collect());
++    CHECK(icons.generation() == 1);
++
++    auto surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 24, 24);
++    auto cr = cairo_create(surface);
++    icons.draw_app_icon(cr, "org.kanso.Green", 0, 0, 24, 1, wf::color_t{1, 0, 0, 1});
++    cairo_destroy(cr);
++    cairo_surface_flush(surface);
++    const auto *pixels = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(surface));
++    CHECK(pixels[12 * 24 + 12] == 0xff00ff00u);
++    cairo_surface_destroy(surface);
+ }
+diff --git a/test/plugins/scale/scale-workspace-test.cpp b/test/plugins/scale/scale-workspace-test.cpp
+index 5e702ffd..5e5dca41 100644
+--- a/test/plugins/scale/scale-workspace-test.cpp
++++ b/test/plugins/scale/scale-workspace-test.cpp
+@@ -328,3 +328,37 @@ TEST_CASE("Wayland DnD hover tracker arms on target views without resetting on j
+     CHECK(tracker.armed_target() == 0);
+     CHECK(tracker.update(true, false, view_a) == dnd_hover_tracker_t::action_t::ARM);
+ }
++
++TEST_CASE("Overview timing starts on the first repaint and limits a delayed opening step")
++{
++    using namespace std::chrono_literals;
++    const opening_clock_t::clock::time_point start{};
++    opening_clock_t zoom;
++    CHECK(zoom.advance(start + 500ms, 240, 120000) == 0.0);
++    CHECK(zoom.advance(start + 560ms, 240, 120000) == doctest::Approx((1000.0 / 60) / 240));
++    CHECK(zoom.advance(start + 570ms, 240, 120000) == doctest::Approx((1000.0 / 60 + 10) / 240));
++    CHECK(zoom.advance(start + 800ms, 240, 120000) == 1.0);
++}
++
++TEST_CASE("Overview timing preserves normal cadence, zero duration and a bounded finish")
++{
++    using namespace std::chrono_literals;
++    const opening_clock_t::clock::time_point start{};
++    opening_clock_t zoom;
++    CHECK(zoom.advance(start, 0, 60000) == 1.0);
++
++    for (int i = 0; i <= 15; ++i)
++    {
++        CHECK(zoom.advance(start + i * 16ms, 240, 0) == doctest::Approx(i / 15.0));
++    }
++
++    opening_clock_t slow;
++    CHECK(slow.advance(start, 240, 30000) == 0.0);
++    CHECK(slow.advance(start + 33ms, 240, 30000) == doctest::Approx(33.0 / 240));
++
++    opening_clock_t stalled;
++    CHECK(stalled.advance(start, 240, 60000) == 0.0);
++    CHECK(stalled.advance(start + 100ms, 240, 60000) == doctest::Approx(40.0 / 240));
++    CHECK(stalled.advance(start + 200ms, 240, 60000) == doctest::Approx(140.0 / 240));
++    CHECK(stalled.advance(start + 300ms, 240, 60000) == 1.0);
++}

@@ -91,6 +91,16 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         self.assertIn("user_selected_view = true;", selection)
         self.assertIn("+                deactivate();", selection)
 
+    def test_scale_opening_patch_follows_layout_and_icon_patches(self) -> None:
+        package = REPO_ROOT / "packages" / "wayfire"
+        patch = package / "scale-opening.patch"
+        pkgbuild = (package / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn(f"'{patch.name}'", pkgbuild)
+        self.assertIn(f"'{hashlib.blake2b(patch.read_bytes()).hexdigest()}'", pkgbuild)
+        apply = pkgbuild.index('patch -Np1 -i "${srcdir}/scale-opening.patch"')
+        for prerequisite in ("scale-mosaic.patch", "scale-app-icons.patch", "scale-taskbar.patch"):
+            self.assertLess(pkgbuild.index(f'patch -Np1 -i "${{srcdir}}/{prerequisite}"'), apply)
+
     def test_wayfire_pkgbuild_wires_scale_dnd_hover_switch_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-dnd-hover-switch.patch"
         pkgbuild_text = (REPO_ROOT / "packages" / "wayfire" / "PKGBUILD").read_text(

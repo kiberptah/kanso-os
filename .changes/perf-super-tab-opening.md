@@ -1,0 +1,1 @@
+Smooth the first Super+Tab zoom after idle by timing all windows from the first repaint and limiting jumps after a late frame. Wayfire now looks up and decodes app icons in the background during the zoom, so an uncached icon no longer stalls the overview.
