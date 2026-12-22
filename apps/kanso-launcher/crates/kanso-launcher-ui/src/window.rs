@@ -5938,6 +5938,11 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         assert!(frame.x() > 0 && frame.y() > 0);
         assert!(frame.x() + frame.width() < popup.allocated_width());
         assert!(frame.y() + frame.height() < popup.allocated_height());
+        let lower_margin = popup.allocated_height() - frame.y() - frame.height();
+        assert!(
+            lower_margin >= 18 && lower_margin > frame.y(),
+            "allow room for the 18px shadow below the menu"
+        );
         let app_children = menu.children();
         let app_labels: Vec<Option<String>> = app_children.iter().map(menu_label).collect();
         assert!(!app_labels

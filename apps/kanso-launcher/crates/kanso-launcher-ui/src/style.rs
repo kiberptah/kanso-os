@@ -21,7 +21,7 @@ window.menu decoration {
    menu itself would be clipped to the command area. */
 window.popup decoration {
     border-radius: 10px;
-    box-shadow: 0 3px 7px @kanso_shadow;
+    box-shadow: 0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
 }
 
 .kanso-search-bar {
