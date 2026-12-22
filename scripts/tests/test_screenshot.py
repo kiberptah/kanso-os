@@ -56,6 +56,10 @@ class ScreenshotWorkflowTests(unittest.TestCase):
         runtime.mkdir(exist_ok=True)
         log = tmp / "events.log"
 
+        _make_exec(
+            stubs / "date",
+            '#!/usr/bin/env bash\nexec /usr/bin/date -d "$TEST_CAPTURE_TIME" "$@"\n',
+        )
         freeze = _make_exec(
             stubs / "kanso-screenshot-freeze",
             f"""#!/usr/bin/env bash
@@ -170,6 +174,9 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
 
         env.update(
             {
+                "HOME": str(tmp / "test home"),
+                "PATH": f"{stubs}{os.pathsep}{env['PATH']}",
+                "TEST_CAPTURE_TIME": "2026-12-31 23:59:59",
                 "XDG_RUNTIME_DIR": str(runtime),
                 "KANSO_FREEZE_BIN": str(freeze),
                 "KANSO_SLURP_BIN": str(slurp),
@@ -182,6 +189,51 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             }
         )
         return env, log
+
+    def test_monthly_saves_keep_rapid_captures_and_skip_existing_names(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._build_env(Path(td))
+            root = Path(env["HOME"]) / "Pictures" / "Screenshots"
+            december = root / "2026-12"
+            december.mkdir(parents=True)
+            stem = "Screenshot 2026-12-31 23-59-59"
+            original = december / f"{stem}.png"
+            original.write_bytes(b"existing")
+            os.utime(original, (1, 1))
+            link = december / f"{stem} 2.png"
+            link.symlink_to("missing")
+
+            for mode in ("full", "region"):
+                subprocess.run([str(SCREENSHOT_BIN), mode], env=env, check=True)
+            env["TEST_CAPTURE_TIME"] = "2027-01-01 00:00:00"
+            subprocess.run([str(SCREENSHOT_BIN), "full"], env=env, check=True)
+
+            self.assertEqual(original.read_bytes(), b"existing")
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(link.exists())
+            self.assertEqual((december / f"{stem} 3.png").read_bytes(), b"PNGDATA")
+            self.assertEqual((december / f"{stem} 4.png").read_bytes(), b"FROZENPNG")
+            january = root / "2027-01" / "Screenshot 2027-01-01 00-00-00.png"
+            self.assertEqual(january.read_bytes(), b"PNGDATA")
+            self.assertEqual(stat.S_IMODE(january.stat().st_mode), 0o600)
+            self.assertEqual(list(root.rglob(".screenshot.*")), [])
+            self.assertEqual(list(Path(env["XDG_RUNTIME_DIR"]).rglob("*.png")), [])
+
+    def test_failed_save_warns_and_keeps_clipboard_available(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env, log = self._build_env(Path(td))
+            pictures = Path(env["HOME"]) / "Pictures"
+            pictures.parent.mkdir()
+            pictures.write_bytes(b"existing")
+            proc = subprocess.run(
+                [str(SCREENSHOT_BIN), "full"], env=env, capture_output=True, text=True
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("could not save screenshot", proc.stderr)
+            self.assertEqual(pictures.read_bytes(), b"existing")
+            events = log.read_text(encoding="utf-8")
+            self.assertIn(":PNGDATA", events)
+            self.assertIn("Could not save in Pictures/Screenshots/2026-12", events)
 
     def test_region_screenshot_freezes_copies_and_notifies_without_opening_satty(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -244,7 +296,10 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
             events = log.read_text(encoding="utf-8")
             self.assertIn("screenshot-copy:", events)
             self.assertIn(":FROZENPNG", events)
-            self.assertIn("satty:token=kanso-tok-123:--filename ", events)
+            saved = Path(env["HOME"]) / "Pictures/Screenshots/2026-12/Screenshot 2026-12-31 23-59-59.png"
+            self.assertEqual(saved.read_bytes(), b"FROZENPNG")
+            self.assertIn(f"string:image-path:{saved}", events)
+            self.assertIn(f"satty:token=kanso-tok-123:--filename {saved}", events)
 
     def test_region_screenshot_freeze_cancel_exits_cleanly_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -257,6 +312,7 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((Path(env["HOME"]) / "Pictures").exists())
             events = log.read_text(encoding="utf-8")
             self.assertIn("freeze:", events)
             self.assertNotIn("slurp:", events)
@@ -293,6 +349,7 @@ printf 'satty:token=%s:%s\\n' "${{XDG_ACTIVATION_TOKEN:-}}" "$*" >> {str(log)!r}
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((Path(env["HOME"]) / "Pictures").exists())
             events = log.read_text(encoding="utf-8")
             self.assertNotIn("freeze:", events)
             self.assertIn("slurp:", events)

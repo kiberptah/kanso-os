@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Kanso OS screenshot helper:
+# Save successful captures as private PNGs in ~/Pictures/Screenshots/YYYY-MM/.
 # - region: freeze the current screen state via kanso-screenshot-freeze, select
 #   an area via slurp (right-click or Esc cancels), crop the frozen capture,
 #   copy PNG to clipboard, and show a clickable notification that opens Satty.
@@ -46,6 +46,8 @@ usage() {
   cat <<'EOF'
 Usage: kanso-screenshot <region|full|--check|--help>
 
+Both capture modes save PNGs in ~/Pictures/Screenshots/YYYY-MM/.
+
 Modes:
   region   Freeze screen, select area with slurp, copy to clipboard, and notify (click for Satty)
   full     Capture the full screen, copy to clipboard, and notify (click to open Satty)
@@ -79,6 +81,31 @@ check_deps() {
   return "$missing"
 }
 
+# Stage on the destination filesystem so a failed copy never publishes a
+# partial PNG. Concurrent captures in the same second keep numbered names.
+save_screenshot() (
+  local source="$1" directory="$2" stem="$3"
+  local staged destination number=1
+  umask 077
+  mkdir -p -- "$directory" || return 1
+  staged="$(mktemp "$directory/.screenshot.XXXXXXXX")" || return 1
+  trap 'rm -f -- "$staged"' EXIT
+  cat -- "$source" > "$staged" || return 1
+
+  destination="$directory/$stem.png"
+  while (( number <= 10000 )); do
+    mv -T --update=none -- "$staged" "$destination" || return 1
+    if [[ ! -e "$staged" ]]; then
+      trap - EXIT
+      printf '%s\n' "$destination"
+      return 0
+    fi
+    number=$((number + 1))
+    destination="$directory/$stem $number.png"
+  done
+  return 1
+)
+
 main() {
   local mode="${1:-}"
   case "$mode" in
@@ -98,20 +125,20 @@ main() {
       ;;
   esac
 
-  local shot_dir="${XDG_RUNTIME_DIR:-/tmp}/kanso-screenshots"
-  mkdir -p "$shot_dir"
-  chmod 700 "$shot_dir" 2>/dev/null || true
+  local runtime_dir="${XDG_RUNTIME_DIR:-/tmp}/kanso-screenshots"
+  mkdir -p "$runtime_dir"
+  chmod 700 "$runtime_dir" 2>/dev/null || true
 
   # Prune old temporary captures (>60 minutes) while keeping recent ones
   # available for Notification Center previews and click-to-annotate.
-  find "$shot_dir" -maxdepth 1 -type f -name 'screenshot-*.png' -mmin +60 -delete 2>/dev/null || true
+  find "$runtime_dir" -maxdepth 1 -type f -name 'screenshot-*.png' -mmin +60 -delete 2>/dev/null || true
 
-  local shot_file
-  shot_file="${shot_dir}/screenshot-$(date +%Y%m%d-%H%M%S)-$$.png"
+  local stamp shot_file
+  stamp="$(date '+%Y-%m-%d %H-%M-%S')"
+  shot_file="${runtime_dir}/screenshot-${stamp}-$$.png"
 
-  local body
   if [[ "$mode" == "region" ]]; then
-    exec 9>"${shot_dir}/region.lock"
+    exec 9>"${runtime_dir}/region.lock"
     if ! flock -n 9; then
       exit 0
     fi
@@ -151,23 +178,40 @@ main() {
       fi
     fi
     exec 9>&-
-    body="Area capture copied to clipboard. Click to annotate in Satty."
   else
     dismiss_previous_screenshot_toast
     if ! "$GRIM_BIN" "$shot_file"; then
       rm -f "$shot_file"
       exit 1
     fi
-    body="Full-screen capture copied to clipboard. Click to annotate in Satty."
   fi
 
-  TOKEN_FILE="$(mktemp "${shot_dir}/token.XXXXXX")"
+  if [[ ! -s "$shot_file" ]]; then
+    rm -f -- "$shot_file"
+    printf 'kanso-screenshot: capture produced no image\n' >&2
+    exit 1
+  fi
+
+  local folder="Pictures/Screenshots/${stamp:0:7}"
+  local saved_file body status=0
+  if saved_file="$(save_screenshot "$shot_file" "$HOME/$folder" "Screenshot $stamp")"; then
+    rm -f -- "$shot_file"
+    shot_file="$saved_file"
+    body="Saved in $folder. Click to annotate in Satty."
+  else
+    # Keep the runtime image available for paste and annotation.
+    printf 'kanso-screenshot: could not save screenshot in %s\n' "$HOME/$folder" >&2
+    body="Could not save in $folder. Click to open in Satty."
+    status=1
+  fi
+
+  TOKEN_FILE="$(mktemp "${runtime_dir}/token.XXXXXX")"
   trap cleanup_temp EXIT
 
   local copied=0
   local use_id_fd=0
   if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v "$COPY_BIN" >/dev/null 2>&1; then
-    ID_FIFO="${shot_dir}/notify-id-$$.fifo"
+    ID_FIFO="${runtime_dir}/notify-id-$$.fifo"
     rm -f "$ID_FIFO"
     if mkfifo -m 600 "$ID_FIFO" 2>/dev/null; then
       exec 4<>"$ID_FIFO"
@@ -246,6 +290,7 @@ main() {
       exec "$SATTY_BIN" --filename "$shot_file"
     fi
   fi
+  return "$status"
 }
 
 main "$@"
