@@ -97,7 +97,8 @@ def exercise_thunar(control, runtime, binary, icons):
     ) as monitor, subprocess.Popen([binary, directory]) as thunar:
         try:
             view = wait_for(lambda: next((v for v in call(control, "window-rules/list-views")
-                                         if v["app-id"].lower() == "thunar"), None), "Thunar")
+                                         if v["app-id"].lower() == "thunar" and v["mapped"]
+                                         and v["geometry"]["width"] > 0), None), "mapped Thunar")
             time.sleep(.5)
             dx, dy = (238, 124) if icons else (242, 117)
             x, y = int(view["geometry"]["x"]) + dx, int(view["geometry"]["y"]) + dy
@@ -113,8 +114,9 @@ def exercise_thunar(control, runtime, binary, icons):
                 return subprocess.check_output(["grim", "-t", "ppm", "-g",
                                                 f"{x + 16},{y - 6} 22x21", "-"], timeout=3)
 
-            # The shipped zoom levels give a 112x71 tile or a 467x29 name column.
-            left, top, width, height = (-54, -42, 112, 71) if icons else (-42, -15, 467, 29)
+            # In Details include the fixed leading gutter and every visible column.
+            pane_width = int(view["geometry"]["width"]) - 180
+            left, top, width, height = (-54, -42, 112, 71) if icons else (-62, -14, pane_width, 28)
 
             def tile():
                 ppm = subprocess.check_output(["grim", "-t", "ppm", "-g",
@@ -124,7 +126,7 @@ def exercise_thunar(control, runtime, binary, icons):
             # Sample both halves of the sweep, then the selection after it clears.
             start = time.monotonic()
             frames = []
-            for delay in (.18, .25, .32, .39, .46, .90):
+            for delay in (.03, .09, .15, .21, .27, .33, .39, .45, .52, .90):
                 time.sleep(max(0, start + delay - time.monotonic()))
                 frames.append(tile())
             cleared = frames.pop()
@@ -138,20 +140,29 @@ def exercise_thunar(control, runtime, binary, icons):
                 # Exclude the pointer ring in Details. In Icons these strips
                 # are above the icon and below the label, clear of the ring.
                 offsets = [3 * (row * width + col) for row in rows for col in range(width)
-                           if icons or not 50 <= col <= 90]
+                           if icons or not 74 <= col <= 110]
+
+                def delta(active, i):
+                    return max(abs(active[i + c] - settled[i + c]) for c in range(3))
 
                 def changed_columns(active):
-                    return [(i // 3) % width for i in offsets
-                            if max(abs(active[i + c] - settled[i + c]) for c in range(3)) > 10]
+                    return [(i // 3) % width for i in offsets if delta(active, i) > 10]
 
                 centers = []
+                if not icons:
+                    gutter = [i for i in offsets if (i // 3) % width < 4]
+                    assert max(delta(f, i) for f in frames[:3] for i in gutter) > 5, "unlit gutter"
+                end = [i for i in offsets if (i // 3) % width >= width - 3]
                 for active in frames:
+                    # At 13% opacity even full contrast changes a channel by at most 34.
+                    assert max(delta(active, i) for i in offsets) <= 34, "bright glint outline"
+                    assert max(delta(active, i) for i in end) <= 4, "glint cut off at right edge"
                     columns = changed_columns(active)
                     if len(columns) >= 45:
                         centers.append(sum(columns) / len(columns))
                 assert centers and centers[-1] - centers[0] > width * .35, f"missing moving glint: {centers}"
                 assert not changed_columns(cleared), "launch glint did not clear"
-            print("PASS launch glint crosses the selection and clears")
+            print("PASS borderless glint crosses the selection, fades and clears")
             assert marker.read_text() == "started"
             assert log.read_text().count("member=Notify") == 1
             assert "probe" in log.read_text()

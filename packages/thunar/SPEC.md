@@ -298,9 +298,12 @@ same folder highlights appear in a normal Thunar window and the chooser.
 
 After a successful Wayland launch, sweep the Kanso Settings focus glint
 once across the selected executable or desktop shortcut in the active tab.
-Use the same 740 ms diagonal sweep and theme-aware colors, starting without
-a presentation delay. Treat the icon and filename as one surface in Icons,
-Compact and Details. Preserve selection and custom highlights. With GTK
+Use the 740 ms diagonal sweep and theme-aware colors without a rim or
+outline. Ease in at the leading edge and fade the light to transparent
+over the last 30% of the surface. Join the icon and filename in Icons
+and Compact. In Details, span the entire visible selection from the pane
+edge, including the fixed gutter. Keep the header and row gap clear.
+Preserve selection and custom highlights. With GTK
 animations off, skip the glint and keep the 1.5 second status message.
 
 Show “Starting <name>…” for direct execution. Use “Opening <name>…” when
@@ -310,8 +313,8 @@ launches that supply a PID also receive the pointer ring.
 
 Run `scripts/tests/test_launch_feedback.py PLUGIN_DIR THUNAR` with and
 without `--icons` via the isolated session helper. Check one launch per
-double-click, left-to-right motion and clearing at both edges of the
-selection, ring movement and early failure notification. Check Enter on
+double-click, light in the gutter, left-to-right motion, no bright edge,
+a soft fade, ring movement and early failure notification. Check Enter on
 a desktop shortcut, reduced motion and cancellation of an AppImage prompt.
 Immediate spawn failures keep their native error. Successful handoffs and
 timeouts stay quiet.

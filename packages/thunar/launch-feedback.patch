@@ -19,6 +19,63 @@
                thunar_file_add_to_recent (file);
                g_object_unref (file);
              }
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -1002,6 +1002,8 @@
+   GtkTreePath      *path;
+   GtkTreePath      *hover = NULL;
+   gboolean          highlight;
++  GdkRectangle      launch_row;
++  gdouble           progress = 0;
+   gint              hover_y = THUNAR_DETAILS_VIEW (widget)->hover_y;
+   gint              x, y, width, top;
+
+@@ -1054,12 +1056,18 @@
+         flags |= GTK_CELL_RENDERER_SELECTED;
+       if (hover != NULL && gtk_tree_path_compare (hover, path) == 0)
+         flags |= GTK_CELL_RENDERER_PRELIT;
+-      if (highlight && gtk_tree_model_get_iter (model, &iter, path))
++      if ((highlight || (flags & GTK_CELL_RENDERER_SELECTED)) && gtk_tree_model_get_iter (model, &iter, path))
+         {
+           ThunarFile *file = thunar_standard_view_model_get_file (THUNAR_STANDARD_VIEW_MODEL (model), &iter);
+           if (file != NULL)
+             {
+-              background = thunar_file_get_metadata_setting (file, "thunar-highlight-color-background");
++              if (highlight)
++                background = thunar_file_get_metadata_setting (file, "thunar-highlight-color-background");
++              if ((flags & GTK_CELL_RENDERER_SELECTED) && progress == 0)
++                {
++                  progress = thunar_standard_view_launch_progress (THUNAR_STANDARD_VIEW (widget), file);
++                  launch_row = row;
++                }
+               g_object_unref (file);
+             }
+         }
+@@ -1072,6 +1080,24 @@
+     }
+   g_clear_pointer (&hover, gtk_tree_path_free);
+   cairo_restore (cr);
++
++  /* Paint across the visible selection, including the fixed gutter. Keep
++   * the header and row gap clear even when the first row is scrolled. */
++  if (progress > 0)
++    {
++      GtkBorder border;
++      GtkStyleContext *style = gtk_widget_get_style_context (child);
++      gtk_style_context_get_border (style, GTK_STATE_FLAG_SELECTED, &border);
++      launch_row.x = MIN (x, allocation.x);
++      launch_row.y += allocation.y + top;
++      launch_row.width = allocation.width + width;
++      launch_row.height -= border.bottom;
++      cairo_save (cr);
++      cairo_rectangle (cr, launch_row.x, allocation.y + top, launch_row.width, allocation.height - top);
++      cairo_clip (cr);
++      thunar_util_paint_launch_glint (cr, child, &launch_row, progress);
++      cairo_restore (cr);
++    }
+   return FALSE;
+ }
+
 --- a/thunar/thunar-file.c
 +++ b/thunar/thunar-file.c
 @@ -50,6 +50,10 @@
@@ -221,7 +278,7 @@
    /* release the scroll_to_file reference (if any) */
    if (G_UNLIKELY (standard_view->priv->scroll_to_file != NULL))
      g_object_unref (G_OBJECT (standard_view->priv->scroll_to_file));
-@@ -1936,6 +1950,84 @@
+@@ -1936,6 +1950,97 @@
  }
 
 
@@ -285,6 +342,15 @@
 +
 +
 +
++gdouble
++thunar_standard_view_launch_progress (ThunarStandardView *view,
++                                      ThunarFile         *file)
++{
++  return view->priv->launch_tick != 0 && file == view->priv->launch_file ? view->priv->launch_progress : 0.0;
++}
++
++
++
 +void
 +thunar_standard_view_draw_launch (GtkCellRenderer    *cell,
 +                                  cairo_t            *cr,
@@ -292,12 +358,16 @@
 +                                  const GdkRectangle *area)
 +{
 +  ThunarStandardView *view = THUNAR_STANDARD_VIEW (gtk_widget_get_ancestor (widget, THUNAR_TYPE_STANDARD_VIEW));
-+  if (view == NULL || view->priv->launch_tick == 0 || view->priv->launch_file == NULL
-+      || (cell != view->icon_renderer && cell != view->name_renderer)
-+      || THUNAR_ICON_RENDERER (view->icon_renderer)->file != view->priv->launch_file)
++  gdouble progress;
++
++  /* Details paints the whole row after the gutter, outside the cell clips. */
++  if (view == NULL || GTK_IS_TREE_VIEW (widget) || (cell != view->icon_renderer && cell != view->name_renderer))
++    return;
++  progress = thunar_standard_view_launch_progress (view, THUNAR_ICON_RENDERER (view->icon_renderer)->file);
++  if (progress <= 0)
 +    return;
 +
-+  thunar_util_draw_launch_glint (cell, cr, widget, area, view->priv->launch_progress,
++  thunar_util_draw_launch_glint (cell, cr, widget, area, progress,
 +                                 &view->priv->launch_icon_extent, &view->priv->launch_name_extent);
 +}
 +
@@ -306,7 +376,7 @@
  static gchar *
  thunar_standard_view_get_statusbar_text (ThunarView *view)
  {
-@@ -1944,6 +2036,12 @@
+@@ -1944,6 +2049,12 @@
 
    _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), NULL);
 
@@ -321,13 +391,16 @@
      text = g_strdup ("  ");
 --- a/thunar/thunar-standard-view.h
 +++ b/thunar/thunar-standard-view.h
-@@ -216,6 +216,15 @@
+@@ -216,6 +216,18 @@
  thunar_standard_view_get_search_query (ThunarStandardView *standard_view);
 
  void
 +thunar_standard_view_launch_feedback (ThunarStandardView *view,
 +                                      ThunarFile         *file,
 +                                      gboolean            opening);
++gdouble
++thunar_standard_view_launch_progress (ThunarStandardView *view,
++                                      ThunarFile         *file);
 +void
 +thunar_standard_view_draw_launch (GtkCellRenderer    *cell,
 +                                  cairo_t            *cr,
@@ -367,48 +440,63 @@
  #include <glib.h>
  #include <glib/gstdio.h>
 
-@@ -1109,7 +1110,106 @@
-              background_area->y + corner_radius[THUNAR_CELL_BOTTOM_LEFT],
-              corner_radius[THUNAR_CELL_BOTTOM_LEFT], 180 * degrees, 270 * degrees);
-   cairo_close_path (cr);
-+}
+@@ -1113,6 +1114,108 @@
+ }
+
+
 +
-+
-+
-+/* Match Kanso Settings glint.rs: a diagonal highlight and its narrower
-+ * reflection along the edge, both moving with the same cosine easing. */
-+static void
-+launch_glint_band (cairo_t       *cr,
-+                   const GdkRGBA *accent,
-+                   gboolean       light,
-+                   gdouble        progress,
-+                   gint           width,
-+                   gint           height,
-+                   gboolean       rim)
++/* Keep the Settings glint's diagonal and theme palette, without a rim.
++ * Begin at the leading edge and ease the light away before it hits the end. */
++void
++thunar_util_paint_launch_glint (cairo_t            *cr,
++                                GtkWidget          *widget,
++                                const GdkRectangle *box,
++                                gdouble             progress)
 +{
++  GtkStyleContext *style = gtk_widget_get_style_context (widget);
++  GdkRGBA accent, bg;
++  gboolean light;
 +  const gdouble nx = cos (24 * G_PI / 180);
 +  const gdouble ny = sin (24 * G_PI / 180);
-+  gdouble span = nx * width + ny * height;
-+  gdouble half = CLAMP (span * 0.23, 58.0, 155.0) * (rim ? 0.85 : 1.0);
-+  gdouble end = (0.5 - 0.5 * cos (G_PI * progress)) * (span + 2 * half);
-+  gdouble start = end - 2 * half;
-+  gdouble fade = MIN (1.0, MIN (progress / 0.14, (1.0 - progress) / 0.22));
-+  gdouble peak = (rim ? (light ? 0.48 : 0.44) : 0.13) * fade * fade * (3 - 2 * fade);
-+  gdouble white = rim ? (light ? 0.12 : 0.65) : (light ? 0.25 : 0.84);
-+  gdouble r = white + (1 - white) * accent->red;
-+  gdouble g = white + (1 - white) * accent->green;
-+  gdouble b = white + (1 - white) * accent->blue;
-+  gdouble shoulder = rim ? 0.32 : 0.28;
-+  gdouble alpha = peak * (rim ? 0.35 : 0.30);
-+  cairo_pattern_t *band = cairo_pattern_create_linear (nx * start, ny * start, nx * end, ny * end);
++  gdouble span = nx * box->width + ny * box->height;
++  gdouble half = CLAMP (span * 0.28, 52.0, 200.0);
++  gdouble center = span * (0.5 - 0.5 * cos (G_PI * progress));
++  gdouble fade = MIN (1.0, MIN (progress / 0.27, (1.0 - progress) / 0.48));
++  gdouble peak = 0.13 * fade * fade * (3 - 2 * fade);
++  gdouble white, r, g, b;
++  cairo_pattern_t *band, *tail;
 +
++  light = gtk_style_context_lookup_color (style, "kanso_bg", &bg)
++          && 0.2126 * bg.red + 0.7152 * bg.green + 0.0722 * bg.blue > 0.52;
++  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
++    accent = (GdkRGBA) { 0.43, 0.47, 0.78, 1 };
++  white = light ? 0.25 : 0.84;
++  r = white + (1 - white) * accent.red;
++  g = white + (1 - white) * accent.green;
++  b = white + (1 - white) * accent.blue;
++
++  cairo_save (cr);
++  gdk_cairo_rectangle (cr, box);
++  cairo_clip (cr);
++  cairo_translate (cr, box->x, box->y);
++  band = cairo_pattern_create_linear (nx * (center - half), ny * (center - half),
++                                      nx * (center + half), ny * (center + half));
 +  cairo_pattern_add_color_stop_rgba (band, 0, r, g, b, 0);
-+  cairo_pattern_add_color_stop_rgba (band, shoulder, r, g, b, alpha);
-+  cairo_pattern_add_color_stop_rgba (band, 0.5, r, g, b, peak);
-+  cairo_pattern_add_color_stop_rgba (band, 1 - shoulder, r, g, b, alpha);
++  cairo_pattern_add_color_stop_rgba (band, 0.20, r, g, b, peak * 0.12);
++  cairo_pattern_add_color_stop_rgba (band, 0.40, r, g, b, peak * 0.82);
++  cairo_pattern_add_color_stop_rgba (band, 0.50, r, g, b, peak);
++  cairo_pattern_add_color_stop_rgba (band, 0.60, r, g, b, peak * 0.82);
++  cairo_pattern_add_color_stop_rgba (band, 0.80, r, g, b, peak * 0.12);
 +  cairo_pattern_add_color_stop_rgba (band, 1, r, g, b, 0);
 +  cairo_set_source (cr, band);
 +  cairo_pattern_destroy (band);
++
++  tail = cairo_pattern_create_linear (0.70 * box->width, 0, box->width, 0);
++  cairo_pattern_add_color_stop_rgba (tail, 0, 0, 0, 0, 1);
++  cairo_pattern_add_color_stop_rgba (tail, 1, 0, 0, 0, 0);
++  cairo_mask (cr, tail);
++  cairo_pattern_destroy (tail);
++  cairo_restore (cr);
 +}
 +
 +
@@ -422,17 +510,13 @@
 +                               gint               *icon_extent,
 +                               gint               *name_extent)
 +{
-+  GtkStyleContext *style = gtk_widget_get_style_context (widget);
 +  GdkRectangle box = *area;
-+  GdkRGBA accent, bg;
 +  gdouble radius = 0;
 +  gint side = DRAW_ON_ALL_SIDES;
-+  gboolean vertical, light;
++  gboolean vertical;
 +  gboolean icon = THUNAR_IS_ICON_RENDERER (cell);
 +
 +  thunar_util_determine_corner_properties (widget, cell, box.height, box.width, &radius, &side);
-+  if (GTK_IS_TREE_VIEW (widget))
-+    side = icon != (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL) ? DRAW_ON_LEFT : DRAW_ON_RIGHT;
 +
 +  /* GTK clips each cell separately. Share their lengths, never screen positions,
 +   * so both halves sample one gradient even while the file scrolls. */
@@ -453,41 +537,29 @@
 +      box.width = *icon_extent + *name_extent;
 +    }
 +
-+  light = gtk_style_context_lookup_color (style, "kanso_bg", &bg)
-+          && 0.2126 * bg.red + 0.7152 * bg.green + 0.0722 * bg.blue > 0.52;
-+  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
-+    accent = (GdkRGBA) { 0.43, 0.47, 0.78, 1 };
-+
 +  cairo_save (cr);
 +  gdk_cairo_rectangle (cr, area);
-   cairo_clip (cr);
-+  cairo_translate (cr, box.x, box.y);
-+  box.x = box.y = 0;
++  cairo_clip (cr);
 +  thunar_util_draw_rounded_corners (cr, &box, radius, DRAW_ON_ALL_SIDES);
-+  cairo_clip_preserve (cr);
-+  launch_glint_band (cr, &accent, light, progress, box.width, box.height, FALSE);
-+  cairo_paint (cr);
-+  launch_glint_band (cr, &accent, light, progress, box.width, box.height, TRUE);
-+  cairo_set_line_width (cr, 3); /* Clipping leaves the inner 1.5 pixels. */
-+  cairo_stroke (cr);
++  thunar_util_paint_launch_glint (cr, widget, &box, progress);
 +  cairo_restore (cr);
- }
++}
++
++
 
-
-@@ -1281,6 +1381,7 @@
-                                                &radius, &side);
-
-       thunar_util_draw_rounded_corners (cr, background_area, radius, side);
-+      cairo_clip (cr);
-     }
-
-   if (G_UNLIKELY (highlight_color != NULL))
+ /* Paint the leading gutter (cell == NULL) and the tree cells with the
+  * same colors, opacity and row gap. Only a custom background needs a
 --- a/thunar/thunar-util.h
 +++ b/thunar/thunar-util.h
-@@ -119,6 +119,14 @@
+@@ -119,6 +119,19 @@
                                       GtkCellRendererState flags,
                                       const gchar         *highlight_color);
  void
++thunar_util_paint_launch_glint (cairo_t            *cr,
++                                GtkWidget          *widget,
++                                const GdkRectangle *box,
++                                gdouble             progress);
++void
 +thunar_util_draw_launch_glint (GtkCellRenderer    *cell,
 +                               cairo_t            *cr,
 +                               GtkWidget          *widget,
