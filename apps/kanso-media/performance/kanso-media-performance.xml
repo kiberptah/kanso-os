@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+    <plugin name="kanso-media-performance">
+        <_short>Kanso Media performance</_short>
+        <_long>Measure frame submissions from the focused window while the Kanso Media performance widget is visible.</_long>
+        <category>Utility</category>
+    </plugin>
+</wayfire>

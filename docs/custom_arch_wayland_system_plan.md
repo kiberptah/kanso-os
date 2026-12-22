@@ -359,6 +359,10 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `Super + Left` / `Super + Right` | Snap Window Left / Right Half | `grid` (`slot_l` / `slot_r`) |
 | `Super + Tab` / `Super + Shift + Tab` | Window Overview Mosaic (Current / All Workspaces) | `scale` (`toggle` / `toggle_all`) |
 | `Super + Esc` | Workspace Overview | `expo` (`toggle`) |
+| `Super + G` | Open or close Kanso Media | `[command]` → `kanso-media toggle` |
+| `Super + Alt + G` | Save replay with the last chosen sources and duration | `[command]` → `kanso-media save` |
+| `Super + Alt + R` | Start or stop recording | `[command]` → `kanso-media record` |
+| `Super + Shift + M` | Toggle microphone mute | `[command]` → `kanso-media mic-mute` |
 | `Ctrl + Print` | Region Screenshot to Clipboard (click notice for Satty) | `[command]` → `kanso-screenshot region` |
 | `Print` | Full-Screen Screenshot to Clipboard (click notice for Satty) | `[command]` → `kanso-screenshot full` |
 | `Ctrl + Shift + Esc` | Open System Monitor | `[command]` → `foot -e btop` |
@@ -408,6 +412,7 @@ All Kanso-owned applications, patches, and tools are tracked explicitly with cle
 | **`kanso-audio-router`** | Rust + `libpipewire` | `apps/kanso-audio-router/` | v1 MVP | Universal multichannel PipeWire audio routing daemon, WirePlumber/PipeWire-Pulse policy manager, and diagnostics CLI. | Core unit tests + headless `check`/`--dry-run`/`diagnose --json` + zero-DE `depends` audit. |
 | **`kanso-appimage` & `kanso-flatpak`** | Rust + GTK3 | `apps/kanso-appimage/`, `apps/kanso-flatpak/` | v1 MVP | Native Acrylic MIME/URI installers, integrators, and Thunar thumbnailers for AppImages and Flatpak/Flathub bundles. | Core unit tests + headless checks + zero-DE `depends` audit. |
 | **`kanso-prompter` & `kanso-share-picker`** | Rust + GTK3 | `apps/kanso-prompter/`, `apps/kanso-share-picker/` | v1 MVP | D-Bus-activated GTK3 `org.gnome.keyring.SystemPrompter` for `oo7-daemon`, and Acrylic screen/window share picker for `xdg-desktop-portal-wlr`. | Core unit tests + headless checks + zero-DE `depends` audit. |
+| **`kanso-media`** | Rust + GTK3 + Wayland + Wayfire plugin | [`apps/kanso-media/`](../apps/kanso-media/SPEC.md) | v1 | On-demand media overlay, independent window and display replay, recording, screenshots, sound, performance and shortcut editing. | Isolated Wayfire, FFmpeg, PipeWire, shortcut migration and ABI checks. |
 | **`kanso-screenshot-freeze`** | C11 / Wayland | `packages/kanso-screenshot-freeze/` | v1 MVP | Zero-copy `wlr-screencopy` + `wlr-layer-shell` screen-freeze and region-crop helper for `kanso-screenshot`. | Clean build + `scripts/tests/test_screenshot.py` + zero-DE `depends` audit. |
 | **`kanso-ui`** | Rust + GTK3 | [apps/kanso-ui/](../apps/kanso-ui/SPEC.md) | Shared library | Theme loading, focus, layout and controls used by all native GTK apps. Compiled into each package. | Workspace checks and `make test-ui-visuals`. |
 | **`kanso-studio`** *(optional)* | Rust + GTK3 (`kanso-ui`) | `apps/kanso-studio/` | Dev / Optional | Interactive Kanso design-system gallery with independent preview modes and experiments (kept off default ISO). | Workspace unit/clippy tests + headless `--check`/`--dry-run`. |

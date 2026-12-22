@@ -1,0 +1,241 @@
+//! A click-through layer surface. Keep pin preference independent of temporary
+//! capture suppression. Sampling stops when neither surface is mapped.
+use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
+use gtk::{gio, glib, prelude::*};
+use kanso_media_core::metrics::{self, Cpu, Sample};
+use kanso_ui as ui;
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+thread_local! {
+    static PIN:RefCell<Weak<Performance>> = const {RefCell::new(Weak::new())};
+    static SUPPRESSED:Cell<bool> = const {Cell::new(false)};
+}
+
+pub fn suppress(hidden: bool) {
+    SUPPRESSED.set(hidden);
+    if let Some(perf) = PIN.with_borrow(Weak::upgrade) {
+        perf.sync_visibility();
+    }
+}
+
+struct Performance {
+    detail: gtk::Label,
+    overlay: gtk::Label,
+    window: gtk::Window,
+    pin: ui::Toggle,
+    timer: RefCell<Option<glib::SourceId>>,
+    cpu: Cell<Option<Cpu>>,
+    pending: Cell<bool>,
+}
+
+fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
+    let percent = |n: Option<u8>| n.map_or_else(|| "—".to_string(), |v| format!("{v}%"));
+    let cpu = percent(
+        sample
+            .cpu
+            .zip(previous)
+            .and_then(|(now, old)| now.usage(old)),
+    );
+    let ram = percent(sample.ram);
+    let load = percent(sample.gpu.busy);
+    let temp = sample
+        .gpu
+        .temperature
+        .map_or_else(|| "—".to_owned(), |v| format!("{v}°C"));
+    let rate = sample.app.map_or_else(
+        || "— FPS   ·   — ms".to_string(),
+        |r| format!("{:.0} FPS   ·   {:.1} ms", r.fps, r.ms),
+    );
+    format!("App   {rate}   ·   CPU   {cpu}\nGPU   {load}   ·   {temp}   ·   RAM   {ram}")
+}
+
+impl Performance {
+    fn sync_visibility(&self) {
+        if SUPPRESSED.get() && self.pin.is_active() {
+            self.pin
+                .button()
+                .set_tooltip_text(Some("Hidden during capture"));
+        } else {
+            self.pin
+                .button()
+                .set_tooltip_text(Some("Show performance in the top left corner"));
+        }
+        if self.pin.is_active() && !SUPPRESSED.get() && layer_shell::is_supported() {
+            if !self.window.is_visible() {
+                self.window.show_all()
+            }
+        } else if self.window.is_visible() {
+            self.window.hide()
+        }
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        if self.pending.replace(true) {
+            return;
+        }
+        let perf = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let sample = gio::spawn_blocking(metrics::sample)
+                .await
+                .unwrap_or_default();
+            perf.pending.set(false);
+            let text = readings(&sample, perf.cpu.replace(sample.cpu));
+            perf.detail.set_text(&text);
+            perf.overlay.set_text(&text);
+        });
+    }
+
+    fn watch(self: &Rc<Self>, label: &gtk::Label) {
+        let weak = Rc::downgrade(self);
+        label.connect_map(move |_| {
+            let Some(perf) = weak.upgrade() else { return };
+            if perf.timer.borrow().is_some() {
+                return;
+            }
+            perf.refresh();
+            let weak = Rc::downgrade(&perf);
+            perf.timer.replace(Some(glib::timeout_add_local(
+                Duration::from_secs(1),
+                move || {
+                    let Some(perf) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if !perf.detail.is_mapped() && !perf.overlay.is_mapped() {
+                        perf.timer.take();
+                        perf.cpu.set(None);
+                        return glib::ControlFlow::Break;
+                    }
+                    perf.refresh();
+                    glib::ControlFlow::Continue
+                },
+            )));
+        });
+    }
+}
+
+fn overlay(label: &gtk::Label) -> gtk::Window {
+    let window = ui::styled(
+        gtk::Window::new(gtk::WindowType::Toplevel),
+        "kanso-extruded-shell",
+    );
+    window.set_decorated(false);
+    window.set_resizable(false);
+    window.set_skip_taskbar_hint(true);
+    window.set_skip_pager_hint(true);
+    window.set_accept_focus(false);
+    if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
+        window.set_visual(Some(&visual));
+    }
+    if layer_shell::is_supported() {
+        layer_shell::init_for_window(&window);
+        layer_shell::set_namespace(&window, "kanso-media-performance");
+        layer_shell::set_layer(&window, Layer::Overlay);
+        layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
+        layer_shell::set_exclusive_zone(&window, 0);
+        layer_shell::set_anchor(&window, Edge::Top, true);
+        layer_shell::set_anchor(&window, Edge::Left, true);
+    }
+    window.connect_realize(|w| w.input_shape_combine_region(Some(&gtk::cairo::Region::create())));
+    let frame = ui::styled(ui::column(0), "kanso-extruded floating");
+    frame.set_border_width(12);
+    label.set_margin_start(12);
+    label.set_margin_end(12);
+    label.set_margin_top(8);
+    label.set_margin_bottom(8);
+    frame.add(label);
+    window.add(&frame);
+    window
+}
+
+pub fn panel() -> gtk::Box {
+    let container = ui::column(4);
+    let row = ui::row();
+    row.pack_start(&ui::label("Performance", "kanso-heading"), true, true, 0);
+    let pin = ui::Toggle::new("Pin", false).compact();
+    pin.button().set_sensitive(layer_shell::is_supported());
+    if let Some(a) = pin.button().accessible() {
+        a.set_name("Pin performance widget")
+    }
+    row.add(pin.widget());
+    container.add(&row);
+    let initial = readings(&Sample::default(), None);
+    let detail = ui::label(&initial, "kanso-body");
+    detail.set_tooltip_text(Some("App measures frame submissions by the focused window. Idle or unavailable readings show a dash. GPU shows the busiest available device."));
+    container.add(&detail);
+    let pinned = ui::label(&initial, "kanso-body-medium");
+    let perf = Rc::new(Performance {
+        window: overlay(&pinned),
+        overlay: pinned,
+        detail,
+        pin,
+        timer: RefCell::new(None),
+        cpu: Cell::default(),
+        pending: Cell::default(),
+    });
+    perf.watch(&perf.detail);
+    perf.watch(&perf.overlay);
+    perf.pin
+        .connect_toggled(glib::clone!(@weak perf => move |_| perf.sync_visibility()));
+    PIN.with_borrow_mut(|p| *p = Rc::downgrade(&perf));
+    perf.sync_visibility();
+    container.connect_destroy(move |_| perf.window.close());
+    container
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_is_explicit_and_missing_metrics_are_not_zero() {
+        assert!(readings(&Sample::default(), None).contains("— FPS"));
+        let sample = Sample {
+            app: Some(metrics::Timing { fps: 120., ms: 8.3 }),
+            ..Default::default()
+        };
+        assert!(readings(&sample, None).contains("App   120 FPS"));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn pin_restores_after_suppression_and_reparenting() {
+        ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let owner = gtk::Window::new(gtk::WindowType::Toplevel);
+        let _style = ui::foundation::initialize(&owner, "");
+        let column = ui::column(8);
+        let perf = panel();
+        let sound = crate::sound::panel();
+        owner.add(&column);
+        column.add(&sound);
+        column.add(&perf);
+        owner.show_all();
+        let p = PIN.with_borrow(Weak::upgrade).unwrap();
+        assert!(sound.is_mapped());
+        assert!(p.detail.is_mapped());
+        assert!(!p.window.is_visible());
+        assert!(!p.window.accepts_focus());
+        p.pin.set_active(true);
+        assert_eq!(p.window.is_visible(), layer_shell::is_supported());
+        owner.hide();
+        column.remove(&perf);
+        column.remove(&sound);
+        assert!(!p.detail.is_mapped());
+        assert!(!sound.is_mapped());
+        suppress(true);
+        assert!(p.pin.is_active());
+        assert!(!p.window.is_visible());
+        column.add(&sound);
+        column.add(&perf);
+        owner.show_all();
+        suppress(false);
+        assert_eq!(p.window.is_visible(), layer_shell::is_supported());
+        assert!(p.detail.is_mapped());
+        p.pin.set_active(false);
+        assert!(!p.window.is_visible());
+        owner.close();
+    }
+}

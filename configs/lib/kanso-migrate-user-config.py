@@ -52,6 +52,9 @@ Migrations:
     Leave animation of attached taskbar flyouts to sfwbar.
   thunar-neutral-selection (kanso-desktop-config 0.1.0-239):
     Replace stock accent-derived Thunar selection and hover colors in both palettes.
+  wayfire-media-overlay:
+    Import unclaimed Kanso Media shortcuts, enable performance sampling and
+    update stock overlay filters.
 
 A completed migration is recorded under $XDG_STATE_HOME/kanso/migrations/ so a
 user who later reverts a value on purpose is never migrated again.
@@ -77,6 +80,7 @@ MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
 MIGRATION_REMOVE_LAUNCH = "wayfire-remove-launch-feedback"
 MIGRATION_FLYOUTS = "wayfire-taskbar-flyouts"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
+MIGRATION_MEDIA_OVERLAY = "wayfire-media-overlay"
 MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
 MIGRATION_THUNAR_COLOR_SIDEPANE = "thunar-colored-sidepane"
 
@@ -327,6 +331,7 @@ def migrate_wayfire_flyouts(data: bytes) -> tuple[bytes, list[str]]:
         if hashlib.sha256(value).hexdigest() in {
             "a3625e925a0bf739330c9a0f27416f5b13629f95d5c21187c67fbf3f5e758ab1",
             "9c0f6911ab5b1a22d056f94e1d71570787698836369445f92e5bf63a9db9d12d",
+            "4f7b70fb3b10644aea59bb1eb109a8cb7b09edca8ace976c2befa637a93d5451",
         }:
             ini.set_value(idx, match, value.decode() + ' & !(app_id is "kanso-extruded-flyout")')
             return ini.data(), ["[animate] fade_enabled_for excludes taskbar flyouts"]
@@ -398,6 +403,93 @@ def migrate_wayfire_media_keys(data: bytes) -> tuple[bytes, list[str]]:
             used_keys.update(new_tokens)
             changes.append(f"[command] {bkey} = {binding_val} -> {cmd_val}")
 
+    return ini.data(), changes
+
+
+def migrate_media_overlay(
+    data: bytes, skel: Path = Path("/etc/skel/.config/wayfire.ini")
+) -> tuple[bytes, list[str]]:
+    """Import only unused regular bindings. WCM can rename a command's slot."""
+    ini = _IniLines(data)
+    commands = {_norm(m.group("value").decode(errors="replace").split("#", 1)[0])
+                for _, sec, key, m in ini.entries() if sec == "command" and key.startswith("command_")}
+    if not skel.is_file() or ("kanso-launcher toggle" not in commands and
+                              not ini.find("command", "command_launcher")):
+        return data, []
+    defaults = _IniLines(skel.read_bytes())
+    changes: list[str] = []
+    for section, key in (("animate", "fade_enabled_for"), ("pixdecor", "ignore_views"),
+                         ("blur", "blur_by_default")):
+        current, stock = ini.find(section, key), defaults.find(section, key)
+        if current and stock:
+            updated = stock[1].group("value")
+            media = rb' (?:& !\(app_id is "kanso-media[^"]*"\)|\| app_id is "kanso-media[^"]*")'
+            old = re.sub(media, b"", updated)
+            actual = current[1].group("value")
+            if old != updated and actual == old:
+                ini.set_value(*current, updated.decode())
+                changes.append(f"[{section}] {key} includes Kanso Media")
+            elif old != updated:
+                # Earlier Kanso migrations grouped flyouts and added exclusions
+                # in a different order. Keep that spelling and all legacy terms.
+                normalized = actual
+                if section == "animate":
+                    normalized = normalized.replace(b'" | app_id is "', b'") & !(app_id is "')
+                if section == "pixdecor":
+                    normalized = normalized.replace(b' | app_id is "swaync"', b'')
+                separator = b" | " if section == "pixdecor" else b" & "
+                if sorted(normalized.split(separator)) == sorted(old.split(separator)):
+                    extra = b"".join(re.findall(media, updated))
+                    ini.set_value(*current, (actual + extra).decode())
+                    changes.append(f"[{section}] {key} includes Kanso Media")
+
+    def chord(value: bytes) -> frozenset[bytes]:
+        return frozenset(re.findall(rb"<\w+>|KEY_\w+", value.upper()))
+
+    logical = re.sub(rb"\\[ \t]*\r?\n", b" ", data)
+    # WCM flattens and reorders the plugin list. Add the sampler to the
+    # previous stock set only, leaving custom compositor setups untouched.
+    def plugins(flat: bytes) -> set[bytes]:
+        entry = _IniLines(flat).find("core", "plugins")
+        return set(entry[1].group("value").split()) if entry else set()
+
+    sampler = b"kanso-media-performance"
+    stock_plugins = plugins(re.sub(rb"\\[ \t]*\r?\n", b" ", defaults.data()))
+    current_plugins = plugins(logical)
+    entry = ini.find("core", "plugins")
+    if entry and sampler not in current_plugins and current_plugins | {sampler} == stock_plugins:
+        first, _ = entry
+        for i in range(first, len(ini.lines)):
+            line = ini.lines[i]
+            if b"ipc-rules" in line.split():
+                if line.strip() == b"ipc-rules \\":
+                    ini.lines.insert(i + 1, line.replace(b"ipc-rules", sampler))
+                else:
+                    ini.lines[i] = line.replace(b"ipc-rules", b"ipc-rules " + sampler, 1)
+                changes.append("[core] enable Kanso Media performance sampling")
+                break
+            if not line.rstrip().endswith(b"\\"):
+                break
+
+    used = {chord(alt) for _, _, _, m in _IniLines(logical).entries()
+            for alt in m.group("value").split(b"#", 1)[0].split(b"|")}
+    for _, section, key, entry in defaults.entries():
+        command = entry.group("value").decode()
+        if section != "command" or not key.startswith("command_") or not command.startswith("kanso-media "):
+            continue
+        binding = "binding_" + key.removeprefix("command_")
+        if command in commands or ini.find(section, key) or any(
+                ini.find(section, prefix + binding) for prefix in ("", "always_", "release_", "repeatable_")):
+            continue
+        stock = defaults.find(section, binding)
+        if not stock:
+            continue
+        value = stock[1].group("value")
+        if any(chord(alt) in used for alt in value.split(b"|")):
+            continue
+        ini.insert_in_section(section, binding, value.decode())
+        ini.insert_in_section(section, key, command)
+        changes.append(f"[command] {binding} = {value.decode()} -> {command}")
     return ini.data(), changes
 
 
@@ -1367,7 +1459,8 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
 
     for name, migrate in ((MIGRATION_MEDIA_KEYS, migrate_wayfire_media_keys),
                           (MIGRATION_REMOVE_LAUNCH, remove_wayfire_launch_feedback),
-                          (MIGRATION_FLYOUTS, migrate_wayfire_flyouts)):
+                          (MIGRATION_FLYOUTS, migrate_wayfire_flyouts),
+                          (MIGRATION_MEDIA_OVERLAY, migrate_media_overlay)):
         marker = state_dir / f"{name}.done"
         if marker.exists() or not wayfire_ini.is_file():
             continue

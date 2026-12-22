@@ -138,6 +138,48 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertEqual(self.ini.read_bytes(), original)
         self.assertTrue(self.marker.exists())
 
+    def test_media_overlay_import_respects_wayfire_assignments(self) -> None:
+        migrate = _load_migrate_module().migrate_media_overlay
+        old = (b"[command]\ncommand_launcher = kanso-launcher toggle\n"
+               b"binding_42 = <ctrl> KEY_F2\ncommand_42 = kanso-media toggle\n"
+               b"command_media_record = my-recorder\nbinding_media_record = none\n"
+               b"[demo]\ncustom = KEY_Y | <alt> \\\n <super> KEY_G\n")
+        result, changes = migrate(old, SKEL_WAYFIRE)
+        self.assertEqual(len(changes), 1)
+        self.assertIn(b"command_media_mic = kanso-media mic-mute", result)
+        self.assertNotIn(b"binding_media_overlay", result)
+        self.assertNotIn(b"binding_media_save", result)
+        self.assertIn(b"binding_media_record = none", result)
+        self.assertEqual(migrate(result, SKEL_WAYFIRE), (result, []))
+
+    def test_media_overlay_upgrades_stock_filters_only(self) -> None:
+        migrate = _load_migrate_module().migrate_media_overlay
+        skel = SKEL_WAYFIRE.read_bytes()
+        old = skel.replace(b"  kanso-media-performance \\\n", b"")
+        for name in (b"kanso-media", b"kanso-media-performance", b"kanso-media-backdrop"):
+            old = old.replace(b' & !(app_id is "' + name + b'")', b"")
+            old = old.replace(b' | app_id is "' + name + b'"', b"")
+        self.assertNotEqual(old, skel)
+        self.assertEqual(migrate(old, SKEL_WAYFIRE)[0], skel)
+        legacy = old.replace(b'"kanso-extruded-tooltip") & !(app_id is "kanso-extruded-overflow"',
+                             b'"kanso-extruded-tooltip" | app_id is "kanso-extruded-overflow"')
+        legacy = legacy.replace(b' | app_id is "hyprlock"', b' | app_id is "swaync" | app_id is "hyprlock"')
+        upgraded, changes = migrate(legacy, SKEL_WAYFIRE)
+        self.assertEqual(len(changes), 4)
+        self.assertIn(b'app_id is "swaync"', upgraded)
+        self.assertEqual(migrate(upgraded, SKEL_WAYFIRE), (upgraded, []))
+        custom = old.replace(b'type equals "overlay"', b'type equals "panel"')
+        self.assertIn(b'type equals "panel"', migrate(custom, SKEL_WAYFIRE)[0])
+        self.assertEqual(migrate(skel, SKEL_WAYFIRE), (skel, []))
+
+    def test_media_overlay_preserves_custom_plugin_lists(self) -> None:
+        migrate = _load_migrate_module().migrate_media_overlay
+        stock = SKEL_WAYFIRE.read_bytes().replace(b"\\\n", b" ")
+        flat = stock.replace(b"kanso-media-performance", b"")
+        self.assertIn(b"ipc-rules kanso-media-performance", migrate(flat, SKEL_WAYFIRE)[0])
+        custom = flat.replace(b"ipc-rules", b"ipc-rules custom")
+        self.assertEqual(migrate(custom, SKEL_WAYFIRE), (custom, []))
+
     def test_close_binding_not_extended_when_alt_f4_still_bound_elsewhere(self) -> None:
         original = (
             b"[core]\nclose_top_view = <super> KEY_Q\n\n"

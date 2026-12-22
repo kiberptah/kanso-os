@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Media
+Comment=Record a window, save a replay, take screenshots and control sound
+Exec=kanso-media toggle
+Icon=media-record
+Terminal=false
+Categories=AudioVideo;Recorder;
+Keywords=Screenshot;Capture;Clip;Video;Audio;Replay;Performance;

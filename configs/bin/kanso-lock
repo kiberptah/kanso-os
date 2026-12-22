@@ -83,6 +83,12 @@ has_blank_password() {
     return 1
 }
 
+# Stop producers before the locker maps, including the sleep path on
+# passwordless installations. Never delay locking on a stalled client.
+if ((DRY_RUN == 0)) && [[ -S "${XDG_RUNTIME_DIR:-}/kanso-media.sock" ]]; then
+    timeout 1 kanso-media lock || systemctl --user stop --no-block kanso-media.service || true
+fi
+
 if has_blank_password; then
     if ((DRY_RUN)); then
         printf '[DRY-RUN] skip hyprlock (mode=%s, user=%s has blank password)\n' "${MODE}" "${CURRENT_USER}"

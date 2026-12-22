@@ -285,6 +285,8 @@ build_one_pkgdir() {
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-appimage "${stage_dir}/kanso-appimage-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-flatpak" ]]; then
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-flatpak "${stage_dir}/kanso-flatpak-src.tar.gz"
+    elif [[ "${pkgname}" == "kanso-media" ]]; then
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-media "${stage_dir}/kanso-media-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-share-picker" ]]; then
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-share-picker "${stage_dir}/kanso-share-picker-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-paint" ]]; then
@@ -390,6 +392,11 @@ main() {
         xfce-polkit
         paru
         kanso-desktop-config
+        kanso-volume
+        kanso-notifications
+        slurp
+        satty
+        kanso-media
     )
     local seen_local=" "
     local pkg

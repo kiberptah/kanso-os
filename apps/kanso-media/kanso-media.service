@@ -1,0 +1,16 @@
+[Unit]
+Description=Kanso Media overlay and capture service
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kanso-media daemon
+RuntimeDirectory=kanso-media
+RuntimeDirectoryMode=0700
+UMask=0077
+Slice=session.slice
+KillMode=control-group
+ExecStopPost=-/usr/bin/kanso-notifications uninhibit --id kanso-media --all
+TimeoutStopSec=15

@@ -1,0 +1,21 @@
+[package]
+name = "kanso-media-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kanso-media"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+gtk = "0.18"
+glib = "0.18"
+kanso-ui = { path = "../../../kanso-ui" }
+kanso-ipc = { path = "../../../kanso-ipc" }
+kanso-media-core = { path = "../kanso-media-core" }
+libc = "0.2"
+serde_json = "1"

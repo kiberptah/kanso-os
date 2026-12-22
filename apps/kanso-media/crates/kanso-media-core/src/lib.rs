@@ -1,0 +1,105 @@
+pub mod audio;
+pub mod capture;
+pub mod engine;
+pub mod export;
+pub mod metrics;
+pub mod shortcuts;
+pub mod sources;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{env, fs, path::PathBuf};
+
+pub fn home() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").expect("HOME required"))
+}
+pub fn runtime() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        env::var_os("XDG_RUNTIME_DIR").context("No session runtime directory")?,
+    ))
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub enum Sound {
+    App,
+    System,
+    #[default]
+    Silent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub desktop: bool,
+    pub duration: u32,
+    pub sound: Sound,
+    pub mic: bool,
+    pub record_desktop: bool,
+    pub record_sound: Sound,
+    pub record_mic: bool,
+    pub quality: usize,
+    pub quiet: bool,
+    pub pointer: bool,
+    pub delay: u32,
+    pub shot: usize,
+    pub after: usize,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            desktop: false,
+            duration: 60,
+            sound: Sound::App,
+            mic: false,
+            record_desktop: false,
+            record_sound: Sound::App,
+            record_mic: false,
+            quality: 0,
+            quiet: false,
+            pointer: false,
+            delay: 0,
+            shot: 0,
+            after: 0,
+        }
+    }
+}
+impl Options {
+    fn file() -> PathBuf {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"))
+            .join("kanso/media.json")
+    }
+    pub fn read() -> Self {
+        let mut s: Self = fs::read(Self::file())
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default();
+        if ![15, 30, 60].contains(&s.duration) {
+            s.duration = 60
+        }
+        if ![0, 3, 5, 10].contains(&s.delay) {
+            s.delay = 0
+        }
+        s.quality = s.quality.min(2);
+        s.shot = s.shot.min(3);
+        s.after = s.after.min(2);
+        s
+    }
+    pub fn write(&self) -> Result<()> {
+        let path = Self::file();
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(file.as_file(), self)?;
+        file.persist(path)?;
+        Ok(())
+    }
+    pub fn video(&self) -> (u32, u32, u32) {
+        match self.quality {
+            1 => (1920, 1080, 30),
+            2 => (1920, 1080, 60),
+            _ => (1280, 720, 30),
+        }
+    }
+}
