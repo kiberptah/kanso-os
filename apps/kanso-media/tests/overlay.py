@@ -51,6 +51,29 @@ def exercise(control, runtime, full, stack):
         return next((v["geometry"] for v in call(control, "window-rules/list-views")
                      if v["mapped"] and v["app-id"] == app), None)
 
+    def check_acrylic():
+        # Check the composited pixels. An input hole in a misordered
+        # backdrop would let every click test pass through a blurred panel.
+        panel = wait_for(geometry, "panel above acrylic")
+        target = geometry("foot")
+        ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
+        _, size, _, rgb = ppm.split(b"\n", 3)
+        width, _ = map(int, size.split())
+
+        def row(x, y, count):
+            start = (int(y) * width + int(x)) * 3
+            return rgb[start:start + count * 3:3]
+
+        # A red window against the desktop should fade across its edge.
+        # A shadow fill lighter than Wayfire's alpha threshold leaks a
+        # sharp copy of that edge. Check the title stays crisp as well.
+        edge = row(target["x"] - 64, target["y"] + 100, 128)
+        span = max(edge) - min(edge)
+        step = max(abs(a - b) for a, b in zip(edge, edge[1:]))
+        assert span > 50 and step < span / 4, (span, step)
+        title = b"".join(row(panel["x"] + 20, panel["y"] + y, 240) for y in range(18, 62))
+        assert max(title) - min(title) > 125, "panel behind backdrop"
+
     def shortcut(*keys):
         for down, seq in [(True, keys), (False, reversed(keys))]:
             for key in seq:
@@ -102,6 +125,7 @@ print('[]')
     wait_for(geometry, "Super+G while discovering")
     wait_for((gate / "started").exists, "slow source probe")
     wait_for(lambda: geometry("kanso-media-shade"), "default shaded backdrop")
+    check_acrylic()
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss during discovery")
     assert not (gate / "finished").exists()
@@ -110,6 +134,14 @@ print('[]')
     time.sleep(0.1)
     assert not geometry()
     print("PASS  Immediate open and dismissal during stalled discovery")
+    for _ in range(3):
+        shortcut("LEFTMETA", "G")
+        check_acrylic()
+        call(control, "stipc/move_cursor", x=30, y=30)
+        time.sleep(0.06)
+        call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+        wait_for(lambda: not geometry() and not geometry("kanso-media-shade"), "outside click")
+    print("PASS  Acrylic edge blur and panel contrast from first paint through repeated opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
@@ -124,6 +156,7 @@ print('[]')
         wait_for(lambda: cli("--check")["background"] == mode, mode)
         surface = "kanso-media-shade" if mode == "Blur" else "kanso-media-backdrop"
         wait_for(lambda: geometry(surface), surface)
+    check_acrylic()
     click(240, 40)  # Done
     wait_for(lambda: (g := geometry()) and g["width"] == panel["width"], "home after effects")
     print("PASS  Background choices, immediate remapping and persistence")
@@ -169,7 +202,9 @@ def main():
     bindings = [line for line in (SKEL / "wayfire.ini").read_text().splitlines()
                 if "_media_overlay =" in line or "_media_save =" in line]
     commands = "\n[command]\n" + "\n".join(bindings) + "\n"
-    with wayfire_session(extra_plugins="ext-toplevel command", extra_config=commands) as session:
+    blur = (SKEL / "wayfire.ini").read_text().split("[blur]")[1].split("\n[")[0]
+    with wayfire_session(extra_plugins="ext-toplevel command blur",
+                        extra_config=commands + "\n[blur]" + blur) as session:
         runtime, display, control, socket = session
         os.environ.update(WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(socket),
                           GDK_BACKEND="wayland", GIO_USE_VFS="local")

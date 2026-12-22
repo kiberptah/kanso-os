@@ -126,26 +126,36 @@ impl Media {
         }
     }
     fn set_background(&self, background: Background) {
-        let class = self.backdrop.style_context();
-        if background == Background::Clear {
-            class.remove_class("media-tint");
-        } else {
-            class.add_class("media-tint");
-        }
-        let name = if background == Background::Blur {
-            "kanso-media-shade"
-        } else {
-            "kanso-media-backdrop"
-        };
-        // Changing a mapped namespace raises the backdrop. Remap the panel
-        // last to keep its controls above the compositor blur.
-        let visible = self.window.is_visible();
-        if visible {
+        let style = self.backdrop.style_context();
+        let blur = background == Background::Blur;
+        let change_layer = style.has_class("media-acrylic") != blur;
+        let remap = self.backdrop.is_visible() && change_layer;
+        if remap {
             self.window.hide();
+            self.backdrop.hide();
         }
-        layer_shell::set_namespace(&self.backdrop, name);
-        if visible {
-            self.window.show();
+        for (class, enabled) in [
+            ("media-acrylic", blur),
+            ("media-tint", background == Background::Tint),
+        ] {
+            if enabled {
+                style.add_class(class);
+            } else {
+                style.remove_class(class);
+            }
+        }
+        if change_layer {
+            layer_shell::set_namespace(
+                &self.backdrop,
+                if blur {
+                    "kanso-media-shade"
+                } else {
+                    "kanso-media-backdrop"
+                },
+            );
+        }
+        if remap {
+            self.backdrop.show();
         }
     }
     fn prepare(&self) {
@@ -188,7 +198,7 @@ impl Media {
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(Sources::load).await;
             app(|a| {
-                if epoch != a.epoch.get() || !a.window.is_visible() {
+                if epoch != a.epoch.get() || !a.backdrop.is_visible() {
                     return;
                 }
                 a.discovering.set(false);
@@ -213,8 +223,7 @@ impl Media {
                 }
             });
         });
-        self.backdrop.show_all();
-        self.window.show();
+        self.backdrop.show();
     }
     // Keep the panel, shortcuts and audio responsive during enumeration.
     // Deliver an early capture click once the current selection is known.
@@ -278,14 +287,14 @@ impl Media {
         ));
     }
     fn toggle(&self) {
-        self.send(if self.window.is_visible() || self.opening.get() {
+        self.send(if self.backdrop.is_visible() || self.opening.get() {
             Request::Close
         } else {
             Request::Open
         })
     }
     fn message(&self, text: &str) {
-        if self.window.is_visible() {
+        if self.backdrop.is_visible() {
             if self.main_page.get() {
                 let generation = self.generation.get() + 1;
                 self.generation.set(generation);
@@ -394,7 +403,7 @@ impl Media {
                 if !visible {
                     self.hide();
                     self.prepare();
-                } else if !self.window.is_visible() {
+                } else if !self.backdrop.is_visible() {
                     self.prepare();
                     self.present();
                 } else if redraw && self.main_page.get() {
@@ -476,7 +485,8 @@ fn main() -> Result<()> {
     let window = layer("kanso-media", false);
     let _style = ui::foundation::initialize(
         &window,
-        "window.kanso-extruded-shell.media-tint { background-color: @kanso_shadow; }",
+        "window.kanso-extruded-shell.media-acrylic { background-color: @kanso_bg; }
+         window.kanso-extruded-shell.media-tint { background-color: @kanso_shadow; }",
     );
     let backdrop = layer("kanso-media-backdrop", true);
     backdrop.set_accept_focus(false);
@@ -485,26 +495,25 @@ fn main() -> Result<()> {
         app(|a| a.send(Request::Close));
         glib::Propagation::Stop
     });
-    for surface in [&window, &backdrop] {
-        let w = window.downgrade();
-        let b = backdrop.downgrade();
-        surface.connect_size_allocate(move |_, _| {
-            let (Some(window), Some(backdrop)) = (w.upgrade(), b.upgrade()) else {
-                return;
-            };
-            let (bw, bh) = (backdrop.allocated_width(), backdrop.allocated_height());
-            let (ww, wh) = (window.allocated_width(), window.allocated_height());
-            let region =
-                gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, bw, bh));
-            let _ = region.subtract_rectangle(&gtk::cairo::RectangleInt::new(
-                (bw - ww) / 2,
-                (bh - wh) / 2,
-                ww,
-                wh,
-            ));
-            backdrop.input_shape_combine_region(Some(&region));
+    // Wayfire stacks overlay surfaces by their first buffer commit. GTK
+    // schedules each toplevel independently, so show order alone can invert
+    // them. Let GDK submit the backdrop before mapping the panel, without
+    // waiting for a compositor round trip or a second refresh.
+    backdrop.connect_draw(|_, _| {
+        app(|a| {
+            if !a.window.is_visible() {
+                let epoch = a.epoch.get();
+                glib::idle_add_local_once(move || {
+                    app(|a| {
+                        if a.epoch.get() == epoch && a.backdrop.is_mapped() {
+                            a.window.show();
+                        }
+                    });
+                });
+            }
         });
-    }
+        glib::Propagation::Proceed
+    });
     let frame = ui::styled(ui::column(0), "kanso-extruded floating");
     let content = ui::styled(ui::column(10), "ku-prompt-body");
     let body = ui::column(12);

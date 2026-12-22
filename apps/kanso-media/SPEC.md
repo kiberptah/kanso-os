@@ -44,10 +44,12 @@ until fresh sources are ready. Discard pending actions on dismissal and
 ignore obsolete discovery results.
 
 In Capture settings, Overlay background defaults to Tint and blur. The
-shade uses the theme shadow color with the current Wayfire blur. Tint only
-bypasses backdrop blur. Off keeps outside-click dismissal on a transparent
-input surface. Changes take effect immediately and survive service restarts.
-The panel retains its own acrylic in every mode.
+backdrop uses the live Kanso window material (`@kanso_bg`) and Wayfire's
+acrylic settings. Tint only uses the theme shadow color without blur.
+Off keeps outside-click dismissal on a transparent surface. Changes take
+effect immediately and survive service restarts. Map the panel after the
+backdrop submits its first buffer, including on changes of layer namespace.
+The panel stays sharp and interactive above the backdrop in every mode.
 
 Select Set up instant replay to start buffering. Leave the panel to begin
 or resume capture. Opening the panel pauses capture so its contents stay
@@ -96,6 +98,8 @@ scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --f
 ```
 
 The test stalls discovery and checks opening and dismissal before the probe
-finishes. The full replay test covers a red window with a blue fullscreen client,
+finishes. With the shipped Wayfire blur configuration, check the composited
+desktop edge and panel text on first open, repeated opens and after restoring
+blur. Verify outside-click dismissal. The full replay test covers a red window with a blue fullscreen client,
 uses the shipped shortcuts, checks the duration and decoded pixels of both
 exports, then verifies the saved desktop preference and lock cleanup.
