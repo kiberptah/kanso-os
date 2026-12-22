@@ -196,9 +196,10 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   column. An unselected row replaces the prior selection. Dragging a selected
   row carries the entire selection. Preserve Ctrl+click toggles, Ctrl+drag
   copies, Alt+drag and Shift range selection.
-  Reserve half the theme’s expander width before the first column.
-  Extend the adjacent column label’s hover and pressed
-  backgrounds and bottom border to the pane edge. Keep the resize targets
+  Reserve half the theme’s expander width before the first column in file
+  rows only. Measure the leading header’s usual title inset from the pane
+  edge. Its hover, pressed state, bottom border and sort target extend to
+  that edge. Keep the resize targets
   for the sidebar and horizontal split on the preceding pane so the whole
   strip can start a selection.
   Keep this space available with expansion disabled or columns scrolled.

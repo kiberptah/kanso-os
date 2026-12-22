@@ -360,7 +360,14 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
                 move(left + 170, first_row + index * pitch - 0.25)
                 wait_for("fractional row boundary", lambda: check_fills(f"item_{index - 2:02d}.txt"))
 
-            idle = screenshot()(middle, header_mid)
+            # The first glyph starts at the normal 10 px button inset
+            # measured from the pane edge, independent of the row gutter.
+            pixel = screenshot()
+            ink = next(x for x in range(edge, edge + 50)
+                       if any(pixel(x, y) != pixel(middle, y)
+                              for y in range(header_mid - 5, header_mid + 6)))
+            assert 10 <= ink - edge <= 12, f"Name label starts at {ink - edge}px"
+            idle = pixel(middle, header_mid)
             move(left + 60, header_mid)
 
             def header_highlight():
@@ -372,7 +379,15 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
 
             wait_for("Name header hover and border reach the pane edge", header_highlight)
             wait_for("no leftover row highlights under header", lambda: check_fills(""))
-            print("  [ok] Fractional pointer positions and the Name header stay aligned with the gutter")
+            move(left + 100, rows["item_02.txt"])
+            wait_for("header hover cleared", lambda: screenshot()(middle, header_mid) == idle)
+            move(edge + 4, header_mid)
+            wait_for("left header strip highlights Name", header_highlight)
+            click(edge + 4, header_mid)
+            wait_for("left header strip sorts descending", lambda: row_y("SourceDir") < row_y("DestDir"))
+            click(left + 20, header_mid)
+            wait_for("Name label restores ascending order", lambda: row_y("DestDir") < row_y("SourceDir"))
+            print("  [ok] Name uses the full header width above the row selection gutter")
 
             # 1. Trigger lost button-release during rubber-banding (left press in empty
             #    space + right-click popup + release + Escape + empty-space click), then

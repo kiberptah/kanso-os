@@ -1,0 +1,261 @@
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -212,6 +212,8 @@
+   gboolean expandable_folders;
+   GtkTreeRowReference *pressed_folder;
+   GdkCursor           *folder_cursor;
++  GtkWidget *gutter_header;
++  gboolean   header_pressed;
+   gint     gutter_y;
+   gint     hover_y;
+ 
+@@ -295,6 +297,47 @@
+ 
+ 
+ 
++/* The leading header already has a full button inset. Count the row
++ * selection gutter toward that inset without moving the column boundary. */
++static void
++thunar_details_view_allocate_header (GtkWidget         *button,
++                                     GtkAllocation     *allocation,
++                                     GtkTreeViewColumn *column)
++{
++  GtkWidget *tree = gtk_tree_view_column_get_tree_view (column);
++  GtkWidget *box = gtk_bin_get_child (GTK_BIN (button));
++  GtkAllocation content;
++  gint inset;
++
++  if (tree == NULL || box == NULL)
++    return;
++
++  for (guint i = 0; i < gtk_tree_view_get_n_columns (GTK_TREE_VIEW (tree)); ++i)
++    {
++      GtkTreeViewColumn *first = gtk_tree_view_get_column (GTK_TREE_VIEW (tree), i);
++      if (gtk_tree_view_column_get_visible (first))
++        {
++          if (first != column)
++            return;
++          break;
++        }
++    }
++
++  gtk_widget_get_allocation (box, &content);
++  inset = gtk_widget_get_margin_start (tree);
++  if (gtk_widget_get_direction (button) == GTK_TEXT_DIR_RTL)
++    inset = MIN (inset, allocation->x + allocation->width - content.x - content.width);
++  else
++    {
++      inset = MIN (inset, content.x - allocation->x);
++      content.x -= inset;
++    }
++  content.width += inset;
++  gtk_widget_size_allocate (box, &content);
++}
++
++
++
+ /* Keep the sort arrow directly beside each column title (matching Kanso UI
+  * sortable headers) and expose .kanso-sorted on the active sort column. */
+ static void
+@@ -313,6 +356,7 @@
+   box = gtk_bin_get_child (GTK_BIN (button));
+   if (GTK_IS_BOX (box))
+     {
++      g_signal_connect_object (button, "size-allocate", G_CALLBACK (thunar_details_view_allocate_header), column, 0);
+       gtk_box_set_spacing (GTK_BOX (box), 6);
+       children = gtk_container_get_children (GTK_CONTAINER (box));
+       if (children != NULL)
+@@ -758,31 +802,9 @@
+ 
+ 
+ 
+-/* Use the same events and integer bin coordinates as GtkTreeView. Querying
+- * the device at paint time can round into the next row or get ahead of GTK. */
+-static gboolean
+-thunar_details_view_track_hover (GtkWidget         *widget,
+-                                 GdkEvent          *event,
+-                                 ThunarDetailsView *details_view)
+-{
+-  if (event->type == GDK_LEAVE_NOTIFY)
+-    details_view->hover_y = -1;
+-  else if ((event->type == GDK_ENTER_NOTIFY || event->type == GDK_MOTION_NOTIFY)
+-           && event->any.window == gtk_tree_view_get_bin_window (GTK_TREE_VIEW (widget)))
+-    details_view->hover_y = event->type == GDK_ENTER_NOTIFY ? event->crossing.y : event->motion.y;
+-
+-  return FALSE;
+-}
+-
+-
+-
+-/* Continue the adjacent header's animated background and bottom border
+- * without moving the label or adding a column to the tree. */
+-static void
+-thunar_details_view_draw_gutter_header (GtkTreeView *tree,
+-                                       cairo_t     *cr,
+-                                       gint         width,
+-                                       gint         height)
++/* Resolve the header actually touching the strip, even when scrolled. */
++static GtkWidget *
++thunar_details_view_edge_header (GtkTreeView *tree)
+ {
+   gint edge = gtk_widget_get_direction (GTK_WIDGET (tree)) == GTK_TEXT_DIR_RTL
+               ? gtk_widget_get_allocated_width (GTK_WIDGET (tree)) - 1 : 0;
+@@ -796,14 +818,66 @@
+       if (gtk_tree_view_column_get_visible (column) && button != NULL && gtk_widget_get_mapped (button)
+           && gtk_widget_translate_coordinates (button, GTK_WIDGET (tree), 0, 0, &x, NULL)
+           && x <= edge && edge < x + gtk_widget_get_allocated_width (button))
+-        {
+-          GtkStyleContext *context = gtk_widget_get_style_context (button);
++        return button;
++    }
++  return NULL;
++}
+ 
+-          gtk_render_background (context, cr, 0, -height, width, height);
+-          gtk_render_frame (context, cr, 0, -height, width, height);
+-          break;
+-        }
++
++
++static GtkWidget *
++thunar_details_view_hover_header (ThunarDetailsView *view,
++                                  gint               tx,
++                                  gint               ty)
++{
++  GtkWidget *tree = GTK_WIDGET (view->tree_view);
++  GtkWidget *button = NULL;
++  gint distance = gtk_widget_get_direction (tree) == GTK_TEXT_DIR_RTL
++                  ? tx - gtk_widget_get_allocated_width (tree) : -tx - 1;
++  gint top;
++
++  if (distance >= 0 && distance < gtk_widget_get_margin_start (tree) && ty >= 0)
++    {
++      gtk_tree_view_convert_bin_window_to_widget_coords (GTK_TREE_VIEW (tree), 0, 0, NULL, &top);
++      if (ty < top)
++        button = thunar_details_view_edge_header (GTK_TREE_VIEW (tree));
+     }
++
++  if (view->gutter_header != button)
++    {
++      if (view->gutter_header != NULL)
++        gtk_widget_unset_state_flags (view->gutter_header, GTK_STATE_FLAG_PRELIGHT | GTK_STATE_FLAG_ACTIVE);
++      view->gutter_header = button;
++      view->header_pressed = FALSE;
++      if (button != NULL)
++        gtk_widget_set_state_flags (button, GTK_STATE_FLAG_PRELIGHT, FALSE);
++    }
++
++  return button;
++}
++
++
++
++/* Use the same events and integer bin coordinates as GtkTreeView. Querying
++ * the device at paint time can round into the next row or get ahead of GTK. */
++static gboolean
++thunar_details_view_track_hover (GtkWidget         *widget,
++                                 GdkEvent          *event,
++                                 ThunarDetailsView *details_view)
++{
++  /* Crossing into the gutter can be the last event before the pointer
++   * stops. GTK need not send a motion to the scrolled window as well. */
++  if (event->type == GDK_LEAVE_NOTIFY && event->any.window == gtk_widget_get_window (widget)
++      && details_view->gutter_y < 0)
++    thunar_details_view_hover_header (details_view, event->crossing.x, event->crossing.y);
++
++  if (event->type == GDK_LEAVE_NOTIFY)
++    details_view->hover_y = -1;
++  else if ((event->type == GDK_ENTER_NOTIFY || event->type == GDK_MOTION_NOTIFY)
++           && event->any.window == gtk_tree_view_get_bin_window (GTK_TREE_VIEW (widget)))
++    details_view->hover_y = event->type == GDK_ENTER_NOTIFY ? event->crossing.y : event->motion.y;
++
++  return FALSE;
+ }
+ 
+ 
+@@ -838,7 +912,15 @@
+   cairo_save (cr);
+   cairo_translate (cr, x, allocation.y + top);
+   if (top > 0 && gdk_cairo_get_clip_rectangle (cr, &clip) && clip.y < 0)
+-    thunar_details_view_draw_gutter_header (tree, cr, width, top);
++    {
++      GtkWidget *button = thunar_details_view_edge_header (tree);
++      if (button != NULL)
++        {
++          GtkStyleContext *context = gtk_widget_get_style_context (button);
++          gtk_render_background (context, cr, 0, -top, width, top);
++          gtk_render_frame (context, cr, 0, -top, width, top);
++        }
++    }
+   cairo_rectangle (cr, 0, 0, width, allocation.height - top);
+   cairo_clip (cr);
+   if (!gdk_cairo_get_clip_rectangle (cr, &clip))
+@@ -890,6 +972,39 @@
+ 
+ 
+ 
++/* The strip above the selection gutter belongs to the adjacent header.
++ * Keep a file-selection drag in the rows even if it crosses the header. */
++static gboolean
++thunar_details_view_header_event (ThunarDetailsView *view,
++                                  GdkEvent          *event)
++{
++  GtkWidget *button;
++  gdouble x, y;
++  gint tx = 0, ty = -1;
++  gboolean pressed = view->header_pressed;
++
++  if (event->type != GDK_LEAVE_NOTIFY && gdk_event_get_coords (event, &x, &y))
++    gtk_widget_translate_coordinates (GTK_WIDGET (view), GTK_WIDGET (view->tree_view), x, y, &tx, &ty);
++  button = thunar_details_view_hover_header (view, tx, ty);
++  if (button != NULL && event->type == GDK_BUTTON_PRESS)
++    {
++      if (event->button.button != GDK_BUTTON_PRIMARY)
++        return thunar_details_view_column_header_clicked (view, &event->button);
++      view->header_pressed = TRUE;
++      gtk_widget_set_state_flags (button, GTK_STATE_FLAG_ACTIVE, FALSE);
++    }
++  else if (event->type == GDK_BUTTON_RELEASE && event->button.button == GDK_BUTTON_PRIMARY
++           && view->header_pressed)
++    {
++      view->header_pressed = FALSE;
++      gtk_widget_unset_state_flags (button, GTK_STATE_FLAG_ACTIVE);
++      gtk_button_clicked (GTK_BUTTON (button));
++    }
++  return button != NULL || pressed;
++}
++
++
++
+ /* The scrolled window owns the margin and keeps the implicit pointer grab.
+  * Feed its primary-button sequence to the native rubber band as empty space.
+  * Keep both button coordinates outside the columns even when scrolled, so
+@@ -909,9 +1024,15 @@
+   gint               tx, ty, bx, by;
+   gboolean           rtl;
+ 
+-  if (event->any.window != gtk_widget_get_window (widget)
+-      || (event->type != GDK_BUTTON_PRESS && event->type != GDK_BUTTON_RELEASE
+-          && event->type != GDK_MOTION_NOTIFY)
++  if (event->any.window != gtk_widget_get_window (widget))
++    return FALSE;
++  if (details_view->gutter_y < 0
++      && (event->type == GDK_MOTION_NOTIFY || event->type == GDK_ENTER_NOTIFY || event->type == GDK_LEAVE_NOTIFY
++          || event->type == GDK_BUTTON_PRESS || event->type == GDK_BUTTON_RELEASE)
++      && thunar_details_view_header_event (details_view, event))
++    return TRUE;
++  if ((event->type != GDK_BUTTON_PRESS && event->type != GDK_BUTTON_RELEASE
++       && event->type != GDK_MOTION_NOTIFY)
+       || (event->type != GDK_MOTION_NOTIFY && event->button.button != GDK_BUTTON_PRIMARY))
+     return FALSE;
+ 
+@@ -1029,7 +1150,8 @@
+   g_signal_connect (details_view->tree_view, "style-updated",
+                     G_CALLBACK (thunar_details_view_update_gutter), NULL);
+   gtk_widget_add_events (GTK_WIDGET (details_view), GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
+-                                                   | GDK_BUTTON1_MOTION_MASK);
++                                                   | GDK_POINTER_MOTION_MASK | GDK_BUTTON1_MOTION_MASK
++                                                   | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+   g_signal_connect (details_view, "realize", G_CALLBACK (thunar_details_view_gutter_realized), NULL);
+   g_signal_connect_after (details_view, "draw", G_CALLBACK (thunar_details_view_draw_gutter), NULL);
+   g_signal_connect (details_view, "event", G_CALLBACK (thunar_details_view_gutter_event), NULL);
