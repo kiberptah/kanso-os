@@ -86,10 +86,10 @@ menu.kanso-power-menu,
 menu.kanso-context-menu {
     /* Boost contrast over tiles most at half opacity, preserving both endpoints. */
     background-color: mix(@kanso_bg_popover, alpha(@kanso_bg_popover, 2), 0.4);
-    border: 1px solid @kanso_border_hi;
+    border: 1px solid @kanso_shell_outline;
     border-radius: 10px;
     padding: 6px;
-    box-shadow: inset 0 1px 0 @kanso_top_bevel;
+    box-shadow: inset 0 2px 0 @kanso_top_bevel;
     min-width: 0px;
 }
 

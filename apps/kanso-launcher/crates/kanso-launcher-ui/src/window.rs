@@ -5714,7 +5714,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         assert!(st.visible);
         for menu in [&st.context_menu, &st.power_menu] {
             let style = menu.style_context();
-            let color = |property| {
+            let color = |property: &str| {
                 style
                     .style_property_for_state(property, gtk::StateFlags::NORMAL)
                     .get::<gdk::RGBA>()
@@ -5733,10 +5733,18 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                 );
                 style.remove_provider(&palette);
             }
-            assert_eq!(
-                color("border-top-color"),
-                style.lookup_color("kanso_border_hi").unwrap()
-            );
+            // Settings can mirror window outlines, set a separate shell color or hide them.
+            for outline in ["@kanso_outline", "rgba(64, 128, 192, 0.6)", "transparent"] {
+                let palette = gtk::CssProvider::new();
+                let css = format!("@define-color kanso_shell_outline {outline};");
+                palette.load_from_data(css.as_bytes()).unwrap();
+                style.add_provider(&palette, gtk::STYLE_PROVIDER_PRIORITY_USER + 2);
+                let expected = style.lookup_color("kanso_shell_outline").unwrap();
+                for edge in ["top", "right", "bottom", "left"] {
+                    assert_eq!(color(&format!("border-{edge}-color")), expected);
+                }
+                style.remove_provider(&palette);
+            }
         }
         assert!(st.settings_btn.style_context().has_class("ku-button"));
         assert!(st.settings_btn.style_context().has_class("ku-quiet"));
