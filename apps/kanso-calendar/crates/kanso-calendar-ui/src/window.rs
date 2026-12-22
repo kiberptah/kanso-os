@@ -4011,8 +4011,8 @@ fn build_daemon_ui(paths: KansoCalendarPaths) -> Rc<RefCell<DaemonState>> {
         lbl.set_width_chars(6);
     }
 
-    timer_actions.pack_start(&timer_start_btn, false, false, 0);
-    timer_actions.pack_start(&timer_reset_btn, false, false, 0);
+    timer_actions.pack_start(&timer_start_btn, false, true, 0);
+    timer_actions.pack_start(&timer_reset_btn, false, true, 0);
     timer_ring_page.pack_start(&timer_actions, false, false, 0);
 
     // Timer Preset Editor subpage (One-column H/M/S list + bottom "+ Add preset")
@@ -6116,11 +6116,14 @@ mod tests {
                 )
             };
             assert!(!reset_btn.is_sensitive());
+            window.check_resize();
+            assert!(start_btn.allocated_width() > 1);
             let start_w = start_btn.allocated_width();
             start_btn.emit_clicked();
             flush();
             assert_eq!(start_btn.label().as_deref(), Some("Pause"));
             assert!(reset_btn.is_sensitive());
+            window.check_resize();
             assert_eq!(start_btn.allocated_width(), start_w);
 
             reset_btn.grab_focus();
