@@ -133,13 +133,19 @@ divider sets a maximum picture height and the height of text previews. Shorter
 pictures leave the extra space below the details. Resizing the pane or switching
 files preserves the user's limit. Double-click the divider to reset it.
 
+In automatic mode, enlarge small images to 256 logical pixels on the long
+edge when space permits. Drag the divider to zoom in or out within the pane.
+Preserve the aspect ratio and use nearest-neighbor sampling when enlarging
+source pixels so pixel art stays sharp. Keep smooth downscaling for larger
+images. Dimensions always reports the original image size.
+
 When switching local images, keep the previous preview intact until the new
 picture and details can appear together. Update Dimensions and Size in place.
 Ignore transient deselection during a row click and late results from earlier
 selections. A real deselection shows the empty state.
 
 Run `scripts/tests/test-thunar-standalone-preview-resizable-split.py [path-to-thunar]`
-to check spacing, native image sizes, rapid image changes, dragging and reset,
+to check spacing, pixel edges, rapid image changes, dragging and reset,
 and restoration of the saved height across selections and launches.
 
 ## Closing multiple tabs

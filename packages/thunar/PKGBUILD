@@ -113,7 +113,7 @@
 #     preview pane into a vertical GtkPaned with a draggable bottom separator
 #     between the visual preview area (top) and scrollable file details
 #     (bottom), replace the fixed-cap GtkImage with a GtkDrawingArea canvas
-#     that fits images at the top up to native resolution (async decode up
+#     that top-aligns images with nearest-neighbor zoom (async decode up
 #     to 2048px). Keep details directly below each image. The saved split
 #     limits image height and sets text preview height. Double-click resets
 #     it and the chooser keeps its changes local.
@@ -166,7 +166,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.75
+pkgrel=1.76
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -273,7 +273,7 @@ sha256sums=(
   '84546b218c1eefb5a03e6ce2236217467554bd9789ebe10426d70b8179a0df80'
   '68c07030c192d3acd0e049dadd646bde102b225596f4fec803e0b86e1f77c694'
   'e32a84f6ead039e6617312cb9c0231f633795240ca648b605ea02e49e39cbb1f'
-  'f6673a76ee482241877bf6cb3dd51b2ec863a22d4ee2776b905c82f2f1cbaaf3'
+  '6013a0a8f3988a9e9e2f7b8ce9b574b79286e0bed91f9fe597aafd07666fdab9'
   '9e9f58914231ad7e8f9115e39b2f2ea3a2683efbf2906d524ed1bfc3e8c9b42a'
   'db5b1fb16f47a5e87c5ec09482aba0ad16d234a1e62b74d3b132ba099db5160a'
   '85f5ba86c963c3136853911b53b345328e79c99a69c7ea7ef1e1d05d5efb190c'

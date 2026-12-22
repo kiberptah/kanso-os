@@ -8,6 +8,7 @@ Requires Kanso's Wayfire, grim, python-gobject, xfconf-query, and AT-SPI.
 from __future__ import annotations
 
 import argparse
+from itertools import groupby
 import os
 from pathlib import Path
 import runpy
@@ -301,7 +302,7 @@ def double_click_point(x: float, y: float):
     time.sleep(0.20)
 
 
-def drag_pointer(sx: float, sy: float, dx: float, dy: float, steps: int = 20):
+def drag_pointer(sx: float, sy: float, dx: float, dy: float, steps: int = 20, before_release=None):
     wayfire("stipc/move_cursor", x=sx, y=sy)
     time.sleep(0.06)
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
@@ -311,6 +312,8 @@ def drag_pointer(sx: float, sy: float, dx: float, dy: float, steps: int = 20):
         wayfire("stipc/move_cursor", x=sx + (dx - sx) * t, y=sy + (dy - sy) * t)
         time.sleep(0.02)
     time.sleep(0.08)
+    if before_release:
+        before_release()
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
     time.sleep(0.20)
 
@@ -318,6 +321,16 @@ def drag_pointer(sx: float, sy: float, dx: float, dy: float, steps: int = 20):
 def make_solid_png(path: Path, width: int, height: int, rgba_u32: int) -> None:
     pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
     pb.fill(rgba_u32)
+    pb.savev(str(path), "png", [], [])
+
+
+def make_pixel_art(path: Path) -> None:
+    # Alternating single-pixel columns expose even slight interpolation.
+    magenta, cyan = bytes((220, 40, 210)), bytes((20, 210, 215))
+    row = (magenta + cyan) * 36 + magenta
+    pb = GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(row * 72), GdkPixbuf.Colorspace.RGB, False, 8, 73, 72, len(row)
+    )
     pb.savev(str(path), "png", [], [])
 
 
@@ -399,6 +412,25 @@ def image_labels(details, path, dimensions):
     return labels if all(labels) else None
 
 
+def check_pixel_art(shot, origin, pane, details, expected_width):
+    x, y = int(origin["x"] + pane.x), int(origin["y"] + pane.y)
+    bbox = measure_color_bbox(shot, x, y, x + pane.width, y + pane.height, is_magenta)
+    assert bbox, "Missing pixel art"
+    left, top, width, height = bbox
+    assert abs(width - expected_width) <= 3, (bbox, expected_width)
+    assert abs(height - width * 72 / 73) <= 1, bbox
+    check_preview_spacing(origin, pane, details, "pixels.png", bbox)
+    assert find_label_containing(details, "73 × 72")
+
+    pixels = shot.get_pixels()
+    stride = shot.get_n_channels()
+    start = (top + height // 2) * shot.get_rowstride() + left * stride
+    row = [pixels[i:i + 3] for i in range(start, start + width * stride, stride)]
+    assert len(set(row)) == 2, "Pixel edges were blended"
+    runs = [len(list(group)) for _, group in groupby(row)]
+    assert len(runs) == 73 and max(runs) - min(runs) <= 1, runs
+
+
 def get_xfconf_int(prop: str) -> int | None:
     res = subprocess.run(
         ["xfconf-query", "-c", "thunar", "-p", prop],
@@ -435,7 +467,7 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
 
     # High-res 1200x1200 vivid cyan image (> 1024px to also exercise hi-res decode & >512x320 fill)
     make_solid_png(folder / "hero-wide.png", 1200, 1200, 0x14D2D7FF)
-    # Tiny 64x64 vivid magenta image (must stay <= 1:1 native pixels, never upscaled)
+    make_pixel_art(folder / "pixels.png")
     make_solid_png(folder / "tiny-icon.png", 64, 64, 0xDC28D2FF)
     make_solid_png(folder / "landscape-a.png", 1920, 1080, 0x14D2D7FF)
     make_solid_png(folder / "landscape-b.png", 1280, 720, 0xDC28D2FF)
@@ -595,12 +627,12 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
             wait_for("custom split restored", lambda: abs(bounds(details_scroll).y - custom_details_y) <= 16)
             custom_details_y = bounds(details_scroll).y
 
-            # 7. Verify tiny 64x64 image does NOT upscale past 1:1 native pixels
+            # 7. A tiny image honors the saved height, bounded by available width.
             tiny_cell = wait_for("tiny-icon.png row", lambda: find_row_cell(win, "tiny-icon.png"))
             click_point(*screen_center(win, tiny_cell))
             wait_for("64 × 64 dimensions", lambda: find_label_containing(win, "64 × 64"))
             time.sleep(0.25)
-            shot_tiny = capture_shot("05-dark-tiny-1to1", screenshot_dir)
+            shot_tiny = capture_shot("05-dark-tiny-zoom", screenshot_dir)
             tiny_bbox = measure_color_bbox(
                 shot_tiny,
                 int(origin["x"] + p_area.x),
@@ -610,11 +642,10 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
                 is_magenta,
             )
             assert tiny_bbox is not None, "Tiny magenta image not visible"
-            assert 56 <= tiny_bbox[2] <= 70 and 56 <= tiny_bbox[3] <= 70, (
-                f"Expected tiny 64x64 image to stay ~64x64 (not upscaled), got {tiny_bbox[2]}x{tiny_bbox[3]}"
-            )
+            edge = min(p_area.width, custom_details_y - p_area.y - 1) - 28
+            assert edge > 600 and tiny_bbox[2:] == (edge, edge), (tiny_bbox, edge)
             check_preview_spacing(origin, p_area, details_scroll, tiny_cell.get_name(), tiny_bbox)
-            print(f"  [ok] Tiny 64x64 image preserved at native 1:1 ({tiny_bbox[2]}x{tiny_bbox[3]})")
+            print(f"  [ok] Saved divider enlarges 64×64 to {edge}×{edge}")
 
             # Switch between screenshots under a tall saved split. Both values
             # update in place without displacing Size or rebuilding the labels.
@@ -725,10 +756,30 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None) -> None:
             assert reset_val is True
             d_after_reset = bounds(details_scroll2)
             print(f"  [ok] Double-click reset separator: {d_before_reset.y} -> {d_after_reset.y} (xfconf=-1)")
+
+            # 12. Check the image while dragging and after releasing the divider.
+            click_point(*screen_center(win2, find_row_cell(win2, "pixels.png")))
+            wait_for("pixel art", lambda: image_labels(details_scroll2, folder / "pixels.png", "73 × 72"))
+            check_pixel_art(capture_shot("07-auto", screenshot_dir), origin2, p_area2, details_scroll2, 256)
+            sx = origin2["x"] + p_area2.x + p_area2.width / 2
+            def check_zoom(name, width):
+                check_pixel_art(capture_shot(name, screenshot_dir), origin2, p_area2, details_scroll2, width)
+
+            for height in (504, 144, 772):
+                target = origin2["y"] + p_area2.y + height + 28
+                width = min(height * 73 / 72, p_area2.width - 28)
+                drag_pointer(
+                    sx, origin2["y"] + bounds(details_scroll2).y - 1, sx, target,
+                    before_release=lambda: check_zoom(f"08-drag-{height}", width),
+                )
+                check_zoom(f"08-zoom-{height}", width)
+            double_click_point(sx, origin2["y"] + bounds(details_scroll2).y - 1)
+            check_zoom("09-reset", 256)
+            print("  [ok] Pixel art stays sharp at automatic, enlarged, reduced and reset sizes")
         finally:
             stop_proc(proc2)
 
-    # 12. Verify zero GTK warnings/criticals on stderr
+    # 13. Verify zero GTK warnings/criticals on stderr
     log_text = log_path.read_text(encoding="utf-8", errors="replace")
     bad_lines = [
         line for line in log_text.splitlines()
