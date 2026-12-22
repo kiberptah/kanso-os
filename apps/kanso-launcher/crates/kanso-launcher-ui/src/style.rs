@@ -84,11 +84,12 @@ window.menu decoration {
 
 menu.kanso-power-menu,
 menu.kanso-context-menu {
-    background-color: @kanso_bg_popover;
-    border: 1px solid @kanso_shell_outline;
+    /* Keep colorful tiles from showing through commands on the acrylic launcher. */
+    background-color: mix(@kanso_bg_popover, @popover_bg_color, 0.8);
+    border: 1px solid @kanso_border_hi;
     border-radius: 10px;
     padding: 6px;
-    box-shadow: inset 0 2px 0 @kanso_top_bevel;
+    box-shadow: inset 0 1px 0 @kanso_top_bevel;
     min-width: 0px;
 }
 

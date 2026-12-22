@@ -5712,6 +5712,23 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
     {
         let st = daemon.borrow();
         assert!(st.visible);
+        for menu in [&st.context_menu, &st.power_menu] {
+            let style = menu.style_context();
+            let color = |property| {
+                style
+                    .style_property_for_state(property, gtk::StateFlags::NORMAL)
+                    .get::<gdk::RGBA>()
+                    .unwrap()
+            };
+            // The launcher should transmit at most a fifth of the usual popup backdrop.
+            let popup = style.lookup_color("kanso_bg_popover").unwrap();
+            let fill = color("background-color");
+            assert!(1.0 - fill.alpha() <= (1.0 - popup.alpha()) / 5.0 + 1e-6);
+            assert_eq!(
+                color("border-top-color"),
+                style.lookup_color("kanso_border_hi").unwrap()
+            );
+        }
         assert!(st.settings_btn.style_context().has_class("ku-button"));
         assert!(st.settings_btn.style_context().has_class("ku-quiet"));
         assert!(st.settings_btn.style_context().has_class("ku-icon"));
