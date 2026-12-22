@@ -28,7 +28,7 @@
 ## 2. MVP Scope (v0.1)
 
 * **Top Search Bar + Windows 10–Inspired Three-Band Start Layout:**
-  * **Top Search Bar:** Always focused when the launcher opens so the user can type immediately; performs instant multi-term + fuzzy search across app names, keywords, desktop IDs, and descriptions, with `Up`/`Down` navigating results and `Enter` launching the highlighted match. Empty search results explain the mismatch inline and provide a **Clear search** recovery action.
+  * **Top Search Bar:** Always focused when the launcher opens so the user can type immediately; supports the [search behavior](#launcher-search) below. Use `Up`/`Down` to navigate and `Enter` to activate the highlighted match. Empty search results explain the mismatch inline and provide a **Clear search** recovery action.
   * **Far-Left Utility Rail:** Transparent Windows 10–style vertical rail on the far-left edge with bottom-aligned shared `kanso_ui` icon buttons (`36×36 px`) for **Settings** (`kanso-settings`) and **Power**; activating Power opens a right-anchored Acrylic context menu with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Log out** (`kanso-session-fade -- pkill -TERM -x wayfire`), **Reboot** (`kanso-session-fade -- systemctl reboot`), and **Shut down** (`kanso-session-fade -- systemctl poweroff`).
   * **Left Column — All Apps List (`A–Z` or Uncollapsed Categories):**
     * Compact header using the shared icon-only `kanso_ui::Segmented` control to switch between **A–Z** and **Categories**. A–Z opens by default with the three most recently added apps, then `#` and the alphabetical sections. Categories keeps every populated category expanded with a symbolic icon, bold name and count.
@@ -66,6 +66,52 @@
 
 ---
 
+## Launcher Search
+
+Typing replaces Pinned with a preview and actions for the selected result.
+Clearing the field or pressing Escape restores browse mode. Dragging a matching
+app reveals Pinned during the drag. Only apps offer pinning, desktop actions,
+restart and uninstall. File previews show the path, modification date and size
+with thumbnails for local JPEG, PNG and WebP files up to 16 MiB. Ctrl+Enter
+reveals a file, opens an advertised new window or opens the browser for an
+inline translation. Power search results require confirmation with Cancel focused.
+
+Ordinary queries search the application index, Settings destinations and
+local metadata. Each group is optional. Show up to five apps, three Settings
+links, three open Wayfire windows, three places and recent files combined,
+and two actions. A one-shot window snapshot on open and refreshed local
+metadata may append results without moving the selection. Skip hidden,
+private, missing and remote XBEL entries. The optional ranking history keeps
+at most 256 app IDs with decaying weights and timestamps in
+`$XDG_STATE_HOME/kanso/launcher-usage.json`. It never contains queries.
+
+Use **Settings → Launcher Search** to edit the [shared preferences](../kanso-search-config/SPEC.md).
+Each shortcut accepts multiple aliases. A blank list disables the shortcut.
+Names match whole tokens ignoring case. Bare letters keep searching apps.
+Conflicts are checked separately for leading shortcuts and target-language
+aliases. The daemon watches atomic saves and retains its last valid settings.
+
+| Example with defaults | Result |
+| --- | --- |
+| `refresh rate` | Open the display controls in Settings. |
+| `f report` | Search filenames under Home on demand. Cancel on edit or dismissal. Ignore hidden paths, mounted subtrees, symlinks and build directories. Show up to 20 results. |
+| `!g rust gtk`, `!yt piano` | Open the selected engine in the browser on Enter. Other defaults include `!w`, `!arch` and `!gh`. Type `!` to see engines. |
+| `tr ja good morning` | Open the configured translation site on Enter. Try `translate JP hello`, `tr jpn hello`, `tr Japanese hello` or `tr 日本語 hello`. A direct language shortcut such as `!ja` can skip the first word. |
+| `15% of 340`, `= 2*(3+4)`, `72f to c`, `0xff to dec` | Calculate locally and copy on Enter. Calculations use floating point. Integer base conversions use unsigned 128-bit values. |
+| `#3b82f6`, `time Tokyo` | Copy a color representation or the current time in a city listed in the system time-zone database. |
+| `~/Downloads`, `https://example.org` | Open a path or web address with the default handler. |
+| `> foot` | Run a program on Enter with quoted arguments. No implicit shell evaluation. |
+
+The unmatched-query web suggestion and inline translation start off.
+When an inline LibreTranslate endpoint is configured, send text only after a
+valid translation shortcut and 300 ms without edits. Enter copies the reply.
+Use an endpoint that accepts keyless requests over HTTPS or HTTP loopback.
+Discard stale replies and keep browser handoff available on failure.
+Translation language support depends on the chosen service. Tags follow
+the language, optional script and optional region form of BCP 47. The
+[ISO 639 codes](https://www.loc.gov/standards/iso639-2/php/code_list.php)
+supply defaults. `jp` is a convenience alias for [Japanese](https://www.w3.org/International/articles/language-tags/).
+
 ## 3. CLI & IPC Interface
 
 | Command | Behavior |
@@ -80,6 +126,7 @@
 | `kanso-launcher status [--json]` | Report daemon reachability and visibility state. |
 | `kanso-launcher quit` | Gracefully stop the running daemon. |
 | `kanso-launcher check [--json]` | **Headless verification mode** (zero `WAYLAND_DISPLAY`/`DISPLAY` required): validates config, taskbar anchor resolution, `.desktop` indexing, and category counts. |
+| `kanso-launcher search QUERY [--json]` | Inspect grouped results without launching anything, sending text to a service or accessing Wayfire. An explicit file shortcut runs the scan. Inline translation returns its browser action. |
 | `kanso-launcher list [--category <id>] [--json]` | **Headless inspection mode**: dumps discovered categories and applications for scripting and CI tests. |
 | `kanso-launcher --dry-run` | Headless summary of resolved paths, anchor geometry, and indexed apps without opening a window. |
 
@@ -93,26 +140,18 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 
 1. **Clipboard History Management (`provider::clipboard` / `mode = "clipboard"`):**
    * Read-only `wlr-data-control` clipboard history provider (text and image thumbnails, pinned clips, one-click paste/copy, clear history, consecutive-hash deduplication) paired with Wayfire's compositor-level persistence buffer, accessible via a sidebar tab/view or `kanso-launcher show --mode clipboard` (`Super + V`), replacing the dropped `cliphist` + `rofi -dmenu` pipe.
-2. **PC Power & Session Controls (`footer::power` / `provider::session`):**
-   * Dedicated footer bar (Windows-style) with Lock (`kanso-lock`), Sign Out (Wayfire exit), Suspend, Restart, and Shut Down (`loginctl` / `systemctl`) with optional confirmation prompts.
-3. **Instant Search (`search::engine`):**
-   * Always-ready or type-to-search top/bottom search input with fuzzy matching across `Name`, `GenericName`, `Comment`, `Keywords`, `Exec`, and frecency weighting.
-4. **Smart Search Bar & Inline Tools (`provider::calculator`, `provider::smart`):**
-   * Pluggable query providers evaluated alongside app search:
-     * Safe built-in math & unit expression evaluator (detecting math formulas like `= 2*(14+3.5)` or `128 * 1024` with instant copy-on-Enter).
-     * Future inline providers: direct shell command execution (`> cmd`), file/recent-document lookup, web search shortcuts, color/hex converter.
-5. **Advanced Item Arrangement (`layout::Grid` & `layout::FreeCanvas`):**
+2. **Advanced Item Arrangement (`layout::Grid` & `layout::FreeCanvas`):**
    * Schema-ready `LayoutMode` supporting:
      * `List` *(MVP default)* — classic vertical list.
      * `Grid` — Windows 10-style resizable/reorderable pinned tile grid alongside the app list (drag-and-drop reordering, tile sizes, groups).
      * `FreeCanvas` — desktop-like 2D free-placement canvas inside the launcher area with persisted `(x, y)` coordinates, optional snap-to-grid, and drag-and-drop.
-6. **Custom Categories (`CategoryId::Custom`):**
+3. **Custom Categories (`CategoryId::Custom`):**
    * User-created custom categories persisted in `launcher.json` (custom name, icon, ordering, pinned/included desktop IDs, optional hide/rename of built-in categories) with UI editing and drag-to-categorize.
-7. **Modern Launcher Enhancements:**
+4. **Modern Launcher Enhancements:**
    * **Right-Click Context Menus:** Launch in new window, Pin/Unpin to Start, **Pin/Unpin to Taskbar** (syncing live with `~/.config/sfwbar/pinned.conf` via `sfwbar` file-watch hook), Open `.desktop` location / App properties.
    * **Thin `sfwbar` Integration Hooks:** Active `#start_btn.active` highlight while open, auto-hide suppression while open, and per-monitor / centered-bar button-offset anchor hints.
    * **Frecency & Recent Apps:** Optional "Pinned / Frequently Used" section and recently installed app badge.
-   * **`kanso-settings` Launcher Page:** Visual controls for launcher size, layout mode, custom categories, search/smart-bar toggles, and power button behavior.
+   * **`kanso-settings` Launcher Page:** Visual controls for launcher size, layout mode, custom categories and power button behavior.
 
 ---
 
@@ -126,9 +165,12 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 
 ## 6. Automated Acceptance Contract
 
+* Check shortcut rebinding, conflicts, URL escaping, on-demand files, ranking, math, time and language aliases in a private home. Verify the CLI makes no network request.
+* In isolated Dark and Light sessions at both text sizes, verify preview selection, pinning, copy, power cancellation, stale file lookup cancellation and shortcut reload. Verify title-based window restoration in isolated Wayfire.
+
 * `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` across the `apps/kanso-launcher` workspace.
 * Headless CLI checks (`kanso-launcher check`, `kanso-launcher list --json`, `kanso-launcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
-* Run `cargo test --workspace -- --include-ignored` with a GTK display. Check a long custom category and its count in a narrow pane at 150% text size in both themes.
+* Run the ignored GTK cases via `make test-ui-apps` in isolated sessions. Check a long custom category and its count in a narrow pane at 150% text size in both themes.
 * In Dark and Light, open a pinned tile's context menu and its **More** submenu over colorful icons. Check that the icons do not interfere with commands. The default menu fill is 70% opaque in Dark and 95.2% in Light. Fully transparent and opaque settings preserve their endpoints. Check the same treatment on the Power menu.
 * Check that all three menus mirror the window outline when **Follow Window Outline** is enabled. With it off, verify a custom shell outline and a disabled shell outline without changing the menu fill.
 * Check that the shadow follows the rounded edges and fades gradually below the bottom edge of each popup in both themes. The shadow belongs to the GTK popup decoration. Opening **More** or moving the pointer into it must leave the parent menu in place.

@@ -11,7 +11,7 @@ The Settings shell and every page use the GTK3 library at
 the theme and typography. Studio is optional at runtime. The Settings package
 includes the library source through `scripts/stage-settings.sh`.
 
-Use the shared Quiet scaffold on all 13 native pages and four utility pages.
+Use the shared Quiet scaffold on all 14 native pages and four utility pages.
 Group controls under open section headings. Longer pages expose **Jump to**
 using the same section IDs as `--page`. Keep the main and supporting text
 readable at larger font sizes. Use shared buttons, scales, switches, entries,
@@ -74,7 +74,13 @@ The brand tooltip includes the configured snapshot date when available.
    * Read adapter, device and battery state from BlueZ over the system bus. Support power, two-minute visibility, a one-minute discovery session released on page hide, pairing, connection, trust, blocking and confirmed removal. Only trust a newly selected device after pairing succeeds. Show controller readiness when Linux reports matching Bluetooth gamepad input with usable IDs. Offer reconnect when identification is incomplete.
    * Run one `kanso-bluetooth.service` per graphical session. Provide a native tray menu, GTK pairing and authorization prompts, and desktop connection notifications. Handle BlueZ restarts and cancellations. Keep existing keys in BlueZ. File transfer and tethering are outside this page.
    * Verify with `kanso-settings bluetooth --list --json` without a display. On hardware, check an unpaired gamepad, controller wake and input, keyboard passkey display, rejection, scan cleanup and reconnection after a BlueZ restart.
-13. **Day-1 Unified Sidebar Launchers:**
+13. **Launcher Search (`--page launcher`, under Personalization)**
+   * **Shortcuts** (`#shortcuts`) shows examples using the current file search, translation, calculator, world clock and command shortcuts. Set several names separated by commas or clear the field to disable that shortcut. These are words typed in the launcher. Global keys stay in Wayfire.
+   * **Web search** (`#web`) edits search engines and their shortcuts. Each HTTPS template contains `{query}` once. When enabled, the fallback suggests the first engine with a shortcut. Move any enabled engine to the top to change it.
+   * **Translation** (`#translation`) filters languages by name, tag, alias or direct shortcut. Edit the aliases used after the translation shortcut, such as `tr ja hello` and `tr jp hello`, or assign direct shortcuts such as `!ja hello`. Add regional tags like `pt-BR`. The browser template requires `{lang}` and `{query}`. An optional LibreTranslate endpoint receives translation text while typing. Keep it empty for browser-only translation on activation.
+   * **Search results** (`#sources`) controls local providers, app ranking history, implicit calculations, colors, paths and web addresses. Switches apply immediately. Dialogs validate on edit and apply on Save. Undo and Redo also update the launcher. Use the [shared configuration](../kanso-search-config/SPEC.md) in `$XDG_CONFIG_HOME/kanso/launcher-search.json` with the usual `~/.config` fallback.
+   * Verify with `kanso-settings --check`. In isolation, add multiple file shortcuts, check that a duplicate blocks Save, cancel without writing, change Japanese aliases and direct shortcuts, edit web engines, then verify Undo, Redo, reload and recovery from concurrent changes.
+14. **Day-1 Unified Sidebar Launchers:**
    * One-click launchers to existing lightweight standalone tools: `nm-connection-editor`, `wcm`, `btrfs-assistant`, `nwg-look`, `qt6ct`, `kvantummanager`.
 
 ## Planned Expansion (v1.2+ / Stage 7)

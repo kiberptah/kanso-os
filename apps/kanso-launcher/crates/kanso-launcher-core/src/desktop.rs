@@ -208,6 +208,39 @@ fn section_values(content: &str, name: &str) -> Option<HashMap<String, String>> 
     found.then_some(values)
 }
 
+/// Preview only actions the desktop file advertises. Resolve the command
+/// again on activation so a removed action cannot run from an old preview.
+pub fn desktop_actions(item: &LauncherItem) -> Vec<(String, String)> {
+    let Some(text) = item
+        .desktop_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok())
+    else {
+        return vec![];
+    };
+    let Some(entry) = section_values(&text, "Desktop Entry") else {
+        return vec![];
+    };
+    let Some(actions) = entry.get("Actions") else {
+        return vec![];
+    };
+    let mut actions: Vec<_> = split_list(actions)
+        .into_iter()
+        .filter_map(|id| {
+            let group = section_values(&text, &format!("Desktop Action {id}"))?;
+            let name = unescape_desktop_string(group.get("Name")?);
+            action_item(item, &text, &entry, &id)?;
+            Some((id, name))
+        })
+        .collect();
+    actions.sort_by_key(|(id, _)| !is_new_window(id));
+    actions
+}
+
+pub fn is_new_window(id: &str) -> bool {
+    id.eq_ignore_ascii_case("new-window") || id.eq_ignore_ascii_case("new-empty-window")
+}
+
 /// Only accept actions declared by an indexed desktop file. The taskbar never supplies argv.
 pub fn resolve_desktop_action(item: &LauncherItem, action: &str) -> Option<LauncherItem> {
     let path = item.desktop_path.as_ref()?;
@@ -272,9 +305,7 @@ pub fn window_hints(item: &LauncherItem) -> WindowHints {
     let new_window = entry.get("Actions").and_then(|actions| {
         split_list(actions)
             .iter()
-            .filter(|id| {
-                id.eq_ignore_ascii_case("new-window") || id.eq_ignore_ascii_case("new-empty-window")
-            })
+            .filter(|id| is_new_window(id))
             .find_map(|id| action_item(item, &text, &entry, id))
     });
     // These aliases are for focus only. Never widen the set of windows

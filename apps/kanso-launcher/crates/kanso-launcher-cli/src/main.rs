@@ -2,12 +2,14 @@ use clap::{Parser, Subcommand};
 use kanso_launcher_core::category::CategoryId;
 use kanso_launcher_core::config::load_launcher_config;
 use kanso_launcher_core::display::{xwayland_available, DisplayMode};
+use kanso_launcher_core::engine::{SearchConfig, SearchEngine};
 use kanso_launcher_core::ipc::{send_connected, send_request, IpcRequest, LAUNCH_UNHANDLED};
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
     resolve_installed_pins, seed_default_pins_if_needed, PinnedBoardMetrics,
 };
 use kanso_launcher_core::provider::LauncherIndex;
+use kanso_launcher_core::sources::{LocalSources, Usage};
 use kanso_launcher_core::taskbar::{load_taskbar_hints, resolve_anchor_geometry};
 use std::env;
 use std::os::unix::net::UnixStream;
@@ -108,6 +110,14 @@ enum Commands {
         json: bool,
     },
 
+    /// Inspect search results without activation, network access or Wayfire IPC
+    Search {
+        #[arg(allow_hyphen_values = true)]
+        query: String,
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Headless dump of discovered categories and applications (optionally filtered by search query)
     List {
         /// Filter to a specific category key (default: "all")
@@ -203,6 +213,7 @@ fn main() -> ExitCode {
             Ok(_) => ExitCode::SUCCESS,
             Err(_) => ExitCode::SUCCESS,
         },
+        Some(Commands::Search { query, json }) => run_search(&paths, &query, json),
         Some(Commands::Check { json }) => run_check(&paths, json),
         Some(Commands::List {
             category,
@@ -413,7 +424,62 @@ fn run_status(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
     }
 }
 
+fn run_search(paths: &KansoLauncherPaths, query: &str, json: bool) -> ExitCode {
+    let config = match SearchConfig::load(&paths.kanso_config_dir()) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let index = LauncherIndex::build(&paths.application_dirs(), &load_launcher_config(paths));
+    let engine = SearchEngine {
+        sources: LocalSources::load(paths, &config),
+        usage: if config.history {
+            Usage::load(paths)
+        } else {
+            Usage::default()
+        },
+        config,
+        windows: vec![],
+    };
+    let mut results = engine.search(&index.items, paths.home_dir(), query);
+    if let Some(job) = results.pending.take() {
+        if let Some(browser) = results.browser {
+            results
+                .sections
+                .push(kanso_launcher_core::model::LauncherSection {
+                    title: "Translation".into(),
+                    icon_name: None,
+                    items: vec![browser],
+                });
+        } else {
+            results = job.complete(paths.home_dir(), || false, false);
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&results.sections).unwrap()
+        );
+    } else if results.sections.is_empty() {
+        println!("{}", results.hint.as_deref().unwrap_or("No matches."));
+    } else {
+        for section in results.sections {
+            println!("{}", section.title);
+            for item in section.items {
+                println!("  {}  {}", item.title, item.subtitle.unwrap_or_default());
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn run_check(paths: &KansoLauncherPaths, json: bool) -> ExitCode {
+    if let Err(err) = SearchConfig::load(&paths.kanso_config_dir()) {
+        eprintln!("[FAIL] {err}");
+        return ExitCode::FAILURE;
+    }
     let mut cfg = load_launcher_config(paths);
     let hints = load_taskbar_hints(paths);
     let anchor = resolve_anchor_geometry(&cfg, &hints);

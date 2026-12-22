@@ -61,6 +61,12 @@ impl IconCache {
     ) -> Image {
         let size = size_px.clamp(16, 96);
         if let Some(spec) = icon_spec.map(str::trim).filter(|s| !s.is_empty()) {
+            // GTK recolors symbolic icons for the current theme and row state.
+            if spec.ends_with("-symbolic") && !spec.contains('/') {
+                let image = kanso_ui::icon(spec);
+                image.set_pixel_size(size);
+                return image;
+            }
             let key = (spec.to_string(), size);
             if let Some(cached) = self.entries.get(&key) {
                 if let Some(pb) = cached {

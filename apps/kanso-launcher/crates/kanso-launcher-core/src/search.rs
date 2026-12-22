@@ -9,43 +9,48 @@ pub fn search_items(items: &[LauncherItem], raw_query: &str) -> Vec<LauncherItem
         return items.to_vec();
     }
 
-    let query_lower = trimmed.to_ascii_lowercase();
-    let terms: Vec<&str> = query_lower.split_whitespace().collect();
-    if terms.is_empty() {
-        return items.to_vec();
-    }
+    ranked_apps(items, &trimmed.to_lowercase(), |_| 0.0)
+        .into_iter()
+        .map(|(_, item)| item.clone())
+        .collect()
+}
 
-    let mut scored: Vec<(i32, &LauncherItem)> = items
+/// Usage only breaks ties so a popular app cannot displace a better title match.
+pub(crate) fn ranked_apps<'a>(
+    items: &'a [LauncherItem],
+    query: &str,
+    usage: impl Fn(&str) -> f64,
+) -> Vec<(i32, &'a LauncherItem)> {
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let mut scored: Vec<_> = items
         .iter()
-        .filter_map(|item| score_item(item, &query_lower, &terms).map(|score| (score, item)))
+        .filter_map(|item| {
+            score_item(item, query, &terms).map(|score| (score, usage(&item.id), item))
+        })
         .collect();
 
-    scored.sort_by(|(sa, a), (sb, b)| {
+    scored.sort_by(|(sa, ua, a), (sb, ub, b)| {
         sb.cmp(sa)
-            .then_with(|| {
-                a.title
-                    .to_ascii_lowercase()
-                    .cmp(&b.title.to_ascii_lowercase())
-            })
+            .then_with(|| ub.total_cmp(ua))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    scored.into_iter().map(|(_, item)| item.clone()).collect()
+    scored
+        .into_iter()
+        .map(|(score, _, item)| (score, item))
+        .collect()
 }
 
 fn score_item(item: &LauncherItem, full_query: &str, terms: &[&str]) -> Option<i32> {
-    let title = item.title.to_ascii_lowercase();
-    let subtitle = item.subtitle.as_deref().unwrap_or("").to_ascii_lowercase();
+    let title = item.title.to_lowercase();
+    let subtitle = item.subtitle.as_deref().unwrap_or("").to_lowercase();
     let id = item
         .id
         .strip_suffix(".desktop")
         .unwrap_or(&item.id)
-        .to_ascii_lowercase();
-    let keywords: Vec<String> = item
-        .keywords
-        .iter()
-        .map(|k| k.to_ascii_lowercase())
-        .collect();
+        .to_lowercase();
+    let keywords: Vec<String> = item.keywords.iter().map(|k| k.to_lowercase()).collect();
 
     // Full-query exact / prefix bonuses
     let mut bonus = 0;

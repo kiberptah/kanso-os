@@ -2,7 +2,7 @@
 
 pkgname=kanso-settings
 pkgver=0.1.0
-pkgrel=212
+pkgrel=213
 pkgdesc='Kanso OS Unified Settings Hub (GTK3 / Rust, zero GNOME/KDE dependencies)'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -33,13 +33,13 @@ makedepends=(
   'wayland'
 )
 source=('kanso-settings-src.tar.gz')
-sha256sums=('c7000f2912d930cc0be75412718da8d70406ed78f286a23403a4b3b05c9c6873')
+sha256sums=('9427fd9ee52eaeffa45c0e44b41987c61ffd8c4cfb872db4d9e8040bc640d499')
 
 prepare() {
   cd "${srcdir}/apps/kanso-settings"
   export RUSTUP_TOOLCHAIN=stable
   # Source timestamps are normalized. Refresh local crates on incremental builds.
-  find crates ../kanso-wayfire-ipc/src ../kanso-ui/src ../../configs -type f -exec touch {} +
+  find crates ../kanso-search-config/src ../kanso-wayfire-ipc/src ../kanso-ui/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 

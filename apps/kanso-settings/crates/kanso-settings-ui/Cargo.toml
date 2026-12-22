@@ -11,6 +11,7 @@ name = "kanso-settings"
 path = "src/main.rs"
 
 [dependencies]
+kanso-search-config = { path = "../../../kanso-search-config" }
 kanso-ui = { path = "../../../kanso-ui" }
 clap = { version = "4", features = ["derive"] }
 gdk = { version = "0.18", features = ["v3_24"] }

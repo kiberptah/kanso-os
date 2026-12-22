@@ -1,0 +1,1 @@
+Launcher now searches apps, Settings, open windows, places and recent files. Type a calculation to copy the answer, `f report` to search Home, `!yt piano` to search YouTube or `tr jp hello` to translate in your browser. Customize shortcuts, languages, search engines and result sources in Settings → Launcher Search.

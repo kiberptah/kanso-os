@@ -1,8 +1,10 @@
 pub mod activation;
+pub mod answers;
 pub mod category;
 pub mod config;
 pub mod desktop;
 pub mod display;
+pub mod engine;
 pub mod ipc;
 pub mod model;
 pub mod paths;
@@ -12,4 +14,5 @@ pub mod power;
 pub mod provider;
 pub mod restart;
 pub mod search;
+pub mod sources;
 pub mod taskbar;

@@ -1,7 +1,7 @@
 use super::{notify_failure, restart::read_process, spawn_item};
 use kanso_launcher_core::activation::{matching_windows, preferred, Window};
 use kanso_launcher_core::desktop::window_hints;
-use kanso_launcher_core::model::LauncherItem;
+use kanso_launcher_core::model::{ItemKind, LaunchAction, LauncherItem};
 use kanso_launcher_core::restart::{process_matches_spec, RestartMatchSpec};
 use kanso_wayfire_ipc as wayfire;
 use serde_json::json;
@@ -44,6 +44,88 @@ fn windows(stream: &mut UnixStream, spec: &RestartMatchSpec) -> io::Result<Vec<W
 fn connect() -> io::Result<UnixStream> {
     let path = wayfire::discover_socket().ok_or(io::ErrorKind::NotFound)?;
     wayfire::connect(&path, Duration::from_millis(200))
+}
+
+// A fresh, one-shot snapshot per opening. Nothing stays subscribed while
+// Launcher is hidden and no title is written to the usage history.
+fn toplevels(stream: &mut UnixStream) -> io::Result<Vec<serde_json::Value>> {
+    let response = wayfire::request(stream, "window-rules/list-views", json!({}))?;
+    let mut views: Vec<_> = response
+        .as_array()
+        .ok_or_else(|| io::Error::other("invalid Wayfire view list"))?
+        .iter()
+        .filter(|v| {
+            v["mapped"] == true
+                && v["type"] == "toplevel"
+                && v["role"] == "toplevel"
+                && v["focusable"] != false
+        })
+        .cloned()
+        .collect();
+    views.sort_by_key(|v| std::cmp::Reverse(v["last-focus-timestamp"].as_u64()));
+    Ok(views)
+}
+
+pub fn open_windows() -> Vec<LauncherItem> {
+    let Ok(views) = connect().and_then(|mut stream| toplevels(&mut stream)) else {
+        return vec![];
+    };
+    views
+        .iter()
+        .filter_map(|view| {
+            let id = view["id"].as_i64()?;
+            let title = view["title"].as_str()?.trim();
+            let app = view["app-id"].as_str().unwrap_or("Window");
+            if title.is_empty() || title.contains('\0') || app.contains('\0') {
+                return None;
+            }
+            Some(LauncherItem::result(
+                format!("window:{id}"),
+                ItemKind::Window,
+                title,
+                app,
+                "focus-windows-symbolic",
+                LaunchAction::FocusWindow { id },
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn switch_to(id: i64) -> Result<(), String> {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    thread::Builder::new()
+        .name("kanso-switch-window".into())
+        .spawn(move || {
+            let result = (|| -> io::Result<()> {
+                let mut stream = connect()?;
+                let views = toplevels(&mut stream)?;
+                let target = views
+                    .iter()
+                    .find(|v| v["id"] == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if GENERATION.load(Ordering::Relaxed) != generation {
+                    return Ok(());
+                }
+                if target["minimized"] == true {
+                    wayfire::request(
+                        &mut stream,
+                        "wm-actions/set-minimized",
+                        json!({"id":id,"state":false}),
+                    )?;
+                }
+                let reply =
+                    wayfire::request(&mut stream, "window-rules/focus-view", json!({"id":id}))?;
+                if reply["result"] != "ok" || reply.get("error").is_some() {
+                    return Err(io::Error::other("Wayfire rejected focus"));
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                notify_failure("Window", "Could not focus this window. It may have closed.")
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 fn focus(stream: &mut UnixStream, spec: &RestartMatchSpec, window: Window) -> io::Result<()> {

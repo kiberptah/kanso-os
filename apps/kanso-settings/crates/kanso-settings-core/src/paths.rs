@@ -85,13 +85,18 @@ impl KansoPaths {
         self.kanso_dir().join("notifications.json")
     }
 
-    pub fn audio_routing_json(&self) -> PathBuf {
+    /// Shared with daemons that honor XDG_CONFIG_HOME. Keep --home isolated.
+    pub fn xdg_kanso_dir(&self) -> PathBuf {
         if self.is_live_home() {
             if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-                return PathBuf::from(dir).join("kanso").join("audio-routing.json");
+                return PathBuf::from(dir).join("kanso");
             }
         }
-        self.kanso_dir().join("audio-routing.json")
+        self.kanso_dir()
+    }
+
+    pub fn audio_routing_json(&self) -> PathBuf {
+        self.xdg_kanso_dir().join("audio-routing.json")
     }
 
     pub fn input_ini(&self) -> PathBuf {

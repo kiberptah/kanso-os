@@ -1,8 +1,8 @@
 use crate::glint::{self, GlintOptions};
 use crate::pages::{
-    appearance, bluetooth, displays, fonts, input, language, notifications, scroll_to_widget,
-    sound, storage, taskbar, time, updates, utility, workspaces, BuiltPage, KansoClamp,
-    MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
+    appearance, bluetooth, displays, fonts, input, language, launcher, notifications,
+    scroll_to_widget, sound, storage, taskbar, time, updates, utility, workspaces, BuiltPage,
+    KansoClamp, MAIN_WINDOW_TITLE, MAX_PAGE_CONTENT_WIDTH, PAGE_HORIZONTAL_MARGIN,
 };
 use crate::style;
 use gtk::gdk::{self, ModifierType};
@@ -653,6 +653,7 @@ fn build_page_by_id(
         )),
         "fonts" => Some(fonts::build_fonts_page(paths.clone())),
         "taskbar" => Some(taskbar::build_taskbar_page(paths.clone())),
+        "launcher" => Some(launcher::build_launcher_page(paths)),
         "workspaces" => Some(workspaces::build_workspaces_page(paths.clone())),
         "notifications" => Some(notifications::build_notifications_page(paths.clone())),
         "displays" => Some(displays::build_displays_page(paths.clone())),
@@ -820,6 +821,7 @@ fn build_main_window(
         "Taskbar",
         "preferences-desktop-multitasking-symbolic",
     );
+    add("launcher", "Launcher Search", "system-search-symbolic");
     add("workspaces", "Workspaces", "view-grid-symbolic");
     add(
         "notifications",
@@ -1333,6 +1335,7 @@ mod tests {
             ],
             "input" | "language" => &["ku-extruded", "ku-dropdown", "ku-switch"],
             "taskbar" => &["ku-scale", "ku-dropdown", "ku-switch"],
+            "launcher" => &["ku-entry", "ku-dropdown", "ku-switch", "ku-button"],
             "workspaces" => &["ku-segmented", "ku-scale", "ku-dropdown", "ku-switch"],
             "notifications" => &["ku-scale", "ku-dropdown", "ku-switch"],
             "fonts" => &["ku-entry", "ku-dropdown"],
@@ -1549,6 +1552,7 @@ mod tests {
             "appearance".into(),
             "fonts".into(),
             "taskbar".into(),
+            "launcher".into(),
             "workspaces".into(),
             "notifications".into(),
             "displays".into(),
@@ -1651,6 +1655,15 @@ mod tests {
                     );
                 }
                 appearance::assert_wallpaper_undo_and_theme_sync();
+            }
+            if page_id == "launcher" {
+                let search_page = &handle.pages.borrow()[page_id];
+                for anchor in ["sources", "shortcuts", "web", "translation"] {
+                    assert!(
+                        search_page.anchors[anchor].is_ancestor(&search_page.scroller),
+                        "missing launcher#{anchor}"
+                    );
+                }
             }
             if page_id == "notifications" {
                 let notif_page = &handle.pages.borrow()[page_id];

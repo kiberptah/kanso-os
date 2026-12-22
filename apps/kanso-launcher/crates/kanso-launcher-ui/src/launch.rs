@@ -1,5 +1,5 @@
 mod activation;
-pub use activation::{cancel_pending_focus, launch_item};
+pub use activation::{cancel_pending_focus, launch_item, open_windows};
 mod restart;
 pub use restart::restart_item;
 
@@ -29,8 +29,19 @@ pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
             let flatpak = build_restart_match_spec(item).flatpak_id.is_some();
             spawn_observed(argv, working_dir.as_deref(), &item.title, flatpak, *display)
         }
-        LaunchAction::CopyText { .. } => {
-            Err("clipboard/copy actions are planned for a future milestone".to_string())
+        LaunchAction::OpenPath { path } => {
+            let uri = glib::filename_to_uri(path, None).map_err(|err| err.to_string())?;
+            spawn_detached(&["gio".into(), "open".into(), uri.to_string()], None)
+        }
+        LaunchAction::OpenUrl { url } => {
+            spawn_detached(&["gio".into(), "open".into(), url.clone()], None)
+        }
+        LaunchAction::FocusWindow { id } => activation::switch_to(*id),
+        LaunchAction::CopyText { text } => {
+            // Search actions run on the GTK thread. Keep the resident process
+            // as clipboard owner after the launcher surface closes.
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(text);
+            Ok(())
         }
         LaunchAction::SessionPower { verb } => {
             let argv = resolve_power_command(verb)

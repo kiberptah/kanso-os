@@ -40,6 +40,27 @@ impl KansoLauncherPaths {
         &self.home
     }
 
+    pub fn is_explicit_home(&self) -> bool {
+        self.explicit_home
+    }
+
+    fn xdg_home(&self, variable: &str, fallback: &str) -> PathBuf {
+        if !self.explicit_home {
+            if let Some(path) = env::var_os(variable).filter(|p| Path::new(p).is_absolute()) {
+                return PathBuf::from(path);
+            }
+        }
+        self.home.join(fallback)
+    }
+
+    pub fn data_home(&self) -> PathBuf {
+        self.xdg_home("XDG_DATA_HOME", ".local/share")
+    }
+
+    pub fn state_home(&self) -> PathBuf {
+        self.xdg_home("XDG_STATE_HOME", ".local/state")
+    }
+
     pub fn config_dir(&self) -> PathBuf {
         if !self.explicit_home {
             if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -172,15 +193,7 @@ impl KansoLauncherPaths {
             }
         };
 
-        let data_home = if !self.explicit_home {
-            env::var_os("XDG_DATA_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.home.join(".local/share"))
-        } else {
-            self.home.join(".local/share")
-        };
-        push_unique(data_home.join("applications"));
+        push_unique(self.data_home().join("applications"));
 
         if self.explicit_home {
             push_unique(
@@ -282,6 +295,9 @@ mod tests {
     fn explicit_home_isolates_paths_and_app_dirs() {
         let tmp = TempDir::new().unwrap();
         let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+        assert!(paths.is_explicit_home());
+        assert_eq!(paths.data_home(), tmp.path().join(".local/share"));
+        assert_eq!(paths.state_home(), tmp.path().join(".local/state"));
         assert_eq!(
             paths.launcher_config(),
             tmp.path().join(".config/kanso/launcher.json")

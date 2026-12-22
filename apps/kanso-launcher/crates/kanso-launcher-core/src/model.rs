@@ -8,6 +8,15 @@ use std::path::PathBuf;
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     Application,
+    Setting,
+    File,
+    Place,
+    SystemAction,
+    Web,
+    Window,
+    Color,
+    Time,
+    Translation,
     CalculatorResult,
     ClipboardEntry,
     PowerAction,
@@ -23,10 +32,21 @@ pub enum LaunchAction {
         #[serde(default)]
         display: crate::display::DisplayMode,
     },
-    /// Reserved for future calculator & clipboard history providers.
-    CopyText { text: String },
-    /// Reserved for future shutdown / restart / suspend / lock controls.
-    SessionPower { verb: String },
+    OpenPath {
+        path: PathBuf,
+    },
+    OpenUrl {
+        url: String,
+    },
+    FocusWindow {
+        id: i64,
+    },
+    CopyText {
+        text: String,
+    },
+    SessionPower {
+        verb: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,4 +77,31 @@ pub struct LauncherSection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_name: Option<String>,
     pub items: Vec<LauncherItem>,
+}
+
+impl LauncherItem {
+    pub fn result(
+        id: impl Into<String>,
+        kind: ItemKind,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        icon: &str,
+        action: LaunchAction,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind,
+            title: title.into(),
+            subtitle: Some(subtitle.into()),
+            icon: Some(icon.to_owned()),
+            categories: vec![],
+            keywords: vec![],
+            desktop_path: None,
+            appimage_id: None,
+            flatpak_id: None,
+            added_epoch_secs: 0,
+            modified_epoch_secs: 0,
+            action,
+        }
+    }
 }

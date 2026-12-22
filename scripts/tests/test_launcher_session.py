@@ -143,6 +143,7 @@ def exercise(binaries: Path, runtime: Path):
             client("launch", desktop, "--action", "new-window")
             wait_for(lambda: (runtime / "calls").read_text() == "failed\naction\n")
             exercise_activation(client, runtime)
+            exercise_search(client, runtime)
             client("quit")
             assert proc.wait(timeout=4) == 0
             assert received() and len(messages) == 1
@@ -249,7 +250,7 @@ def exercise_activation(client, runtime):
         # The cold launch must use Exec even with a new-window action.
         client("launch", "test-Multi.desktop")
         wait_for(lambda: calls.exists() and calls.read_text() == "Multi\n")
-        with subprocess.Popen(["foot", "--app-id=probe-app", "sleep", "25"]) as first:
+        with subprocess.Popen(["foot", "--app-id=probe-app", "--title=Moonstone", "sleep", "25"]) as first:
             try:
                 original = wait_for(windows)[0]["id"]
                 minimized()
@@ -257,6 +258,20 @@ def exercise_activation(client, runtime):
                 wait_for(restored)
                 time.sleep(0.15)
                 assert calls.read_text() == "Multi\n"
+                minimized()
+                # The title is unique to the window. Restoring it must not
+                # invoke the application or any of its desktop actions.
+                client("show")
+                wait_for(lambda: any(v["app-id"] == "kanso-launcher" and v["mapped"]
+                                     for v in call(control, "window-rules/list-views")))
+                time.sleep(0.3)
+                for key in [*"MOONSTONE", "ENTER"]:
+                    for pressed in (True, False):
+                        call(control, "stipc/feed_key", key=f"KEY_{key}", state=pressed)
+                wait_for(restored)
+                assert calls.read_text() == "Multi\n"
+                print("PASS focused minimized window by title without launching a new instance")
+                time.sleep(0.2)
                 minimized()
                 # Click the search result in the actual layer-shell launcher.
                 client("show")
@@ -285,6 +300,68 @@ def exercise_activation(client, runtime):
                 print("PASS cold launch, single-window restore, search click, ignored action and new window")
             finally:
                 first.terminate()
+
+
+def exercise_search(client, runtime):
+    from test_sfwbar_wayfire_session import call, connect
+
+    # This helper replaces browser handoff only inside the disposable session.
+    opened = runtime / "opened"
+    helper = runtime / "gio"
+    helper.write_text(f'#!/bin/sh\n[ "$1" = open ] && [ "$#" = 2 ] && echo "$2" > {opened}\n')
+    helper.chmod(0o700)
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/launcher-search.json"
+    settings.parent.mkdir(exist_ok=True)
+    with connect(os.environ["WAYFIRE_SOCKET"]) as control:
+        def feed(keys):
+            for key in keys:
+                for pressed in (True, False):
+                    call(control, "stipc/feed_key", key=f"KEY_{key}", state=pressed)
+
+        def query(text):
+            client("show")
+            time.sleep(0.3)
+            feed(["SPACE" if char == " " else char for char in text])
+
+        settings.write_text(json.dumps({"translate": ["say", "tx"]}))
+        client("reload")
+        query("TX JP GOOD MORNING")
+        assert not opened.exists()
+        feed(["ENTER"])
+        wait_for(opened.is_file)
+        assert opened.read_text().strip() == (
+            "https://translate.google.com/?sl=auto&tl=ja&text=good%20morning&op=translate"
+        )
+        print("PASS custom translation shortcut and browser handoff on Enter")
+
+        # Inspect the single debounced POST and supply a local translation.
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            server.settimeout(4)
+            endpoint = f"http://127.0.0.1:{server.getsockname()[1]}/translate"
+            settings.write_text(json.dumps({"inline_url": endpoint}))
+            client("reload")
+            query("TR JAPANESE CAT")
+            conn, _ = server.accept()
+            with conn, conn.makefile("rb") as incoming:
+                conn.settimeout(2)
+                assert incoming.readline().startswith(b"POST /translate ")
+                headers = dict(line.strip().split(b": ", 1) for line in iter(incoming.readline, b"\r\n"))
+                body = json.loads(incoming.read(int(headers[b"Content-Length"])))
+                assert body == {"target": "ja", "source": "auto", "format": "text", "q": "cat"}
+                reply = json.dumps({"translatedText": "猫"}).encode()
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + reply)
+            time.sleep(0.2)
+            feed(["ENTER"])
+            wait_for(lambda: not json.loads(client("status", "--json"))["visible"])
+            assert not select.select([server], [], [], 0.1)[0]
+        if shutil.which("wl-paste"):
+            result = subprocess.check_output(["wl-paste", "--no-newline"], timeout=3)
+            assert result.decode() == "猫", result
+        print("PASS opt-in inline translation and copy")
+        history = Path(os.environ["XDG_STATE_HOME"]) / "kanso/launcher-usage.json"
+        assert all(name.endswith(".desktop") for name in json.loads(history.read_text()))
 
 
 def main():

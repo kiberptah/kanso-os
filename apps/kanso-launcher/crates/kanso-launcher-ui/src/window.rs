@@ -1,3 +1,4 @@
+mod search;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRUDE_OPEN_MS};
 use crate::launch::{cancel_pending_focus, launch_item, restart_item, spawn_detached, spawn_item};
 use crate::layer_shell::{self, Edge, KeyboardMode};
@@ -30,7 +31,7 @@ use kanso_launcher_core::config::{
 use kanso_launcher_core::desktop::{fingerprint_app_dirs, resolve_desktop_action};
 use kanso_launcher_core::display::DisplayMode;
 use kanso_launcher_core::ipc::{send_sibling_hide, IpcRequest, IpcResponse, LAUNCH_UNHANDLED};
-use kanso_launcher_core::model::{LaunchAction, LauncherItem};
+use kanso_launcher_core::model::{ItemKind, LaunchAction, LauncherItem};
 use kanso_launcher_core::paths::KansoLauncherPaths;
 use kanso_launcher_core::pinned::{
     apply_drag_scroll_delta, apply_free_move, apply_grid_drop, classify_drop_zone,
@@ -53,6 +54,7 @@ use kanso_launcher_core::taskbar::{
     load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
 use kanso_ui::{self as ui, category, focus, Action, Segmented, Toggle};
+use search::SearchPane;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -142,6 +144,7 @@ struct LauncherDaemon {
     frame: GtkBox,
     bevel_overlay: GtkBox,
     search_entry: SearchEntry,
+    search: SearchPane,
     action_rail: GtkBox,
     settings_btn: Button,
     power_btn: ToggleButton,
@@ -254,11 +257,11 @@ impl LauncherDaemon {
         search_bar.style_context().add_class("kanso-search-bar");
 
         let search_entry = kanso_ui::styled(SearchEntry::new(), "ku-entry kanso-body");
-        search_entry.set_placeholder_text(Some("Search apps..."));
+        search_entry.set_placeholder_text(Some("Search apps, settings and more…"));
         search_entry.set_hexpand(true);
         search_entry.style_context().add_class("kanso-search-entry");
         if let Some(a) = search_entry.accessible() {
-            a.set_name("Search apps");
+            a.set_name("Search apps, settings and more");
         }
         search_bar.pack_start(&search_entry, true, true, 0);
         frame.pack_start(&search_bar, false, false, 0);
@@ -422,7 +425,8 @@ impl LauncherDaemon {
 
         body.pack_start(&action_rail, false, true, 0);
         body.pack_start(&apps_pane, false, true, 0);
-        body.pack_start(&pinned_pane, true, true, 0);
+        let search = SearchPane::new(&paths, &pinned_pane, apps_header);
+        body.pack_start(&search.stack, true, true, 0);
         frame.pack_start(&body, true, true, 0);
 
         let root_overlay = Overlay::new();
@@ -512,6 +516,7 @@ impl LauncherDaemon {
             frame,
             bevel_overlay,
             search_entry,
+            search,
             action_rail,
             settings_btn,
             power_btn,
@@ -550,6 +555,7 @@ impl LauncherDaemon {
             state.sync_grid_toggle_button();
             state.populate_app_list(initial_grouping);
             state.rebuild_pinned_board();
+            state.load_search_sources();
             // Pre-show child widgets and measure preferred layout once at startup so
             // even the very first `show()` skips recursive `show_all()`, CSS matching,
             // and initial Pango font layout warm-up.
@@ -810,7 +816,18 @@ impl LauncherDaemon {
             });
         }
 
-        // Pressing Enter in the search bar immediately launches the selected app.
+        {
+            let weak = Rc::downgrade(daemon);
+            d.app_list.connect_row_selected(move |_, _| {
+                if let Some(daemon) = weak.upgrade() {
+                    if let Ok(state) = daemon.try_borrow() {
+                        state.update_preview();
+                    }
+                }
+            });
+        }
+
+        // Enter invokes the selected result's primary action.
         {
             let daemon_ref = Rc::clone(daemon);
             d.search_entry.connect_activate(move |_| {
@@ -821,12 +838,7 @@ impl LauncherDaemon {
                     state.selected_app_item()
                 };
                 if let Some(item) = item {
-                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        state.hide(false);
-                    }
-                    if let Err(err) = launch_item(&item) {
-                        eprintln!("[kanso-launcher] {err}");
-                    }
+                    Self::activate_result(&daemon_ref, item);
                 }
             });
         }
@@ -967,12 +979,7 @@ impl LauncherDaemon {
                         .and_then(|entry| entry.clone())
                 };
                 if let Some(item) = item {
-                    if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                        state.hide(false);
-                    }
-                    if let Err(err) = launch_item(&item) {
-                        eprintln!("[kanso-launcher] {err}");
-                    }
+                    Self::activate_result(&daemon_ref, item);
                 }
             });
         }
@@ -1507,12 +1514,7 @@ impl LauncherDaemon {
                         state.finish_pinned_pointer_release(win_x, win_y)
                     };
                     if let Some(item) = launch_target {
-                        if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                            state.hide(false);
-                        }
-                        if let Err(err) = launch_item(&item) {
-                            eprintln!("[kanso-launcher] {err}");
-                        }
+                        Self::activate_result(&daemon_ref, item);
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
@@ -1641,12 +1643,7 @@ impl LauncherDaemon {
                                 .ok()
                                 .and_then(|s| s.focused_pinned_tile().map(|t| t.item.clone()));
                             if let Some(item) = target {
-                                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                                    state.hide(false);
-                                }
-                                if let Err(err) = launch_item(&item) {
-                                    eprintln!("[kanso-launcher] {err}");
-                                }
+                                Self::activate_result(&daemon_ref, item);
                                 return glib::Propagation::Stop;
                             }
                         }
@@ -1849,6 +1846,7 @@ impl LauncherDaemon {
                     if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                         let size = state.config.icon_size_px;
                         state.icon_cache.invalidate(size);
+                        state.search.invalidate_icons();
                         state.apps_dirty = true;
                         state.pinned_dirty = true;
                         if !state.visible {
@@ -1907,6 +1905,17 @@ impl LauncherDaemon {
                     return glib::Propagation::Proceed;
                 }
 
+                if state.showing_search_results
+                    && matches!(key, keys::Return | keys::KP_Enter)
+                    && ev.state().contains(ModifierType::CONTROL_MASK)
+                {
+                    let secondary = state.search.secondary.borrow().clone();
+                    drop(state);
+                    if let Some(b) = secondary {
+                        b.emit_clicked();
+                    }
+                    return glib::Propagation::Stop;
+                }
                 let focus_in_search = state.search_entry.has_focus();
 
                 if focus_in_search {
@@ -2277,6 +2286,9 @@ impl LauncherDaemon {
         local_y: f64,
         item: LauncherItem,
     ) {
+        if item.kind != ItemKind::Application {
+            return;
+        }
         let currently_pinned = daemon
             .try_borrow()
             .is_ok_and(|s| is_pinned(&s.config.pinned_items, &item.id));
@@ -2290,13 +2302,7 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             let item_clone = item.clone();
             open_item.connect_activate(move |_| {
-                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.close_popup_menus();
-                    state.hide(false);
-                }
-                if let Err(err) = launch_item(&item_clone) {
-                    eprintln!("[kanso-launcher] {err}");
-                }
+                Self::activate_result(&daemon_ref, item_clone.clone());
             });
         }
 
@@ -2409,13 +2415,7 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             let item_clone = item.clone();
             open_item.connect_activate(move |_| {
-                if let Ok(mut state) = daemon_ref.try_borrow_mut() {
-                    state.close_popup_menus();
-                    state.hide(false);
-                }
-                if let Err(err) = launch_item(&item_clone) {
-                    eprintln!("[kanso-launcher] {err}");
-                }
+                Self::activate_result(&daemon_ref, item_clone.clone());
             });
         }
 
@@ -2830,6 +2830,7 @@ impl LauncherDaemon {
         if pin_app(&mut self.config, desktop_id, self.pinned_metrics) {
             self.save_config_and_sync_fingerprint();
             self.rebuild_pinned_board();
+            self.update_preview();
         }
     }
 
@@ -2838,6 +2839,7 @@ impl LauncherDaemon {
         if unpin_app(&mut self.config, desktop_id) {
             self.save_config_and_sync_fingerprint();
             self.rebuild_pinned_board();
+            self.update_preview();
         }
     }
 
@@ -3731,6 +3733,9 @@ impl LauncherDaemon {
         let Some(Some(item)) = self.displayed_rows.get(row_index as usize).cloned() else {
             return false;
         };
+        if item.kind != ItemKind::Application {
+            return false;
+        }
         let visible = self.visible_pinned_entries();
         let size = dragged_app_tile_size(&visible, &item.id);
         let extra_h =
@@ -3853,6 +3858,9 @@ impl LauncherDaemon {
                 return false;
             }
             drag.dragging = true;
+            if self.showing_search_results {
+                self.search.stack.set_visible_child_name("pinned");
+            }
             self.clear_pinned_hover();
             self.dismiss_pinned_tooltip();
             if let Some(row) = self.app_list.row_at_index(drag.row_index) {
@@ -3884,6 +3892,9 @@ impl LauncherDaemon {
             self.update_app_list_drag_preview(&mut drag, win_x, win_y);
         }
 
+        if self.showing_search_results && drag.dragging {
+            self.search.stack.set_visible_child_name("preview");
+        }
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_all_cursors();
         self.clear_app_list_drag_origin(drag.row_index);
@@ -3941,6 +3952,9 @@ impl LauncherDaemon {
         let Some(drag) = self.app_list_drag.take() else {
             return;
         };
+        if self.showing_search_results && drag.dragging {
+            self.search.stack.set_visible_child_name("preview");
+        }
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_all_cursors();
         self.clear_app_list_drag_origin(drag.row_index);
@@ -4080,6 +4094,10 @@ impl LauncherDaemon {
         let mut config_requires_reindex = false;
 
         if check_config {
+            if self.search.reload(&self.paths, force_reload) {
+                self.apps_dirty = true;
+                self.load_search_sources();
+            }
             let cfg_fp = self.paths.config_fingerprint();
             if force_reload || cfg_fp != self.config_fingerprint {
                 self.config_fingerprint = cfg_fp;
@@ -4176,6 +4194,7 @@ impl LauncherDaemon {
                 self.style_fingerprint = style_fp;
                 if reload_provider(&self.provider, &mut self.style_state, &self.anchor) {
                     self.icon_cache.invalidate(self.config.icon_size_px);
+                    self.search.invalidate_icons();
                     self.apps_dirty = true;
                     self.pinned_dirty = true;
                 }
@@ -4405,6 +4424,7 @@ impl LauncherDaemon {
 
         self.dismiss_all_tooltips();
         self.visible = true;
+        self.load_search_sources();
         self.last_focus_auto_hide = None;
 
         self.backdrop.show();
@@ -4465,6 +4485,7 @@ impl LauncherDaemon {
         self.close_popup_menus();
         self.dismiss_all_tooltips();
         self.visible = false;
+        self.search.dismiss();
         if from_focus_out {
             self.last_focus_auto_hide = Some(Instant::now());
         } else {
@@ -4523,7 +4544,12 @@ impl LauncherDaemon {
         self.cancel_app_list_drag();
         self.suppress_cancelled_app_list_release = false;
         self.active_grouping = grouping;
-        self.showing_search_results = false;
+        if self.showing_search_results {
+            self.app_scroll
+                .set_policy(PolicyType::Never, PolicyType::Always);
+            self.showing_search_results = false;
+        }
+        self.search.browse();
         self.apps_dirty = false;
         self.displayed_rows.clear();
         self.category_header_rows.clear();
@@ -4592,52 +4618,6 @@ impl LauncherDaemon {
         }
     }
 
-    fn apply_search_query(&mut self, raw_query: &str) {
-        self.cancel_app_list_drag();
-        self.suppress_cancelled_app_list_release = false;
-        let trimmed = raw_query.trim();
-        if trimmed.is_empty() {
-            if self.showing_search_results {
-                let active = self.active_grouping;
-                self.populate_app_list(active);
-            }
-            return;
-        }
-
-        self.showing_search_results = true;
-        self.displayed_rows.clear();
-        self.category_header_rows.clear();
-        self.empty_clear_btn = None;
-        for child in self.app_list.children() {
-            self.app_list.remove(&child);
-        }
-
-        let matches = self.index.search(trimmed);
-        let icon_theme = IconTheme::default();
-        let show_descriptions = self.config.show_descriptions;
-        if matches.is_empty() {
-            self.add_empty_search_row(trimmed);
-        } else {
-            for item in matches {
-                let row = build_app_row(
-                    &item,
-                    icon_theme.as_ref(),
-                    &mut self.icon_cache,
-                    show_descriptions,
-                );
-                self.app_list.add(&row);
-                self.displayed_rows.push(Some(item));
-            }
-        }
-
-        self.app_list.show_all();
-        self.app_scroll.vadjustment().set_value(0.0);
-
-        if let Some(first) = self.first_selectable_app_row() {
-            self.app_list.select_row(Some(&first));
-        }
-    }
-
     fn add_empty_row(&mut self, msg: &str) {
         let empty = ui::label(msg, "kanso-body ku-muted kanso-empty-state");
         empty.set_line_wrap(true);
@@ -4655,15 +4635,12 @@ impl LauncherDaemon {
         self.displayed_rows.push(None);
     }
 
-    fn add_empty_search_row(&mut self, query: &str) {
+    fn add_empty_search_row(&mut self, hint: &str) {
         let container = GtkBox::new(Orientation::Vertical, ui::GAP);
         container.style_context().add_class("kanso-empty-state");
         container.set_halign(Align::Center);
 
-        let message = ui::label(
-            &format!("No apps match “{query}”. Try another name."),
-            "kanso-body ku-muted",
-        );
+        let message = ui::label(hint, "kanso-body ku-muted");
         message.set_line_wrap(true);
         message.set_line_wrap_mode(WrapMode::WordChar);
         message.set_justify(gtk::Justification::Center);
@@ -4810,8 +4787,10 @@ impl LauncherDaemon {
     fn keyboard_focus_stops(&self) -> Vec<Widget> {
         let mut stops: Vec<Widget> = Vec::with_capacity(7);
         stops.push(self.search_entry.clone().upcast());
-        if let Some(seg_btn) = self.grouping_seg.buttons().get(self.grouping_seg.active()) {
-            stops.push(seg_btn.clone().upcast());
+        if !self.showing_search_results {
+            if let Some(seg_btn) = self.grouping_seg.buttons().get(self.grouping_seg.active()) {
+                stops.push(seg_btn.clone().upcast());
+            }
         }
         if let Some(row) = self
             .app_list
@@ -4832,9 +4811,13 @@ impl LauncherDaemon {
                 stops.push(clear_btn.clone().upcast());
             }
         }
-        stops.push(self.grid_toggle.button().clone().upcast());
-        if !self.pinned_tiles.is_empty() && self.pinned_event_box.can_focus() {
-            stops.push(self.pinned_event_box.clone().upcast());
+        if self.showing_search_results {
+            stops.extend(self.search.buttons());
+        } else {
+            stops.push(self.grid_toggle.button().clone().upcast());
+            if !self.pinned_tiles.is_empty() && self.pinned_event_box.can_focus() {
+                stops.push(self.pinned_event_box.clone().upcast());
+            }
         }
         stops.push(self.settings_btn.clone().upcast());
         stops.push(self.power_btn.clone().upcast());
@@ -5123,6 +5106,9 @@ impl LauncherDaemon {
                     }
                     None => Some(launch_item(item)),
                 });
+                if matches!(result, Some(Ok(()))) && self.search.engine.config.history {
+                    self.search.engine.usage.record(&self.paths, &desktop_id);
+                }
                 message = result.unwrap_or_else(|| Err(LAUNCH_UNHANDLED.into())).err();
             }
             IpcRequest::Reload => {
@@ -5794,7 +5780,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                 .accessible()
                 .and_then(|a| a.accessible_name())
                 .as_deref(),
-            Some("Search apps")
+            Some("Search apps, settings and more")
         );
         // Compact icon-only switcher stays compact beside "All apps" even at 15pt.
         assert!(

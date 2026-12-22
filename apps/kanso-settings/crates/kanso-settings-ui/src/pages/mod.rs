@@ -5,6 +5,7 @@ pub mod displays;
 pub mod fonts;
 pub mod input;
 pub mod language;
+pub mod launcher;
 pub mod notifications;
 pub mod sound;
 pub mod sound_routing;

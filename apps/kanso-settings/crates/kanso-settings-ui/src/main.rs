@@ -2760,6 +2760,10 @@ fn run_workspaces_cli(
 }
 
 fn run_headless_check(paths: &KansoPaths) -> ExitCode {
+    if let Err(err) = kanso_search_config::SearchConfig::load(&paths.xdg_kanso_dir()) {
+        eprintln!("Invalid launcher search preferences: {err}");
+        return ExitCode::FAILURE;
+    }
     let acrylic = load_acrylic_config(paths);
     let fonts = load_font_config(paths);
     let prefs = load_sound_preferences(paths);
