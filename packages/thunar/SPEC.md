@@ -72,6 +72,19 @@ pixels of background below the last row in both Thunar and the chooser.
 Right-clicking there opens the current folder's menu. The gap stays visible
 when resizing at the bottom. Short lists use the space they already have.
 
+## Scrollbars
+
+Thunar and its file chooser follow the [Kanso scrolling rules](../../docs/design-system.md#scrolling).
+Reserve space for each visible scrollbar in file views, sidebars, previews
+and dialogs. Keep pane resize handles clear of both the scrollbar and the
+selection gutter. A press beside the painted thumb within its target must
+grab it without selecting a file, opening a shortcut or resizing a pane.
+
+Run `scripts/tests/test-thunar-details-drag.py [path-to-thunar]` to check
+the center and edges of the thumb in Places, both sides of a split list
+and horizontal Compact view. Check that dragging continues outside the
+track, release stops it and clicking the empty track centers the thumb.
+
 ## Routing and lifecycle
 
 * The Wayfire system default and the new-user template prefer
@@ -244,9 +257,8 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Reserve half the theme’s expander width before the first column in file
   rows only. Measure the leading header’s usual title inset from the pane
   edge. Its hover, pressed state, bottom border and sort target extend to
-  that edge. Keep the resize targets
-  for the sidebar and horizontal split on the preceding pane so the whole
-  strip can start a selection.
+  that edge. Keep the sidebar and split view resize targets between panes
+  so the whole strip can start a selection.
   Keep this space available with expansion disabled or columns scrolled.
   Dragging there selects the rows from start to finish, even
   over selected rows or in a full window. A plain click clears selection.

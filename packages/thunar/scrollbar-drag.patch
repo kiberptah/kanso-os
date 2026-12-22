@@ -1,0 +1,371 @@
+--- a/thunar/thunar-gtk-extensions.h
++++ b/thunar/thunar-gtk-extensions.h
+@@ -64,6 +64,9 @@
+ gint
+ thunar_gtk_orientable_get_center_pos (GtkOrientable *orientable);
+
++void
++thunar_gtk_setup_scrollbars (GtkScrolledWindow *window);
++
+ G_END_DECLS;
+
+ #endif /* !__THUNAR_GTK_EXTENSIONS_H__ */
+--- a/thunar/thunar-gtk-extensions.c
++++ b/thunar/thunar-gtk-extensions.c
+@@ -462,3 +462,140 @@
+   else
+     return (gint) (allocation.height / 2);
+ }
++
++
++
++/* Match kanso-ui's scrollbar_drag and range_pointer. GtkRange's default
++ * gesture treats the transparent sides of the thumb as track clicks. */
++static void
++thunar_gtk_scrollbar_cancel (GtkWidget *bar)
++{
++  if (g_object_get_data (G_OBJECT (bar), "thunar-scroll-anchor") != NULL)
++    {
++      g_object_set_data (G_OBJECT (bar), "thunar-scroll-anchor", NULL);
++      gtk_grab_remove (bar);
++    }
++}
++
++
++
++static gboolean
++thunar_gtk_scrollbar_event (GtkWidget *bar,
++                            GdkEvent  *event)
++{
++  GtkRange      *range = GTK_RANGE (bar);
++  GtkAdjustment *adj = gtk_range_get_adjustment (range);
++  gdouble       *anchor = g_object_get_data (G_OBJECT (bar), "thunar-scroll-anchor");
++  gboolean       horizontal, inverted, over_thumb, handled = FALSE;
++  gint           start, end, extent;
++  gdouble        x, y, pos, travel, lower, span, fraction;
++  GdkCursor     *cursor = NULL;
++
++  switch (event->type)
++    {
++    case GDK_BUTTON_PRESS:
++    case GDK_BUTTON_RELEASE:
++      if (event->button.button != GDK_BUTTON_PRIMARY)
++        return FALSE;
++      break;
++
++    case GDK_2BUTTON_PRESS:
++    case GDK_3BUTTON_PRESS:
++      return event->button.button == GDK_BUTTON_PRIMARY && anchor != NULL;
++
++    case GDK_GRAB_BROKEN:
++      if (!event->grab_broken.keyboard)
++        {
++          thunar_gtk_scrollbar_cancel (bar);
++          if (gtk_get_event_widget (event) == bar)
++            gdk_window_set_cursor (event->any.window, NULL);
++        }
++      return FALSE;
++
++    case GDK_ENTER_NOTIFY:
++    case GDK_LEAVE_NOTIFY:
++    case GDK_MOTION_NOTIFY:
++      break;
++
++    default:
++      return FALSE;
++    }
++
++  if (anchor != NULL && (event->type == GDK_BUTTON_RELEASE
++                         || (event->type == GDK_MOTION_NOTIFY && !(event->motion.state & GDK_BUTTON1_MASK))))
++    {
++      thunar_gtk_scrollbar_cancel (bar);
++      anchor = NULL;
++      handled = event->type == GDK_BUTTON_RELEASE;
++    }
++
++  if (!gdk_event_get_coords (event, &x, &y))
++    return handled;
++
++  horizontal = gtk_orientable_get_orientation (GTK_ORIENTABLE (bar)) == GTK_ORIENTATION_HORIZONTAL;
++  pos = horizontal ? x : y;
++  extent = horizontal ? gtk_widget_get_allocated_width (bar) : gtk_widget_get_allocated_height (bar);
++  gtk_range_get_slider_range (range, &start, &end);
++  travel = extent - (end - start);
++  lower = gtk_adjustment_get_lower (adj);
++  span = gtk_adjustment_get_upper (adj) - lower - gtk_adjustment_get_page_size (adj);
++  over_thumb = pos >= start && pos < end && event->type != GDK_LEAVE_NOTIFY;
++
++  if (travel > 0 && span > 0 && gtk_widget_is_sensitive (bar))
++    {
++      inverted = gtk_range_get_inverted (range);
++      if (horizontal && gtk_range_get_flippable (range) && gtk_widget_get_direction (bar) == GTK_TEXT_DIR_RTL)
++        inverted = !inverted;
++
++      if (event->type == GDK_BUTTON_PRESS)
++        {
++          /* Use the unrounded origin to avoid a jump on the first motion. */
++          fraction = (gtk_adjustment_get_value (adj) - lower) / span;
++          anchor = g_new (gdouble, 1);
++          *anchor = over_thumb ? pos - (inverted ? 1.0 - fraction : fraction) * travel : (end - start) / 2.0;
++          g_object_set_data_full (G_OBJECT (bar), "thunar-scroll-anchor", anchor, g_free);
++          gtk_grab_add (bar);
++          handled = TRUE;
++        }
++
++      /* The first motion outside the rail can arrive as a crossing event
++       * before GTK delivers the next motion or button release. */
++      if (anchor != NULL && (event->type == GDK_MOTION_NOTIFY
++                             || (event->type == GDK_LEAVE_NOTIFY && event->crossing.mode == GDK_CROSSING_NORMAL)
++                             || (event->type == GDK_BUTTON_PRESS && !over_thumb)))
++        {
++          /* GtkRange truncates the origin to integer pixels. Avoid losing a
++           * pixel when converting an exact pointer position to a fraction. */
++          gdouble origin = pos - *anchor;
++          fraction = origin > 0 ? MIN (origin + 1e-9, travel) / travel : 0;
++          gtk_adjustment_set_value (adj, lower + (inverted ? 1.0 - fraction : fraction) * span);
++          handled = TRUE;
++        }
++
++      if (anchor != NULL || over_thumb)
++        cursor = gdk_cursor_new_from_name (gtk_widget_get_display (bar), anchor != NULL ? "grabbing" : "grab");
++    }
++
++  /* GtkRange draws on its parent's window. Only set the input window's cursor. */
++  if (gtk_get_event_widget (event) == bar && gdk_window_get_cursor (event->any.window) != cursor)
++    gdk_window_set_cursor (event->any.window, cursor);
++  g_clear_object (&cursor);
++  return handled;
++}
++
++
++
++void
++thunar_gtk_setup_scrollbars (GtkScrolledWindow *window)
++{
++  GtkWidget *bars[] = { gtk_scrolled_window_get_hscrollbar (window),
++                        gtk_scrolled_window_get_vscrollbar (window) };
++
++  gtk_scrolled_window_set_overlay_scrolling (window, FALSE);
++  for (guint i = 0; i < G_N_ELEMENTS (bars); ++i)
++    {
++      gtk_widget_add_events (bars[i], GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_POINTER_MOTION_MASK);
++      g_signal_connect (bars[i], "event", G_CALLBACK (thunar_gtk_scrollbar_event), NULL);
++      g_signal_connect (bars[i], "unmap", G_CALLBACK (thunar_gtk_scrollbar_cancel), NULL);
++    }
++}
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -957,6 +957,7 @@
+   gtk_scrolled_window_set_hadjustment (GTK_SCROLLED_WINDOW (standard_view), NULL);
+   gtk_scrolled_window_set_vadjustment (GTK_SCROLLED_WINDOW (standard_view), NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (standard_view), GTK_SHADOW_IN);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (standard_view));
+
+   /* setup the history support */
+   standard_view->priv->history = g_object_new (THUNAR_TYPE_HISTORY, NULL);
+--- a/thunar/thunar-shortcuts-pane.c
++++ b/thunar/thunar-shortcuts-pane.c
+@@ -22,6 +22,7 @@
+ #endif
+
+ #include "thunar/thunar-gobject-extensions.h"
++#include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-private.h"
+ #include "thunar/thunar-shortcuts-model.h"
+ #include "thunar/thunar-shortcuts-pane.h"
+@@ -70,10 +71,6 @@
+ static void
+ thunar_shortcuts_pane_set_selected_files (ThunarComponent *component,
+                                           GList           *selected_files);
+-static void
+-thunar_shortcuts_pane_show_shortcuts_view_padding (GtkWidget *widget);
+-static void
+-thunar_shortcuts_pane_hide_shortcuts_view_padding (GtkWidget *widget);
+
+
+
+@@ -158,26 +155,18 @@
+ static void
+ thunar_shortcuts_pane_init (ThunarShortcutsPane *shortcuts_pane)
+ {
+-  GtkWidget *vscrollbar;
+-
+   /* configure the GtkScrolledWindow */
+   gtk_scrolled_window_set_hadjustment (GTK_SCROLLED_WINDOW (shortcuts_pane), NULL);
+   gtk_scrolled_window_set_vadjustment (GTK_SCROLLED_WINDOW (shortcuts_pane), NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (shortcuts_pane), GTK_SHADOW_IN);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (shortcuts_pane), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (shortcuts_pane));
+
+   /* allocate the shortcuts view */
+   shortcuts_pane->view = thunar_shortcuts_view_new ();
++  thunar_shortcuts_view_toggle_padding (THUNAR_SHORTCUTS_VIEW (shortcuts_pane->view), FALSE);
+   gtk_container_add (GTK_CONTAINER (shortcuts_pane), shortcuts_pane->view);
+   gtk_widget_show (shortcuts_pane->view);
+-
+-  vscrollbar = gtk_scrolled_window_get_vscrollbar (GTK_SCROLLED_WINDOW (shortcuts_pane));
+-  g_signal_connect_swapped (G_OBJECT (vscrollbar), "map",
+-                            G_CALLBACK (thunar_shortcuts_pane_show_shortcuts_view_padding),
+-                            shortcuts_pane->view);
+-  g_signal_connect_swapped (G_OBJECT (vscrollbar), "unmap",
+-                            G_CALLBACK (thunar_shortcuts_pane_hide_shortcuts_view_padding),
+-                            shortcuts_pane->view);
+
+   /* add widget to css class */
+   gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (shortcuts_pane)), "shortcuts-pane");
+@@ -388,19 +377,3 @@
+         }
+     }
+ }
+-
+-
+-
+-static void
+-thunar_shortcuts_pane_show_shortcuts_view_padding (GtkWidget *widget)
+-{
+-  thunar_shortcuts_view_toggle_padding (THUNAR_SHORTCUTS_VIEW (widget), TRUE);
+-}
+-
+-
+-
+-static void
+-thunar_shortcuts_pane_hide_shortcuts_view_padding (GtkWidget *widget)
+-{
+-  thunar_shortcuts_view_toggle_padding (THUNAR_SHORTCUTS_VIEW (widget), FALSE);
+-}
+--- a/thunar/thunar-tree-pane.c
++++ b/thunar/thunar-tree-pane.c
+@@ -21,6 +21,7 @@
+ #include "config.h"
+ #endif
+
++#include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-tree-pane.h"
+ #include "thunar/thunar-tree-view.h"
+
+@@ -148,6 +149,7 @@
+   gtk_scrolled_window_set_vadjustment (GTK_SCROLLED_WINDOW (tree_pane), NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (tree_pane), GTK_SHADOW_IN);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (tree_pane), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (tree_pane));
+
+   /* allocate the tree view */
+   tree_pane->view = thunar_tree_view_new ();
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -1051,8 +1051,8 @@
+
+
+
+-/* Keep the full resize target on the preceding pane. The theme's default
+- * eight-pixel overlap would cover almost the entire selection gutter. */
++/* Reserve the resize target between the panes. Overlapping either side
++ * steals presses from the scrollbar or the file selection gutter. */
+ static void
+ thunar_window_configure_list_divider (GtkWidget *paned)
+ {
+@@ -1060,9 +1060,9 @@
+
+   gtk_css_provider_load_from_data (provider,
+                                    "paned.horizontal > separator:dir(ltr) {"
+-                                   " margin: 0 0 0 -8px; padding: 0 0 0 8px; background-position: right; }"
++                                   " margin: 0; padding: 0 0 0 8px; background-position: right; }"
+                                    "paned.horizontal > separator:dir(rtl) {"
+-                                   " margin: 0 -8px 0 0; padding: 0 8px 0 0; background-position: left; }",
++                                   " margin: 0; padding: 0 8px 0 0; background-position: left; }",
+                                    -1, NULL);
+   gtk_style_context_add_provider (gtk_widget_get_style_context (paned),
+                                   GTK_STYLE_PROVIDER (provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+@@ -1316,7 +1316,7 @@
+   window->right_pane_text_scroll = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_SHADOW_NONE);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+-  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), TRUE);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll));
+   gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_text_scroll), FALSE);
+   gtk_widget_set_hexpand (window->right_pane_text_scroll, TRUE);
+   gtk_widget_set_vexpand (window->right_pane_text_scroll, TRUE);
+@@ -1359,6 +1359,7 @@
+   window->right_pane_details_scroll = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), GTK_SHADOW_NONE);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll));
+   gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), FALSE);
+   gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (window->right_pane_details_scroll), 64);
+   gtk_widget_set_hexpand (window->right_pane_details_scroll, TRUE);
+--- a/thunar/thunar-chooser-dialog.c
++++ b/thunar/thunar-chooser-dialog.c
+@@ -240,6 +240,7 @@
+   swin = gtk_scrolled_window_new (NULL, NULL);
+   gtk_widget_set_size_request (swin, -1, 270);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (swin));
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (swin), GTK_SHADOW_IN);
+   gtk_box_pack_start (GTK_BOX (box), swin, TRUE, TRUE, 0);
+   gtk_widget_show (swin);
+--- a/thunar/thunar-column-editor.c
++++ b/thunar/thunar-column-editor.c
+@@ -211,6 +211,7 @@
+   /* create the scrolled window for the list box */
+   column_editor->swin = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (column_editor->swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (column_editor->swin));
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (column_editor->swin), GTK_SHADOW_IN);
+   gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (column_editor->swin), 220);
+   gtk_widget_set_hexpand (column_editor->swin, TRUE);
+--- a/thunar/thunar-emblem-chooser.c
++++ b/thunar/thunar-emblem-chooser.c
+@@ -31,6 +31,7 @@
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-emblem-chooser.h"
+ #include "thunar/thunar-gobject-extensions.h"
++#include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-io-jobs.h"
+ #include "thunar/thunar-private.h"
+ #include "thunar/thunar-util.h"
+@@ -150,6 +151,7 @@
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (chooser), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_hadjustment (GTK_SCROLLED_WINDOW (chooser), NULL);
+   gtk_scrolled_window_set_vadjustment (GTK_SCROLLED_WINDOW (chooser), NULL);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (chooser));
+
+   /* setup the viewport */
+   viewport = gtk_viewport_new (gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (chooser)),
+--- a/thunar/thunar-progress-dialog.c
++++ b/thunar/thunar-progress-dialog.c
+@@ -22,6 +22,7 @@
+ #include "config.h"
+ #endif
+
++#include "thunar/thunar-gtk-extensions.h"
+ #include "thunar/thunar-private.h"
+ #include "thunar/thunar-progress-dialog.h"
+ #include "thunar/thunar-progress-view.h"
+@@ -393,6 +394,7 @@
+       dialog->scrollwin = gtk_scrolled_window_new (NULL, NULL);
+       gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (dialog->scrollwin),
+                                       GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
++      thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (dialog->scrollwin));
+       gtk_widget_set_vexpand (dialog->scrollwin, TRUE);
+       gtk_container_add (GTK_CONTAINER (dialog->vbox), dialog->scrollwin);
+       gtk_widget_show (dialog->scrollwin);
+--- a/thunar/thunar-renamer-dialog.c
++++ b/thunar/thunar-renamer-dialog.c
+@@ -453,6 +453,7 @@
+   /* create the scrolled window for the tree view */
+   swin = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (swin));
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (swin), GTK_SHADOW_ETCHED_IN);
+   gtk_box_pack_start (GTK_BOX (mbox), swin, TRUE, TRUE, 0);
+   gtk_widget_show (swin);
+--- a/thunar/thunar-toolbar-editor.c
++++ b/thunar/thunar-toolbar-editor.c
+@@ -183,6 +183,7 @@
+   /* create the scrolled window for the list box */
+   toolbar_editor->swin = gtk_scrolled_window_new (NULL, NULL);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (toolbar_editor->swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++  thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (toolbar_editor->swin));
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (toolbar_editor->swin), GTK_SHADOW_IN);
+   gtk_widget_set_hexpand (toolbar_editor->swin, TRUE);
+   gtk_widget_set_vexpand (toolbar_editor->swin, TRUE);

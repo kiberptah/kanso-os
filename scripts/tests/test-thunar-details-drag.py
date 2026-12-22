@@ -11,6 +11,8 @@ Verifies:
 4. Ctrl+drag copies both already-selected and unselected files without losing
    selection; plain Ctrl+click still adds/removes rows from selection.
 5. Plain Name-column drag continues to move files cleanly.
+6. Scrollbar drags in Places, split lists and Compact view keep the grab
+   offset across the whole target, including next to a pane divider.
 
 Usage: scripts/tests/test-thunar-details-drag.py [path-to-thunar]
 """
@@ -193,6 +195,51 @@ def is_cell_selected(window, name: str) -> bool:
     return cell is not None and cell.get_state_set().contains(Atspi.StateType.SELECTED)
 
 
+def check_scrollbar(window, bar):
+    x, y, width, height = abs_box(window, bar)
+    vertical = height > width
+    assert min(width, height) == 14, (width, height)
+    length = max(width, height)
+    end = Atspi.Value.get_maximum_value(bar)
+
+    def value():
+        return Atspi.Value.get_current_value(bar)
+
+    def point(across, along):
+        return (x + across, y + along) if vertical else (x + along, y + across)
+
+    # Start off-center along the thumb. Its transparent edges must behave
+    # exactly like the painted center, even when the pointer leaves the rail.
+    distances = []
+    for across in (1, 7, 13):
+        Atspi.Value.set_current_value(bar, 0)
+        wait_for("scroll to start", lambda: value() == 0)
+        move(*point(across, 9))
+        wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
+        try:
+            time.sleep(0.05)
+            assert value() == 0, ("thumb jumped on press", across, value())
+            move(*point(across, 29))
+            wait_for("thumb drag", lambda: value() > 0)
+            first = value()
+            move(*point(-20, 49))
+            wait_for("drag outside rail", lambda: value() > first)
+            distances.append(value())
+            assert abs(value() - 2 * first) < 1, ("lost grab offset", first, value())
+        finally:
+            wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
+        move(*point(across, 75))
+        assert value() == distances[-1], "continued scrolling after release"
+    assert max(distances) - min(distances) < 1, distances
+
+    # The fixtures overflow by more than one page so the track midpoint
+    # is outside the thumb. A click there should center it.
+    Atspi.Value.set_current_value(bar, 0)
+    wait_for("scroll to start", lambda: value() == 0)
+    click(*point(7, length / 2))
+    assert abs(value() / end - 0.5) < 0.01, ("track click", value(), end)
+
+
 def main() -> None:
     thunar_bin = sys.argv[1] if len(sys.argv) > 1 else "/usr/bin/thunar"
     os.environ.update(GDK_BACKEND="wayland", GIO_USE_VOLUME_MONITOR="unix")
@@ -239,6 +286,10 @@ def main() -> None:
     )
 
     home = Path.home()
+    places = [home / f"Place {i}" for i in range(40)]
+    for place in places:
+        place.mkdir()
+    (config / "gtk-3.0/bookmarks").write_text("".join(f"{p.as_uri()}\n" for p in places))
     work = home / "ListDragWork"
     dest = work / "DestDir"
     work.mkdir()
@@ -687,6 +738,28 @@ ready = echo "$WAYLAND_DISPLAY $WAYFIRE_SOCKET" > "$XDG_RUNTIME_DIR/ready"
             click(icon + 45, row_y("DestDir"))
             wait_for("single-click label navigates", lambda: "DestDir" in win.get_name())
             print("  [ok] Expandable Folders and single-click navigation preferences")
+
+            for i in range(160):
+                (dest / f"scrollbar sample {i:03d}.txt").touch()
+            wait_for("scrollable list loaded", lambda: find_cell(win, "scrollbar sample 159.txt"))
+
+            def visible_bars(orientation, count):
+                bars = [bar for bar in find_all(win, Atspi.Role.SCROLL_BAR)
+                        if bar.get_state_set().contains(Atspi.StateType.SHOWING)
+                        and bar.get_state_set().contains(orientation)
+                        and Atspi.Value.get_maximum_value(bar) > 0]
+                return bars if len(bars) == count else None
+
+            key_tap("KEY_F3")
+            for bar in wait_for("Places and split lists", lambda: visible_bars(Atspi.StateType.VERTICAL, 3)):
+                check_scrollbar(win, bar)
+            key_tap("KEY_F3")
+            wayfire("stipc/feed_key", key="KEY_LEFTCTRL", state=True)
+            key_tap("KEY_3")
+            wayfire("stipc/feed_key", key="KEY_LEFTCTRL", state=False)
+            horizontal, = wait_for("Compact view", lambda: visible_bars(Atspi.StateType.HORIZONTAL, 1))
+            check_scrollbar(win, horizontal)
+            print("  [ok] Places, both split lists and Compact view scroll across the full thumb target")
 
         log_text = thunar_log.read_text(encoding="utf-8", errors="replace")
         assert "is not blocked" not in log_text, f"Unexpected GLib unblock warning in Thunar log:\n{log_text}"
