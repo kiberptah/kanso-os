@@ -266,7 +266,7 @@ def press(*keys: str):
         wayfire("stipc/feed_key", key=key, state=False)
 
 
-def drag_points(sx: float, sy: float, dx: float, dy: float):
+def drag_points(sx: float, sy: float, dx: float, dy: float, *, via=()):
     wayfire("stipc/move_cursor", x=sx, y=sy)
     time.sleep(0.05)
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="press")
@@ -275,6 +275,11 @@ def drag_points(sx: float, sy: float, dx: float, dy: float):
         t = step / steps
         wayfire("stipc/move_cursor", x=sx + (dx - sx) * t, y=sy + (dy - sy) * t)
         time.sleep(0.025)
+    for x, y in via:
+        wayfire("stipc/move_cursor", x=x, y=y)
+        time.sleep(0.05)
+    if via:
+        wayfire("stipc/move_cursor", x=dx, y=dy)
     time.sleep(0.08)
     wayfire("stipc/feed_button", combo="BTN_LEFT", mode="release")
     time.sleep(0.15)
@@ -385,7 +390,13 @@ def main():
     assert (home / "Notes").is_dir()
     notes_cell = wait_for("Notes in view", lambda: find_view_cell(win, "Notes"))
     desktop_cell = wait_for("Desktop target", lambda: find_sidebar_cell(win, "Desktop"))
-    drag_points(*cell_point(win, notes_cell, 0.5), *cell_point(win, desktop_cell, 0.5))
+    # Reverse direction between two insertion slots, then release while
+    # the last gap is closing. The center must still resolve to Desktop.
+    trash_cell = wait_for("Trash target", lambda: find_sidebar_cell(win, "Trash"))
+    drag_points(
+        *cell_point(win, notes_cell, 0.5), *cell_point(win, desktop_cell, 0.5),
+        via=(cell_point(win, trash_cell, 0.04), cell_point(win, desktop_cell, 0.04)),
+    )
     wait_for("Notes moved into Desktop", lambda: (home / "Desktop/Notes").is_dir())
     assert not (home / "Notes").exists()
     assert places_rows(win) == expected_initial, places_rows(win)

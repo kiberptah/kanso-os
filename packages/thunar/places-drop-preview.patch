@@ -1,23 +1,365 @@
 --- a/thunar/thunar-shortcuts-view.c
 +++ b/thunar/thunar-shortcuts-view.c
-@@ -232,6 +232,11 @@
+@@ -232,6 +232,19 @@
    guint               pressed_eject_button : 1;
    ThunarShortcutGroup pressed_header_group;
  
++  /* One weight per insertion boundary, including the end of the list. */
++  GArray *gaps;
++  gint gap_target;
++  gint gap_source;
++  gint gap_height;
++  gint64 gap_start;
++  guint gap_tick;
++  gchar *ghost_text;
++  GdkPixbuf *ghost_icon;
 +  GtkTreePath *preview_path;
 +  gchar *preview_text;
-+  gboolean preview_insert;
-+  gboolean preview_after;
++  GtkStyleContext *tooltip_style;
 +
    /* drop site support */
    guint  drop_data_ready : 1; /* whether the drop data was received already */
    guint  drop_occurred : 1;
-@@ -287,6 +292,125 @@
+@@ -287,6 +300,393 @@
  
  
  
-+/* Draw the preview in the bin window. Keep the model and hit testing
-+ * stationary so opening the gap cannot change the pending operation. */
++typedef struct
++{
++  gdouble from;
++  gdouble weight;
++} ThunarDropGap;
++
++
++
++static void
++thunar_shortcuts_view_reset_gaps (ThunarShortcutsView *view)
++{
++  if (view->gap_tick != 0)
++    gtk_widget_remove_tick_callback (GTK_WIDGET (view), view->gap_tick);
++  view->gap_tick = 0;
++  g_clear_pointer (&view->gaps, g_array_unref);
++  g_clear_pointer (&view->ghost_text, g_free);
++  g_clear_object (&view->ghost_icon);
++}
++
++
++
++/* Retarget from the current frame, including when reversing mid-drag.
++ * A single clock keeps the closing and opening gaps in step. */
++static gboolean
++thunar_shortcuts_view_gap_tick (GtkWidget     *widget,
++                                GdkFrameClock *clock,
++                                gpointer       data)
++{
++  ThunarShortcutsView *view = THUNAR_SHORTCUTS_VIEW (widget);
++  gdouble t = CLAMP ((gdk_frame_clock_get_frame_time (clock) - view->gap_start) / 150000.0, 0.0, 1.0);
++  gdouble remaining = (1.0 - t) * (1.0 - t) * (1.0 - t);
++
++  for (guint i = 0; i < view->gaps->len; ++i)
++    {
++      ThunarDropGap *gap = &g_array_index (view->gaps, ThunarDropGap, i);
++      gdouble target = (gint) i == view->gap_target ? 1.0 : 0.0;
++      gap->weight = target + (gap->from - target) * remaining;
++    }
++  gtk_widget_queue_draw (widget);
++  if (t < 1.0)
++    return G_SOURCE_CONTINUE;
++
++  view->gap_tick = 0;
++  if (view->gap_target < 0)
++    thunar_shortcuts_view_reset_gaps (view);
++  return G_SOURCE_REMOVE;
++}
++
++
++
++static void
++thunar_shortcuts_view_set_gap (ThunarShortcutsView *view,
++                               gint                 target,
++                               gint                 source,
++                               gint                 height)
++{
++  GtkWidget *widget = GTK_WIDGET (view);
++  GdkFrameClock *clock = gtk_widget_get_frame_clock (widget);
++  gboolean animate;
++
++  if (target < 0 && view->gaps == NULL)
++    return;
++  if (target >= 0)
++    {
++      GtkTreeModel *model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++      guint count = gtk_tree_model_iter_n_children (model, NULL) + 1;
++
++      if (view->gaps != NULL && (view->gaps->len != count || view->gap_source != source))
++        thunar_shortcuts_view_reset_gaps (view);
++      if (view->gaps == NULL)
++        {
++          view->gaps = g_array_sized_new (FALSE, TRUE, sizeof (ThunarDropGap), count);
++          g_array_set_size (view->gaps, count);
++          view->gap_target = -1;
++          view->gap_source = source;
++          view->gap_height = height;
++          if (source < 0)
++            {
++              gchar *name = g_file_get_basename (view->drop_file_list->data);
++              gchar *label = name != NULL ? g_filename_display_name (name) : g_strdup (_("Folder"));
++              guint n = g_list_length (view->drop_file_list);
++              view->ghost_text = n > 1 ? g_strdup_printf ("%s +%u", label, n - 1) : g_strdup (label);
++              view->ghost_icon = gtk_icon_theme_load_icon (gtk_icon_theme_get_for_screen (gtk_widget_get_screen (widget)),
++                                                           "folder", 18, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
++              g_free (label);
++              g_free (name);
++            }
++        }
++    }
++
++  if (view->gap_target == target)
++    return;
++  view->gap_target = target;
++  g_object_get (gtk_widget_get_settings (widget), "gtk-enable-animations", &animate, NULL);
++  if (clock == NULL || !animate)
++    {
++      if (view->gap_tick != 0)
++        gtk_widget_remove_tick_callback (widget, view->gap_tick);
++      view->gap_tick = 0;
++      if (target < 0)
++        thunar_shortcuts_view_reset_gaps (view);
++      else
++        for (guint i = 0; i < view->gaps->len; ++i)
++          g_array_index (view->gaps, ThunarDropGap, i).weight = (gint) i == target;
++      gtk_widget_queue_draw (widget);
++      return;
++    }
++
++  for (guint i = 0; i < view->gaps->len; ++i)
++    {
++      ThunarDropGap *gap = &g_array_index (view->gaps, ThunarDropGap, i);
++      gap->from = gap->weight;
++    }
++  view->gap_start = gdk_frame_clock_get_frame_time (clock);
++  if (view->gap_tick == 0)
++    view->gap_tick = gtk_widget_add_tick_callback (widget, thunar_shortcuts_view_gap_tick, NULL, NULL);
++}
++
++
++
++static void
++thunar_shortcuts_view_draw_ghost (ThunarShortcutsView *view,
++                                  cairo_t             *cr,
++                                  gint                 width,
++                                  gint                 y,
++                                  gint                 height,
++                                  gdouble              opacity)
++{
++  GtkWidget *widget = GTK_WIDGET (view);
++  PangoLayout *layout = gtk_widget_create_pango_layout (widget, view->ghost_text);
++  gint left = MIN (72, width / 2);
++  gint th;
++  GdkRGBA ink;
++
++  pango_layout_set_single_paragraph_mode (layout, TRUE);
++  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
++  pango_layout_set_width (layout, MAX (1, width - left - 12) * PANGO_SCALE);
++  pango_layout_get_pixel_size (layout, NULL, &th);
++  if (view->ghost_icon != NULL)
++    {
++      gdk_cairo_set_source_pixbuf (cr, view->ghost_icon, left - 25, y + (height - 18) / 2);
++      cairo_paint_with_alpha (cr, opacity);
++    }
++  gtk_style_context_get_color (gtk_widget_get_style_context (widget), GTK_STATE_FLAG_NORMAL, &ink);
++  ink.alpha *= opacity;
++  gdk_cairo_set_source_rgba (cr, &ink);
++  cairo_move_to (cr, left, y + (height - th) / 2);
++  pango_cairo_show_layout (cr, layout);
++  g_object_unref (layout);
++}
++
++
++
++/* Paint GTK's own rows in strips. Only paint coordinates change, so moving
++ * a row past the pointer cannot cause another drag-motion or change a drop. */
++static void
++thunar_shortcuts_view_paint_strip (cairo_t         *cr,
++                                   cairo_pattern_t *rows,
++                                   gint             width,
++                                   gint             start,
++                                   gint             end,
++                                   gint             offset,
++                                   gdouble          opacity)
++{
++  if (end <= start)
++    return;
++  cairo_save (cr);
++  cairo_rectangle (cr, 0, start + offset, width, end - start);
++  cairo_clip (cr);
++  cairo_translate (cr, 0, offset);
++  cairo_set_source (cr, rows);
++  cairo_paint_with_alpha (cr, opacity);
++  cairo_restore (cr);
++}
++
++
++
++static gint
++thunar_shortcuts_view_boundary (GtkTreeView *tree,
++                                guint        index,
++                                guint        count)
++{
++  gboolean last = index + 1 == count;
++  GtkTreePath *path = gtk_tree_path_new_from_indices (last ? index - 1 : index, -1);
++  GdkRectangle row;
++
++  gtk_tree_view_get_background_area (tree, path, NULL, &row);
++  gtk_tree_path_free (path);
++  return row.y + (last ? row.height : 0);
++}
++
++
++
++static gint
++thunar_shortcuts_view_draw_gaps (ThunarShortcutsView *view,
++                                 cairo_t             *cr,
++                                 cairo_pattern_t     *rows,
++                                 gint                 width,
++                                 gint                 height,
++                                 GdkRGBA             *accent,
++                                 gint                 highlight)
++{
++  GtkTreeView *tree = GTK_TREE_VIEW (view);
++  gint h = view->gap_height;
++  gint start = 0, offset = 0, shift = 0;
++  gdouble total = 0.0, opened = 0.0, lift = 0.0;
++  GdkRectangle source = { 0 };
++
++  /* At the foot of a scrolled sidebar, open upwards just enough to
++   * keep the preview visible. Existing shortcuts already have room. */
++  for (guint i = 0; i < view->gaps->len; ++i)
++    {
++      gdouble weight = g_array_index (view->gaps, ThunarDropGap, i).weight;
++      total += weight;
++      if (weight > 0 && view->gap_source < 0)
++        lift += weight * CLAMP (thunar_shortcuts_view_boundary (tree, i, view->gaps->len) + h - height, 0, h);
++    }
++  shift = offset = -(gint) (lift + 0.5);
++  if (view->gap_source >= 0)
++    {
++      GtkTreePath *path = gtk_tree_path_new_from_indices (view->gap_source, -1);
++      gtk_tree_view_get_background_area (tree, path, NULL, &source);
++      gtk_tree_path_free (path);
++    }
++
++  for (guint i = 0; i < view->gaps->len; ++i)
++    {
++      gdouble weight = g_array_index (view->gaps, ThunarDropGap, i).weight;
++      gint split, gap, y;
++
++      if (weight == 0 && (gint) i != view->gap_source)
++        continue;
++      split = thunar_shortcuts_view_boundary (tree, i, view->gaps->len);
++      thunar_shortcuts_view_paint_strip (cr, rows, width, start, split, offset, 1.0);
++      start = split;
++
++      /* Round cumulative offsets so the list below a reorder stays still. */
++      gap = (gint) ((opened + weight) * h + 0.5) - (gint) (opened * h + 0.5);
++      opened += weight;
++      y = split + offset;
++      if (gap > 0)
++        {
++          cairo_save (cr);
++          cairo_rectangle (cr, 0, y, width, gap);
++          cairo_clip (cr);
++          if (view->gap_source >= 0)
++            thunar_shortcuts_view_paint_strip (cr, rows, width, source.y, source.y + h,
++                                               y + (gap - h) / 2 - source.y, 0.68 * weight * weight);
++          cairo_set_source_rgba (cr, accent->red, accent->green, accent->blue, 0.18 * weight);
++          cairo_rectangle (cr, 0, y, width, gap - 1);
++          cairo_fill (cr);
++          if (view->gap_source < 0)
++            thunar_shortcuts_view_draw_ghost (view, cr, width, y, gap, 0.75 * weight * weight);
++          cairo_restore (cr);
++          offset += gap;
++        }
++      if ((gint) i == view->gap_source)
++        {
++          gint removed = (gint) (total * h + 0.5);
++          thunar_shortcuts_view_paint_strip (cr, rows, width, split, split + h - removed, offset, 1.0 - total);
++          start += h;
++          offset -= removed;
++        }
++      if ((gint) i <= highlight)
++        shift = offset;
++    }
++  thunar_shortcuts_view_paint_strip (cr, rows, width, start, height, offset, 1.0);
++  return shift;
++}
++
++
++
++static void
++thunar_shortcuts_view_draw_destination (ThunarShortcutsView *view,
++                                        cairo_t             *cr,
++                                        gint                 width,
++                                        gint                 shift,
++                                        GdkRGBA             *accent)
++{
++  GtkTreeView *tree = GTK_TREE_VIEW (view);
++  GdkRectangle row;
++  PangoLayout *layout;
++  gint tw, th, x, y;
++
++  gtk_tree_view_get_background_area (tree, view->preview_path, NULL, &row);
++  if (row.height <= 0)
++    return;
++  row.y += shift;
++  /* Match the full-width Places selection and its 1px separator. */
++  cairo_set_source_rgba (cr, accent->red, accent->green, accent->blue, 0.40);
++  cairo_rectangle (cr, 0, row.y, width, row.height - 1);
++  cairo_fill (cr);
++
++  /* Use the same CSS node and shared styling as a real GTK tooltip,
++   * without mapping a popup window over the drag destination. */
++  if (view->tooltip_style == NULL)
++    {
++      GtkWidgetPath *path = gtk_widget_path_new ();
++      GtkCssProvider *provider = gtk_css_provider_new ();
++      gchar *css = xfce_resource_lookup (XFCE_RESOURCE_DATA, "kanso/ui/dialog.css");
++      gtk_widget_path_append_type (path, GTK_TYPE_WINDOW);
++      gtk_widget_path_iter_set_object_name (path, -1, "tooltip");
++      view->tooltip_style = gtk_style_context_new ();
++      gtk_style_context_set_path (view->tooltip_style, path);
++      gtk_widget_path_unref (path);
++      if (css != NULL)
++        {
++          /* Inline hints have no compositor blur behind them. */
++          gchar *uri = g_filename_to_uri (css, NULL, NULL);
++          gchar *rules = g_strdup_printf ("@import url(\"%s\");"
++                                          "tooltip { background-color: alpha(@kanso_bg_popover, 2); }", uri);
++          gtk_css_provider_load_from_data (provider, rules, -1, NULL);
++          g_free (rules);
++          g_free (uri);
++          gtk_style_context_add_provider (view->tooltip_style, GTK_STYLE_PROVIDER (provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++          g_free (css);
++        }
++      g_object_unref (provider);
++    }
++  layout = gtk_widget_create_pango_layout (GTK_WIDGET (view), view->preview_text);
++  pango_layout_set_single_paragraph_mode (layout, TRUE);
++  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
++  pango_layout_set_width (layout, MAX (1, width - 24) * PANGO_SCALE);
++  pango_layout_get_pixel_size (layout, &tw, &th);
++  x = (width - tw) / 2;
++  y = row.y - row.height + (row.height - th) / 2;
++  if (y < 4)
++    y += 2 * row.height;
++  gtk_render_background (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
++  gtk_render_frame (view->tooltip_style, cr, x - 10, y - 4, tw + 20, th + 8);
++  gtk_render_layout (view->tooltip_style, cr, x, y, layout);
++  g_object_unref (layout);
++}
++
++
++
 +static gboolean
 +thunar_shortcuts_view_draw (GtkWidget *widget,
 +                            cairo_t   *cr)
@@ -27,108 +369,42 @@
 +  GtkTreeView *tree = GTK_TREE_VIEW (widget);
 +  GdkWindow *bin = gtk_tree_view_get_bin_window (tree);
 +  GtkStyleContext *style = gtk_widget_get_style_context (widget);
-+  GdkRectangle row;
-+  GdkRGBA accent, ink;
-+  PangoLayout *layout;
-+  gint width, height, y, h, tw, th, left;
++  GdkRGBA accent;
++  gint width, height, shift = 0;
 +  gboolean result;
 +  cairo_pattern_t *rows = NULL;
 +
-+  if (view->preview_text == NULL || !gtk_cairo_should_draw_window (cr, bin))
-+    return parent->draw (widget, cr);
-+
-+  gtk_tree_view_get_background_area (tree, view->preview_path, NULL, &row);
-+  if (row.height <= 0)
++  if (view->gaps != NULL && view->gaps->len != (guint) gtk_tree_model_iter_n_children (gtk_tree_view_get_model (tree), NULL) + 1)
++    thunar_shortcuts_view_reset_gaps (view);
++  if ((view->preview_text == NULL && view->gaps == NULL) || !gtk_cairo_should_draw_window (cr, bin))
 +    return parent->draw (widget, cr);
 +
 +  width = gdk_window_get_width (bin);
 +  height = gdk_window_get_height (bin);
-+  gtk_style_context_get_color (style, GTK_STATE_FLAG_NORMAL, &ink);
 +  if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent)
 +      && !gtk_style_context_lookup_color (style, "theme_selected_bg_color", &accent))
-+    accent = ink;
++    gtk_style_context_get_color (style, GTK_STATE_FLAG_NORMAL, &accent);
 +
 +  cairo_save (cr);
-+  if (view->preview_insert)
-+    cairo_push_group (cr);
-+  result = parent->draw (widget, cr);
-+  if (view->preview_insert)
-+    rows = cairo_pop_group (cr);
-+  gtk_cairo_transform_to_window (cr, widget, bin);
-+
-+  h = row.height;
-+  if (view->preview_insert)
++  if (view->gaps != NULL)
 +    {
-+      gint split = row.y + (view->preview_after ? h : 0);
-+      gint up = CLAMP (MAX (h / 6, split + h - height), 0, h);
-+      y = split - up;
-+
-+      /* Move the two halves of GTK's own rendering apart. */
-+      for (gint i = 0; i < 2; ++i)
-+        {
-+          cairo_save (cr);
-+          cairo_rectangle (cr, 0, i ? y + h : 0, width, i ? height - y - h : y);
-+          cairo_clip (cr);
-+          cairo_translate (cr, 0, i ? h - up : -up);
-+          cairo_set_source (cr, rows);
-+          cairo_paint (cr);
-+          cairo_restore (cr);
-+        }
-+      cairo_pattern_destroy (rows);
++      cairo_push_group (cr);
++      result = parent->draw (widget, cr);
++      rows = cairo_pop_group (cr);
 +    }
 +  else
-+    y = row.y;
-+
++    result = parent->draw (widget, cr);
++  gtk_cairo_transform_to_window (cr, widget, bin);
 +  cairo_rectangle (cr, 0, 0, width, height);
 +  cairo_clip (cr);
-+  cairo_set_source_rgba (cr, accent.red, accent.green, accent.blue,
-+                         view->preview_insert ? 0.18 : 0.40);
-+  cairo_set_line_width (cr, MAX (1, h - 2));
-+  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
-+  cairo_move_to (cr, h / 2.0 + 3, y + h / 2.0);
-+  cairo_line_to (cr, width - h / 2.0 - 3, y + h / 2.0);
-+  cairo_stroke (cr);
-+
-+  layout = gtk_widget_create_pango_layout (widget, view->preview_text);
-+  pango_layout_set_single_paragraph_mode (layout, TRUE);
-+  pango_layout_set_ellipsize (layout, PANGO_ELLIPSIZE_MIDDLE);
-+  left = view->preview_insert ? MIN (72, width / 2) : 12;
-+  pango_layout_set_width (layout, MAX (1, width - left - 12) * PANGO_SCALE);
-+  pango_layout_get_pixel_size (layout, &tw, &th);
-+  if (view->preview_insert)
++  if (rows != NULL)
 +    {
-+      GdkPixbuf *icon = gtk_icon_theme_load_icon (gtk_icon_theme_get_for_screen (gtk_widget_get_screen (widget)),
-+                                                  "folder", 18, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
-+      if (icon != NULL)
-+        {
-+          gdk_cairo_set_source_pixbuf (cr, icon, left - 25, y + (h - 18) / 2);
-+          cairo_paint_with_alpha (cr, 0.7);
-+          g_object_unref (icon);
-+        }
-+      ink.alpha *= 0.75;
++      gint highlight = view->preview_path != NULL ? gtk_tree_path_get_indices (view->preview_path)[0] : -1;
++      shift = thunar_shortcuts_view_draw_gaps (view, cr, rows, width, height, &accent, highlight);
++      cairo_pattern_destroy (rows);
 +    }
-+  else
-+    {
-+      /* An immediate, non-interactive tooltip cannot steal the drag. */
-+      gint bubble = MIN (width - 8, tw + 20);
-+      gint top = y - h + (h - th - 8) / 2;
-+      if (top < 0)
-+        top += 2 * h;
-+      h = th + 8;
-+      y = MAX (0, top);
-+      left = (width - tw) / 2;
-+      gdk_cairo_set_source_rgba (cr, &accent);
-+      cairo_set_line_width (cr, h);
-+      cairo_move_to (cr, (width - bubble + h) / 2.0, y + h / 2.0);
-+      cairo_line_to (cr, (width + bubble - h) / 2.0, y + h / 2.0);
-+      cairo_stroke (cr);
-+      if (!gtk_style_context_lookup_color (style, "kanso_accent_fg", &ink))
-+        gtk_style_context_get_color (style, GTK_STATE_FLAG_SELECTED, &ink);
-+    }
-+  gdk_cairo_set_source_rgba (cr, &ink);
-+  cairo_move_to (cr, left, y + (h - th) / 2);
-+  pango_cairo_show_layout (cr, layout);
-+  g_object_unref (layout);
++  if (view->preview_text != NULL)
++    thunar_shortcuts_view_draw_destination (view, cr, width, shift, &accent);
 +  cairo_restore (cr);
 +  return result;
 +}
@@ -138,7 +414,7 @@
  static void
  thunar_shortcuts_view_class_init (ThunarShortcutsViewClass *klass)
  {
-@@ -303,6 +427,7 @@
+@@ -303,6 +703,7 @@
    gtkwidget_class->button_press_event = thunar_shortcuts_view_button_press_event;
    gtkwidget_class->button_release_event = thunar_shortcuts_view_button_release_event;
    gtkwidget_class->key_release_event = thunar_shortcuts_view_key_release_event;
@@ -146,17 +422,41 @@
    gtkwidget_class->drag_begin = thunar_shortcuts_view_drag_begin;
    gtkwidget_class->drag_data_received = thunar_shortcuts_view_drag_data_received;
    gtkwidget_class->drag_drop = thunar_shortcuts_view_drag_drop;
-@@ -507,6 +632,9 @@
+@@ -507,6 +908,12 @@
    /* release our reference on the model */
    g_object_unref (view->model);
  
 +  g_clear_pointer (&view->preview_path, gtk_tree_path_free);
 +  g_clear_pointer (&view->preview_text, g_free);
 +
++  thunar_shortcuts_view_reset_gaps (view);
++  g_clear_object (&view->tooltip_style);
++
    /* release drop path list (if drag_leave wasn't called) */
    thunar_g_list_free_full (view->drop_file_list);
  
-@@ -976,7 +1104,8 @@
+@@ -873,6 +1280,20 @@
+   /* call the parent's drag_begin() handler */
+   if (GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin != NULL)
+     (*GTK_WIDGET_CLASS (thunar_shortcuts_view_parent_class)->drag_begin) (widget, context);
++
++  /* The animated row carries its name. Keep the pointer image small. */
++  GtkTreeSelection *selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (view));
++  GtkTreeModel *model;
++  GtkTreeIter iter;
++  if (gtk_tree_selection_get_selected (selection, &model, &iter))
++    {
++      GIcon *icon;
++      gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_GICON, &icon, -1);
++      if (icon == NULL)
++        icon = g_themed_icon_new ("folder");
++      gtk_drag_set_icon_gicon (context, icon, -8, -8);
++      g_object_unref (icon);
++    }
+ }
+ 
+ 
+@@ -976,7 +1397,8 @@
      }
    else
      {
@@ -166,7 +466,18 @@
      }
  }
  
-@@ -1162,8 +1291,8 @@
+@@ -1058,6 +1480,10 @@
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_SHORTCUTS_VIEW (view), FALSE);
+ 
++  /* The committed row takes over the space occupied by its ghost. */
++  thunar_shortcuts_view_reset_gaps (view);
++  gtk_widget_queue_draw (widget);
++
+   /* determine the drop target */
+   target = gtk_drag_dest_find_target (widget, context, NULL);
+   if (G_LIKELY (target == gdk_atom_intern_static_string ("text/uri-list")))
+@@ -1162,8 +1588,8 @@
          }
        else
          {
@@ -177,60 +488,88 @@
          }
      }
    else if (target == gdk_atom_intern_static_string ("GTK_TREE_MODEL_ROW"))
-@@ -1193,8 +1322,45 @@
+@@ -1181,11 +1607,9 @@
+       /* compute the drop position for the coordinates */
+       path = thunar_shortcuts_view_compute_drop_position (view, x, y);
+       if (path == NULL)
+-        return FALSE;
+-
+-      /* adjust highlight when appending after the last Places row */
+-      model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
+-      thunar_shortcuts_view_adjust_drop_highlight (model, path, &position);
++        action = 0;
++      else
++        thunar_shortcuts_view_adjust_drop_highlight (gtk_tree_view_get_model (GTK_TREE_VIEW (view)), path, &position);
+     }
+   else
+     {
+@@ -1193,18 +1617,51 @@
        return FALSE;
      }
  
 -  /* check if we have a drop path */
 -  if (G_LIKELY (path != NULL))
-+  if (target == gdk_atom_intern_static_string ("text/uri-list"))
-+    {
-+      g_clear_pointer (&view->preview_path, gtk_tree_path_free);
-+      g_clear_pointer (&view->preview_text, g_free);
-+      if (path != NULL && action != 0 && view->drop_file_list != NULL)
-+        {
-+          view->preview_path = path;
-+          view->preview_after = position == GTK_TREE_VIEW_DROP_AFTER;
-+          view->preview_insert = view->preview_after || position == GTK_TREE_VIEW_DROP_BEFORE;
-+          if (view->preview_insert)
-+            {
-+              gchar *name = g_file_get_basename (view->drop_file_list->data);
-+              gchar *label = name != NULL ? g_filename_display_name (name) : g_strdup (_("Folder"));
-+              guint count = g_list_length (view->drop_file_list);
-+              view->preview_text = count > 1 ? g_strdup_printf ("%s +%u", label, count - 1) : g_strdup (label);
-+              g_free (label);
-+              g_free (name);
-+            }
-+          else
-+            {
-+              GtkTreeIter iter;
-+              model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
-+              if (gtk_tree_model_get_iter (model, &iter, path))
-+                {
-+                  gchar *name;
-+                  gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_NAME, &name, -1);
-+                  view->preview_text = g_strdup_printf (action == GDK_ACTION_MOVE ? _("Move to %s")
-+                                                        : action == GDK_ACTION_COPY ? _("Copy to %s")
-+                                                        : action == GDK_ACTION_LINK ? _("Link in %s")
-+                                                        : _("Choose action for %s"), name);
-+                  g_free (name);
-+                }
-+            }
-+        }
-+      else
-+        g_clear_pointer (&path, gtk_tree_path_free);
-+      gtk_widget_queue_draw (widget);
-+    }
-+  else if (G_LIKELY (path != NULL))
++  g_clear_pointer (&view->preview_path, gtk_tree_path_free);
++  g_clear_pointer (&view->preview_text, g_free);
++  model = gtk_tree_view_get_model (GTK_TREE_VIEW (view));
++  if (path != NULL && action != 0
++      && (position == GTK_TREE_VIEW_DROP_BEFORE || position == GTK_TREE_VIEW_DROP_AFTER))
      {
-       /* highlight the appropriate row */
-       gtk_tree_view_set_drag_dest_row (GTK_TREE_VIEW (view), path, position);
-@@ -1224,6 +1390,9 @@
+-      /* highlight the appropriate row */
+-      gtk_tree_view_set_drag_dest_row (GTK_TREE_VIEW (view), path, position);
+-      gtk_tree_path_free (path);
++      GtkTreeView *tree = GTK_TREE_VIEW (view);
++      GdkRectangle row;
++      gint index = gtk_tree_path_get_indices (path)[0] + (position == GTK_TREE_VIEW_DROP_AFTER);
++      gint source = -1;
++
++      gtk_tree_view_get_background_area (tree, path, NULL, &row);
++      if (target == gdk_atom_intern_static_string ("GTK_TREE_MODEL_ROW"))
++        {
++          GtkTreeIter iter;
++          if (gtk_tree_selection_get_selected (gtk_tree_view_get_selection (tree), NULL, &iter))
++            {
++              GtkTreePath *src = gtk_tree_model_get_path (model, &iter);
++              source = gtk_tree_path_get_indices (src)[0];
++              gtk_tree_view_get_background_area (tree, src, NULL, &row);
++              gtk_tree_path_free (src);
++            }
++          if (source < 0 || index == source || index == source + 1)
++            index = -1;
++        }
++      thunar_shortcuts_view_set_gap (view, index, source, row.height);
+     }
+   else
+     {
+-      /* remove highlight */
+-      gtk_tree_view_set_drag_dest_row (GTK_TREE_VIEW (view), NULL, position);
++      GtkTreeIter iter;
++      thunar_shortcuts_view_set_gap (view, -1, -1, 0);
++      if (path != NULL && action != 0 && gtk_tree_model_get_iter (model, &iter, path))
++        {
++          gchar *name;
++          view->preview_path = gtk_tree_path_copy (path);
++          gtk_tree_model_get (model, &iter, THUNAR_SHORTCUTS_MODEL_COLUMN_NAME, &name, -1);
++          view->preview_text = g_strdup_printf (action == GDK_ACTION_MOVE ? _("Move to %s")
++                                                : action == GDK_ACTION_COPY ? _("Copy to %s")
++                                                : action == GDK_ACTION_LINK ? _("Link in %s")
++                                                : _("Choose action for %s"), name);
++          g_free (name);
++        }
+     }
++  g_clear_pointer (&path, gtk_tree_path_free);
++  gtk_widget_queue_draw (widget);
+ 
+   /* tell Gdk whether we can drop here */
+   gdk_drag_status (context, action, timestamp);
+@@ -1224,6 +1681,11 @@
    /* reset the "drop-file" of the icon renderer */
    g_object_set (G_OBJECT (view->icon_renderer), "drop-file", NULL, NULL);
  
 +  g_clear_pointer (&view->preview_path, gtk_tree_path_free);
 +  g_clear_pointer (&view->preview_text, g_free);
++
++  thunar_shortcuts_view_set_gap (view, -1, -1, 0);
 +
    /* reset the "drop data ready" status and free the URI list */
    if (G_LIKELY (view->drop_data_ready))
