@@ -104,8 +104,8 @@ pub struct Shortcut {
 
 impl Shortcut {
     pub(crate) fn item(&self, id: &str, xwayland: bool) -> Option<LauncherItem> {
-        // Leave a moved or unavailable program listed so its shortcut can
-        // still be removed. Never reinterpret the path as shell or Exec syntax.
+        // Keep missing targets editable so the user can locate or remove them.
+        // Never reinterpret the path as shell or Exec syntax.
         if !id.starts_with("executable:") || id.ends_with(".desktop") || !self.path.is_absolute() {
             return None;
         }
@@ -132,27 +132,42 @@ impl Shortcut {
     }
 }
 
-pub fn validate_executable(path: &Path) -> Result<(), String> {
+pub fn validate_executable(path: &Path) -> Result<(), &'static str> {
     let text = path.to_str().ok_or("Choose a file with a UTF-8 path.")?;
     if !path.is_absolute()
         || text.contains(char::is_control)
         || text.to_ascii_lowercase().ends_with(".desktop")
         || !path.is_file()
     {
-        return Err("Choose one local executable file.".into());
+        return Err("Choose one local executable file.");
     }
     let name = CString::new(text).map_err(|_| "Invalid file path.")?;
     // SAFETY: name is a valid, NUL-terminated path for the duration of access().
     if unsafe { libc::access(name.as_ptr(), libc::X_OK) } != 0 {
-        return Err("This file is not marked as executable.".into());
+        return Err("This file is not marked as executable.");
+    }
+    Ok(())
+}
+
+pub fn check_new_executable(cfg: &LauncherConfig, path: &Path) -> Result<(), &'static str> {
+    validate_executable(path)?;
+    if cfg.shortcuts.values().any(|s| s.path == path) {
+        return Err("This file already has a launcher shortcut.");
     }
     Ok(())
 }
 
 #[derive(Debug, Clone)]
 pub enum Source {
-    Desktop { id: String, path: PathBuf },
-    Shortcut { id: String, path: PathBuf },
+    Desktop {
+        id: String,
+        path: PathBuf,
+    },
+    Shortcut {
+        id: String,
+        path: PathBuf,
+        original: PathBuf,
+    },
     Add(PathBuf),
 }
 
@@ -166,7 +181,11 @@ impl Source {
             }
         } else {
             let path = cfg.shortcuts.get(&id)?.path.clone();
-            Self::Shortcut { id, path }
+            Self::Shortcut {
+                id,
+                original: path.clone(),
+                path,
+            }
         })
     }
 
@@ -216,17 +235,20 @@ impl Source {
                 }
                 id.clone()
             }
-            Self::Shortcut { id, path } => {
-                if !cfg.shortcuts.get(id).is_some_and(|s| s.path == *path) {
-                    return Err("This shortcut has changed. Reopen the editor.".into());
+            Self::Shortcut { id, path, original } => {
+                let shortcut = updated
+                    .shortcuts
+                    .get_mut(id)
+                    .filter(|s| s.path == *original)
+                    .ok_or("This shortcut has changed. Reopen the editor.")?;
+                if path != original {
+                    check_new_executable(cfg, path)?;
+                    shortcut.path.clone_from(path);
                 }
                 id.clone()
             }
             Self::Add(path) => {
-                validate_executable(path)?;
-                if cfg.shortcuts.values().any(|s| s.path == *path) {
-                    return Err("This file already has a launcher shortcut.".into());
-                }
+                check_new_executable(cfg, path)?;
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
@@ -260,14 +282,14 @@ impl Source {
     }
 
     pub fn remove(&self, paths: &KansoLauncherPaths, cfg: &LauncherConfig) -> Result<(), String> {
-        let Self::Shortcut { id, path } = self else {
+        let Self::Shortcut { id, original, .. } = self else {
             return Err("Only launcher shortcuts can be removed.".into());
         };
         let mut updated = cfg.clone();
         if !updated
             .shortcuts
             .remove(id)
-            .is_some_and(|s| s.path == *path)
+            .is_some_and(|s| s.path == *original)
         {
             return Err("This shortcut has changed. Reopen the editor.".into());
         }

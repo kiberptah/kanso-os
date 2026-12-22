@@ -89,16 +89,32 @@ on hover and show the affected path. When enabled, save the unlocalized
 translations, other groups, actions and permissions. Disable direct editing
 for symlinks, protected files and files owned by other users. Never elevate.
 
-In Thunar use **Send To → Add to Launcher…** on one local executable, or drag
-it onto Start. After a 500 ms hover the launcher opens as another drop target.
-A direct drop on Start, a drop inside the launcher and the Thunar action open
-the same review window with the file path, editable details and Cancel focused.
+In Thunar select one local executable and use **Properties → General → Add
+to Launcher…**, **Send To → Add to Launcher…**, or drag it onto Start.
+After a 500 ms hover the launcher opens as another drop target. Both drop
+targets and both Thunar actions open the same review window with the file
+path, editable details and Cancel focused.
 Require a regular file with execute permission and a UTF-8 path without control
 characters. Exclude desktop files, remote URIs and multiple selections. Recheck
 on **Add**. Save a private shortcut in `launcher.json` without running, moving
 or copying the executable or creating a desktop file. Pass the original path as
 one argument when launched. **More → Remove from Launcher…** confirms removal
 of the shortcut, its overrides and pin. The executable stays in place.
+
+While Launcher is running, follow same-filesystem moves and renames of
+executables and their parent folders. Monitor individual names and resolve
+the new path through a Linux `O_PATH` handle. Recheck the file identity and
+execute permission before saving the new path. Ignore Trash locations.
+Keep the shortcut ID, pin, overrides, display preference and date added.
+An unedited name follows the filename. Recheck on activation so even a
+menu opened before the move uses the current file.
+
+For cross-filesystem moves in Thunar, accept its private move notification
+only for the tracked source device and inode after the original has gone.
+Copies leave shortcuts unchanged. Never search the disk for similar names.
+For moves missed while Launcher was stopped or copies made by other tools,
+use **More → Edit… → Locate…** to choose the executable again. Validate on
+Save. Cancelling the picker or editor preserves the saved path.
 
 ## Launcher Search
 
@@ -249,6 +265,7 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 ## 6. Automated Acceptance Contract
 
 * Verify overrides and explicit saves, resets, blank names, protected desktop files, unmodified launch arguments and pin refresh. Check Add and Cancel, duplicate and non-executable paths, and removing a shortcut without deleting its target.
+* Exercise Properties with changing permissions and a native executable. Test renames, folder moves, reuse of the old name, copies and moves between filesystems, immediate activation and a daemon restart. Check Trash, restoration and manual location recovery.
 * Run `scripts/tests/test-thunar-add-to-launcher.py` and `scripts/run-isolated-session.py -- python3 scripts/tests/test_sfwbar_launcher_drop.py /usr/bin/sfwbar` against the updated packages. Check hover, early leave, quick drop and invalid files. In isolated Wayfire drag an executable from Thunar via Start into the open launcher. Verify only Add saves the exact path and no program runs.
 
 * Check shortcut rebinding, conflicts, URL escaping, on-demand files, ranking, math, time and language aliases in a private home. Verify the CLI makes no network request.

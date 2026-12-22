@@ -9,6 +9,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from test_sfwbar_launcher_drop import START_BAR
@@ -24,10 +25,16 @@ def main():
     args = parser.parse_args()
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/"))
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
-        return subprocess.call([
+        # The daemon can lose its bus name after the last assertion, when
+        # dbus-run-session exits. Include shutdown in the regression check.
+        result = subprocess.run([
             ROOT / "scripts/run-isolated-session.py", "--", "env", "LC_ALL=C.UTF-8",
             "timeout", "45", sys.executable, *sys.argv,
-        ])
+        ], stderr=subprocess.PIPE)
+        sys.stderr.buffer.write(result.stderr)
+        if b"panicked at" in result.stderr:
+            raise RuntimeError("Launcher panicked during the isolated session")
+        return result.returncode
 
     ui = runpy.run_path(str(ROOT / "scripts/tests/test-thunar-clipboard-image-paste.py"))
     desktop = ui["start_session"]()
@@ -44,14 +51,15 @@ def main():
     bar.write_text(START_BAR)
     ui["launch"](args.sfwbar.resolve(), "-f", bar, GIO_USE_VFS="local",
                  LD_LIBRARY_PATH=str(args.sfwbar.resolve().parent.parent / "lib/sfwbar"))
-    ui["launch"](launcher / "kanso-launcher-daemon", NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
+    daemon = ui["launch"](launcher / "kanso-launcher-daemon", NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
     wait_for("launcher", (runtime / "kanso-launcher.sock").is_socket)
     folder = Path.home() / "Programs"
     folder.mkdir()
     (folder / "Folder").mkdir()
     shutil.copy("/usr/bin/true", folder / "Binary")
     executable = folder / "L'été $1 (日)"
-    executable.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\n(Path.home() / 'ran').touch()\n")
+    executable.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\n"
+                          "(Path.home() / 'ran').write_text(__file__)\n")
     executable.chmod(0o755)
     (folder / "Not executable").write_bytes(executable.read_bytes())
     shortcut = folder / "Existing.desktop"
@@ -68,11 +76,11 @@ def main():
         assert not config.exists() and not (Path.home() / "ran").exists()
         return prompt
 
-    def cancel():
+    def cancel(parent=window):
         ui["press"]("KEY_ESC")
         wait_for("cancel", lambda: "Add to Launcher" not in ui["views"]())
         assert not config.exists()
-        ui["focus_thunar"](window)
+        ui["focus_thunar"](parent)
 
     def action(filename):
         menu = ui["selection_menu"](window, filename)
@@ -94,6 +102,34 @@ def main():
     review()
     cancel()
     print("PASS Send To only offers eligible files and Cancel leaves no shortcut")
+
+    def properties(name):
+        menu = ui["selection_menu"](window, name)
+        assert atspi.Action.do_action(find(menu, "Properties...", atspi.Role.MENU_ITEM), 0)
+        return wait_for("Properties", lambda: ui["find_error_dialog"](desktop))
+
+    def add_button(dialog):
+        button = find(dialog, "Add to Launcher…", atspi.Role.PUSH_BUTTON)
+        if button and button.get_state_set().contains(atspi.StateType.SHOWING):
+            return button
+        return None
+
+    for name in ("Folder", "Not executable", shortcut.name, "Other.DESKTOP"):
+        dialog = properties(name)
+        assert add_button(dialog) is None, name
+        ui["dismiss_dialog"](desktop, dialog)
+    dialog = properties(executable.name)
+    wait_for("Properties shortcut", lambda: add_button(dialog))
+    executable.chmod(0o644)
+    wait_for("permission revoked", lambda: not add_button(dialog))
+    executable.chmod(0o755)
+    button = wait_for("permission restored", lambda: add_button(dialog))
+    assert atspi.Action.do_action(button, 0)
+    review()
+    cancel(dialog)
+    ui["dismiss_dialog"](desktop, dialog)
+    ui["focus_thunar"](window)
+    print("PASS Properties follows execute permission and opens the same review")
 
     def geometry(app_id):
         return next((v["geometry"] for v in ui["wayfire"]("window-rules/list-views")
@@ -131,10 +167,79 @@ def main():
     assert [item["path"] for item in shortcuts.values()] == [str(executable)]
     assert executable.exists() and not (Path.home() / "ran").exists()
     print("PASS direct and hover drops require confirmation and preserve the exact executable")
-    subprocess.run([launcher / "kanso-launcher", "launch", "--", next(iter(shortcuts))],
-                   check=True, timeout=5)
-    wait_for("explicit launch", (Path.home() / "ran").exists)
+    shortcut_id = next(iter(shortcuts))
+
+    def saved_path():
+        saved = json.loads(config.read_text())["shortcuts"]
+        assert list(saved) == [shortcut_id]
+        return Path(saved[shortcut_id]["path"])
+
+    def activate(path):
+        subprocess.run([launcher / "kanso-launcher", "launch", "--", shortcut_id],
+                       check=True, timeout=5)
+        ran = Path.home() / "ran"
+        wait_for("explicit launch", lambda: ran.exists() and ran.read_text() == str(path))
+
+    activate(executable)
     print("PASS only explicit activation runs the saved program")
+    elsewhere = Path.home() / "Elsewhere"
+    elsewhere.mkdir()
+    moved = executable.rename(elsewhere / "New 'name' $HOME %U")
+    shutil.copy("/usr/bin/false", executable)
+    wait_for("move and rename", lambda: saved_path() == moved)
+    activate(moved)
+    folder = elsewhere.rename(Path.home() / "Moved folder")
+    moved = folder / moved.name
+    wait_for("parent rename", lambda: saved_path() == moved)
+    moved = moved.rename(folder / "Immediate")
+    activate(moved)
+    wait_for("rapid launch after rename", lambda: saved_path() == moved)
+    print("PASS same shortcut tracks moves, replaced names and parent renames")
+
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def transfer(method, src, dst):
+        bus.call_sync("org.xfce.Thunar", "/org/xfce/FileManager", "org.xfce.FileManager",
+                      method, GLib.Variant("(sassss)", (str(src.parent), [src.as_uri()], dst.as_uri(), "", "")),
+                      None, Gio.DBusCallFlags.NONE, 5000, None)
+        wait_for(method, (dst / src.name).is_file)
+
+    # Kanso mounts /tmp as tmpfs and /var/tmp on the root filesystem.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+        dest = Path(tmp)
+        copy_dir = dest / "Copy"
+        copy_dir.mkdir()
+        transfer("CopyInto", moved, copy_dir)
+        assert saved_path() == moved
+        transfer("MoveInto", moved, dest)
+        wait_for("move to another volume", lambda: saved_path() == dest / moved.name)
+        assert not moved.exists()
+        transfer("MoveInto", dest / moved.name, moved.parent)
+        wait_for("move back", lambda: saved_path() == moved)
+        print("PASS Thunar copies leave the shortcut alone and moves update it",
+              "across filesystems" if dest.stat().st_dev != moved.stat().st_dev else "on one filesystem")
+
+    ui["stop_proc"](daemon)
+    ui["launch"](launcher / "kanso-launcher-daemon", NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
+    wait_for("restarted launcher", lambda: json.loads(subprocess.check_output(
+        [launcher / "kanso-launcher", "status", "--json"], timeout=3
+    ))["running"])
+    (Path.home() / "ran").unlink()
+    activate(moved)
+    print("PASS the new location survives launcher restart")
+
+    ui["focus_thunar"](window)
+    dialog = properties("Binary")
+    assert atspi.Action.do_action(wait_for("binary action", lambda: add_button(dialog)), 0)
+    prompt = wait_for("review binary", lambda: find(desktop, "Add to Launcher", atspi.Role.FRAME))
+    binary = Path.home() / "Programs/Binary"
+    assert find(prompt, str(binary), atspi.Role.LABEL)
+    assert atspi.Action.do_action(find(prompt, "Add", atspi.Role.PUSH_BUTTON), 0)
+    wait_for("binary shortcut", lambda: len(json.loads(config.read_text())["shortcuts"]) == 2)
+    assert {Path(s["path"]) for s in json.loads(config.read_text())["shortcuts"].values()} == {binary, moved}
+    assert binary.read_bytes() == Path("/usr/bin/true").read_bytes()
+    print("PASS Properties adds a native binary alongside the moved shortcut")
     return 0
 
 

@@ -1,5 +1,6 @@
 mod editor;
 mod search;
+mod shortcuts;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRUDE_OPEN_MS};
 use crate::launch::{cancel_pending_focus, launch_item, restart_item, spawn_detached, spawn_item};
 use crate::layer_shell::{self, Edge, KeyboardMode};
@@ -51,6 +52,7 @@ use kanso_launcher_core::power::{
     default_power_actions, resolve_power_command, settings_command, PowerActionDescriptor,
 };
 use kanso_launcher_core::provider::LauncherIndex;
+use kanso_launcher_core::relocation::ShortcutTracker;
 use kanso_launcher_core::taskbar::{
     load_taskbar_hints, resolve_anchor_geometry, AnchorGeometry, ExtrudedSurfaceState, SurfaceRect,
 };
@@ -116,6 +118,9 @@ struct LauncherDaemon {
     last_output: Option<String>,
     icon_cache: IconCache,
     style_state: AppliedStyleState,
+    shortcut_listeners: Option<shortcuts::ShortcutListeners>,
+    shortcut_tracker: ShortcutTracker,
+    shortcut_monitors: BTreeMap<PathBuf, FileMonitor>,
     monitors: Vec<FileMonitor>,
     monitored_dirs: HashSet<PathBuf>,
     refresh_debounce_source: Option<glib::SourceId>,
@@ -491,6 +496,9 @@ impl LauncherDaemon {
             last_output: None,
             icon_cache,
             style_state,
+            shortcut_listeners: None,
+            shortcut_tracker: ShortcutTracker::default(),
+            shortcut_monitors: BTreeMap::new(),
             monitors: Vec::new(),
             monitored_dirs: HashSet::new(),
             refresh_debounce_source: None,
@@ -550,6 +558,7 @@ impl LauncherDaemon {
         Self::connect_signals(&daemon);
         daemon.borrow().connect_executable_drop();
         Self::attach_missing_monitors(&daemon);
+        daemon.borrow_mut().refresh_shortcuts();
 
         {
             let mut state = daemon.borrow_mut();
@@ -2314,8 +2323,10 @@ impl LauncherDaemon {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     state.close_popup_menus();
                     state.hide(false);
+                    if let Ok(current) = state.current_app(&item_clone) {
+                        restart_item(current.clone());
+                    }
                 }
-                restart_item(item_clone.clone());
             });
         }
 
@@ -2427,8 +2438,10 @@ impl LauncherDaemon {
                 if let Ok(mut state) = daemon_ref.try_borrow_mut() {
                     state.close_popup_menus();
                     state.hide(false);
+                    if let Ok(current) = state.current_app(&item_clone) {
+                        restart_item(current.clone());
+                    }
                 }
-                restart_item(item_clone.clone());
             });
         }
 
@@ -4187,6 +4200,7 @@ impl LauncherDaemon {
                     self.publish_extruded_state(true);
                 }
             }
+            config_requires_reindex |= self.refresh_shortcuts();
         }
 
         if check_style || anchor_css_changed {
@@ -5103,12 +5117,17 @@ impl LauncherDaemon {
                 message = self.review_executable(path).err();
             }
             IpcRequest::Launch { desktop_id, action } => {
-                let item = self.index.items.iter().find(|item| item.id == desktop_id);
-                let result = item.and_then(|item| match action {
+                let item = self
+                    .index
+                    .items
+                    .iter()
+                    .find(|item| item.id == desktop_id)
+                    .cloned();
+                let result = item.as_ref().and_then(|item| match action {
                     Some(action) => {
                         resolve_desktop_action(item, &action).map(|app| spawn_item(&app))
                     }
-                    None => Some(launch_item(item)),
+                    None => Some(self.current_app(item).and_then(launch_item)),
                 });
                 if matches!(result, Some(Ok(()))) && self.search.engine.config.history {
                     self.search.engine.usage.record(&self.paths, &desktop_id);
@@ -5125,6 +5144,7 @@ impl LauncherDaemon {
             }
             IpcRequest::Status => {}
             IpcRequest::Quit => {
+                self.apply_disk_sync(true, false, false, false, false);
                 self.hide_immediately();
                 should_quit = true;
             }
@@ -5165,6 +5185,7 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
     let daemon = LauncherDaemon::new(paths);
+    daemon.borrow().listen_for_shortcut_moves();
 
     if show_on_start {
         daemon.borrow_mut().show(None, None, None);

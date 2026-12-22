@@ -330,7 +330,7 @@ impl LauncherDaemon {
             self.hide(false);
         }
         let result = if item.kind == ItemKind::Application {
-            let result = launch_item(item);
+            let result = self.current_app(item).and_then(launch_item);
             if result.is_ok() && self.search.engine.config.history {
                 self.search.engine.usage.record(&self.paths, &item.id);
             }

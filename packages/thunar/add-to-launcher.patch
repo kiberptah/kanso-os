@@ -1,19 +1,20 @@
 --- a/thunar/thunar-action-manager.c
 +++ b/thunar/thunar-action-manager.c
-@@ -2233,6 +2233,51 @@
+@@ -2233,6 +2233,61 @@
 
 
 
 +/* Match the launcher's shortcut format. Use cached permissions rather than
 + * Thunar's double-click policy, which also considers MIME type and scripts. */
-+static const gchar *
++const gchar *
 +thunar_action_manager_launcher_path (ThunarFile *file)
 +{
 +  GFileInfo   *info = thunar_file_get_info (file);
 +  const gchar *path;
 +  const gchar *extension;
 +
-+  if (!thunar_file_is_local (file) || !thunar_file_is_regular (file)
++  if (kanso_chooser_mode || thunar_file_is_trashed (file)
++      || !thunar_file_is_local (file) || !thunar_file_is_regular (file)
 +      || info == NULL || !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE))
 +    return NULL;
 +
@@ -32,19 +33,28 @@
 +
 +
 +
-+static void
-+thunar_action_manager_add_to_launcher (ThunarActionManager *action_mgr,
-+                                       GObject             *item)
++void
++thunar_action_manager_review_executable (GtkWidget   *parent,
++                                         const gchar *path)
 +{
-+  gchar  *argv[] = { "kanso-launcher", "--add-executable", g_object_get_data (item, "kanso-executable"), NULL };
++  gchar  *argv[] = { "kanso-launcher", "--add-executable", (gchar *) path, NULL };
 +  GError *error = NULL;
 +
 +  /* The launcher rechecks the path and asks for confirmation before adding it. */
 +  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error))
 +    {
-+      thunar_dialogs_show_error (action_mgr->widget, error, _("Failed to open Kanso Launcher"));
++      thunar_dialogs_show_error (parent, error, _("Failed to open Kanso Launcher"));
 +      g_error_free (error);
 +    }
++}
++
++
++
++static void
++thunar_action_manager_add_to_launcher (ThunarActionManager *action_mgr,
++                                       GObject             *item)
++{
++  thunar_action_manager_review_executable (action_mgr->widget, g_object_get_data (item, "kanso-executable"));
 +}
 +
 +
@@ -52,12 +62,13 @@
  static GtkWidget *
  thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr)
  {
-@@ -2291,6 +2336,21 @@
+@@ -2290,6 +2345,21 @@
+                                    "Create links to the selected files on the desktop", action_mgr->n_files_to_process);
            item = xfce_gtk_image_menu_item_new_from_icon_name (label_text, tooltip_text, action_entry->accel_path, action_entry->callback,
                                                                G_OBJECT (action_mgr), action_entry->menu_item_icon_name, GTK_MENU_SHELL (submenu));
-         }
++        }
 +
-+      if (!kanso_chooser_mode && action_mgr->n_files_to_process == 1)
++      if (action_mgr->n_files_to_process == 1)
 +        {
 +          const gchar *path = thunar_action_manager_launcher_path (action_mgr->files_to_process->data);
 +
@@ -70,7 +81,160 @@
 +              /* Keep the original selection even if a directory refresh changes it. */
 +              g_object_set_data_full (G_OBJECT (item), "kanso-executable", g_strdup (path), g_free);
 +            }
-+        }
+         }
      }
 
-   item = gtk_separator_menu_item_new ();
+--- a/thunar/thunar-action-manager.h
++++ b/thunar/thunar-action-manager.h
+@@ -93,6 +93,11 @@
+
+ GType
+ thunar_action_manager_get_type (void);
++const gchar *
++thunar_action_manager_launcher_path (ThunarFile *file);
++void
++thunar_action_manager_review_executable (GtkWidget   *parent,
++                                         const gchar *path);
+ void
+ thunar_action_manager_activate_selected_files (ThunarActionManager                *action_mgr,
+                                                ThunarActionManagerFolderOpenAction action,
+--- a/thunar/thunar-properties-dialog.c
++++ b/thunar/thunar-properties-dialog.c
+@@ -32,6 +32,7 @@
+ #endif
+
+ #include "thunar/thunar-abstract-dialog.h"
++#include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-chooser-button.h"
+ #include "thunar/thunar-dialogs.h"
+@@ -176,6 +177,7 @@
+   GtkWidget *kind_ebox;
+   GtkWidget *kind_label;
+   GtkWidget *openwith_chooser;
++  GtkWidget *launcher_button;
+   GtkWidget *link_label;
+   GtkWidget *link_label_text;
+   GtkWidget *location_label;
+@@ -326,6 +328,29 @@
+
+
+
++static const gchar *
++thunar_properties_dialog_launcher_path (ThunarPropertiesDialog *dialog)
++{
++  if (dialog->files == NULL || dialog->files->next != NULL)
++    return NULL;
++
++  return thunar_action_manager_launcher_path (dialog->files->data);
++}
++
++
++
++static void
++thunar_properties_dialog_add_to_launcher (ThunarPropertiesDialog *dialog)
++{
++  /* The name and permissions can change while Properties is open. */
++  const gchar *path = thunar_properties_dialog_launcher_path (dialog);
++
++  if (path != NULL)
++    thunar_action_manager_review_executable (GTK_WIDGET (dialog), path);
++}
++
++
++
+ static void
+ thunar_properties_dialog_constructed (GObject *object)
+ {
+@@ -481,6 +506,16 @@
+   gtk_widget_set_hexpand (dialog->openwith_chooser, TRUE);
+   gtk_grid_attach (GTK_GRID (grid), dialog->openwith_chooser, 1, row, 1, 1);
+   gtk_widget_show (dialog->openwith_chooser);
++
++  ++row;
++
++  dialog->launcher_button = gtk_button_new_with_mnemonic (_("Add to _Launcher…"));
++  gtk_widget_set_halign (dialog->launcher_button, GTK_ALIGN_START);
++  gtk_widget_set_no_show_all (dialog->launcher_button, TRUE);
++  gtk_widget_set_tooltip_text (dialog->launcher_button, _("Review a shortcut to this executable in Kanso Launcher"));
++  g_signal_connect_swapped (dialog->launcher_button, "clicked",
++                            G_CALLBACK (thunar_properties_dialog_add_to_launcher), dialog);
++  gtk_grid_attach (GTK_GRID (grid), dialog->launcher_button, 1, row, 1, 1);
+
+   ++row;
+
+@@ -1808,6 +1843,8 @@
+   _thunar_return_if_fail (THUNAR_IS_PROPERTIES_DIALOG (dialog));
+   _thunar_return_if_fail (dialog->files != NULL);
+
++  gtk_widget_set_visible (dialog->launcher_button, thunar_properties_dialog_launcher_path (dialog) != NULL);
++
+   if (dialog->files->next == NULL)
+     {
+       /* show single file name box */
+--- a/thunar/thunar-transfer-job.c
++++ b/thunar/thunar-transfer-job.c
+@@ -799,6 +799,43 @@
+
+
+
++/* A move across filesystems creates a new inode. Report the actual result
++ * only after successful source removal. Unicast keeps paths off the public
++ * session bus and never starts Launcher or waits for a reply. */
++static void
++thunar_transfer_job_notify_launcher (GFile     *source,
++                                     GFile     *target,
++                                     GFileInfo *info)
++{
++  const gchar     *from;
++  const gchar     *to;
++  GDBusConnection *bus;
++
++  if (g_file_info_get_file_type (info) != G_FILE_TYPE_REGULAR
++      || !(g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_UNIX_MODE) & 0111)
++      || !g_file_is_native (source) || !g_file_is_native (target))
++    return;
++
++  from = g_file_peek_path (source);
++  to = g_file_peek_path (target);
++  if (from == NULL || to == NULL || !g_utf8_validate (from, -1, NULL) || !g_utf8_validate (to, -1, NULL))
++    return;
++
++  bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, NULL);
++  if (bus != NULL)
++    {
++      g_dbus_connection_emit_signal (bus, "org.kanso.Launcher", "/org/xfce/FileManager",
++                                     "org.kanso.Thunar", "ExecutableMoved",
++                                     g_variant_new ("(ssut)", from, to,
++                                                    g_file_info_get_attribute_uint32 (info, G_FILE_ATTRIBUTE_UNIX_DEVICE),
++                                                    g_file_info_get_attribute_uint64 (info, G_FILE_ATTRIBUTE_UNIX_INODE)),
++                                     NULL);
++      g_object_unref (bus);
++    }
++}
++
++
++
+ static void
+ thunar_transfer_job_copy_node (ThunarTransferJob  *job,
+                                ThunarJobOperation *operation,
+@@ -880,7 +917,9 @@
+     {
+       /* query file info */
+       info = g_file_query_info (node->source_file,
+-                                G_FILE_ATTRIBUTE_STANDARD_COPY_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
++                                G_FILE_ATTRIBUTE_STANDARD_COPY_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME ","
++                                G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_UNIX_MODE ","
++                                G_FILE_ATTRIBUTE_UNIX_DEVICE "," G_FILE_ATTRIBUTE_UNIX_INODE,
+                                 G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+                                 exo_job_get_cancellable (EXO_JOB (job)),
+                                 &err);
+@@ -1005,6 +1044,8 @@
+                                      exo_job_get_cancellable (EXO_JOB (job)),
+                                      &err))
+                     {
++                      thunar_transfer_job_notify_launcher (node->source_file, real_target_file, info);
++
+                       /* notify the thumbnail cache of the delete operation */
+                       thunar_thumbnail_cache_delete_file (thumbnail_cache,
+                                                           node->source_file);

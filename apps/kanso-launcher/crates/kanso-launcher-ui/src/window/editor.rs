@@ -5,7 +5,7 @@ use super::*;
 use gtk::gdk::DragAction;
 use gtk::{DestDefaults, Entry, TargetEntry, TargetFlags};
 use kanso_launcher_core::desktop_edit::check_editable;
-use kanso_launcher_core::entries::{validate_executable, Details, Source};
+use kanso_launcher_core::entries::{check_new_executable, validate_executable, Details, Source};
 use kanso_launcher_core::sources::local_path;
 use std::path::Path;
 
@@ -51,13 +51,10 @@ impl LauncherDaemon {
     }
 
     pub(super) fn review_executable(&mut self, path: PathBuf) -> Result<(), String> {
-        validate_executable(&path)?;
-        if self.config.shortcuts.values().any(|s| s.path == path) {
-            crate::launch::notify_failure(
-                "Add to Launcher",
-                "This file already has a launcher shortcut.",
-            );
-            return Err("This file already has a launcher shortcut.".into());
+        self.apply_disk_sync(true, false, false, false, false);
+        if let Err(reason) = check_new_executable(&self.config, &path) {
+            crate::launch::notify_failure("Add to Launcher", reason);
+            return Err(reason.into());
         }
         let source = Source::Add(path);
         let details = source.defaults(&self.index)?;
@@ -148,8 +145,26 @@ impl LauncherDaemon {
         heading.add(&scope);
         header.pack_start(&heading, true, true, 0);
         body.add(&header);
-        if let Source::Shortcut { path, .. } | Source::Add(path) = &source {
-            body.add(&file_label(path));
+        let source = Rc::new(RefCell::new(source));
+        match &*source.borrow() {
+            Source::Shortcut { path, .. } if !remove => {
+                let row = ui::row();
+                let location = file_label(path);
+                let locate = ui::button("Locate…", Action::Secondary);
+                locate.set_tooltip_text(Some("Choose the executable’s new location"));
+                row.pack_start(&location, true, true, 0);
+                row.add(&locate);
+                body.add(&row);
+                let parent = window.downgrade();
+                let source = source.clone();
+                locate.connect_clicked(move |_| {
+                    if let Some(parent) = parent.upgrade() {
+                        choose_executable(&parent, &source, &location);
+                    }
+                });
+            }
+            Source::Shortcut { path, .. } | Source::Add(path) => body.add(&file_label(path)),
+            Source::Desktop { .. } => {}
         }
 
         let confirm = ui::button(
@@ -190,7 +205,7 @@ impl LauncherDaemon {
             icon_row.add(&choose);
             body.add(&icon_row);
 
-            if let Source::Desktop { path, .. } = &source {
+            if let Source::Desktop { path, .. } = &*source.borrow() {
                 body.add(&advanced_options(path, &file_switch, &scope));
                 let reset = ui::button("Reset", Action::Quiet);
                 reset.set_tooltip_text(Some("Use the current desktop file’s details"));
@@ -252,6 +267,7 @@ impl LauncherDaemon {
             let Some(daemon) = weak.upgrade() else { return };
             let mut state = daemon.borrow_mut();
             state.sync_from_disk(false);
+            let source = source.borrow();
             let result = if remove {
                 source.remove(&state.paths, &state.config)
             } else {
@@ -314,6 +330,29 @@ fn advanced_options(path: &Path, file_switch: &gtk::Switch, scope: &Label) -> gt
         });
     });
     ui::settings::disclosure("Advanced", &advanced)
+}
+
+fn choose_executable(
+    parent: &Window,
+    source: &Rc<RefCell<Source>>,
+    location: &Label,
+) -> ui::file_picker::Picker {
+    let picker = ui::file_picker::open(parent, "Locate executable", "_Choose");
+    if let Source::Shortcut { path, .. } = &*source.borrow() {
+        ui::file_picker::select_file(&picker, path);
+    }
+    let source = source.clone();
+    let location = location.clone();
+    ui::file_picker::present(&picker, move |paths| {
+        if let (Some(selected), Source::Shortcut { path, .. }) =
+            (paths.first(), &mut *source.borrow_mut())
+        {
+            path.clone_from(selected);
+            location.set_text(&path.to_string_lossy());
+            location.set_tooltip_text(Some(&path.to_string_lossy()));
+        }
+    });
+    picker
 }
 
 fn file_label(path: &Path) -> Label {
@@ -414,21 +453,21 @@ mod tests {
         }
     }
 
+    #[track_caller]
+    fn wait_until(ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "icon chooser did not update");
+            flush();
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn icon_chooser_starts_at_the_current_image() {
         use glib::translate::IntoGlib;
         use gtk::ResponseType;
-
-        #[track_caller]
-        fn wait_until(ready: impl Fn() -> bool) {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready() {
-                assert!(Instant::now() < deadline, "icon chooser did not update");
-                flush();
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
 
         ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
@@ -474,6 +513,71 @@ mod tests {
             flush();
             assert_eq!(entry.text(), expected.to_str().unwrap());
         }
+        parent.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn locate_missing_executable_preserves_shortcut_and_requires_save() {
+        use glib::translate::IntoGlib;
+        use gtk::ResponseType;
+
+        ui::foundation::assert_isolated_session();
+        gtk::init().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let paths = KansoLauncherPaths::new(Some(home.path().into()));
+        let old = home.path().join("Old");
+        let new = home.path().join("Moved");
+        fs::copy("/usr/bin/true", &new).unwrap();
+        let cfg = serde_json::from_value(serde_json::json!({"shortcuts": {
+            "executable:1": {"path": old, "added_epoch_secs": 15}
+        }}))
+        .unwrap();
+        save_launcher_config(&paths, &cfg).unwrap();
+        let index = LauncherIndex::from_apps(vec![], &cfg);
+        let source = Rc::new(RefCell::new(
+            Source::existing(&index.items[0], &cfg).unwrap(),
+        ));
+        let parent = Window::new(WindowType::Toplevel);
+        let location = file_label(&old);
+        parent.add(&location);
+        parent.show_all();
+        for (response, expected) in [(ResponseType::Cancel, &old), (ResponseType::Accept, &new)] {
+            let picker = choose_executable(&parent, &source, &location);
+            wait_until(|| picker.current_folder().as_deref() == Some(home.path()));
+            picker.set_filename(&new);
+            wait_until(|| picker.filename().as_ref() == Some(&new));
+            picker.emit_by_name::<()>("response", &[&response.into_glib()]);
+            flush();
+            assert_eq!(location.text(), expected.to_str().unwrap());
+            assert_eq!(
+                load_launcher_config(&paths).shortcuts["executable:1"].path,
+                old
+            );
+        }
+        let save = || {
+            source.borrow().save(
+                &paths,
+                &cfg,
+                &index,
+                &Details {
+                    name: "Keep name".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+        };
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(save().is_err());
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
+        save().unwrap();
+        let updated = load_launcher_config(&paths);
+        assert_eq!(updated.shortcuts.len(), 1);
+        assert_eq!(updated.shortcuts["executable:1"].path, new);
+        assert_eq!(
+            LauncherIndex::from_apps(vec![], &updated).items[0].title,
+            "Keep name"
+        );
         parent.close();
     }
 

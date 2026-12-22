@@ -1,0 +1,1 @@
+Add an executable from Thunar’s **Properties → General** or drag it onto Start. Launcher follows renames, folder moves and moves between drives in Thunar. Use **More → Edit… → Locate…** to reconnect a missing executable without losing its pin or custom details.

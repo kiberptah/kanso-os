@@ -14,16 +14,25 @@ binary. Check command names and geometry, empty clipboard state, image paste
 into a folder, and ordinary background paste. In an isolated session verify
 pointer and keyboard access, tooltip labels, Trash recovery, and Save Here.
 
-Offer **Send To → Add to Launcher…** for one local regular file with execute
+Offer **Properties → General → Add to Launcher…** and **Send To → Add
+to Launcher…** for one local regular file with execute
 permission and a UTF-8 path free of control characters. Omit it for desktop
 entries, folders, multiple selections, Trash and file choosers.
+Update the Properties button when the filename or permissions change.
 Pass the absolute path as one argument to
 `kanso-launcher --add-executable`. The launcher asks for confirmation.
 Thunar leaves the file in place and never runs it through this action.
 
+When a move requires copying a local executable to another filesystem,
+send `org.kanso.Thunar.ExecutableMoved` privately to `org.kanso.Launcher`
+after successful source removal. Include the original path, actual
+destination, source device and inode. Never broadcast paths, start the
+launcher, or report ordinary copies, skipped files or failed removals.
+
 Run `scripts/tests/test-thunar-add-to-launcher.py [path-to-thunar]` to check
-menu eligibility, cancellation, direct and hover drops, and explicit launch
-of a filename containing spaces, punctuation and non-ASCII characters. Use
+Properties and menu eligibility, cancellation, direct and hover drops,
+copy and move behavior and explicit launch of a filename containing
+spaces, punctuation and non-ASCII characters. Use
 `--launcher-dir` and `--sfwbar` to test staged packages before installation.
 
 ## Scope

@@ -14,6 +14,7 @@ pub mod pinned;
 pub mod popup;
 pub mod power;
 pub mod provider;
+pub mod relocation;
 pub mod restart;
 pub mod search;
 pub mod sources;
