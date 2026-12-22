@@ -5930,7 +5930,15 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         };
 
         LauncherDaemon::show_app_row_context_menu(&daemon, &source, 16.0, 16.0, item.clone());
-        let app_children = daemon.borrow().context_menu.children();
+        flush();
+        // GTK must allocate space outside the menu for the decoration's shadow.
+        let menu = daemon.borrow().context_menu.clone();
+        let popup = menu.toplevel().unwrap();
+        let frame = menu.allocation();
+        assert!(frame.x() > 0 && frame.y() > 0);
+        assert!(frame.x() + frame.width() < popup.allocated_width());
+        assert!(frame.y() + frame.height() < popup.allocated_height());
+        let app_children = menu.children();
         let app_labels: Vec<Option<String>> = app_children.iter().map(menu_label).collect();
         assert!(!app_labels
             .iter()

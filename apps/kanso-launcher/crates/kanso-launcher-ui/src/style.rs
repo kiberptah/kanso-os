@@ -17,6 +17,13 @@ window.menu decoration {
     box-shadow: none;
 }
 
+/* GTK reserves shadow margins on the popup decoration. A shadow on the
+   menu itself would be clipped to the command area. */
+window.popup decoration {
+    border-radius: 10px;
+    box-shadow: 0 3px 7px @kanso_shadow;
+}
+
 .kanso-search-bar {
     padding: 12px 12px;
     background-color: transparent;
