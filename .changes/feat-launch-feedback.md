@@ -1,0 +1,1 @@
+- Show a ring beside the pointer while apps start from Thunar, AppImages, Start or taskbar pins. Thunar also pulses the executable icon, shows a brief status message and reports early startup failures.

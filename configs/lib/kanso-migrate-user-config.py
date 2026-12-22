@@ -72,6 +72,7 @@ MIGRATION_GTK_LIVE_THEME = "gtk-live-theme-overlay"
 MIGRATION_BLUR_OPAQUE = "wayfire-blur-opaque-views"
 MIGRATION_DUAL_MODE_V2 = "dual-mode-material-v2"
 MIGRATION_FILE_CHOOSER = "thunar-file-chooser"
+MIGRATION_LAUNCH = "wayfire-launch-feedback"
 MIGRATION_FLYOUTS = "wayfire-taskbar-flyouts"
 MIGRATION_MEDIA_KEYS = "wayfire-media-keys"
 MIGRATION_THUNAR_TEMPLATES = "thunar-default-templates"
@@ -273,6 +274,30 @@ def migrate_wayfire_altf4(data: bytes) -> tuple[bytes, list[str]]:
                 changes.append(f"[core] close_top_view: {OLD_CLOSE_TOP_VIEW} -> {NEW_CLOSE_TOP_VIEW}")
 
     return ini.data(), changes
+
+
+def migrate_wayfire_launch_feedback(data: bytes) -> tuple[bytes, list[str]]:
+    """Wayfire and WCM can reorder and flatten the default plugin list."""
+    ini = _IniLines(data)
+    entry = ini.find("core", "plugins")
+    if entry is None:
+        return data, []
+    idx, match = entry
+    value = match.group("value")
+    end = idx
+    while value.endswith(b"\\") and end + 1 < len(ini.lines):
+        end += 1
+        value = value[:-1] + b" " + ini.lines[end].strip()
+    previous = (b"alpha animate autostart blur command expo ext-toplevel foreign-toplevel grid "
+                b"gtk-shell idle ipc ipc-rules move obs pixdecor place resize scale session-lock "
+                b"shortcuts-inhibit vswitch window-rules wm-actions xdg-activation")
+    if sorted(value.split()) != sorted(previous.split()):
+        return data, []
+    for line in range(idx, end + 1):
+        if b"ipc-rules" in ini.lines[line]:
+            ini.lines[line] = ini.lines[line].replace(b"ipc-rules", b"ipc-rules kanso-launch-feedback", 1)
+            break
+    return ini.data(), ["[core] enable launch feedback"]
 
 
 def migrate_wayfire_flyouts(data: bytes) -> tuple[bytes, list[str]]:
@@ -1142,6 +1167,7 @@ def run(wayfire_ini: Path, state_dir: Path, dry_run: bool, quiet: bool) -> int:
     run_thunar_colored_sidepane_migration(config_home, home_dir, state_dir, dry_run, quiet)
 
     for name, migrate in ((MIGRATION_MEDIA_KEYS, migrate_wayfire_media_keys),
+                          (MIGRATION_LAUNCH, migrate_wayfire_launch_feedback),
                           (MIGRATION_FLYOUTS, migrate_wayfire_flyouts)):
         marker = state_dir / f"{name}.done"
         if marker.exists() or not wayfire_ini.is_file():

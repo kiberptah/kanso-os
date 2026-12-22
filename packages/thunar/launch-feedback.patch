@@ -1,0 +1,277 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -981,6 +981,7 @@
+   /* create launch context */
+   context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
+   gdk_app_launch_context_set_screen (context, screen);
++  g_signal_connect (context, "launched", G_CALLBACK (thunar_file_app_launched), NULL);
+   gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
+   gdk_app_launch_context_set_icon (context, g_app_info_get_icon (app_info));
+
+--- a/thunar/thunar-file.c
++++ b/thunar/thunar-file.c
+@@ -50,6 +50,10 @@
+ #include <unistd.h>
+ #endif
+
++#include <gdk/gdkwayland.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include "thunar/thunar-window.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-chooser-dialog.h"
+ #include "thunar/thunar-dialogs.h"
+@@ -1599,6 +1603,75 @@
+
+
+
++/* Advisory only. Never wait on the compositor or transmit filenames. */
++static void
++thunar_launch_started (GPid pid)
++{
++  const gchar *display = g_getenv ("WAYLAND_DISPLAY");
++  struct sockaddr_un address = { .sun_family = AF_UNIX };
++  gint fd;
++
++  if (pid <= 1 || display == NULL || strchr (display, '/') != NULL
++      || g_snprintf (address.sun_path, sizeof (address.sun_path), "%s/kanso-launch-%s",
++                     g_get_user_runtime_dir (), display) >= (gint) sizeof (address.sun_path))
++    return;
++  fd = socket (AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++  if (fd >= 0)
++    {
++      sendto (fd, &pid, sizeof (pid), 0, (struct sockaddr *) &address, sizeof (address));
++      close (fd);
++    }
++}
++
++
++
++void
++thunar_file_app_launched (GAppLaunchContext *context,
++                          GAppInfo          *app,
++                          GVariant          *platform_data,
++                          gpointer           data)
++{
++  gint pid;
++
++  /* The AppImage handler reports the real child after the trust prompt. */
++  if (platform_data != NULL && g_strcmp0 (g_app_info_get_id (app), "kanso-appimage.desktop") != 0
++      && g_variant_lookup (platform_data, "pid", "i", &pid))
++    thunar_launch_started (pid);
++}
++
++
++
++typedef struct
++{
++  gint64 started;
++  gchar *label;
++} ThunarLaunch;
++
++
++
++static void
++thunar_launch_exited (GPid     pid,
++                      gint     status,
++                      gpointer data)
++{
++  ThunarLaunch *launch = data;
++  GApplication *app = g_application_get_default ();
++
++  if (status != 0 && g_get_monotonic_time () - launch->started < 3 * G_USEC_PER_SEC
++      && app != NULL && g_application_get_is_registered (app))
++    {
++      GNotification *notice = g_notification_new (launch->label);
++      g_notification_set_body (notice, _("The application exited with an error during startup."));
++      g_application_send_notification (app, NULL, notice);
++      g_object_unref (notice);
++    }
++  g_free (launch->label);
++  g_free (launch);
++  g_spawn_close_pid (pid);
++}
++
++
++
+ /**
+  * thunar_file_execute:
+  * @file              : a #ThunarFile instance.
+@@ -1825,10 +1898,28 @@
+           /* TODO: What is needed for AMD discrete GPUs ? */
+         }
+
+-      /* execute the command */
+-      result = xfce_spawn (thunar_util_parse_parent (parent, NULL),
+-                           directory, argv, envp, G_SPAWN_SEARCH_PATH,
+-                           snotify, stimestamp, icon_name, TRUE, error);
++      /* Keep X11 startup notification on X11. On Wayland retain the actual
++       * PID so short-lived handoffs and real failures can be distinguished. */
++      if (GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ()))
++        {
++          GPid pid;
++          result = g_spawn_async (directory, argv, envp, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
++                                  NULL, NULL, &pid, error);
++          if (result)
++            {
++              ThunarLaunch *launch = g_new0 (ThunarLaunch, 1);
++              launch->started = g_get_monotonic_time ();
++              launch->label = g_strdup (thunar_file_get_display_name (file));
++              g_child_watch_add (pid, thunar_launch_exited, launch);
++              thunar_launch_started (pid);
++              if (GTK_IS_WIDGET (parent))
++                thunar_window_launch_feedback (GTK_WIDGET (parent), file);
++            }
++        }
++      else
++        result = xfce_spawn (thunar_util_parse_parent (parent, NULL),
++                             directory, argv, envp, G_SPAWN_SEARCH_PATH,
++                             snotify, stimestamp, icon_name, TRUE, error);
+     }
+
+   /* clean up */
+@@ -1940,6 +2031,7 @@
+   /* create a launch context */
+   context = gdk_display_get_app_launch_context (gdk_screen_get_display (screen));
+   gdk_app_launch_context_set_screen (context, screen);
++  g_signal_connect (context, "launched", G_CALLBACK (thunar_file_app_launched), NULL);
+   gdk_app_launch_context_set_timestamp (context, gtk_get_current_event_time ());
+
+   /* otherwise try to execute the application */
+--- a/thunar/thunar-file.h
++++ b/thunar/thunar-file.h
+@@ -168,6 +168,12 @@
+ gboolean
+ thunar_file_check_loaded (ThunarFile *file);
+
++void
++thunar_file_app_launched (GAppLaunchContext *context,
++                          GAppInfo          *app,
++                          GVariant          *platform_data,
++                          gpointer           data);
++
+ gboolean
+ thunar_file_execute (ThunarFile  *file,
+                      GFile       *working_directory,
+--- a/thunar/thunar-icon-renderer.c
++++ b/thunar/thunar-icon-renderer.c
+@@ -652,9 +652,30 @@
+         }
+       g_object_unref (G_OBJECT (clipboard));
+
++      /* Fade the accent over the icon's own alpha mask, without reflow. */
++      const gint64 *start = g_object_get_data (G_OBJECT (icon_renderer->file), "kanso-launch-start");
++      const gdouble pulse = start != NULL ? 1.0 - (g_get_monotonic_time () - *start) / 480000.0 : 0;
++
+       /* render the invalid parts of the icon */
+       thunar_gdk_cairo_set_source_pixbuf (cr, icon, icon_area.x, icon_area.y, scale_factor);
+       cairo_paint_with_alpha (cr, alpha);
++      gboolean animate = FALSE;
++      if (pulse > 0)
++        g_object_get (gtk_widget_get_settings (widget), "gtk-enable-animations", &animate, NULL);
++      if (animate)
++        {
++          GdkRGBA accent;
++          GtkStyleContext *style = gtk_widget_get_style_context (widget);
++          cairo_pattern_t *mask = cairo_pattern_reference (cairo_get_source (cr));
++          if (!gtk_style_context_lookup_color (style, "kanso_accent", &accent))
++            gtk_style_context_get_color (style, gtk_style_context_get_state (style), &accent);
++          accent.alpha *= 0.75 * pulse * pulse;
++          cairo_save (cr);
++          gdk_cairo_set_source_rgba (cr, &accent);
++          cairo_mask (cr, mask);
++          cairo_restore (cr);
++          cairo_pattern_destroy (mask);
++        }
+
+       /* check if we should render an insensitive icon */
+       if (G_UNLIKELY (gtk_widget_get_state_flags (widget) == GTK_STATE_FLAG_INSENSITIVE || !gtk_cell_renderer_get_sensitive (renderer)))
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -1944,6 +1944,14 @@
+
+   _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), NULL);
+
++  /* A late selection job must not overwrite the launch acknowledgement. */
++  for (GList *lp = standard_view->priv->selected_files; lp != NULL; lp = lp->next)
++    {
++      const gint64 *start = g_object_get_data (G_OBJECT (lp->data), "kanso-launch-start");
++      if (start != NULL && g_get_monotonic_time () - *start < 1500000)
++        return g_strdup_printf (_("Starting %s…"), thunar_file_get_display_name (lp->data));
++    }
++
+   g_mutex_lock (&standard_view->priv->statusbar_text_mutex);
+   if (standard_view->priv->statusbar_text == 0)
+     text = g_strdup ("  ");
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -11957,6 +11957,57 @@
+
+
+
++static gboolean
++clear_launch_message (gpointer data)
++{
++  g_object_notify (G_OBJECT (data), "statusbar-text");
++  return G_SOURCE_REMOVE;
++}
++
++
++
++static gboolean
++pulse_launch_icon (GtkWidget     *widget,
++                   GdkFrameClock *clock,
++                   gpointer       data)
++{
++  ThunarFile *file = data;
++  const gint64 *start = g_object_get_data (G_OBJECT (file), "kanso-launch-start");
++
++  gtk_widget_queue_draw (widget);
++  return start != NULL && g_get_monotonic_time () - *start < 480000;
++}
++
++
++
++void
++thunar_window_launch_feedback (GtkWidget  *widget,
++                               ThunarFile *file)
++{
++  GtkWidget *top = gtk_widget_get_toplevel (widget);
++  GtkWidget *view;
++  gint64 *start;
++  gboolean animate;
++
++  if (!THUNAR_IS_WINDOW (top))
++    return;
++  view = THUNAR_WINDOW (top)->view;
++  if (!THUNAR_IS_STANDARD_VIEW (view))
++    return;
++
++  start = g_new (gint64, 1);
++  *start = g_get_monotonic_time ();
++  g_object_set_data_full (G_OBJECT (file), "kanso-launch-start", start, g_free);
++  g_object_notify (G_OBJECT (view), "statusbar-text");
++  g_timeout_add_full (G_PRIORITY_DEFAULT, 1500, clear_launch_message, g_object_ref (view), g_object_unref);
++
++  g_object_get (gtk_widget_get_settings (widget), "gtk-enable-animations", &animate, NULL);
++  if (animate)
++    gtk_widget_add_tick_callback (view, pulse_launch_icon, g_object_ref (file), g_object_unref);
++}
++
++
++
+ void
+ thunar_window_update_statusbar (ThunarWindow *window)
+ {
+--- a/thunar/thunar-window.h
++++ b/thunar/thunar-window.h
+@@ -189,6 +189,9 @@
+ void
+ thunar_window_setup_search_drop_target (GtkWidget *widget);
+ void
++thunar_window_launch_feedback (GtkWidget  *widget,
++                               ThunarFile *file);
++void
+ thunar_window_update_statusbar (ThunarWindow *window);
+ void
+ thunar_window_toolbar_toggle_item_visibility (ThunarWindow *window,

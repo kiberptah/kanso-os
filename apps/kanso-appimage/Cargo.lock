@@ -572,6 +572,7 @@ name = "kanso-appimage-core"
 version = "0.1.0"
 dependencies = [
  "kanso-files",
+ "kanso-launch-feedback",
  "libc",
  "serde",
  "sha2",
@@ -598,6 +599,10 @@ dependencies = [
  "gio",
  "rustix",
 ]
+
+[[package]]
+name = "kanso-launch-feedback"
+version = "0.1.0"
 
 [[package]]
 name = "kanso-ui"

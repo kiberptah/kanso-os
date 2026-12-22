@@ -79,6 +79,19 @@ class TestUserConfigMigration(unittest.TestCase):
         self.assertIn("close_top_view", proc.stdout)
         self.assertEqual(list(self.config.glob(".wayfire.ini.*")), [])
 
+    def test_launch_feedback_preserves_plugin_order_and_custom_lists(self) -> None:
+        migrate = _load_migrate_module().migrate_wayfire_launch_feedback
+        data = SKEL_WAYFIRE.read_bytes()
+        old = b"".join(line for line in data.splitlines(keepends=True) if b"kanso-launch-feedback" not in line)
+        updated, changes = migrate(old)
+        self.assertTrue(changes)
+        self.assertEqual(updated.replace(b" kanso-launch-feedback", b""), old)
+        self.assertEqual(migrate(updated), (updated, []))
+        flat = old.replace(b"\\\n", b" ")
+        self.assertIn(b"ipc-rules kanso-launch-feedback", migrate(flat)[0])
+        custom = old.replace(b"ipc-rules", b"ipc-rules custom")
+        self.assertEqual(migrate(custom), (custom, []))
+
     def test_flyout_motion_migrates_default_once_and_preserves_custom_filters(self) -> None:
         skel = SKEL_WAYFIRE.read_bytes()
         old = skel.replace(b' & !(app_id is "kanso-extruded-flyout")', b'')

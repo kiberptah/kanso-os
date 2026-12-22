@@ -134,3 +134,13 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * Toggle **More → Use XWayland** from the app list and pinned tile context menus, check that **Use XWayland** does not appear at the top level and that managed entries omit **More**, check the saved preference, then toggle it off. Verify that only the selected desktop ID receives the override, including new-window actions. In an isolated Wayfire session with a dual-backend tray client, check the header close button, Alt+F4, restore from the tray, relaunch and Quit while hidden.
 * Verify taskbar handoffs and ambiguous replies, early exit observation, missing executables, failed portal checks, exact sandbox identification, PID reuse, save prompts, and protected-process parity with `kanso-kill-app`.
 * Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, opens with All Apps (A–Z default, icon switcher to uncollapsed Categories) on the left and Pinned Apps (draggable grid/free-canvas with Big/Small tile sizing) on the right, launches apps detached, and toggles/dismisses cleanly.
+
+## Launch indicator
+
+After spawning, report the child to [launch feedback](../kanso-launch-feedback/SPEC.md).
+This includes taskbar IPC, pinned tiles, search, desktop actions and Restart.
+Focusing an existing window without a spawn must not start an indicator.
+Check a delayed window, early failure notification and successful handoff.
+Also forward GIO desktop launches with a valid PID from the session bus.
+Ignore AppImage prompts and malformed signals. Confirm that gio launch
+shows the indicator without restarting the application.

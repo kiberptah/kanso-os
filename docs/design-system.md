@@ -428,6 +428,16 @@ chromatic status colors.
   keyboard action for drag and drop, indicate valid and rejected targets
   and leave the data unchanged on cancellation or a drop outside.
 
+### Application startup feedback
+
+Show a small accent ring beside the pointer during desktop launches.
+Leave the normal cursor, focus and input available. Use the Wayfire
+[launch feedback plugin](../packages/kanso-launch-feedback/SPEC.md)
+with the desktop highlight color and a contrasting rim. Clear the ring
+when the corresponding window appears or the process exits. Stop waiting
+silently after ten seconds. Keep confirmations local to the launch surface
+and reserve notifications for failures.
+
 ## Studio index
 
 Run `kanso-studio --page ID --mode dark` and repeat in Light. Each page has

@@ -11,6 +11,7 @@ name = "kanso-launcher-daemon"
 path = "src/main.rs"
 
 [dependencies]
+kanso-launch-feedback = { path = "../../../kanso-launch-feedback" }
 kanso-ui = { path = "../../../kanso-ui" }
 kanso-ipc = { path = "../../../kanso-ipc" }
 kanso-wayfire-ipc = { path = "../../../kanso-wayfire-ipc" }

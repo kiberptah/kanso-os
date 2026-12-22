@@ -19,6 +19,50 @@ use std::time::{Duration, Instant};
 
 const STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
+/// GIO also starts desktop entries outside Start (e.g. media keys and
+/// taskbar fallbacks). Subscribe for the daemon lifetime, without reading
+/// the URIs or arguments. The AppImage prompt reports its own actual child.
+pub fn observe_desktop_launches() {
+    glib::MainContext::default().spawn_local(async {
+        let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+            return;
+        };
+        let _subscription = bus.signal_subscribe(
+            None,
+            Some("org.gtk.gio.DesktopAppInfo"),
+            Some("Launched"),
+            Some("/org/gtk/gio/DesktopAppInfo"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            |_, _, _, _, _, data| {
+                if let Some(pid) = desktop_launch_pid(data) {
+                    kanso_launch_feedback::started(pid);
+                }
+            },
+        );
+    });
+}
+
+fn desktop_launch_pid(data: &glib::Variant) -> Option<u32> {
+    if data.type_().as_str() != "(aysxasa{sv})" {
+        return None;
+    }
+    let desktop = data.child_value(0);
+    let bytes = desktop.fixed_array::<u8>().ok()?;
+    if bytes
+        .strip_suffix(&[0])
+        .unwrap_or(bytes)
+        .rsplit(|&b| b == b'/')
+        .next()
+        == Some(b"kanso-appimage.desktop")
+    {
+        return None;
+    }
+    u32::try_from(data.child_value(2).get::<i64>()?)
+        .ok()
+        .filter(|&pid| pid > 1)
+}
+
 pub fn spawn_item(item: &LauncherItem) -> Result<(), String> {
     match &item.action {
         LaunchAction::ExecCommand {
@@ -115,6 +159,7 @@ fn spawn_observed(
         );
         format!("failed to start {label}: {err}")
     })?;
+    kanso_launch_feedback::started(child.id());
     observe_child(child, move |status, elapsed| {
         if status.success() {
             return; // Normal exit includes a handoff to an existing instance.
@@ -317,6 +362,27 @@ fn parse_env_var(content: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gio_feedback_requires_a_child_and_skips_appimage_prompts() {
+        let launched = |path: &str, pid: i64| {
+            (
+                path.as_bytes(),
+                "",
+                pid,
+                Vec::<String>::new(),
+                HashMap::<String, glib::Variant>::new(),
+            )
+                .to_variant()
+        };
+        assert_eq!(desktop_launch_pid(&launched("app.desktop", 42)), Some(42));
+        assert_eq!(
+            desktop_launch_pid(&launched("/apps/kanso-appimage.desktop\0", 42)),
+            None
+        );
+        assert_eq!(desktop_launch_pid(&launched("app.desktop", -1)), None);
+        assert_eq!(desktop_launch_pid(&"bad".to_variant()), None);
+    }
 
     #[test]
     fn labels_strip_markup_controls_and_limit_length() {

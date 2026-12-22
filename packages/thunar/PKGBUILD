@@ -166,7 +166,7 @@
 #     window and split pane confirmations, with Cancel focused by default.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.68
+pkgrel=1.69
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -244,6 +244,7 @@ source=(
   'details-folder-icon.patch'
   'details-header-gutter.patch'
   'details-selection-frame.patch'
+  'launch-feedback.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -295,6 +296,7 @@ sha256sums=(
   '4826c2db5008ab25333164cd03a053b6ea975403f932bca8475742f615b85528'
   'd1f984130b22e12cb06328311b4803d4b53e096c4f8e2bb4b59cdb6719213a3d'
   '624e3b42dee81d849620a57d3d3a42a52602421ae81796536aeea6cb25b3087d'
+  '008aff4d803bdff6a3d9db67e67b8ba066db2dab9ba26104c9a705889ddb01ec'
 )
 
 prepare() {
@@ -339,6 +341,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-folder-icon.patch"
   patch -Np1 -i "${srcdir}/details-header-gutter.patch"
   patch -Np1 -i "${srcdir}/details-selection-frame.patch"
+  patch -Np1 -i "${srcdir}/launch-feedback.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

@@ -72,3 +72,9 @@ metadata, warnings and file-move checkbox. The uninstall dialog opens with
 Cancel focused and set as the default. Exercise `uninstall_defaults_to_cancel`
 in an isolated GTK session using a sample record. Closing the window must
 leave the removal unconfirmed.
+
+## Launch indicator
+
+Report the detached child to [launch feedback](../kanso-launch-feedback/SPEC.md)
+only after a successful spawn. Verify Run Once and integrated launches.
+Opening or cancelling a trust prompt alone must not report an AppImage start.

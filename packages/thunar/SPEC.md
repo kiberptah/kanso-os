@@ -293,3 +293,17 @@ window loses focus. Check the title and close icon against the accent on
 hover and press. The current breadcrumb keeps its neutral fill. Check
 Details, Icons and Compact, navigate to a bookmark, and verify that the
 same folder highlights appear in a normal Thunar window and the chooser.
+
+## Executable launch feedback
+
+On Wayland, after trust and execution checks succeed, briefly pulse the
+activated executable or desktop file icon using the accent and show
+“Starting <name>…” in the status bar. Skip the pulse with GTK animations
+disabled. Pass the spawned PID to Wayfire, including GIO launches that
+supply one. The AppImage handler reports its own child after confirmation.
+
+In an isolated session double-click a delayed executable, then try Enter
+on a desktop shortcut. Check one launch per activation, the status message,
+icon pulse and pointer ring. Verify that immediate spawn failures keep
+their native error, early nonzero exits notify once, and successful
+handoffs, cancelled prompts and timeouts stay quiet.

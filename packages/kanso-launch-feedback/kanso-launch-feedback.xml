@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<wayfire>
+    <plugin name="kanso-launch-feedback">
+        <_short>Launch feedback</_short>
+        <_long>Show a ring beside the pointer while desktop applications start.</_long>
+        <category>Utility</category>
+    </plugin>
+</wayfire>

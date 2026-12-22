@@ -315,7 +315,7 @@ def check_packages(res: LintResult, _strict: bool) -> None:
                     f"packages/wayfire/PKGBUILD: '{abi_pin}' must use a hyphen-free numeric version (e.g. 0.11.0.1)"
                 )
                 had_error = True
-            for plugin_pkg in ("pixdecor", "wayfire-plugins-extra"):
+            for plugin_pkg in ("pixdecor", "wayfire-plugins-extra", "kanso-launch-feedback"):
                 plugin_pb = pkg_dir / plugin_pkg / "PKGBUILD"
                 if not plugin_pb.is_file():
                     continue
@@ -343,7 +343,7 @@ def check_packages(res: LintResult, _strict: bool) -> None:
             res.error(
                 "packages/wayfire/PKGBUILD: Wayfire src/api/ patch fingerprint changed "
                 f"(recorded {m_api_hash.group(1)[:16]}..., actual {actual_api_hash[:16]}...); "
-                "bump provides=('wayfire-abi=...') across wayfire, pixdecor, and wayfire-plugins-extra "
+                "bump provides=('wayfire-abi=...') across wayfire, pixdecor, wayfire-plugins-extra and kanso-launch-feedback "
                 f"and update '# kanso-wayfire-api-sha256={actual_api_hash}'"
             )
             had_error = True

@@ -492,8 +492,10 @@ fn spawn_detached_raw(path: &Path, extra_args: &[String]) -> Result<(), String> 
         });
     }
 
-    cmd.spawn()
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("failed to launch '{}': {e}", path.display()))?;
+    kanso_launch_feedback::started(child.id());
     Ok(())
 }
 

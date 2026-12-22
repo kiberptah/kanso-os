@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -72,7 +73,7 @@ def exercise(binaries: Path, runtime: Path):
     for name, body in {
         "systemd-run": 'test "$1" = --user && test "$2" = --scope || exit 44\n'
                        'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"',
-        "test-fail": "echo PRIVATE_STDERR >&2\necho failed >> calls\nexit 9",
+        "test-fail": "echo $$ > fail.pid; echo PRIVATE_STDERR >&2\necho failed >> calls\nexit 9",
         "no-window": f'echo "$1" >> {runtime}/activations',
         "test-good": "echo action >> calls",
     }.items():
@@ -123,8 +124,21 @@ def exercise(binaries: Path, runtime: Path):
             assert sock.stat().st_ino == inode
             client("launch", "org.test.Unknown.desktop", expected=3)
             client("launch", desktop, "--action", "invalid", expected=3)
-            client("launch", desktop)
-            wait_for(received)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as feedback:
+                feedback.bind(str(runtime / ("kanso-launch-" + os.environ["WAYLAND_DISPLAY"])))
+                feedback.settimeout(3)
+                client("launch", desktop)
+                wait_for(received)
+                assert feedback.recv(256) == struct.pack("=I", int((runtime / "fail.pid").read_text()))
+                helper = runtime / "gio-test"
+                helper.write_text(f"#!/bin/sh\necho $$ > {runtime}/gio.pid\n")
+                helper.chmod(0o700)
+                entry = runtime / "gio-test.desktop"
+                entry.write_text(f"[Desktop Entry]\nType=Application\nName=GIO test\nExec={helper}\n")
+                subprocess.run(["gio", "launch", entry], env=env, check=True, timeout=4)
+                wait_for((runtime / "gio.pid").is_file)
+                assert feedback.recv(256) == struct.pack("=I", int((runtime / "gio.pid").read_text()))
+                print("PASS launcher and GIO sent only the spawned child PID")
             assert "PRIVATE" not in repr(messages) and "<" not in messages[0][3]
             assert "PRIVATE_STDERR" in log.read_text()
             client("launch", desktop, "--action", "new-window")
