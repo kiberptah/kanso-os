@@ -1,0 +1,76 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -2233,6 +2233,51 @@
+
+
+
++/* Match the launcher's shortcut format. Use cached permissions rather than
++ * Thunar's double-click policy, which also considers MIME type and scripts. */
++static const gchar *
++thunar_action_manager_launcher_path (ThunarFile *file)
++{
++  GFileInfo   *info = thunar_file_get_info (file);
++  const gchar *path;
++  const gchar *extension;
++
++  if (!thunar_file_is_local (file) || !thunar_file_is_regular (file)
++      || info == NULL || !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE))
++    return NULL;
++
++  path = g_file_peek_path (thunar_file_get_file (file));
++  if (path == NULL || !g_utf8_validate (path, -1, NULL))
++    return NULL;
++  extension = strrchr (path, '.');
++  if (extension != NULL && g_ascii_strcasecmp (extension, ".desktop") == 0)
++    return NULL;
++  for (const gchar *p = path; *p != '\0'; p = g_utf8_next_char (p))
++    if (g_unichar_iscntrl (g_utf8_get_char (p)))
++      return NULL;
++
++  return path;
++}
++
++
++
++static void
++thunar_action_manager_add_to_launcher (ThunarActionManager *action_mgr,
++                                       GObject             *item)
++{
++  gchar  *argv[] = { "kanso-launcher", "--add-executable", g_object_get_data (item, "kanso-executable"), NULL };
++  GError *error = NULL;
++
++  /* The launcher rechecks the path and asks for confirmation before adding it. */
++  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error))
++    {
++      thunar_dialogs_show_error (action_mgr->widget, error, _("Failed to open Kanso Launcher"));
++      g_error_free (error);
++    }
++}
++
++
++
+ static GtkWidget *
+ thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr)
+ {
+@@ -2291,6 +2336,21 @@
+           item = xfce_gtk_image_menu_item_new_from_icon_name (label_text, tooltip_text, action_entry->accel_path, action_entry->callback,
+                                                               G_OBJECT (action_mgr), action_entry->menu_item_icon_name, GTK_MENU_SHELL (submenu));
+         }
++
++      if (!kanso_chooser_mode && action_mgr->n_files_to_process == 1)
++        {
++          const gchar *path = thunar_action_manager_launcher_path (action_mgr->files_to_process->data);
++
++          if (path != NULL)
++            {
++              item = xfce_gtk_image_menu_item_new_from_icon_name (_("Add to _Launcher…"),
++                                                                  _("Review a shortcut to this executable in Kanso Launcher"),
++                                                                  NULL, G_CALLBACK (thunar_action_manager_add_to_launcher),
++                                                                  G_OBJECT (action_mgr), "view-app-grid-symbolic", GTK_MENU_SHELL (submenu));
++              /* Keep the original selection even if a directory refresh changes it. */
++              g_object_set_data_full (G_OBJECT (item), "kanso-executable", g_strdup (path), g_free);
++            }
++        }
+     }
+
+   item = gtk_separator_menu_item_new ();

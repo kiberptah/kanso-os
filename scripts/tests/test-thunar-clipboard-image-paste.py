@@ -190,7 +190,7 @@ def start_session():
     theme = Path(os.environ["XDG_DATA_HOME"]) / "themes/KansoTest/gtk-3.0"
     theme.mkdir(parents=True, exist_ok=True)
     layers = [Path("/usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css")]
-    layers.extend(skel / "kanso" / name for name in ("tokens-dark.css", "gtk-3.0.css", "geometry.css"))
+    layers.extend(skel / "kanso" / name for name in ("tokens-dark.css", "gtk-3.0.css", "extruded.css", "geometry.css"))
     (theme / "gtk.css").write_text("".join(f'@import url("{path.as_uri()}");\n' for path in layers))
     os.environ["GTK_THEME"] = "KansoTest"
 
@@ -416,7 +416,10 @@ def check_quick_bar(menu, paste, enabled):
     assert [item.get_name() for item in items[:5]] == names
     assert items[2].get_state_set().contains(Atspi.StateType.SENSITIVE) == enabled
     areas = [Atspi.Component.get_extents(item, Atspi.CoordType.WINDOW) for item in items[:6]]
-    assert all(a.y == 4 and a.height == 30 and a.width >= 30 for a in areas[:5])
+    # GTK reserves space for the popup shadow outside the GtkMenu.
+    frame = Atspi.Component.get_extents(items[0].get_parent(), Atspi.CoordType.WINDOW)
+    assert areas[0].x - frame.x == 4
+    assert all(a.y - frame.y == 4 and a.height == 30 and a.width >= 30 for a in areas[:5])
     assert all(a.x + a.width == b.x for a, b in zip(areas[:4], areas[1:5]))
     assert areas[5].height == 26 and areas[5].y > areas[0].y + areas[0].height
     for name in names:

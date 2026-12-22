@@ -1,3 +1,4 @@
+mod editor;
 mod search;
 use crate::extrude::{apply_extruded_classes, ExtrudeAnimator, ExtrudeSeam, EXTRUDE_OPEN_MS};
 use crate::launch::{cancel_pending_focus, launch_item, restart_item, spawn_detached, spawn_item};
@@ -139,6 +140,7 @@ struct LauncherDaemon {
     provider: kanso_ui::foundation::LiveStyle,
     backdrop: Window,
     window: Window,
+    editor: WeakRef<Window>,
     root_overlay: Overlay,
     drag_overlay_fixed: Fixed,
     frame: GtkBox,
@@ -511,6 +513,7 @@ impl LauncherDaemon {
             provider,
             backdrop,
             window,
+            editor: WeakRef::new(),
             root_overlay,
             drag_overlay_fixed,
             frame,
@@ -547,6 +550,7 @@ impl LauncherDaemon {
 
         Self::populate_power_menu(&daemon);
         Self::connect_signals(&daemon);
+        daemon.borrow().connect_executable_drop();
         Self::attach_missing_monitors(&daemon);
 
         {
@@ -2267,16 +2271,13 @@ impl LauncherDaemon {
         Some(toggle)
     }
 
-    fn more_menu_item(daemon: &Rc<RefCell<Self>>, item: &LauncherItem) -> Option<MenuItem> {
-        let items: Vec<MenuItem> = Self::xwayland_menu_item(daemon, item).into_iter().collect();
-        if items.is_empty() {
-            return None;
+    fn more_menu_item(daemon: &Rc<RefCell<Self>>, item: &LauncherItem) -> MenuItem {
+        let mut items = vec![Self::edit_menu_item(daemon, item, false)];
+        items.extend(Self::xwayland_menu_item(daemon, item));
+        if item.desktop_path.is_none() {
+            items.push(Self::edit_menu_item(daemon, item, true));
         }
-        Some(build_context_submenu_item(
-            "view-more-symbolic",
-            "More",
-            items,
-        ))
+        build_context_submenu_item("view-more-symbolic", "More", items)
     }
 
     fn show_app_row_context_menu(
@@ -2347,7 +2348,7 @@ impl LauncherDaemon {
             build_context_separator().upcast(),
             pin_item,
         ];
-        menu_items.extend(Self::more_menu_item(daemon, &item));
+        menu_items.push(Self::more_menu_item(daemon, &item));
 
         // Uninstall option for Kanso-integrated AppImages and Flatpaks
         if let Some(appimage_id) = appimage_id {
@@ -2498,7 +2499,7 @@ impl LauncherDaemon {
             build_context_separator().upcast(),
             unpin_item,
         ];
-        menu_items.extend(Self::more_menu_item(daemon, &item));
+        menu_items.push(Self::more_menu_item(daemon, &item));
 
         if let Some(appimage_id) = appimage_id {
             let uninstall_item =
@@ -4155,6 +4156,8 @@ impl LauncherDaemon {
                 }
                 if new_config.custom_categories != self.config.custom_categories
                     || new_config.xwayland_apps != self.config.xwayland_apps
+                    || new_config.app_overrides != self.config.app_overrides
+                    || new_config.shortcuts != self.config.shortcuts
                 {
                     config_requires_reindex = true;
                 }
@@ -5098,6 +5101,9 @@ impl LauncherDaemon {
             IpcRequest::Hide => {
                 self.hide(false);
             }
+            IpcRequest::AddExecutable { path } => {
+                message = self.review_executable(path).err();
+            }
             IpcRequest::Launch { desktop_id, action } => {
                 let item = self.index.items.iter().find(|item| item.id == desktop_id);
                 let result = item.and_then(|item| match action {
@@ -5835,6 +5841,15 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         );
     }
 
+    let menu_label = |w: &Widget| -> Option<String> {
+        let mi = w.downcast_ref::<MenuItem>()?;
+        let child = mi.child()?;
+        let hbox = child.downcast_ref::<GtkBox>()?;
+        hbox.children()
+            .into_iter()
+            .find_map(|c| c.downcast::<Label>().ok().map(|l| l.text().to_string()))
+    };
+
     // Use XWayland lives under More on both app rows and pinned tiles, updates both views, and persists.
     for enabled in [true, false] {
         let item = {
@@ -5855,7 +5870,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
                     .clone()
             }
         };
-        let more = LauncherDaemon::more_menu_item(&daemon, &item).unwrap();
+        let more = LauncherDaemon::more_menu_item(&daemon, &item);
         let submenu = more
             .submenu()
             .and_then(|s| s.downcast::<Menu>().ok())
@@ -5863,8 +5878,10 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         assert!(!submenu.must_reserve_toggle_size());
         assert!(submenu.style_context().has_class("kanso-context-menu"));
         let children = submenu.children();
-        assert_eq!(children.len(), 1);
-        let toggle = children[0].clone().downcast::<MenuItem>().unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(menu_label(&children[0]).as_deref(), Some("Edit…"));
+        assert_eq!(menu_label(&children[1]).as_deref(), Some("Use XWayland"));
+        let toggle = children[1].clone().downcast::<MenuItem>().unwrap();
         assert_eq!(toggle.style_context().has_class("active"), !enabled);
         toggle.activate();
         flush();
@@ -5892,7 +5909,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         }
     }
 
-    // Managed entries omit the More submenu rather than showing an empty one.
+    // Managed entries still offer editing but never offer Use XWayland.
     {
         let mut managed = daemon
             .borrow()
@@ -5905,7 +5922,16 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         if let LaunchAction::ExecCommand { display, .. } = &mut managed.action {
             *display = DisplayMode::Managed;
         }
-        assert!(LauncherDaemon::more_menu_item(&daemon, &managed).is_none());
+        let more = LauncherDaemon::more_menu_item(&daemon, &managed);
+        let submenu = more.submenu().unwrap().downcast::<Menu>().unwrap();
+        assert_eq!(
+            submenu
+                .children()
+                .iter()
+                .map(menu_label)
+                .collect::<Vec<_>>(),
+            [Some("Edit…".into())]
+        );
     }
 
     // Verify show_app_row_context_menu and show_pinned_tile_context_menu place More
@@ -5920,15 +5946,6 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
             .unwrap()
             .clone();
         let source = daemon.borrow().window.clone().upcast::<Widget>();
-        let menu_label = |w: &Widget| -> Option<String> {
-            let mi = w.downcast_ref::<MenuItem>()?;
-            let child = mi.child()?;
-            let hbox = child.downcast_ref::<GtkBox>()?;
-            hbox.children()
-                .into_iter()
-                .find_map(|c| c.downcast::<Label>().ok().map(|l| l.text().to_string()))
-        };
-
         LauncherDaemon::show_app_row_context_menu(&daemon, &source, 16.0, 16.0, item.clone());
         flush();
         // GTK must allocate space outside the menu for the decoration's shadow.
@@ -5958,6 +5975,10 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         assert!(app_more
             .children()
             .iter()
+            .any(|w| menu_label(w).as_deref() == Some("Edit…")));
+        assert!(app_more
+            .children()
+            .iter()
             .any(|w| menu_label(w).as_deref() == Some("Use XWayland")));
         daemon.borrow().close_popup_menus();
         flush();
@@ -5983,6 +6004,10 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
             .and_then(|mi| mi.submenu())
             .and_then(|s| s.downcast::<Menu>().ok())
             .expect("pinned tile context menu should have More submenu");
+        assert!(tile_more
+            .children()
+            .iter()
+            .any(|w| menu_label(w).as_deref() == Some("Edit…")));
         assert!(tile_more
             .children()
             .iter()

@@ -164,9 +164,11 @@
 #     folder icon tinting inside Thunar Preferences instead of System Settings.
 #   - close-tabs-dialog.patch: use the Kanso modal card for multi-tab
 #     window and split pane confirmations, with Cancel focused by default.
+#   - add-to-launcher.patch: offer Send To → Add to Launcher for one
+#     local executable. Kanso Launcher handles confirmation.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.76
+pkgrel=1.77
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -189,6 +191,7 @@ makedepends=(
 optdepends=(
   'catfish: file searching'
   'gvfs: trash support, mounting with udisk and remote filesystems'
+  'kanso-launcher: add executable shortcuts from the Send To menu'
   'tumbler: thumbnail previews'
   'thunar-volman: removable device management'
   'thunar-archive-plugin: archive creation and extraction'
@@ -245,6 +248,7 @@ source=(
   'details-header-gutter.patch'
   'details-selection-frame.patch'
   'launch-feedback.patch'
+  'add-to-launcher.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -297,6 +301,7 @@ sha256sums=(
   'd1f984130b22e12cb06328311b4803d4b53e096c4f8e2bb4b59cdb6719213a3d'
   '624e3b42dee81d849620a57d3d3a42a52602421ae81796536aeea6cb25b3087d'
   '6dda0d27499405eeca80ea3ebaf3a1c5a1a0a70fe5e24f3ae4347278b86137d9'
+  '89fa2d0449e96364f38349c3bce15e4b07f00f47423ddb4b6861cafcf3d2a78f'
 )
 
 prepare() {
@@ -342,6 +347,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/details-header-gutter.patch"
   patch -Np1 -i "${srcdir}/details-selection-frame.patch"
   patch -Np1 -i "${srcdir}/launch-feedback.patch"
+  patch -Np1 -i "${srcdir}/add-to-launcher.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

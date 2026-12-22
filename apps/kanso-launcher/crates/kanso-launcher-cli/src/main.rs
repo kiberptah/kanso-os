@@ -78,6 +78,10 @@ enum Commands {
     /// Hide the launcher if currently visible
     Hide,
 
+    /// Review a launcher shortcut for a local executable. Never runs it.
+    #[command(long_flag = "add-executable")]
+    AddExecutable { path: PathBuf },
+
     /// Ask the resident launcher to start an indexed desktop entry or one of its actions
     Launch {
         desktop_id: String,
@@ -178,6 +182,17 @@ fn main() -> ExitCode {
                 mode,
             },
         ),
+        Some(Commands::AddExecutable { path }) => {
+            if let Err(err) = kanso_launcher_core::entries::validate_executable(&path) {
+                eprintln!("[kanso-launcher] {err}");
+                return ExitCode::FAILURE;
+            }
+            run_ipc_with_autostart(
+                &paths,
+                cli.home.as_ref(),
+                IpcRequest::AddExecutable { path },
+            )
+        }
         Some(Commands::Launch { desktop_id, action }) => {
             run_launch(&paths.socket_path(), desktop_id, action)
         }

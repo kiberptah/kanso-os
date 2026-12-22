@@ -33,7 +33,7 @@ fn file_item(home: &Path, path: PathBuf, title: &str, folder: bool) -> LauncherI
     )
 }
 
-fn local_path(uri: &str) -> Option<PathBuf> {
+pub fn local_path(uri: &str) -> Option<PathBuf> {
     let url = Url::parse(uri).ok()?;
     if url.scheme() != "file"
         || url.host_str().is_some()

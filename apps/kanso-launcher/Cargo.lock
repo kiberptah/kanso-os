@@ -796,6 +796,7 @@ dependencies = [
  "color",
  "jiff",
  "kanso-search-config",
+ "libc",
  "percent-encoding",
  "quick-xml",
  "serde",

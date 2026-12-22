@@ -53,18 +53,13 @@ impl LauncherIndex {
                 }
             }
 
-            let subtitle = app
-                .comment
-                .clone()
-                .or_else(|| app.generic_name.clone())
-                .filter(|s| !s.eq_ignore_ascii_case(&app.name));
-
+            let details = crate::entries::Details::from_app(app);
             items.push(LauncherItem {
                 id: app.desktop_id.clone(),
                 kind: ItemKind::Application,
-                title: app.name.clone(),
-                subtitle,
-                icon: app.icon.clone(),
+                title: details.name,
+                subtitle: (!details.description.is_empty()).then_some(details.description),
+                icon: (!details.icon.is_empty()).then_some(details.icon),
                 categories: cats,
                 keywords: app.keywords.clone(),
                 desktop_path: Some(app.desktop_path.clone()),
@@ -82,6 +77,26 @@ impl LauncherIndex {
                     argv,
                     working_dir: app.working_dir.clone(),
                 },
+            });
+        }
+
+        items.extend(
+            cfg.shortcuts
+                .iter()
+                .filter_map(|(id, shortcut)| shortcut.item(id, cfg.xwayland_apps.contains(id))),
+        );
+        for item in &mut items {
+            if let Some(changes) = cfg.app_overrides.get(&item.id) {
+                changes.apply(item);
+            }
+        }
+        if !cfg.app_overrides.is_empty() || !cfg.shortcuts.is_empty() {
+            items.sort_by_cached_key(|item| {
+                (
+                    item.title.to_lowercase(),
+                    item.title.clone(),
+                    item.id.clone(),
+                )
             });
         }
 

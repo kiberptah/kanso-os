@@ -14,6 +14,18 @@ binary. Check command names and geometry, empty clipboard state, image paste
 into a folder, and ordinary background paste. In an isolated session verify
 pointer and keyboard access, tooltip labels, Trash recovery, and Save Here.
 
+Offer **Send To → Add to Launcher…** for one local regular file with execute
+permission and a UTF-8 path free of control characters. Omit it for desktop
+entries, folders, multiple selections, Trash and file choosers.
+Pass the absolute path as one argument to
+`kanso-launcher --add-executable`. The launcher asks for confirmation.
+Thunar leaves the file in place and never runs it through this action.
+
+Run `scripts/tests/test-thunar-add-to-launcher.py [path-to-thunar]` to check
+menu eligibility, cancellation, direct and hover drops, and explicit launch
+of a filename containing spaces, punctuation and non-ASCII characters. Use
+`--launcher-dir` and `--sfwbar` to test staged packages before installation.
+
 ## Scope
 
 Kanso ships the FileChooser portal backend in the patched Thunar package.

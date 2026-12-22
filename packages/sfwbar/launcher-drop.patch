@@ -1,0 +1,167 @@
+--- a/src/gui/button.c
++++ b/src/gui/button.c
+@@ -3,11 +3,155 @@
+  * Copyright 2022- sfwbar maintainers
+  */
+
++#include <string.h>
+ #include "gui/button.h"
++#include "gui/extrude.h"
+ #include "gui/scaleimage.h"
+
+ G_DEFINE_TYPE_WITH_CODE (Button, button, BASE_WIDGET_TYPE, G_ADD_PRIVATE (Button))
+
++/* Wayland can reuse the same GdkDragContext for successive offers. Probe
++ * once per entry and always read the actual payload again on drop. */
++typedef struct {
++  guint hover;
++  gboolean inside, ready, valid, dropped;
++} LauncherDrop;
++
++static void launcher_drop_free ( gpointer data )
++{
++  LauncherDrop *drop = data;
++  g_clear_handle_id(&drop->hover, g_source_remove);
++  g_free(drop);
++}
++
++static gboolean launcher_drop_spawn ( const gchar *path )
++{
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GSubprocess) child = g_subprocess_new(G_SUBPROCESS_FLAGS_NONE,
++      &error, "kanso-launcher", path ? "--add-executable" : "show", path, NULL);
++  if(!child)
++    g_warning("Cannot open launcher: %s", error->message);
++  return child != NULL;
++}
++
++static gboolean launcher_drop_hover ( gpointer data )
++{
++  LauncherDrop *drop = data;
++  drop->hover = 0;
++  launcher_drop_spawn(NULL);
++  return G_SOURCE_REMOVE;
++}
++
++static gboolean launcher_drop_motion ( GtkWidget *self, GdkDragContext *ctx,
++    gint x, gint y, guint time, gpointer data )
++{
++  LauncherDrop *drop = data;
++  GdkAtom target = gtk_drag_dest_find_target(self, ctx, NULL);
++  if(target == GDK_NONE || !(gdk_drag_context_get_actions(ctx) & GDK_ACTION_COPY))
++  {
++    gdk_drag_status(ctx, 0, time);
++    return TRUE;
++  }
++  if(!drop->inside)
++  {
++    drop->inside = TRUE;
++    drop->ready = drop->dropped = FALSE;
++    gtk_drag_get_data(self, ctx, target, time);
++  }
++  gdk_drag_status(ctx, !drop->ready || drop->valid ? GDK_ACTION_COPY : 0, time);
++  return TRUE;
++}
++
++static void launcher_drop_leave ( GtkWidget *self, GdkDragContext *ctx,
++    guint time, gpointer data )
++{
++  LauncherDrop *drop = data;
++  drop->inside = FALSE;
++  g_clear_handle_id(&drop->hover, g_source_remove);
++}
++
++static gboolean launcher_drop_accept ( GtkWidget *self, GdkDragContext *ctx,
++    gint x, gint y, guint time, gpointer data )
++{
++  LauncherDrop *drop = data;
++  GdkAtom target = gtk_drag_dest_find_target(self, ctx, NULL);
++  if(target == GDK_NONE || !(gdk_drag_context_get_actions(ctx) & GDK_ACTION_COPY))
++    return FALSE;
++  drop->dropped = TRUE;
++  gtk_drag_get_data(self, ctx, target, time);
++  return TRUE;
++}
++
++static gchar *launcher_drop_path ( GtkSelectionData *selection )
++{
++  g_auto(GStrv) uris = gtk_selection_data_get_uris(selection);
++  g_autofree gchar *host = NULL, *path = NULL;
++  const gchar *extension;
++  if(!uris || !uris[0] || uris[1])
++    return NULL;
++  path = g_filename_from_uri(uris[0], &host, NULL);
++  if(!path || (host && *host && g_ascii_strcasecmp(host, "localhost")) ||
++      !g_utf8_validate(path, -1, NULL) || !g_path_is_absolute(path))
++    return NULL;
++  for(const gchar *p = path; *p; p = g_utf8_next_char(p))
++    if(g_unichar_iscntrl(g_utf8_get_char(p)))
++      return NULL;
++  extension = strrchr(path, '.');
++  if((extension && !g_ascii_strcasecmp(extension, ".desktop")) ||
++      !g_file_test(path, G_FILE_TEST_IS_REGULAR) ||
++      !g_file_test(path, G_FILE_TEST_IS_EXECUTABLE))
++    return NULL;
++  return g_steal_pointer(&path);
++}
++
++static void launcher_drop_received ( GtkWidget *self, GdkDragContext *ctx,
++    gint x, gint y, GtkSelectionData *selection, guint info, guint time, gpointer data )
++{
++  LauncherDrop *drop = data;
++  g_autofree gchar *path = launcher_drop_path(selection);
++  if(drop->dropped)
++  {
++    drop->dropped = FALSE;
++    /* Only ask for confirmation. Never run the file or request deletion. */
++    gtk_drag_finish(ctx, path && launcher_drop_spawn(path), FALSE, time);
++  }
++  else if(drop->inside && !drop->ready)
++  {
++    drop->ready = TRUE;
++    drop->valid = path != NULL;
++    gdk_drag_status(ctx, drop->valid ? GDK_ACTION_COPY : 0, time);
++    if(drop->valid)
++      drop->hover = g_timeout_add(KANSO_BAR_HOVER_DELAY_MS, launcher_drop_hover, drop);
++  }
++}
++
++static void button_launcher_setup ( GtkWidget *child, GParamSpec *spec, GtkWidget *self )
++{
++  static const GtkTargetEntry target = { "text/uri-list", 0, 0 };
++  gboolean start = !g_strcmp0(gtk_widget_get_name(child), "start_btn");
++  LauncherDrop *drop = g_object_get_data(G_OBJECT(self), "launcher-button");
++  if(start == (drop != NULL))
++    return;
++  if(start)
++  {
++    drop = g_new0(LauncherDrop, 1);
++    g_object_set_data_full(G_OBJECT(self), "launcher-button", drop, launcher_drop_free);
++    /* Use the outer event box so the screen-edge margin is a target too. */
++    gtk_drag_dest_set(self, 0, &target, 1, GDK_ACTION_COPY);
++    g_signal_connect(self, "drag-motion", G_CALLBACK(launcher_drop_motion), drop);
++    g_signal_connect(self, "drag-leave", G_CALLBACK(launcher_drop_leave), drop);
++    g_signal_connect(self, "drag-drop", G_CALLBACK(launcher_drop_accept), drop);
++    g_signal_connect(self, "drag-data-received", G_CALLBACK(launcher_drop_received), drop);
++  }
++  else
++  {
++    g_signal_handlers_disconnect_by_data(self, drop);
++    g_object_set_data(G_OBJECT(self), "launcher-button", NULL);
++    gtk_drag_dest_set(self, GTK_DEST_DEFAULT_ALL, NULL, 0, GDK_ACTION_MOVE);
++  }
++  gtk_drag_dest_set_track_motion(self, TRUE);
++}
++
+ static void button_update_value ( GtkWidget *self )
+ {
+   ButtonPrivate *priv;
+@@ -31,6 +175,8 @@
+   priv = button_get_instance_private(BUTTON(self));
+
+   priv->button = gtk_button_new();
++  g_signal_connect_object(priv->button, "notify::name",
++      G_CALLBACK(button_launcher_setup), self, 0);
+   priv->image = scale_image_new();
+   gtk_container_add(GTK_CONTAINER(priv->button), priv->image);
+   gtk_container_add(GTK_CONTAINER(self), priv->button);

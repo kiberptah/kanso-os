@@ -51,7 +51,7 @@
   * `Escape` dismisses the innermost interaction first — closing open menus (restoring focus to their opener), cancelling an active drag, clearing an active search query, and finally hiding the launcher. Clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * All Apps, search, pinned tiles, **Open**, keyboard activation and ordinary launcher IPC use the same window policy. Match mapped, focusable Wayfire toplevels by desktop ID, `StartupWMClass`, application or process identity. Launch normally when no window exists. Restore and focus an existing single-window app (`SingleMainWindow=true`, `X-GNOME-SingleWindow=true`, or Kanso Settings) directly. Keep Settings page shortcuts working through their own command.
   * For other running apps, request a declared `new-window` or `new-empty-window` action when available, otherwise run the normal command once. Check Wayfire off the GTK thread. Prefer a new window, respect a successful handoff, and restore and focus the most recently used matching window after 600 ms if nothing appeared. Verify focus and retry against a fresh snapshot on failure. Opening the launcher again or activating another entry cancels delayed focus. Explicit desktop actions and Restart retain their original commands.
-  * **More → Use XWayland** in an app row or pinned tile's context menu toggles a saved preference for that exact desktop ID in `launcher.json` (`xwayland_apps`, empty by default). It takes effect on the next fresh launch, including taskbar requests, desktop actions and Restart. Toggling it leaves running processes alone. Terminal entries, Foot and Flatpak launches retain their own display handling, and entries with no **More** actions omit the submenu.
+  * **More → Use XWayland** in an app row or pinned tile's context menu toggles a saved preference for that exact desktop ID in `launcher.json` (`xwayland_apps`, empty by default). It takes effect on the next fresh launch, including taskbar requests, desktop actions and Restart. Toggling it leaves running processes alone. Terminal entries, Foot and Flatpak launches retain their own display handling, and still offer **More → Edit…**.
   * For opted-in apps with `DISPLAY` set, remove `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` and select X11 toolkit backends in the child environment. Keep the session environment, original argv, working directory and restart identity intact. If `DISPLAY` is absent, launch normally. This helps dual-backend apps whose Wayland toolkit cannot hide and restore windows. Apps that force Wayland, launches outside Kanso Launcher and existing processes are unaffected. Close, tray actions and save prompts remain under app control.
   * Launches `.desktop` entries as detached processes (honoring `Exec=` field-code expansion, `Path=`, and `Terminal=true` via `foot -e`).
   * A separate systemd user scope inherits session, locale and font settings. GLib reaps each child. Application stderr and failed exits reach the service journal. A launch error or nonzero exit during the first three seconds produces a notification that omits command arguments and raw stderr. Successful handoffs to existing instances stay quiet.
@@ -65,6 +65,35 @@
   * Watches `~/.config/kanso`, `~/.config/sfwbar`, `~/.config/gtk-3.0`, and `.desktop` directories via inotify-backed `gio::FileMonitor` (debounced in the background) plus `kanso-launcher reload`, so newly installed apps, moved taskbars, or theme switches take effect immediately without blocking open latency.
 
 ---
+
+## App details and executable shortcuts
+
+Use **More → Edit…** on any app row, search result for an app or pinned tile.
+Change the name, description and icon. Enter an icon theme name or choose a
+local image. Preview the result before saving. **Reset** loads the desktop
+file’s current details into the form. Cancel and Escape discard pending edits.
+
+By default, `app_overrides` in `launcher.json` stores only differences from
+the original, by exact ID. The list, search, categories and pins share these
+details. The original name remains searchable. Launcher-only changes preserve
+launch arguments, including desktop actions and field codes.
+
+**Advanced → Edit desktop file** starts off each time. Explain both scopes
+on hover and show the affected path. When enabled, save the unlocalized
+`Name`, `Comment` and `Icon` fields in the original application entry. Retain
+translations, other groups, actions and permissions. Disable direct editing
+for symlinks, protected files and files owned by other users. Never elevate.
+
+In Thunar use **Send To → Add to Launcher…** on one local executable, or drag
+it onto Start. After a 500 ms hover the launcher opens as another drop target.
+A direct drop on Start, a drop inside the launcher and the Thunar action open
+the same review window with the file path, editable details and Cancel focused.
+Require a regular file with execute permission and a UTF-8 path without control
+characters. Exclude desktop files, remote URIs and multiple selections. Recheck
+on **Add**. Save a private shortcut in `launcher.json` without running, moving
+or copying the executable or creating a desktop file. Pass the original path as
+one argument when launched. **More → Remove from Launcher…** confirms removal
+of the shortcut, its overrides and pin. The executable stays in place.
 
 ## Launcher Search
 
@@ -167,6 +196,7 @@ lists keep their own URLs when defaults change.
 | `kanso-launcher daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-launcher.sock`. |
 | `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
+| `kanso-launcher --add-executable ABSOLUTE_PATH` | Ask the daemon to review one executable. A successful request opens the prompt. Saving requires the user's confirmation. |
 | `kanso-launcher hide` | Hide launcher if visible. |
 | `kanso-launcher launch [--action <action-id>] -- <desktop-id>` | Ask the running daemon to launch an indexed entry or its declared desktop action. Exit 0 means accepted. Exit 1 means the daemon rejected or failed to spawn it (and already notified the user). Exit 3 permits taskbar fallback when the request was never sent or explicitly declined. Exit 4 means the IPC outcome was uncertain (no retry; caller may notify). Other failures must not be retried automatically. |
 | `kanso-launcher xwayland -- PROGRAM [ARG ...]` | Execute a standalone program once with the same X11 environment. Requires `DISPLAY`. Preserves argument boundaries, uses no daemon IPC and saves no preference. |
@@ -213,6 +243,9 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 
 ## 6. Automated Acceptance Contract
 
+* Verify overrides and explicit saves, resets, blank names, protected desktop files, unmodified launch arguments and pin refresh. Check Add and Cancel, duplicate and non-executable paths, and removing a shortcut without deleting its target.
+* Run `scripts/tests/test-thunar-add-to-launcher.py` and `scripts/run-isolated-session.py -- python3 scripts/tests/test_sfwbar_launcher_drop.py /usr/bin/sfwbar` against the updated packages. Check hover, early leave, quick drop and invalid files. In isolated Wayfire drag an executable from Thunar via Start into the open launcher. Verify only Add saves the exact path and no program runs.
+
 * Check shortcut rebinding, conflicts, URL escaping, on-demand files, ranking, math, time and language aliases in a private home. Verify the CLI makes no network request.
 * In isolated Dark and Light sessions at both text sizes, verify preview selection, pinning, copy, power cancellation, stale file lookup cancellation and shortcut reload. Verify title-based window restoration in isolated Wayfire.
 
@@ -224,7 +257,7 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 * Check that the shadow follows the rounded edges and fades gradually below the bottom edge of each popup in both themes. The shadow belongs to the GTK popup decoration. Opening **More** or moving the pointer into it must leave the parent menu in place.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 * Run `scripts/run-isolated-session.py -- python3 scripts/tests/test_launcher_session.py apps/kanso-launcher/target/debug` after building the workspace. Check cold launch, minimized restore, a successful command that produces no window, and a real second window retaining focus.
-* Toggle **More → Use XWayland** from the app list and pinned tile context menus, check that **Use XWayland** does not appear at the top level and that managed entries omit **More**, check the saved preference, then toggle it off. Verify that only the selected desktop ID receives the override, including new-window actions. In an isolated Wayfire session with a dual-backend tray client, check the header close button, Alt+F4, restore from the tray, relaunch and Quit while hidden.
+* Toggle **More → Use XWayland** from the app list and pinned tile context menus, check that **Use XWayland** does not appear at the top level and that managed entries retain **Edit…** without **Use XWayland**, check the saved preference, then toggle it off. Verify that only the selected desktop ID receives the override, including new-window actions. In an isolated Wayfire session with a dual-backend tray client, check the header close button, Alt+F4, restore from the tray, relaunch and Quit while hidden.
 * Verify taskbar handoffs and ambiguous replies, early exit observation, missing executables, failed portal checks, exact sandbox identification, PID reuse, save prompts, and protected-process parity with `kanso-kill-app`.
 * Live Wayfire verification: daemon starts cleanly, attaches flush to `sfwbar`, opens with All Apps (A–Z default, icon switcher to uncollapsed Categories) on the left and Pinned Apps (draggable grid/free-canvas with Big/Small tile sizing) on the right, launches apps detached, and toggles/dismisses cleanly.
 

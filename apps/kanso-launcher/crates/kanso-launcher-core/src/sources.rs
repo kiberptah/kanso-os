@@ -12,7 +12,7 @@ use kanso_search_config::SearchConfig;
 use std::cmp::Reverse;
 use std::sync::LazyLock;
 
-pub use files::find_files;
+pub use files::{find_files, local_path};
 pub use usage::Usage;
 
 #[derive(Default, Clone, Debug)]

@@ -27,6 +27,9 @@ pub enum IpcRequest {
         mode: Option<String>,
     },
     Hide,
+    AddExecutable {
+        path: std::path::PathBuf,
+    },
     Launch {
         desktop_id: String,
         #[serde(default)]

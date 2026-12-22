@@ -266,8 +266,12 @@ fn action_item(
     let terminal = is_true(entry.get("Terminal"));
     let argv = parse_exec_command(
         &unescape_desktop_string(group.get("Exec")?),
-        &item.title,
-        item.icon.as_deref(),
+        // A launcher display override must never change action arguments.
+        &unescape_desktop_string(entry.get("Name")?),
+        entry
+            .get("Icon")
+            .map(|s| unescape_desktop_string(s))
+            .as_deref(),
         path,
         terminal,
     )?;

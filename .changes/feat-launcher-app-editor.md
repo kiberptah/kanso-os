@@ -1,0 +1,1 @@
+Edit an app’s name, description and icon under More → Edit. Changes stay in the launcher unless you opt into editing a writable desktop file. Add local executables through Thunar’s Send To menu or by dropping them on Start, with confirmation before saving.

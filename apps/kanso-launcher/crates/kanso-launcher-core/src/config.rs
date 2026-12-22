@@ -1,9 +1,10 @@
+use crate::entries::{AppOverride, Shortcut};
 use crate::paths::KansoLauncherPaths;
 use crate::taskbar::TaskbarEdge;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 
 pub const LAUNCHER_SCHEMA_VERSION: u32 = 1;
 
@@ -160,6 +161,10 @@ pub struct LauncherConfig {
     /// Exact desktop IDs whose GUI should prefer XWayland on the next launch.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub xwayland_apps: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_overrides: BTreeMap<String, AppOverride>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, Shortcut>,
     pub free_positions: Vec<FreeCanvasItemPosition>,
     pub features: FeatureFlags,
 }
@@ -186,6 +191,8 @@ impl Default for LauncherConfig {
             layout_mode: LayoutMode::Grid,
             custom_categories: Vec::new(),
             xwayland_apps: BTreeSet::new(),
+            app_overrides: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
             free_positions: Vec::new(),
             features: FeatureFlags::default(),
         }
@@ -319,30 +326,14 @@ pub fn load_launcher_config(paths: &KansoLauncherPaths) -> LauncherConfig {
 }
 
 pub fn save_launcher_config(paths: &KansoLauncherPaths, cfg: &LauncherConfig) -> io::Result<()> {
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    let path = paths.launcher_config();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let clean = cfg.clone().sanitized();
-    let payload = serde_json::to_string_pretty(&clean)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-
-    let file_name = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "launcher.json".to_string());
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-    if let Err(err) = fs::write(&tmp_path, format!("{payload}\n")) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp_path, &path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
+    // This file now includes private executable and icon paths. Stage it
+    // with owner-only permissions and publish the whole configuration at once.
+    let dir = paths.kanso_config_dir();
+    fs::create_dir_all(&dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, &cfg.clone().sanitized())?;
+    writeln!(tmp)?;
+    tmp.persist(paths.launcher_config()).map_err(|e| e.error)?;
     Ok(())
 }
 
