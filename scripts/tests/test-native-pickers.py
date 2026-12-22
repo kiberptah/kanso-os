@@ -65,7 +65,11 @@ def main():
 
     ui["launch"](binaries / "kanso-launcher-daemon", **client)
     wait("launcher ready", (runtime / "kanso-launcher.sock").is_socket)
-    subprocess.run([binaries / "kanso-launcher", "--add-executable", "/usr/bin/true"], check=True)
+    program = home / "My program"
+    program.mkdir()
+    shutil.copy("/usr/bin/true", program / "app")
+    shutil.copyfile(image, program / "App icon.png")
+    subprocess.run([binaries / "kanso-launcher", "--add-executable", program / "app"], check=True)
     editor = wait("editor", lambda: find(desktop, "Add to Launcher", atspi.Role.FRAME))
 
     def icon_field(node):
@@ -77,6 +81,13 @@ def main():
         return None
 
     entry = wait("icon field", lambda: icon_field(editor))
+    click(editor, "Choose an icon image")
+    window = chooser("Choose an icon")
+    wait("binary folder", lambda: find(window, "App icon.png", atspi.Role.TABLE_CELL))
+    click(window, "Cancel")
+    wait("cancel icon", lambda: "Choose an icon" not in views())
+    assert atspi.Text.get_text(entry, 0, -1) == ""
+    print("PASS Launcher opens the binary folder without an icon", flush=True)
     assert atspi.EditableText.set_text_contents(entry, str(image))
     click(editor, "Choose an icon image")
     window = chooser("Choose an icon")

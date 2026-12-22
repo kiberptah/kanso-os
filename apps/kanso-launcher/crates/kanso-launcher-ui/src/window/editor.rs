@@ -196,10 +196,11 @@ impl LauncherDaemon {
             icon.set_placeholder_text(Some("Theme icon name or image path"));
             let choose = ui::icon_button("folder-open-symbolic", "Choose an icon image");
             let entry = icon.clone();
+            let icon_source = source.clone();
             let parent = window.downgrade();
             choose.connect_clicked(move |_| {
                 if let Some(parent) = parent.upgrade() {
-                    choose_icon(&parent, &entry);
+                    choose_icon(&parent, &entry, &icon_source.borrow());
                 }
             });
             icon_row.add(&choose);
@@ -402,14 +403,22 @@ fn current_icon_path(spec: &str) -> Option<PathBuf> {
     })
 }
 
-fn choose_icon(parent: &Window, entry: &Entry) -> ui::file_picker::Picker {
+fn choose_icon(parent: &Window, entry: &Entry, source: &Source) -> ui::file_picker::Picker {
     let dialog = ui::file_picker::open(parent, "Choose an icon", "_Choose");
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Images"));
     filter.add_pixbuf_formats();
     dialog.add_filter(filter);
     let current = current_icon_path(&entry.text());
-    if let Some(path) = &current {
+    let binary_folder = match source {
+        Source::Add(path) | Source::Shortcut { path, .. } => path.parent(),
+        Source::Desktop { .. } => None,
+    };
+    if let Some(folder) = binary_folder
+        .filter(|dir| !current.as_ref().is_some_and(|icon| icon.is_file()) && dir.is_dir())
+    {
+        dialog.set_current_folder(folder);
+    } else if let Some(path) = &current {
         ui::file_picker::select_file(&dialog, path);
     }
     let entry = entry.clone();
@@ -482,6 +491,10 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#,
         )
         .unwrap();
+        let source = Source::Desktop {
+            id: "test.desktop".into(),
+            path: dir.path().join("test.desktop"),
+        };
         let themed = current_icon_path("folder").unwrap();
         assert!(themed.is_file());
         assert_eq!(current_icon_path("folder.png"), Some(themed.clone()));
@@ -492,10 +505,25 @@ mod tests {
             (image.to_str().unwrap(), image.as_path()),
         ] {
             entry.set_text(spec);
-            let dialog = choose_icon(&parent, &entry);
+            let dialog = choose_icon(&parent, &entry, &source);
             wait_until(|| dialog.filename().as_deref() == Some(file));
             assert_eq!(dialog.current_folder().as_deref(), file.parent());
             dialog.emit_by_name::<()>("response", &[&ResponseType::Accept.into_glib()]);
+            flush();
+            assert_eq!(entry.text(), spec);
+        }
+        let binary = dir.path().join("Moved/app");
+        fs::create_dir(binary.parent().unwrap()).unwrap();
+        let shortcut = Source::Shortcut {
+            id: "executable:1".into(),
+            original: dir.path().join("app"),
+            path: binary.clone(),
+        };
+        for spec in ["", "kanso-nonexistent-icon"] {
+            entry.set_text(spec);
+            let dialog = choose_icon(&parent, &entry, &shortcut);
+            wait_until(|| dialog.current_folder().as_deref() == binary.parent());
+            dialog.emit_by_name::<()>("response", &[&ResponseType::Cancel.into_glib()]);
             flush();
             assert_eq!(entry.text(), spec);
         }
@@ -505,7 +533,7 @@ mod tests {
             (ResponseType::Cancel, &missing),
             (ResponseType::Accept, &image),
         ] {
-            let dialog = choose_icon(&parent, &entry);
+            let dialog = choose_icon(&parent, &entry, &source);
             wait_until(|| dialog.current_folder().as_deref() == Some(dir.path()));
             dialog.set_filename(&image);
             wait_until(|| dialog.filename().as_ref() == Some(&image));

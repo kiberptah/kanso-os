@@ -74,7 +74,9 @@ local image. Use the shared desktop file picker. Launched apps inherit
 the session’s portal preference. The Kanso
 Thunar picker opens in the current icon’s folder and selects
 the file, resolving names through the active theme. Choosing the same file
-keeps its theme name. If a local image is missing, open its folder when
+keeps its theme name. When adding or editing an executable shortcut without
+a usable icon, open the binary’s folder, including a pending **Locate…**
+selection. For desktop entries with a missing image, open its folder when
 available. Preview the result before saving. **Reset** loads the desktop
 file’s current details into the form. Cancel and Escape discard pending edits.
 
