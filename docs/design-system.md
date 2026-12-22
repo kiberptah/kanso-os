@@ -242,6 +242,11 @@ The controller owns the layer window, attached styling, input and motion.
   toward the taskbar when open. The tray chevron opens upward on a bottom
   bar, downward on a top bar, rightward on the left and leftward on the
   right. It opens on click or when a tray icon is dragged over it.
+- **Tray dragging** keeps the icon under the pointer across surfaces while
+  its neighbors slide into place. Preview a transfer with **Hide in drawer**
+  or **Show on taskbar** and an accent line at the insertion point. Highlight
+  the chevron and drawer when they can receive the icon. Commit on release.
+  Dropping outside both surfaces preserves the original placement and order.
 - **Motion** slides the intact panel perpendicular to the current taskbar
   edge. Use the [shared animator](../packages/sfwbar/extruded-surfaces.patch)
   for opening and closing. Release input on dismissal, keep the seam joined
@@ -254,7 +259,7 @@ to check ownership, trigger bindings and compositor rules. The [isolated
 playback test](../scripts/tests/test_sfwbar_media.py) checks the slide frame,
 rapid reopening, reduced motion and click behavior. The [tray drawer
 test](../scripts/tests/test_sfwbar_tray_drawer.py) checks the rendered
-chevron and panel seam on all four edges.
+chevron, panel seam, drag feedback and live reordering on all four edges.
 
 #### Floating command menus
 

@@ -226,6 +226,8 @@
 #   - tray-drawer.patch: keep hidden tray items in a four-column flyout
 #     attached to the active edge. Budget its chevron separately from the
 #     app overflow button and share per-app placement with Kanso Settings.
+#   - tray-drag-feedback.patch: carry tray icons with the pointer across
+#     surfaces, keeping spring reordering and previewing drawer transfers.
 #   - notifications-icon-scale.patch: switch the taskbar Notifications widget to
 #     the clean scalable kanso-notifications-symbolic / kanso-notifications-disabled-symbolic
 #     icons, size it at notif_icon_px (90% of icon_px) across static & live resize
@@ -257,7 +259,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.142
+pkgrel=1.143
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -356,6 +358,7 @@ source=(
   'launcher-drop.patch'
   'taskbar-activity.patch'
   'tray-drawer.patch'
+  'tray-drag-feedback.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -423,6 +426,7 @@ sha256sums=(
   '7040bbc2be50b38fc6330bd7d4e8c661a3751e072bee5f36d682a08cfb180b06'
   '22908a082a97bc04f82901349134a6615ba385e93eb25c0d59edbb1d3b0746fd'
   '26c8c1bd96ab9b6359d802d8def59b592ad082ee3fc63d9d38d3bcee43878880'
+  'b50ef7d00b73827939735ead194cced12e86fd2a6fdd6788bff6d2de80b68579'
 )
 
 prepare() {
@@ -492,6 +496,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/launcher-drop.patch"
   patch -Np1 -i "${srcdir}/taskbar-activity.patch"
   patch -Np1 -i "${srcdir}/tray-drawer.patch"
+  patch -Np1 -i "${srcdir}/tray-drag-feedback.patch"
 }
 
 build() {

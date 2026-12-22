@@ -2,6 +2,7 @@
 """scripts/run-isolated-session.py -- python3 scripts/tests/test_sfwbar_tray_drawer.py /usr/bin/sfwbar"""
 
 from configparser import ConfigParser
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -134,10 +135,14 @@ def exercise(binary, runtime, display, control, path):
     skel = Path(__file__).resolve().parents[2] / "configs/skel/.config"
     for folder in ("kanso", "gtk-3.0"):
         shutil.copytree(skel / folder, config / folder, dirs_exist_ok=True)
+    # Use a distinctive accent for the drop indicators in the test theme.
+    with (config / "kanso/tokens-dark.css").open("a") as tokens:
+        tokens.write("\n@define-color kanso_accent #ff00ff;\n")
     (Path.home() / ".config").symlink_to(config)
     bar = config / "sfwbar/sfwbar.config"
     bar.parent.mkdir(exist_ok=True)
     prefs = bar.with_name("tray-icons.ini")
+    order = bar.with_name("tray-order.conf")
     key = b"sni:Probe".hex()
     settings = runtime / "kanso-settings"
     settings.write_text('#!/bin/sh\necho "$@" > "$XDG_RUNTIME_DIR/settings-args"\n')
@@ -155,15 +160,19 @@ def exercise(binary, runtime, display, control, path):
         return next(({k: int(i) for k, i in v["geometry"].items()} for v in call(control, "window-rules/list-views")
                      if v["mapped"] and v["app-id"] == name and v["geometry"]["width"] > 0), None)
 
-    def capture(rect):
+    def capture(rect, *, cursor=False):
         geometry = "{x},{y} {width}x{height}".format(**rect)
-        ppm = subprocess.check_output(["grim", "-t", "ppm", "-g", geometry, "-"], env=env, timeout=3)
+        args = ["grim", "-t", "ppm", "-g", geometry]
+        if cursor:
+            args.append("-c")
+        ppm = subprocess.check_output([*args, "-"], env=env, timeout=3)
         raw = ppm.split(b"\n", 3)[3]
         assert len(raw) == rect["width"] * rect["height"] * 3
-        marks = {"arrow": [], "app": [], "network": [], "alert": [], "second": []}
+        marks = {"arrow": [], "app": [], "network": [], "alert": [], "second": [], "cue": []}
         for index, (r, g, b) in enumerate(zip(raw[::3], raw[1::3], raw[2::3])):
             x, y = index % rect["width"], index // rect["width"]
-            if min(x, y, rect["width"] - x, rect["height"] - y) < 4:
+            inset = min(x, y, rect["width"] - x, rect["height"] - y)
+            if inset < 4:
                 continue
             point = (x + rect["x"], y + rect["y"])
             if r > 175 and g > 175 and b > 175:
@@ -176,6 +185,10 @@ def exercise(binary, runtime, display, control, path):
                 marks["alert"].append(point)
             elif r > 190 and g > 180 and b < 100:
                 marks["second"].append(point)
+            # Skip the rounded corners of the highlighted drawer frame so
+            # only its insertion marker contributes to the measured center.
+            elif inset >= 8 and r > 180 and b > 180 and g < 100:
+                marks["cue"].append(point)
         return marks
 
     def move(x, y):
@@ -200,16 +213,70 @@ def exercise(binary, runtime, display, control, path):
         ini.read(prefs)
         return ini.get("icons", key, fallback=None)
 
-    def drag(start, end, *, hover=False):
+    @contextmanager
+    def drag(start, end, *, steps=6, stop=None):
         move(*start)
         call(control, "stipc/feed_button", combo="BTN_LEFT", mode="press")
         try:
-            for step in range(1, 7):
-                move(*(a + (b - a) * step // 6 for a, b in zip(start, end)))
-            if hover:
-                wait_for(view, "drag hover opened drawer")
+            for step in range(1, (stop or steps) + 1):
+                move(*(a + (b - a) * step // steps for a, b in zip(start, end)))
+            yield
         finally:
             call(control, "stipc/feed_button", combo="BTN_LEFT", mode="release")
+
+    def reorder(rect, peer):
+        def positions():
+            marks = capture(rect)
+            return center(marks["app"]), center(marks[peer])
+
+        def follows(region, target):
+            icon = capture(region, cursor=True)["app"]
+            return len(icon) > 100 and all(abs(a - b) <= 3 for a, b in zip(center(icon), target))
+
+        def precedes_peer(contents):
+            other = "sni:Second" if peer == "second" else "sni:nm-applet"
+            return contents.index("sni:Probe") < contents.index(other)
+
+        start, end = positions()
+        saved = order.read_text()
+        placement = preference()
+        desktop = dict(x=260, y=260, width=80, height=80)
+        # One fast motion crossing the button boundary must suffice without
+        # another nudge. Repeat more gradually for the committed reorder.
+        with drag(start, end, steps=1):
+            wait_for(lambda: center(capture(rect)[peer]) == start, f"{peer} moved before release")
+            wait_for(lambda: follows(rect, end), "icon followed cursor over peer")
+            assert order.read_text() == saved, "saved tentative order"
+            move(300, 300)
+            wait_for(lambda: follows(desktop, (300, 300)), "icon followed cursor off tray")
+            assert not capture(rect)["app"], "duplicate icon left behind"
+        wait_for(lambda: positions() == (start, end), "cancel restored original slots")
+        assert preference() == placement and order.read_text() == saved
+        assert not capture(desktop, cursor=True)["app"], "drag cursor remained after release"
+        with drag(start, end):
+            wait_for(lambda: center(capture(rect)[peer]) == start, f"{peer} made room for drop")
+        wait_for(lambda: positions() == (end, start), "reorder committed")
+        assert precedes_peer(order.read_text()) != precedes_peer(saved) and preference() == placement
+        return end, start
+
+    def check_hint(point, edge):
+        # The caption travels with the cursor. Look beside the tile, toward
+        # the desktop, so the chevron and insertion line cannot pass this.
+        x, y = point
+        region = dict(x=x + 32 if edge == "left" else x - 160,
+                      y=y - 6 if edge == "top" else y - 34, width=128, height=40)
+        plain = len(capture(region)["cue"])
+        wait_for(lambda: len(capture(region, cursor=True)["cue"]) > plain + 900,
+                 f"{edge} transfer caption")
+
+    def check_marker(rect, tile, *, vertical=False, after=False):
+        # The bar can be vertical, but drawer tiles always fill a row.
+        axis = int(vertical)
+        marker = wait_for(lambda: capture(rect)["cue"], "insertion marker")
+        pos = center(marker)
+        assert 10 <= (pos[axis] - tile[axis]) * (1 if after else -1) <= 24, (tile, pos)
+        cross = rect["x"] + rect["width"] // 2 if vertical else rect["y"] + rect["height"] // 2
+        assert abs(pos[1 - axis] - cross) <= 3 and len(marker) >= 16, (tile, pos)
 
     try:
         for edge, size in (("bottom", 100), ("top", 100), ("left", 100), ("right", 100), ("bottom", 8)):
@@ -262,8 +329,6 @@ def exercise(binary, runtime, display, control, path):
                 keypress("KEY_ESC")
                 wait_for(lambda: not view(), "Escape closed drawer")
                 print(f"PASS {edge} chevron direction, docking, visibility and toggle")
-                if edge != "bottom":
-                    continue
                 move(300, 300)
                 status("Passive")
                 wait_for(lambda: not capture(rect)["arrow"], "passive app removed")
@@ -294,6 +359,7 @@ def exercise(binary, runtime, display, control, path):
                 args = runtime / "settings-args"
                 wait_for(args.exists, "open tray settings")
                 assert args.read_text().strip() == "--page taskbar#tray-icons"
+                args.unlink()
                 click(trigger)
                 wait_for(view, "open for keyboard activation")
                 time.sleep(0.3)
@@ -315,44 +381,54 @@ def exercise(binary, runtime, display, control, path):
                 print("PASS live visibility rules, hidden app alert and app activation")
 
                 register("/Second")
-                wait_for(lambda: "sni:Second" in bar.with_name("tray-order.conf").read_text(), "new tray item")
+                wait_for(lambda: "sni:Second" in order.read_text(), "new tray item")
                 click(trigger)
                 panel = wait_for(view, "drawer before pin")
                 time.sleep(0.3)
                 inside = capture(panel)
                 assert inside["app"] and inside["second"]
-                drag(center(inside["app"]), (300, 300))
-                time.sleep(0.3)
-                assert preference() is None and center(capture(panel)["app"]) == center(inside["app"])
-                drag(center(inside["app"]), center(inside["second"]))
-                wait_for(lambda: center(capture(panel)["app"]) == center(inside["second"]), "drawer reorder")
+                start, end = reorder(panel, "second")
                 # If the grabbed icon disappears, the release may land on
                 # its neighbor. It must neither activate nor reorder it.
-                start, end = center(inside["second"]), center(inside["app"])
-                move(*start)
-                call(control, "stipc/feed_button", combo="BTN_LEFT", mode="press")
-                try:
-                    for step in range(1, 5):
-                        move(*(a + (b - a) * step // 6 for a, b in zip(start, end)))
+                with drag(start, end, stop=4):
                     status("Passive")
-                    wait_for(lambda: view() and not capture(view())["app"], "dragged icon disappeared")
+                    wait_for(lambda: view() and not capture(panel, cursor=True)["app"], "dragged icon disappeared")
                     status("Active")
                     wait_for(lambda: capture(panel)["app"] and center(capture(panel)["app"]) == start,
                              "saved order after interrupted drag")
-                finally:
-                    call(control, "stipc/feed_button", combo="BTN_LEFT", mode="release")
                 time.sleep(0.3)
                 assert not calls and view(), "interrupted drag activated another icon"
-                drag(center(inside["second"]), center(initial["network"]))
+                network = center(initial["network"])
+                vertical = edge in ("left", "right")
+                with drag(start, network):
+                    check_marker(rect, network, vertical=vertical)
+                    check_hint(network, edge)
+                    assert preference() is None, "pinned before release"
                 wait_for(lambda: preference() == "show" and capture(rect)["app"], "drag out to pin")
                 click((300, 300))
                 wait_for(lambda: not view(), "close before drag")
-                pinned = capture(rect)
-                drag(center(pinned["app"]), center(pinned["arrow"]), hover=True)
+                pinned, _ = reorder(rect, "network")
+                arrow = center(capture(rect)["arrow"])
+                with drag(pinned, arrow):
+                    cue = wait_for(lambda: capture(rect)["cue"], "highlighted chevron")
+                    assert len(cue) >= 30 and all(abs(a - b) <= 3 for a, b in zip(center(cue), arrow))
+                    panel = wait_for(view, "drag hover opened drawer")
+                    time.sleep(0.3)
+                    tile = center(capture(panel)["second"])
+                    for delta in (-6, 6):
+                        move(tile[0] + delta, tile[1])
+                        check_marker(panel, tile, after=delta > 0)
+                    move(300, 300)
+                    wait_for(lambda: not capture(panel)["cue"] and not capture(rect)["cue"], "left drop target")
+                    assert preference() == "show", "hid before release"
+                    move(*arrow)
+                    # Inspect the surface before asking grim to composite
+                    # the cursor, which can cover the insertion marker.
+                    check_hint(arrow, edge)
                 wait_for(lambda: preference() == "hide" and not capture(rect)["app"], "drop on arrow")
                 wait_for(lambda: not view(), "drag hover dismissed")
                 assert not calls, "drag triggered an app action"
-                print("PASS drag cancel, reorder, drag out, hover, drop on chevron and saved preferences")
+                print(f"PASS {edge} floating drag, live reorder, cancel, transfer indicators and saved preferences")
             finally:
                 proc.terminate()
                 proc.wait(timeout=4)

@@ -1,0 +1,446 @@
+diff --git a/src/gui/flowgrid.c b/src/gui/flowgrid.c
+index 9dccf1c..e93c06f 100644
+--- a/src/gui/flowgrid.c
++++ b/src/gui/flowgrid.c
+@@ -393,14 +393,25 @@ static void flow_grid_init ( FlowGrid *self )
+   g_free(sig);
+ }
+
++static void flow_grid_restore_cursor ( FlowGridPrivate *priv )
++{
++  GdkSeat *seat = g_steal_pointer(&priv->drag_seat);
++  if(seat)
++  {
++    gdk_seat_ungrab(seat);
++    g_object_unref(seat);
++  }
++}
++
+ /* A second grid can display items from the same ordered list. Animate
+  * only siblings of the grabbed item, keeping its surface until release. */
+ void flow_grid_set_drag_panel ( GtkWidget *self, GtkWidget *grid )
+ {
+   FlowGridPrivate *priv = flow_grid_get_instance_private(FLOW_GRID(self));
+
+-  if(priv->drag_panel == grid)
++  if(grid && priv->drag_panel == grid)
+     return;
++  flow_grid_restore_cursor(priv);
+   if(priv->drag_panel)
+   {
+     g_signal_handlers_disconnect_by_func(priv->drag_panel,
+@@ -1221,7 +1232,7 @@ static gboolean flow_grid_grid_draw_cb ( GtkWidget *grid, cairo_t *cr,
+     }
+     flow_grid_draw_child(grid, GTK_WIDGET(iter->data), priv, cr);
+   }
+-  if(draw_top && priv->top_child)
++  if(draw_top && priv->top_child && !priv->drag_seat)
+     flow_grid_draw_child(grid, priv->top_child, priv, cr);
+
+   g_list_free(children);
+@@ -1638,6 +1649,101 @@ static GtkWidget *flow_grid_drag_visual_widget ( GtkWidget *press_src )
+   return btn ? btn : press_src;
+ }
+
++static void flow_grid_drag_backing ( cairo_t *cr, GdkRGBA *color,
++    gint x, gint y, gint w, gint h, gint r )
++{
++  gdk_cairo_set_source_rgba(cr, color);
++  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++  cairo_set_line_width(cr, 2*r);
++  cairo_rectangle(cr, x+r, y+r, w-2*r, h-2*r);
++  cairo_fill_preserve(cr);
++  cairo_stroke(cr);
++}
++
++/* Keep the original grab point in the tile. Wayland moves the cursor
++ * between the two surfaces, independent of each grid's slot constraints. */
++void flow_grid_set_drag_cursor ( GtkWidget *self, const gchar *hint,
++    gboolean left, gboolean above )
++{
++  FlowGridPrivate *priv = flow_grid_get_instance_private(FLOW_GRID(self));
++  GtkWidget *src = priv->drag_src;
++  if(priv->drag_seat && priv->drag_hint == (hint != NULL) &&
++      (!hint || (priv->hint_left == left && priv->hint_above == above)))
++    return;
++
++  g_autoptr(GdkEvent) event = gtk_get_current_event();
++  if(!event || !src || !gtk_widget_get_mapped(src))
++    return;
++  GdkWindow *window = gdk_event_get_window(event);
++  GdkSeat *seat = gdk_event_get_seat(event);
++  if(!window || !seat)
++    return;
++
++  gint w = gtk_widget_get_allocated_width(src);
++  gint h = gtk_widget_get_allocated_height(src);
++  gint scale = gtk_widget_get_scale_factor(src);
++  GtkStyleContext *ctx = gtk_widget_get_style_context(src);
++  g_autoptr(PangoLayout) label = NULL;
++  gint lw = 0, lh = 0;
++  GdkRGBA bg, fg;
++  if(hint && gtk_style_context_lookup_color(ctx, "kanso_accent", &bg) &&
++      gtk_style_context_lookup_color(ctx, "kanso_accent_fg", &fg))
++  {
++    label = gtk_widget_create_pango_layout(src, hint);
++    pango_layout_get_pixel_size(label, &lw, &lh);
++    lw += 16;
++    lh += 8;
++  }
++
++  /* Keep the entire caption on the desktop side of the hotspot, even
++   * when the pointer is on the last pixel of the output. */
++  gint hot_x = CLAMP(priv->drag_grab_x, 0, w-1);
++  gint hot_y = CLAMP(priv->drag_grab_y, 0, h-1);
++  gint extra = label ? lw + 8 : 0;
++  gint tx = left ? extra : 0;
++  gint ty = above ? MAX(0, lh - hot_y) : 0;
++  gint ly = ty + hot_y - (above ? lh : 0);
++  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
++      (w + extra) * scale, MAX(ty+h, ly+lh) * scale);
++  cairo_surface_set_device_scale(surface, scale, scale);
++  cairo_t *cr = cairo_create(surface);
++  if(label)
++  {
++    gint x = left ? 0 : w + 8;
++    flow_grid_drag_backing(cr, &bg, x, ly, lw, lh, 6);
++    gdk_cairo_set_source_rgba(cr, &fg);
++    cairo_move_to(cr, x+8, ly+4);
++    pango_cairo_show_layout(cr, label);
++  }
++  cairo_translate(cr, tx, ty);
++  if(hint)
++    cairo_push_group(cr);
++  if(MIN(w, h) > 8 && gtk_style_context_lookup_color(ctx, "kanso_bg_menu", &bg))
++    flow_grid_drag_backing(cr, &bg, 2, 2, w-4, h-4, MIN(8, MIN(w, h) / 4));
++  gtk_widget_draw(src, cr);
++  if(hint)
++  {
++    /* Leave the insertion line visible through the lifted icon. */
++    cairo_pop_group_to_source(cr);
++    cairo_paint_with_alpha(cr, 0.65);
++  }
++  cairo_destroy(cr);
++  GdkCursor *cursor = gdk_cursor_new_from_surface(gtk_widget_get_display(src),
++      surface, tx + hot_x, ty + hot_y);
++  cairo_surface_destroy(surface);
++  if(!cursor)
++    return;
++  if(gdk_seat_grab(seat, window, GDK_SEAT_CAPABILITY_POINTER, FALSE,
++        cursor, event, NULL, NULL) == GDK_GRAB_SUCCESS)
++  {
++    g_set_object(&priv->drag_seat, seat);
++    priv->drag_hint = hint != NULL;
++    priv->hint_left = left;
++    priv->hint_above = above;
++  }
++  g_object_unref(cursor);
++}
++
+ static gboolean flow_grid_drag_start ( GtkWidget *self, gdouble gx, gdouble gy )
+ {
+   FlowGridPrivate *priv;
+@@ -1750,6 +1856,7 @@ static void flow_grid_drag_finish ( GtkWidget *self, gboolean commit )
+
+   drag_src = priv->drag_src;
+   press_src = priv->press_src;
++  flow_grid_restore_cursor(priv);
+   orig_idx = priv->drag_orig_idx;
+   if(commit)
+     drop = flow_grid_drag_target(self, priv, TRUE);
+@@ -1916,11 +2023,12 @@ static gboolean flow_grid_drag_press_cb ( GtkWidget *src, GdkEventButton *ev,
+   return FALSE;
+ }
+
+-static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
++static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEvent *ev,
+     gpointer self )
+ {
+   FlowGridPrivate *priv;
+   gdouble gx, gy;
++  GdkModifierType state;
+
+   g_return_val_if_fail(IS_FLOW_GRID(self), FALSE);
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+@@ -1928,7 +2036,15 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+   if(!priv->press_child || priv->press_src != src)
+     return FALSE;
+
+-  if(!(ev->state & GDK_BUTTON1_MASK))
++  /* GDK can report a single fast jump across the button as a leave
++   * without an accompanying motion event. Keep normal crossing behavior. */
++  if(!gdk_event_get_state(ev, &state))
++    return FALSE;
++  if(ev->type == GDK_LEAVE_NOTIFY && (!priv->drag_panel || priv->drag_active ||
++        ev->crossing.mode != GDK_CROSSING_NORMAL || !(state & GDK_BUTTON1_MASK)))
++    return FALSE;
++
++  if(!(state & GDK_BUTTON1_MASK))
+   {
+     if(priv->drag_active)
+       flow_grid_drag_finish(self, TRUE);
+@@ -1941,7 +2057,7 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+   }
+
+   if(!flow_grid_event_coords(gtk_widget_get_parent(priv->press_child),
+-        (GdkEvent *)ev, &gx, &gy))
++        ev, &gx, &gy))
+     return FALSE;
+
+   priv->drag_cursor_x = gx;
+@@ -1985,7 +2101,7 @@ static gboolean flow_grid_drag_motion_cb ( GtkWidget *src, GdkEventMotion *ev,
+     if(!flow_grid_drag_start(self, gx, gy))
+       return FALSE;
+     flow_grid_drag_target(self, priv, FALSE);
+-    return TRUE;
++    return ev->type != GDK_LEAVE_NOTIFY;
+   }
+
+   priv->drag_cursor_x = gx;
+@@ -2054,7 +2170,12 @@ static gboolean flow_grid_drag_grab_broken_cb ( GtkWidget *src,
+   priv = flow_grid_get_instance_private(FLOW_GRID(self));
+
+   if(priv->press_src == src)
++  {
++    /* Another owner already has the grab. Do not release theirs. */
++    if(!ev->keyboard)
++      g_clear_object(&priv->drag_seat);
+     flow_grid_drag_cancel(self);
++  }
+
+   return FALSE;
+ }
+@@ -2278,6 +2399,8 @@ static void flow_grid_attach_drag_source ( GtkWidget *self, GtkWidget *child,
+       G_CALLBACK(flow_grid_drag_press_cb), self);
+   g_signal_connect(G_OBJECT(target), "motion-notify-event",
+       G_CALLBACK(flow_grid_drag_motion_cb), self);
++  g_signal_connect(G_OBJECT(target), "leave-notify-event",
++      G_CALLBACK(flow_grid_drag_motion_cb), self);
+   g_signal_connect(G_OBJECT(target), "grab-broken-event",
+       G_CALLBACK(flow_grid_drag_grab_broken_cb), self);
+   g_signal_connect(G_OBJECT(target), "unmap",
+diff --git a/src/gui/flowgrid.h b/src/gui/flowgrid.h
+index 5b722d3..83e6495 100644
+--- a/src/gui/flowgrid.h
++++ b/src/gui/flowgrid.h
+@@ -61,6 +61,8 @@ struct _FlowGridPrivate
+   GtkWidget *parent;
+   GtkWidget *grid;
+   GtkWidget *drag_panel;
++  GdkSeat *drag_seat;
++  gboolean drag_hint, hint_left, hint_above;
+   GtkWidget *drag_src;
+   gboolean drag_layout_pending;
+   gint64 drag_swap_time;
+@@ -121,6 +123,8 @@ GtkWidget *flow_grid_get_press_child ( GtkWidget *self );
+ gboolean flow_grid_promote_press_to_drag ( GtkWidget *self );
+ GtkWidget *flow_grid_get_parent ( GtkWidget *self );
+ void flow_grid_set_parent ( GtkWidget *self, GtkWidget *parent );
++void flow_grid_set_drag_cursor ( GtkWidget *self, const gchar *hint,
++    gboolean left, gboolean above );
+ void flow_grid_set_drag_panel ( GtkWidget *self, GtkWidget *grid );
+ void flow_grid_set_dnd_target ( GtkWidget *self, GtkTargetEntry *target );
+ GtkTargetEntry  *flow_grid_get_dnd_target ( GtkWidget *self );
+diff --git a/src/gui/taskbaroverflow.c b/src/gui/taskbaroverflow.c
+index a35723c..9a970f8 100644
+--- a/src/gui/taskbaroverflow.c
++++ b/src/gui/taskbaroverflow.c
+@@ -248,6 +248,10 @@ static void taskbar_overflow_ensure_css ( GtkWidget *widget )
+       "  box-shadow: inset 0 2px 0 @kanso_top_bevel;\n"
+       "}\n"
+       "grid#tray_drawer_grid { padding: 8px; }\n"
++      "button#tray_drawer_btn.tray-drop, grid#tray_drawer_grid.tray-drop {\n"
++      "  box-shadow: inset 0 0 0 2px @kanso_accent;\n"
++      "}\n"
++      "button#tray_drawer_btn.tray-drop { background-color: @kanso_accent_hover; }\n"
+       "grid#taskbar_overflow_app_grid {\n"
+       "  background-color: transparent;\n"
+       "  background-image: none;\n"
+diff --git a/src/gui/tray.c b/src/gui/tray.c
+index 794c9ac..131c1e4 100644
+--- a/src/gui/tray.c
++++ b/src/gui/tray.c
+@@ -6,6 +6,7 @@
+ #include <string.h>
+ #include "gui/bar.h"
+ #include "gui/barmedia.h"
++#include "gui/css.h"
+ #include "gui/taskbaroverflow.h"
+ #include "gui/tray.h"
+ #include "gui/trayitem.h"
+@@ -264,23 +265,70 @@ static void tray_drag_hover ( GtkWidget *self, gboolean over )
+   if(over == priv->highlighted)
+     return;
+   priv->highlighted = over;
++  if(priv->chevron)
++    css_set_class(priv->chevron, "tray-drop", over);
++  if(priv->drawer_grid)
++    css_set_class(priv->drawer_grid, "tray-drop", over);
+   if(over)
+   {
+-    gtk_drag_highlight(priv->chevron);
+     if(!priv->hover_opened)
+       priv->hover_timer = g_timeout_add(300, tray_drag_open, self);
+   }
+   else
+-  {
+     g_clear_handle_id(&priv->hover_timer, g_source_remove);
+-    if(priv->chevron)
+-      gtk_drag_unhighlight(priv->chevron);
++}
++
++/* Paint inside the destination tile. A placeholder would change its
++ * allocation and move the hit target out from under the pointer. */
++static gboolean tray_drop_draw ( GtkWidget *item, cairo_t *cr, TrayPrivate *priv )
++{
++  GtkStyleContext *ctx = gtk_widget_get_style_context(item);
++  GdkRGBA color;
++  gint w = gtk_widget_get_allocated_width(item);
++  gint h = gtk_widget_get_allocated_height(item);
++  if(!gtk_style_context_lookup_color(ctx, "kanso_accent", &color))
++    gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &color);
++  gdk_cairo_set_source_rgba(cr, &color);
++  cairo_set_line_width(cr, 3);
++  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++  if(priv->drop_side == GTK_POS_LEFT || priv->drop_side == GTK_POS_RIGHT)
++  {
++    gdouble x = priv->drop_side == GTK_POS_LEFT ? 1.5 : w - 1.5;
++    cairo_move_to(cr, x, 6);
++    cairo_line_to(cr, x, h - 6);
++  }
++  else
++  {
++    gdouble y = priv->drop_side == GTK_POS_TOP ? 1.5 : h - 1.5;
++    cairo_move_to(cr, 6, y);
++    cairo_line_to(cr, w - 6, y);
++  }
++  cairo_stroke(cr);
++  return FALSE;
++}
++
++static void tray_drop_mark ( TrayPrivate *priv, GtkWidget *ref, GtkPositionType side )
++{
++  if(priv->drop_ref == ref && (!ref || priv->drop_side == side))
++    return;
++  if(priv->drop_ref)
++  {
++    g_signal_handlers_disconnect_by_func(priv->drop_ref, G_CALLBACK(tray_drop_draw), priv);
++    gtk_widget_queue_draw(priv->drop_ref);
++  }
++  g_set_weak_pointer(&priv->drop_ref, ref);
++  priv->drop_side = side;
++  if(ref)
++  {
++    g_signal_connect_after(ref, "draw", G_CALLBACK(tray_drop_draw), priv);
++    gtk_widget_queue_draw(ref);
+   }
+ }
+
+ static void tray_drag_finish ( GtkWidget *self, gpointer data )
+ {
+   TrayPrivate *priv = tray_get_instance_private(TRAY(self));
++  tray_drop_mark(priv, NULL, 0);
+   tray_drag_hover(self, FALSE);
+   if(priv->hover_opened && priv->chevron && priv->drawer_grid)
+     bar_flyout_close(priv->drawer);
+@@ -301,11 +349,10 @@ void tray_bind_drawer_drag ( GtkWidget *tray, GtkWidget *chevron,
+
+ /* Insert beside the closest tile, including adopted tray controls. In the
+  * drawer, tiles always run across the row even on a vertical bar. */
+-static void tray_insert_at ( GtkWidget *tray, GtkWidget *src, GtkWidget *grid,
+-    gdouble x, gdouble y, gboolean vertical )
++static GtkWidget *tray_drop_neighbor ( GtkWidget *grid,
++    gdouble x, gdouble y, gboolean vertical, gboolean *after )
+ {
+   GtkWidget *ref = NULL;
+-  gboolean after = FALSE;
+   gdouble best = G_MAXDOUBLE;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(grid));
+
+@@ -324,12 +371,11 @@ static void tray_insert_at ( GtkWidget *tray, GtkWidget *src, GtkWidget *grid,
+     {
+       best = distance;
+       ref = item;
+-      after = vertical ? dy > 0 : dx > 0;
++      *after = vertical ? dy > 0 : dx > 0;
+     }
+   }
+   g_list_free(children);
+-  if(ref)
+-    flow_grid_children_order(tray, ref, src, after);
++  return ref;
+ }
+
+ static gboolean tray_contains ( GtkWidget *widget, gdouble x, gdouble y )
+@@ -350,8 +396,7 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
+   GtkWidget *panel = priv->drawer_grid;
+   const gchar *key = tray_child_base_key(child);
+
+-  if(!bar || !btn || !panel || !IS_TRAY_ITEM(child) || !key ||
+-      tray_icons_fixed(key))
++  if(!bar || !btn || !panel)
+     return FLOW_GRID_DROP_LOCAL;
+
+   gboolean from_panel = grid == panel;
+@@ -384,23 +429,37 @@ static FlowGridDrop tray_drag_target ( GtkWidget *self, GtkWidget *child,
+   gboolean over = !from_panel && gtk_widget_get_mapped(btn) &&
+       gtk_widget_translate_coordinates(btn, bar, 0, 0, &bx, &by) &&
+       tray_contains(btn, x-bx, y-by);
++  gboolean movable = IS_TRAY_ITEM(child) && key && !tray_icons_fixed(key);
++  gboolean transfer = movable && (from_panel ? in_bar : over || in_panel);
++  gboolean after = FALSE;
++  GtkWidget *ref = NULL;
++  if(transfer && from_panel)
++    ref = tray_drop_neighbor(base_widget_get_child(self), x, y, vertical, &after);
++  else if(transfer && in_panel)
++    ref = tray_drop_neighbor(panel, x-px, y-py, FALSE, &after);
++
+   if(!release)
+   {
+-    tray_drag_hover(self, over);
++    const gchar *hint = from_panel ? "Show on taskbar" : "Hide in drawer";
++    flow_grid_set_drag_cursor(self, transfer ? hint : NULL,
++        vertical ? edge == GTK_POS_RIGHT : x > gtk_widget_get_allocated_width(bar)/2,
++        vertical ? y > gtk_widget_get_allocated_height(bar)/2 : edge == GTK_POS_BOTTOM);
++    tray_drag_hover(self, !from_panel && transfer);
++    if(transfer && from_panel && !ref)
++    {
++      ref = btn;
++      after = TRUE;
++    }
++    tray_drop_mark(priv, ref, from_panel && vertical ?
++        (after ? GTK_POS_BOTTOM : GTK_POS_TOP) : (after ? GTK_POS_RIGHT : GTK_POS_LEFT));
+     return FLOW_GRID_DROP_LOCAL;
+   }
+-
+-  if(from_panel ? in_panel : in_bar && !over)
+-    return FLOW_GRID_DROP_LOCAL;
+-  if(!(from_panel ? in_bar : over || in_panel))
+-    return FLOW_GRID_DROP_CANCEL;
+-
++  if(!transfer)
++    return (from_panel ? in_panel : in_bar) ? FLOW_GRID_DROP_LOCAL : FLOW_GRID_DROP_CANCEL;
+   if(!tray_icons_set_shown(key, from_panel))
+     return FLOW_GRID_DROP_CANCEL;
+-  if(from_panel)
+-    tray_insert_at(self, child, base_widget_get_child(self), x, y, vertical);
+-  else if(in_panel)
+-    tray_insert_at(self, child, panel, x-px, y-py, FALSE);
++  if(ref)
++    flow_grid_children_order(self, ref, child, after);
+   return FLOW_GRID_DROP_TRANSFER;
+ }
+
+diff --git a/src/gui/tray.h b/src/gui/tray.h
+index 02bbe46..544e574 100644
+--- a/src/gui/tray.h
++++ b/src/gui/tray.h
+@@ -30,6 +30,8 @@ struct _TrayPrivate
+ {
+   guint timer_h;
+   GtkWidget *chevron, *drawer_grid;
++  GtkWidget *drop_ref;
++  GtkPositionType drop_side;
+   BarFlyout *drawer;
+   guint hover_timer;
+   gboolean hover_opened, highlighted;
