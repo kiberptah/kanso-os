@@ -78,3 +78,10 @@ leave the removal unconfirmed.
 Run Once and integrated launches leave the native pointer alone. Test
 that launching a child succeeds without sending a startup ring request,
 including when the old compositor socket is still present.
+
+### Taskbar activity
+
+For GUI inspection, integration and removal, keep slow work off GTK and
+show a temporary status window after 180 ms. Use [taskbar activity](../kanso-taskbar/SPEC.md)
+for the spinner and result. Fast operations skip the window. Check both
+paths with disposable files and ensure headless commands stay independent.

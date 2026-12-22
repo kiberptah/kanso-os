@@ -13,6 +13,7 @@ use kanso_appimage_core::format::format_bytes;
 use kanso_appimage_core::inspect::{AppImageKind, AppImageMetadata, ExtractedIcon};
 use kanso_appimage_core::manager::IntegratedAppSummary;
 use kanso_appimage_core::paths::KansoAppImagePaths;
+use kanso_taskbar::{Activity, State};
 use kanso_ui::{self as ui, Action};
 use std::cell::Cell;
 use std::io::Write;
@@ -429,6 +430,8 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     }
     let _provider = install_css(paths);
     let window = build_kanso_dialog_window("AppImage Error", 430);
+    let activity = Activity::new("kanso-appimage");
+    activity.set(State::Error);
 
     let root = GtkBox::new(Orientation::Vertical, 14);
     root.style_context().add_class("ku-prompt-body");
@@ -489,7 +492,67 @@ pub fn show_error_dialog(paths: &KansoAppImagePaths, title_text: &str, detail: &
     gtk::main();
 }
 
+/// Fast local moves need no extra window. For a slow copy or inspection,
+/// keep a real toplevel for the taskbar and service GTK until the worker exits.
+/// These file operations have no safe cancellation point.
+pub fn with_activity<T: Send>(
+    paths: &KansoAppImagePaths,
+    label: &str,
+    completion: Option<&str>,
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    use std::time::Duration;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(work());
+        });
+        let stopped = || "AppImage worker stopped unexpectedly.".to_string();
+        match rx.recv_timeout(Duration::from_millis(180)) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(stopped()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if init_gtk_app().is_err() {
+            return rx.recv().map_err(|_| stopped())?;
+        }
+        let _provider = install_css(paths);
+        let window = build_kanso_dialog_window("AppImage", 360);
+        window.set_deletable(false);
+        let body = GtkBox::new(Orientation::Horizontal, 12);
+        body.style_context().add_class("ku-prompt-body");
+        let status = ui::styled(Label::new(Some(label)), "kanso-body-medium");
+        body.pack_start(&status, true, true, 0);
+        window.add(&body);
+        window.show_all();
+        let activity = Activity::new("kanso-appimage");
+        activity.set(State::Busy);
+        let result = glib::MainContext::default().block_on(async {
+            loop {
+                match rx.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break Err(stopped()),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        glib::timeout_future(Duration::from_millis(32)).await;
+                    }
+                }
+            }
+        });
+        if let (Ok(_), Some(text)) = (&result, completion) {
+            activity.set(State::Success);
+            status.set_text(text);
+            glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(650)));
+        }
+        window.set_deletable(true);
+        window.close();
+        result
+    })
+}
+
 fn init_gtk_app() -> Result<(), String> {
+    if gtk::is_initialized_main_thread() {
+        return Ok(());
+    }
     glib::set_prgname(Some("kanso-appimage"));
     glib::set_application_name("Kanso AppImage Manager");
     gtk::init().map_err(|e| format!("failed to initialize GTK3 display: {e}"))
@@ -554,6 +617,24 @@ fn fallback_icon_image(name: &str, size_px: i32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn slow_work_keeps_a_taskbar_window() {
+        kanso_ui::foundation::assert_isolated_session();
+        let paths = KansoAppImagePaths::from_env();
+        let visible = Rc::new(Cell::new(false));
+        let observed = Rc::clone(&visible);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(40), move || {
+            observed.set(Window::list_toplevels().iter().any(|w| w.is_mapped()));
+        });
+        let result = with_activity(&paths, "Inspecting…", None, || {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            Ok(42)
+        });
+        assert_eq!(result, Ok(42));
+        assert!(visible.get());
+    }
 
     #[test]
     #[ignore = "requires an isolated GTK display"]

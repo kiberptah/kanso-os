@@ -585,6 +585,7 @@ dependencies = [
  "clap",
  "gtk",
  "kanso-appimage-core",
+ "kanso-taskbar",
  "kanso-ui",
  "serde",
  "serde_json",
@@ -597,6 +598,13 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "rustix",
+]
+
+[[package]]
+name = "kanso-taskbar"
+version = "0.1.0"
+dependencies = [
+ "gio",
 ]
 
 [[package]]

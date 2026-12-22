@@ -78,3 +78,11 @@ While a dialog is open, its Wayfire subscription recovers automatically and
 takes a fresh view snapshot on each connection. A dialog moved while offline
 keeps its new center during the next resize. Missing IPC must leave GTK
 responsive, and closing the dialog releases its watcher and command worker.
+
+### Taskbar activity
+
+Use [taskbar activity](../kanso-taskbar/SPEC.md) while inspecting, installing,
+updating and removing. Show the spinner for unknown work, a ring for reported
+fractions and a brief result symbol. Confirmation and cancellation leave the
+normal icon. Verify with the inspecting, install, uninstall and error demos,
+including minimization and closing mid-operation.

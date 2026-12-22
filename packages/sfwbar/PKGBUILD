@@ -254,7 +254,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.137
+pkgrel=1.138
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -351,6 +351,7 @@ source=(
   'now-playing.patch'
   'taskbar-scale.patch'
   'launcher-drop.patch'
+  'taskbar-activity.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -416,6 +417,7 @@ sha256sums=(
   'f087014f885aff2a3b4318861ff3b9c8cd449cb0eb47b680db7caee926173bce'
   '41d4f165b2137a1eeb147862ee795d803e6e554cb0bc0398a5608d1a51cedca2'
   '7040bbc2be50b38fc6330bd7d4e8c661a3751e072bee5f36d682a08cfb180b06'
+  '4e0d6a48674e0db457785612d9ecaca7896b32b011112a4b5aae58d69e64fab5'
 )
 
 prepare() {
@@ -483,6 +485,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/now-playing.patch"
   patch -Np1 -i "${srcdir}/taskbar-scale.patch"
   patch -Np1 -i "${srcdir}/launcher-drop.patch"
+  patch -Np1 -i "${srcdir}/taskbar-activity.patch"
 }
 
 build() {

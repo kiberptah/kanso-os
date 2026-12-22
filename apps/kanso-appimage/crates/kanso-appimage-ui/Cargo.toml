@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 kanso-ui = { path = "../../../kanso-ui" }
+kanso-taskbar = { path = "../../../kanso-taskbar" }
 clap = { version = "4", features = ["derive"] }
 gtk = "0.18"
 kanso-appimage-core = { path = "../kanso-appimage-core" }

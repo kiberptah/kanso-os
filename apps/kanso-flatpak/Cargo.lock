@@ -584,10 +584,18 @@ dependencies = [
  "clap",
  "gtk",
  "kanso-flatpak-core",
+ "kanso-taskbar",
  "kanso-ui",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "kanso-taskbar"
+version = "0.1.0"
+dependencies = [
+ "gio",
 ]
 
 [[package]]

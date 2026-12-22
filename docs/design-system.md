@@ -470,6 +470,11 @@ chromatic status colors.
   progress. For unknown duration, retain a readable busy label without
   relying on movement. Reserve space for changing action labels. Keep work
   scoped to its action and discard stale results when the context changes.
+- For long operations with a taskbar button, use [taskbar activity](../apps/kanso-taskbar/SPEC.md).
+  Replace the whole icon with a rotating arc for unknown work or a ring
+  for a measured fraction. Keep the center clear. Freeze rotation when
+  animations are disabled. Restore the normal icon on confirmation, cancellation
+  or after a brief result symbol. Keep detailed status and errors in the window.
 - Explain errors inline. Pair status colors with icons and words. Keep
   short confirmations unobtrusive. If Undo expires, a card disappears or
   a control becomes disabled, move focus to a usable related action.

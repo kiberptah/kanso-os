@@ -33,6 +33,7 @@ use kanso_flatpak_core::target::{
     InspectedApp, InspectedRepo, InspectedTarget, TargetKind,
 };
 use kanso_flatpak_core::wayfire_pivot::{PixdecorChromeMetrics, WayfireCenterPivot};
+use kanso_taskbar::{Activity, State};
 use kanso_ui::{self as ui, Action};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -80,6 +81,7 @@ type ActiveCancelSlot = Rc<RefCell<Option<ActiveOperation>>>;
 /// and smoothly morph in size around the window's true center at 60 FPS.
 #[derive(Clone)]
 struct UnifiedDialogShell {
+    activity: Activity,
     window: Window,
     titlebar: HeaderBar,
     _titlebar_drag_guards: Rc<Vec<GestureDrag>>,
@@ -229,6 +231,7 @@ impl UnifiedDialogShell {
         window.add(&outer_box);
 
         Self {
+            activity: Activity::new("kanso-flatpak"),
             window,
             titlebar,
             _titlebar_drag_guards: Rc::new(drag_guards),
@@ -542,6 +545,7 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
     // Populate frame 1 immediately with zero-network inferred title/subtitle and always show the
     // VSync-driven rotating `arrow_sync` (`view-refresh-symbolic`) icon while inspecting.
     let hint = initial_hint_for_input(paths, raw_input);
+    shell.activity.set(State::Busy);
     shell.set_icon(build_rotating_sync_icon(72));
     shell.set_title_text(&hint.title);
     shell.set_subtitle(Some(&hint.subtitle));
@@ -609,7 +613,16 @@ pub fn show_open_flow(paths: &KansoFlatpakPaths, raw_input: &str) -> Result<bool
                     }
                     ControlFlow::Continue
                 }
-                Err(mpsc::TryRecvError::Disconnected) => ControlFlow::Break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    populate_error_state(
+                        &shell_ui,
+                        "Cannot open Flatpak",
+                        "Inspection stopped unexpectedly.",
+                        None,
+                        true,
+                    );
+                    ControlFlow::Break
+                }
             }
         });
     }
@@ -773,6 +786,9 @@ fn show_uninstall_dialog_for_app(
                 loop {
                     match rx.try_recv() {
                         Ok(WorkerMessage::Progress(upd)) => {
+                            shell_poll
+                                .activity
+                                .set(upd.fraction.map_or(State::Busy, State::Progress));
                             status_lbl.set_text(&upd.status);
                             if let Some(frac) = upd.fraction {
                                 had_fraction.set(true);
@@ -793,7 +809,15 @@ fn show_uninstall_dialog_for_app(
                             match result {
                                 Ok(_) => {
                                     done_poll.set(true);
-                                    shell_poll.window.close();
+                                    shell_poll.activity.set(State::Success);
+                                    shell_poll.action_row.set_sensitive(false);
+                                    shell_poll.set_title_text("Uninstalled");
+                                    status_lbl.set_text("Uninstalled");
+                                    let window = shell_poll.window.clone();
+                                    glib::timeout_add_local_once(
+                                        Duration::from_millis(650),
+                                        move || window.close(),
+                                    );
                                 }
                                 Err(err) => {
                                     if handle.is_cancelled() {
@@ -814,6 +838,14 @@ fn show_uninstall_dialog_for_app(
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
+                            *cancel_poll.borrow_mut() = None;
+                            populate_error_state(
+                                &shell_poll,
+                                "Transaction stopped",
+                                "The worker stopped unexpectedly.",
+                                None,
+                                true,
+                            );
                             finished = true;
                             break;
                         }
@@ -887,6 +919,7 @@ pub fn show_demo_dialog(paths: &KansoFlatpakPaths, mode: &str) -> Result<(), Str
             let shell = UnifiedDialogShell::new("Flatpak Installer", 500, 72, false, chrome, pivot);
             let cancel_ref: ActiveCancelSlot = Rc::new(RefCell::new(None));
 
+            shell.activity.set(State::Busy);
             shell.set_icon(build_rotating_sync_icon(72));
             shell.set_title_text("Discord");
             shell.set_subtitle(Some("Fetching details from Flathub…"));
@@ -964,6 +997,7 @@ fn populate_confirm_state(
     animate: bool,
     demo_mode: bool,
 ) {
+    shell.activity.set(State::Idle);
     let borrow = target_rc.borrow();
     let Some(target) = borrow.as_ref() else {
         return;
@@ -1447,6 +1481,9 @@ fn wire_install_button(
             loop {
                 match rx.try_recv() {
                     Ok(WorkerMessage::Progress(upd)) => {
+                        shell_poll
+                            .activity
+                            .set(upd.fraction.map_or(State::Busy, State::Progress));
                         status_lbl.set_text(&upd.status);
                         if let Some(frac) = upd.fraction {
                             had_fraction.set(true);
@@ -1502,6 +1539,14 @@ fn wire_install_button(
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        *cancel_poll.borrow_mut() = None;
+                        populate_error_state(
+                            &shell_poll,
+                            "Transaction stopped",
+                            "The worker stopped unexpectedly.",
+                            None,
+                            true,
+                        );
                         finished = true;
                         break;
                     }
@@ -1552,6 +1597,7 @@ fn populate_progress_state(
     shell: &UnifiedDialogShell,
     cancel_handle: &Arc<CancelHandle>,
 ) -> (ProgressBar, Label, Button) {
+    shell.activity.set(State::Busy);
     shell.reset_scroll();
     clear_box(&shell.body_box);
     clear_box(&shell.action_row);
@@ -1601,6 +1647,7 @@ fn populate_done_state(
     launch_spec: Option<(String, String, InstallScope)>,
     demo_mode: bool,
 ) {
+    shell.activity.set(State::Success);
     shell.reset_scroll();
     clear_box(&shell.body_box);
     clear_box(&shell.action_row);
@@ -1682,6 +1729,7 @@ fn populate_error_state(
     log_output: Option<&str>,
     animate: bool,
 ) {
+    shell.activity.set(State::Error);
     shell.reset_scroll();
     let err_icon = Image::from_icon_name(Some("dialog-error-symbolic"), IconSize::Dialog);
     err_icon.set_pixel_size(36);

@@ -1,0 +1,302 @@
+--- a/meson.build
++++ b/meson.build
+@@ -124,6 +124,7 @@
+     'src/gui/switcheritem.c',
+     'src/gui/taskbar.c',
+     'src/gui/taskbaritem.c',
++    'src/gui/taskbaractivity.c',
+     'src/gui/taskbarmenu.c',
+     'src/gui/taskbaroverflow.c',
+     'src/gui/taskbarpager.c',
+--- a/src/gui/taskbaractivity.c
++++ b/src/gui/taskbaractivity.c
+@@ -0,0 +1,239 @@
++/* Kanso taskbar activity. Only taskbar buttons opt in, never preview artwork. */
++#include "taskbaractivity.h"
++#include <math.h>
++
++#define ACTIVITY_IFACE "org.kanso.Taskbar1"
++#define ACTIVITY_PATH "/org/kanso/Taskbar"
++
++typedef enum { IDLE, SUCCESS, ERROR_MARK, PROGRESS, BUSY } Phase;
++
++typedef struct {
++  gchar *app;
++  Phase phase;
++  gdouble fraction;
++  guint watch;
++} Activity;
++
++typedef struct {
++  GtkWidget *icon;
++  gchar *app;
++  Phase phase;
++  gdouble fraction;
++  guint tick;
++} ButtonActivity;
++
++static GHashTable *senders;
++static GList *buttons;
++static GDBusConnection *session;
++
++static gboolean tick ( GtkWidget *icon, GdkFrameClock *clock, gpointer data )
++{
++  gtk_widget_queue_draw(icon);
++  return G_SOURCE_CONTINUE;
++}
++
++/* Replace the image in its existing allocation. Returning TRUE suppresses
++ * ScaleImage's entire draw, including the original icon and its shadow. */
++static gboolean draw ( GtkWidget *icon, cairo_t *cr, ButtonActivity *button )
++{
++  GtkStyleContext *style = gtk_widget_get_style_context(icon);
++  GdkRGBA color;
++  gdouble w, h, start = -G_PI_2, sweep;
++
++  if(button->phase == IDLE)
++    return FALSE;
++
++  w = gtk_widget_get_allocated_width(icon);
++  h = gtk_widget_get_allocated_height(icon);
++  cairo_save(cr);
++  cairo_translate(cr, w / 2, h / 2);
++  cairo_scale(cr, MIN(w,h) / 32, MIN(w,h) / 32);
++  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
++  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++  cairo_set_line_width(cr, 3);
++  gtk_style_context_get_color(style, gtk_style_context_get_state(style), &color);
++  if(button->phase == SUCCESS || button->phase == ERROR_MARK)
++  {
++    if(button->phase == SUCCESS)
++    {
++      if(!gtk_style_context_lookup_color(style, "success_color", &color))
++        gtk_style_context_lookup_color(style, "kanso_accent_text", &color);
++      cairo_move_to(cr, -9, 0);
++      cairo_line_to(cr, -3, 6);
++      cairo_line_to(cr, 10, -7);
++    }
++    else
++    {
++      gtk_style_context_lookup_color(style, "kanso_urgent", &color);
++      cairo_move_to(cr, -7, -7);
++      cairo_line_to(cr, 7, 7);
++      cairo_move_to(cr, -7, 7);
++      cairo_line_to(cr, 7, -7);
++    }
++  }
++  else
++  {
++    gtk_style_context_lookup_color(style, "kanso_accent_text", &color);
++    cairo_set_source_rgba(cr, color.red, color.green, color.blue, color.alpha * 0.2);
++    cairo_arc(cr, 0, 0, 12, 0, 2 * G_PI);
++    cairo_stroke(cr);
++    sweep = 2 * G_PI * button->fraction;
++    if(button->phase == BUSY)
++    {
++      GdkFrameClock *clock = gtk_widget_get_frame_clock(icon);
++      if(button->tick && clock)
++        start += 2 * G_PI * (gdk_frame_clock_get_frame_time(clock) % 950000) / 950000.;
++      sweep = 1.35 * G_PI;
++    }
++    if(sweep > 0)
++      cairo_arc(cr, 0, 0, 12, start, start + sweep);
++  }
++  gdk_cairo_set_source_rgba(cr, &color);
++  cairo_stroke(cr);
++  cairo_restore(cr);
++  return TRUE;
++}
++
++static void refresh_button ( ButtonActivity *button )
++{
++  GHashTableIter it;
++  Activity *a;
++  gboolean animate = FALSE;
++  button->phase = IDLE;
++  button->fraction = 0;
++  /* A second install cannot clear the first. Show the least advanced
++   * operation when more than one reports a fraction. */
++  g_hash_table_iter_init(&it, senders);
++  while(g_hash_table_iter_next(&it, NULL, (gpointer *)&a))
++    if(!g_strcmp0(button->app, a->app) && (a->phase > button->phase ||
++        (a->phase == button->phase && a->fraction < button->fraction)))
++    {
++      button->phase = a->phase;
++      button->fraction = a->fraction;
++    }
++
++  if(button->phase == BUSY)
++    g_object_get(gtk_widget_get_settings(button->icon), "gtk-enable-animations",
++        &animate, NULL);
++  if(animate && !button->tick)
++    button->tick = gtk_widget_add_tick_callback(button->icon, tick, NULL, NULL);
++  else if(!animate && button->tick)
++  {
++    gtk_widget_remove_tick_callback(button->icon, button->tick);
++    button->tick = 0;
++  }
++  gtk_widget_queue_draw(button->icon);
++}
++
++static void refresh ( const gchar *app )
++{
++  for(GList *l = buttons; l; l = l->next)
++  {
++    ButtonActivity *button = l->data;
++    if(!app || !g_strcmp0(app, button->app))
++      refresh_button(button);
++  }
++}
++
++static void free_activity ( gpointer data )
++{
++  Activity *a = data;
++  if(a->watch)
++    g_bus_unwatch_name(a->watch);
++  g_free(a->app);
++  g_free(a);
++}
++
++static void vanished ( GDBusConnection *bus, const gchar *name, gpointer data )
++{
++  if(g_hash_table_remove(senders, name))
++    refresh(NULL);
++}
++
++static void changed ( GDBusConnection *bus, const gchar *sender,
++    const gchar *path, const gchar *iface, const gchar *signal,
++    GVariant *args, gpointer data )
++{
++  const gchar *app, *state;
++  gdouble fraction;
++  Activity *a;
++  Phase phase;
++
++  if(!g_variant_is_of_type(args, G_VARIANT_TYPE("(ssd)")))
++    return;
++  g_variant_get(args, "(&s&sd)", &app, &state, &fraction);
++  if(!*app || strlen(app) > 255 || !isfinite(fraction) || fraction < 0 || fraction > 1)
++    return;
++  if(!strcmp(state, "idle"))
++  {
++    vanished(bus, sender, NULL);
++    return;
++  }
++  if(!strcmp(state, "busy")) phase = BUSY;
++  else if(!strcmp(state, "progress")) phase = PROGRESS;
++  else if(!strcmp(state, "success")) phase = SUCCESS;
++  else if(!strcmp(state, "error")) phase = ERROR_MARK;
++  else return;
++
++  if(!(a = g_hash_table_lookup(senders, sender)))
++  {
++    a = g_new0(Activity, 1);
++    a->app = g_strdup(app);
++    a->watch = g_bus_watch_name_on_connection(bus, sender,
++        G_BUS_NAME_WATCHER_FLAGS_NONE, NULL, vanished, NULL, NULL);
++    g_hash_table_insert(senders, g_strdup(sender), a);
++  }
++  if(g_strcmp0(a->app, app))
++    return;
++  a->phase = phase;
++  a->fraction = fraction;
++  refresh(app);
++}
++
++static void connected ( GObject *source, GAsyncResult *result, gpointer data )
++{
++  if(!(session = g_bus_get_finish(result, NULL)))
++    return;
++  g_dbus_connection_signal_subscribe(session, NULL, ACTIVITY_IFACE, "Changed",
++      ACTIVITY_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, changed, NULL, NULL);
++  g_dbus_connection_emit_signal(session, NULL, ACTIVITY_PATH, ACTIVITY_IFACE,
++      "Refresh", NULL, NULL);
++}
++
++static void motion_changed ( GObject *settings, GParamSpec *spec, gpointer data )
++{
++  refresh(NULL);
++}
++
++static void unbind_button ( gpointer data )
++{
++  ButtonActivity *button = data;
++  buttons = g_list_remove(buttons, button);
++  g_free(button->app);
++  g_free(button);
++}
++
++void taskbar_activity_bind ( GtkWidget *icon, const gchar *appid )
++{
++  ButtonActivity *button = g_object_get_data(G_OBJECT(icon), "kanso-activity");
++  if(!senders)
++  {
++    senders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_activity);
++    g_signal_connect(gtk_widget_get_settings(icon), "notify::gtk-enable-animations",
++        G_CALLBACK(motion_changed), NULL);
++    g_bus_get(G_BUS_TYPE_SESSION, NULL, connected, NULL);
++  }
++  if(!button)
++  {
++    button = g_new0(ButtonActivity, 1);
++    button->icon = icon;
++    buttons = g_list_prepend(buttons, button);
++    g_object_set_data_full(G_OBJECT(icon), "kanso-activity", button, unbind_button);
++    g_signal_connect(icon, "draw", G_CALLBACK(draw), button);
++  }
++  if(!g_strcmp0(button->app, appid))
++    return;
++  g_free(button->app);
++  button->app = g_strdup(appid);
++  refresh_button(button);
++}
+--- a/src/gui/taskbaractivity.h
++++ b/src/gui/taskbaractivity.h
+@@ -0,0 +1,4 @@
++#pragma once
++#include <gtk/gtk.h>
++
++void taskbar_activity_bind ( GtkWidget *icon, const gchar *appid );
+--- a/src/gui/taskbaritem.c
++++ b/src/gui/taskbaritem.c
+@@ -10,6 +10,7 @@
+ #include "gui/flowgrid.h"
+ #include "gui/scaleimage.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbaractivity.h"
+ #include "gui/taskbaroverflow.h"
+ #include "gui/taskbarpin.h"
+ #include "gui/taskbarshell.h"
+@@ -611,7 +612,11 @@
+     gtk_label_set_text(GTK_LABEL(priv->label), priv->win->title);
+
+   if(priv->icon)
++  {
++    if(!taskbar_get_parent(priv->taskbar))
++      taskbar_activity_bind(priv->icon, appid);
+     taskbar_item_set_image(priv->icon, appid);
++  }
+
+   if(taskbar_get_parent(priv->taskbar))
+   {
+--- a/src/gui/taskbarpopup.c
++++ b/src/gui/taskbarpopup.c
+@@ -14,6 +14,7 @@
+ #include "gui/taskbarpopup.h"
+ #include "gui/taskbarshell.h"
+ #include "gui/taskbaritem.h"
++#include "gui/taskbaractivity.h"
+ #include "gui/scaleimage.h"
+ #include "gui/popup.h"
+ #include "gui/winpreview.h"
+@@ -687,7 +688,10 @@
+   css_set_class(priv->button, "minimized", all_min);
+
+   if(priv->icon)
++  {
++    taskbar_activity_bind(priv->icon, priv->appid);
+     taskbar_popup_set_icon_image(priv);
++  }
+
+   disp = priv->display_name ? priv->display_name : priv->appid;
+   if(priv->label && disp)

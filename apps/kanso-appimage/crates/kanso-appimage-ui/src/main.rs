@@ -260,7 +260,9 @@ fn cmd_open(
         };
     }
 
-    let meta = match inspect_appimage(file) {
+    let meta = match dialog::with_activity(paths, "Inspecting AppImage…", None, || {
+        inspect_appimage(file)
+    }) {
         Ok(m) => m,
         Err(err) => {
             eprintln!("kanso-appimage: {err}");
@@ -297,7 +299,12 @@ fn cmd_open(
             }
         },
         OpenDialogChoice::IntegrateAndRun { move_source } => {
-            match install_inspected_appimage(paths, &meta, InstallOptions { move_source }) {
+            match dialog::with_activity(
+                paths,
+                "Integrating AppImage…",
+                Some("AppImage integrated"),
+                || install_inspected_appimage(paths, &meta, InstallOptions { move_source }),
+            ) {
                 Ok(report) => {
                     if !report.cleanup_warnings.is_empty() {
                         show_error_dialog(
@@ -469,7 +476,12 @@ fn cmd_uninstall(paths: &KansoAppImagePaths, target: &str, gui: bool, json: bool
             return ExitCode::FAILURE;
         };
         match show_uninstall_dialog(paths, &record) {
-            Ok(true) => match uninstall_record(paths, &record) {
+            Ok(true) => match dialog::with_activity(
+                paths,
+                "Removing AppImage…",
+                Some("AppImage removed"),
+                || uninstall_record(paths, &record),
+            ) {
                 Ok(rep) => {
                     if json {
                         println!(

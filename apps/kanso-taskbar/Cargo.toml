@@ -1,0 +1,9 @@
+[package]
+name = "kanso-taskbar"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Session taskbar activity for Kanso applications"
+
+[dependencies]
+gio = "0.18"
