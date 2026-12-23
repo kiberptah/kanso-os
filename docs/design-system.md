@@ -555,7 +555,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `compare` | Experiments | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiments | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `switches` | Experiments | Shared `switch.ku-switch` (A · Current) compared with recessed colored cavity proposals (B–F) that keep an intruded feel when on. |
+| `switches` | Experiments | Shared `switch.ku-switch` (A · Current) compared with neutral-wall, bottom-colored cavity proposals (B–F) that keep an intruded feel when on. |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiments | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
 | `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |

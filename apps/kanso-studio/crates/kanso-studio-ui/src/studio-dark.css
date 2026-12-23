@@ -14,13 +14,9 @@
 @define-color studio_seg_flat_face alpha(@kanso_fg, 0.13);
 
 /* Switch intrusion comparison colors in Dark mode */
-@define-color studio_sw_border alpha(black, 0.50);
-@define-color studio_sw_shadow_off alpha(black, 0.48);
-@define-color studio_sw_shadow_top alpha(black, 0.56);
-@define-color studio_sw_shadow_ring alpha(black, 0.44);
-@define-color studio_sw_shadow_deep alpha(black, 0.62);
-@define-color studio_sw_acrylic alpha(@kanso_accent, 0.62);
-@define-color studio_sw_sunken mix(@kanso_accent, black, 0.18);
-@define-color studio_sw_backlit_base mix(@kanso_accent, black, 0.34);
-@define-color studio_sw_backlit_core alpha(@kanso_accent, 0.94);
-@define-color studio_sw_backlit_edge alpha(black, 0.52);
+@define-color studio_sw_wall mix(@window_bg_color, black, 0.45);
+@define-color studio_sw_wall_ring mix(@window_bg_color, black, 0.30);
+@define-color studio_sw_wall_deep mix(@window_bg_color, black, 0.58);
+@define-color studio_sw_ao alpha(black, 0.46);
+@define-color studio_sw_well_shadow alpha(black, 0.50);
+@define-color studio_sw_border alpha(black, 0.48);

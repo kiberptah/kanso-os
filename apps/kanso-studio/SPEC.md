@@ -491,13 +491,13 @@ disabled checked toggle.
 
 Open `kanso-studio --page switches` in Dark and Light at 1280 × 720, 850 × 720
 and 150% text size. `A · Current` renders the shared `switch.ku-switch`
-default, while `B`–`F` compare treatments that keep the accent color when on
-while preserving an intruded recess below the window surface (`B · Carved
-cavity`, `C · Tinted acrylic`, `D · Concave channel`, `E · Sunken bed`, and
-`F · Backlit well`) across On, Off, and Disabled checked samples. Switch the
-`A`–`F` segmented selector in the **In context** panel (defaulting to `A`) to
-inspect each treatment on realistic settings rows over `@kanso_bg` and check
-that keyboard focus preserves each variant's inner shadow.
+default, while `B`–`F` keep the cutout walls neutral and place accent color
+only on the bottom floor (`B · Neutral overhang`, `C · Floor plate`,
+`D · Bottom pool`, `E · Floor crescent`, and `F · Horizon well`) across On,
+Off, and Disabled checked samples. Switch the `A`–`F` segmented selector in
+the **In context** panel (defaulting to `A`) to inspect each treatment on
+realistic settings rows over `@kanso_bg` and check that keyboard focus
+preserves each variant's inner shadow.
 
 ## Sliders experiment
 

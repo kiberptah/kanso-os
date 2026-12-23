@@ -1,6 +1,6 @@
 //! Local switch comparison: shared `switch.ku-switch` (A · Current) compared with
-//! treatments that keep the accent color when on while preserving an intruded recess
-//! below the window surface.
+//! treatments that keep the recessed walls neutral and color only the bottom/floor
+//! of the cavity.
 use gtk::prelude::*;
 use kanso_ui::{settings::preference, settings::toggle, *};
 
@@ -10,38 +10,38 @@ const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
         "A · Current",
-        "Shared switch.ku-switch: flat @kanso_accent fill with lighter 0.30 inset shadow",
+        "Shared switch.ku-switch: flat @kanso_accent fills the whole cavity including walls",
         "sw-current",
     ),
     (
         "B",
-        "B · Carved cavity",
-        "Full accent inside a top-shadowed slot with dark rim and lower cutout bevel",
-        "sw-carved",
+        "B · Neutral overhang",
+        "Uncolored neutral top wall casts 3D depth over a clean accent floor below",
+        "sw-wall-overhang",
     ),
     (
         "C",
-        "C · Tinted acrylic",
-        "Translucent accent fill lets the recessed well and acrylic depth show through",
-        "sw-acrylic",
+        "C · Floor plate",
+        "All-around neutral walls surround a recessed accent plate at the bottom",
+        "sw-floor-plate",
     ),
     (
         "D",
-        "D · Concave channel",
-        "Curved trough shading with dark upper wall, accent floor and soft lower bounce",
-        "sw-concave",
+        "D · Bottom pool",
+        "Translucent neutral well stays untouched on top; accent pools along the bottom",
+        "sw-bottom-pool",
     ),
     (
         "E",
-        "E · Sunken bed",
-        "Slightly deeper accent floor, heavier cavity shadows and richer thumb drop",
-        "sw-sunken",
+        "E · Floor crescent",
+        "Pure neutral well with a curved accent crescent hugging only the bottom floor",
+        "sw-floor-crescent",
     ),
     (
         "F",
-        "F · Backlit well",
-        "Dark recessed cavity walls framing an inner accent glow from the well floor",
-        "sw-backlit",
+        "F · Horizon well",
+        "Neutral shadowed upper wall opening onto a bright accent-lit lower floor",
+        "sw-horizon",
     ),
 ];
 
@@ -59,7 +59,7 @@ fn variant_switch(active: bool, name: &str, variant: &str) -> gtk::Switch {
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Shared switch.ku-switch uses A · Current. Compare treatments that keep the accent color when on while preserving a recessed cavity below the window surface.",
+        "Shared switch.ku-switch uses A · Current. Compare treatments (B–F) that keep the cutout walls neutral and place accent color only on the bottom floor.",
     ));
 
     let matrix = gtk::Grid::new();
