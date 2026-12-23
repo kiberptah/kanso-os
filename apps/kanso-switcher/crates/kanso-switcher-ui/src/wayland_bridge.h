@@ -13,13 +13,30 @@ typedef void (*ks_kb_enter_cb)(int alt_held, void *user_data);
 typedef void (*ks_alt_release_cb)(void *user_data);
 typedef void (*ks_app_id_cb)(const char *app_id, void *user_data);
 typedef void (*ks_frame_ready_cb)(int64_t view_id, void *user_data);
+typedef void (*ks_backdrop_click_cb)(void *user_data);
+typedef void (*ks_backdrop_scroll_cb)(double dx,
+                                      double dy,
+                                      int discrete_x,
+                                      int discrete_y,
+                                      int is_stop,
+                                      void *user_data);
 
 /* Initialize Wayland registry bindings on GTK's shared wl_display. */
 int ks_wl_init(ks_kb_enter_cb enter_cb,
                ks_alt_release_cb release_cb,
                ks_frame_ready_cb frame_cb,
                ks_app_id_cb app_id_cb,
+               ks_backdrop_click_cb backdrop_click_cb,
+               ks_backdrop_scroll_cb backdrop_scroll_cb,
                void *user_data);
+
+/* Enable or disable compositor shortcut inhibition while the switcher holds focus. */
+void ks_wl_set_shortcuts_inhibit_enabled(int enabled);
+
+/* Zero-SHM native fullscreen overlay backdrop (1x1 transparent single-pixel buffer + viewport).
+ * Returns 1 when handled natively, 0 if caller should fall back to GTK backdrop window. */
+int ks_wl_show_backdrop(void);
+void ks_wl_hide_backdrop(void);
 
 /* Re-announce existing apps after a local icon theme or layout change. */
 void ks_wl_refresh_app_ids(void);

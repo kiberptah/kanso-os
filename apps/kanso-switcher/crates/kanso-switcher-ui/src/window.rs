@@ -28,8 +28,12 @@ use kanso_switcher_core::model::{StepDirection, SwitcherSession};
 use kanso_switcher_core::paths::{
     fingerprint_theme_files, read_theme_mode, KansoSwitcherPaths, ThemeMode,
 };
-use kanso_switcher_core::wayfire::{parse_overview_plugin_event, OverviewPlugin, WayfireIpcClient};
+use kanso_switcher_core::wayfire::{
+    parse_command_binding_event, parse_overview_plugin_event, switcher_bindings_use_tab,
+    OverviewPlugin, WayfireIpcClient,
+};
 use kanso_wayfire_ipc::{watch, State as WayfireState, Update as WayfireUpdate};
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -216,6 +220,28 @@ impl ActiveUi {
         }
     }
 
+    fn handle_backdrop_scroll(
+        &self,
+        dx: f64,
+        dy: f64,
+        discrete_x: i32,
+        discrete_y: i32,
+        is_stop: bool,
+    ) {
+        match self {
+            Self::Horizontal(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.handle_backdrop_scroll(dx, dy, discrete_x, discrete_y, is_stop);
+                }
+            }
+            Self::Vertical(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.handle_backdrop_scroll(dx, dy, discrete_x, discrete_y, is_stop);
+                }
+            }
+        }
+    }
+
     fn cancel_and_hide(&self) {
         match self {
             Self::Horizontal(ui) => {
@@ -285,6 +311,8 @@ struct DaemonHost {
     kb_enter_fallback_timer: Option<glib::SourceId>,
     wayfire_state: WayfireState,
     active_overviews: HashSet<(Option<i64>, OverviewPlugin)>,
+    command_binding_next: Option<u64>,
+    command_binding_prev: Option<u64>,
 }
 
 impl DaemonHost {
@@ -334,6 +362,8 @@ impl DaemonHost {
             kb_enter_fallback_timer: None,
             wayfire_state: WayfireState::Connecting,
             active_overviews: HashSet::new(),
+            command_binding_next: None,
+            command_binding_prev: None,
         }));
         host.borrow_mut().self_weak = Rc::downgrade(&host);
         Self::attach_missing_monitors(&host);
@@ -904,10 +934,54 @@ impl DaemonHost {
     }
 }
 
+#[derive(Debug, Clone)]
+struct WatcherSnapshot {
+    allow_inhibit: bool,
+    command_binding_next: Option<u64>,
+    command_binding_next_matched: bool,
+    command_binding_prev: Option<u64>,
+}
+
 fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()> {
     // Overview plugin activations are transient; an acknowledged watch starts clean
     // and cancels the switcher immediately whenever scale or expo activates.
-    let watcher = watch(OVERVIEW_EVENTS, |snapshot| Ok(snapshot.path().to_owned()));
+    // On the same connection, query configured bindings (for shortcuts-inhibit safety)
+    // and claim zero-fork config-binding IPC handover when the compositor supports it.
+    let watcher = watch(OVERVIEW_EVENTS, |snapshot| {
+        let allow_inhibit = snapshot
+            .query(
+                "wayfire/get-config-option",
+                json!({"option": "command/bindings"}),
+            )
+            .map(|reply| switcher_bindings_use_tab(&reply))
+            .unwrap_or(true);
+        let next_reply = snapshot
+            .query(
+                "command/register-binding",
+                json!({"config-binding": "switcher_next", "cancel-overview": true}),
+            )
+            .ok();
+        let command_binding_next = next_reply
+            .as_ref()
+            .and_then(|reply| reply.get("binding-id").and_then(|v| v.as_u64()));
+        let command_binding_next_matched = next_reply
+            .as_ref()
+            .and_then(|reply| reply.get("matched").and_then(|v| v.as_bool()))
+            .unwrap_or(command_binding_next.is_some());
+        let command_binding_prev = snapshot
+            .query(
+                "command/register-binding",
+                json!({"config-binding": "switcher_prev", "cancel-overview": true}),
+            )
+            .ok()
+            .and_then(|reply| reply.get("binding-id").and_then(|v| v.as_u64()));
+        Ok(WatcherSnapshot {
+            allow_inhibit,
+            command_binding_next,
+            command_binding_next_matched,
+            command_binding_prev,
+        })
+    });
     let weak = Rc::downgrade(host);
     glib::MainContext::default().spawn_local(async move {
         while let Some(update) = watcher.recv().await {
@@ -918,16 +992,34 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
                     state.wayfire_state = phase;
                     if phase == WayfireState::Disconnected {
                         state.active_overviews.clear();
+                        state.command_binding_next = None;
+                        state.command_binding_prev = None;
                         if state.active_ui.is_visible() {
                             state.handle_hide();
                         }
                     }
                 }
-                WayfireUpdate::Ready(_path) => {
+                WayfireUpdate::Ready(snap) => {
                     state.active_overviews.clear();
                     state.wayfire_state = WayfireState::Ready;
+                    state.command_binding_next = snap.command_binding_next;
+                    state.command_binding_prev = snap.command_binding_prev;
+                    // When Wayfire delivers switcher_next directly over IPC,
+                    // shortcuts-inhibit is unnecessary and global keys stay active.
+                    let use_inhibit = snap.allow_inhibit && !snap.command_binding_next_matched;
+                    capture::set_shortcuts_inhibit_enabled(use_inhibit);
                 }
                 WayfireUpdate::Event(event) => {
+                    if let Some(binding_id) = parse_command_binding_event(&event) {
+                        if state.command_binding_next == Some(binding_id) {
+                            let _ = state.handle_open_or_step(StepDirection::Next, true, None);
+                            continue;
+                        }
+                        if state.command_binding_prev == Some(binding_id) {
+                            let _ = state.handle_open_or_step(StepDirection::Prev, true, None);
+                            continue;
+                        }
+                    }
                     if let Some(ov) = parse_overview_plugin_event(&event) {
                         if ov.activated {
                             state.active_overviews.insert((ov.output_id, ov.plugin));
@@ -1025,6 +1117,49 @@ extern "C" fn on_wl_frame_ready(view_id: i64, user_data: *mut c_void) {
     });
 }
 
+extern "C" fn on_wl_backdrop_click(user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
+    let weak = ctx.host.clone();
+    glib::idle_add_local_once(move || {
+        if let Some(d) = weak.upgrade() {
+            if let Ok(mut state) = d.try_borrow_mut() {
+                state.handle_hide();
+            }
+        }
+    });
+}
+
+extern "C" fn on_wl_backdrop_scroll(
+    dx: f64,
+    dy: f64,
+    discrete_x: c_int,
+    discrete_y: c_int,
+    is_stop: c_int,
+    user_data: *mut c_void,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
+    let weak = ctx.host.clone();
+    glib::idle_add_local_once(move || {
+        if let Some(d) = weak.upgrade() {
+            if let Ok(state) = d.try_borrow() {
+                state.active_ui.handle_backdrop_scroll(
+                    dx,
+                    dy,
+                    discrete_x,
+                    discrete_y,
+                    is_stop != 0,
+                );
+            }
+        }
+    });
+}
+
 /* ---------------- Resident Daemon Entry Point ---------------- */
 
 struct IncomingIpc {
@@ -1070,6 +1205,8 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
         on_wl_alt_release,
         on_wl_frame_ready,
         on_wl_app_id,
+        on_wl_backdrop_click,
+        on_wl_backdrop_scroll,
         cb_ctx as *mut c_void,
     );
 

@@ -17,6 +17,10 @@
 #include "ext-foreign-toplevel-list-v1.h"
 #include "ext-image-capture-source-v1.h"
 #include "ext-image-copy-capture-v1.h"
+#include "keyboard-shortcuts-inhibit-unstable-v1.h"
+#include "single-pixel-buffer-v1.h"
+#include "viewporter.h"
+#include "wlr-layer-shell-unstable-v1.h"
 
 typedef struct ks_capture_session ks_capture_session_t;
 
@@ -69,12 +73,34 @@ struct ks_capture_session {
 
 static struct wl_display *g_wl_display = NULL;
 static struct wl_registry *g_registry = NULL;
+static struct wl_compositor *g_compositor = NULL;
 static struct wl_shm *g_shm = NULL;
 static struct wl_seat *g_seat = NULL;
 static struct wl_keyboard *g_keyboard = NULL;
+static struct wl_pointer *g_pointer = NULL;
+static struct zwlr_layer_shell_v1 *g_layer_shell = NULL;
+static struct wp_viewporter *g_viewporter = NULL;
+static struct wp_single_pixel_buffer_manager_v1 *g_single_pixel_mgr = NULL;
+static struct zwp_keyboard_shortcuts_inhibit_manager_v1 *g_inhibit_mgr = NULL;
 static struct ext_foreign_toplevel_list_v1 *g_toplevel_list = NULL;
 static struct ext_foreign_toplevel_image_capture_source_manager_v1 *g_source_mgr = NULL;
 static struct ext_image_copy_capture_manager_v1 *g_copy_mgr = NULL;
+
+static struct zwp_keyboard_shortcuts_inhibitor_v1 *g_inhibitor = NULL;
+static struct wl_surface *g_inhibited_surface = NULL;
+static int g_inhibit_enabled = 1;
+
+static struct wl_buffer *g_transparent_buf = NULL;
+static struct wl_surface *g_backdrop_surface = NULL;
+static struct wp_viewport *g_backdrop_viewport = NULL;
+static struct zwlr_layer_surface_v1 *g_backdrop_layer = NULL;
+static int g_pointer_on_backdrop = 0;
+static double g_backdrop_axis_x = 0.0;
+static double g_backdrop_axis_y = 0.0;
+static int g_backdrop_discrete_x = 0;
+static int g_backdrop_discrete_y = 0;
+static int g_backdrop_axis_stop = 0;
+static int g_backdrop_has_axis = 0;
 
 static GtkWidget *g_watched_window = NULL;
 static int g_kb_focused = 0;
@@ -86,6 +112,8 @@ static ks_kb_enter_cb g_enter_cb = NULL;
 static ks_alt_release_cb g_release_cb = NULL;
 static ks_frame_ready_cb g_frame_cb = NULL;
 static ks_app_id_cb g_app_id_cb = NULL;
+static ks_backdrop_click_cb g_backdrop_click_cb = NULL;
+static ks_backdrop_scroll_cb g_backdrop_scroll_cb = NULL;
 static void *g_user_data = NULL;
 
 static GList *g_entries = NULL;
@@ -247,6 +275,194 @@ static const struct wl_keyboard_listener g_kb_listener = {
     .repeat_info = kb_handle_repeat_info,
 };
 
+static void ks_destroy_inhibitor(void) {
+    if (g_inhibitor) {
+        zwp_keyboard_shortcuts_inhibitor_v1_destroy(g_inhibitor);
+        g_inhibitor = NULL;
+    }
+    g_inhibited_surface = NULL;
+}
+
+static void ks_ensure_inhibitor(struct wl_surface *surface) {
+    if (!g_inhibit_enabled || !g_inhibit_mgr || !g_seat || !surface) {
+        ks_destroy_inhibitor();
+        return;
+    }
+    if (g_inhibitor && g_inhibited_surface == surface) {
+        return;
+    }
+    ks_destroy_inhibitor();
+    g_inhibitor = zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(
+        g_inhibit_mgr, surface, g_seat);
+    g_inhibited_surface = surface;
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+/* ---------------- Native zero-SHM backdrop pointer & layer handlers ---------------- */
+
+static void ks_reset_backdrop_axis(void) {
+    g_backdrop_axis_x = 0.0;
+    g_backdrop_axis_y = 0.0;
+    g_backdrop_discrete_x = 0;
+    g_backdrop_discrete_y = 0;
+    g_backdrop_axis_stop = 0;
+    g_backdrop_has_axis = 0;
+}
+
+static void ptr_handle_enter(void *data,
+                             struct wl_pointer *ptr,
+                             uint32_t serial,
+                             struct wl_surface *surface,
+                             wl_fixed_t sx,
+                             wl_fixed_t sy) {
+    g_pointer_on_backdrop = (g_backdrop_surface != NULL && surface == g_backdrop_surface) ? 1 : 0;
+    ks_reset_backdrop_axis();
+}
+
+static void ptr_handle_leave(void *data,
+                             struct wl_pointer *ptr,
+                             uint32_t serial,
+                             struct wl_surface *surface) {
+    if (!g_backdrop_surface || surface == g_backdrop_surface) {
+        g_pointer_on_backdrop = 0;
+        ks_reset_backdrop_axis();
+    }
+}
+
+static void ptr_handle_motion(void *data,
+                              struct wl_pointer *ptr,
+                              uint32_t time,
+                              wl_fixed_t sx,
+                              wl_fixed_t sy) {}
+
+static void ptr_handle_button(void *data,
+                              struct wl_pointer *ptr,
+                              uint32_t serial,
+                              uint32_t time,
+                              uint32_t button,
+                              uint32_t state) {
+    if (!g_pointer_on_backdrop || state != WL_POINTER_BUTTON_STATE_PRESSED) {
+        return;
+    }
+    if (g_backdrop_click_cb) {
+        g_backdrop_click_cb(g_user_data);
+    }
+}
+
+static void ptr_handle_axis(void *data,
+                            struct wl_pointer *ptr,
+                            uint32_t time,
+                            uint32_t axis,
+                            wl_fixed_t value) {
+    if (!g_pointer_on_backdrop) {
+        return;
+    }
+    /* Match GDK Wayland's smooth-scroll scaling (surface px / 10.0). */
+    double delta = wl_fixed_to_double(value) / 10.0;
+    if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        g_backdrop_axis_x += delta;
+    } else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        g_backdrop_axis_y += delta;
+    }
+    g_backdrop_has_axis = 1;
+}
+
+static void ptr_handle_frame(void *data, struct wl_pointer *ptr) {
+    if (!g_pointer_on_backdrop || !g_backdrop_has_axis) {
+        ks_reset_backdrop_axis();
+        return;
+    }
+    double dx = g_backdrop_axis_x;
+    double dy = g_backdrop_axis_y;
+    int disc_x = g_backdrop_discrete_x;
+    int disc_y = g_backdrop_discrete_y;
+    int is_stop = g_backdrop_axis_stop;
+    ks_reset_backdrop_axis();
+    if (g_backdrop_scroll_cb) {
+        g_backdrop_scroll_cb(dx, dy, disc_x, disc_y, is_stop, g_user_data);
+    }
+}
+
+static void ptr_handle_axis_source(void *data, struct wl_pointer *ptr, uint32_t source) {}
+
+static void ptr_handle_axis_stop(void *data,
+                                 struct wl_pointer *ptr,
+                                 uint32_t time,
+                                 uint32_t axis) {
+    if (!g_pointer_on_backdrop) {
+        return;
+    }
+    g_backdrop_axis_stop = 1;
+    g_backdrop_has_axis = 1;
+}
+
+static void ptr_handle_axis_discrete(void *data,
+                                     struct wl_pointer *ptr,
+                                     uint32_t axis,
+                                     int32_t discrete) {
+    if (!g_pointer_on_backdrop) {
+        return;
+    }
+    if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+        g_backdrop_discrete_x += discrete;
+    } else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        g_backdrop_discrete_y += discrete;
+    }
+    g_backdrop_has_axis = 1;
+}
+
+static const struct wl_pointer_listener g_ptr_listener = {
+    .enter = ptr_handle_enter,
+    .leave = ptr_handle_leave,
+    .motion = ptr_handle_motion,
+    .button = ptr_handle_button,
+    .axis = ptr_handle_axis,
+    .frame = ptr_handle_frame,
+    .axis_source = ptr_handle_axis_source,
+    .axis_stop = ptr_handle_axis_stop,
+    .axis_discrete = ptr_handle_axis_discrete,
+};
+
+static void backdrop_layer_configure(void *data,
+                                     struct zwlr_layer_surface_v1 *layer_surface,
+                                     uint32_t serial,
+                                     uint32_t width,
+                                     uint32_t height) {
+    if (layer_surface != g_backdrop_layer || !g_backdrop_surface || !g_backdrop_viewport) {
+        return;
+    }
+    zwlr_layer_surface_v1_ack_configure(layer_surface, serial);
+    if (!g_transparent_buf && g_single_pixel_mgr) {
+        g_transparent_buf = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(
+            g_single_pixel_mgr, 0, 0, 0, 0);
+    }
+    if (!g_transparent_buf) {
+        return;
+    }
+    int32_t w = width > 0 ? (int32_t)width : 1;
+    int32_t h = height > 0 ? (int32_t)height : 1;
+    wp_viewport_set_destination(g_backdrop_viewport, w, h);
+    wl_surface_attach(g_backdrop_surface, g_transparent_buf, 0, 0);
+    wl_surface_damage_buffer(g_backdrop_surface, 0, 0, 1, 1);
+    wl_surface_commit(g_backdrop_surface);
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+static void backdrop_layer_closed(void *data, struct zwlr_layer_surface_v1 *layer_surface) {
+    if (layer_surface == g_backdrop_layer) {
+        ks_wl_hide_backdrop();
+    }
+}
+
+static const struct zwlr_layer_surface_v1_listener g_backdrop_layer_listener = {
+    .configure = backdrop_layer_configure,
+    .closed = backdrop_layer_closed,
+};
+
 static void seat_handle_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
     int has_kb = (caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
     if (has_kb && !g_keyboard) {
@@ -257,6 +473,19 @@ static void seat_handle_capabilities(void *data, struct wl_seat *seat, uint32_t 
     } else if (!has_kb && g_keyboard) {
         wl_keyboard_destroy(g_keyboard);
         g_keyboard = NULL;
+    }
+
+    int has_ptr = (caps & WL_SEAT_CAPABILITY_POINTER) != 0;
+    if (has_ptr && !g_pointer) {
+        g_pointer = wl_seat_get_pointer(seat);
+        if (g_pointer) {
+            wl_pointer_add_listener(g_pointer, &g_ptr_listener, NULL);
+        }
+    } else if (!has_ptr && g_pointer) {
+        wl_pointer_destroy(g_pointer);
+        g_pointer = NULL;
+        g_pointer_on_backdrop = 0;
+        ks_reset_backdrop_axis();
     }
 }
 
@@ -683,10 +912,11 @@ static cairo_surface_t *ks_make_thumbnail(ks_capture_session_t *session) {
 }
 
 /* Each request makes Wayfire render and read back a full window. Pace all
- * sessions together, including the first frame, so neither Wayfire nor GTK
- * has to process a burst of full-size buffers between two key events. */
+ * sessions together, including uncached windows, so neither Wayfire nor GTK
+ * has to process full-size GPU readbacks during a rapid Alt+Tab burst. */
 #define CAPTURE_SPACING_US 12000
-#define FIRST_PREVIEW_DELAY_US 34000
+#define FIRST_PREVIEW_DELAY_US 120000
+#define FIRST_PREVIEW_MAX_WAIT_US 240000
 #define RESUME_LIVE_DELAY_US 120000
 
 static guint capture_timer;
@@ -698,11 +928,12 @@ static int64_t selected_view_id;
 static gboolean ks_dispatch_capture(gpointer data);
 
 static gint64 ks_capture_due(const ks_capture_session_t *session) {
-    /* Reuse cached images while stepping. A missing thumbnail gets its first
-     * frame sooner, even under sustained key repeat. */
+    /* Reuse cached images while stepping. Keep missing previews off the hot
+     * opening/triple-tap path while bounding wait under sustained key repeat. */
     gint64 after_input = session->entry->cached_thumb
         ? selection_us + RESUME_LIVE_DELAY_US
-        : MIN(selection_us + FIRST_PREVIEW_DELAY_US, session->request_at_us + RESUME_LIVE_DELAY_US);
+        : MIN(selection_us + FIRST_PREVIEW_DELAY_US,
+              session->request_at_us + FIRST_PREVIEW_MAX_WAIT_US);
     return MAX(session->request_at_us, after_input);
 }
 
@@ -983,7 +1214,10 @@ static void registry_handle_global(void *data,
                                    uint32_t name,
                                    const char *interface,
                                    uint32_t version) {
-    if (strcmp(interface, wl_shm_interface.name) == 0 && !g_shm) {
+    if (strcmp(interface, wl_compositor_interface.name) == 0 && !g_compositor) {
+        uint32_t ver = (version < 4) ? version : 4;
+        g_compositor = wl_registry_bind(registry, name, &wl_compositor_interface, ver);
+    } else if (strcmp(interface, wl_shm_interface.name) == 0 && !g_shm) {
         g_shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     } else if (strcmp(interface, wl_seat_interface.name) == 0 && !g_seat) {
         uint32_t ver = (version < 7) ? version : 7;
@@ -991,6 +1225,18 @@ static void registry_handle_global(void *data,
         if (g_seat) {
             wl_seat_add_listener(g_seat, &g_seat_listener, NULL);
         }
+    } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0 && !g_layer_shell) {
+        g_layer_shell = wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, 1);
+    } else if (strcmp(interface, wp_viewporter_interface.name) == 0 && !g_viewporter) {
+        g_viewporter = wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(interface, wp_single_pixel_buffer_manager_v1_interface.name) == 0 &&
+               !g_single_pixel_mgr) {
+        g_single_pixel_mgr =
+            wl_registry_bind(registry, name, &wp_single_pixel_buffer_manager_v1_interface, 1);
+    } else if (strcmp(interface, zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name) == 0 &&
+               !g_inhibit_mgr) {
+        g_inhibit_mgr =
+            wl_registry_bind(registry, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
     } else if (strcmp(interface, ext_foreign_toplevel_list_v1_interface.name) == 0 &&
                !g_toplevel_list) {
         g_toplevel_list =
@@ -1025,11 +1271,15 @@ int ks_wl_init(ks_kb_enter_cb enter_cb,
                ks_alt_release_cb release_cb,
                ks_frame_ready_cb frame_cb,
                ks_app_id_cb app_id_cb,
+               ks_backdrop_click_cb backdrop_click_cb,
+               ks_backdrop_scroll_cb backdrop_scroll_cb,
                void *user_data) {
     g_enter_cb = enter_cb;
     g_release_cb = release_cb;
     g_frame_cb = frame_cb;
     g_app_id_cb = app_id_cb;
+    g_backdrop_click_cb = backdrop_click_cb;
+    g_backdrop_scroll_cb = backdrop_scroll_cb;
     g_user_data = user_data;
 
     GdkDisplay *disp = gdk_display_get_default();
@@ -1065,12 +1315,85 @@ void ks_wl_refresh_app_ids(void) {
     }
 }
 
+void ks_wl_set_shortcuts_inhibit_enabled(int enabled) {
+    g_inhibit_enabled = enabled ? 1 : 0;
+    if (!g_inhibit_enabled) {
+        ks_destroy_inhibitor();
+    } else if (g_watched_window) {
+        ks_ensure_inhibitor(ks_watched_wl_surface());
+    }
+}
+
+int ks_wl_show_backdrop(void) {
+    if (!g_compositor || !g_layer_shell || !g_viewporter || !g_single_pixel_mgr || !g_seat) {
+        return 0;
+    }
+    if (g_backdrop_layer) {
+        return 1;
+    }
+
+    g_backdrop_surface = wl_compositor_create_surface(g_compositor);
+    if (!g_backdrop_surface) {
+        return 0;
+    }
+    g_backdrop_viewport = wp_viewporter_get_viewport(g_viewporter, g_backdrop_surface);
+    g_backdrop_layer = zwlr_layer_shell_v1_get_layer_surface(
+        g_layer_shell,
+        g_backdrop_surface,
+        NULL,
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+        "kanso-switcher-backdrop");
+    if (!g_backdrop_viewport || !g_backdrop_layer) {
+        ks_wl_hide_backdrop();
+        return 0;
+    }
+
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        g_backdrop_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_set_exclusive_zone(g_backdrop_layer, -1);
+    zwlr_layer_surface_v1_set_anchor(
+        g_backdrop_layer,
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_margin(g_backdrop_layer, 0, 0, 0, 0);
+    zwlr_layer_surface_v1_set_size(g_backdrop_layer, 0, 0);
+    zwlr_layer_surface_v1_add_listener(g_backdrop_layer, &g_backdrop_layer_listener, NULL);
+    wl_surface_commit(g_backdrop_surface);
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+    return 1;
+}
+
+void ks_wl_hide_backdrop(void) {
+    g_pointer_on_backdrop = 0;
+    ks_reset_backdrop_axis();
+    if (g_backdrop_layer) {
+        zwlr_layer_surface_v1_destroy(g_backdrop_layer);
+        g_backdrop_layer = NULL;
+    }
+    if (g_backdrop_viewport) {
+        wp_viewport_destroy(g_backdrop_viewport);
+        g_backdrop_viewport = NULL;
+    }
+    if (g_backdrop_surface) {
+        wl_surface_destroy(g_backdrop_surface);
+        g_backdrop_surface = NULL;
+    }
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
 void ks_wl_set_watched_window(GtkWidget *window) {
     g_watched_window = window;
     if (!window) {
+        ks_destroy_inhibitor();
         g_kb_focused = 0;
         g_pending_enter_report = 0;
         g_mod1_was_held = 0;
+    } else {
+        ks_ensure_inhibitor(ks_watched_wl_surface());
     }
 }
 
@@ -1200,6 +1523,10 @@ void ks_wl_stop_all_captures(void) {
 
 void ks_wl_shutdown(void) {
     g_app_id_cb = NULL;
+    g_backdrop_click_cb = NULL;
+    g_backdrop_scroll_cb = NULL;
+    ks_destroy_inhibitor();
+    ks_wl_hide_backdrop();
     ks_wl_stop_all_captures();
 
     while (g_entries) {
@@ -1208,6 +1535,14 @@ void ks_wl_shutdown(void) {
         ks_entry_free(e);
     }
 
+    if (g_transparent_buf) {
+        wl_buffer_destroy(g_transparent_buf);
+        g_transparent_buf = NULL;
+    }
+    if (g_pointer) {
+        wl_pointer_destroy(g_pointer);
+        g_pointer = NULL;
+    }
     if (g_keyboard) {
         wl_keyboard_destroy(g_keyboard);
         g_keyboard = NULL;
@@ -1215,6 +1550,22 @@ void ks_wl_shutdown(void) {
     if (g_seat) {
         wl_seat_destroy(g_seat);
         g_seat = NULL;
+    }
+    if (g_inhibit_mgr) {
+        zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(g_inhibit_mgr);
+        g_inhibit_mgr = NULL;
+    }
+    if (g_single_pixel_mgr) {
+        wp_single_pixel_buffer_manager_v1_destroy(g_single_pixel_mgr);
+        g_single_pixel_mgr = NULL;
+    }
+    if (g_viewporter) {
+        wp_viewporter_destroy(g_viewporter);
+        g_viewporter = NULL;
+    }
+    if (g_layer_shell) {
+        zwlr_layer_shell_v1_destroy(g_layer_shell);
+        g_layer_shell = NULL;
     }
     if (g_copy_mgr) {
         ext_image_copy_capture_manager_v1_destroy(g_copy_mgr);
@@ -1231,6 +1582,10 @@ void ks_wl_shutdown(void) {
     if (g_shm) {
         wl_shm_destroy(g_shm);
         g_shm = NULL;
+    }
+    if (g_compositor) {
+        wl_compositor_destroy(g_compositor);
+        g_compositor = NULL;
     }
     if (g_registry) {
         wl_registry_destroy(g_registry);

@@ -312,14 +312,31 @@ pub fn build_nav_button(edge: Edge) -> (Button, Label) {
     btn.set_halign(if vertical { Align::Fill } else { Align::Center });
     btn.set_valign(Align::Center);
     btn.add_events(
-        EventMask::BUTTON_PRESS_MASK | EventMask::SCROLL_MASK | EventMask::SMOOTH_SCROLL_MASK,
+        EventMask::BUTTON_PRESS_MASK
+            | EventMask::ENTER_NOTIFY_MASK
+            | EventMask::LEAVE_NOTIFY_MASK
+            | EventMask::SCROLL_MASK
+            | EventMask::SMOOTH_SCROLL_MASK,
     );
+    btn.style_context().add_class("instant-nav");
     if vertical {
         btn.style_context().add_class("ku-compact");
         btn.style_context().add_class("kanso-vswitcher-nav-btn");
     } else {
         btn.style_context().add_class("kanso-switcher-nav-btn");
     }
+    btn.connect_enter_notify_event(|w, ev| {
+        if ev.detail() != gtk::gdk::NotifyType::Inferior {
+            w.style_context().remove_class("instant-nav");
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    btn.connect_leave_notify_event(|w, ev| {
+        if ev.detail() != gtk::gdk::NotifyType::Inferior {
+            w.style_context().remove_class("instant-nav");
+        }
+        gtk::glib::Propagation::Proceed
+    });
     let hbox = GtkBox::new(Orientation::Horizontal, if vertical { 8 } else { 6 });
     hbox.set_halign(Align::Center);
     hbox.set_valign(Align::Center);
@@ -347,9 +364,25 @@ pub fn build_nav_button(edge: Edge) -> (Button, Label) {
 
 pub fn set_nav_indicator(btn: &Button, count_label: &Label, edge: Edge, count: usize) {
     let ctx = btn.style_context();
+    let is_empty = count == 0;
+    let was_empty = ctx.has_class("empty");
+    let next_text = if count > 0 {
+        count.to_string()
+    } else {
+        String::new()
+    };
+    if was_empty == is_empty && count_label.text().as_str() == next_text.as_str() {
+        return;
+    }
+
     let description = nav_action_label(edge, count);
+    if was_empty != is_empty {
+        // Snap empty/disabled visibility changes so keyboard scrolling never starts a
+        // 120ms CSS transition on the nav buttons that locks Wayland's frame callback.
+        ctx.add_class("instant-nav");
+    }
     if count > 0 {
-        count_label.set_text(&count.to_string());
+        count_label.set_text(&next_text);
         ctx.remove_class("empty");
         btn.set_tooltip_text(Some(&description));
     } else {
@@ -361,6 +394,37 @@ pub fn set_nav_indicator(btn: &Button, count_label: &Label, edge: Edge, count: u
         accessible.set_name(&description);
     }
     btn.set_sensitive(count > 0);
+}
+
+/// Pre-rasterize symbolic overflow nav icons and a tiny font glyph sample at daemon
+/// startup so `librsvg`, FreeType, and GTK's icon pipeline are warm before the first paint.
+pub fn warm_nav_icons(buttons: &[(&Button, Edge)]) {
+    if let Some(theme) = IconTheme::default() {
+        for &(btn, edge) in buttons {
+            let (symbol, size) = match edge {
+                Edge::Left => ("go-previous-symbolic", 44),
+                Edge::Right => ("go-next-symbolic", 44),
+                Edge::Top => ("go-up-symbolic", 22),
+                Edge::Bottom => ("go-down-symbolic", 22),
+            };
+            let scale = btn.scale_factor().max(1);
+            if let Some(info) =
+                theme.lookup_icon_for_scale(symbol, size, scale, IconLookupFlags::FORCE_SIZE)
+            {
+                let _ = info.load_symbolic_for_context(&btn.style_context());
+            } else {
+                let _ = theme.load_icon(symbol, size, IconLookupFlags::FORCE_SIZE);
+            }
+        }
+    }
+    if let Some(&(btn, _)) = buttons.first() {
+        if let Ok(surface) = cairo::ImageSurface::create(cairo::Format::ARgb32, 32, 32) {
+            if let Ok(cr) = cairo::Context::new(&surface) {
+                let layout = btn.create_pango_layout(Some("Ag0123456789"));
+                gtk::render_layout(&btn.style_context(), &cr, 0.0, 0.0, &layout);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

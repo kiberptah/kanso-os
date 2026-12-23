@@ -1,0 +1,1 @@
+Eliminate per-tap Wayfire command forks, phantom 120 ms GTK transitions, cold SVG/font stalls, and 8.3 MB backdrop allocations in `kanso-switcher`, and add zero-fork `command/register-binding` `"config-binding"` IPC handover to Wayfire so every `Alt+Tab` tap responds within a single frame.

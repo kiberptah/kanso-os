@@ -12,6 +12,15 @@ pub type KbEnterCb = extern "C" fn(alt_held: c_int, user_data: *mut c_void);
 pub type AltReleaseCb = extern "C" fn(user_data: *mut c_void);
 pub type AppIdCb = extern "C" fn(app_id: *const c_char, user_data: *mut c_void);
 pub type FrameReadyCb = extern "C" fn(view_id: i64, user_data: *mut c_void);
+pub type BackdropClickCb = extern "C" fn(user_data: *mut c_void);
+pub type BackdropScrollCb = extern "C" fn(
+    dx: f64,
+    dy: f64,
+    discrete_x: c_int,
+    discrete_y: c_int,
+    is_stop: c_int,
+    user_data: *mut c_void,
+);
 
 extern "C" {
     fn ks_wl_init(
@@ -19,8 +28,13 @@ extern "C" {
         release_cb: Option<AltReleaseCb>,
         frame_cb: Option<FrameReadyCb>,
         app_id_cb: Option<AppIdCb>,
+        backdrop_click_cb: Option<BackdropClickCb>,
+        backdrop_scroll_cb: Option<BackdropScrollCb>,
         user_data: *mut c_void,
     ) -> c_int;
+    fn ks_wl_set_shortcuts_inhibit_enabled(enabled: c_int);
+    fn ks_wl_show_backdrop() -> c_int;
+    fn ks_wl_hide_backdrop();
     fn ks_wl_refresh_app_ids();
     fn ks_wl_set_watched_window(window: *mut gtk::ffi::GtkWidget);
     fn ks_wl_capture_available() -> c_int;
@@ -49,6 +63,8 @@ pub fn init(
     release_cb: AltReleaseCb,
     frame_cb: FrameReadyCb,
     app_id_cb: AppIdCb,
+    backdrop_click_cb: BackdropClickCb,
+    backdrop_scroll_cb: BackdropScrollCb,
     user_data: *mut c_void,
 ) -> bool {
     unsafe {
@@ -57,9 +73,23 @@ pub fn init(
             Some(release_cb),
             Some(frame_cb),
             Some(app_id_cb),
+            Some(backdrop_click_cb),
+            Some(backdrop_scroll_cb),
             user_data,
         ) != 0
     }
+}
+
+pub fn set_shortcuts_inhibit_enabled(enabled: bool) {
+    unsafe { ks_wl_set_shortcuts_inhibit_enabled(i32::from(enabled)) }
+}
+
+pub fn show_backdrop() -> bool {
+    unsafe { ks_wl_show_backdrop() != 0 }
+}
+
+pub fn hide_backdrop() {
+    unsafe { ks_wl_hide_backdrop() }
 }
 
 pub fn refresh_app_ids() {

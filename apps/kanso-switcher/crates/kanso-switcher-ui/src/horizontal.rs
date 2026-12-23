@@ -6,8 +6,8 @@ use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
     animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
     is_emulated_scroll_event, set_event_window_pointer, set_item_hovered, set_item_selected,
-    set_nav_indicator, set_window_input_passthrough, snapshot_widget, window_accessible_name,
-    IconCache,
+    set_nav_indicator, set_window_input_passthrough, snapshot_widget, warm_nav_icons,
+    window_accessible_name, IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::{constants as keys, Key};
@@ -138,6 +138,7 @@ pub struct HorizontalSwitcher {
     caption_follows_hover: bool,
     monitor_width: i32,
     visible: bool,
+    using_native_backdrop: bool,
     open_seq: u64,
     drag_passthrough: bool,
     outside_scroll_accum: ScrollStepAccumulator,
@@ -415,9 +416,11 @@ impl HorizontalSwitcher {
         frame.pack_start(&caption_area, false, false, 0);
         window.add(&frame);
 
-        // Pre-show static container hierarchy and warm CSS/Pango layout once at startup.
+        // Pre-show static container hierarchy and warm CSS/Pango/SVG icon caches once
+        // at startup so the first Alt+Tab frame never pays for librsvg or font loading.
         frame.show_all();
         let _ = frame.preferred_size();
+        warm_nav_icons(&[(&left_nav_btn, Edge::Left), (&right_nav_btn, Edge::Right)]);
         left_nav_btn.hide();
         right_nav_btn.hide();
         let _ = caption_area.create_pango_layout(Some("Ag")).pixel_extents();
@@ -439,6 +442,7 @@ impl HorizontalSwitcher {
             caption_follows_hover: false,
             monitor_width: 1920,
             visible: false,
+            using_native_backdrop: false,
             open_seq: 0,
             drag_passthrough: false,
             outside_scroll_accum: ScrollStepAccumulator::default(),
@@ -689,7 +693,16 @@ impl HorizontalSwitcher {
         match action {
             HorizontalKeyAction::Cancel => self.cancel_and_hide(),
             HorizontalKeyAction::Commit => self.commit_and_hide(),
-            HorizontalKeyAction::Step(dir) => self.step_selection(dir),
+            HorizontalKeyAction::Step(dir) => {
+                if matches!(key, keys::Tab | keys::KP_Tab | keys::ISO_Left_Tab)
+                    && mods.contains(ModifierType::MOD1_MASK)
+                {
+                    if let Some(ref mut sess) = self.session {
+                        sess.hold_mode = true;
+                    }
+                }
+                self.step_selection(dir);
+            }
             HorizontalKeyAction::SelectFirst => {
                 self.caption_follows_hover = false;
                 if let Some(ref mut sess) = self.session {
@@ -857,6 +870,14 @@ impl HorizontalSwitcher {
         this.caption_area
             .set_visible(this.config.show_selected_title);
 
+        let initial_scroll = if needs_scroll {
+            scroll_offset_for_card(&layout, session.selected)
+        } else {
+            0.0
+        };
+        let content_w = f64::from(layout.content_width);
+        let viewport_w = f64::from(layout.viewport_width);
+
         this.open_seq = this.open_seq.wrapping_add(1);
         let open_seq = this.open_seq;
 
@@ -869,23 +890,44 @@ impl HorizontalSwitcher {
         this.outside_scroll_accum.reset();
         this.opened_at = Some(Instant::now());
 
+        let hadj = this.scroll.hadjustment();
+        if needs_scroll {
+            hadj.configure(
+                initial_scroll,
+                0.0,
+                content_w,
+                110.0,
+                viewport_w * 0.65,
+                viewport_w,
+            );
+        } else {
+            hadj.set_value(0.0);
+        }
+
         if layer_shell::is_supported() {
             layer_shell::set_monitor(&this.backdrop, None);
             layer_shell::set_monitor(&this.window, None);
             layer_shell::set_keyboard_mode(&this.window, KeyboardMode::Exclusive);
         }
 
-        this.sync_selection_ui();
+        this.sync_selection_styles();
+        this.update_caption();
+        this.update_scroll_indicators();
 
         set_window_input_passthrough(&this.window, drag_passthrough);
         if drag_passthrough {
+            capture::hide_backdrop();
             this.backdrop.hide();
+            this.using_native_backdrop = false;
+        } else if capture::show_backdrop() {
+            this.backdrop.hide();
+            this.using_native_backdrop = true;
         } else {
+            this.using_native_backdrop = false;
             this.backdrop.show();
         }
         this.window.resize(1, 1);
         this.window.show();
-        this.update_scroll_indicators();
         this.window.present();
         set_window_input_passthrough(&this.window, drag_passthrough);
         capture::set_watched_window(&this.window);
@@ -898,8 +940,12 @@ impl HorizontalSwitcher {
             if let Some(d) = d_post.upgrade() {
                 if let Ok(state) = d.try_borrow() {
                     if state.visible && state.open_seq == open_seq {
+                        let hadj = state.scroll.hadjustment();
+                        let before = hadj.value();
                         state.scroll_selected_into_view();
-                        state.update_scroll_indicators();
+                        if (hadj.value() - before).abs() > 0.5 {
+                            state.update_scroll_indicators();
+                        }
                         for (view_id, target_w, target_h) in capture_targets {
                             capture::start_capture(view_id, target_w, target_h, interval_ms);
                         }
@@ -958,6 +1004,42 @@ impl HorizontalSwitcher {
         };
         self.scroll_by(delta_px);
         glib::Propagation::Stop
+    }
+
+    pub fn handle_backdrop_scroll(
+        &mut self,
+        dx: f64,
+        dy: f64,
+        discrete_x: i32,
+        discrete_y: i32,
+        is_stop: bool,
+    ) {
+        if !self.visible {
+            return;
+        }
+        let discrete = if discrete_y != 0 {
+            discrete_y
+        } else {
+            discrete_x
+        };
+        if discrete != 0 {
+            let dir = if discrete > 0 {
+                StepDirection::Next
+            } else {
+                StepDirection::Prev
+            };
+            for _ in 0..discrete.unsigned_abs() {
+                if let Some(step_dir) = self.outside_scroll_accum.push_discrete(dir, false) {
+                    self.step_selection(step_dir);
+                }
+            }
+            return;
+        }
+        if let Some((dir, steps)) = self.outside_scroll_accum.push_smooth(dx, dy, is_stop) {
+            for _ in 0..steps {
+                self.step_selection(dir);
+            }
+        }
     }
 
     fn handle_selection_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
@@ -1046,6 +1128,9 @@ impl HorizontalSwitcher {
             vbox.set_halign(Align::Center);
             vbox.set_valign(Align::Center);
             vbox.style_context().add_class("kanso-switcher-card");
+            // Keep initial realization and :backdrop->focus transitions snap-instant;
+            // pointer hover restores the normal 120ms fade via set_item_hovered().
+            vbox.style_context().add_class("instant-selection");
             if is_selected {
                 vbox.style_context().add_class("selected");
             }
@@ -1882,7 +1967,10 @@ impl HorizontalSwitcher {
     fn hide_surfaces(&mut self) {
         self.cancel_collapses(true);
         capture::stop_all_captures();
+        capture::clear_watched_window();
+        capture::hide_backdrop();
         self.visible = false;
+        self.using_native_backdrop = false;
         self.drag_passthrough = false;
         self.outside_scroll_accum.reset();
         self.opened_at = None;

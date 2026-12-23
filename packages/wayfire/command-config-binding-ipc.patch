@@ -1,0 +1,348 @@
+diff --git a/plugins/single_plugins/command.cpp b/plugins/single_plugins/command.cpp
+index e2c79510..3ed41595 100644
+--- a/plugins/single_plugins/command.cpp
++++ b/plugins/single_plugins/command.cpp
+@@ -67,6 +67,55 @@ class wayfire_command : public wf::plugin_interface_t
+     }
+ 
+     std::list<ipc_binding_t> ipc_bindings;
++
++    struct config_binding_override_t
++    {
++        std::string name;
++        wf::ipc::client_interface_t *client = nullptr;
++        bool cancel_overview = false;
++    };
++
++    static inline uint64_t config_override_to_id(const config_binding_override_t& entry)
++    {
++        return (std::uintptr_t)(&entry);
++    }
++
++    std::list<config_binding_override_t> config_binding_overrides;
++
++    const config_binding_override_t *find_config_override(const std::string& name) const
++    {
++        for (auto it = config_binding_overrides.rbegin(); it != config_binding_overrides.rend(); ++it)
++        {
++            if (it->name == name)
++            {
++                return &(*it);
++            }
++        }
++
++        return nullptr;
++    }
++
++    bool has_config_binding(const std::string& name) const
++    {
++        const auto contains_name = [&] (const wf::config::compound_list_t<std::string, wf::activatorbinding_t>& list)
++        {
++            for (const auto& [entry_name, _cmd, _activator] : list)
++            {
++                if (entry_name == name)
++                {
++                    return true;
++                }
++            }
++
++            return false;
++        };
++
++        return contains_name(regular_bindings.value()) ||
++               contains_name(repeat_bindings.value()) ||
++               contains_name(always_bindings.value()) ||
++               contains_name(release_bindings.value());
++    }
++
+     using command_callback = std::function<bool ()>;
+ 
+     struct
+@@ -293,12 +342,30 @@ class wayfire_command : public wf::plugin_interface_t
+             for (const auto& [name, _cmd, activator] : list)
+             {
+                 std::string cmd = _cmd;
++                const config_binding_override_t *override_entry = find_config_override(name);
+                 const bool can_cancel_overview =
++                    (override_entry && override_entry->cancel_overview) ||
+                     wf::overview_cancel::command_matches_cancel_list(name, cmd, cancel_list);
+-                command_callback cb = [cmd] () -> bool { return wf::get_core().run(cmd); };
++                command_callback cb;
++                if (override_entry)
++                {
++                    auto *override_client = override_entry->client;
++                    const uint64_t override_id = config_override_to_id(*override_entry);
++                    cb = [override_client, override_id] () -> bool
++                    {
++                        wf::json_t event;
++                        event["event"] = "command-binding";
++                        event["binding-id"] = override_id;
++                        return override_client->send_json(event);
++                    };
++                } else
++                {
++                    cb = [cmd] () -> bool { return wf::get_core().run(cmd); };
++                }
++
+                 bindings[i] =
+                     std::bind(std::mem_fn(&wayfire_command::on_binding), this, cb, mode, always_exec,
+-                        can_cancel_overview, _1, nullptr);
++                        can_cancel_overview, _1, &bindings[i]);
+                 wf::get_core().bindings->add_activator(wf::create_option(activator), &bindings[i]);
+                 ++i;
+             }
+@@ -314,6 +381,11 @@ class wayfire_command : public wf::plugin_interface_t
+     {
+         for (auto& binding : bindings)
+         {
++            if (repeat.callback_owner == &binding)
++            {
++                reset_repeat();
++            }
++
+             wf::get_core().bindings->rem_binding(&binding);
+         }
+ 
+@@ -348,18 +420,62 @@ class wayfire_command : public wf::plugin_interface_t
+         method_repository->unregister_method("command/register-binding");
+         method_repository->unregister_method("command/unregister-binding");
+         method_repository->unregister_method("command/clear-bindings");
++        config_binding_overrides.clear();
++        clear_ipc_bindings([] (const ipc_binding_t&) { return true; });
+         clear_bindings();
+     }
+ 
+     wf::ipc::method_callback_full on_register_binding =
+         [&] (const wf::json_t& js, wf::ipc::client_interface_t *client)
+     {
+-        auto binding_str = wf::ipc::json_get_string(js, "binding");
+-        auto mode_str    = wf::ipc::json_get_optional_string(js, "mode");
+-        auto exec_always = wf::ipc::json_get_optional_bool(js, "exec-always").value_or(false);
++        auto config_binding = wf::ipc::json_get_optional_string(js, "config-binding");
+         auto cancel_overview = wf::ipc::json_get_optional_bool(js, "cancel-overview").value_or(false);
+         auto call_method = wf::ipc::json_get_optional_string(js, "call-method");
+         auto command     = wf::ipc::json_get_optional_string(js, "command");
++        auto mode_str    = wf::ipc::json_get_optional_string(js, "mode");
++        auto exec_always = wf::ipc::json_get_optional_bool(js, "exec-always").value_or(false);
++
++        if (config_binding.has_value())
++        {
++            if (config_binding->empty())
++            {
++                return wf::ipc::json_error("Invalid config-binding!");
++            }
++
++            if (js.has_member("binding") || call_method.has_value() || command.has_value() ||
++                mode_str.has_value() || js.has_member("exec-always"))
++            {
++                return wf::ipc::json_error("config-binding only supports IPC event delivery!");
++            }
++
++            uint64_t id = 0;
++            bool updated = false;
++            for (auto& entry : config_binding_overrides)
++            {
++                if ((entry.client == client) && (entry.name == *config_binding))
++                {
++                    entry.cancel_overview = cancel_overview;
++                    id = config_override_to_id(entry);
++                    updated = true;
++                    break;
++                }
++            }
++
++            if (!updated)
++            {
++                config_binding_overrides.push_back({*config_binding, client, cancel_overview});
++                id = config_override_to_id(config_binding_overrides.back());
++            }
++
++            setup_bindings_from_config();
++
++            wf::json_t response = wf::ipc::json_ok();
++            response["binding-id"] = id;
++            response["matched"]    = has_config_binding(*config_binding);
++            return response;
++        }
++
++        auto binding_str = wf::ipc::json_get_string(js, "binding");
+ 
+         if (call_method.has_value() && !js.has_member("call-data"))
+         {
+@@ -438,6 +554,19 @@ class wayfire_command : public wf::plugin_interface_t
+         return response;
+     };
+ 
++    bool clear_config_overrides(std::function<bool(const config_binding_override_t&)> filter)
++    {
++        const size_t before = config_binding_overrides.size();
++        config_binding_overrides.remove_if(filter);
++        const bool removed = config_binding_overrides.size() != before;
++        if (removed)
++        {
++            setup_bindings_from_config();
++        }
++
++        return removed;
++    }
++
+     wf::ipc::method_callback on_unregister_binding = [&] (const wf::json_t& js)
+     {
+         auto binding_id = wf::ipc::json_get_uint64(js, "binding-id");
+@@ -445,6 +574,10 @@ class wayfire_command : public wf::plugin_interface_t
+         {
+             return binding_to_id(binding) == binding_id;
+         });
++        clear_config_overrides([&] (const config_binding_override_t& entry)
++        {
++            return config_override_to_id(entry) == binding_id;
++        });
+ 
+         return wf::ipc::json_ok();
+     };
+@@ -485,6 +618,10 @@ class wayfire_command : public wf::plugin_interface_t
+         {
+             return binding.client == ev->client;
+         });
++        clear_config_overrides([&] (const config_binding_override_t& entry)
++        {
++            return entry.client == ev->client;
++        });
+     };
+ };
+ 
+diff --git a/test/plugins/scale/switcher-mutual-cancel-test.cpp b/test/plugins/scale/switcher-mutual-cancel-test.cpp
+index e4be494b..f6a421e6 100644
+--- a/test/plugins/scale/switcher-mutual-cancel-test.cpp
++++ b/test/plugins/scale/switcher-mutual-cancel-test.cpp
+@@ -3,12 +3,17 @@
+ 
+ #include <linux/input-event-codes.h>
+ #include <wayfire/bindings-repository.hpp>
++#include <wayfire/config/config-manager.hpp>
++#include <wayfire/config/option-types.hpp>
++#include <wayfire/config/types.hpp>
+ #include <wayfire/core.hpp>
+ #include <wayfire/nonstd/json.hpp>
++#include <wayfire/option-wrapper.hpp>
+ #include <wayfire/output.hpp>
+ #include <wayfire/plugin.hpp>
+ #include <wayfire/plugins/common/overview-cancel.hpp>
+ #include <wayfire/seat.hpp>
++#include <wayfire/signal-definitions.hpp>
+ #include <wayfire/workspace-set.hpp>
+ 
+ #include <filesystem>
+@@ -342,3 +347,112 @@ TEST_CASE("expo cancels in-flight scale unscale animation and IPC cancel-overvie
+ 
+     unlink(ipc_path.c_str());
+ }
++
++TEST_CASE("command config-binding IPC handover avoids shell execution, survives reload, and restores on disconnect")
++{
++    const auto stamp = std::to_string(getpid());
++    const auto ipc_path = (std::filesystem::temp_directory_path() /
++        ("wayfire-config-binding-ipc-test-" + stamp + ".socket")).string();
++    const auto marker_switcher = std::filesystem::temp_directory_path() /
++        ("wayfire-config-binding-ipc-marker-" + stamp + ".txt");
++    unlink(ipc_path.c_str());
++    std::error_code ec;
++    std::filesystem::remove(marker_switcher, ec);
++
++    scoped_env_t plugin_path{"WAYFIRE_PLUGIN_PATH", TEST_PLUGIN_PATH};
++    scoped_env_t ipc_socket{"_WAYFIRE_SOCKET", ipc_path};
++
++    const std::string config =
++        "[core]\n"
++        "plugins = ipc vswitch scale expo command\n"
++        "vwidth = 2\n"
++        "vheight = 2\n"
++        "\n"
++        "[scale]\n"
++        "toggle = <super> KEY_TAB\n"
++        "duration = 0\n"
++        "layout_mode = mosaic\n"
++        "\n"
++        "[command]\n"
++        "binding_switcher_next = <alt> KEY_TAB\n"
++        "command_switcher_next = sh -c 'printf next >> \"" + marker_switcher.string() + "\"'\n";
++
++    wf::test::headless_core_harness_t harness{config, true};
++    REQUIRE(harness.run_until([&] { return std::filesystem::exists(ipc_path); }));
++    auto *output = harness.output();
++    REQUIRE(output);
++
++    wf::test::ipc_client_t client{ipc_path};
++
++    // 1. Register zero-fork IPC handover for switcher_next
++    wf::json_t reg;
++    reg["config-binding"]  = "switcher_next";
++    reg["cancel-overview"] = true;
++    auto reg_resp = wf::test::call_method(harness, client, "command/register-binding", reg);
++    REQUIRE(reg_resp.has_member("binding-id"));
++    CHECK(static_cast<bool>(reg_resp["matched"]) == true);
++    const uint64_t binding_id = static_cast<uint64_t>(reg_resp["binding-id"]);
++
++    // 2. Re-registering on the same client is idempotent and returns the same ID
++    auto reg_resp2 = wf::test::call_method(harness, client, "command/register-binding", reg);
++    REQUIRE(reg_resp2.has_member("binding-id"));
++    CHECK(static_cast<uint64_t>(reg_resp2["binding-id"]) == binding_id);
++
++    // 3. Unconfigured binding reports matched=false
++    wf::json_t missing_reg;
++    missing_reg["config-binding"] = "switcher_missing";
++    auto missing_resp = wf::test::call_method(harness, client, "command/register-binding", missing_reg);
++    REQUIRE(missing_resp.has_member("binding-id"));
++    CHECK(static_cast<bool>(missing_resp["matched"]) == false);
++
++    // 4. Firing Alt+Tab delivers command-binding IPC event without executing the shell command
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    auto ev1 = wf::test::read_message(harness, client);
++    CHECK(static_cast<std::string>(ev1["event"]) == "command-binding");
++    CHECK(static_cast<uint64_t>(ev1["binding-id"]) == binding_id);
++    CHECK(read_file_contents(marker_switcher).empty());
++
++    // 5. While scale is active, Alt+Tab cancels scale and delivers IPC event (still zero shell exec)
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_LOGO, KEY_TAB}, 0));
++    REQUIRE(output->is_plugin_active("scale"));
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    CHECK_FALSE(output->is_plugin_active("scale"));
++    auto ev2 = wf::test::read_message(harness, client);
++    CHECK(static_cast<std::string>(ev2["event"]) == "command-binding");
++    CHECK(static_cast<uint64_t>(ev2["binding-id"]) == binding_id);
++    CHECK(read_file_contents(marker_switcher).empty());
++
++    // 6. Rebinding switcher_next via config reload preserves zero-fork handover on the new key
++    auto bindings_opt = std::dynamic_pointer_cast<wf::config::compound_option_t>(
++        wf::get_core().config->get_option("command/bindings"));
++    REQUIRE(bindings_opt != nullptr);
++    auto rebound = bindings_opt->get_value<std::string, wf::activatorbinding_t>();
++    REQUIRE(rebound.size() == 1);
++    auto new_act = wf::option_type::from_string<wf::activatorbinding_t>("<alt> KEY_F11");
++    REQUIRE(new_act.has_value());
++    std::get<2>(rebound[0]) = *new_act;
++    bindings_opt->set_value<std::string, wf::activatorbinding_t>(rebound);
++    wf::reload_config_signal reload_sig;
++    wf::get_core().emit(&reload_sig);
++
++    CHECK_FALSE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_TAB}, 0));
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_F11}, 0));
++    auto ev3 = wf::test::read_message(harness, client);
++    CHECK(static_cast<std::string>(ev3["event"]) == "command-binding");
++    CHECK(static_cast<uint64_t>(ev3["binding-id"]) == binding_id);
++    CHECK(read_file_contents(marker_switcher).empty());
++
++    // 7. Disconnecting the client restores the shell command fallback automatically
++    client.close_client();
++    for (int i = 0; i < 10; ++i)
++    {
++        harness.dispatch_once(5);
++    }
++
++    REQUIRE(wf::get_core().bindings->handle_key({WLR_MODIFIER_ALT, KEY_F11}, 0));
++    REQUIRE(harness.run_until([&] { return read_file_contents(marker_switcher).size() >= 4; }, 2000));
++    CHECK(read_file_contents(marker_switcher) == "next");
++
++    unlink(ipc_path.c_str());
++    std::filesystem::remove(marker_switcher, ec);
++}

@@ -30,25 +30,50 @@ fn main() {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/usr/share/wayland-protocols"));
+    let wlr_proto_root = pkg_config_stdout(&["--variable=pkgdatadir", "wlr-protocols"])
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/usr/share/wlr-protocols"));
 
     let protocols = [
         (
             "ext-foreign-toplevel-list-v1",
-            "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
+            proto_root.join("staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml"),
         ),
         (
             "ext-image-capture-source-v1",
-            "staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
+            proto_root.join("staging/ext-image-capture-source/ext-image-capture-source-v1.xml"),
         ),
         (
             "ext-image-copy-capture-v1",
-            "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml",
+            proto_root.join("staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"),
+        ),
+        (
+            "keyboard-shortcuts-inhibit-unstable-v1",
+            proto_root.join(
+                "unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml",
+            ),
+        ),
+        (
+            "single-pixel-buffer-v1",
+            proto_root.join("staging/single-pixel-buffer/single-pixel-buffer-v1.xml"),
+        ),
+        (
+            "viewporter",
+            proto_root.join("stable/viewporter/viewporter.xml"),
+        ),
+        (
+            "xdg-shell",
+            proto_root.join("stable/xdg-shell/xdg-shell.xml"),
+        ),
+        (
+            "wlr-layer-shell-unstable-v1",
+            wlr_proto_root.join("unstable/wlr-layer-shell-unstable-v1.xml"),
         ),
     ];
 
     let mut c_sources: Vec<PathBuf> = Vec::new();
-    for (name, rel_xml) in protocols {
-        let xml_path = proto_root.join(rel_xml);
+    for (name, xml_path) in protocols {
         assert!(
             xml_path.is_file(),
             "missing wayland protocol XML: {}",

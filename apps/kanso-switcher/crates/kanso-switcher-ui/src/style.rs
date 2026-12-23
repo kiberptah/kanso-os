@@ -36,7 +36,9 @@ window.kanso-switcher-backdrop {
 }
 
 .kanso-switcher-card.instant-selection,
-.kanso-vswitcher-row.instant-selection {
+.kanso-vswitcher-row.instant-selection,
+.kanso-switcher-nav-btn.instant-nav,
+.kanso-vswitcher-nav-btn.instant-nav {
     transition: none;
 }
 

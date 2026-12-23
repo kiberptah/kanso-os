@@ -20,8 +20,8 @@ use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
     animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
     is_emulated_scroll_event, set_event_window_pointer, set_item_hovered, set_item_selected,
-    set_nav_indicator, set_window_input_passthrough, snapshot_widget, window_accessible_name,
-    IconCache,
+    set_nav_indicator, set_window_input_passthrough, snapshot_widget, warm_nav_icons,
+    window_accessible_name, IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::{constants as keys, Key};
@@ -144,6 +144,7 @@ pub struct VerticalSwitcher {
     monitor_width: i32,
     monitor_height: i32,
     visible: bool,
+    using_native_backdrop: bool,
     open_seq: u64,
     drag_passthrough: bool,
     outside_scroll_accum: ScrollStepAccumulator,
@@ -356,10 +357,11 @@ impl VerticalSwitcher {
         frame.pack_start(&bottom_nav_btn, false, false, 0);
         window.add(&frame);
 
-        // Pre-show static container hierarchy and warm CSS/Pango layout once at startup
-        // so `present_session()` avoids recursive `show_all()` walks on the open hot path.
+        // Pre-show static container hierarchy and warm CSS/Pango/SVG icon caches once
+        // at startup so the first Alt+Tab frame never pays for librsvg or font loading.
         frame.show_all();
         let _ = frame.preferred_size();
+        warm_nav_icons(&[(&top_nav_btn, Edge::Top), (&bottom_nav_btn, Edge::Bottom)]);
         top_nav_btn.hide();
         bottom_nav_btn.hide();
         let _ = frame.create_pango_layout(Some("Ag")).pixel_extents();
@@ -381,6 +383,7 @@ impl VerticalSwitcher {
             monitor_width: 1920,
             monitor_height: 1080,
             visible: false,
+            using_native_backdrop: false,
             open_seq: 0,
             drag_passthrough: false,
             outside_scroll_accum: ScrollStepAccumulator::default(),
@@ -615,7 +618,16 @@ impl VerticalSwitcher {
         match action {
             VerticalKeyAction::Cancel => self.cancel_and_hide(),
             VerticalKeyAction::Commit => self.commit_and_hide(),
-            VerticalKeyAction::Step(dir) => self.step_selection(dir),
+            VerticalKeyAction::Step(dir) => {
+                if matches!(key, keys::Tab | keys::KP_Tab | keys::ISO_Left_Tab)
+                    && mods.contains(ModifierType::MOD1_MASK)
+                {
+                    if let Some(ref mut sess) = self.session {
+                        sess.hold_mode = true;
+                    }
+                }
+                self.step_selection(dir);
+            }
             VerticalKeyAction::SelectFirst => {
                 if let Some(ref mut sess) = self.session {
                     sess.select_first();
@@ -797,6 +809,14 @@ impl VerticalSwitcher {
             this.bottom_nav_btn.hide();
         }
 
+        let initial_scroll = if needs_scroll {
+            scroll_offset_for_row(&layout, session.selected)
+        } else {
+            0.0
+        };
+        let content_h = f64::from(layout.content_height);
+        let viewport_h = f64::from(layout.viewport_height);
+
         this.open_seq = this.open_seq.wrapping_add(1);
         let open_seq = this.open_seq;
 
@@ -808,23 +828,43 @@ impl VerticalSwitcher {
         this.outside_scroll_accum.reset();
         this.opened_at = Some(Instant::now());
 
+        let vadj = this.scroll.vadjustment();
+        if needs_scroll {
+            vadj.configure(
+                initial_scroll,
+                0.0,
+                content_h,
+                92.0,
+                viewport_h * 0.65,
+                viewport_h,
+            );
+        } else {
+            vadj.set_value(0.0);
+        }
+
         if layer_shell::is_supported() {
             layer_shell::set_monitor(&this.backdrop, None);
             layer_shell::set_monitor(&this.window, None);
             layer_shell::set_keyboard_mode(&this.window, KeyboardMode::Exclusive);
         }
 
-        this.sync_selection_ui();
+        this.sync_selection_styles();
+        this.update_scroll_indicators_inner(false);
 
         set_window_input_passthrough(&this.window, drag_passthrough);
         if drag_passthrough {
+            capture::hide_backdrop();
             this.backdrop.hide();
+            this.using_native_backdrop = false;
+        } else if capture::show_backdrop() {
+            this.backdrop.hide();
+            this.using_native_backdrop = true;
         } else {
+            this.using_native_backdrop = false;
             this.backdrop.show();
         }
         this.window.resize(1, 1);
         this.window.show();
-        this.update_scroll_indicators();
         this.window.present();
         set_window_input_passthrough(&this.window, drag_passthrough);
         capture::set_watched_window(&this.window);
@@ -832,15 +872,18 @@ impl VerticalSwitcher {
             disp.flush();
         }
 
-        // Re-align scroll & top/bottom overflow indicators and start live preview
-        // capture right after GTK commits the initial frame.
+        // Start live preview capture after GTK commits the initial frame, and only
+        // adjust scroll / indicators if actual widget allocation differed from layout.
         let d_post = Rc::downgrade(ui_rc);
         glib::idle_add_local_once(move || {
             if let Some(d) = d_post.upgrade() {
                 if let Ok(state) = d.try_borrow() {
                     if state.visible && state.open_seq == open_seq {
+                        let vadj = state.scroll.vadjustment();
+                        let before = vadj.value();
                         state.scroll_selected_into_view();
-                        state.update_scroll_indicators();
+                        let moved = (vadj.value() - before).abs() > 0.5;
+                        state.update_scroll_indicators_inner(moved);
                         for (view_id, capture_max) in capture_targets {
                             capture::start_capture(view_id, capture_max, capture_max, interval_ms);
                         }
@@ -903,6 +946,42 @@ impl VerticalSwitcher {
         };
         self.scroll_by(delta_px);
         glib::Propagation::Stop
+    }
+
+    pub fn handle_backdrop_scroll(
+        &mut self,
+        dx: f64,
+        dy: f64,
+        discrete_x: i32,
+        discrete_y: i32,
+        is_stop: bool,
+    ) {
+        if !self.visible {
+            return;
+        }
+        let discrete = if discrete_y != 0 {
+            discrete_y
+        } else {
+            discrete_x
+        };
+        if discrete != 0 {
+            let dir = if discrete > 0 {
+                StepDirection::Next
+            } else {
+                StepDirection::Prev
+            };
+            for _ in 0..discrete.unsigned_abs() {
+                if let Some(step_dir) = self.outside_scroll_accum.push_discrete(dir, false) {
+                    self.step_selection(step_dir);
+                }
+            }
+            return;
+        }
+        if let Some((dir, steps)) = self.outside_scroll_accum.push_smooth(dx, dy, is_stop) {
+            for _ in 0..steps {
+                self.step_selection(dir);
+            }
+        }
     }
 
     fn handle_selection_scroll(&mut self, ev: &EventScroll) -> glib::Propagation {
@@ -993,6 +1072,9 @@ impl VerticalSwitcher {
             row_box.set_halign(Align::Fill);
             row_box.set_valign(Align::Center);
             row_box.style_context().add_class("kanso-vswitcher-row");
+            // Keep initial realization and :backdrop->focus transitions snap-instant;
+            // pointer hover restores the normal 120ms fade via set_item_hovered().
+            row_box.style_context().add_class("instant-selection");
             if is_selected {
                 row_box.style_context().add_class("selected");
             }
@@ -1669,6 +1751,10 @@ impl VerticalSwitcher {
     }
 
     fn update_scroll_indicators(&self) {
+        self.update_scroll_indicators_inner(true);
+    }
+
+    fn update_scroll_indicators_inner(&self, force_redraw_if_faded: bool) {
         let needs_scroll = self
             .layout
             .as_ref()
@@ -1747,9 +1833,9 @@ impl VerticalSwitcher {
             bottom_count,
         );
 
-        // Always redraw viewport when scrolling with an active gradient mask so GTK's
-        // bin_window scroll blit cannot smear faded edge pixels.
-        if fade_changed || next_ft || next_fb {
+        // Redraw viewport when fade changes or when scrolling with an active gradient mask
+        // so GTK's bin_window scroll blit cannot smear faded edge pixels.
+        if fade_changed || (force_redraw_if_faded && (next_ft || next_fb)) {
             if let Some(vp) = self.scroll.child() {
                 vp.queue_draw();
             }
@@ -1849,7 +1935,10 @@ impl VerticalSwitcher {
     fn hide_surfaces(&mut self) {
         self.cancel_collapses(true);
         capture::stop_all_captures();
+        capture::clear_watched_window();
+        capture::hide_backdrop();
         self.visible = false;
+        self.using_native_backdrop = false;
         self.drag_passthrough = false;
         self.outside_scroll_accum.reset();
         self.opened_at = None;
@@ -2029,10 +2118,25 @@ fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) 
 
     // Reference metrics strictly from the primary UI font ("Ag") so mixed-script
     // fallback fonts (e.g. emojis, Tibetan, combining marks) never shift baselines.
-    let ref_layout = area.create_pango_layout(Some("Ag"));
-    let (_ref_ink, ref_log) = ref_layout.pixel_extents();
-    let ref_h = f64::from(ref_log.height().max(1));
-    let ref_baseline = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
+    // Cached per font description so rapid repaints avoid reshaping "Ag" on every row.
+    thread_local! {
+        static REF_METRICS: RefCell<Option<(String, f64, f64)>> = const { RefCell::new(None) };
+    }
+    let style_ctx = area.style_context();
+    let font_key = style_ctx.font(gtk::StateFlags::NORMAL).to_string();
+    let (ref_h, ref_baseline) = REF_METRICS.with(|cache| {
+        if let Some((ref cached_key, h, base)) = *cache.borrow() {
+            if *cached_key == font_key {
+                return (h, base);
+            }
+        }
+        let ref_layout = area.create_pango_layout(Some("Ag"));
+        let (_ref_ink, ref_log) = ref_layout.pixel_extents();
+        let h = f64::from(ref_log.height().max(1));
+        let base = f64::from(ref_layout.baseline()) / f64::from(pango::SCALE);
+        *cache.borrow_mut() = Some((font_key, h, base));
+        (h, base)
+    });
     let target_baseline = vertical_title_baseline(ah, ref_h, ref_baseline);
 
     let (alignment, x) = title_alignment_and_origin(area.direction(), pad_end);
@@ -2048,7 +2152,7 @@ fn draw_left_aligned_title(area: &DrawingArea, cr: &cairo::Context, text: &str) 
     cr.save().ok();
     cr.rectangle(0.0, 0.0, aw, ah);
     cr.clip();
-    gtk::render_layout(&area.style_context(), cr, x, y, &layout);
+    gtk::render_layout(&style_ctx, cr, x, y, &layout);
     cr.restore().ok();
 }
 

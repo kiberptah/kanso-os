@@ -73,6 +73,39 @@ pub fn parse_overview_plugin_event(val: &Value) -> Option<OverviewPluginEvent> {
     })
 }
 
+/// Parse a zero-fork `[command]` IPC event (`{"event": "command-binding", "binding-id": N}`).
+pub fn parse_command_binding_event(val: &Value) -> Option<u64> {
+    if val.get("event").and_then(Value::as_str)? != "command-binding" {
+        return None;
+    }
+    val.get("binding-id").and_then(Value::as_u64)
+}
+
+/// Returns `true` when Wayfire's configured `switcher_next`/`switcher_prev` bindings
+/// trigger on `KEY_TAB` (or are absent/default), so `shortcuts-inhibit` can safely
+/// deliver repeated Alt+Tab taps directly to the switcher via `wl_keyboard`.
+pub fn switcher_bindings_use_tab(option_reply: &Value) -> bool {
+    let Some(entries) = option_reply.get("value").and_then(Value::as_array) else {
+        return true;
+    };
+    let mut saw_switcher = false;
+    for entry in entries {
+        let Some(tuple) = entry.as_array() else {
+            continue;
+        };
+        let name = tuple.first().and_then(Value::as_str).unwrap_or("");
+        let cmd = tuple.get(1).and_then(Value::as_str).unwrap_or("");
+        let activator = tuple.get(2).and_then(Value::as_str).unwrap_or("");
+        if matches!(name, "switcher_next" | "switcher_prev") || cmd.contains("kanso-switcher") {
+            saw_switcher = true;
+            if !activator.to_ascii_uppercase().contains("KEY_TAB") {
+                return false;
+            }
+        }
+    }
+    saw_switcher || true
+}
+
 pub struct WayfireIpc {
     stream: UnixStream,
 }
@@ -617,6 +650,35 @@ mod tests {
         let all = filter_and_sort_views(&views, Some(&outs[0]), &outs, WorkspaceFilter::All, true);
         let ids_all: Vec<i64> = all.iter().map(|w| w.id).collect();
         assert_eq!(ids_all, vec![20, 40, 30, 10]);
+    }
+
+    #[test]
+    fn parses_command_binding_event_and_tab_binding_check() {
+        assert_eq!(
+            parse_command_binding_event(&json!({"event": "command-binding", "binding-id": 42})),
+            Some(42)
+        );
+        assert_eq!(
+            parse_command_binding_event(&json!({"event": "other", "binding-id": 42})),
+            None
+        );
+        assert!(switcher_bindings_use_tab(&json!({
+            "result": "ok",
+            "value": [
+                ["switcher_next", "kanso-switcher next", "<alt> KEY_TAB"],
+                ["switcher_prev", "kanso-switcher prev", "<alt> <shift> KEY_TAB"]
+            ]
+        })));
+        assert!(!switcher_bindings_use_tab(&json!({
+            "result": "ok",
+            "value": [
+                ["switcher_next", "kanso-switcher next", "<alt> KEY_GRAVE"],
+                ["switcher_prev", "kanso-switcher prev", "<alt> <shift> KEY_TAB"]
+            ]
+        })));
+        assert!(switcher_bindings_use_tab(
+            &json!({"result": "ok", "value": []})
+        ));
     }
 
     #[test]

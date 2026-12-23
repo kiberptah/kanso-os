@@ -77,15 +77,55 @@ def exercise(binary, runtime, control, trace):
                  == windows[2]["id"], "focus on selected window")
         print(f"PASS {layout} cached navigation, wraparound, resume and teardown")
 
+        # Verify reverse Alt+Shift+Tab, native backdrop click-outside cancel, and panel click.
+        prev_focus = call(control, "window-rules/get-focused-view").get("info", {}).get("id")
+        key("LEFTALT", True)
+        key("TAB", True); key("TAB", False)
+        wait_for(lambda: status()["visible"] and status()["selected_index"] == 1, f"{layout} open for reverse")
+        key("TAB", True); key("TAB", False)
+        wait_for(lambda: status()["selected_index"] == 2, f"{layout} forward to 2")
+        key("LEFTSHIFT", True)
+        key("TAB", True); key("TAB", False)
+        key("LEFTSHIFT", False)
+        wait_for(lambda: status()["selected_index"] == 1, f"{layout} reverse to 1")
+        call(control, "stipc/move_cursor", x=10.0, y=10.0)
+        time.sleep(0.04)
+        call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+        wait_for(lambda: not status()["visible"], f"{layout} backdrop cancel")
+        key("LEFTALT", False)
+        wait_for(lambda: call(control, "window-rules/get-focused-view").get("info", {}).get("id")
+                 == prev_focus, f"{layout} backdrop cancel restored focus")
+        subprocess.run([binary, "show"], check=True)
+        wait_for(lambda: status()["visible"], f"{layout} show for panel click")
+        panel_box = []
+
+        def find_panel():
+            for v in call(control, "window-rules/list-views"):
+                if v.get("app-id") == "kanso-switcher" and v.get("mapped"):
+                    panel_box.append(v)
+                    return True
+            return False
+
+        wait_for(find_panel, f"{layout} mapped switcher panel")
+        rect = panel_box[0]["geometry"]
+        call(control, "stipc/move_cursor", x=rect["x"] + rect["width"] / 2.0,
+             y=rect["y"] + rect["height"] / 2.0)
+        time.sleep(0.04)
+        call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+        wait_for(lambda: not status()["visible"], f"{layout} panel click activate")
+        print(f"PASS {layout} reverse, backdrop cancel and panel click")
+
 
 def main():
     directory = Path(sys.argv[1]).resolve()
     binary = directory / "kanso-switcher"
     config = f"""[command]
 binding_switcher_next = <alt> KEY_TAB
+binding_switcher_prev = <alt> <shift> KEY_TAB
 command_switcher_next = "{binary}" next
+command_switcher_prev = "{binary}" prev
 """
-    with wayfire_session(extra_plugins="command ext-toplevel", extra_config=config) as session:
+    with wayfire_session(extra_plugins="command ext-toplevel shortcuts-inhibit", extra_config=config) as session:
         runtime, display, control, path = session
         os.environ.update(WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(path))
         trace = runtime / "preview.log"

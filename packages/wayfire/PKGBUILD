@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.90
+pkgrel=1.91
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -89,6 +89,7 @@ source=(
   'scale-taskbar.patch'
   'scale-opening.patch'
   'app-scale.patch'
+  'command-config-binding-ipc.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -133,6 +134,7 @@ b2sums=(
   '4df2cfef31d9eeacf0b786856351de88e038cf89ba17a837bc26c6f50d5ee736a28ec501e9c1fc0fda4a1a678883233ad0103cb1ab42ef010f5f53e4e5008cfa'
   '1729b8687413feb35b18d4dd3f1623117e56d0e474ac9e9880b9a3b34b7a8b3562f930b6c235d740146fce24b3d221eb0bf81d341d7872deaf78f9ae526c68ba'
   '41d20b3cf5e02a354c8d0b2963d6ac4db30fabf677fd8ec46e80b6486b7cf7f42f365d00d3c82b372ed7860a60448077a1b8712364d72ca40544c07db7da154c'
+  '76f726fda8916a850ded4c168cd13a62875d315c972ef4ad8e45d3ef066540cffafe0a8696f25e3f8856edd8101f6fb6c03d4a56766ccbf5b26364036484f1b6'
 )
 
 prepare() {
@@ -254,6 +256,9 @@ prepare() {
 
   # OS-level per-application UI scaling ([core] app_scales) for Wayland and XWayland windows and popups.
   patch -Np1 -i "${srcdir}/app-scale.patch"
+
+  # Zero-fork IPC handover for configured [command] bindings (e.g. switcher_next/switcher_prev) with automatic fallback on client disconnect.
+  patch -Np1 -i "${srcdir}/command-config-binding-ipc.patch"
 }
 
 build() {
