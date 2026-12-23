@@ -1,0 +1,526 @@
+--- a/thunar/thunar-window.c
++++ b/thunar/thunar-window.c
+@@ -359,6 +359,11 @@
+                                          gpointer   user_data);
+ static gboolean
+ thunar_window_action_menu (ThunarWindow *window);
++static void
++thunar_window_sidepane_menu_set_open (ThunarWindow *window,
++                                      gboolean      open);
++static void
++thunar_window_sidepane_menu_init (ThunarWindow *window);
+ static gboolean
+ thunar_window_action_image_preview_menu (ThunarWindow *window);
+ static gboolean
+@@ -398,7 +403,7 @@
+                               ThunarZoomLevel zoom_level);
+ static void
+ thunar_window_update_window_icon (ThunarWindow *window);
+-static void
++static GtkWidget *
+ thunar_window_create_menu (ThunarWindow      *window,
+                            ThunarWindowAction action,
+                            GCallback          cb_update_menu,
+@@ -638,6 +643,12 @@
+   GtkWidget *paned_right;
+   GtkWidget *sidepane;
+   GtkWidget *sidepane_box;
++  GtkWidget *sidepane_menu_revealer;
++  GtkWidget *sidepane_menu;
++  gboolean   sidepane_menu_open;
++  gboolean   sidepane_menu_temp_sidepane;
++  gboolean   sidepane_menu_hid_preview;
++  gint       sidepane_menu_saved_paned_pos;
+   GtkWidget *sidepane_preview_image;
+   GtkWidget *right_pane;
+   GtkWidget *right_pane_preview_box;
+@@ -1245,6 +1256,10 @@
+   gtk_paned_pack1 (GTK_PANED (window->paned), window->sidepane_box, FALSE, FALSE);
+   gtk_widget_show (window->sidepane_box);
+ 
++  /* left sidepane - inline expandable application menu above Places */
++  window->sidepane_menu_saved_paned_pos = -1;
++  thunar_window_sidepane_menu_init (window);
++
+   /* left sidepane - preview */
+   window->sidepane_preview_image = gtk_image_new_from_file ("");
+   gtk_widget_set_margin_top (window->sidepane_preview_image, 10);
+@@ -1831,7 +1846,7 @@
+ 
+ 
+ 
+-static void
++static GtkWidget *
+ thunar_window_create_menu (ThunarWindow      *window,
+                            ThunarWindowAction action,
+                            GCallback          cb_update_menu,
+@@ -1840,7 +1855,7 @@
+   GtkWidget *item;
+   GtkWidget *submenu;
+ 
+-  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), NULL);
+ 
+   item = xfce_gtk_menu_item_new_from_action_entry (get_action_entry (action), G_OBJECT (window), GTK_MENU_SHELL (menu));
+ 
+@@ -1848,6 +1863,8 @@
+   gtk_menu_set_accel_group (GTK_MENU (submenu), window->accel_group);
+   gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), GTK_WIDGET (submenu));
+   g_signal_connect_swapped (G_OBJECT (submenu), "show", G_CALLBACK (cb_update_menu), window);
++
++  return item;
+ }
+ 
+ 
+@@ -2165,6 +2182,14 @@
+       g_clear_weak_pointer (&window->chooser_menu);
+     }
+ 
++  if (window->sidepane_menu != NULL)
++    {
++      gtk_menu_shell_deactivate (GTK_MENU_SHELL (window->sidepane_menu));
++      window->sidepane_menu = NULL;
++    }
++  window->sidepane_menu_revealer = NULL;
++  window->location_toolbar_item_menu = NULL;
++
+   /* indicate that history items are out of use */
+   window->location_toolbar_item_back = NULL;
+   window->location_toolbar_item_forward = NULL;
+@@ -2563,12 +2588,16 @@
+       thunar_window_install_sidepane (window, THUNAR_SIDEPANE_TYPE_SHORTCUTS);
+       break;
+     case THUNAR_SIDEPANE_TYPE_SHORTCUTS:
++      if (window->sidepane_menu_open)
++        thunar_window_sidepane_menu_set_open (window, FALSE);
+       thunar_window_install_sidepane (window, THUNAR_SIDEPANE_TYPE_HIDDEN_SHORTCUTS);
+       break;
+     case THUNAR_SIDEPANE_TYPE_HIDDEN_TREE:
+       thunar_window_install_sidepane (window, THUNAR_SIDEPANE_TYPE_TREE);
+       break;
+     case THUNAR_SIDEPANE_TYPE_TREE:
++      if (window->sidepane_menu_open)
++        thunar_window_sidepane_menu_set_open (window, FALSE);
+       thunar_window_install_sidepane (window, THUNAR_SIDEPANE_TYPE_HIDDEN_TREE);
+       break;
+     }
+@@ -5643,9 +5672,19 @@
+       context = gtk_widget_get_style_context (window->sidepane);
+       gtk_style_context_add_class (context, "sidebar");
+       gtk_box_pack_start (GTK_BOX (window->sidepane_box), window->sidepane, TRUE, TRUE, 0);
++      if (window->sidepane_menu_revealer != NULL)
++        gtk_box_reorder_child (GTK_BOX (window->sidepane_box), window->sidepane_menu_revealer, 0);
+       gtk_widget_show (window->sidepane);
+       gtk_widget_show (window->sidepane_box);
+ 
++      window->sidepane_menu_temp_sidepane = FALSE;
++      window->sidepane_menu_saved_paned_pos = -1;
++      if (window->sidepane_menu_hid_preview)
++        {
++          window->sidepane_menu_hid_preview = FALSE;
++          thunar_window_update_embedded_image_preview (window);
++        }
++
+       /* connect the side pane widget to the view (if any) */
+       if (G_LIKELY (window->view != NULL))
+         thunar_window_binding_create (window, window->view, "selected-files", window->sidepane, "selected-files", G_BINDING_SYNC_CREATE);
+@@ -5654,6 +5693,17 @@
+       if (type == THUNAR_SIDEPANE_TYPE_TREE)
+         thunar_side_pane_set_show_hidden (THUNAR_SIDE_PANE (window->sidepane), window->show_hidden);
+     }
++  else if (window->sidepane_menu_revealer != NULL
++           && (window->sidepane_menu_open
++               || gtk_revealer_get_child_revealed (GTK_REVEALER (window->sidepane_menu_revealer))))
++    {
++      window->sidepane_menu_temp_sidepane = TRUE;
++      if (window->sidepane_preview_image != NULL && gtk_widget_get_visible (window->sidepane_preview_image))
++        {
++          window->sidepane_menu_hid_preview = TRUE;
++          gtk_widget_hide (window->sidepane_preview_image);
++        }
++    }
+   else
+     gtk_widget_hide (window->sidepane_box);
+ 
+@@ -7045,6 +7095,8 @@
+ 
+   gtk_widget_set_visible (window->menubar, window->menubar_visible);
+   gtk_widget_set_visible (window->location_toolbar_item_menu, !window->menubar_visible);
++  if (window->menubar_visible && window->sidepane_menu_open)
++    thunar_window_sidepane_menu_set_open (window, FALSE);
+ 
+   g_object_set (G_OBJECT (window->preferences), "last-menubar-visible", window->menubar_visible, NULL);
+ 
+@@ -7720,6 +7772,17 @@
+   if (focused_widget != NULL && GTK_IS_EDITABLE (focused_widget))
+     return gtk_window_propagate_key_event (window, (GdkEventKey *) key_event);
+ 
++  if (key_event->type == GDK_KEY_PRESS
++      && thunar_window->sidepane_menu_open
++      && !thunar_window->is_searching
++      && !kanso_window_location_entry_is_active (thunar_window, NULL)
++      && ((GdkEventKey *) key_event)->keyval == GDK_KEY_Escape
++      && (((GdkEventKey *) key_event)->state & gtk_accelerator_get_default_mod_mask ()) == 0)
++    {
++      thunar_window_sidepane_menu_set_open (thunar_window, FALSE);
++      return GDK_EVENT_STOP;
++    }
++
+   /* GTK ignores the Tab accelerator by default, handle it manually */
+   if (xfce_gtk_handle_tab_accels ((GdkEventKey *) key_event, thunar_window->accel_group, thunar_window, thunar_window_action_entries, THUNAR_WINDOW_N_ACTIONS) == TRUE)
+     return TRUE;
+@@ -8082,52 +8145,284 @@
+ 
+ 
+ 
+-static gboolean
+-thunar_window_action_menu_deactivate (ThunarWindow *window,
+-                                      GtkWidget    *menu)
++static void
++thunar_window_sidepane_menu_sync_hidden_box (ThunarWindow *window)
+ {
+-  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+-  _thunar_return_val_if_fail (GTK_IS_WIDGET (menu), FALSE);
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+ 
+-  /* toggle off the toolbar button */
+-  g_signal_handlers_block_by_func (window->location_toolbar_item_menu, get_action_entry (THUNAR_WINDOW_ACTION_MENU)->callback, window);
+-  gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_menu), FALSE);
+-  g_signal_handlers_unblock_by_func (window->location_toolbar_item_menu, get_action_entry (THUNAR_WINDOW_ACTION_MENU)->callback, window);
++  if (window->sidepane_menu_revealer == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
+ 
+-  /* release the menu reference */
+-  g_object_ref_sink (G_OBJECT (menu));
+-  g_object_unref (G_OBJECT (menu));
++  if (!window->sidepane_menu_open
++      && !gtk_revealer_get_reveal_child (GTK_REVEALER (window->sidepane_menu_revealer))
++      && !gtk_revealer_get_child_revealed (GTK_REVEALER (window->sidepane_menu_revealer)))
++    {
++      if (window->sidepane == NULL)
++        {
++          gtk_widget_hide (window->sidepane_box);
++          if (window->sidepane_menu_saved_paned_pos >= 0)
++            {
++              gtk_paned_set_position (GTK_PANED (window->paned), window->sidepane_menu_saved_paned_pos);
++              window->sidepane_menu_saved_paned_pos = -1;
++            }
++          window->sidepane_menu_temp_sidepane = FALSE;
++        }
++    }
++}
+ 
+-  return TRUE;
++
++
++static void
++thunar_window_sidepane_menu_revealed_notify (GObject      *object,
++                                             GParamSpec   *pspec,
++                                             ThunarWindow *window)
++{
++  thunar_window_sidepane_menu_sync_hidden_box (window);
+ }
+ 
+ 
+ 
+-static gboolean
+-thunar_window_action_menu (ThunarWindow *window)
++static void
++thunar_window_sidepane_menu_item_activated (ThunarWindow *window,
++                                            GtkMenuItem  *item)
+ {
+-  GtkWidget *menu;
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
+ 
+-  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
++  if (window->sidepane_menu_open)
++    thunar_window_sidepane_menu_set_open (window, FALSE);
++}
+ 
+-  /* build the menu */
+-  menu = gtk_menu_new ();
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_FILE_MENU, G_CALLBACK (thunar_window_update_file_menu), menu);
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_EDIT_MENU, G_CALLBACK (thunar_window_update_edit_menu), menu);
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_VIEW_MENU, G_CALLBACK (thunar_window_update_view_menu), menu);
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_GO_MENU, G_CALLBACK (thunar_window_update_go_menu), menu);
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_BOOKMARKS_MENU, G_CALLBACK (thunar_window_update_bookmarks_menu), menu);
+-  thunar_window_create_menu (window, THUNAR_WINDOW_ACTION_HELP_MENU, G_CALLBACK (thunar_window_update_help_menu), menu);
+-  gtk_widget_show_all (menu);
+ 
+-  g_signal_connect_swapped (G_OBJECT (menu), "deactivate", G_CALLBACK (thunar_window_action_menu_deactivate), window);
+ 
+-  /* show the menu below its toolbar button */
+-  gtk_menu_popup_at_widget (GTK_MENU (menu),
+-                            window->location_toolbar_item_menu,
+-                            GDK_GRAVITY_SOUTH_WEST,
+-                            GDK_GRAVITY_NORTH_WEST,
+-                            NULL);
++static void
++thunar_window_sidepane_menu_track_submenu (ThunarWindow *window,
++                                           GtkWidget    *menu)
++{
++  GList *children;
++  GList *lp;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++  _thunar_return_if_fail (GTK_IS_MENU_SHELL (menu));
++
++  children = gtk_container_get_children (GTK_CONTAINER (menu));
++  for (lp = children; lp != NULL; lp = lp->next)
++    {
++      GtkWidget *child = lp->data;
++      GtkWidget *sub;
++
++      if (!GTK_IS_MENU_ITEM (child) || GTK_IS_SEPARATOR_MENU_ITEM (child))
++        continue;
++
++      sub = gtk_menu_item_get_submenu (GTK_MENU_ITEM (child));
++      if (sub != NULL)
++        {
++          if (!GPOINTER_TO_INT (g_object_get_data (G_OBJECT (sub), "kanso-sidepane-tracked")))
++            {
++              g_object_set_data (G_OBJECT (sub), "kanso-sidepane-tracked", GINT_TO_POINTER (1));
++              g_signal_connect_object (sub, "show",
++                                       G_CALLBACK (thunar_window_sidepane_menu_track_submenu),
++                                       window, G_CONNECT_SWAPPED | G_CONNECT_AFTER);
++            }
++        }
++      else if (!GPOINTER_TO_INT (g_object_get_data (G_OBJECT (child), "kanso-sidepane-tracked")))
++        {
++          g_object_set_data (G_OBJECT (child), "kanso-sidepane-tracked", GINT_TO_POINTER (1));
++          g_signal_connect_object (child, "activate",
++                                   G_CALLBACK (thunar_window_sidepane_menu_item_activated),
++                                   window, G_CONNECT_SWAPPED);
++        }
++    }
++  g_list_free (children);
++}
++
++
++
++static void
++thunar_window_sidepane_menu_submenu_show (GtkWidget *submenu,
++                                          GtkWidget *item)
++{
++  gtk_style_context_add_class (gtk_widget_get_style_context (item), "kanso-submenu-open");
++}
++
++
++
++static void
++thunar_window_sidepane_menu_submenu_hide (GtkWidget *submenu,
++                                          GtkWidget *item)
++{
++  gtk_style_context_remove_class (gtk_widget_get_style_context (item), "kanso-submenu-open");
++}
++
++
++
++static void
++thunar_window_sidepane_menu_append (ThunarWindow      *window,
++                                    ThunarWindowAction action,
++                                    GCallback          cb_update_menu)
++{
++  GtkWidget *item;
++  GtkWidget *submenu;
++  GtkWidget *child;
++  GtkWidget *box;
++  GtkWidget *arrow;
++
++  item = thunar_window_create_menu (window, action, cb_update_menu, window->sidepane_menu);
++  if (item == NULL)
++    return;
++
++  gtk_style_context_add_class (gtk_widget_get_style_context (item), "kanso-sidepane-menu-item");
++
++  /* Place label and trailing submenu chevron inside the inline sidebar row */
++  child = gtk_bin_get_child (GTK_BIN (item));
++  if (child != NULL)
++    {
++      g_object_ref (child);
++      gtk_container_remove (GTK_CONTAINER (item), child);
++
++      box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++      gtk_widget_set_hexpand (box, TRUE);
++      if (GTK_IS_LABEL (child))
++        {
++          gtk_label_set_xalign (GTK_LABEL (child), 0.0f);
++          gtk_label_set_ellipsize (GTK_LABEL (child), PANGO_ELLIPSIZE_END);
++          gtk_widget_set_hexpand (child, TRUE);
++          atk_object_set_name (gtk_widget_get_accessible (item), gtk_label_get_text (GTK_LABEL (child)));
++        }
++      gtk_box_pack_start (GTK_BOX (box), child, TRUE, TRUE, 0);
++      g_object_unref (child);
++
++      arrow = gtk_image_new_from_icon_name ("pan-end-symbolic", GTK_ICON_SIZE_MENU);
++      gtk_style_context_add_class (gtk_widget_get_style_context (arrow), "kanso-sidepane-menu-arrow");
++      gtk_widget_set_halign (arrow, GTK_ALIGN_END);
++      gtk_widget_set_valign (arrow, GTK_ALIGN_CENTER);
++      gtk_box_pack_end (GTK_BOX (box), arrow, FALSE, FALSE, 0);
++
++      gtk_container_add (GTK_CONTAINER (item), box);
++      gtk_widget_show_all (box);
++    }
++
++  submenu = gtk_menu_item_get_submenu (GTK_MENU_ITEM (item));
++  if (submenu != NULL)
++    {
++      g_object_set_data (G_OBJECT (submenu), "kanso-sidepane-tracked", GINT_TO_POINTER (1));
++      g_signal_connect_object (submenu, "show",
++                               G_CALLBACK (thunar_window_sidepane_menu_track_submenu),
++                               window, G_CONNECT_SWAPPED | G_CONNECT_AFTER);
++      g_signal_connect_object (submenu, "show",
++                               G_CALLBACK (thunar_window_sidepane_menu_submenu_show),
++                               item, 0);
++      g_signal_connect_object (submenu, "hide",
++                               G_CALLBACK (thunar_window_sidepane_menu_submenu_hide),
++                               item, 0);
++    }
++}
++
++
++
++static void
++thunar_window_sidepane_menu_init (ThunarWindow *window)
++{
++  GtkStyleContext *context;
++
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  window->sidepane_menu_revealer = gtk_revealer_new ();
++  gtk_revealer_set_transition_type (GTK_REVEALER (window->sidepane_menu_revealer),
++                                    GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
++  gtk_revealer_set_transition_duration (GTK_REVEALER (window->sidepane_menu_revealer), 180);
++  gtk_revealer_set_reveal_child (GTK_REVEALER (window->sidepane_menu_revealer), FALSE);
++  gtk_widget_set_size_request (window->sidepane_menu_revealer, 0, -1);
++  gtk_style_context_add_class (gtk_widget_get_style_context (window->sidepane_menu_revealer),
++                               "kanso-sidepane-menu-revealer");
++
++  window->sidepane_menu = gtk_menu_bar_new ();
++  gtk_menu_bar_set_pack_direction (GTK_MENU_BAR (window->sidepane_menu), GTK_PACK_DIRECTION_TTB);
++  gtk_menu_bar_set_child_pack_direction (GTK_MENU_BAR (window->sidepane_menu), GTK_PACK_DIRECTION_LTR);
++  gtk_widget_set_hexpand (window->sidepane_menu, TRUE);
++  context = gtk_widget_get_style_context (window->sidepane_menu);
++  gtk_style_context_add_class (context, "kanso-sidepane-menu");
++
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_FILE_MENU, G_CALLBACK (thunar_window_update_file_menu));
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_EDIT_MENU, G_CALLBACK (thunar_window_update_edit_menu));
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_VIEW_MENU, G_CALLBACK (thunar_window_update_view_menu));
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_GO_MENU, G_CALLBACK (thunar_window_update_go_menu));
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_BOOKMARKS_MENU, G_CALLBACK (thunar_window_update_bookmarks_menu));
++  thunar_window_sidepane_menu_append (window, THUNAR_WINDOW_ACTION_HELP_MENU, G_CALLBACK (thunar_window_update_help_menu));
++
++  gtk_widget_show_all (window->sidepane_menu);
++  gtk_container_add (GTK_CONTAINER (window->sidepane_menu_revealer), window->sidepane_menu);
++  gtk_box_pack_start (GTK_BOX (window->sidepane_box), window->sidepane_menu_revealer, FALSE, TRUE, 0);
++  gtk_widget_show (window->sidepane_menu_revealer);
++
++  g_signal_connect_object (window->sidepane_menu_revealer, "notify::child-revealed",
++                           G_CALLBACK (thunar_window_sidepane_menu_revealed_notify), window, 0);
++}
++
++
++
++static void
++thunar_window_sidepane_menu_set_open (ThunarWindow *window,
++                                      gboolean      open)
++{
++  _thunar_return_if_fail (THUNAR_IS_WINDOW (window));
++
++  if (window->sidepane_menu_revealer == NULL || gtk_widget_in_destruction (GTK_WIDGET (window)))
++    return;
++
++  window->sidepane_menu_open = open;
++
++  if (window->location_toolbar_item_menu != NULL
++      && GTK_IS_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_menu))
++    {
++      g_signal_handlers_block_by_func (window->location_toolbar_item_menu,
++                                       get_action_entry (THUNAR_WINDOW_ACTION_MENU)->callback,
++                                       window);
++      gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (window->location_toolbar_item_menu), open);
++      g_signal_handlers_unblock_by_func (window->location_toolbar_item_menu,
++                                         get_action_entry (THUNAR_WINDOW_ACTION_MENU)->callback,
++                                         window);
++    }
++
++  if (open)
++    {
++      if (window->sidepane == NULL)
++        {
++          gint pos = gtk_paned_get_position (GTK_PANED (window->paned));
++
++          window->sidepane_menu_temp_sidepane = TRUE;
++          if (window->sidepane_preview_image != NULL && gtk_widget_get_visible (window->sidepane_preview_image))
++            {
++              window->sidepane_menu_hid_preview = TRUE;
++              gtk_widget_hide (window->sidepane_preview_image);
++            }
++          if (pos < 160)
++            {
++              if (window->sidepane_menu_saved_paned_pos < 0)
++                window->sidepane_menu_saved_paned_pos = pos;
++              gtk_paned_set_position (GTK_PANED (window->paned), 180);
++            }
++          gtk_widget_show (window->sidepane_box);
++        }
++      gtk_revealer_set_reveal_child (GTK_REVEALER (window->sidepane_menu_revealer), TRUE);
++    }
++  else
++    {
++      if (window->sidepane_menu != NULL)
++        gtk_menu_shell_deactivate (GTK_MENU_SHELL (window->sidepane_menu));
++      gtk_revealer_set_reveal_child (GTK_REVEALER (window->sidepane_menu_revealer), FALSE);
++      if (!gtk_revealer_get_child_revealed (GTK_REVEALER (window->sidepane_menu_revealer)))
++        thunar_window_sidepane_menu_sync_hidden_box (window);
++    }
++}
++
++
++
++static gboolean
++thunar_window_action_menu (ThunarWindow *window)
++{
++  _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
++
++  thunar_window_sidepane_menu_set_open (window, !window->sidepane_menu_open);
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
+@@ -8311,6 +8606,8 @@
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
+   /* In case the menubar is hidden, we make it visible (e.g. when F10 is pressed) */
++  if (window->sidepane_menu_open)
++    thunar_window_sidepane_menu_set_open (window, FALSE);
+   gtk_widget_set_visible (window->menubar, TRUE);
+ 
+   children = gtk_container_get_children (GTK_CONTAINER (window->menubar));
+@@ -8491,6 +8788,9 @@
+ {
+   _thunar_return_val_if_fail (THUNAR_IS_WINDOW (window), FALSE);
+ 
++  if (window->sidepane == NULL && window->sidepane_menu_temp_sidepane)
++    return FALSE;
++
+   g_object_set (G_OBJECT (window->preferences), "last-separator-position",
+                 gtk_paned_get_position (GTK_PANED (window->paned)), NULL);
+ 
+@@ -9250,7 +9550,7 @@
+                 NULL);
+   effective_preview_mode = thunar_window_get_image_preview_mode (window);
+ 
+-  if (window->preview_image_pixbuf != NULL)
++  if (window->preview_image_pixbuf != NULL && window->sidepane != NULL)
+     {
+       image_preview_update (window->sidepane_box, NULL, window->sidepane_preview_image);
+       if (last_image_preview_visible == TRUE && effective_preview_mode == THUNAR_IMAGE_PREVIEW_MODE_EMBEDDED)
+@@ -12465,7 +12765,7 @@
+   g_signal_connect (G_OBJECT (window->location_toolbar), "button-press-event", G_CALLBACK (thunar_window_toolbar_button_press_event), window);
+ 
+   /* add toolbar items */
+-  window->location_toolbar_item_menu = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_MENU, FALSE, item_order++);
++  window->location_toolbar_item_menu = thunar_window_create_toolbar_toggle_item_from_action (window, THUNAR_WINDOW_ACTION_MENU, window->sidepane_menu_open, item_order++);
+   window->location_toolbar_item_back = thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_BACK, item_order++);
+   window->location_toolbar_item_forward = thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_FORWARD, item_order++);
+   window->location_toolbar_item_parent = thunar_window_create_toolbar_item_from_action (window, THUNAR_WINDOW_ACTION_OPEN_PARENT, item_order++);

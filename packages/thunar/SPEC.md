@@ -239,6 +239,28 @@ isolated session to verify initial focus, live filtering, empty-state recovery,
 keyboard navigation (`Down`, `Ctrl+F`, two-step `Escape`), custom-command
 sensitivity, and accepting a filtered application.
 
+## Inline left-column application menu
+
+Clicking Thunar's toolbar **Menu** toggle button opens **File**, **Edit**,
+**View**, **Go**, **Bookmarks**, and **Help** inline at the top of the left
+column directly above **Places** (or the Tree pane) rather than as a floating
+context menu. Wrap the vertical `GtkMenuBar` (`GTK_PACK_DIRECTION_TTB`) in a
+`GtkRevealer` (`SLIDE_DOWN`, 180 ms ease-out, snapping immediately when GTK
+animations are disabled) so the left column extends smoothly downward without
+shifting the pane divider horizontally. Keep the toolbar button checked while
+open, show each category's submenu to the right of the left column without
+obscuring **Places**, and collapse the drawer automatically when a submenu
+command is activated, when the toolbar **Menu** button is clicked again, when
+`Escape` is pressed with no inner prompt or submenu open, or when the horizontal
+menubar is enabled. If the side pane is hidden (`F9`), show the left column
+temporarily without revealing the embedded image preview and hide it again once
+the menu collapses, preserving `last-separator-position`.
+
+Run `scripts/tests/test-thunar-sidepane-menu.py [path-to-thunar]` in an
+isolated session to verify smooth vertical reveal above **Places**, submenu
+placement, command activation and auto-collapse, two-step `Escape`, hidden
+sidepane handling, `Ctrl+M` menubar interaction, and reduced motion.
+
 ## File operations
 
 Follow the [user file safety policy](../../docs/design-system.md#user-file-safety).

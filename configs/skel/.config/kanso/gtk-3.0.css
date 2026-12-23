@@ -495,6 +495,67 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-top-color: transparent;
 }
 
+/* Kanso inline left-column application menu smoothly expanding above Places */
+.thunar menubar.kanso-sidepane-menu,
+.thunar menubar.kanso-sidepane-menu:backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-bottom: 1px solid @kanso_border;
+    box-shadow: none;
+    margin: 0 0 2px 0;
+    padding: 4px 6px 6px 6px;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item,
+.thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item {
+    min-height: 22px;
+    padding: 2px 4px 2px 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    color: @kanso_fg;
+    font-weight: 400;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:dir(rtl),
+.thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item:dir(rtl) {
+    padding: 2px 10px 2px 4px;
+}
+
+.thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item {
+    color: @kanso_fg_muted;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:active,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open:hover {
+    background-color: @kanso_pressed;
+    color: @kanso_fg;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item image.kanso-sidepane-menu-arrow {
+    color: @kanso_fg_muted;
+    -gtk-icon-shadow: none;
+    transition: color 120ms ease-out;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover image.kanso-sidepane-menu-arrow,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:active image.kanso-sidepane-menu-arrow,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open image.kanso-sidepane-menu-arrow {
+    color: @kanso_fg;
+}
+
 /* Omit the file view top border in both single-tab and multi-tab panes so the Details header sits seamlessly under the toolbar or tab bar */
 .thunar .standard-view:not(:drop(active)),
 .thunar .standard-view:backdrop:not(:drop(active)) {

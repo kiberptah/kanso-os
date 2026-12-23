@@ -171,9 +171,14 @@
 #   - chooser-dialog-search.patch: add a top search bar to Thunar's Open With /
 #     Set Default Application dialog with instant multi-token filtering, empty
 #     state recovery, and keyboard navigation (Ctrl+F, Down, Enter, Escape).
+#   - sidepane-menu.patch: render the toolbar Menu button's File/Edit/View/Go/
+#     Bookmarks/Help menu as a smooth inline vertical drawer at the top of the
+#     left column above Places instead of a floating context menu, opening each
+#     category's submenu beside the left column and auto-collapsing on command
+#     activation or Escape.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.86
+pkgrel=1.87
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -257,6 +262,7 @@ source=(
   'scrollbar-drag.patch'
   'places-drop-preview.patch'
   'chooser-dialog-search.patch'
+  'sidepane-menu.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -313,6 +319,7 @@ sha256sums=(
   '1a6dac2eb07d7160e53b35daf75d57eaeee4d1c7302dce18b548cd371a62f27f'
   '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
+  'ba86606cde0f34c31d1753144b00c53746e445fb6d2ac756efa3bb0e83fc8523'
 )
 
 prepare() {
@@ -362,6 +369,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/scrollbar-drag.patch"
   patch -Np1 -i "${srcdir}/places-drop-preview.patch"
   patch -Np1 -i "${srcdir}/chooser-dialog-search.patch"
+  patch -Np1 -i "${srcdir}/sidepane-menu.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c
