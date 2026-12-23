@@ -245,6 +245,32 @@ def exercise(binary, runtime, display, control, path):
             while extras:
                 remove()
 
+    def stale_player(single):
+        # A non-browser player has kept the paused controller for an old track.
+        # Clicking its row must send Pause, since PlayPause would start that track.
+        name = "music.instance_1"
+        called = runtime / f"called-{name}"
+        app = subprocess.Popen([sys.executable, __file__, "--player", name])
+        stream = subprocess.Popen(["pacat", "--playback", "--client-name=Music",
+                                   "--stream-name=New track", "/dev/zero"])
+        try:
+            wait_for(lambda: name in subprocess.run(
+                ["playerctl", "-l"], capture_output=True, text=True).stdout, "music player")
+            subprocess.run(["playerctl", "-p", name, "pause"], check=True)
+            called.unlink()
+            wait_for(lambda: card() and card()["height"] > single["height"], "music row")
+            time.sleep(0.4)
+            rect = card()
+            click(rect["x"] + rect["width"] - 30, rect["y"] + single["height"] + 32)
+            wait_for(called.exists, "stale track pause")
+            assert called.read_text() == "Pause", called.read_text()
+            print("PASS stale non-browser row sends Pause")
+        finally:
+            for child in (stream, app):
+                child.terminate()
+                child.wait(timeout=3)
+            wait_for(lambda: card() == single, "remove music player")
+
     # The isolation helper owns the private bus, audio sockets and all descendants.
     subprocess.Popen(["pipewire"])
     wait_for((runtime / "pipewire-0").is_socket, "private PipeWire")
@@ -344,6 +370,7 @@ def exercise(binary, runtime, display, control, path):
                         assert not card(), "reduced motion still animating"
                         click(widget_x, y)
                         multiple_players(wait_for(card, "manual reopen"))
+                        stale_player(wait_for(card, "single player"))
                         player.terminate()
                         player.wait(timeout=3)
                         wait_for(lambda: not card(), "player exit")

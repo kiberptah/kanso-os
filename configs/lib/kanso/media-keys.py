@@ -35,33 +35,70 @@ def status(player):
     return run(PLAYERCTL, "-p", player, "status")
 
 
-def active_streams(idle_firefox=None):
-    """Use running streams as a hint. MPRIS remains authoritative for playback."""
+def audio_app(name):
+    name = name.casefold()
+    if name in ("chrome", "google chrome"):
+        return "chromium"
+    if name in ("telegram desktop", "telegram-desktop", "org.telegram.desktop"):
+        return "telegram"
+    return name
+
+
+def clean_title(title):
+    return (title or "").strip().removesuffix(" - YouTube")
+
+
+def stream_title(props):
+    """Mirror the panel's filter in playervolume.c. A stream label may be generic."""
+    title = clean_title(props.get("media.title") or props.get("media.name"))
+    labels = ("audiostream", "audio stream", "audio", "playback", "stream",
+              props.get("application.name", "").casefold(),
+              props.get("application.process.binary", "").casefold())
+    if (title.startswith("/") or "://" in title or "\n" in title or "\r" in title
+            or title.casefold() in labels):
+        return ""
+    return title
+
+
+def same_track(name, title):
+    name = clean_title(name)
+    return bool(name and (name == title or title.endswith(" - " + name)
+                          or title.startswith(name + " - ")))
+
+
+def metadata(player):
+    return run(PLAYERCTL, "-p", player, "metadata", "xesam:title")
+
+
+def audio_streams():
+    """Return active and corked stream titles by app. Count unnamed streams too."""
     raw = run(PACTL, "-f", "json", "list", "sink-inputs", timeout=0.2)
-    streams = {}
+    active, idle = {}, {}
     try:
         for stream in json.loads(raw or "[]"):
             props = stream["properties"]
-            if stream["corked"] and idle_firefox is not None and any(
-                props.get(field, "").casefold() == "firefox"
-                for field in ("application.name", "application.process.binary")
-            ):
-                idle_firefox.add(tab_title(props.get("media.name", "")))
-            if stream["corked"] or stream["mute"] or not any(
-                channel["value"] > 0 for channel in stream["volume"].values()
-            ):
+            if props.get("media.role") not in (None, "", "music", "video"):
                 continue
-            for field in ("application.name", "application.process.binary"):
-                app = props.get(field, "").casefold()
-                if app in ("chrome", "google chrome"):
-                    app = "chromium"
-                elif app in ("telegram desktop", "telegram-desktop", "org.telegram.desktop"):
-                    app = "telegram"
-                if app:
-                    streams.setdefault(app, set()).add(props.get("media.name", ""))
+            if stream["corked"]:
+                target = idle
+            elif not stream["mute"] and any(c["value"] > 0 for c in stream["volume"].values()):
+                target = active
+            else:
+                continue
+            # The application and binary often name the very same stream.
+            apps = {audio_app(props.get(field, ""))
+                    for field in ("application.name", "application.process.binary")}
+            title = stream_title(props)
+            for app in apps - {""}:
+                target.setdefault(app, []).append("" if audio_app(title) == app else title)
     except (TypeError, ValueError, AttributeError, KeyError):
-        return {}
-    return streams
+        return {}, {}
+    return active, idle
+
+
+def single_title(streams, app):
+    titles = streams.get(app, [])
+    return titles[0] if len(titles) == 1 else ""
 
 
 def app_name(player):
@@ -72,10 +109,9 @@ def app_name(player):
     return parts[-1] if parts[0] in ("org", "com") else parts[0]
 
 
-def rank_playing(players, last):
+def rank_playing(players, last, streams):
     if len(players) < 2:
         return players
-    streams = active_streams()
     apps = Counter(map(app_name, players))
 
     def priority(player):
@@ -84,8 +120,8 @@ def rank_playing(players, last):
         # A browser may export several sessions for one application.
         exact = False
         if titles and apps[app] > 1:
-            title = run(PLAYERCTL, "-p", player, "metadata", "xesam:title")
-            exact = bool(title and title in titles)
+            name = metadata(player)
+            exact = any(same_track(name, title) for title in titles)
         return bool(titles), exact, player == last
 
     return sorted(players, key=priority, reverse=True)
@@ -106,73 +142,83 @@ def confirmed(player, action):
     return False
 
 
-def tab_title(title):
-    title = (title or "").removesuffix(" - YouTube").strip()
-    if title.startswith("/") or title.casefold() in ("firefox", "audiostream"):
-        return ""
-    return title
-
-
-def firefox_stream():
-    idle = set()
-    titles = active_streams(idle).get("firefox", set())
-    if len(titles) != 1:
-        return "", idle
-    return tab_title(next(iter(titles))), idle
-
-
-def pause_firefox(player, title):
-    """Pause a uniquely identified tab, including a stale Firefox controller."""
+def pause_stream(player, title):
+    """Confirm that Pause reached the named stream before remembering the target."""
     if run(PLAYERCTL, "-p", player, "pause") is None:
         return False
+    app = app_name(player)
     for delay in (0.05, 0.12, 0.18):
         time.sleep(delay)
-        if title != firefox_stream()[0]:
+        active, _ = audio_streams()
+        if title not in active.get(app, []):
             return confirmed(player, "pause")
+    if player == "firefox" or player.startswith("firefox."):
+        return recover_firefox(player, title)
+    return False
+
+
+def recover_firefox(player, title):
     # Firefox exposes one controller across tabs. Stop releases an already
     # paused controller, allowing the playing tab to become the MPRIS target.
     # Never send Stop to a playing, missing or ambiguous controller.
-    current = tab_title(run(PLAYERCTL, "-p", player, "metadata", "xesam:title"))
-    running, idle = firefox_stream()
-    if (not current or current == title or current not in idle or running != title
-            or status(player) != "Paused"):
+    current = clean_title(metadata(player))
+    active, idle = audio_streams()
+    if (not current or same_track(current, title) or current not in idle.get("firefox", [])
+            or single_title(active, "firefox") != title or status(player) != "Paused"
+            or not unique_target(player)):
         return False
     if run(PLAYERCTL, "-p", player, "stop") is None:
         return False
     for delay in (0.04, 0.10, 0.20):
         time.sleep(delay)
         if (status(player) == "Playing"
-                and tab_title(run(PLAYERCTL, "-p", player, "metadata", "xesam:title")) == title
-                and firefox_stream()[0] == title):
+                and clean_title(metadata(player)) == title
+                and single_title(audio_streams()[0], "firefox") == title):
             if run(PLAYERCTL, "-p", player, "pause") is None:
                 return False
-            return confirmed(player, "pause") and firefox_stream()[0] != title
+            return confirmed(player, "pause") and single_title(audio_streams()[0], "firefox") != title
     return False
 
 
-def firefox_feedback(message):
-    run(os.environ.get("KANSO_NOTIFY_SEND_BIN", "notify-send"), "-a", "Kanso", "-t", "3500",
-        "-h", "boolean:transient:true", "Firefox playback", message)
-
-
-def firefox_row(action, player):
-    """Keep widget commands scoped to the original Firefox instance."""
+def unique_target(player):
     players = (run(PLAYERCTL, "-l") or "").splitlines()
-    if [p for p in players if app_name(p) == "firefox"] != [player]:
+    return [p for p in players if app_name(p) == app_name(player)] == [player]
+
+
+def feedback(player, message):
+    app = app_name(player).capitalize()
+    run(os.environ.get("KANSO_NOTIFY_SEND_BIN", "notify-send"), "-a", "Kanso", "-t", "3500",
+        "-h", "boolean:transient:true", f"{app} playback", message.format(app=app))
+
+
+def pause_failed(player):
+    feedback(player, "{app} did not pause the active track. Pause it directly in the app.")
+
+
+def row_command(action, player):
+    """Recheck the widget's target after spawning. Never redirect a row click."""
+    if not unique_target(player):
         return
-    if action == "firefox-pause":
-        title, _ = firefox_stream()
-        if title and not pause_firefox(player, title):
-            firefox_feedback("Firefox did not switch to the active video. Pause it in its tab.")
+    app = app_name(player)
+    active, idle = audio_streams()
+    title = single_title(active, app)
+    if action == "row-pause":
+        if title and not pause_stream(player, title):
+            pause_failed(player)
         return
-    if status(player) != "Paused":
+    if status(player) != "Paused" or (title and not same_track(metadata(player), title)):
         return
     run(PLAYERCTL, "-p", player, "play")
     for delay in (0.15, 0.35, 1.0):
         time.sleep(delay)
-        if "firefox" in active_streams():
+        if app in audio_streams()[0]:
             return
-    firefox_feedback("No audio from Firefox. Start playback in the video tab.")
+    # Some players use a different name for their audio output or play remotely.
+    # Only infer silence for a known output or the Firefox tab controller.
+    if app in idle or app == "firefox":
+        feedback(player, "No audio from {app}. Start playback directly in the app.")
+    elif status(player) == "Paused":
+        feedback(player, "{app} did not resume. Start playback directly in the app.")
 
 
 def dispatch(action, last, pending=""):
@@ -188,12 +234,19 @@ def dispatch(action, last, pending=""):
     stopped = [p for p in players if states[p] == "Stopped"]
 
     # Decide once per key press. A failed pause must never turn into a play.
-    browsers = [p for p in players if app_name(p) == "firefox"]
-    firefox = browsers[0] if len(browsers) == 1 else None
-    if not playing and firefox in paused and action in ("pause", "play-pause"):
-        title, _ = firefox_stream()
-        if title and title != tab_title(run(PLAYERCTL, "-p", firefox, "metadata", "xesam:title")):
-            playing = [firefox]
+    streams, titles = {}, {}
+    if action in ("pause", "play-pause"):
+        streams, _ = audio_streams()
+        counts = Counter(map(app_name, players))
+        for player in playing + paused:
+            app = app_name(player)
+            title = single_title(streams, app)
+            if title and counts[app] == 1:
+                titles[player] = title
+                if states[player] == "Paused" and not same_track(metadata(player), title):
+                    playing.append(player)
+    elif len(playing) > 1:
+        streams, _ = audio_streams()
     if action == "play-pause":
         action = "pause" if playing else "play"
     if action == "play":
@@ -204,7 +257,7 @@ def dispatch(action, last, pending=""):
             start = candidates.index(pending) + 1
             candidates = candidates[start:] + candidates[:start]
     elif playing:
-        candidates = rank_playing(playing, last)
+        candidates = rank_playing(playing, last, streams)
     elif action == "pause":
         return None, ""
     else:
@@ -213,14 +266,15 @@ def dispatch(action, last, pending=""):
 
     command = COMMANDS.get(action, (action,))
     for player in candidates:
-        if player == firefox and action == "pause":
-            title, _ = firefox_stream()
-            if title:
-                if pause_firefox(player, title):
-                    return player, ""
-                if len(candidates) == 1:
-                    firefox_feedback("Firefox did not pause the active video. Pause it in its tab.")
-                continue
+        title = titles.get(player)
+        if action == "pause" and title and (
+                states[player] == "Paused" or app_name(player) == "firefox"
+                or not same_track(metadata(player), title)):
+            if pause_stream(player, title):
+                return player, ""
+            if len(candidates) == 1:
+                pause_failed(player)
+            continue
         if run(PLAYERCTL, "-p", player, *command) is None:
             continue
         if action not in ("play", "pause") or confirmed(player, action):
@@ -268,7 +322,7 @@ def main(action):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] in ("firefox-pause", "firefox-play"):
-        firefox_row(sys.argv[1], sys.argv[2])
+    if sys.argv[1] in ("row-pause", "row-play"):
+        row_command(sys.argv[1], sys.argv[2])
     else:
         main(sys.argv[1])

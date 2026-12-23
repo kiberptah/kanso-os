@@ -377,7 +377,9 @@ unmuted audio streams at nonzero volume. Track titles can distinguish
 sessions from the same app. If the audio server is unavailable, selection
 uses MPRIS status and the last successful target. A failed pause can try
 another playing source but never starts a paused one on the same press.
-Once no player reports playback, the key resumes the last successfully
+The key also considers a paused player when its only active audio stream
+identifies a different track and the app exposes just one controller.
+Once no playing source remains, the key resumes the last successfully
 controlled paused source when available. If a player accepts Play but
 stays paused, the next press checks for a delayed start before trying the
 next paused source. One press never sends a second Play after an accepted
@@ -394,13 +396,17 @@ The panel stacks one row per playing or paused MPRIS player and scrolls
 after three rows. Each row shows the track, artist, player, a playback-state
 wave and a round play/pause button that controls only that player. Browser
 tabs can appear separately only when the browser exposes separate players.
-For a single Firefox player with one identifiable active stream, the panel
-uses the tab title from the audio server if Firefox reports a different
-video. It omits the unrelated artist. When a paused Firefox controller
-matches an idle stream and another named tab keeps playing, the helper
-releases the paused controller with MPRIS Stop. It pauses the new target
-only after its title matches the running tab. If Firefox cannot switch or
-the widget's Play command produces no audio, it directs the user to the tab.
+For any app with one player and one identifiable active media stream, the
+panel uses the stream title if the player reports a different track. It
+omits the unrelated artist. Generic stream labels, paths, URLs, notification
+sounds and ambiguous matches leave the player's metadata in place.
+The row and keyboard helper send an explicit Pause for a conflicting title
+and check whether the stream actually paused. If the player cannot pause
+the stream, the helper directs the user to the app. Only Firefox has an
+additional recovery step. When a paused Firefox controller matches an idle
+stream and another named tab keeps playing, the helper releases the paused
+controller with MPRIS Stop. It pauses the new target only after its title
+matches the running tab.
 Telegram Desktop sessions show the app name without the account suffix.
 Rows from the same app share volume. Each slider displays the highest volume of the matching
 writable PulseAudio playback streams and sets them to the chosen percentage,

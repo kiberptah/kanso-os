@@ -281,10 +281,96 @@ echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
         self._players(firefox="Paused", telegram="Playing")
         _write_exe(self.bin_dir / "pactl", "#!/usr/bin/env bash\necho '[]'\n")
         subprocess.run(["python3", HELPER.parents[1] / "lib/kanso/media-keys.py",
-                        "firefox-play", "firefox"], env=self.env, check=True, timeout=4)
+                        "row-play", "firefox"], env=self.env, check=True, timeout=4)
         self.assertEqual(self._calls()[0], "playerctl:-p firefox play")
         self.assertEqual(len(self._calls()), 2)
         self.assertIn("No audio from Firefox", self._calls()[1])
+
+    @staticmethod
+    def _stream(app, title, **props):
+        return {"corked": False, "mute": False, "volume": {"mono": {"value": 42}},
+                "properties": {"application.name": app, "media.name": title, **props}}
+
+    def _streams(self, *streams, pause_stops_audio=False):
+        (self.root / "streams").write_text(json.dumps(streams))
+        self.env["PAUSE_STOPS_AUDIO"] = str(int(pause_stops_audio))
+        _write_exe(self.bin_dir / "pactl", """#!/usr/bin/env bash
+if [[ $PAUSE_STOPS_AUDIO == 1 ]] && grep -q ' pause$' "$KANSO_CALL_LOG" 2>/dev/null; then
+    echo '[]'
+else
+    cat "$PLAYERS/../streams"
+fi
+""")
+
+    def test_paused_controller_with_unrelated_audio_title_pauses_before_resume(self):
+        for player, app in [("chromium.instance_3", "Google Chrome"),
+                            ("org.telegram.desktop._123", "Telegram Desktop"),
+                            ("music", "Music")]:
+            with self.subTest(player=player):
+                directory = self._players(other="Paused", **{player: "Paused"})
+                (directory / f"{player}.title").write_text("Old")
+                self._streams(self._stream(app, "Playback", **{
+                    "media.title": "New", "application.process.binary": app.lower()}),
+                    pause_stops_audio=True)
+                self._run("play-pause")
+                self._run("play-pause")
+                self.assertEqual(self._calls(), [f"playerctl:-p {player} pause",
+                                                 f"playerctl:-p {player} play"])
+                self.log_file.unlink()
+
+    def test_stale_audible_player_precedes_silent_playing_player(self):
+        directory = self._players(other="Playing", music="Paused")
+        (directory / "music.title").write_text("Old")
+        self._streams(self._stream("Music", "New"), pause_stops_audio=True)
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p music pause"])
+
+    def test_failed_stale_pause_never_stops_a_non_firefox_app(self):
+        directory = self._players(music="Playing", other="Paused")
+        (directory / "music.title").write_text("Old")
+        self._streams(self._stream("Music", "New"),
+                      dict(self._stream("Music", "Old"), corked=True))
+        self._run("play-pause")
+        self.assertEqual(self._calls()[0], "playerctl:-p music pause")
+        self.assertEqual(len(self._calls()), 2)
+        self.assertIn("Music did not pause", self._calls()[1])
+        self.assertFalse((self.runtime / "kanso-media-last-player").exists())
+
+    def test_ambiguous_or_generic_audio_never_overrides_metadata(self):
+        directory = self._players(music="Paused", other="Paused")
+        (directory / "music.title").write_text("Song")
+        last = self.runtime / "kanso-media-last-player"
+        stream = self._stream("Music", "New")
+        for streams in [
+            [stream, stream], [stream, self._stream("Music", "")],
+            [self._stream("Music", "Artist - Song")], [self._stream("Music", "Music")],
+            [self._stream("Music", "Playback")], [self._stream("Music", "/home/file")],
+            [self._stream("Music", "https://example.org/")],
+            [self._stream("Music", "Alert", **{"media.role": "event"})],
+            [dict(stream, mute=True)], [dict(stream, corked=True)],
+        ]:
+            with self.subTest(streams=streams):
+                (directory / "other").write_text("Paused")
+                last.write_text("other")
+                self._streams(*streams)
+                self._run("play-pause")
+                self.assertEqual(self._calls(), ["playerctl:-p other play"])
+                self.log_file.unlink()
+
+    def test_stale_widget_pause_stays_on_one_unambiguous_player(self):
+        player = "music.instance1"
+        directory = self._players(other="Playing", **{player: "Paused"})
+        (directory / f"{player}.title").write_text("Old")
+        self._streams(self._stream("Music", "New"), pause_stops_audio=True)
+        cmd = ["python3", HELPER.parents[1] / "lib/kanso/media-keys.py", "row-pause", player]
+        subprocess.run(cmd, env=self.env, check=True, timeout=4)
+        self.assertEqual(self._calls(), [f"playerctl:-p {player} pause"])
+        self.log_file.unlink()
+        self._players(**{player: "Paused", "music.instance2": "Paused"})
+        subprocess.run(cmd, env=self.env, check=True, timeout=4)
+        self.assertEqual(self._calls(), [])
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [f"playerctl:-p {player} play"])
 
     def test_failed_pause_never_plays_or_changes_history(self):
         directory = self._players(broken="Playing", idle="Paused")
