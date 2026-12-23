@@ -23,13 +23,22 @@ def fake_player(runtime, name):
     path = "/org/mpris/MediaPlayer2"
     xml = f"""<node><interface name="{iface}">
       <method name="PlayPause"/>
+      <method name="Play"/>
+      <method name="Pause"/>
+      <property name="CanControl" type="b" access="read"/>
+      <property name="CanPlay" type="b" access="read"/>
+      <property name="CanPause" type="b" access="read"/>
       <property name="PlaybackStatus" type="s" access="read"/>
       <property name="Metadata" type="a{{sv}}" access="read"/>
     </interface></node>"""
     title = "Midnight City" if name == "firefox.instance_1" else f"Track from {name}"
     props = {
+        "CanControl": GLib.Variant("b", True),
+        "CanPlay": GLib.Variant("b", True),
+        "CanPause": GLib.Variant("b", True),
         "PlaybackStatus": GLib.Variant("s", "Playing"),
         "Metadata": GLib.Variant("a{sv}", {
+            "mpris:trackid": GLib.Variant("o", "/track/1"),
             "xesam:title": GLib.Variant("s", title),
             "xesam:artist": GLib.Variant("as", ["M83"]),
         }),
@@ -38,7 +47,8 @@ def fake_player(runtime, name):
     def invoke(bus, sender, path, iface, method, args, invocation):
         (runtime / f"called-{name}").write_text(method)
         playing = props["PlaybackStatus"].unpack() == "Playing"
-        props["PlaybackStatus"] = GLib.Variant("s", "Paused" if playing else "Playing")
+        pause = method == "Pause" or (method == "PlayPause" and playing)
+        props["PlaybackStatus"] = GLib.Variant("s", "Paused" if pause else "Playing")
         bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                         GLib.Variant("(sa{sv}as)", (iface, props, [])))
         invocation.return_value(None)
@@ -114,6 +124,32 @@ def exercise(binary, runtime, display, control, path):
         pill = wait_for(volume, "compact volume")
         assert pill["width"] < 100 and pill["height"] < 100 and not card(), pill
         return pill["width"], pill["height"]
+
+    def hardware_keys():
+        helper = Path(__file__).resolve().parents[2] / "configs/bin/kanso-media-key"
+        # Two sessions report Playing. Firefox is the last target but muted.
+        firefox = "firefox.instance_1"
+        name = "other.instance_3"
+        inputs = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
+        stream = next(str(i["index"]) for i in inputs if i["properties"].get("application.name") == "Firefox")
+        extra = subprocess.Popen([sys.executable, __file__, "--player", name])
+        try:
+            wait_for(lambda: name in subprocess.run(
+                ["playerctl", "-l"], capture_output=True, text=True).stdout, "second player")
+            subprocess.run(["pactl", "set-sink-input-mute", stream, "1"], check=True)
+            subprocess.run(["playerctl", "-p", firefox, "play"], check=True)
+            for target, method in [(name, "Pause"), (firefox, "Pause"), (firefox, "Play")]:
+                subprocess.run([helper, "play-pause"], check=True, timeout=4)
+                assert trigger.read_text().strip() == target
+                assert (runtime / f"called-{target}").read_text() == method
+                wait_for(card, "key preview after player selection")
+                wait_for(lambda: not card(), "key preview expired")
+            print("PASS hardware keys pause audible first, pause remaining and resume last")
+        finally:
+            extra.terminate()
+            extra.wait(timeout=3)
+            subprocess.run(["playerctl", "-p", firefox, "pause"], check=True)
+            subprocess.run(["pactl", "set-sink-input-mute", stream, "0"], check=True)
 
     def multiple_players(single):
         extras = []
@@ -261,6 +297,7 @@ def exercise(binary, runtime, display, control, path):
                     if mode == "no hover":
                         wait_for(card, "media keys still work with hover off")
                         wait_for(lambda: not card(), "key feedback expired")
+                        hardware_keys()
                     move(widget_x, y)
                     time.sleep(0.8)
                     assert not card(), "hover disabled"

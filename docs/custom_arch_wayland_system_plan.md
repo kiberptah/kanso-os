@@ -371,6 +371,15 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `XF86MonBrightnessUp` / `Down`, `XF86KbdBrightness*` | Display & Keyboard Backlight Controls | `[command]` → `kanso-media-key bright-*` / `kbd-bright-*` |
 | `XF86Calculator` / `WWW` / `HomePage` / `Explorer` / `Search` / `Tools` / `ScreenSaver` / `Calendar` | Hardware / `Fn` Consumer App & Utility Keys | `[command]` → `galculator`, `kanso-media-key open-*`, `thunar`, `kanso-settings`, `kanso-launcher`, `kanso-calendar`, `kanso-lock` |
 
+The global **Play/Pause** key pauses one playing source per press. When
+several MPRIS players report playback, the key favors those with running,
+unmuted audio streams at nonzero volume. Track titles can distinguish
+sessions from the same app. If the audio server is unavailable, selection
+uses MPRIS status and the last successful target. A failed pause can try
+another playing source but never starts a paused one on the same press.
+Once no player reports playback, the key resumes the last successfully
+controlled paused source when available.
+
 **Now Playing** has its own taskbar panel. Hover for a preview or click to
 keep it open. Right-click the widget or use the taskbar’s Now Playing submenu
 to configure visibility, animation, hover (on by default) and click-only mode.

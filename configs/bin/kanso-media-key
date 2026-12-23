@@ -19,7 +19,6 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 SOUND_INI="${KANSO_SOUND_INI:-${CONFIG_HOME}/kanso/sound.ini}"
 OSD_TRIGGER_FILE="${KANSO_VOLUME_OSD_TRIGGER:-${RUNTIME_DIR}/kanso-volume-osd.trigger}"
-LAST_PLAYER_FILE="${KANSO_MEDIA_LAST_PLAYER_FILE:-${RUNTIME_DIR}/kanso-media-last-player}"
 KBD_PREV_FILE="${KANSO_KBD_BACKLIGHT_PREV_FILE:-${RUNTIME_DIR}/kanso-kbd-backlight-prev}"
 
 usage() {
@@ -33,7 +32,7 @@ Audio actions:
   mic-mute           Toggle default input microphone mute (with transient status toast)
 
 Media playback actions (MPRIS via playerctl):
-  play-pause         Toggle play/pause on the active or most recent media player
+  play-pause         Pause one playing source per press, then resume the last paused source
   play               Resume playback
   pause              Pause playback
   next               Skip to next track
@@ -179,111 +178,6 @@ handle_mic_mute() {
     notify_osd "kanso-mic-mute" "microphone-sensitivity-muted-symbolic" "Microphone muted" ""
   elif [[ -n "$state" ]]; then
     notify_osd "kanso-mic-mute" "microphone-sensitivity-high-symbolic" "Microphone active" ""
-  fi
-}
-
-select_mpris_player() {
-  local mode="$1"
-  local players_raw=""
-  players_raw="$("$PLAYERCTL_BIN" -l 2>/dev/null || true)"
-  [[ -n "$players_raw" ]] || return 1
-
-  local last_player=""
-  if [[ -f "$LAST_PLAYER_FILE" ]]; then
-    last_player="$(head -n 1 "$LAST_PLAYER_FILE" 2>/dev/null || true)"
-    last_player="$(trim_ws "$last_player")"
-  fi
-
-  local first_player=""
-  local playing_player=""
-  local paused_player=""
-  local last_alive=0
-  local last_status=""
-  local p status
-
-  while IFS= read -r p; do
-    p="$(trim_ws "$p")"
-    [[ -z "$p" ]] && continue
-    [[ -z "$first_player" ]] && first_player="$p"
-    status="$("$PLAYERCTL_BIN" -p "$p" status 2>/dev/null || true)"
-    if [[ -n "$last_player" && "$p" == "$last_player" ]]; then
-      last_alive=1
-      last_status="$status"
-    fi
-    if [[ "$status" == "Playing" && -z "$playing_player" ]]; then
-      playing_player="$p"
-    elif [[ "$status" == "Paused" && -z "$paused_player" ]]; then
-      paused_player="$p"
-    fi
-  done <<< "$players_raw"
-
-  [[ -n "$first_player" ]] || return 1
-
-  if [[ "$mode" == "play" ]]; then
-    if [[ "$last_alive" -eq 1 && "$last_status" != "Playing" ]]; then
-      printf '%s' "$last_player"
-      return 0
-    fi
-    if [[ -n "$paused_player" ]]; then
-      printf '%s' "$paused_player"
-      return 0
-    fi
-    if [[ "$last_alive" -eq 1 ]]; then
-      printf '%s' "$last_player"
-      return 0
-    fi
-    printf '%s' "$first_player"
-    return 0
-  fi
-
-  if [[ "$last_alive" -eq 1 && "$last_status" == "Playing" ]]; then
-    printf '%s' "$last_player"
-    return 0
-  fi
-  if [[ -n "$playing_player" ]]; then
-    printf '%s' "$playing_player"
-    return 0
-  fi
-  if [[ "$last_alive" -eq 1 ]]; then
-    printf '%s' "$last_player"
-    return 0
-  fi
-  if [[ -n "$paused_player" ]]; then
-    printf '%s' "$paused_player"
-    return 0
-  fi
-  printf '%s' "$first_player"
-  return 0
-}
-
-handle_media() {
-  local action="$1"
-  command -v "$PLAYERCTL_BIN" >/dev/null 2>&1 || return 0
-
-  local target=""
-  if ! target="$(select_mpris_player "$action")"; then
-    return 0
-  fi
-
-  case "$action" in
-    play-pause|play|pause|next|stop)
-      "$PLAYERCTL_BIN" -p "$target" "$action" >/dev/null 2>&1 || true
-      ;;
-    prev)
-      "$PLAYERCTL_BIN" -p "$target" previous >/dev/null 2>&1 || true
-      ;;
-    seek-forward)
-      "$PLAYERCTL_BIN" -p "$target" position 5+ >/dev/null 2>&1 || true
-      ;;
-    seek-backward)
-      "$PLAYERCTL_BIN" -p "$target" position 5- >/dev/null 2>&1 || true
-      ;;
-  esac
-
-  local dir
-  dir="$(dirname "$LAST_PLAYER_FILE")"
-  if [[ -d "$dir" ]]; then
-    printf '%s\n' "$target" > "$LAST_PLAYER_FILE" 2>/dev/null || true
   fi
 }
 
@@ -466,7 +360,7 @@ main() {
       handle_mic_mute
       ;;
     play-pause|play|pause|next|prev|stop|seek-forward|seek-backward)
-      handle_media "$action"
+      exec python3 "${BASH_SOURCE[0]%/*}/../lib/kanso/media-keys.py" "$action"
       ;;
     bright-up)
       handle_display_brightness "5%+"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import stat
@@ -47,6 +48,7 @@ class TestMediaKeysHelper(unittest.TestCase):
                 "XDG_RUNTIME_DIR": str(self.runtime),
                 "KANSO_CALL_LOG": str(self.log_file),
                 "KANSO_WPCTL_BIN": str(self.bin_dir / "wpctl"),
+                "KANSO_PACTL_BIN": str(self.bin_dir / "pactl"),
                 "KANSO_PLAYERCTL_BIN": str(self.bin_dir / "playerctl"),
                 "KANSO_BRIGHTNESSCTL_BIN": str(self.bin_dir / "brightnessctl"),
                 "KANSO_NOTIFY_SEND_BIN": str(self.bin_dir / "notify-send"),
@@ -133,30 +135,44 @@ class TestMediaKeysHelper(unittest.TestCase):
         calls = self._calls()
         self.assertTrue(any("Microphone active" in c and "microphone-sensitivity-high-symbolic" in c for c in calls), calls)
 
+    def _players(self, **states):
+        folder = self.root / "players"
+        folder.mkdir(exist_ok=True)
+        self.env["PLAYERS"] = str(folder)
+        for player, state in states.items():
+            (folder / player).write_text(state)
+        (folder / "list").write_text("\n".join(states) + "\n")
+        _write_exe(self.bin_dir / "playerctl", r"""#!/usr/bin/env bash
+set -eu
+if [[ $1 == -l ]]; then cat "$PLAYERS/list"; exit; fi
+file="$PLAYERS/$2"
+if [[ $3 == status ]]; then
+    if [[ -f $file.offline ]]; then exec sleep 30; fi
+    cat "$file"
+    exit
+fi
+if [[ $3 == metadata ]]; then cat "$file.title"; exit; fi
+printf 'playerctl:%s\n' "$*" >> "$KANSO_CALL_LOG"
+if [[ -f $file.fail ]]; then exit 1; fi
+if [[ -f $file.ignore ]]; then exit 0; fi
+if [[ -f $file.hang ]]; then exec sleep 30; fi
+if [[ -f $file.slow ]]; then sleep .08; fi
+case "$3" in
+    pause) echo Paused > "$file";;
+    play) echo Playing > "$file";;
+    stop) echo Stopped > "$file";;
+esac
+""")
+        return folder
+
     def test_mpris_prefers_playing_player_and_remembers_last_controlled_for_resume(self) -> None:
-        status_dir = self.root / "players"
-        status_dir.mkdir()
-        (status_dir / "firefox.instance_1_97").write_text("Paused\n", encoding="utf-8")
-        (status_dir / "mpv.instance_200").write_text("Playing\n", encoding="utf-8")
-        _write_exe(
-            self.bin_dir / "playerctl",
-            f"#!/usr/bin/env bash\n"
-            f"if [[ \"$1\" == '-l' ]]; then printf 'firefox.instance_1_97\\nmpv.instance_200\\n'; exit 0; fi\n"
-            f"if [[ \"$1\" == '-p' && \"$3\" == 'status' ]]; then cat '{status_dir}/'\"$2\"; exit 0; fi\n"
-            f"printf 'playerctl:%s\\n' \"$*\" >> \"$KANSO_CALL_LOG\"\n",
-        )
-
-        # 1. With firefox Paused and mpv Playing, play-pause targets mpv (the playing player).
+        self._players(**{"firefox.instance_1_97": "Paused", "mpv.instance_200": "Playing"})
         self._run("play-pause")
-        self.assertEqual(self._calls(), ["playerctl:-p mpv.instance_200 play-pause"])
-
-        # 2. Now mpv is Paused too; pressing play-pause again resumes mpv (remembered last player), not firefox.
-        (status_dir / "mpv.instance_200").write_text("Paused\n", encoding="utf-8")
+        self.assertEqual(self._calls(), ["playerctl:-p mpv.instance_200 pause"])
         self.log_file.unlink()
         self._run("play-pause")
-        self.assertEqual(self._calls(), ["playerctl:-p mpv.instance_200 play-pause"])
+        self.assertEqual(self._calls(), ["playerctl:-p mpv.instance_200 play"])
 
-        # 3. Verify next / prev / stop / seek-forward / seek-backward mapping.
         self.log_file.unlink()
         self._run("next")
         self._run("prev")
@@ -173,6 +189,76 @@ class TestMediaKeysHelper(unittest.TestCase):
                 "playerctl:-p mpv.instance_200 position 5-",
             ],
         )
+
+    def test_pause_audible_first_then_remaining_then_resume_last(self):
+        self._players(idle="Paused", quiet="Playing", mpv="Playing")
+        (self.runtime / "kanso-media-last-player").write_text("quiet")
+        streams = [
+            {"corked": corked, "mute": muted, "volume": {"left": {"value": volume}},
+             "properties": {"application.process.binary": app}}
+            for app, corked, muted, volume in [
+                ("quiet", True, False, 100), ("quiet", False, True, 100),
+                ("quiet", False, False, 0), ("mpv", False, False, 100),
+            ]
+        ]
+        _write_exe(self.bin_dir / "pactl", f"#!/usr/bin/env bash\necho '{json.dumps(streams)}'\n")
+        for _ in range(3):
+            self._run("play-pause")
+        self.assertEqual(self._calls(), [
+            "playerctl:-p mpv pause", "playerctl:-p quiet pause", "playerctl:-p quiet play",
+        ])
+
+    def test_match_audio_title_between_browser_sessions(self):
+        directory = self._players(**{"firefox.one": "Playing", "firefox.two": "Playing"})
+        (directory / "firefox.one.title").write_text("First")
+        (directory / "firefox.two.title").write_text("Second")
+        _write_exe(self.bin_dir / "pactl", """#!/usr/bin/env bash
+echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
+        "properties":{"application.name":"Firefox","media.name":"Second"}}]'
+""")
+        self._run("pause")
+        self.assertEqual(self._calls(), ["playerctl:-p firefox.two pause"])
+
+    def test_skip_unresponsive_rejected_and_ignored_players(self):
+        directory = self._players(offline="Playing", reject="Playing", stuck="Playing",
+                                  ignored="Playing", ok="Playing", idle="Paused")
+        for marker in ("offline.offline", "reject.fail", "stuck.hang", "ignored.ignore"):
+            (directory / marker).touch()
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [f"playerctl:-p {p} pause"
+                                         for p in ("reject", "stuck", "ignored", "ok")])
+        self.assertEqual((self.runtime / "kanso-media-last-player").read_text(), "ok\n")
+
+    def test_failed_pause_never_plays_or_changes_history(self):
+        directory = self._players(broken="Playing", idle="Paused")
+        (directory / "broken.fail").touch()
+        last = self.runtime / "kanso-media-last-player"
+        last.write_text("idle\n")
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p broken pause"])
+        self.assertEqual(last.read_text(), "idle\n")
+
+    def test_unconfirmed_play_does_not_start_another_source(self):
+        directory = self._players(first="Paused", second="Paused")
+        (directory / "first.ignore").touch()
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p first play"])
+        self.assertFalse((self.runtime / "kanso-media-last-player").exists())
+
+    def test_missing_audio_data_uses_last_playing_player(self):
+        self._players(first="Playing", second="Playing")
+        (self.runtime / "kanso-media-last-player").write_text("second")
+        _write_exe(self.bin_dir / "pactl", "#!/usr/bin/env bash\necho invalid\n")
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p second pause"])
+
+    def test_rapid_presses_serialize_before_reading_status(self):
+        directory = self._players(first="Playing", second="Playing")
+        (directory / "first.slow").touch()
+        with subprocess.Popen([HELPER, "play-pause"], env=self.env) as first:
+            self._run("play-pause")
+            self.assertEqual(first.wait(timeout=3), 0)
+        self.assertEqual(self._calls(), ["playerctl:-p first pause", "playerctl:-p second pause"])
 
     def test_mpris_noop_when_no_players_running(self) -> None:
         _write_exe(
@@ -303,6 +389,8 @@ class TestMediaKeysPackagingAndConfigContract(unittest.TestCase):
         self.assertIn("'playerctl'", dcfg)
         self.assertIn("'mpv-mpris'", dcfg)
         self.assertIn('${src}/bin/kanso-media-key', dcfg)
+        self.assertIn('${src}/lib/kanso/media-keys.py', dcfg)
+        self.assertIn("'libpulse'", dcfg)
         self.assertTrue(os.access(HELPER, os.X_OK))
 
     def test_sfwbar_volume_osd_external_sync_patch_is_wired(self) -> None:
