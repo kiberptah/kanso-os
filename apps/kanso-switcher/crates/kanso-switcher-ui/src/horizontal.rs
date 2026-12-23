@@ -1263,6 +1263,9 @@ impl HorizontalSwitcher {
             return;
         };
         let sel = sess.selected;
+        if let Some(window) = sess.selected_window() {
+            capture::selection_changed(window.id);
+        }
 
         for (idx, card) in self.cards.iter().enumerate() {
             set_item_selected(&card.card_box, idx == sel);
@@ -1272,8 +1275,14 @@ impl HorizontalSwitcher {
     fn sync_selection_ui(&self) {
         self.sync_selection_styles();
         self.update_caption();
+        // Updating overflow fades invalidates the entire viewport. When only
+        // selection moves, GTK can repaint just the two affected items.
+        let adjustment = self.scroll.hadjustment();
+        let before = adjustment.value();
         self.scroll_selected_into_view();
-        self.update_scroll_indicators();
+        if adjustment.value() != before {
+            self.update_scroll_indicators();
+        }
     }
 
     fn cancel_collapses(&mut self, remove_widgets: bool) {

@@ -33,6 +33,9 @@ void ks_wl_begin_binding_pass(void);
  * Returns 1 if matched, 0 otherwise. */
 int ks_wl_bind_view(int64_t view_id, const char *app_id, const char *title, int pass);
 
+/* Give opening and navigation priority over full-window preview readbacks. */
+void ks_wl_selection_changed(int64_t view_id);
+
 /* Start (or update) live SHM capture for a bound view_id.
  * max_w_px / max_h_px are physical pixels (logical * scale_factor).
  * interval_ms paces subsequent live frame captures while the switcher stays open. */

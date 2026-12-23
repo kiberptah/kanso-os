@@ -63,7 +63,7 @@ struct ks_capture_session {
     struct wl_shm_pool *shm_pool;
     struct wl_buffer *wl_buf;
 
-    guint next_frame_timer;
+    gint64 request_at_us;
     int stopped;
 };
 
@@ -93,6 +93,7 @@ static uint64_t g_seq_counter = 0;
 
 static void ks_session_destroy(ks_capture_session_t *session);
 static void ks_session_request_next(ks_capture_session_t *session);
+static void ks_session_open(ks_capture_session_t *session);
 
 static struct wl_surface *ks_watched_wl_surface(void) {
     if (!g_watched_window) {
@@ -676,13 +677,98 @@ static cairo_surface_t *ks_make_thumbnail(ks_capture_session_t *session) {
     return thumb;
 }
 
-static gboolean ks_next_frame_timer_cb(gpointer data) {
-    ks_capture_session_t *session = data;
-    session->next_frame_timer = 0;
-    if (!session->stopped) {
-        ks_session_request_next(session);
+/* Each request makes Wayfire render and read back a full window. Pace all
+ * sessions together, including the first frame, so neither Wayfire nor GTK
+ * has to process a burst of full-size buffers between two key events. */
+#define CAPTURE_SPACING_US 12000
+#define FIRST_PREVIEW_DELAY_US 34000
+#define RESUME_LIVE_DELAY_US 120000
+
+static guint capture_timer;
+static gint64 capture_timer_due_us;
+static gint64 capture_after_us;
+static gint64 selection_us;
+static int64_t selected_view_id;
+
+static gboolean ks_dispatch_capture(gpointer data);
+
+static gint64 ks_capture_due(const ks_capture_session_t *session) {
+    /* Reuse cached images while stepping. A missing thumbnail gets its first
+     * frame sooner, even under sustained key repeat. */
+    gint64 after_input = session->entry->cached_thumb
+        ? selection_us + RESUME_LIVE_DELAY_US
+        : MIN(selection_us + FIRST_PREVIEW_DELAY_US, session->request_at_us + RESUME_LIVE_DELAY_US);
+    return MAX(session->request_at_us, after_input);
+}
+
+static void ks_schedule_capture(void) {
+    gint64 earliest = G_MAXINT64;
+    for (GList *it = g_sessions; it; it = it->next) {
+        ks_capture_session_t *s = it->data;
+        if (s->request_at_us) {
+            earliest = MIN(earliest, ks_capture_due(s));
+        }
     }
+    gint64 due = MAX(earliest, capture_after_us);
+    if (capture_timer) {
+        if (capture_timer_due_us == due) {
+            return;
+        }
+        g_source_remove(capture_timer);
+        capture_timer = 0;
+    }
+    if (earliest == G_MAXINT64) {
+        return;
+    }
+
+    capture_timer_due_us = due;
+    gint64 delay = due - g_get_monotonic_time();
+    capture_timer = g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE,
+        (guint)((MAX(delay, 0) + 999) / 1000), ks_dispatch_capture, NULL, NULL);
+}
+
+static void ks_queue_capture(ks_capture_session_t *session, uint32_t delay_ms) {
+    session->request_at_us = g_get_monotonic_time() + (gint64)delay_ms * 1000;
+    ks_schedule_capture();
+}
+
+static gboolean ks_dispatch_capture(gpointer data) {
+    capture_timer = 0;
+    gint64 now = g_get_monotonic_time();
+    ks_capture_session_t *next = NULL;
+    for (GList *it = g_sessions; it; it = it->next) {
+        ks_capture_session_t *s = it->data;
+        if (!s->request_at_us || ks_capture_due(s) > now) {
+            continue;
+        }
+        if (s->view_id == selected_view_id && !s->entry->cached_thumb) {
+            next = s;
+            break;
+        }
+        /* Oldest first so a busy preview cannot starve another window. */
+        if (!next || s->request_at_us < next->request_at_us) {
+            next = s;
+        }
+    }
+    if (next) {
+        next->request_at_us = 0;
+        if (next->wl_session) {
+            ks_session_request_next(next);
+            capture_after_us = g_get_monotonic_time() + CAPTURE_SPACING_US;
+        } else {
+            /* Creating a session also allocates a full-size compositor buffer. */
+            ks_session_open(next);
+            capture_after_us = g_get_monotonic_time() + CAPTURE_SPACING_US / 4;
+        }
+    }
+    ks_schedule_capture();
     return G_SOURCE_REMOVE;
+}
+
+void ks_wl_selection_changed(int64_t view_id) {
+    selected_view_id = view_id;
+    selection_us = g_get_monotonic_time();
+    ks_schedule_capture();
 }
 
 static void frame_handle_transform(void *data,
@@ -728,9 +814,9 @@ static void frame_handle_ready(void *data, struct ext_image_copy_capture_frame_v
 
     /* Guard against re-entrant stop inside callback */
     if (g_list_find(g_sessions, session) && !session->stopped && !session->wl_frame &&
-        !session->next_frame_timer) {
+        !session->request_at_us) {
         uint32_t delay = session->interval_ms ? session->interval_ms : 83;
-        session->next_frame_timer = g_timeout_add(delay, ks_next_frame_timer_cb, session);
+        ks_queue_capture(session, delay);
     }
 }
 
@@ -750,8 +836,8 @@ static void frame_handle_failed(void *data,
         session->stopped = 1;
         return;
     }
-    if (!session->next_frame_timer) {
-        session->next_frame_timer = g_timeout_add(120, ks_next_frame_timer_cb, session);
+    if (!session->request_at_us) {
+        ks_queue_capture(session, 120);
     }
 }
 
@@ -834,11 +920,7 @@ static void session_handle_done(void *data,
     }
 
     if (!session->stopped && !session->wl_frame) {
-        if (session->next_frame_timer) {
-            g_source_remove(session->next_frame_timer);
-            session->next_frame_timer = 0;
-        }
-        ks_session_request_next(session);
+        ks_queue_capture(session, 0);
     }
 }
 
@@ -846,9 +928,9 @@ static void session_handle_stopped(void *data,
                                    struct ext_image_copy_capture_session_v1 *wl_session) {
     ks_capture_session_t *session = data;
     session->stopped = 1;
-    if (session->next_frame_timer) {
-        g_source_remove(session->next_frame_timer);
-        session->next_frame_timer = 0;
+    if (session->request_at_us) {
+        session->request_at_us = 0;
+        ks_schedule_capture();
     }
 }
 
@@ -869,9 +951,9 @@ static void ks_session_destroy(ks_capture_session_t *session) {
     if (session->entry && session->entry->session == session) {
         session->entry->session = NULL;
     }
-    if (session->next_frame_timer) {
-        g_source_remove(session->next_frame_timer);
-        session->next_frame_timer = 0;
+    if (session->request_at_us) {
+        session->request_at_us = 0;
+        ks_schedule_capture();
     }
     if (session->wl_frame) {
         ext_image_copy_capture_frame_v1_destroy(session->wl_frame);
@@ -1046,31 +1128,31 @@ int ks_wl_start_capture(int64_t view_id, int max_w_px, int max_h_px, uint32_t in
     session->interval_ms = interval_ms ? interval_ms : 83;
     session->shm_fd = -1;
 
+    e->session = session;
+    g_sessions = g_list_prepend(g_sessions, session);
+    ks_queue_capture(session, 0);
+    return 1;
+}
+
+static void ks_session_open(ks_capture_session_t *session) {
     session->source = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
-        g_source_mgr, e->handle);
+        g_source_mgr, session->entry->handle);
     if (!session->source) {
-        g_free(session);
-        return 0;
+        ks_session_destroy(session);
+        return;
     }
 
     session->wl_session =
         ext_image_copy_capture_manager_v1_create_session(g_copy_mgr, session->source, 0);
     if (!session->wl_session) {
-        ext_image_capture_source_v1_destroy(session->source);
-        g_free(session);
-        return 0;
+        ks_session_destroy(session);
+        return;
     }
 
     ext_image_copy_capture_session_v1_add_listener(
         session->wl_session, &g_session_listener, session);
 
-    e->session = session;
-    g_sessions = g_list_prepend(g_sessions, session);
-
-    if (g_wl_display) {
-        wl_display_flush(g_wl_display);
-    }
-    return 1;
+    wl_display_flush(g_wl_display);
 }
 
 void ks_wl_stop_capture(int64_t view_id) {

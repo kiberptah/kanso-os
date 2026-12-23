@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""scripts/run-isolated-session.py -- python3 scripts/tests/test_switcher_previews.py BIN_DIR"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+if __package__:
+    from .test_sfwbar_wayfire_session import call, connect, wait_for, wayfire_session
+else:
+    from test_sfwbar_wayfire_session import call, connect, wait_for, wayfire_session
+
+
+def exercise(binary, runtime, control, trace):
+    def status():
+        with connect(runtime / "kanso-switcher.sock") as sock:
+            sock.sendall(b'{"op":"status"}\n')
+            return json.loads(sock.makefile().readline())
+
+    def key(name, pressed):
+        call(control, "stipc/feed_key", key="KEY_" + name, state=pressed)
+
+    def frames(event):
+        return sum("ext_image_copy_capture_frame_v1" in line and event in line
+                   for line in trace.read_text().splitlines())
+
+    wait_for((runtime / "kanso-switcher.sock").is_socket, "daemon socket")
+    wait_for(lambda: status().get("wayfire_state") == "ready", "Wayfire watch")
+    wait_for(lambda: len([v for v in call(control, "window-rules/list-views")
+                          if v["mapped"] and v["app-id"] == "foot"]) == 6, "six windows")
+
+    for layout in ("vertical", "horizontal"):
+        subprocess.run([binary, "layout", layout], check=True)
+        # Populate the cache, then close while refresh requests are still pending.
+        ready = frames(".ready()")
+        subprocess.run([binary, "show"], check=True)
+        wait_for(lambda: frames(".ready()") >= ready + 6, "initial thumbnails")
+        subprocess.run([binary, "hide"], check=True)
+        wait_for(lambda: not status()["visible"], "hidden switcher")
+        count = frames(".capture()")
+        time.sleep(.2)
+        assert frames(".capture()") == count, "preview work survived hide"
+
+        # A warm opening and rapid steps should use the cached thumbnails.
+        ready = frames(".ready()")
+        windows = json.loads(subprocess.check_output([binary, "list", "--json"]))["windows"]
+        key("LEFTALT", True)
+        for index in (1, 2, 3, 4, 5, 0, 1, 2):
+            key("TAB", True)
+            key("TAB", False)
+            wait_for(lambda: status()["selected_index"] == index, f"step to {index}")
+            time.sleep(.02)
+        assert frames(".capture()") == count, "captured during rapid navigation"
+        wait_for(lambda: frames(".ready()") >= ready + 6, "live previews after pause")
+        key("LEFTALT", False)
+        wait_for(lambda: not status()["visible"], "Alt release")
+        wait_for(lambda: call(control, "window-rules/get-focused-view").get("info", {}).get("id")
+                 == windows[2]["id"], "focus on selected window")
+        print(f"PASS {layout} cached navigation, wraparound, resume and teardown")
+
+
+def main():
+    directory = Path(sys.argv[1]).resolve()
+    binary = directory / "kanso-switcher"
+    config = f"""[command]
+binding_switcher_next = <alt> KEY_TAB
+command_switcher_next = "{binary}" next
+"""
+    with wayfire_session(extra_plugins="command ext-toplevel", extra_config=config) as session:
+        runtime, display, control, path = session
+        os.environ.update(WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(path))
+        trace = runtime / "preview.log"
+        processes = []
+        try:
+            # Only the private compositor sees the simulated Alt key.
+            with trace.open("w") as output:
+                processes.append(subprocess.Popen([
+                    "bwrap", "--bind", "/", "/", "--tmpfs", "/dev/input", "--",
+                    directory / "kanso-switcher-daemon",
+                ], env=dict(os.environ, WAYLAND_DEBUG="client"), stderr=output))
+            for i in range(6):
+                processes.append(subprocess.Popen(["foot", "-T", f"Preview {i}", "sleep", "60"],
+                                                  stderr=subprocess.DEVNULL))
+            exercise(binary, runtime, control, trace)
+        finally:
+            if (runtime / "kanso-switcher.sock").is_socket():
+                subprocess.run([binary, "quit"], timeout=3)
+            for proc in processes:
+                proc.terminate()
+                proc.wait(timeout=3)
+
+
+if __name__ == "__main__":
+    main()

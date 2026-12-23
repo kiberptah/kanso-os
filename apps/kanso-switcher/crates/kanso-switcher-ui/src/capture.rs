@@ -28,6 +28,7 @@ extern "C" {
         title: *const c_char,
         pass: c_int,
     ) -> c_int;
+    fn ks_wl_selection_changed(view_id: i64);
     fn ks_wl_start_capture(
         view_id: i64,
         max_w_px: c_int,
@@ -93,6 +94,10 @@ pub fn bind_windows(windows: &[WindowEntry]) {
             }
         }
     }
+}
+
+pub fn selection_changed(view_id: i64) {
+    unsafe { ks_wl_selection_changed(view_id) }
 }
 
 pub fn start_capture(view_id: i64, max_w_px: i32, max_h_px: i32, interval_ms: u32) -> bool {

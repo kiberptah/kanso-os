@@ -1,0 +1,1 @@
+- Alt+Tab gives the highlight priority over live previews on open and during rapid taps. Cached previews refresh when navigation pauses.
