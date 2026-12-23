@@ -18,8 +18,8 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FolderColor {
-    #[default]
     Accent,
+    #[default]
     Gray,
 }
 
@@ -613,5 +613,18 @@ mod tests {
         assert!(changed_light);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn default_folder_color_is_gray() {
+        assert_eq!(FolderColor::default(), FolderColor::Gray);
+        assert_eq!(
+            crate::acrylic::AcrylicConfig::kanso_default(ThemeMode::Dark).folder_color,
+            FolderColor::Gray
+        );
+        assert_eq!(
+            crate::acrylic::AcrylicConfig::kanso_default(ThemeMode::Light).folder_color,
+            FolderColor::Gray
+        );
     }
 }

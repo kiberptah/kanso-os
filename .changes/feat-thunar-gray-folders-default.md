@@ -1,0 +1,1 @@
+- Default file manager folder icon colors to neutral gray (`FolderColor::Gray`) instead of the system accent color, while keeping Thunar's file/folder selection highlights and drag-selection frames grayscale.

@@ -23,7 +23,7 @@
 +  GKeyFile   *key_file;
 +  gchar      *path;
 +  gchar      *raw = NULL;
-+  const gchar *result = "accent";
++  const gchar *result = "gray";
 +
 +  key_file = g_key_file_new ();
 +  path = g_build_filename (g_get_home_dir (), ".config", "kanso", "appearance.ini", NULL);
@@ -38,10 +38,10 @@
 +  if (raw != NULL)
 +    {
 +      g_strstrip (raw);
-+      if (g_ascii_strcasecmp (raw, "gray") == 0
-+          || g_ascii_strcasecmp (raw, "grey") == 0
-+          || g_ascii_strcasecmp (raw, "neutral") == 0)
-+        result = "gray";
++      if (g_ascii_strcasecmp (raw, "accent") == 0
++          || g_ascii_strcasecmp (raw, "system") == 0
++          || g_ascii_strcasecmp (raw, "system-accent") == 0)
++        result = "accent";
 +      g_free (raw);
 +    }
 +
@@ -146,8 +146,8 @@
 +  gtk_widget_show (label);
 +
 +  combo = gtk_combo_box_text_new ();
-+  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (combo), "accent", _("System Accent"));
 +  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (combo), "gray", _("Gray"));
++  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (combo), "accent", _("System Accent"));
 +  gtk_combo_box_set_active_id (GTK_COMBO_BOX (combo), kanso_read_folder_color_id ());
 +  g_signal_connect (G_OBJECT (combo), "changed", G_CALLBACK (on_folder_color_changed), NULL);
 +  gtk_widget_set_tooltip_text (combo, _("Tint folder icons using the active system accent color, or keep them neutral gray."));

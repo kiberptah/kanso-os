@@ -158,10 +158,11 @@
 #     read-only dimmed label to the right of the text field (avoiding double
 #     extensions if typed, while leaving Empty File and Create Folder fully
 #     editable).
-#   - preferences-folder-color.patch: add a "Folder color" selector (System
-#     Accent / Gray) under Edit -> Preferences -> Display -> View Settings
-#     backed by `kanso-settings appearance --folder-color` so users manage
-#     folder icon tinting inside Thunar Preferences instead of System Settings.
+#   - preferences-folder-color.patch: add a "Folder color" selector (Gray
+#     [default] / System Accent) under Edit -> Preferences -> Display -> View
+#     Settings backed by `kanso-settings appearance --folder-color` so users
+#     manage folder icon tinting inside Thunar Preferences instead of System
+#     Settings.
 #   - close-tabs-dialog.patch: use the Kanso modal card for multi-tab
 #     window and split pane confirmations, with Cancel focused by default.
 #   - add-to-launcher.patch: offer Add to Launcher in Send To and Properties for one
@@ -198,7 +199,7 @@
 #     (ku-secondary for Rename as New, ku-primary for Cancel, ku-destructive for Replace).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.99
+pkgrel=1.100
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -324,7 +325,7 @@ sha256sums=(
   '46319e7d4c70fc07717092d52ee497c34c4bf36e7f4f3630f23edcc63fd0188c'
   'f4f9d90cc3ec51c59b5f516157fddf1fa2eff6c593c1fa50c6c914b27e92ff79'
   'b0be2a20ed8827de15e9e4d0bd7a2711041f54fc173ab290521e6393c4600d7b'
-  '075a8f43f7ed35710d9297023e7369fb916f68576d47fb6158c052f471baed50'
+  'a5628b9f2cc8a14cc291c7887913ad34582fda52699ed903122ff8b0f5d453de'
   '58225bc2f2e8133628917390eae203d0572226e894764489a8bbe7f051720017'
   '47d44f60f1936e1289f9abb4f694a6e3d6202b12b304bdba5fd9ef78b568d9ea'
   'd2bf80f86c827f0028b1b6cbdcc7eb9a8b5220ec93a9e48b5eb53036da018190'

@@ -993,7 +993,7 @@ impl AcrylicConfig {
             accent_dark: DEFAULT_ACCENT_DARK,
             accent_light: DEFAULT_ACCENT_LIGHT,
             accent_same_for_both: false,
-            folder_color: FolderColor::Accent,
+            folder_color: FolderColor::Gray,
             material_dark: DEFAULT_MATERIAL_DARK,
             material_light: DEFAULT_MATERIAL_LIGHT,
             tint_dark: DEFAULT_TINT_DARK,
