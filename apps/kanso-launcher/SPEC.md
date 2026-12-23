@@ -134,7 +134,8 @@ Save. Cancelling the picker or editor preserves the saved path.
 
 Typing replaces Pinned with a preview and actions for the selected result.
 Clearing the field or pressing Escape restores browse mode. Dragging a matching
-app reveals Pinned during the drag. Only apps offer pinning, desktop actions,
+app reveals Pinned during the drag, and dropping it onto Pinned resets search
+back to browse mode. Only apps offer pinning, desktop actions,
 restart and uninstall. File previews show the path, modification date and size
 with thumbnails for local JPEG, PNG and WebP files up to 16 MiB. Ctrl+Enter
 reveals a file, opens an advertised new window or opens the browser for an

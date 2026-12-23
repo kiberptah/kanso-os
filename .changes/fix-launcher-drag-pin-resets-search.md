@@ -1,0 +1,1 @@
+- `kanso-launcher`: Reset search back to browse mode (clearing the search query, restoring the All Apps list, keeping Pinned visible, and refocusing the search input) after dragging a matching app from search results onto the Pinned board.

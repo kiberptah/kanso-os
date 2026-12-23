@@ -816,3 +816,144 @@ fn launcher_search_preview_shortcuts_and_cancellation() {
         Some("pinned")
     );
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn dragging_search_result_to_pinned_resets_search() {
+    ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    gtk::Settings::default()
+        .unwrap()
+        .set_gtk_enable_animations(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+    let apps = paths.data_home().join("applications");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("unity-hub.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Unity Hub\nExec=true\nIcon=applications-development\n",
+    )
+    .unwrap();
+    fs::write(
+        apps.join("alpha.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Alpha Browser\nExec=true\nIcon=applications-internet\n",
+    )
+    .unwrap();
+    let mut cfg = LauncherConfig {
+        pinned_initialized: true,
+        ..LauncherConfig::default()
+    };
+    cfg.pinned_items = vec![PinnedAppEntry {
+        desktop_id: "alpha.desktop".to_string(),
+        size: PinnedTileSize::Big,
+        grid_col: 0,
+        grid_row: 0,
+        free_x: 12,
+        free_y: 14,
+    }];
+    save_launcher_config(&paths, &cfg).unwrap();
+
+    let daemon = LauncherDaemon::new(paths);
+    let entry = daemon.borrow().search_entry.clone();
+    let pump = |millis| {
+        let end = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < end {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    daemon.borrow_mut().show(None, None, None);
+    pump(75);
+
+    entry.set_text("uni");
+    pump(40);
+    assert!(daemon.borrow().showing_search_results);
+    assert_eq!(
+        daemon.borrow().search.stack.visible_child_name().as_deref(),
+        Some("preview")
+    );
+
+    let (row_idx, apps_rect, pinned_rect) = {
+        let st = daemon.borrow();
+        let idx = st
+            .displayed_rows
+            .iter()
+            .position(|row| {
+                row.as_ref()
+                    .is_some_and(|item| item.id == "unity-hub.desktop")
+            })
+            .expect("Unity Hub search row") as i32;
+        let (apps_rect, pinned_rect) = st.pane_rects();
+        (idx, apps_rect, pinned_rect)
+    };
+    let start_x = f64::from(apps_rect.x) + 40.0;
+    let start_y = f64::from(apps_rect.y) + 60.0;
+    let cancel_x = f64::from(apps_rect.x) + 70.0;
+    let cancel_y = f64::from(apps_rect.y) + 90.0;
+
+    // Dragging a matching app reveals Pinned, and releasing back over Apps keeps search active.
+    {
+        let mut st = daemon.borrow_mut();
+        assert!(st.begin_app_list_pointer_press(row_idx, start_x, start_y));
+        assert!(st.handle_app_list_pointer_motion(cancel_x, cancel_y));
+        assert_eq!(
+            st.search.stack.visible_child_name().as_deref(),
+            Some("pinned")
+        );
+        assert!(st.finish_app_list_pointer_release(cancel_x, cancel_y));
+        assert!(st.showing_search_results);
+        assert_eq!(st.search_entry.text(), "uni");
+        assert_eq!(
+            st.search.stack.visible_child_name().as_deref(),
+            Some("preview")
+        );
+        assert!(!is_pinned(&st.config.pinned_items, "unity-hub.desktop"));
+    }
+
+    // Dropping the matching app onto Pinned pins it and resets search back to browse mode.
+    let drop_x = f64::from(pinned_rect.x) + (f64::from(pinned_rect.width) * 0.5).max(80.0);
+    let drop_y = f64::from(pinned_rect.y) + (f64::from(pinned_rect.height) * 0.5).max(80.0);
+    {
+        let mut st = daemon.borrow_mut();
+        assert!(st.begin_app_list_pointer_press(row_idx, start_x, start_y));
+        assert!(st.handle_app_list_pointer_motion(drop_x, drop_y));
+        assert_eq!(
+            st.search.stack.visible_child_name().as_deref(),
+            Some("pinned")
+        );
+    }
+    pump(20);
+    let (pinned_drop_x, pinned_drop_y) = {
+        let (_, rect) = daemon.borrow().pane_rects();
+        (
+            f64::from(rect.x) + f64::from(rect.width) * 0.5,
+            f64::from(rect.y) + f64::from(rect.height) * 0.5,
+        )
+    };
+    {
+        let mut st = daemon.borrow_mut();
+        assert!(st.handle_app_list_pointer_motion(pinned_drop_x, pinned_drop_y));
+        assert!(st.finish_app_list_pointer_release(pinned_drop_x, pinned_drop_y));
+        assert!(is_pinned(&st.config.pinned_items, "unity-hub.desktop"));
+        assert!(!st.showing_search_results);
+        assert_eq!(st.search_entry.text(), "");
+        assert_eq!(
+            st.search.stack.visible_child_name().as_deref(),
+            Some("pinned")
+        );
+        assert!(st.search.apps_header.is_visible());
+        assert_eq!(
+            st.window.focused_widget(),
+            Some(st.search_entry.clone().upcast())
+        );
+        assert!(st
+            .displayed_rows
+            .iter()
+            .flatten()
+            .any(|item| item.id == "alpha.desktop"));
+        st.hide_immediately();
+    }
+}

@@ -3904,9 +3904,6 @@ impl LauncherDaemon {
             self.update_app_list_drag_preview(&mut drag, win_x, win_y);
         }
 
-        if self.showing_search_results && drag.dragging {
-            self.search.stack.set_visible_child_name("preview");
-        }
         self.remove_drag_ghost(drag.ghost_widget);
         self.clear_all_cursors();
         self.clear_app_list_drag_origin(drag.row_index);
@@ -3949,12 +3946,22 @@ impl LauncherDaemon {
                 self.config.pinned_initialized = true;
                 self.save_config_and_sync_fingerprint();
                 self.rebuild_pinned_board();
+                if self.showing_search_results {
+                    self.clear_search_entry_silently();
+                    self.populate_app_list(self.active_grouping);
+                    self.focus_search();
+                } else if !self.search_entry.text().is_empty() {
+                    self.clear_search_entry_silently();
+                }
                 return true;
             }
         }
 
         // Returning an already-pinned app back to the All Apps list (or outside)
         // never unpins it — simply restore its pinned origin copy and layout.
+        if self.showing_search_results {
+            self.search.stack.set_visible_child_name("preview");
+        }
         self.reposition_pinned_tiles();
         true
     }
