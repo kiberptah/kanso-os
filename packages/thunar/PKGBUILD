@@ -172,15 +172,13 @@
 #     Set Default Application dialog with instant multi-token filtering, empty
 #     state recovery, and keyboard navigation (Ctrl+F, Down, Enter, Escape).
 #   - sidepane-menu.patch: render the toolbar Menu button's File/Edit/View/Go/
-#     Bookmarks/Help menu as a smooth inline drill-down drawer at the top of the
-#     left column above Places with zero floating popups, gliding the selected
-#     title smoothly to the top header via a 220 ms VSync animation, rendering
-#     nested submenus inline with live Kanso toggle switches and radio dots,
-#     stepping back on header click or Escape, and auto-collapsing on command
-#     activation.
+#     Bookmarks/Help menu as a smooth inline vertical drawer at the top of the
+#     left column above Places instead of a floating context menu, opening each
+#     category's submenu beside the left column and auto-collapsing on command
+#     activation or Escape.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.89
+pkgrel=1.90
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -321,7 +319,7 @@ sha256sums=(
   '1a6dac2eb07d7160e53b35daf75d57eaeee4d1c7302dce18b548cd371a62f27f'
   '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
-  'f2803a406af4702ce65f0c882d4e207a5b2f019f8fa310ac0384390232ee28c7'
+  'cff42353d154309f24e4856b3a186f2096d999080213a97e56a36cf797191424'
 )
 
 prepare() {
