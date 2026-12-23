@@ -15,7 +15,7 @@ else:
     from test_sfwbar_wayfire_session import call, run_session, wait_for
 
 
-def fake_player(runtime):
+def fake_player(runtime, name):
     from gi.repository import Gio, GLib
 
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -26,24 +26,26 @@ def fake_player(runtime):
       <property name="PlaybackStatus" type="s" access="read"/>
       <property name="Metadata" type="a{{sv}}" access="read"/>
     </interface></node>"""
+    title = "Midnight City" if name == "firefox.instance_1" else f"Track from {name}"
     props = {
         "PlaybackStatus": GLib.Variant("s", "Playing"),
         "Metadata": GLib.Variant("a{sv}", {
-            "xesam:title": GLib.Variant("s", "Midnight City"),
+            "xesam:title": GLib.Variant("s", title),
             "xesam:artist": GLib.Variant("as", ["M83"]),
         }),
     }
 
     def invoke(bus, sender, path, iface, method, args, invocation):
-        (runtime / "called").write_text(method)
-        props["PlaybackStatus"] = GLib.Variant("s", "Paused")
+        (runtime / f"called-{name}").write_text(method)
+        playing = props["PlaybackStatus"].unpack() == "Playing"
+        props["PlaybackStatus"] = GLib.Variant("s", "Paused" if playing else "Playing")
         bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                         GLib.Variant("(sa{sv}as)", (iface, props, [])))
         invocation.return_value(None)
 
     bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], invoke,
                         lambda *args: props[args[-1]], None)
-    Gio.bus_own_name_on_connection(bus, "org.mpris.MediaPlayer2.firefox.instance_1",
+    Gio.bus_own_name_on_connection(bus, f"org.mpris.MediaPlayer2.{name}",
                                    Gio.BusNameOwnerFlags.NONE, None, None)
     GLib.MainLoop().run()
 
@@ -113,6 +115,67 @@ def exercise(binary, runtime, display, control, path):
         assert pill["width"] < 100 and pill["height"] < 100 and not card(), pill
         return pill["width"], pill["height"]
 
+    def multiple_players(single):
+        extras = []
+
+        def add(name):
+            extras.append(subprocess.Popen([sys.executable, __file__, "--player", name]))
+
+        def remove():
+            proc = extras.pop()
+            proc.terminate()
+            proc.wait(timeout=3)
+
+        def taller(previous):
+            rect = card()
+            return rect if rect and rect["height"] > previous["height"] else None
+
+        try:
+            add("other")
+            two = wait_for(lambda: taller(single), "two player rows")
+            step = two["height"] - single["height"]
+            right = two["x"] + two["width"]
+            before, sink = levels(), master()
+            click(two["x"] + two["width"] / 2, two["y"] + two["height"] - 25)
+            wait_for(lambda: levels()["Other"] < before["Other"], "second player's slider")
+            assert levels()["Firefox"] == before["Firefox"] and master() == sink
+            click(right - 30, two["y"] + step + 32)
+            wait_for((runtime / "called-other").exists, "second player's PlayPause")
+            assert card() == two, "pause should keep both players available"
+
+            add("firefox.instance_2")
+            three = wait_for(lambda: taller(two), "third player row")
+            assert three["height"] == two["height"] + step
+            # The second Firefox session shares app volume, but its playback
+            # command must reach its own MPRIS service even after reordering.
+            before = levels()
+            click(three["x"] + 120, three["y"] + three["height"] - 25)
+            wait_for(lambda: levels()["Firefox"] < before["Firefox"], "shared Firefox volume")
+            assert levels()["Other"] == before["Other"] and master() == sink
+            add("fourth")
+            time.sleep(0.5)
+            assert card() == three, "fourth player should scroll"
+            bottom = three["y"] + three["height"]
+            click(right - 19, bottom - 20)
+            time.sleep(0.3)
+            click(right - 44, three["y"] + 2 * step + 32)
+            wait_for((runtime / "called-fourth").exists, "scrolled fourth player's PlayPause")
+            click(widget_x, y)
+            wait_for(lambda: not card(), "close scrolled list")
+            click(widget_x, y)
+            wait_for(lambda: card() == three, "reopen scrolled list")
+            click(right - 44, three["y"] + 32)
+            wait_for((runtime / "called-firefox.instance_2").exists, "playing session first")
+            remove()
+            remove()
+            wait_for(lambda: card() == two, "shrink back to two players")
+            remove()
+            wait_for(lambda: card() == single, "restore compact player")
+            print("PASS multiple players, independent controls and scrolling")
+        finally:
+            while extras:
+                remove()
+
     # The isolation helper owns the private bus, audio sockets and all descendants.
     subprocess.Popen(["pipewire"])
     wait_for((runtime / "pipewire-0").is_socket, "private PipeWire")
@@ -123,7 +186,7 @@ def exercise(binary, runtime, display, control, path):
     for name in ("Firefox", "Other"):
         subprocess.Popen(["pacat", "--playback", f"--client-name={name}", "/dev/zero"])
     wait_for(lambda: len(levels()) == 2, "private test streams")
-    player = subprocess.Popen([sys.executable, __file__, "--player"])
+    player = subprocess.Popen([sys.executable, __file__, "--player", "firefox.instance_1"])
     try:
         wait_for(lambda: "firefox.instance_1" in subprocess.run(
             ["playerctl", "-l"], capture_output=True, text=True).stdout, "test player")
@@ -165,8 +228,8 @@ def exercise(binary, runtime, display, control, path):
                     assert levels()["Other"] == before["Other"] and master() == sink
                     assert not volume(), "app volume must not launch the system OSD"
                     click(right - 30, rect["y"] + 32)
-                    wait_for((runtime / "called").exists, "round PlayPause button")
-                    assert (runtime / "called").read_text() == "PlayPause"
+                    wait_for((runtime / "called-firefox.instance_1").exists, "round PlayPause button")
+                    assert (runtime / "called-firefox.instance_1").read_text() == "PlayPause"
                     move(20, 20)
                     wait_for(lambda: not card(), "hover exit")
                     move(widget_x, y)
@@ -210,7 +273,7 @@ def exercise(binary, runtime, display, control, path):
                         time.sleep(0.035)
                         assert not card(), "reduced motion still animating"
                         click(widget_x, y)
-                        wait_for(card, "manual reopen")
+                        multiple_players(wait_for(card, "manual reopen"))
                         player.terminate()
                         player.wait(timeout=3)
                         wait_for(lambda: not card(), "player exit")
@@ -227,10 +290,10 @@ def exercise(binary, runtime, display, control, path):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--player"]:
+    if sys.argv[1:2] == ["--player"]:
         runtime = Path(os.environ["XDG_RUNTIME_DIR"])
         if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
             raise RuntimeError("run inside scripts/run-isolated-session.py")
-        fake_player(runtime)
+        fake_player(runtime, sys.argv[2])
     else:
         run_session(exercise)

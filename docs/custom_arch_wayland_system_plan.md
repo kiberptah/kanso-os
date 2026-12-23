@@ -378,8 +378,11 @@ Click-only suppresses hover and media-key previews. Disabling the widget
 removes playback feedback without changing media shortcuts or the compact
 speaker percentage. Preferences live in `~/.config/sfwbar/media.ini`.
 
-The panel shows the track, artist, player, a playback-state wave and a round
-play/pause button. The app slider displays the highest volume of the matching
+The panel stacks one row per playing or paused MPRIS player and scrolls
+after three rows. Each row shows the track, artist, player, a playback-state
+wave and a round play/pause button that controls only that player. Browser
+tabs can appear separately only when the browser exposes separate players.
+Rows from the same app share volume. Each slider displays the highest volume of the matching
 writable PulseAudio playback streams and sets them to the chosen percentage,
 preserving channel balance. It is disabled without a match. Every system
 volume shortcut continues to use the same percentage display as the wheel.

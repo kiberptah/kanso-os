@@ -50,7 +50,7 @@
      return;
 --- /dev/null
 +++ b/src/gui/barmedia.c
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,533 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Kanso Now Playing. One session-bus subscription serves all tray mirrors.
 + */
@@ -70,14 +70,22 @@
 +#define PLAYER "org.mpris.MediaPlayer2.Player"
 +#define PATH_PLAYER "/org/mpris/MediaPlayer2"
 +
++#define VISIBLE_ROWS 3
++
++typedef struct {
++  GDBusProxy *proxy;
++  gboolean playing;
++  GtkWidget *box, *title, *subtitle, *wave, *transport;
++} Player;
++
 +static gboolean prefs[MEDIA_PREFS] = { TRUE, TRUE, FALSE, TRUE };
 +static const gchar *keys[] = { "widget", "animate", "click_only", "hover" };
 +static gchar *config_path, *preferred;
 +static GHashTable *players;
 +static GList *items;
-+static GDBusProxy *selected;
-+static gboolean playing;
-+static GtkWidget *title, *subtitle, *wave, *transport;
++static gboolean available, any_playing;
++static GtkWidget *list, *scroll;
++static void add_row ( Player *player, const gchar *app );
 +static GtkWidget *media_panel_new ( void );
 +static gboolean hover;
 +static BarFlyout *flyout;
@@ -94,9 +102,14 @@
 +  return enabled && prefs[MEDIA_ANIMATE];
 +}
 +
++static gboolean is_playing ( Player *player )
++{
++  return player ? player->playing : any_playing;
++}
++
 +static gboolean animate ( GtkWidget *widget, GdkFrameClock *clock, gpointer data )
 +{
-+  if(!playing || !motion_enabled() || (data && prefs[MEDIA_CLICK_ONLY]))
++  if(!is_playing(data) || !motion_enabled() || (!data && prefs[MEDIA_CLICK_ONLY]))
 +  {
 +    g_object_set_data(G_OBJECT(widget), "wave-running", NULL);
 +    gtk_widget_queue_draw(widget);
@@ -106,22 +119,22 @@
 +  return G_SOURCE_CONTINUE;
 +}
 +
-+static gboolean draw_wave ( GtkWidget *widget, cairo_t *cr, gpointer tray )
++static gboolean draw_wave ( GtkWidget *widget, cairo_t *cr, Player *player )
 +{
 +  GtkStyleContext *ctx = gtk_widget_get_style_context(widget);
 +  GdkRGBA fg;
 +  gdouble x = gtk_widget_get_allocated_width(widget) / 2.0;
 +  gdouble y = gtk_widget_get_allocated_height(widget) / 2.0;
 +  gdouble scale = MIN(1.0, MIN(x,y)/10.0);
-+  gboolean idle = tray && prefs[MEDIA_CLICK_ONLY];
-+  gboolean moving = playing && !idle && motion_enabled();
++  gboolean idle = !player && prefs[MEDIA_CLICK_ONLY];
++  gboolean moving = is_playing(player) && !idle && motion_enabled();
 +  gdouble phase = moving ? g_get_monotonic_time() / 180000.0 : 0;
 +  gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &fg);
 +  gdk_cairo_set_source_rgba(cr, &fg);
 +  cairo_translate(cr, x, y);
 +  cairo_scale(cr, scale, scale);
 +  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-+  if(!playing && !idle)
++  if(!is_playing(player) && !idle)
 +  {
 +    cairo_set_line_width(cr, 3.5);
 +    for(gint i=-1; i<=1; i+=2)
@@ -144,23 +157,23 @@
 +  if(moving && !g_object_get_data(G_OBJECT(widget), "wave-running"))
 +  {
 +    g_object_set_data(G_OBJECT(widget), "wave-running", GINT_TO_POINTER(1));
-+    gtk_widget_add_tick_callback(widget, animate, tray, NULL);
++    gtk_widget_add_tick_callback(widget, animate, player, NULL);
 +  }
 +  return TRUE;
 +}
 +
-+static GtkWidget *new_wave ( gboolean tray )
++static GtkWidget *new_wave ( Player *player )
 +{
 +  GtkWidget *area = gtk_drawing_area_new();
 +  gtk_widget_set_size_request(area, 22, 22);
-+  g_signal_connect(area, "draw", G_CALLBACK(draw_wave), GINT_TO_POINTER(tray));
++  g_signal_connect(area, "draw", G_CALLBACK(draw_wave), player);
 +  return area;
 +}
 +
 +static void update_item ( GtkWidget *item )
 +{
 +  GtkWidget *button = gtk_bin_get_child(GTK_BIN(item));
-+  gboolean active = prefs[MEDIA_ENABLED] && selected;
++  gboolean active = prefs[MEDIA_ENABLED] && available;
 +  if(active != flow_item_get_active(item))
 +  {
 +    flow_item_set_active(item, active);
@@ -169,14 +182,12 @@
 +  gtk_widget_queue_draw(gtk_bin_get_child(GTK_BIN(button)));
 +  atk_object_set_name(gtk_widget_get_accessible(button),
 +      prefs[MEDIA_CLICK_ONLY] ? "Now Playing" :
-+      playing ? "Now Playing, playing" : "Now Playing, paused");
++      any_playing ? "Now Playing, playing" : "Now Playing, paused");
 +}
 +
-+static void refresh_panel ( void )
++static void refresh_row ( Player *player )
 +{
-+  if(!title || !selected)
-+    return;
-+  g_autoptr(GVariant) meta = g_dbus_proxy_get_cached_property(selected, "Metadata");
++  g_autoptr(GVariant) meta = g_dbus_proxy_get_cached_property(player->proxy, "Metadata");
 +  g_autoptr(GVariant) artists = NULL;
 +  const gchar *name = NULL, *artist = NULL;
 +  if(meta && g_variant_is_of_type(meta, G_VARIANT_TYPE_VARDICT))
@@ -186,7 +197,7 @@
 +    if(artists && g_variant_n_children(artists))
 +      g_variant_get_child(artists, 0, "&s", &artist);
 +  }
-+  const gchar *id = g_dbus_proxy_get_name(selected)+strlen(PREFIX);
++  const gchar *id = g_dbus_proxy_get_name(player->proxy)+strlen(PREFIX);
 +  g_autofree gchar *app = g_strndup(id, strcspn(id, "."));
 +  if(!g_ascii_strcasecmp(app, "org") || !g_ascii_strcasecmp(app, "com"))
 +  {
@@ -200,52 +211,105 @@
 +  }
 +  if(*app)
 +    app[0] = g_ascii_toupper(app[0]);
++  if(!player->box)
++    add_row(player, app);
 +  g_autofree gchar *detail = artist && *artist ?
 +      g_strdup_printf("%s · %s", artist, app) : g_strdup(app);
-+  gtk_label_set_text(GTK_LABEL(title), name && *name ? name : "Now Playing");
-+  gtk_label_set_text(GTK_LABEL(subtitle), detail);
-+  gtk_widget_queue_draw(wave);
-+  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(transport))),
-+      playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
++  gtk_label_set_text(GTK_LABEL(player->title), name && *name ? name : "Now Playing");
++  gtk_label_set_text(GTK_LABEL(player->subtitle), detail);
++  gtk_widget_queue_draw(player->wave);
++  GtkWidget *button = player->transport;
++  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(button))),
++      player->playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON);
-+  gtk_widget_set_tooltip_text(transport, playing ? "Pause" : "Play");
-+  atk_object_set_name(gtk_widget_get_accessible(transport), playing ? "Pause" : "Play");
-+  player_volume_target(app);
++  g_autofree gchar *action = g_strdup_printf("%s %s", player->playing ? "Pause" : "Play",
++      name && *name ? name : app);
++  gtk_widget_set_tooltip_text(button, action);
++  atk_object_set_name(gtk_widget_get_accessible(button), action);
++}
++
++static gint compare_players ( gconstpointer a, gconstpointer b )
++{
++  const Player *left = a, *right = b;
++  const gchar *x = g_dbus_proxy_get_name(left->proxy);
++  const gchar *y = g_dbus_proxy_get_name(right->proxy);
++  if(left->playing != right->playing)
++    return right->playing - left->playing;
++  gboolean prefer_left = !g_strcmp0(x, preferred);
++  gboolean prefer_right = !g_strcmp0(y, preferred);
++  if(prefer_left != prefer_right)
++    return prefer_right - prefer_left;
++  return strcmp(x, y);
++}
++
++/* Sort only on opening so a pause never moves controls under the pointer. */
++static void order_rows ( GtkWidget *panel, gpointer data )
++{
++  GHashTableIter iter;
++  gpointer value;
++  g_autoptr(GList) visible = NULL;
++  g_hash_table_iter_init(&iter, players);
++  while(g_hash_table_iter_next(&iter, NULL, &value))
++  {
++    Player *player = value;
++    if(player && player->box)
++      visible = g_list_insert_sorted(visible, player, compare_players);
++  }
++  gint index = 0;
++  for(GList *it=visible; it; it=it->next)
++    gtk_box_reorder_child(GTK_BOX(list), ((Player *)it->data)->box, index++);
++  gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), 0);
++}
++
++static void layout_rows ( gint count )
++{
++  gint height = -1;
++  if(count > VISIBLE_ROWS)
++  {
++    /* Homogeneous rows include the user's current font and theme metrics. */
++    gint total, gap = gtk_box_get_spacing(GTK_BOX(list));
++    gtk_widget_get_preferred_height(list, &total, NULL);
++    height = VISIBLE_ROWS * ((total + gap) / count) - gap;
++  }
++  gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), height);
++  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
++      count > VISIBLE_ROWS ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
++  bar_flyout_reposition(flyout);
 +}
 +
 +static void refresh ( void )
 +{
 +  GHashTableIter iter;
-+  gpointer key, value;
-+  gint best = 0;
-+  GDBusProxy *next = NULL;
++  gpointer value;
++  gint count = 0;
++  any_playing = FALSE;
 +  g_hash_table_iter_init(&iter, players);
-+  while(g_hash_table_iter_next(&iter, &key, &value))
++  while(g_hash_table_iter_next(&iter, NULL, &value))
 +  {
-+    if(!value)
++    Player *player = value;
++    if(!player)
 +      continue;
-+    g_autoptr(GVariant) status = g_dbus_proxy_get_cached_property(value, "PlaybackStatus");
-+    if(!status || !g_variant_is_of_type(status, G_VARIANT_TYPE_STRING))
-+      continue;
-+    const gchar *state = g_variant_get_string(status, NULL);
-+    gboolean active = !strcmp(state, "Playing");
-+    if(!active && strcmp(state, "Paused"))
-+      continue;
-+    gint score = (active ? 4 : 1) + (!g_strcmp0(key, preferred) ? 2 : 0);
-+    if(score > best || (score == best && selected == value))
++    g_autoptr(GVariant) status = g_dbus_proxy_get_cached_property(player->proxy, "PlaybackStatus");
++    const gchar *state = status && g_variant_is_of_type(status, G_VARIANT_TYPE_STRING) ?
++        g_variant_get_string(status, NULL) : NULL;
++    player->playing = !g_strcmp0(state, "Playing");
++    if(!player->playing && g_strcmp0(state, "Paused"))
 +    {
-+      best = score;
-+      next = value;
++      g_clear_pointer(&player->box, gtk_widget_destroy);
++      continue;
 +    }
++    any_playing |= player->playing;
++    count++;
++    if(list)
++      refresh_row(player);
 +  }
-+  selected = next;
-+  playing = best >= 4;
++  available = count > 0;
 +  for(GList *it=items; it; it=it->next)
 +    update_item(it->data);
-+  if(selected)
-+    refresh_panel();
-+  else
++  if(!available)
 +    bar_flyout_close(flyout);
++  else if(list)
++    layout_rows(count);
 +}
 +
 +static void player_ready ( GObject *source, GAsyncResult *res, gpointer data )
@@ -262,7 +326,9 @@
 +    return;
 +  }
 +  g_signal_connect_swapped(proxy, "g-properties-changed", G_CALLBACK(refresh), NULL);
-+  g_hash_table_replace(players, g_strdup(name), g_steal_pointer(&proxy));
++  Player *player = g_new0(Player, 1);
++  player->proxy = g_steal_pointer(&proxy);
++  g_hash_table_replace(players, g_strdup(name), player);
 +  refresh();
 +}
 +
@@ -323,10 +389,14 @@
 +      G_DBUS_CALL_FLAGS_NONE, 3000, NULL, list_ready, NULL);
 +}
 +
-+static void release_proxy ( gpointer value )
++static void release_player ( gpointer value )
 +{
-+  if(value)
-+    g_object_unref(value);
++  Player *player = value;
++  if(!player)
++    return;
++  g_clear_pointer(&player->box, gtk_widget_destroy);
++  g_object_unref(player->proxy);
++  g_free(player);
 +}
 +
 +static void read_preferred ( void )
@@ -346,7 +416,7 @@
 +  if(players)
 +    return;
 +  flyout = bar_flyout_new(media_panel_new, &hover);
-+  players = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, release_proxy);
++  players = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, release_player);
 +  config_path = g_build_filename(g_get_user_config_dir(), "sfwbar", "media.ini", NULL);
 +  g_autoptr(GKeyFile) file = g_key_file_new();
 +  g_key_file_load_from_file(file, config_path, G_KEY_FILE_NONE, NULL);
@@ -383,7 +453,7 @@
 +{
 +  read_preferred();
 +  refresh();
-+  if(!selected || !prefs[MEDIA_ENABLED] || prefs[MEDIA_CLICK_ONLY])
++  if(!available || !prefs[MEDIA_ENABLED] || prefs[MEDIA_CLICK_ONLY])
 +    return;
 +  const gchar *output = wayfire_workspaces_get_focused_output_name();
 +  GtkWidget *anchor = NULL;
@@ -419,7 +489,7 @@
 +{
 +  GtkWidget *button = gtk_button_new();
 +  gtk_widget_set_name(button, "tray_btn");
-+  gtk_container_add(GTK_CONTAINER(button), new_wave(TRUE));
++  gtk_container_add(GTK_CONTAINER(button), new_wave(NULL));
 +  gtk_widget_show_all(button);
 +  media_init();
 +  bar_flyout_bind(flyout, button);
@@ -430,21 +500,20 @@
 +  update_item(item);
 +}
 +
-+static void toggle_playback ( GtkButton *button )
++static void toggle_playback ( GtkButton *button, GDBusProxy *proxy )
 +{
-+  if(selected)
-+    g_dbus_proxy_call(selected, "PlayPause", NULL, G_DBUS_CALL_FLAGS_NONE,
-+        3000, NULL, NULL, NULL);
++  g_dbus_proxy_call(proxy, "PlayPause", NULL, G_DBUS_CALL_FLAGS_NONE,
++      3000, NULL, NULL, NULL);
 +}
 +
-+static GtkWidget *play_button ( void )
++static GtkWidget *play_button ( GDBusProxy *proxy )
 +{
 +  GtkWidget *button = gtk_button_new();
 +  gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name("media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON));
 +  gtk_button_set_always_show_image(GTK_BUTTON(button), TRUE);
 +  gtk_widget_set_name(button, "playing_toggle");
-+  g_signal_connect(button, "clicked", G_CALLBACK(toggle_playback), NULL);
++  g_signal_connect(button, "clicked", G_CALLBACK(toggle_playback), proxy);
 +  return button;
 +}
 +
@@ -459,28 +528,44 @@
 +  return label;
 +}
 +
-+static GtkWidget *media_panel_new ( void )
++static void add_row ( Player *player, const gchar *app )
 +{
-+  GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
++  GtkWidget *box = player->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
 +  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 +  GtkWidget *labels = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 +
-+  wave = new_wave(FALSE);
-+  title = label_new("playing_title");
-+  subtitle = label_new("playing_source");
-+  transport = play_button();
-+  gtk_box_pack_start(GTK_BOX(labels), title, TRUE, TRUE, 0);
-+  gtk_box_pack_start(GTK_BOX(labels), subtitle, TRUE, TRUE, 0);
-+  gtk_box_pack_start(GTK_BOX(row), wave, FALSE, FALSE, 0);
++  player->wave = new_wave(player);
++  player->title = label_new("playing_title");
++  player->subtitle = label_new("playing_source");
++  player->transport = play_button(player->proxy);
++  gtk_box_pack_start(GTK_BOX(labels), player->title, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(labels), player->subtitle, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(row), player->wave, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), labels, TRUE, TRUE, 0);
-+  gtk_box_pack_start(GTK_BOX(row), transport, FALSE, FALSE, 0);
-+  gtk_box_pack_start(GTK_BOX(panel), row, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(row), player->transport, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(box), player_volume_new(app), FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(list), box, FALSE, FALSE, 0);
++  gtk_widget_show_all(box);
++  css_widget_cascade(box, NULL);
++}
 +
-+  gtk_box_pack_start(GTK_BOX(panel), player_volume_new(), FALSE, FALSE, 0);
++static GtkWidget *media_panel_new ( void )
++{
++  GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
++  scroll = gtk_scrolled_window_new(NULL, NULL);
++  gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll), FALSE);
++  list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
++  gtk_box_set_homogeneous(GTK_BOX(list), TRUE);
++  gtk_container_add(GTK_CONTAINER(scroll), list);
++  gtk_container_add(GTK_CONTAINER(panel), scroll);
++  g_signal_connect(panel, "map", G_CALLBACK(order_rows), NULL);
++  player_volume_bind(panel);
 +  gtk_widget_set_size_request(panel, 344, -1);
 +  gtk_widget_set_name(panel, "playing_panel");
 +  css_provider_add(
 +      "#playing_panel { padding: 12px; }"
++      "#playing_panel scrolledwindow, #playing_panel viewport { background: transparent; border: none; }"
 +      "#playing_panel label { color: @kanso_fg; }"
 +      "#playing_panel label#playing_title { font-weight: 600; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
 +      "#playing_panel label#playing_source { color: @kanso_fg_muted; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
@@ -495,7 +580,8 @@
 +      "#playing_panel scale highlight { background: @kanso_accent; border-radius: 3px; }"
 +      "#playing_panel scale slider { min-width: 10px; min-height: 18px; margin: -6px 0;"
 +      " border-radius: 5px; background: @kanso_accent; }");
-+  refresh_panel();
++  gtk_widget_show_all(panel);
++  refresh();
 +  return panel;
 +}
 --- /dev/null
@@ -608,9 +694,9 @@
      GdkEvent *event, gint x, gint y );
 --- /dev/null
 +++ b/src/gui/playervolume.c
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,251 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
-+ * Only sink inputs belonging to the selected player. Never target a sink.
++ * Share one Pulse subscription across rows. Never target a sink.
 + * Keep Pulse callbacks on the GTK main context while the panel is mapped.
 + */
 +#include <pulse/glib-mainloop.h>
@@ -620,33 +706,39 @@
 +
 +static pa_glib_mainloop *loop;
 +static pa_context *context;
-+static GHashTable *inputs;
-+static gchar *player;
-+static GtkWidget *slider, *label, *percent;
-+static gboolean updating;
-+static guint retry, settle;
++static guint retry;
 +
-+static void render ( void )
++typedef struct {
++  gchar *player;
++  GtkWidget *slider, *percent;
++  GHashTable *inputs;
++  gboolean updating;
++  guint settle;
++} Volume;
++
++static GList *volumes;
++
++static void render ( Volume *v )
 +{
 +  GHashTableIter iter;
 +  gpointer volume;
 +  pa_volume_t peak = 0;
-+  guint count = g_hash_table_size(inputs);
-+  g_hash_table_iter_init(&iter, inputs);
++  guint count = g_hash_table_size(v->inputs);
++  g_hash_table_iter_init(&iter, v->inputs);
 +  while(g_hash_table_iter_next(&iter, NULL, &volume))
 +    peak = MAX(peak, pa_cvolume_max(volume));
 +  gint pct = (gint)((100.0 * peak / PA_VOLUME_NORM) + 0.5);
 +  g_autofree gchar *value = g_strdup_printf("%d%%", pct);
-+  gtk_widget_set_sensitive(slider, count > 0);
-+  gtk_label_set_text(GTK_LABEL(percent), count ? value : "—");
-+  gtk_widget_set_tooltip_text(slider, !count ? "No adjustable audio stream" :
++  gtk_widget_set_sensitive(v->slider, count > 0);
++  gtk_label_set_text(GTK_LABEL(v->percent), count ? value : "—");
++  gtk_widget_set_tooltip_text(v->slider, !count ? "No adjustable audio stream" :
 +      count > 1 ? "Adjust all audio streams from this app" : "App volume");
-+  updating = TRUE;
-+  gtk_range_set_value(GTK_RANGE(slider), pct);
-+  updating = FALSE;
++  v->updating = TRUE;
++  gtk_range_set_value(GTK_RANGE(v->slider), pct);
++  v->updating = FALSE;
 +}
 +
-+static gboolean matches ( const gchar *name )
++static gboolean matches ( const gchar *player, const gchar *name )
 +{
 +  if(!name || !player || !*player)
 +    return FALSE;
@@ -663,14 +755,19 @@
 +  if(!info)
 +    return;
 +  gpointer key = GUINT_TO_POINTER(info->index);
-+  if(info->has_volume && info->volume_writable &&
-+      (matches(pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_NAME)) ||
-+       matches(pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_BINARY))))
-+    g_hash_table_replace(inputs, key, g_memdup2(&info->volume, sizeof(info->volume)));
-+  else
-+    g_hash_table_remove(inputs, key);
-+  if(!settle)
-+    render();
++  const gchar *name = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_NAME);
++  const gchar *binary = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_BINARY);
++  for(GList *it=volumes; it; it=it->next)
++  {
++    Volume *v = it->data;
++    if(info->has_volume && info->volume_writable &&
++        (matches(v->player, name) || matches(v->player, binary)))
++      g_hash_table_replace(v->inputs, key, g_memdup2(&info->volume, sizeof(info->volume)));
++    else if(!g_hash_table_remove(v->inputs, key))
++      continue;
++    if(!v->settle)
++      render(v);
++  }
 +}
 +
 +static void release ( pa_operation *op )
@@ -686,8 +783,12 @@
 +    return;
 +  if((event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE)
 +  {
-+    if(g_hash_table_remove(inputs, GUINT_TO_POINTER(idx)))
-+      render();
++    for(GList *it=volumes; it; it=it->next)
++    {
++      Volume *v = it->data;
++      if(g_hash_table_remove(v->inputs, GUINT_TO_POINTER(idx)))
++        render(v);
++    }
 +  }
 +  else
 +    release(pa_context_get_sink_input_info(ctx, idx, input_info, NULL));
@@ -695,9 +796,13 @@
 +
 +static void reset ( void )
 +{
-+  g_clear_handle_id(&settle, g_source_remove);
-+  g_hash_table_remove_all(inputs);
-+  render();
++  for(GList *it=volumes; it; it=it->next)
++  {
++    Volume *v = it->data;
++    g_clear_handle_id(&v->settle, g_source_remove);
++    g_hash_table_remove_all(v->inputs);
++    render(v);
++  }
 +}
 +
 +static gboolean connect_audio ( gpointer data );
@@ -756,71 +861,89 @@
 +  disconnected();
 +}
 +
-+void player_volume_target ( const gchar *name )
++void player_volume_bind ( GtkWidget *panel )
 +{
-+  if(!g_strcmp0(player, name))
-+    return;
-+  g_free(player);
-+  player = g_strdup(name);
-+  gtk_label_set_text(GTK_LABEL(label), player);
-+  g_autofree gchar *description = g_strdup_printf("%s volume", player);
-+  atk_object_set_name(gtk_widget_get_accessible(slider), description);
-+  reset();
-+  if(context && pa_context_get_state(context) == PA_CONTEXT_READY)
-+    release(pa_context_get_sink_input_info_list(context, input_info, NULL));
++  loop = pa_glib_mainloop_new(NULL);
++  g_signal_connect(panel, "map", G_CALLBACK(mapped), NULL);
++  g_signal_connect(panel, "unmap", G_CALLBACK(unmapped), NULL);
++}
++
++static void removed ( GtkWidget *row, Volume *v )
++{
++  volumes = g_list_remove(volumes, v);
++  g_clear_handle_id(&v->settle, g_source_remove);
++  g_hash_table_unref(v->inputs);
++  g_free(v->player);
++  g_free(v);
 +}
 +
 +static gboolean settled ( gpointer data )
 +{
-+  settle = 0;
-+  render();
++  Volume *v = data;
++  v->settle = 0;
++  render(v);
 +  return G_SOURCE_REMOVE;
 +}
 +
-+static void set_volume ( GtkRange *range, gpointer data )
++static void set_volume ( GtkRange *range, Volume *v )
 +{
 +  GHashTableIter iter;
 +  gpointer key, value;
-+  if(updating || !context || pa_context_get_state(context) != PA_CONTEXT_READY)
++  if(v->updating || !context || pa_context_get_state(context) != PA_CONTEXT_READY)
 +    return;
 +  gint pct = (gint)(gtk_range_get_value(range) + 0.5);
 +  g_autofree gchar *text = g_strdup_printf("%d%%", pct);
-+  gtk_label_set_text(GTK_LABEL(percent), text);
-+  g_hash_table_iter_init(&iter, inputs);
++  gtk_label_set_text(GTK_LABEL(v->percent), text);
++  g_hash_table_iter_init(&iter, v->inputs);
 +  while(g_hash_table_iter_next(&iter, &key, &value))
 +  {
-+    pa_cvolume v = *(pa_cvolume *)value;
++    pa_cvolume volume = *(pa_cvolume *)value;
 +    pa_volume_t level = PA_VOLUME_NORM * pct / 100;
-+    if(pa_cvolume_max(&v))
-+      pa_cvolume_scale(&v, level);
++    if(pa_cvolume_max(&volume))
++      pa_cvolume_scale(&volume, level);
 +    else
-+      pa_cvolume_set(&v, v.channels, level);
-+    release(pa_context_set_sink_input_volume(context, GPOINTER_TO_UINT(key), &v, NULL, NULL));
++      pa_cvolume_set(&volume, volume.channels, level);
++    release(pa_context_set_sink_input_volume(context, GPOINTER_TO_UINT(key), &volume, NULL, NULL));
 +  }
 +  /* Do not move the thumb backwards on intermediate server echoes during drag. */
-+  g_clear_handle_id(&settle, g_source_remove);
-+  settle = g_timeout_add(150, settled, NULL);
++  g_clear_handle_id(&v->settle, g_source_remove);
++  v->settle = g_timeout_add(150, settled, v);
 +}
 +
-+GtkWidget *player_volume_new ( void )
++static gboolean scroll_list ( GtkWidget *slider, GdkEventScroll *event )
++{
++  GtkWidget *scroll = gtk_widget_get_ancestor(slider, GTK_TYPE_SCROLLED_WINDOW);
++  if(scroll)
++    gtk_widget_event(scroll, (GdkEvent *)event);
++  return TRUE;
++}
++
++GtkWidget *player_volume_new ( const gchar *name )
 +{
 +  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-+  loop = pa_glib_mainloop_new(NULL);
-+  inputs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
-+  slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
-+  gtk_scale_set_draw_value(GTK_SCALE(slider), FALSE);
-+  gtk_widget_set_size_request(slider, 120, -1);
-+  label = gtk_label_new(NULL);
++  Volume *v = g_new0(Volume, 1);
++  v->player = g_strdup(name);
++  v->inputs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
++  volumes = g_list_prepend(volumes, v);
++  v->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
++  gtk_scale_set_draw_value(GTK_SCALE(v->slider), FALSE);
++  gtk_widget_set_size_request(v->slider, 120, -1);
++  GtkWidget *label = gtk_label_new(name);
 +  gtk_widget_set_name(label, "player_name");
 +  gtk_label_set_max_width_chars(GTK_LABEL(label), 13);
-+  percent = gtk_label_new(NULL);
-+  gtk_label_set_width_chars(GTK_LABEL(percent), 5);
++  v->percent = gtk_label_new(NULL);
++  gtk_label_set_width_chars(GTK_LABEL(v->percent), 5);
 +  gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
-+  gtk_box_pack_start(GTK_BOX(row), slider, TRUE, TRUE, 0);
-+  gtk_box_pack_start(GTK_BOX(row), percent, FALSE, FALSE, 0);
-+  g_signal_connect(slider, "value-changed", G_CALLBACK(set_volume), NULL);
-+  g_signal_connect(row, "map", G_CALLBACK(mapped), NULL);
-+  g_signal_connect(row, "unmap", G_CALLBACK(unmapped), NULL);
++  gtk_box_pack_start(GTK_BOX(row), v->slider, TRUE, TRUE, 0);
++  gtk_box_pack_start(GTK_BOX(row), v->percent, FALSE, FALSE, 0);
++  g_autofree gchar *description = g_strdup_printf("%s volume", name);
++  atk_object_set_name(gtk_widget_get_accessible(v->slider), description);
++  g_signal_connect(v->slider, "value-changed", G_CALLBACK(set_volume), v);
++  g_signal_connect(v->slider, "scroll-event", G_CALLBACK(scroll_list), NULL);
++  g_signal_connect(row, "destroy", G_CALLBACK(removed), v);
++  render(v);
++  if(context && pa_context_get_state(context) == PA_CONTEXT_READY)
++    release(pa_context_get_sink_input_info_list(context, input_info, NULL));
 +  return row;
 +}
 --- /dev/null
@@ -830,8 +953,8 @@
 +#pragma once
 +#include <gtk/gtk.h>
 +
-+GtkWidget *player_volume_new ( void );
-+void player_volume_target ( const gchar *name );
++void player_volume_bind ( GtkWidget *panel );
++GtkWidget *player_volume_new ( const gchar *name );
 --- a/src/gui/tray.c
 +++ b/src/gui/tray.c
 @@ -5,6 +5,7 @@
