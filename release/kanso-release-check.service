@@ -1,0 +1,9 @@
+[Unit]
+Description=Review Arch metadata for the Kanso build checkout
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 "@ROOT@/scripts/ai-audit.py"
+Nice=15
+NoNewPrivileges=yes
+TimeoutStartSec=15min

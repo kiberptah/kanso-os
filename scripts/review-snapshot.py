@@ -56,16 +56,28 @@ def review(directory, urls):
         available.update(names)
     installed = dict(line.split() for line in run(*pacman, "-Q").splitlines())
     plan = run(*pacman, "-Sup", "--noconfirm", "--print-format", "%r %n %v %s")
+    targets = []
     total = 0
     for line in plan.splitlines():
         repo, name, version, size = line.split()
+        targets.append(dict(repo=repo, name=name, old=installed.get(name), version=version))
         total += int(size)
         print(f"{repo}/{name} {installed.get(name, '(new)')} -> {version}")
     print(f"{len(plan.splitlines())} targets, {total / 2**20:.1f} MiB to download")
     print("Installed packages absent from the candidate repositories:")
-    for name in sorted(installed.keys() - available):
+    missing = sorted(installed.keys() - available)
+    for name in missing:
         print(name, installed[name])
     print("Metadata preview only. Package integrity, security and VM checks remain required.")
+
+
+    return dict(installed=installed, missing=missing, targets=targets, download_bytes=total)
+
+
+def settings_from(root):
+    return {key: value.strip('"') for key, value in (
+        line.split("=", 1) for line in (root / "snapshot.env").read_text().splitlines()
+        if line and not line.startswith("#"))}
 
 
 def main():
@@ -74,9 +86,7 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error("run as an unprivileged user")
-    settings = dict(line.split("=", 1) for line in (ROOT / "snapshot.env").read_text().splitlines()
-                    if line and not line.startswith("#"))
-    settings = {key: value.strip('"') for key, value in settings.items()}
+    settings = settings_from(ROOT)
     print(f"Project pin {settings['SNAPSHOT_DATE']}, candidate {args.date}, published [kanso]")
     with tempfile.TemporaryDirectory(prefix="kanso-review-") as directory:
         review(Path(directory), servers(settings, args.date))

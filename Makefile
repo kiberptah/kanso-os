@@ -65,7 +65,7 @@ test-chroot: ## Stage 0 exit gate: verify ALA-pinned clean-chroot package build 
 repo: ## Build pinned local packages into build/repo/[kanso-local] and build/repo-public/[kanso]
 	bash scripts/build-repo.sh
 
-publish-repo: ## Stage & validate GitHub Pages [kanso] repo (dry-run; pass PUSH=1 to push gh-pages)
+publish-repo: ## Validate GitHub Pages staging only (use release-publish to promote)
 	bash scripts/publish-repo.sh $(if $(filter 1,$(PUSH)),--push,--dry-run)
 
 iso: ## Build bootable UEFI-only Kanso OS ISO into out/ (Stage 3+)
@@ -74,3 +74,29 @@ iso: ## Build bootable UEFI-only Kanso OS ISO into out/ (Stage 3+)
 
 clean: ## Remove local build/work/out artifacts
 	rm -rf build work out
+
+.PHONY: release-setup release-check release-plan release-build release-test release-publish release release-clean
+
+release-setup: ## Install builder tools, check KVM and enable the metadata-only user timer
+	bash scripts/release-setup.sh
+
+release-check: ## Audit News, advisories and a Pacman simulation (optional DATE=YYYY/MM/DD)
+	$(PYTHON) scripts/ai-audit.py $(if $(DATE),"$(DATE)")
+
+release-plan: ## Rehearse a snapshot bump and lint in a temporary checkout
+	$(PYTHON) scripts/cut-release.py plan $(if $(DATE),"$(DATE)")
+
+release-build: ## Build candidate packages, ISO and previous-release baseline
+	$(PYTHON) scripts/cut-release.py build $(if $(DATE),"$(DATE)")
+
+release-test: ## Boot and verify a built candidate in disposable UEFI VMs
+	$(PYTHON) scripts/cut-release.py test $(if $(DATE),"$(DATE)")
+
+release: ## Manually build and test a release without publishing or updating this computer
+	$(PYTHON) scripts/cut-release.py release $(if $(DATE),"$(DATE)")
+
+release-publish: ## Publish the tested DATE=YYYY/MM/DD after reviewing the audit and logs
+	$(PYTHON) scripts/cut-release.py publish "$(DATE)"
+
+release-clean: ## Remove only regenerable metadata review reports
+	$(PYTHON) -c 'from pathlib import Path; [Path("build/release-review", name).unlink(missing_ok=True) for name in ("audit.json", "notes.md")]'

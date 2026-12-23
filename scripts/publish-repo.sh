@@ -3,28 +3,26 @@ set -euo pipefail
 
 # Kanso OS — Stage & publish target-only [kanso] Pacman repository to GitHub Pages (gh-pages branch).
 # Default mode is --dry-run (stages & validates build/gh-pages/ without pushing).
-# Pass --push to commit and push the gh-pages branch to origin.
+# Publication is gated by cut-release.py.
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../snapshot.env
 source "${REPO_ROOT}/snapshot.env"
 
-PUSH=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run)
-            PUSH=0
+            :
             shift
             ;;
         --push)
-            PUSH=1
-            shift
+            echo "Use make release-publish with a tested candidate." >&2
+            exit 2
             ;;
         -h|--help)
             cat <<'EOF' >&2
-Usage: publish-repo.sh [--dry-run | --push]
+Usage: publish-repo.sh [--dry-run]
   --dry-run  Stage and validate build/gh-pages/repo/x86_64/ without pushing (default)
-  --push     Commit staged repo to orphan/updated gh-pages branch and push to origin
 EOF
             exit 0
             ;;
@@ -93,22 +91,4 @@ EOF
 
 echo "[PASS] Staged [${KANSO_REPO_NAME}] GitHub Pages repo at ${STAGE_REPO} (${#PKGS[@]} package archive(s))."
 
-if [[ "${PUSH}" -eq 0 ]]; then
-    echo "[INFO] Dry-run complete. Re-run with '--push' to publish gh-pages to ${GITHUB_REPO_URL}."
-    exit 0
-fi
-
-TMP_GIT="$(mktemp -d "${TMPDIR:-/tmp}/kanso-gh-pages.XXXXXX")"
-cleanup() {
-    rm -rf "${TMP_GIT}"
-}
-trap cleanup EXIT
-
-cp -a "${STAGE_ROOT}/." "${TMP_GIT}/"
-git -C "${TMP_GIT}" init -b gh-pages >/dev/null
-git -C "${TMP_GIT}" add -A
-git -C "${TMP_GIT}" commit -m "repo: publish [${KANSO_REPO_NAME}] for ${KANSO_VERSION} (ALA ${SNAPSHOT_DATE})" >/dev/null
-git -C "${TMP_GIT}" remote add origin "$(git -C "${REPO_ROOT}" remote get-url origin)"
-git -C "${TMP_GIT}" push --force origin gh-pages
-
-echo "[PASS] Published [${KANSO_REPO_NAME}] to gh-pages (${KANSO_REPO_URL})."
+echo "[INFO] Dry-run complete. Use make release-publish after VM verification."

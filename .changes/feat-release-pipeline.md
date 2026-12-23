@@ -1,0 +1,1 @@
+- Add daily metadata audits, manual release builds, UEFI guest checks and publication tied to verified artifacts.
