@@ -271,23 +271,28 @@ sidepane handling, `Ctrl+M` menubar interaction, and reduced motion.
 
 ## Select by Pattern
 
-Present **Edit → Select by Pattern...** (`Ctrl+S`) in Thunar's Kanso modal card
-over a dimmed parent window. Plain text matches anywhere in a filename; `*`
-matches any characters, `?` matches one character, and commas combine multiple
-patterns (e.g. `*.png, *.txt`). Scan the open folder to show broad **Quick pick**
-chips (**Folders**, **Images**, **Videos**, **Audio**, **Documents**, **Text**,
-**Archives**) with live item counts only for categories present in that folder.
-Include four clickable **Pattern examples** (`draft`, `report_*.pdf`,
-`IMG_????.png`, `*.png, *.txt`) and tuck **Case sensitive**, **Match
-diacritics**, **Use regular expression**, and **Add to current selection** (when
-items are already selected) inside a collapsed **Options** disclosure with
-extruded checkboxes. Update the live match count and **Select N** primary button
-on every edit, disabling **Select** on zero matches or invalid regex syntax.
+Present **Edit → Select by Pattern...** (`Ctrl+S`) in a fixed-size Kanso modal
+card over a dimmed parent window whose width and height never change across
+category picks, long patterns, option toggles, error messages or selection
+states. Plain text matches anywhere in a filename; `*` matches any characters,
+`?` matches one character, and commas combine multiple patterns (e.g.
+`*.png, *.txt`). Always show all seven static **Quick pick** chips (**Folders**,
+**Images**, **Videos**, **Audio**, **Documents**, **Text**, **Archives**) with
+live item counts for the current folder; clicking any file category inserts and
+toggles that category's complete static extension list rather than filtering to
+extensions currently present in the folder. Include four clickable **Pattern
+examples** (`draft`, `report_*.pdf`, `IMG_????.png`, `*.png, *.txt`) and a
+fixed 2×2 **Options** grid (**Case sensitive**, **Match diacritics**, **Use
+regular expression**, and **Add to current selection**, kept in place and
+disabled when nothing is selected) with extruded checkboxes. Update the
+ellipsized live match count and fixed-width **Select N** primary button on
+every edit, disabling **Select** on zero matches or invalid regex syntax.
 
 Run `scripts/tests/test-thunar-select-by-pattern.py [path-to-thunar]` in an
-isolated session to verify quick picks, pattern examples, comma patterns,
-options disclosure (case sensitivity and regex validation), live counts, and
-actual view selection.
+isolated session to verify static quick picks, full extension lists, geometry
+invariance (no dialog resize), pattern examples, comma patterns, options
+(case sensitivity, regex validation, and disabled/enabled add-to-selection),
+live counts, and actual view selection.
 
 ## File operations
 

@@ -86,54 +86,103 @@ def main():
         win = wait(title, lambda: find(desktop, title, atspi.Role.FRAME))
         time.sleep(0.3)
 
-        # 1. Open Select by Pattern (Ctrl+S), verify Quick Pick chips and disabled initial Select.
+        # 1. Open Select by Pattern (Ctrl+S), verify all 7 static Quick Pick chips and fixed geometry.
         press("KEY_LEFTCTRL", "KEY_S")
         dlg = wait("Select by Pattern dialog", lambda: find(desktop, "Select by Pattern", atspi.Role.DIALOG))
         select_btn = wait("Initial Select button", lambda: find_showing(dlg, atspi, "Select", atspi.Role.PUSH_BUTTON))
         assert not select_btn.get_state_set().contains(atspi.StateType.SENSITIVE), "Select should start disabled"
 
-        for chip_name in ("Folders", "Images", "Videos", "Documents", "Text"):
+        time.sleep(0.15)
+        base_ext = dlg.get_extents(atspi.CoordType.SCREEN)
+        base_size = (base_ext.width, base_ext.height)
+        assert base_size[0] >= 460 and base_size[1] >= 300, f"Unexpected dialog size {base_size}"
+
+        def assert_same_size(stage: str) -> None:
+            time.sleep(0.08)
+            ext = dlg.get_extents(atspi.CoordType.SCREEN)
+            got = (ext.width, ext.height)
+            assert got == base_size, f"Dialog resized at '{stage}': {base_size} -> {got}"
+
+        for chip_name in ("Folders", "Images", "Videos", "Audio", "Documents", "Text", "Archives"):
             assert wait(
                 f"{chip_name} quick pick chip",
                 lambda n=chip_name: find_showing(dlg, atspi, n, atspi.Role.PUSH_BUTTON),
             ) is not None
-        assert find_showing(dlg, atspi, "Audio", atspi.Role.PUSH_BUTTON) is None, "Absent categories should stay hidden"
 
-        # 2. Click Images chip -> fills *.png, *.jpg -> 3 items match -> Select 3 enabled.
+        add_chk_initial = wait(
+            "Add to current selection initially disabled",
+            lambda: find_showing(dlg, atspi, "Add to current selection", atspi.Role.CHECK_BOX),
+        )
+        assert not add_chk_initial.get_state_set().contains(atspi.StateType.SENSITIVE), (
+            "Add to current selection should be disabled when nothing is selected"
+        )
+
+        entry = wait("Pattern entry", lambda: find_showing(dlg, atspi, "Pattern", atspi.Role.TEXT))
+
+        # 2. Click Images chip -> inserts FULL static image extension list -> 3 items match -> zero resize.
         img_chip = find_showing(dlg, atspi, "Images", atspi.Role.PUSH_BUTTON)
         left_click(dlg, img_chip)
         wait("3 items match status", lambda: find_showing(dlg, atspi, "3 items match", atspi.Role.LABEL) is not None)
+        img_text = atspi.Text.get_text(entry, 0, -1)
+        for token in ("*.png", "*.jpg", "*.webp", "*.gif", "*.svg", "*.avif"):
+            assert token in img_text, f"Images chip missing full extension {token}: {img_text!r}"
         sel3 = wait("Select 3 button", lambda: find_showing(dlg, atspi, "Select 3", atspi.Role.PUSH_BUTTON))
         assert sel3.get_state_set().contains(atspi.StateType.SENSITIVE)
+        assert_same_size("Images chip")
 
-        # 3. Combine with Videos chip -> 4 items match -> Select 4.
+        # 3. Combine with Videos chip -> inserts full video extensions -> 4 items match -> zero resize.
         vid_chip = find_showing(dlg, atspi, "Videos", atspi.Role.PUSH_BUTTON)
         left_click(dlg, vid_chip)
         wait("4 items match status", lambda: find_showing(dlg, atspi, "4 items match", atspi.Role.LABEL) is not None)
+        vid_text = atspi.Text.get_text(entry, 0, -1)
+        for token in ("*.mp4", "*.mkv", "*.webm", "*.mov"):
+            assert token in vid_text, f"Videos chip missing full extension {token}: {vid_text!r}"
+        assert_same_size("Images + Videos chips")
 
-        # 4. Click Folders chip -> selects 2 folders.
+        # 4. Click Audio (0 items in folder) -> still clickable, inserts full audio list -> zero resize.
+        aud_chip = find_showing(dlg, atspi, "Audio", atspi.Role.PUSH_BUTTON)
+        left_click(dlg, aud_chip)
+        aud_text = wait(
+            "Audio extensions inserted",
+            lambda: next((t for t in (atspi.Text.get_text(entry, 0, -1),) if "*.mp3" in t), None),
+        )
+        for token in ("*.mp3", "*.flac", "*.wav", "*.ogg"):
+            assert token in aud_text, f"Audio chip missing full extension {token}: {aud_text!r}"
+        assert_same_size("Images + Videos + Audio chips")
+
+        # 5. Click Folders chip -> selects 2 folders -> zero resize.
         folders_chip = find_showing(dlg, atspi, "Folders", atspi.Role.PUSH_BUTTON)
         left_click(dlg, folders_chip)
         wait("2 items match (Folders)", lambda: find_showing(dlg, atspi, "2 items match", atspi.Role.LABEL) is not None)
+        assert_same_size("Folders chip")
 
-        # 5. Click report_*.pdf example -> 2 items match -> expand Options -> toggle regex & check invalid regex handling.
+        # 6. Click Archives chip (0 items in folder) -> inserts full archive list -> No items match -> zero resize.
+        arc_chip = find_showing(dlg, atspi, "Archives", atspi.Role.PUSH_BUTTON)
+        left_click(dlg, arc_chip)
+        wait("No items match (Archives)", lambda: find_showing(dlg, atspi, "No items match", atspi.Role.LABEL) is not None)
+        arc_text = atspi.Text.get_text(entry, 0, -1)
+        for token in ("*.zip", "*.tar", "*.7z", "*.rar"):
+            assert token in arc_text, f"Archives chip missing full extension {token}: {arc_text!r}"
+        assert_same_size("Archives chip (0 matches)")
+
+        # 7. Click report_*.pdf example -> 2 items match -> toggle regex & check invalid regex handling -> zero resize.
         ex_btn = wait("report_*.pdf example", lambda: find_showing(dlg, atspi, "report_*.pdf", atspi.Role.PUSH_BUTTON))
         left_click(dlg, ex_btn)
         wait("2 items match (report_*.pdf)", lambda: find_showing(dlg, atspi, "2 items match", atspi.Role.LABEL) is not None)
+        assert_same_size("report_*.pdf example")
 
-        opts_btn = wait("Options disclosure", lambda: find_showing(dlg, atspi, "▸ Options", atspi.Role.PUSH_BUTTON))
-        left_click(dlg, opts_btn)
         regex_chk = wait("Use regular expression", lambda: find_showing(dlg, atspi, "Use regular expression", atspi.Role.CHECK_BOX))
         left_click(dlg, regex_chk)
-        entry = wait("Pattern entry", lambda: find_showing(dlg, atspi, "Pattern", atspi.Role.TEXT))
         entry.set_text_contents("[invalid")
         wait("Invalid regex error", lambda: find_showing(dlg, atspi, "Invalid regular expression", atspi.Role.LABEL) is not None)
         sel_disabled = wait("Disabled Select on invalid regex", lambda: find_showing(dlg, atspi, "Select", atspi.Role.PUSH_BUTTON))
         assert not sel_disabled.get_state_set().contains(atspi.StateType.SENSITIVE)
+        assert_same_size("Invalid regex error")
 
-        # Valid regex matches IMG_0421.png and IMG_0422.png -> click Select 2 and verify selection in statusbar.
+        # Valid regex matches IMG_0421.png and IMG_0422.png -> click Select 2 and verify selection.
         entry.set_text_contents(r"^IMG_\d{4}\.png$")
         wait("2 items match (regex)", lambda: find_showing(dlg, atspi, "2 items match", atspi.Role.LABEL) is not None)
+        assert_same_size("Valid regex")
         sel2 = wait("Select 2 button", lambda: find_showing(dlg, atspi, "Select 2", atspi.Role.PUSH_BUTTON))
         left_click(dlg, sel2)
         wait("Dialog closed", lambda: find(desktop, "Select by Pattern", atspi.Role.DIALOG) is None)
@@ -152,15 +201,17 @@ def main():
             "vacation.jpg should not be selected by ^IMG_\\d{4}\\.png$"
         )
 
-        # 6. Reopen with active selection -> Add to current selection checkbox is available; Escape cancels cleanly.
+        # 8. Reopen with active selection -> Add to current selection is enabled and dialog keeps exact same size.
         press("KEY_LEFTCTRL", "KEY_S")
         dlg = wait("Dialog reopened", lambda: find(desktop, "Select by Pattern", atspi.Role.DIALOG))
-        opts_btn = wait("Options disclosure again", lambda: find_showing(dlg, atspi, "▸ Options", atspi.Role.PUSH_BUTTON))
-        left_click(dlg, opts_btn)
-        wait(
-            "Add to current selection shown",
-            lambda: find_showing(dlg, atspi, "Add to current selection", atspi.Role.CHECK_BOX) is not None,
+        add_chk = wait(
+            "Add to current selection enabled",
+            lambda: find_showing(dlg, atspi, "Add to current selection", atspi.Role.CHECK_BOX),
         )
+        assert add_chk.get_state_set().contains(atspi.StateType.SENSITIVE), (
+            "Add to current selection should be enabled when items are selected"
+        )
+        assert_same_size("Reopened with active selection")
         press("KEY_ESC")
         wait("Dialog closed on Escape", lambda: find(desktop, "Select by Pattern", atspi.Role.DIALOG) is None)
 

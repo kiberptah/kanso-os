@@ -108,8 +108,35 @@ Use logical pixels. Start with **4 / 8 / 12 / 16 / 24 / 28 / 32**. Use
 `GAP` (12) between an icon and label or sibling settings, 16–20 inside groups,
 `SECTION` (24) between general sections and about 32 at a page edge.
 Wrap or stack before clipping controls. Keep the main reading direction
-free of horizontal scrolling at larger text sizes. Keep targets stable when
-text, focus or control state changes.
+free of horizontal scrolling at larger text sizes. Follow
+[stable layout and zero state-driven resizing](#stable-layout-and-zero-state-driven-resizing)
+so targets and containers stay fixed when text, focus, category or control state changes.
+
+### Stable layout and zero state-driven resizing
+
+Never resize a dialog, menu, popover, panel or neighboring control when the
+user switches categories, toggles options, changes selection, hovers, focuses
+or triggers live count or status updates.
+
+- **Lock container geometry:** Give modal cards, dialogs, popovers and panels
+  a fixed width (and stable height across state switches) so long entry text,
+  changing match counts, status messages or error strings never grow or shrink
+  the window. Ellipsize dynamic status labels, scroll long text inside entries
+  instead of widening them, and reserve fixed minimum widths for dynamic action
+  buttons (such as `Select` vs `Select 14` or `Apply` vs `Applying…`).
+- **Keep controls and presets static in place:** Show the full preset or
+  category set rather than dynamically hiding absent items and reflowing the
+  grid. Keep conditional options (such as **Add to current selection** or
+  unavailable quick-bar actions) in their slot as disabled controls instead of
+  adding or removing rows between states.
+- **Keep typography and box metrics constant across states:** Never change
+  `font-weight`, `font-size`, padding, margins or border width on hover,
+  active, selected or focus states. Express state through color, surface fill
+  and border tint only.
+- **Verify invariance in tests:** Graphical tests for dialogs, menus and
+  category switchers should assert that container width and height remain
+  unchanged across category switches, long inputs, error states and option
+  toggles.
 
 Use **Quiet** for settings. Follow Sound's hierarchy. Group the current device,
 mute, level and value together, then show the unframed device list. Put

@@ -1,6 +1,6 @@
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
-@@ -2847,124 +2847,1152 @@
+@@ -2847,124 +2847,1125 @@
  
  
  
@@ -39,8 +39,6 @@
 +  GtkWidget             *entry;
 +  GtkWidget             *status_label;
 +  GtkWidget             *select_button;
-+  GtkWidget             *options_button;
-+  GtkWidget             *options_revealer;
 +  GtkWidget             *case_sensitive_button;
 +  GtkWidget             *match_diacritics_button;
 +  GtkWidget             *regex_button;
@@ -80,40 +78,59 @@
 +
 +
 +
-+static KansoPatternCategory
-+kanso_pattern_classify_file (ThunarFile  *file,
-+                             gchar      **out_ext)
++static const gchar *const *
++kanso_pattern_category_exts (KansoPatternCategory cat)
 +{
 +  static const gchar *const img_exts[] = {
-+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff",
-+    "svg", "avif", "jxl", "heic", "heif", "ico", "qoi", NULL
++    "png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "avif",
++    "heic", "heif", "tif", "tiff", "ico", "jxl", NULL
 +  };
 +  static const gchar *const vid_exts[] = {
-+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "wmv", "ogv", "ts", NULL
++    "mp4", "mkv", "webm", "mov", "avi", "m4v", "wmv", "flv", "ogv", "m2ts", NULL
 +  };
 +  static const gchar *const aud_exts[] = {
-+    "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma", NULL
++    "mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", NULL
 +  };
 +  static const gchar *const doc_exts[] = {
-+    "pdf", "doc", "docx", "odt", "ods", "odp", "xls", "xlsx",
-+    "ppt", "pptx", "epub", "rtf", NULL
++    "pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
++    "epub", "rtf", NULL
 +  };
 +  static const gchar *const txt_exts[] = {
 +    "txt", "md", "log", "json", "yaml", "yml", "toml", "xml",
-+    "csv", "ini", "conf", "sh", "py", "rs", "c", "h", "cpp",
-+    "js", "ts", "css", "html", NULL
++    "csv", "ini", "conf", "html", "css", "js", "ts", "py", "sh",
++    "rs", "c", "h", "cpp", NULL
 +  };
 +  static const gchar *const arc_exts[] = {
-+    "zip", "tar", "gz", "bz2", "xz", "zst", "7z", "rar", "tgz", NULL
++    "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", NULL
 +  };
 +
++  switch (cat)
++    {
++    case KANSO_PATTERN_CAT_IMAGES:
++      return img_exts;
++    case KANSO_PATTERN_CAT_VIDEOS:
++      return vid_exts;
++    case KANSO_PATTERN_CAT_AUDIO:
++      return aud_exts;
++    case KANSO_PATTERN_CAT_DOCUMENTS:
++      return doc_exts;
++    case KANSO_PATTERN_CAT_TEXT:
++      return txt_exts;
++    case KANSO_PATTERN_CAT_ARCHIVES:
++      return arc_exts;
++    default:
++      return NULL;
++    }
++}
++
++
++
++static KansoPatternCategory
++kanso_pattern_classify_file (ThunarFile *file)
++{
 +  const gchar *name;
 +  const gchar *dot;
 +  const gchar *ext = NULL;
-+  const gchar *mime;
-+
-+  if (out_ext != NULL)
-+    *out_ext = NULL;
 +
 +  if (thunar_file_is_directory (file))
 +    return KANSO_PATTERN_CAT_FOLDERS;
@@ -123,33 +140,11 @@
 +  if (dot != NULL && dot != name && dot[1] != '\0')
 +    ext = dot + 1;
 +
-+  if (ext != NULL && out_ext != NULL)
-+    *out_ext = g_ascii_strdown (ext, -1);
-+
-+  if (kanso_pattern_ext_in_list (ext, img_exts))
-+    return KANSO_PATTERN_CAT_IMAGES;
-+  if (kanso_pattern_ext_in_list (ext, vid_exts))
-+    return KANSO_PATTERN_CAT_VIDEOS;
-+  if (kanso_pattern_ext_in_list (ext, aud_exts))
-+    return KANSO_PATTERN_CAT_AUDIO;
-+  if (kanso_pattern_ext_in_list (ext, doc_exts))
-+    return KANSO_PATTERN_CAT_DOCUMENTS;
-+  if (kanso_pattern_ext_in_list (ext, arc_exts))
-+    return KANSO_PATTERN_CAT_ARCHIVES;
-+  if (kanso_pattern_ext_in_list (ext, txt_exts))
-+    return KANSO_PATTERN_CAT_TEXT;
-+
-+  mime = thunar_file_get_content_type (file);
-+  if (mime != NULL)
++  for (guint cat = KANSO_PATTERN_CAT_IMAGES; cat < KANSO_PATTERN_CAT_COUNT; cat++)
 +    {
-+      if (g_str_has_prefix (mime, "image/"))
-+        return KANSO_PATTERN_CAT_IMAGES;
-+      if (g_str_has_prefix (mime, "video/"))
-+        return KANSO_PATTERN_CAT_VIDEOS;
-+      if (g_str_has_prefix (mime, "audio/"))
-+        return KANSO_PATTERN_CAT_AUDIO;
-+      if (g_str_has_prefix (mime, "text/"))
-+        return KANSO_PATTERN_CAT_TEXT;
++      const gchar *const *exts = kanso_pattern_category_exts ((KansoPatternCategory) cat);
++      if (exts != NULL && kanso_pattern_ext_in_list (ext, exts))
++        return (KansoPatternCategory) cat;
 +    }
 +
 +  return KANSO_PATTERN_CAT_COUNT;
@@ -166,38 +161,15 @@
 +  KansoSelectPatternData *data = user_data;
 +  ThunarFile             *file = NULL;
 +  KansoPatternCategory    cat;
-+  gchar                  *ext = NULL;
 +
 +  gtk_tree_model_get (model, iter, THUNAR_COLUMN_FILE, &file, -1);
 +  if (file == NULL)
 +    return FALSE;
 +
-+  cat = kanso_pattern_classify_file (file, &ext);
++  cat = kanso_pattern_classify_file (file);
 +  if (cat < KANSO_PATTERN_CAT_COUNT)
-+    {
-+      KansoPatternQuickChip *chip = &data->chips[cat];
-+      chip->count++;
-+      if (cat != KANSO_PATTERN_CAT_FOLDERS && ext != NULL && ext[0] != '\0')
-+        {
-+          gchar    *glob = g_strdup_printf ("*.%s", ext);
-+          gboolean  seen = FALSE;
++    data->chips[cat].count++;
 +
-+          for (guint i = 0; i < chip->extensions->len; i++)
-+            {
-+              if (g_strcmp0 (g_ptr_array_index (chip->extensions, i), glob) == 0)
-+                {
-+                  seen = TRUE;
-+                  break;
-+                }
-+            }
-+          if (!seen)
-+            g_ptr_array_add (chip->extensions, glob);
-+          else
-+            g_free (glob);
-+        }
-+    }
-+
-+  g_free (ext);
 +  g_object_unref (file);
 +  return FALSE;
 +}
@@ -471,7 +443,7 @@
 +    }
 +  else if (!has_input)
 +    {
-+      gtk_label_set_text (GTK_LABEL (data->status_label), _("Type a pattern or pick an example"));
++      gtk_label_set_text (GTK_LABEL (data->status_label), _("Type a pattern or pick a filter"));
 +      gtk_button_set_label (GTK_BUTTON (data->select_button), C_ ("Select by Pattern dialog: buttons", "_Select"));
 +      gtk_widget_set_sensitive (data->select_button, FALSE);
 +    }
@@ -606,18 +578,6 @@
 +
 +
 +static void
-+kanso_pattern_options_disclosure_toggled (GtkButton              *button,
-+                                          KansoSelectPatternData *data)
-+{
-+  gboolean revealed = !gtk_revealer_get_reveal_child (GTK_REVEALER (data->options_revealer));
-+
-+  gtk_revealer_set_reveal_child (GTK_REVEALER (data->options_revealer), revealed);
-+  gtk_button_set_label (button, revealed ? _("▾ Options") : _("▸ Options"));
-+}
-+
-+
-+
-+static void
 +kanso_pattern_chip_clicked (GtkButton              *button,
 +                            KansoSelectPatternData *data)
 +{
@@ -700,7 +660,7 @@
 +    data->updating_entry = TRUE;
 +    gtk_entry_set_text (GTK_ENTRY (data->entry), joined->str);
 +    data->updating_entry = FALSE;
-+    gtk_editable_set_position (GTK_EDITABLE (data->entry), -1);
++    gtk_editable_set_position (GTK_EDITABLE (data->entry), 0);
 +
 +    g_string_free (joined, TRUE);
 +    g_ptr_array_unref (next);
@@ -779,14 +739,14 @@
 +  GtkWidget             *chips_flow;
 +  GtkWidget             *ex_label;
 +  GtkWidget             *ex_grid;
-+  GtkWidget             *opts_box;
++  GtkWidget             *opts_label;
++  GtkWidget             *opts_grid;
 +  GtkWidget             *footer;
 +  GtkWidget             *actions_box;
 +  GtkWidget             *cancel_button;
 +  GtkCssProvider        *provider;
 +  gchar                 *theme = NULL;
 +  gchar                 *path = NULL;
-+  gboolean               has_quick_chips = FALSE;
 +  gboolean               has_selection = FALSE;
 +  gint                   response;
  
@@ -796,8 +756,23 @@
 +  data.standard_view = standard_view;
 +  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
 +    {
++      const gchar *const *exts = kanso_pattern_category_exts ((KansoPatternCategory) i);
++
 +      data.chips[i].category = (KansoPatternCategory) i;
 +      data.chips[i].extensions = g_ptr_array_new_with_free_func (g_free);
++      if (exts != NULL)
++        {
++          GString *joined = g_string_new (NULL);
++          for (guint j = 0; exts[j] != NULL; j++)
++            {
++              gchar *glob = g_strdup_printf ("*.%s", exts[j]);
++              if (j > 0)
++                g_string_append (joined, ", ");
++              g_string_append (joined, glob);
++              g_ptr_array_add (data.chips[i].extensions, glob);
++            }
++          data.chips[i].pattern = g_string_free (joined, FALSE);
++        }
 +    }
 +
 +  gtk_tree_model_foreach (GTK_TREE_MODEL (standard_view->model), kanso_pattern_scan_foreach, &data);
@@ -931,7 +906,8 @@
 +  gtk_style_context_add_class (gtk_widget_get_style_context (card), "acrylic");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (card), "kanso-pattern-card");
 +  gtk_box_set_spacing (GTK_BOX (card), 12);
-+  gtk_widget_set_size_request (card, 420, -1);
++  gtk_window_set_default_size (GTK_WINDOW (data.dialog), 500, -1);
++  gtk_widget_set_size_request (card, 500, -1);
 +
 +  heading = gtk_label_new (C_ ("Select by Pattern dialog: title", "Select by Pattern"));
 +  gtk_label_set_xalign (GTK_LABEL (heading), 0.0f);
@@ -942,6 +918,9 @@
 +  data.entry = gtk_entry_new ();
 +  kanso_pattern_apply_style (data.entry, provider, "ku-entry");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.entry), "kanso-body");
++  gtk_entry_set_width_chars (GTK_ENTRY (data.entry), 1);
++  gtk_entry_set_max_width_chars (GTK_ENTRY (data.entry), 1);
++  gtk_widget_set_hexpand (data.entry, TRUE);
 +  gtk_entry_set_placeholder_text (GTK_ENTRY (data.entry), _("Type a name, .ext, or pattern..."));
 +  gtk_entry_set_icon_activatable (GTK_ENTRY (data.entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
 +  atk_object_set_name (gtk_widget_get_accessible (data.entry), _("Pattern"));
@@ -953,18 +932,20 @@
 +  hint_label = gtk_label_new (_("Plain text matches anywhere in a name. Combine with *, ?, or commas."));
 +  gtk_label_set_xalign (GTK_LABEL (hint_label), 0.0f);
 +  gtk_label_set_line_wrap (GTK_LABEL (hint_label), TRUE);
-+  gtk_label_set_max_width_chars (GTK_LABEL (hint_label), 54);
++  gtk_label_set_width_chars (GTK_LABEL (hint_label), 1);
++  gtk_label_set_max_width_chars (GTK_LABEL (hint_label), 1);
++  gtk_widget_set_hexpand (hint_label, TRUE);
 +  kanso_pattern_apply_style (hint_label, provider, "ku-muted");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (hint_label), "kanso-caption");
 +  gtk_box_pack_start (GTK_BOX (card), hint_label, FALSE, FALSE, 0);
 +
-+  /* Folder-aware broad Quick Pick chips */
++  /* Full static Quick Pick chips with live counts (never hidden or reflowed) */
 +  chips_flow = gtk_flow_box_new ();
 +  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (chips_flow), GTK_SELECTION_NONE);
 +  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (chips_flow), FALSE);
 +  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (chips_flow), 6);
 +  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (chips_flow), 6);
-+  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (chips_flow), 6);
++  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (chips_flow), 4);
 +  gtk_widget_set_halign (chips_flow, GTK_ALIGN_FILL);
 +
 +  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
@@ -976,18 +957,18 @@
 +      GtkWidget             *cnt;
 +      gchar                 *cnt_str;
 +
-+      if (chip->count == 0)
-+        continue;
-+      if (chip->category != KANSO_PATTERN_CAT_FOLDERS && chip->extensions->len == 0)
-+        continue;
-+
-+      has_quick_chips = TRUE;
 +      btn = gtk_button_new ();
 +      gtk_button_set_relief (GTK_BUTTON (btn), GTK_RELIEF_NONE);
 +      gtk_widget_set_focus_on_click (btn, FALSE);
 +      gtk_style_context_add_class (gtk_widget_get_style_context (btn), "kanso-pattern-chip");
++      if (chip->count == 0)
++        gtk_style_context_add_class (gtk_widget_get_style_context (btn), "empty");
 +      g_signal_connect (btn, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
 +      atk_object_set_name (gtk_widget_get_accessible (btn), _(cat_labels[i]));
++      gtk_widget_set_tooltip_text (btn,
++                                   chip->category == KANSO_PATTERN_CAT_FOLDERS
++                                     ? _("Select all folders in this location")
++                                     : chip->pattern);
 +      g_object_set_data (G_OBJECT (btn), "kanso-chip", chip);
 +      g_signal_connect (btn, "clicked", G_CALLBACK (kanso_pattern_chip_clicked), &data);
 +
@@ -1006,21 +987,14 @@
 +      gtk_container_add (GTK_CONTAINER (chips_flow), btn);
 +    }
 +
-+  if (has_quick_chips)
-+    {
-+      chips_section = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-+      chips_label = gtk_label_new (_("Quick pick"));
-+      gtk_label_set_xalign (GTK_LABEL (chips_label), 0.0f);
-+      kanso_pattern_apply_style (chips_label, provider, "ku-muted");
-+      gtk_style_context_add_class (gtk_widget_get_style_context (chips_label), "kanso-caption");
-+      gtk_box_pack_start (GTK_BOX (chips_section), chips_label, FALSE, FALSE, 0);
-+      gtk_box_pack_start (GTK_BOX (chips_section), chips_flow, FALSE, FALSE, 0);
-+      gtk_box_pack_start (GTK_BOX (card), chips_section, FALSE, FALSE, 0);
-+    }
-+  else
-+    {
-+      gtk_widget_destroy (chips_flow);
-+    }
++  chips_section = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++  chips_label = gtk_label_new (_("Quick pick"));
++  gtk_label_set_xalign (GTK_LABEL (chips_label), 0.0f);
++  kanso_pattern_apply_style (chips_label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (chips_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (chips_section), chips_label, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (chips_section), chips_flow, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (card), chips_section, FALSE, FALSE, 0);
 +
 +  /* 2x2 clickable Pattern examples */
 +  ex_label = gtk_label_new (_("Pattern examples"));
@@ -1074,22 +1048,17 @@
 +    }
 +  gtk_box_pack_start (GTK_BOX (card), ex_grid, FALSE, FALSE, 0);
 +
-+  /* Collapsed Options disclosure */
-+  data.options_button = gtk_button_new_with_label (_("▸ Options"));
-+  gtk_button_set_relief (GTK_BUTTON (data.options_button), GTK_RELIEF_NONE);
-+  gtk_widget_set_halign (data.options_button, GTK_ALIGN_START);
-+  gtk_style_context_add_class (gtk_widget_get_style_context (data.options_button), "kanso-pattern-disclosure");
-+  g_signal_connect (data.options_button, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
-+  g_signal_connect (data.options_button, "clicked", G_CALLBACK (kanso_pattern_options_disclosure_toggled), &data);
-+  gtk_box_pack_start (GTK_BOX (card), data.options_button, FALSE, FALSE, 0);
++  /* Fixed 2x2 Options grid (zero vertical resize; unavailable option stays disabled in place) */
++  opts_label = gtk_label_new (_("Options"));
++  gtk_label_set_xalign (GTK_LABEL (opts_label), 0.0f);
++  kanso_pattern_apply_style (opts_label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (opts_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (card), opts_label, FALSE, FALSE, 0);
 +
-+  data.options_revealer = gtk_revealer_new ();
-+  gtk_revealer_set_transition_type (GTK_REVEALER (data.options_revealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
-+  gtk_revealer_set_transition_duration (GTK_REVEALER (data.options_revealer), 150);
-+  gtk_revealer_set_reveal_child (GTK_REVEALER (data.options_revealer), FALSE);
-+
-+  opts_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
-+  gtk_widget_set_margin_start (opts_box, 4);
++  opts_grid = gtk_grid_new ();
++  gtk_grid_set_column_homogeneous (GTK_GRID (opts_grid), TRUE);
++  gtk_grid_set_row_spacing (GTK_GRID (opts_grid), 4);
++  gtk_grid_set_column_spacing (GTK_GRID (opts_grid), 12);
 +
 +  data.case_sensitive_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: case sensitive checkbox", "C_ase sensitive"));
 +  kanso_pattern_apply_style (data.case_sensitive_button, provider, "ku-indicator");
@@ -1097,7 +1066,7 @@
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.case_sensitive_button), "kanso-body");
 +  gtk_widget_set_halign (data.case_sensitive_button, GTK_ALIGN_START);
 +  g_signal_connect (data.case_sensitive_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
-+  gtk_box_pack_start (GTK_BOX (opts_box), data.case_sensitive_button, FALSE, FALSE, 0);
++  gtk_grid_attach (GTK_GRID (opts_grid), data.case_sensitive_button, 0, 0, 1, 1);
 +
 +  data.match_diacritics_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: match diacritics checkbox", "_Match diacritics"));
 +  kanso_pattern_apply_style (data.match_diacritics_button, provider, "ku-indicator");
@@ -1105,7 +1074,7 @@
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.match_diacritics_button), "kanso-body");
 +  gtk_widget_set_halign (data.match_diacritics_button, GTK_ALIGN_START);
 +  g_signal_connect (data.match_diacritics_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
-+  gtk_box_pack_start (GTK_BOX (opts_box), data.match_diacritics_button, FALSE, FALSE, 0);
++  gtk_grid_attach (GTK_GRID (opts_grid), data.match_diacritics_button, 1, 0, 1, 1);
 +
 +  data.regex_button = gtk_check_button_new_with_mnemonic (_("Use _regular expression"));
 +  kanso_pattern_apply_style (data.regex_button, provider, "ku-indicator");
@@ -1113,27 +1082,28 @@
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.regex_button), "kanso-body");
 +  gtk_widget_set_halign (data.regex_button, GTK_ALIGN_START);
 +  g_signal_connect (data.regex_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
-+  gtk_box_pack_start (GTK_BOX (opts_box), data.regex_button, FALSE, FALSE, 0);
++  gtk_grid_attach (GTK_GRID (opts_grid), data.regex_button, 0, 1, 1, 1);
 +
-+  if (has_selection)
-+    {
-+      data.add_selection_button = gtk_check_button_new_with_mnemonic (_("_Add to current selection"));
-+      kanso_pattern_apply_style (data.add_selection_button, provider, "ku-indicator");
-+      gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "ku-extruded");
-+      gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "kanso-body");
-+      gtk_widget_set_halign (data.add_selection_button, GTK_ALIGN_START);
-+      gtk_box_pack_start (GTK_BOX (opts_box), data.add_selection_button, FALSE, FALSE, 0);
-+    }
++  data.add_selection_button = gtk_check_button_new_with_mnemonic (_("_Add to current selection"));
++  kanso_pattern_apply_style (data.add_selection_button, provider, "ku-indicator");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "ku-extruded");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "kanso-body");
++  gtk_widget_set_halign (data.add_selection_button, GTK_ALIGN_START);
++  gtk_widget_set_sensitive (data.add_selection_button, has_selection);
++  gtk_grid_attach (GTK_GRID (opts_grid), data.add_selection_button, 1, 1, 1, 1);
 +
-+  gtk_container_add (GTK_CONTAINER (data.options_revealer), opts_box);
-+  gtk_box_pack_start (GTK_BOX (card), data.options_revealer, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (card), opts_grid, FALSE, FALSE, 0);
 +
-+  /* Footer: live match status + Cancel / Select */
++  /* Footer: ellipsized live match status + fixed-width Cancel / Select */
 +  footer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
 +  gtk_style_context_add_class (gtk_widget_get_style_context (footer), "kanso-pattern-footer");
 +
 +  data.status_label = gtk_label_new ("");
 +  gtk_label_set_xalign (GTK_LABEL (data.status_label), 0.0f);
++  gtk_label_set_ellipsize (GTK_LABEL (data.status_label), PANGO_ELLIPSIZE_END);
++  gtk_label_set_width_chars (GTK_LABEL (data.status_label), 1);
++  gtk_label_set_max_width_chars (GTK_LABEL (data.status_label), 1);
++  gtk_widget_set_hexpand (data.status_label, TRUE);
 +  kanso_pattern_apply_style (data.status_label, provider, "ku-muted");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.status_label), "kanso-body");
 +  gtk_box_pack_start (GTK_BOX (footer), data.status_label, TRUE, TRUE, 0);
@@ -1143,6 +1113,7 @@
 +  kanso_pattern_apply_style (cancel_button, provider, "ku-button");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (cancel_button), "kanso-body-medium");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (cancel_button), "ku-secondary");
++  gtk_widget_set_size_request (cancel_button, 84, -1);
 +  g_signal_connect (cancel_button, "clicked", G_CALLBACK (kanso_pattern_cancel_clicked), data.dialog);
 +  gtk_box_pack_start (GTK_BOX (actions_box), cancel_button, FALSE, FALSE, 0);
 +
@@ -1150,6 +1121,7 @@
 +  kanso_pattern_apply_style (data.select_button, provider, "ku-button");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.select_button), "kanso-body-medium");
 +  gtk_style_context_add_class (gtk_widget_get_style_context (data.select_button), "ku-primary");
++  gtk_widget_set_size_request (data.select_button, 112, -1);
 +  gtk_widget_set_can_default (data.select_button, TRUE);
 +  g_signal_connect (data.select_button, "clicked", G_CALLBACK (kanso_pattern_select_clicked), data.dialog);
 +  gtk_box_pack_start (GTK_BOX (actions_box), data.select_button, FALSE, FALSE, 0);
@@ -1203,6 +1175,7 @@
 +  {
 +    GList    *paths = NULL;
 +    gboolean  add_mode = data.add_selection_button != NULL
++                         && gtk_widget_get_sensitive (data.add_selection_button)
 +                         && gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data.add_selection_button));
 +
 +    if (response == GTK_RESPONSE_OK)

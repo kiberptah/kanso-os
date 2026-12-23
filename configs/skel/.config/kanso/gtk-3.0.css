@@ -1562,7 +1562,7 @@ scale:not(.color):not(.ku-scale):disabled {
     opacity: 0.48;
 }
 
-/* Thunar Select by Pattern modal card (quick pick chips, pattern examples, options disclosure) */
+/* Thunar Select by Pattern modal card (static quick pick chips, pattern examples, fixed geometry) */
 .kanso-pattern-dialog button.kanso-pattern-chip {
     min-height: 26px;
     padding: 3px 10px;
@@ -1583,12 +1583,15 @@ scale:not(.color):not(.ku-scale):disabled {
 .kanso-pattern-dialog button.kanso-pattern-chip.active {
     background-color: @kanso_accent_subtle;
     border-color: @kanso_accent_edge;
-    font-weight: 500;
 }
 
 .kanso-pattern-dialog .kanso-pattern-chip-count {
     font-size: 0.85em;
     color: @kanso_fg_muted;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-chip.empty .kanso-pattern-chip-count {
+    color: @kanso_fg_disabled;
 }
 
 .kanso-pattern-dialog button.kanso-pattern-example {
@@ -1622,25 +1625,6 @@ scale:not(.color):not(.ku-scale):disabled {
 .kanso-pattern-dialog .kanso-pattern-example-desc {
     font-size: 0.82em;
     color: @kanso_fg_muted;
-}
-
-.kanso-pattern-dialog button.kanso-pattern-disclosure {
-    min-height: 24px;
-    padding: 2px 6px;
-    border: none;
-    border-radius: 6px;
-    background-color: transparent;
-    background-image: none;
-    box-shadow: none;
-    color: @kanso_fg_muted;
-    font-weight: 500;
-    outline: none;
-    transition: background-color 120ms ease-out, color 120ms ease-out;
-}
-
-.kanso-pattern-dialog button.kanso-pattern-disclosure:hover {
-    background-color: @kanso_hover;
-    color: @kanso_fg;
 }
 
 .kanso-pattern-dialog .kanso-pattern-footer {

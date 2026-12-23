@@ -182,14 +182,15 @@
 #     providers) and Preferences..., removing them and any trailing separator
 #     from Edit.
 #   - select-by-pattern-dialog.patch: upgrade Edit -> Select by Pattern (Ctrl+S)
-#     into a Kanso modal card with live match counts, dynamic Select N button,
-#     comma-separated patterns, folder-aware broad Quick Pick chips (Folders,
-#     Images, Videos, Audio, Documents, Text, Archives), 4 clickable pattern
-#     examples, and a collapsed Options disclosure (Case sensitive, Match
-#     diacritics, Regular expression, Add to current selection).
+#     into a fixed-size Kanso modal card with live match counts, fixed-width
+#     Select N button, comma-separated patterns, always-visible static Quick Pick
+#     chips (Folders, Images, Videos, Audio, Documents, Text, Archives) inserting
+#     each category's full extension list, 4 clickable pattern examples, and a
+#     fixed 2x2 Options grid (Case sensitive, Match diacritics, Regular
+#     expression, Add to current selection).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.92
+pkgrel=1.93
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -334,7 +335,7 @@ sha256sums=(
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
   'cff42353d154309f24e4856b3a186f2096d999080213a97e56a36cf797191424'
   '07da2481495bcbc67586348cdf768f36d81a1e17404dab7752ebd08fdc7ac28a'
-  'fbe879b76044504eeeb0bfbea6b31061b4e5ceff8866053ae73d69a0001be39c'
+  'd8f9fefbfac3c20bdc1b16f5647aad5a9d9d8ad938b25355a847a102ae0116c0'
 )
 
 prepare() {
