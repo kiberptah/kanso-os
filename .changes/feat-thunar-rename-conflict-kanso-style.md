@@ -1,1 +1,1 @@
-- Style Thunar's rename conflict prompt with the shared Kanso OS modal card, parent dim overlay, and Kanso button roles (`ku-secondary` for Rename as New and Cancel, `ku-destructive` for Replace).
+- Style Thunar's rename conflict prompt with the shared Kanso OS modal card, parent dim overlay, and Kanso button roles (`ku-secondary` for Rename as New, `ku-primary` for Cancel, `ku-destructive` for Replace).

@@ -161,7 +161,7 @@ index af05f29..4ff5e99 100644
    if ((choices & THUNAR_JOB_RESPONSE_RENAME) != 0)
 -    gtk_dialog_add_button (GTK_DIALOG (dialog), _("Rename as _New"), THUNAR_JOB_RESPONSE_RENAME);
 +    kanso_close_action (GTK_DIALOG (dialog), provider, _("Rename as _New"), THUNAR_JOB_RESPONSE_RENAME, "ku-secondary");
-+  cancel_button = kanso_close_action (GTK_DIALOG (dialog), provider, _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL, "ku-secondary");
++  cancel_button = kanso_close_action (GTK_DIALOG (dialog), provider, _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL, "ku-primary");
    if ((choices & THUNAR_JOB_RESPONSE_REPLACE) != 0)
 -    gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE);
 +    kanso_close_action (GTK_DIALOG (dialog), provider, _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE, "ku-destructive");
