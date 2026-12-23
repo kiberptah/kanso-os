@@ -1,0 +1,1 @@
+Batch-measure launcher labels by font weight to eliminate Google Sans variable-font thrashing, overlap desktop indexing and SVG loader warm-up with GTK init, and defer off-screen app rows to idle so cold-start first-open drops under 100 ms.

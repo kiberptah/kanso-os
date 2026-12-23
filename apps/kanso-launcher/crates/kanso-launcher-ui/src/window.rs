@@ -59,7 +59,7 @@ use kanso_launcher_core::taskbar::{
 use kanso_ui::{self as ui, category, focus, Action, Segmented, Toggle};
 use search::SearchPane;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -84,6 +84,116 @@ const DRAG_THRESHOLD_PX: f64 = 6.0;
 /// Frame interval for smooth edge auto-scrolling while dragging a pinned tile.
 const DRAG_AUTO_SCROLL_TICK: Duration = Duration::from_millis(16);
 
+/// Number of `app_list` rows built synchronously at startup (fills the visible
+/// viewport with margin; remaining off-screen rows append on idle).
+const STARTUP_VISIBLE_ROWS: usize = 16;
+
+/// Off-screen `app_list` rows appended per idle tick after startup.
+const STARTUP_ROW_BATCH_SIZE: usize = 4;
+
+enum PendingAppRow {
+    SectionHeader {
+        title: String,
+        is_first: bool,
+    },
+    CategoryHeader {
+        title: String,
+        icon_name: String,
+        count: usize,
+        is_first: bool,
+    },
+    App(Box<LauncherItem>),
+}
+
+struct LauncherBootstrap {
+    paths: KansoLauncherPaths,
+    config: LauncherConfig,
+    anchor: AnchorGeometry,
+    index: LauncherIndex,
+    config_fingerprint: u64,
+    style_fingerprint: u64,
+    apps_fingerprint: u64,
+    pinned_metrics: PinnedBoardMetrics,
+}
+
+fn warm_svg_loader() {
+    use gtk::gdk_pixbuf::{prelude::PixbufLoaderExt, PixbufLoader};
+    if let Ok(loader) = PixbufLoader::with_mime_type("image/svg+xml") {
+        let _ = loader.write(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#);
+        let _ = loader.close();
+    }
+}
+
+fn load_bootstrap(paths: KansoLauncherPaths, warm_svg: bool) -> LauncherBootstrap {
+    let mut config = load_launcher_config(&paths);
+    let hints = load_taskbar_hints(&paths);
+    let anchor = resolve_anchor_geometry(&config, &hints);
+    let app_dirs = paths.application_dirs();
+    let config_fingerprint = paths.config_fingerprint();
+    let style_fingerprint = paths.style_fingerprint();
+    let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
+    let index = LauncherIndex::build(&app_dirs, &config);
+    let pinned_metrics = PinnedBoardMetrics::for_launcher(&config);
+    seed_default_pins_if_needed(&mut config, &index, pinned_metrics);
+    if warm_svg {
+        warm_svg_loader();
+    }
+    LauncherBootstrap {
+        paths,
+        config,
+        anchor,
+        index,
+        config_fingerprint,
+        style_fingerprint,
+        apps_fingerprint,
+        pinned_metrics,
+    }
+}
+
+/// Pre-measures `Label` widgets grouped by CSS font weight so Cairo's shared
+/// FreeType `FT_Face` for variable fonts (e.g. `Google Sans`) does not thrash
+/// `FT_Set_Var_Design_Coordinates` on every alternating title/subtitle row.
+fn premeasure_labels_by_weight(roots: &[Widget]) {
+    let mut weight_500 = Vec::new();
+    let mut weight_400 = Vec::new();
+    let mut other = Vec::new();
+
+    fn collect(
+        w: &Widget,
+        w500: &mut Vec<Widget>,
+        w400: &mut Vec<Widget>,
+        other: &mut Vec<Widget>,
+    ) {
+        if w.is::<Label>() {
+            let ctx = w.style_context();
+            if ctx.has_class("kanso-body-medium") {
+                w500.push(w.clone());
+            } else if ctx.has_class("kanso-caption") || ctx.has_class("kanso-micro") {
+                w400.push(w.clone());
+            } else {
+                other.push(w.clone());
+            }
+        } else if let Some(container) = w.downcast_ref::<gtk::Container>() {
+            for child in container.children() {
+                collect(&child, w500, w400, other);
+            }
+        }
+    }
+
+    for root in roots {
+        collect(root, &mut weight_500, &mut weight_400, &mut other);
+    }
+    for w in &weight_500 {
+        let _ = w.preferred_size();
+    }
+    for w in &weight_400 {
+        let _ = w.preferred_size();
+    }
+    for w in &other {
+        let _ = w.preferred_size();
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct WatchFlags {
     config: bool,
@@ -105,6 +215,8 @@ struct LauncherDaemon {
     displayed_rows: Vec<Option<LauncherItem>>,
     /// Maps category titles (lowercased) to row index when viewing `Categories` grouping.
     category_header_rows: Vec<(String, usize)>,
+    /// Off-screen `app_list` rows deferred from cold startup so the first frame renders immediately.
+    pending_app_rows: VecDeque<PendingAppRow>,
     visible: bool,
     last_focus_auto_hide: Option<Instant>,
     suppress_search_changed: bool,
@@ -179,19 +291,23 @@ struct LauncherDaemon {
 }
 
 impl LauncherDaemon {
+    #[cfg(test)]
     fn new(paths: KansoLauncherPaths) -> Rc<RefCell<Self>> {
-        let mut config = load_launcher_config(&paths);
-        let hints = load_taskbar_hints(&paths);
-        let anchor = resolve_anchor_geometry(&config, &hints);
-        let app_dirs = paths.application_dirs();
-        let config_fingerprint = paths.config_fingerprint();
-        let style_fingerprint = paths.style_fingerprint();
-        let apps_fingerprint = fingerprint_app_dirs(&app_dirs);
-        let index = LauncherIndex::build(&app_dirs, &config);
-        let icon_cache = IconCache::new(config.icon_size_px);
+        Self::from_bootstrap(load_bootstrap(paths, false))
+    }
 
-        let pinned_metrics = PinnedBoardMetrics::for_launcher(&config);
-        seed_default_pins_if_needed(&mut config, &index, pinned_metrics);
+    fn from_bootstrap(bootstrap: LauncherBootstrap) -> Rc<RefCell<Self>> {
+        let LauncherBootstrap {
+            paths,
+            config,
+            anchor,
+            index,
+            config_fingerprint,
+            style_fingerprint,
+            apps_fingerprint,
+            pinned_metrics,
+        } = bootstrap;
+        let icon_cache = IconCache::new(config.icon_size_px);
 
         let (provider, style_state) = create_provider(&paths, &anchor);
         let layer_supported = layer_shell::is_supported();
@@ -483,6 +599,7 @@ impl LauncherDaemon {
             active_grouping: initial_grouping,
             displayed_rows: Vec::new(),
             category_header_rows: Vec::new(),
+            pending_app_rows: VecDeque::new(),
             visible: false,
             last_focus_auto_hide: None,
             suppress_search_changed: false,
@@ -566,22 +683,30 @@ impl LauncherDaemon {
             state.sync_grid_toggle_button();
             state.icon_cache.defer_startup_icons();
             state.rebuild_pinned_board();
-            state.populate_app_list(initial_grouping);
-            state.load_search_sources();
-            // Pre-show child widgets and measure preferred layout once at startup so
-            // even the very first `show()` skips recursive `show_all()`, CSS matching,
-            // and initial Pango font layout warm-up.
+            state.populate_app_list_with_limit(initial_grouping, Some(STARTUP_VISIBLE_ROWS));
             state.root_overlay.show_all();
-            let _ = state.frame.preferred_size();
         }
 
-        // Let input, IPC and frame callbacks run between individual icon decodes.
+        // Finish off-screen rows, warm layout once if still hidden, and decode icons
+        // at idle priority so input, IPC and frame callbacks never stall at login.
         let weak = Rc::downgrade(&daemon);
+        let mut warmed_idle = false;
         glib::idle_add_local(move || {
             let Some(daemon) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             if let Ok(mut state) = daemon.try_borrow_mut() {
+                if state.append_pending_app_rows(STARTUP_ROW_BATCH_SIZE) {
+                    return glib::ControlFlow::Continue;
+                }
+                if !warmed_idle {
+                    warmed_idle = true;
+                    state.load_search_sources();
+                    if !state.visible {
+                        let _ = state.frame.preferred_size();
+                    }
+                    return glib::ControlFlow::Continue;
+                }
                 if !state.icon_cache.load_next_icon() {
                     return glib::ControlFlow::Break;
                 }
@@ -4577,6 +4702,14 @@ impl LauncherDaemon {
     }
 
     fn populate_app_list(&mut self, grouping: AppGroupingMode) {
+        self.populate_app_list_with_limit(grouping, None);
+    }
+
+    fn populate_app_list_with_limit(
+        &mut self,
+        grouping: AppGroupingMode,
+        initial_limit: Option<usize>,
+    ) {
         self.cancel_app_list_drag();
         self.suppress_cancelled_app_list_release = false;
         self.active_grouping = grouping;
@@ -4587,6 +4720,7 @@ impl LauncherDaemon {
         }
         self.search.browse();
         self.apps_dirty = false;
+        self.pending_app_rows.clear();
         self.displayed_rows.clear();
         self.category_header_rows.clear();
         self.empty_clear_btn = None;
@@ -4595,44 +4729,42 @@ impl LauncherDaemon {
             self.app_list.remove(&child);
         }
 
-        let icon_theme = IconTheme::default();
-        let show_descriptions = self.config.show_descriptions;
         let sections = self.index.sections_for_grouping(grouping);
 
         if sections.is_empty() {
             self.add_empty_row("No applications found.");
         } else {
+            let mut planned = VecDeque::new();
             for (sec_idx, section) in sections.into_iter().enumerate() {
-                let row_idx = self.displayed_rows.len();
-                let header_row = if let Some(ref icon_name) = section.icon_name {
-                    self.category_header_rows
-                        .push((section.title.to_ascii_lowercase(), row_idx));
-                    build_category_section_header_row(
-                        &section.title,
+                if let Some(icon_name) = section.icon_name {
+                    planned.push_back(PendingAppRow::CategoryHeader {
+                        title: section.title,
                         icon_name,
-                        section.items.len(),
-                        sec_idx == 0,
-                    )
+                        count: section.items.len(),
+                        is_first: sec_idx == 0,
+                    });
                 } else {
-                    build_section_header_row(&section.title, sec_idx == 0)
-                };
-                self.app_list.add(&header_row);
-                self.displayed_rows.push(None);
-
+                    planned.push_back(PendingAppRow::SectionHeader {
+                        title: section.title,
+                        is_first: sec_idx == 0,
+                    });
+                }
                 for item in section.items {
-                    let row = build_app_row(
-                        &item,
-                        icon_theme.as_ref(),
-                        &mut self.icon_cache,
-                        show_descriptions,
-                    );
-                    self.app_list.add(&row);
-                    self.displayed_rows.push(Some(item));
+                    planned.push_back(PendingAppRow::App(Box::new(item)));
                 }
             }
+            let immediate = initial_limit.unwrap_or(planned.len()).min(planned.len());
+            let icon_theme = IconTheme::default();
+            for _ in 0..immediate {
+                if let Some(pending) = planned.pop_front() {
+                    self.push_pending_app_row(pending, icon_theme.as_ref());
+                }
+            }
+            self.pending_app_rows = planned;
         }
 
         self.app_list.show_all();
+        premeasure_labels_by_weight(&[self.app_list.clone().upcast()]);
         self.app_scroll.vadjustment().set_value(0.0);
 
         if let Some(first) = self.first_selectable_app_row() {
@@ -4640,7 +4772,73 @@ impl LauncherDaemon {
         }
     }
 
-    fn scroll_to_category_header(&self, requested_key: &str) {
+    fn push_pending_app_row(
+        &mut self,
+        pending: PendingAppRow,
+        icon_theme: Option<&IconTheme>,
+    ) -> ListBoxRow {
+        let show_descriptions = self.config.show_descriptions;
+        let row_idx = self.displayed_rows.len();
+        let row = match pending {
+            PendingAppRow::CategoryHeader {
+                title,
+                icon_name,
+                count,
+                is_first,
+            } => {
+                self.category_header_rows
+                    .push((title.to_ascii_lowercase(), row_idx));
+                self.displayed_rows.push(None);
+                build_category_section_header_row(&title, &icon_name, count, is_first)
+            }
+            PendingAppRow::SectionHeader { title, is_first } => {
+                self.displayed_rows.push(None);
+                build_section_header_row(&title, is_first)
+            }
+            PendingAppRow::App(item) => {
+                let row = build_app_row(&item, icon_theme, &mut self.icon_cache, show_descriptions);
+                self.displayed_rows.push(Some(*item));
+                row
+            }
+        };
+        self.app_list.add(&row);
+        row
+    }
+
+    fn append_pending_app_rows(&mut self, max_count: usize) -> bool {
+        if self.pending_app_rows.is_empty() {
+            return false;
+        }
+        let icon_theme = IconTheme::default();
+        let mut added = Vec::with_capacity(max_count.min(self.pending_app_rows.len()));
+        for _ in 0..max_count {
+            let Some(pending) = self.pending_app_rows.pop_front() else {
+                break;
+            };
+            let row = self.push_pending_app_row(pending, icon_theme.as_ref());
+            row.show_all();
+            added.push(row.upcast::<Widget>());
+        }
+        if !added.is_empty() {
+            premeasure_labels_by_weight(&added);
+            if self.app_list.selected_row().is_none() {
+                if let Some(first) = self.first_selectable_app_row() {
+                    self.app_list.select_row(Some(&first));
+                }
+            }
+        }
+        !self.pending_app_rows.is_empty()
+    }
+
+    fn flush_pending_app_rows(&mut self) {
+        let count = self.pending_app_rows.len();
+        if count > 0 {
+            self.append_pending_app_rows(count);
+        }
+    }
+
+    fn scroll_to_category_header(&mut self, requested_key: &str) {
+        self.flush_pending_app_rows();
         let needle = requested_key.trim().to_ascii_lowercase();
         let Some(&(_, row_idx)) = self
             .category_header_rows
@@ -5203,9 +5401,16 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
     let (_socket_guard, listener) = kanso_ipc::bind(&sock_path)
         .map_err(|e| format!("failed to bind IPC socket {}: {e}", sock_path.display()))?;
 
+    // Overlap config/desktop-entry indexing and SVG loader warm-up with GTK + Wayland init.
+    let bootstrap_paths = paths.clone();
+    let bootstrap_handle = thread::spawn(move || load_bootstrap(bootstrap_paths, true));
+
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
-    let daemon = LauncherDaemon::new(paths);
+    let bootstrap = bootstrap_handle
+        .join()
+        .unwrap_or_else(|_| load_bootstrap(paths, false));
+    let daemon = LauncherDaemon::from_bootstrap(bootstrap);
     daemon.borrow().listen_for_shortcut_moves();
 
     if show_on_start {
@@ -6515,5 +6720,98 @@ fn pinned_and_app_list_drag_ghosts_never_orphan_or_stick() {
         st.show(None, None, None);
         assert!(st.drag_overlay_fixed.children().is_empty());
         st.hide_immediately();
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn startup_app_list_defers_offscreen_rows_and_flushes_cleanly() {
+    kanso_ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let apps_dir = tmp.path().join(".local/share/applications");
+    fs::create_dir_all(&apps_dir).unwrap();
+    for i in 0..24 {
+        let name = format!("Sample App {:02}", i);
+        fs::write(
+            apps_dir.join(format!("sample-{i:02}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nComment=Sample description {i}\nExec=/bin/true\nIcon=application-x-executable\nCategories=Utility;\n"
+            ),
+        )
+        .unwrap();
+    }
+    let paths = KansoLauncherPaths::new(Some(tmp.path().to_path_buf()));
+    let theme =
+        std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("kanso");
+    fs::create_dir_all(paths.kanso_config_dir()).unwrap();
+    for name in [
+        "tokens-dark.css",
+        "tokens-light.css",
+        "theme-state",
+        "extruded.css",
+        "geometry.css",
+    ] {
+        fs::copy(theme.join(name), paths.kanso_config_dir().join(name)).unwrap();
+    }
+
+    let daemon = LauncherDaemon::new(paths);
+    let (initial_rows, pending_rows, total_apps) = {
+        let st = daemon.borrow();
+        (
+            st.app_list.children().len(),
+            st.pending_app_rows.len(),
+            st.index.items.len(),
+        )
+    };
+    assert_eq!(initial_rows, STARTUP_VISIBLE_ROWS);
+    assert!(pending_rows > 0, "off-screen rows should defer at startup");
+    assert_eq!(
+        daemon.borrow().displayed_rows.len(),
+        initial_rows,
+        "displayed_rows must stay 1:1 with app_list children"
+    );
+    assert!(
+        daemon.borrow().app_list.selected_row().is_some(),
+        "first selectable row must be ready before idle completes"
+    );
+
+    // Draining a single batch advances both widgets and displayed_rows cleanly.
+    assert!(daemon
+        .borrow_mut()
+        .append_pending_app_rows(STARTUP_ROW_BATCH_SIZE));
+    assert_eq!(
+        daemon.borrow().app_list.children().len(),
+        initial_rows + STARTUP_ROW_BATCH_SIZE
+    );
+    assert_eq!(
+        daemon.borrow().displayed_rows.len(),
+        initial_rows + STARTUP_ROW_BATCH_SIZE
+    );
+
+    // Flushing drains all remaining rows and leaves every indexed app present.
+    daemon.borrow_mut().flush_pending_app_rows();
+    {
+        let st = daemon.borrow();
+        assert!(st.pending_app_rows.is_empty());
+        assert_eq!(st.app_list.children().len(), st.displayed_rows.len());
+        let app_rows = st.displayed_rows.iter().flatten().count();
+        assert!(app_rows >= total_apps);
+    }
+
+    // Starting a search discards any queued rows cleanly.
+    {
+        let mut st = daemon.borrow_mut();
+        st.populate_app_list_with_limit(AppGroupingMode::Alphabetical, Some(4));
+        assert!(!st.pending_app_rows.is_empty());
+        st.apply_search_query("Sample App 20");
+        assert!(st.pending_app_rows.is_empty());
+        assert!(
+            st.displayed_rows
+                .iter()
+                .flatten()
+                .any(|item| item.title == "Sample App 20"),
+            "search must still find apps that were deferred from initial list"
+        );
     }
 }

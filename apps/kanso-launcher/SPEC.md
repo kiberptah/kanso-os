@@ -14,7 +14,7 @@
 2. **Resident Daemon + Instant Zero-GTK Toggle CLI:**
    * Autostarted hidden by Wayfire (`kanso-launcher daemon`, which `exec`s `kanso-launcher-daemon`) listening on a Unix domain socket at `$XDG_RUNTIME_DIR/kanso-launcher.sock` with event-driven GLib FD wakeup (zero polling timer).
    * Both Wayfire's `<super>` release keybinding (`wayfire.ini`) and `sfwbar`'s Start button invoke the tiny zero-GTK `kanso-launcher toggle` binary (no GTK/Wayland shared libraries loaded on toggle).
-   * On cold start, reserve icon space and load pins then app icons one at a time at idle priority. Start and Super must work while icons fill in. Discard queued work for removed widgets. Retry connection failures only. A lost reply must never replay a toggle.
+   * On cold start, overlap desktop/config indexing and SVG loader warm-up with GTK initialization, populate the visible app-list viewport first and batch-measure labels by font weight (avoiding Cairo/FreeType variable-font thrashing), reserve icon space, and append remaining off-screen rows then pinned/app icons at idle priority. Start and Super must work while off-screen rows and icons fill in. Discard queued work for removed widgets or searches. Retry connection failures only. A lost reply must never replay a toggle.
    * If invoked while no daemon is running, `kanso-launcher toggle` / `show` automatically spawns `kanso-launcher-daemon` detached so launcher activation never fails.
    * The shared `kanso-ipc` guard holds the socket lock for the daemon lifetime. It refuses to displace a live listener and removes only its own socket on shutdown.
 3. **Unified Kanso Acrylic & Extruded Surface Design System:**

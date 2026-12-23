@@ -287,6 +287,7 @@ impl LauncherDaemon {
     }
 
     fn render_search(&mut self, results: Results) {
+        self.pending_app_rows.clear();
         self.displayed_rows.clear();
         self.category_header_rows.clear();
         self.empty_clear_btn = None;
@@ -305,6 +306,7 @@ impl LauncherDaemon {
             self.append_section(section)
         }
         self.app_list.show_all();
+        premeasure_labels_by_weight(&[self.app_list.clone().upcast()]);
         self.app_scroll.vadjustment().set_value(0.);
         if let Some(first) = self.first_selectable_app_row() {
             self.app_list.select_row(Some(&first));
