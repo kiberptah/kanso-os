@@ -178,7 +178,7 @@
 #     activation or Escape.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.87
+pkgrel=1.88
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -319,7 +319,7 @@ sha256sums=(
   '1a6dac2eb07d7160e53b35daf75d57eaeee4d1c7302dce18b548cd371a62f27f'
   '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
-  'ba86606cde0f34c31d1753144b00c53746e445fb6d2ac756efa3bb0e83fc8523'
+  'cff42353d154309f24e4856b3a186f2096d999080213a97e56a36cf797191424'
 )
 
 prepare() {

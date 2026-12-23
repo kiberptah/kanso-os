@@ -246,8 +246,13 @@ Clicking Thunar's toolbar **Menu** toggle button opens **File**, **Edit**,
 column directly above **Places** (or the Tree pane) rather than as a floating
 context menu. Wrap the vertical `GtkMenuBar` (`GTK_PACK_DIRECTION_TTB`) in a
 `GtkRevealer` (`SLIDE_DOWN`, 180 ms ease-out, snapping immediately when GTK
-animations are disabled) so the left column extends smoothly downward without
-shifting the pane divider horizontally. Keep the toolbar button checked while
+animations are disabled) inside a recessed Kanso well (`@kanso_bg_recessed`,
+10 px radius, matching the breadcrumb pathbar and pane tab track) so the left
+column extends smoothly downward without shifting the pane divider
+horizontally. Give each row a leading 16 px symbolic category icon, mnemonic
+label, trailing `pan-end-symbolic` chevron, immediate pointer-hover highlight
+before clicking (`.kanso-hovered`), and a top-lit satin active pill while its
+submenu is open (`.kanso-submenu-open`). Keep the toolbar button checked while
 open, show each category's submenu to the right of the left column without
 obscuring **Places**, and collapse the drawer automatically when a submenu
 command is activated, when the toolbar **Menu** button is clicked again, when

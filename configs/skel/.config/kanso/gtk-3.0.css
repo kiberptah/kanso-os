@@ -495,62 +495,80 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     border-top-color: transparent;
 }
 
-/* Kanso inline left-column application menu smoothly expanding above Places */
+/* Kanso inline left-column application menu smoothly expanding above Places:
+ * recessed Kanso well matching the breadcrumb pathbar and pane tab track */
 .thunar menubar.kanso-sidepane-menu,
 .thunar menubar.kanso-sidepane-menu:backdrop {
-    background-color: transparent;
-    background-image: none;
+    margin: 4px 8px 8px 8px;
+    padding: 3px;
     border: none;
-    border-bottom: 1px solid @kanso_border;
-    box-shadow: none;
-    margin: 0 0 2px 0;
-    padding: 4px 6px 6px 6px;
+    border-radius: 10px;
+    background-color: @kanso_bg_recessed;
+    background-image: none;
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border, inset 0 1px 2px alpha(@kanso_shadow, 0.45);
 }
 
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item,
 .thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item {
-    min-height: 22px;
-    padding: 2px 4px 2px 10px;
+    min-height: 24px;
+    padding: 2px 4px 2px 8px;
     margin: 1px 0;
     border: none;
-    border-radius: 6px;
+    border-radius: 7px;
     background-color: transparent;
     background-image: none;
     box-shadow: none;
     text-shadow: none;
     color: @kanso_fg;
-    font-weight: 400;
-    transition: background-color 120ms ease-out, color 120ms ease-out;
+    font-weight: 500;
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:dir(rtl),
 .thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item:dir(rtl) {
-    padding: 2px 10px 2px 4px;
+    padding: 2px 8px 2px 4px;
 }
 
 .thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item {
     color: @kanso_fg_muted;
 }
 
-.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover {
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-hovered {
     background-color: @kanso_hover;
+    box-shadow: none;
     color: @kanso_fg;
 }
 
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:active,
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open,
-.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open:hover {
-    background-color: @kanso_pressed;
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open:hover,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open.kanso-hovered {
+    background-color: alpha(@kanso_tab_selected, 1.25);
+    background-image: none;
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
     color: @kanso_fg;
 }
 
+.thunar menubar.kanso-sidepane-menu:backdrop > menuitem.kanso-sidepane-menu-item.kanso-submenu-open {
+    background-color: @kanso_tab_selected_inactive;
+    box-shadow: inset 0 1px @kanso_top_bevel_inactive, 0 1px 1px alpha(@kanso_shadow, 0.30);
+    color: @kanso_fg_muted;
+}
+
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item image.kanso-sidepane-menu-icon,
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item image.kanso-sidepane-menu-arrow {
     color: @kanso_fg_muted;
     -gtk-icon-shadow: none;
     transition: color 120ms ease-out;
 }
 
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover image.kanso-sidepane-menu-icon,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-hovered image.kanso-sidepane-menu-icon,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:active image.kanso-sidepane-menu-icon,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open image.kanso-sidepane-menu-icon,
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:hover image.kanso-sidepane-menu-arrow,
+.thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-hovered image.kanso-sidepane-menu-arrow,
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item:active image.kanso-sidepane-menu-arrow,
 .thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item.kanso-submenu-open image.kanso-sidepane-menu-arrow {
     color: @kanso_fg;

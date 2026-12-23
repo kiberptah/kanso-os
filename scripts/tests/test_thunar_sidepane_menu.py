@@ -35,8 +35,18 @@ class TestThunarSidepaneMenu(unittest.TestCase):
             "GTK_PACK_DIRECTION_TTB",
             "kanso-sidepane-menu",
             "kanso-sidepane-menu-item",
+            "kanso-sidepane-menu-icon",
             "kanso-sidepane-menu-arrow",
+            "kanso-hovered",
             "kanso-submenu-open",
+            "enter-notify-event",
+            "leave-notify-event",
+            "folder-documents-symbolic",
+            "document-edit-symbolic",
+            "view-reveal-symbolic",
+            "go-jump-symbolic",
+            "user-bookmarks-symbolic",
+            "help-about-symbolic",
             "thunar_window_sidepane_menu_set_open",
             "thunar_window_sidepane_menu_track_submenu",
             "GDK_KEY_Escape",
@@ -48,9 +58,11 @@ class TestThunarSidepaneMenu(unittest.TestCase):
         css = GTK3_CSS.read_text(encoding="utf-8")
         for snippet in (
             ".thunar menubar.kanso-sidepane-menu",
-            "border-bottom: 1px solid @kanso_border;",
+            "background-color: @kanso_bg_recessed;",
             ".thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item",
-            "kanso-submenu-open",
+            ".kanso-hovered",
+            ".kanso-submenu-open",
+            "image.kanso-sidepane-menu-icon",
             "image.kanso-sidepane-menu-arrow",
         ):
             self.assertIn(snippet, css)
