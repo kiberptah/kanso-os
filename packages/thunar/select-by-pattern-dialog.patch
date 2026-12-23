@@ -1,0 +1,1262 @@
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -2847,124 +2847,1152 @@
+ 
+ 
+ 
++typedef enum
++{
++  KANSO_PATTERN_CAT_FOLDERS = 0,
++  KANSO_PATTERN_CAT_IMAGES,
++  KANSO_PATTERN_CAT_VIDEOS,
++  KANSO_PATTERN_CAT_AUDIO,
++  KANSO_PATTERN_CAT_DOCUMENTS,
++  KANSO_PATTERN_CAT_TEXT,
++  KANSO_PATTERN_CAT_ARCHIVES,
++  KANSO_PATTERN_CAT_COUNT
++} KansoPatternCategory;
++
++typedef struct
++{
++  KansoPatternCategory category;
++  guint                count;
++  GPtrArray           *extensions;
++  gchar               *pattern;
++  GtkWidget           *button;
++} KansoPatternQuickChip;
++
++typedef struct
++{
++  const gchar *pattern;
++  const gchar *description;
++  GtkWidget   *button;
++} KansoPatternExample;
++
++typedef struct
++{
++  ThunarStandardView    *standard_view;
++  GtkWidget             *dialog;
++  GtkWidget             *entry;
++  GtkWidget             *status_label;
++  GtkWidget             *select_button;
++  GtkWidget             *options_button;
++  GtkWidget             *options_revealer;
++  GtkWidget             *case_sensitive_button;
++  GtkWidget             *match_diacritics_button;
++  GtkWidget             *regex_button;
++  GtkWidget             *add_selection_button;
++  KansoPatternQuickChip  chips[KANSO_PATTERN_CAT_COUNT];
++  KansoPatternExample    examples[4];
++  gboolean               folders_only;
++  gboolean               updating_entry;
++  guint                  match_count;
++} KansoSelectPatternData;
++
++typedef struct
++{
++  GPtrArray  *specs;
++  GRegex     *regex;
++  gboolean    folders_only;
++  gboolean    case_sensitive;
++  gboolean    match_diacritics;
++  GList      *paths;
++} KansoPatternMatchCtx;
++
++
++
++static gboolean
++kanso_pattern_ext_in_list (const gchar        *ext,
++                           const gchar *const *list)
++{
++  if (ext == NULL || ext[0] == '\0')
++    return FALSE;
++  for (guint i = 0; list[i] != NULL; i++)
++    {
++      if (g_ascii_strcasecmp (ext, list[i]) == 0)
++        return TRUE;
++    }
++  return FALSE;
++}
++
++
++
++static KansoPatternCategory
++kanso_pattern_classify_file (ThunarFile  *file,
++                             gchar      **out_ext)
++{
++  static const gchar *const img_exts[] = {
++    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff",
++    "svg", "avif", "jxl", "heic", "heif", "ico", "qoi", NULL
++  };
++  static const gchar *const vid_exts[] = {
++    "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "wmv", "ogv", "ts", NULL
++  };
++  static const gchar *const aud_exts[] = {
++    "mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma", NULL
++  };
++  static const gchar *const doc_exts[] = {
++    "pdf", "doc", "docx", "odt", "ods", "odp", "xls", "xlsx",
++    "ppt", "pptx", "epub", "rtf", NULL
++  };
++  static const gchar *const txt_exts[] = {
++    "txt", "md", "log", "json", "yaml", "yml", "toml", "xml",
++    "csv", "ini", "conf", "sh", "py", "rs", "c", "h", "cpp",
++    "js", "ts", "css", "html", NULL
++  };
++  static const gchar *const arc_exts[] = {
++    "zip", "tar", "gz", "bz2", "xz", "zst", "7z", "rar", "tgz", NULL
++  };
++
++  const gchar *name;
++  const gchar *dot;
++  const gchar *ext = NULL;
++  const gchar *mime;
++
++  if (out_ext != NULL)
++    *out_ext = NULL;
++
++  if (thunar_file_is_directory (file))
++    return KANSO_PATTERN_CAT_FOLDERS;
++
++  name = thunar_file_get_display_name (file);
++  dot = name != NULL ? strrchr (name, '.') : NULL;
++  if (dot != NULL && dot != name && dot[1] != '\0')
++    ext = dot + 1;
++
++  if (ext != NULL && out_ext != NULL)
++    *out_ext = g_ascii_strdown (ext, -1);
++
++  if (kanso_pattern_ext_in_list (ext, img_exts))
++    return KANSO_PATTERN_CAT_IMAGES;
++  if (kanso_pattern_ext_in_list (ext, vid_exts))
++    return KANSO_PATTERN_CAT_VIDEOS;
++  if (kanso_pattern_ext_in_list (ext, aud_exts))
++    return KANSO_PATTERN_CAT_AUDIO;
++  if (kanso_pattern_ext_in_list (ext, doc_exts))
++    return KANSO_PATTERN_CAT_DOCUMENTS;
++  if (kanso_pattern_ext_in_list (ext, arc_exts))
++    return KANSO_PATTERN_CAT_ARCHIVES;
++  if (kanso_pattern_ext_in_list (ext, txt_exts))
++    return KANSO_PATTERN_CAT_TEXT;
++
++  mime = thunar_file_get_content_type (file);
++  if (mime != NULL)
++    {
++      if (g_str_has_prefix (mime, "image/"))
++        return KANSO_PATTERN_CAT_IMAGES;
++      if (g_str_has_prefix (mime, "video/"))
++        return KANSO_PATTERN_CAT_VIDEOS;
++      if (g_str_has_prefix (mime, "audio/"))
++        return KANSO_PATTERN_CAT_AUDIO;
++      if (g_str_has_prefix (mime, "text/"))
++        return KANSO_PATTERN_CAT_TEXT;
++    }
++
++  return KANSO_PATTERN_CAT_COUNT;
++}
++
++
++
++static gboolean
++kanso_pattern_scan_foreach (GtkTreeModel *model,
++                            GtkTreePath  *path,
++                            GtkTreeIter  *iter,
++                            gpointer      user_data)
++{
++  KansoSelectPatternData *data = user_data;
++  ThunarFile             *file = NULL;
++  KansoPatternCategory    cat;
++  gchar                  *ext = NULL;
++
++  gtk_tree_model_get (model, iter, THUNAR_COLUMN_FILE, &file, -1);
++  if (file == NULL)
++    return FALSE;
++
++  cat = kanso_pattern_classify_file (file, &ext);
++  if (cat < KANSO_PATTERN_CAT_COUNT)
++    {
++      KansoPatternQuickChip *chip = &data->chips[cat];
++      chip->count++;
++      if (cat != KANSO_PATTERN_CAT_FOLDERS && ext != NULL && ext[0] != '\0')
++        {
++          gchar    *glob = g_strdup_printf ("*.%s", ext);
++          gboolean  seen = FALSE;
++
++          for (guint i = 0; i < chip->extensions->len; i++)
++            {
++              if (g_strcmp0 (g_ptr_array_index (chip->extensions, i), glob) == 0)
++                {
++                  seen = TRUE;
++                  break;
++                }
++            }
++          if (!seen)
++            g_ptr_array_add (chip->extensions, glob);
++          else
++            g_free (glob);
++        }
++    }
++
++  g_free (ext);
++  g_object_unref (file);
++  return FALSE;
++}
++
++
++
++static gboolean
++kanso_pattern_match_foreach (GtkTreeModel *model,
++                             GtkTreePath  *path,
++                             GtkTreeIter  *iter,
++                             gpointer      user_data)
++{
++  KansoPatternMatchCtx *ctx = user_data;
++  ThunarFile           *file = NULL;
++  const gchar          *display_name;
++  gboolean              matched = FALSE;
++
++  gtk_tree_model_get (model, iter, THUNAR_COLUMN_FILE, &file, -1);
++  if (file == NULL)
++    return FALSE;
++
++  if (ctx->folders_only && !thunar_file_is_directory (file))
++    {
++      g_object_unref (file);
++      return FALSE;
++    }
++
++  display_name = thunar_file_get_display_name (file);
++  if (display_name == NULL)
++    {
++      g_object_unref (file);
++      return FALSE;
++    }
++
++  if (ctx->folders_only && ctx->regex == NULL && (ctx->specs == NULL || ctx->specs->len == 0))
++    {
++      matched = TRUE;
++    }
++  else if (ctx->regex != NULL)
++    {
++      gchar *norm = thunar_g_utf8_normalize_for_search (display_name, !ctx->match_diacritics, FALSE);
++      matched = g_regex_match (ctx->regex, norm, 0, NULL);
++      g_free (norm);
++    }
++  else if (ctx->specs != NULL && ctx->specs->len > 0)
++    {
++      gchar *norm = thunar_g_utf8_normalize_for_search (display_name, !ctx->match_diacritics, !ctx->case_sensitive);
++      for (guint i = 0; i < ctx->specs->len; i++)
++        {
++          GPatternSpec *spec = g_ptr_array_index (ctx->specs, i);
++          if (g_pattern_spec_match_string (spec, norm))
++            {
++              matched = TRUE;
++              break;
++            }
++        }
++      g_free (norm);
++    }
++
++  if (matched)
++    ctx->paths = g_list_prepend (ctx->paths, gtk_tree_path_copy (path));
++
++  g_object_unref (file);
++  return FALSE;
++}
++
++
++
++static GList *
++kanso_pattern_collect_matches (ThunarStandardView *standard_view,
++                               const gchar        *raw_pattern,
++                               gboolean            folders_only,
++                               gboolean            case_sensitive,
++                               gboolean            match_diacritics,
++                               gboolean            use_regex,
++                               gchar             **out_error)
++{
++  KansoPatternMatchCtx ctx;
++  gchar               *trimmed;
++
++  if (out_error != NULL)
++    *out_error = NULL;
++
++  memset (&ctx, 0, sizeof (ctx));
++  ctx.folders_only = folders_only;
++  ctx.case_sensitive = case_sensitive;
++  ctx.match_diacritics = match_diacritics;
++
++  trimmed = g_strdup (raw_pattern != NULL ? raw_pattern : "");
++  g_strstrip (trimmed);
++
++  if (trimmed[0] == '\0')
++    {
++      if (folders_only)
++        gtk_tree_model_foreach (GTK_TREE_MODEL (standard_view->model), kanso_pattern_match_foreach, &ctx);
++      g_free (trimmed);
++      return ctx.paths;
++    }
++
++  if (use_regex)
++    {
++      GError *err = NULL;
++      gchar  *norm_re = thunar_g_utf8_normalize_for_search (trimmed, !match_diacritics, FALSE);
++      GRegexCompileFlags flags = G_REGEX_OPTIMIZE | (case_sensitive ? 0 : G_REGEX_CASELESS);
++
++      ctx.regex = g_regex_new (norm_re, flags, 0, &err);
++      g_free (norm_re);
++      if (ctx.regex == NULL)
++        {
++          if (out_error != NULL)
++            *out_error = g_strdup (err != NULL ? err->message : _("Invalid regular expression"));
++          g_clear_error (&err);
++          g_free (trimmed);
++          return NULL;
++        }
++      gtk_tree_model_foreach (GTK_TREE_MODEL (standard_view->model), kanso_pattern_match_foreach, &ctx);
++      g_regex_unref (ctx.regex);
++      g_free (trimmed);
++      return ctx.paths;
++    }
++
++  ctx.specs = g_ptr_array_new_with_free_func ((GDestroyNotify) g_pattern_spec_free);
++  {
++    gchar **parts = g_strsplit (trimmed, ",", -1);
++    for (guint i = 0; parts[i] != NULL; i++)
++      {
++        gchar *tok = g_strstrip (parts[i]);
++        gchar *wrapped;
++        gchar *norm;
++
++        if (tok[0] == '\0')
++          continue;
++
++        if (strchr (tok, '*') == NULL && strchr (tok, '?') == NULL)
++          wrapped = g_strdup_printf ("*%s*", tok);
++        else
++          wrapped = g_strdup (tok);
++
++        norm = thunar_g_utf8_normalize_for_search (wrapped, !match_diacritics, !case_sensitive);
++        g_ptr_array_add (ctx.specs, g_pattern_spec_new (norm));
++        g_free (norm);
++        g_free (wrapped);
++      }
++    g_strfreev (parts);
++  }
++
++  if (ctx.specs->len > 0)
++    gtk_tree_model_foreach (GTK_TREE_MODEL (standard_view->model), kanso_pattern_match_foreach, &ctx);
++
++  g_ptr_array_unref (ctx.specs);
++  g_free (trimmed);
++  return ctx.paths;
++}
++
++
++
++static gboolean
++kanso_pattern_tokens_contain_all (const gchar *entry_text,
++                                  GPtrArray   *needles)
++{
++  gchar   **parts;
++  gboolean  all_found = TRUE;
++
++  if (needles == NULL || needles->len == 0 || entry_text == NULL)
++    return FALSE;
++
++  parts = g_strsplit (entry_text, ",", -1);
++  for (guint i = 0; i < needles->len; i++)
++    {
++      const gchar *needle = g_ptr_array_index (needles, i);
++      gboolean     found = FALSE;
++
++      for (guint j = 0; parts[j] != NULL; j++)
++        {
++          gchar *tok = g_strstrip (parts[j]);
++          if (g_ascii_strcasecmp (tok, needle) == 0)
++            {
++              found = TRUE;
++              break;
++            }
++        }
++      if (!found)
++        {
++          all_found = FALSE;
++          break;
++        }
++    }
++  g_strfreev (parts);
++  return all_found;
++}
++
++
++
++static void
++kanso_pattern_pointer_cursor (GtkButton *button)
++{
++  GdkCursor *cursor = gdk_cursor_new_from_name (gtk_widget_get_display (GTK_WIDGET (button)), "pointer");
++
++  gdk_window_set_cursor (gtk_button_get_event_window (button), cursor);
++  g_clear_object (&cursor);
++}
++
++
++
++static void
++kanso_pattern_apply_style (GtkWidget      *widget,
++                           GtkCssProvider *provider,
++                           const gchar    *style)
++{
++  GtkStyleContext *context = gtk_widget_get_style_context (widget);
++
++  if (GTK_IS_BUTTON (widget))
++    g_signal_connect (widget, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
++  gtk_style_context_add_class (context, style);
++  gtk_style_context_add_provider (context, GTK_STYLE_PROVIDER (provider),
++                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++}
++
++
++
++static void
++kanso_pattern_dialog_focus_visible (GtkWindow *dialog)
++{
++  GtkStyleContext *context = gtk_widget_get_style_context (GTK_WIDGET (dialog));
++
++  if (gtk_window_get_focus_visible (dialog))
++    gtk_style_context_add_class (context, "keyboard-focus");
++  else
++    gtk_style_context_remove_class (context, "keyboard-focus");
++}
++
++
++
++static void
++kanso_pattern_update_ui (KansoSelectPatternData *data)
++{
++  const gchar *text;
++  gchar       *trimmed;
++  gchar       *err = NULL;
++  GList       *matches;
++  guint        count;
++  gboolean     has_input;
++
++  text = gtk_entry_get_text (GTK_ENTRY (data->entry));
++  trimmed = g_strdup (text != NULL ? text : "");
++  g_strstrip (trimmed);
++  has_input = trimmed[0] != '\0' || data->folders_only;
++
++  gtk_entry_set_icon_from_icon_name (GTK_ENTRY (data->entry), GTK_ENTRY_ICON_SECONDARY,
++                                     has_input ? "edit-clear-symbolic" : NULL);
++
++  matches = kanso_pattern_collect_matches (
++      data->standard_view,
++      trimmed,
++      data->folders_only,
++      gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->case_sensitive_button)),
++      gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->match_diacritics_button)),
++      gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data->regex_button)),
++      &err);
++  count = g_list_length (matches);
++  g_list_free_full (matches, (GDestroyNotify) gtk_tree_path_free);
++  data->match_count = count;
++
++  gtk_style_context_remove_class (gtk_widget_get_style_context (data->status_label), "kanso-pattern-error");
++  if (err != NULL)
++    {
++      gtk_style_context_add_class (gtk_widget_get_style_context (data->status_label), "kanso-pattern-error");
++      gtk_label_set_text (GTK_LABEL (data->status_label), _("Invalid regular expression"));
++      gtk_button_set_label (GTK_BUTTON (data->select_button), C_ ("Select by Pattern dialog: buttons", "_Select"));
++      gtk_widget_set_sensitive (data->select_button, FALSE);
++    }
++  else if (!has_input)
++    {
++      gtk_label_set_text (GTK_LABEL (data->status_label), _("Type a pattern or pick an example"));
++      gtk_button_set_label (GTK_BUTTON (data->select_button), C_ ("Select by Pattern dialog: buttons", "_Select"));
++      gtk_widget_set_sensitive (data->select_button, FALSE);
++    }
++  else if (count == 0)
++    {
++      gtk_label_set_text (GTK_LABEL (data->status_label), _("No items match"));
++      gtk_button_set_label (GTK_BUTTON (data->select_button), C_ ("Select by Pattern dialog: buttons", "_Select"));
++      gtk_widget_set_sensitive (data->select_button, FALSE);
++    }
++  else
++    {
++      gchar *status_msg = g_strdup_printf (ngettext ("%u item matches", "%u items match", count), count);
++      gchar *btn_label = g_strdup_printf (_("_Select %u"), count);
++      gtk_label_set_text (GTK_LABEL (data->status_label), status_msg);
++      gtk_button_set_label (GTK_BUTTON (data->select_button), btn_label);
++      gtk_widget_set_sensitive (data->select_button, TRUE);
++      g_free (status_msg);
++      g_free (btn_label);
++    }
++
++  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
++    {
++      KansoPatternQuickChip *chip = &data->chips[i];
++      gboolean               active;
++
++      if (chip->button == NULL)
++        continue;
++
++      if (chip->category == KANSO_PATTERN_CAT_FOLDERS)
++        active = data->folders_only;
++      else
++        active = !data->folders_only && kanso_pattern_tokens_contain_all (trimmed, chip->extensions);
++
++      if (active)
++        gtk_style_context_add_class (gtk_widget_get_style_context (chip->button), "active");
++      else
++        gtk_style_context_remove_class (gtk_widget_get_style_context (chip->button), "active");
++    }
++
++  for (guint i = 0; i < G_N_ELEMENTS (data->examples); i++)
++    {
++      gboolean active;
++
++      if (data->examples[i].button == NULL)
++        continue;
++
++      active = !data->folders_only && g_ascii_strcasecmp (trimmed, data->examples[i].pattern) == 0;
++      if (active)
++        gtk_style_context_add_class (gtk_widget_get_style_context (data->examples[i].button), "active");
++      else
++        gtk_style_context_remove_class (gtk_widget_get_style_context (data->examples[i].button), "active");
++    }
++
++  g_free (err);
++  g_free (trimmed);
++}
++
++
++
++static void
++kanso_pattern_entry_changed (GtkEditable            *editable,
++                             KansoSelectPatternData *data)
++{
++  const gchar *text;
++
++  if (data->updating_entry)
++    return;
++
++  text = gtk_entry_get_text (GTK_ENTRY (data->entry));
++  if (data->folders_only && text != NULL && text[0] != '\0')
++    data->folders_only = FALSE;
++
++  kanso_pattern_update_ui (data);
++}
++
++
++
++static void
++kanso_pattern_entry_icon_release (GtkEntry               *entry,
++                                  GtkEntryIconPosition    pos,
++                                  GdkEvent               *event,
++                                  KansoSelectPatternData *data)
++{
++  if (pos != GTK_ENTRY_ICON_SECONDARY)
++    return;
++
++  data->folders_only = FALSE;
++  data->updating_entry = TRUE;
++  gtk_entry_set_text (GTK_ENTRY (data->entry), "");
++  data->updating_entry = FALSE;
++  gtk_widget_grab_focus (data->entry);
++  kanso_pattern_update_ui (data);
++}
++
++
++
++static void
++kanso_pattern_entry_activate (GtkEntry               *entry,
++                              KansoSelectPatternData *data)
++{
++  if (gtk_widget_get_sensitive (data->select_button))
++    gtk_dialog_response (GTK_DIALOG (data->dialog), GTK_RESPONSE_OK);
++}
++
++
++
++static void
++kanso_pattern_cancel_clicked (GtkButton *button,
++                              GtkDialog *dialog)
++{
++  gtk_dialog_response (dialog, GTK_RESPONSE_CANCEL);
++}
++
++
++
++static void
++kanso_pattern_select_clicked (GtkButton *button,
++                              GtkDialog *dialog)
++{
++  gtk_dialog_response (dialog, GTK_RESPONSE_OK);
++}
++
++
++
++static void
++kanso_pattern_option_toggled (GtkToggleButton        *button,
++                              KansoSelectPatternData *data)
++{
++  kanso_pattern_update_ui (data);
++}
++
++
++
++static void
++kanso_pattern_options_disclosure_toggled (GtkButton              *button,
++                                          KansoSelectPatternData *data)
++{
++  gboolean revealed = !gtk_revealer_get_reveal_child (GTK_REVEALER (data->options_revealer));
++
++  gtk_revealer_set_reveal_child (GTK_REVEALER (data->options_revealer), revealed);
++  gtk_button_set_label (button, revealed ? _("▾ Options") : _("▸ Options"));
++}
++
++
++
++static void
++kanso_pattern_chip_clicked (GtkButton              *button,
++                            KansoSelectPatternData *data)
++{
++  KansoPatternQuickChip *chip = g_object_get_data (G_OBJECT (button), "kanso-chip");
++
++  if (chip == NULL)
++    return;
++
++  if (chip->category == KANSO_PATTERN_CAT_FOLDERS)
++    {
++      data->folders_only = !data->folders_only;
++      if (data->folders_only)
++        {
++          data->updating_entry = TRUE;
++          gtk_entry_set_text (GTK_ENTRY (data->entry), "");
++          data->updating_entry = FALSE;
++        }
++      kanso_pattern_update_ui (data);
++      return;
++    }
++
++  data->folders_only = FALSE;
++  if (chip->extensions == NULL || chip->extensions->len == 0)
++    return;
++
++  {
++    const gchar *cur_text = gtk_entry_get_text (GTK_ENTRY (data->entry));
++    gboolean     all_present = kanso_pattern_tokens_contain_all (cur_text, chip->extensions);
++    gchar      **existing = g_strsplit (cur_text != NULL ? cur_text : "", ",", -1);
++    GPtrArray   *next = g_ptr_array_new_with_free_func (g_free);
++    GString     *joined = g_string_new (NULL);
++
++    for (guint i = 0; existing[i] != NULL; i++)
++      {
++        gchar    *tok = g_strstrip (existing[i]);
++        gboolean  in_chip = FALSE;
++
++        if (tok[0] == '\0')
++          continue;
++
++        for (guint j = 0; j < chip->extensions->len; j++)
++          {
++            if (g_ascii_strcasecmp (tok, g_ptr_array_index (chip->extensions, j)) == 0)
++              {
++                in_chip = TRUE;
++                break;
++              }
++          }
++
++        if (!(all_present && in_chip))
++          g_ptr_array_add (next, g_strdup (tok));
++      }
++
++    if (!all_present)
++      {
++        for (guint j = 0; j < chip->extensions->len; j++)
++          {
++            const gchar *add = g_ptr_array_index (chip->extensions, j);
++            gboolean     dup = FALSE;
++            for (guint k = 0; k < next->len; k++)
++              {
++                if (g_ascii_strcasecmp (g_ptr_array_index (next, k), add) == 0)
++                  {
++                    dup = TRUE;
++                    break;
++                  }
++              }
++            if (!dup)
++              g_ptr_array_add (next, g_strdup (add));
++          }
++      }
++
++    for (guint i = 0; i < next->len; i++)
++      {
++        if (i > 0)
++          g_string_append (joined, ", ");
++        g_string_append (joined, g_ptr_array_index (next, i));
++      }
++
++    data->updating_entry = TRUE;
++    gtk_entry_set_text (GTK_ENTRY (data->entry), joined->str);
++    data->updating_entry = FALSE;
++    gtk_editable_set_position (GTK_EDITABLE (data->entry), -1);
++
++    g_string_free (joined, TRUE);
++    g_ptr_array_unref (next);
++    g_strfreev (existing);
++  }
++
++  kanso_pattern_update_ui (data);
++}
++
++
++
++static void
++kanso_pattern_example_clicked (GtkButton              *button,
++                               KansoSelectPatternData *data)
++{
++  const gchar *pat = g_object_get_data (G_OBJECT (button), "kanso-example-pattern");
++
++  if (pat == NULL)
++    return;
++
++  data->folders_only = FALSE;
++  data->updating_entry = TRUE;
++  gtk_entry_set_text (GTK_ENTRY (data->entry), pat);
++  data->updating_entry = FALSE;
++  gtk_widget_grab_focus (data->entry);
++  gtk_editable_select_region (GTK_EDITABLE (data->entry), 0, -1);
++  kanso_pattern_update_ui (data);
++}
++
++
++
+ static gboolean
+ thunar_standard_view_select_by_pattern (ThunarView *view)
+ {
+-  ThunarStandardView *standard_view = THUNAR_STANDARD_VIEW (view);
+-  GtkWidget          *window;
+-  GtkWidget          *dialog;
+-  GtkBox             *content_area;
+-  GtkGrid            *grid;
+-  GtkWidget          *label;
+-  GtkWidget          *entry;
+-  GtkWidget          *info_image;
+-  GtkWidget          *case_sensitive_button;
+-  GtkWidget          *match_diacritics_button;
+-  GList              *paths;
+-  GList              *lp;
+-  gint                response;
+-  const gchar        *pattern;
+-  gchar              *pattern_extended = NULL;
+-  gboolean            case_sensitive;
+-  gboolean            match_diacritics;
+-  gint                row = 0;
++  static const gchar *const cat_labels[KANSO_PATTERN_CAT_COUNT] = {
++    N_ ("Folders"),
++    N_ ("Images"),
++    N_ ("Videos"),
++    N_ ("Audio"),
++    N_ ("Documents"),
++    N_ ("Text"),
++    N_ ("Archives"),
++  };
++
++  ThunarStandardView    *standard_view = THUNAR_STANDARD_VIEW (view);
++  KansoSelectPatternData data;
++  GtkWidget             *window;
++  GtkWidget             *host = NULL;
++  GtkWidget             *content = NULL;
++  GtkWidget             *focus = NULL;
++  GtkWidget             *shade = NULL;
++  GtkWidget             *titlebar;
++  GtkWidget             *card;
++  GtkWidget             *heading;
++  GtkWidget             *hint_label;
++  GtkWidget             *chips_section;
++  GtkWidget             *chips_label;
++  GtkWidget             *chips_flow;
++  GtkWidget             *ex_label;
++  GtkWidget             *ex_grid;
++  GtkWidget             *opts_box;
++  GtkWidget             *footer;
++  GtkWidget             *actions_box;
++  GtkWidget             *cancel_button;
++  GtkCssProvider        *provider;
++  gchar                 *theme = NULL;
++  gchar                 *path = NULL;
++  gboolean               has_quick_chips = FALSE;
++  gboolean               has_selection = FALSE;
++  gint                   response;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_STANDARD_VIEW (standard_view), FALSE);
+ 
++  memset (&data, 0, sizeof (data));
++  data.standard_view = standard_view;
++  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
++    {
++      data.chips[i].category = (KansoPatternCategory) i;
++      data.chips[i].extensions = g_ptr_array_new_with_free_func (g_free);
++    }
++
++  gtk_tree_model_foreach (GTK_TREE_MODEL (standard_view->model), kanso_pattern_scan_foreach, &data);
++
++  {
++    GList *cur_sel = thunar_component_get_selected_files (THUNAR_COMPONENT (standard_view));
++    has_selection = (cur_sel != NULL);
++  }
++
+   window = gtk_widget_get_toplevel (GTK_WIDGET (standard_view));
+-  /* TRANSLATORS: Dialog allowing selection by wildcard ("*.c", etc.) */
+-  dialog = gtk_dialog_new_with_buttons (C_ ("Select by Pattern dialog: title",
+-                                            "Select by Pattern"),
+-                                        GTK_WINDOW (window),
+-                                        GTK_DIALOG_MODAL
+-                                        | GTK_DIALOG_DESTROY_WITH_PARENT,
+-                                        C_ ("Select by Pattern dialog: buttons",
+-                                            "_Cancel"),
+-                                        GTK_RESPONSE_CANCEL,
+-                                        C_ ("Select by Pattern dialog: buttons",
+-                                            "_Select"),
+-                                        GTK_RESPONSE_OK,
+-                                        NULL);
+-  gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
+-  gtk_window_set_default_size (GTK_WINDOW (dialog), 290, -1);
+-
+-  content_area = GTK_BOX (gtk_dialog_get_content_area (GTK_DIALOG (dialog)));
+-  gtk_container_set_border_width (GTK_CONTAINER (content_area), 6);
+-
+-  grid = GTK_GRID (gtk_grid_new ());
+-  g_object_set (G_OBJECT (grid), "column-spacing", 10, "row-spacing", 10, NULL);
+-  gtk_box_pack_start (content_area, GTK_WIDGET (grid), TRUE, TRUE, 10);
+-  gtk_widget_show (GTK_WIDGET (grid));
+-
+-  label = gtk_label_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: pattern entry textbox", "_Pattern:"));
+-  gtk_widget_set_tooltip_text (GTK_WIDGET (label), C_ ("Select by Pattern dialog: tooltips on label for pattern entry textbox", "Files whose name matches the wildcard pattern you enter will be selected in the main window."));
+-  gtk_grid_attach (grid, label, 0, row, 1, 1);
+-  gtk_widget_show (label);
+-
+-  entry = gtk_entry_new ();
+-  gtk_entry_set_activates_default (GTK_ENTRY (entry), TRUE);
+-  gtk_entry_set_width_chars (GTK_ENTRY (entry), 25);
+-  gtk_grid_attach_next_to (grid, entry, label, GTK_POS_RIGHT, 1, 1);
+-  gtk_widget_set_hexpand (entry, TRUE);
+-  gtk_label_set_mnemonic_widget (GTK_LABEL (label), entry);
+-  gtk_widget_show (entry);
+-
+-  info_image = gtk_image_new_from_icon_name ("dialog-information", GTK_ICON_SIZE_MENU);
+-  /* TRANSLATORS: the * and ? characters are the ASCII wildcard special symbols, and they must not be localized. */
+-  gtk_widget_set_tooltip_text (GTK_WIDGET (info_image), C_ ("Select by Pattern dialog: tooltips: pattern entry text box", "? matches exactly one character,\n* matches any number of characters, including zero.\n\nFor example: *.txt, file??.png, pict\n\nWithout any * or ? wildcards, the pattern will match anywhere in a name. With wildcards, the pattern must match at both the start and the end of a name."));
+-  gtk_grid_attach_next_to (grid, info_image, entry, GTK_POS_RIGHT, 1, 1);
+-  gtk_widget_show (info_image);
+-
+-  case_sensitive_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: case sensitive checkbox", "C_ase sensitive"));
+-  gtk_widget_set_tooltip_text (GTK_WIDGET (case_sensitive_button), C_ ("Select by Pattern dialog: tooltips: case sensitive checkbox", "If enabled, letter case must match the pattern.\nExamp* would match Example.txt and not example.txt"));
+-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (case_sensitive_button), FALSE);
+-  gtk_grid_attach_next_to (grid, case_sensitive_button, entry, GTK_POS_BOTTOM, 1, 1);
+-  gtk_widget_show (case_sensitive_button);
+-
+-  match_diacritics_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: match diacritics checkbox", "_Match diacritics"));
+-  gtk_widget_set_tooltip_text (GTK_WIDGET (match_diacritics_button), C_ ("Select by Pattern dialog: tooltips: match diacritics checkbox", "If enabled, require accents to match the pattern.\nRés* would match Résumé.txt and not Resume.txt"));
+-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (match_diacritics_button), FALSE);
+-  gtk_grid_attach_next_to (grid, match_diacritics_button, case_sensitive_button, GTK_POS_BOTTOM, 1, 1);
+-  gtk_widget_show (match_diacritics_button);
+-
+-  response = gtk_dialog_run (GTK_DIALOG (dialog));
+-  if (response == GTK_RESPONSE_OK)
+-    {
+-      /* get entered pattern */
+-      pattern = gtk_entry_get_text (GTK_ENTRY (entry));
+-      if (pattern != NULL
+-          && strchr (pattern, '*') == NULL
+-          && strchr (pattern, '?') == NULL)
+-        {
+-          /* make file matching pattern */
+-          pattern_extended = g_strdup_printf ("*%s*", pattern);
+-          pattern = pattern_extended;
+-        }
+-
+-      /* get case sensitivity option */
+-      case_sensitive = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (case_sensitive_button));
+-
+-      /* get ignore diacritics option */
+-      match_diacritics = gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (match_diacritics_button));
+-
+-      /* select all files that match pattern */
+-      paths = thunar_standard_view_model_get_paths_for_pattern (standard_view->model, pattern, case_sensitive, match_diacritics);
+-      THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->unselect_all (standard_view);
+-
+-      /* set the cursor and scroll to the first selected item */
+-      if (paths != NULL)
+-        THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->set_cursor (standard_view, g_list_last (paths)->data, FALSE);
+-
+-      for (lp = paths; lp != NULL; lp = lp->next)
++  provider = gtk_css_provider_new ();
++  if (GTK_IS_WIDGET (window))
++    {
++      g_object_get (gtk_widget_get_settings (window), "gtk-theme-name", &theme, NULL);
++      path = xfce_resource_lookup (XFCE_RESOURCE_DATA,
++                                   theme != NULL && g_str_has_suffix (theme, "-dark")
++                                     ? "kanso/ui/dialog-dark.css"
++                                     : "kanso/ui/dialog.css");
++      if (path != NULL)
++        gtk_css_provider_load_from_path (provider, path, NULL);
++      g_free (theme);
++      g_free (path);
++    }
++
++  data.dialog = g_object_new (GTK_TYPE_DIALOG,
++                              "title", C_ ("Select by Pattern dialog: title", "Select by Pattern"),
++                              "transient-for", GTK_IS_WINDOW (window) ? GTK_WINDOW (window) : NULL,
++                              "modal", TRUE,
++                              "destroy-with-parent", TRUE,
++                              "resizable", FALSE,
++                              "use-header-bar", FALSE,
++                              NULL);
++  if (GTK_IS_WIDGET (window))
++    gtk_widget_set_visual (data.dialog, gtk_widget_get_visual (window));
++
++  titlebar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_no_show_all (titlebar, TRUE);
++  gtk_window_set_titlebar (GTK_WINDOW (data.dialog), titlebar);
++  kanso_pattern_apply_style (data.dialog, provider, "ku-dialog-window");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.dialog), "kanso-pattern-dialog");
++  g_signal_connect (data.dialog, "notify::focus-visible", G_CALLBACK (kanso_pattern_dialog_focus_visible), NULL);
++  if (GTK_IS_WINDOW (window))
++    g_signal_connect_object (window, "hide", G_CALLBACK (gtk_widget_hide), data.dialog, G_CONNECT_SWAPPED);
++
++  card = gtk_dialog_get_content_area (GTK_DIALOG (data.dialog));
++  kanso_pattern_apply_style (card, provider, "ku-dialog-card");
++  gtk_style_context_add_class (gtk_widget_get_style_context (card), "acrylic");
++  gtk_style_context_add_class (gtk_widget_get_style_context (card), "kanso-pattern-card");
++  gtk_box_set_spacing (GTK_BOX (card), 12);
++  gtk_widget_set_size_request (card, 420, -1);
++
++  heading = gtk_label_new (C_ ("Select by Pattern dialog: title", "Select by Pattern"));
++  gtk_label_set_xalign (GTK_LABEL (heading), 0.0f);
++  gtk_style_context_add_class (gtk_widget_get_style_context (heading), "kanso-subtitle");
++  gtk_box_pack_start (GTK_BOX (card), heading, FALSE, FALSE, 0);
++
++  /* Pattern input */
++  data.entry = gtk_entry_new ();
++  kanso_pattern_apply_style (data.entry, provider, "ku-entry");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.entry), "kanso-body");
++  gtk_entry_set_placeholder_text (GTK_ENTRY (data.entry), _("Type a name, .ext, or pattern..."));
++  gtk_entry_set_icon_activatable (GTK_ENTRY (data.entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
++  atk_object_set_name (gtk_widget_get_accessible (data.entry), _("Pattern"));
++  g_signal_connect (data.entry, "changed", G_CALLBACK (kanso_pattern_entry_changed), &data);
++  g_signal_connect (data.entry, "activate", G_CALLBACK (kanso_pattern_entry_activate), &data);
++  g_signal_connect (data.entry, "icon-release", G_CALLBACK (kanso_pattern_entry_icon_release), &data);
++  gtk_box_pack_start (GTK_BOX (card), data.entry, FALSE, FALSE, 0);
++
++  hint_label = gtk_label_new (_("Plain text matches anywhere in a name. Combine with *, ?, or commas."));
++  gtk_label_set_xalign (GTK_LABEL (hint_label), 0.0f);
++  gtk_label_set_line_wrap (GTK_LABEL (hint_label), TRUE);
++  gtk_label_set_max_width_chars (GTK_LABEL (hint_label), 54);
++  kanso_pattern_apply_style (hint_label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (hint_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (card), hint_label, FALSE, FALSE, 0);
++
++  /* Folder-aware broad Quick Pick chips */
++  chips_flow = gtk_flow_box_new ();
++  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (chips_flow), GTK_SELECTION_NONE);
++  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (chips_flow), FALSE);
++  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (chips_flow), 6);
++  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (chips_flow), 6);
++  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (chips_flow), 6);
++  gtk_widget_set_halign (chips_flow, GTK_ALIGN_FILL);
++
++  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
++    {
++      KansoPatternQuickChip *chip = &data.chips[i];
++      GtkWidget             *btn;
++      GtkWidget             *box;
++      GtkWidget             *lbl;
++      GtkWidget             *cnt;
++      gchar                 *cnt_str;
++
++      if (chip->count == 0)
++        continue;
++      if (chip->category != KANSO_PATTERN_CAT_FOLDERS && chip->extensions->len == 0)
++        continue;
++
++      has_quick_chips = TRUE;
++      btn = gtk_button_new ();
++      gtk_button_set_relief (GTK_BUTTON (btn), GTK_RELIEF_NONE);
++      gtk_widget_set_focus_on_click (btn, FALSE);
++      gtk_style_context_add_class (gtk_widget_get_style_context (btn), "kanso-pattern-chip");
++      g_signal_connect (btn, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
++      atk_object_set_name (gtk_widget_get_accessible (btn), _(cat_labels[i]));
++      g_object_set_data (G_OBJECT (btn), "kanso-chip", chip);
++      g_signal_connect (btn, "clicked", G_CALLBACK (kanso_pattern_chip_clicked), &data);
++
++      box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
++      lbl = gtk_label_new (_(cat_labels[i]));
++      gtk_style_context_add_class (gtk_widget_get_style_context (lbl), "kanso-body");
++      cnt_str = g_strdup_printf ("%u", chip->count);
++      cnt = gtk_label_new (cnt_str);
++      g_free (cnt_str);
++      gtk_style_context_add_class (gtk_widget_get_style_context (cnt), "kanso-pattern-chip-count");
++      gtk_box_pack_start (GTK_BOX (box), lbl, FALSE, FALSE, 0);
++      gtk_box_pack_start (GTK_BOX (box), cnt, FALSE, FALSE, 0);
++      gtk_container_add (GTK_CONTAINER (btn), box);
++
++      chip->button = btn;
++      gtk_container_add (GTK_CONTAINER (chips_flow), btn);
++    }
++
++  if (has_quick_chips)
++    {
++      chips_section = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++      chips_label = gtk_label_new (_("Quick pick"));
++      gtk_label_set_xalign (GTK_LABEL (chips_label), 0.0f);
++      kanso_pattern_apply_style (chips_label, provider, "ku-muted");
++      gtk_style_context_add_class (gtk_widget_get_style_context (chips_label), "kanso-caption");
++      gtk_box_pack_start (GTK_BOX (chips_section), chips_label, FALSE, FALSE, 0);
++      gtk_box_pack_start (GTK_BOX (chips_section), chips_flow, FALSE, FALSE, 0);
++      gtk_box_pack_start (GTK_BOX (card), chips_section, FALSE, FALSE, 0);
++    }
++  else
++    {
++      gtk_widget_destroy (chips_flow);
++    }
++
++  /* 2x2 clickable Pattern examples */
++  ex_label = gtk_label_new (_("Pattern examples"));
++  gtk_label_set_xalign (GTK_LABEL (ex_label), 0.0f);
++  kanso_pattern_apply_style (ex_label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (ex_label), "kanso-caption");
++  gtk_box_pack_start (GTK_BOX (card), ex_label, FALSE, FALSE, 0);
++
++  data.examples[0].pattern = "draft";
++  data.examples[0].description = _("Contains text anywhere");
++  data.examples[1].pattern = "report_*.pdf";
++  data.examples[1].description = _("Prefix + any text + type");
++  data.examples[2].pattern = "IMG_????.png";
++  data.examples[2].description = _("? matches 1 character");
++  data.examples[3].pattern = "*.png, *.txt";
++  data.examples[3].description = _("Comma for multiple patterns");
++
++  ex_grid = gtk_grid_new ();
++  gtk_grid_set_column_homogeneous (GTK_GRID (ex_grid), TRUE);
++  gtk_grid_set_row_spacing (GTK_GRID (ex_grid), 6);
++  gtk_grid_set_column_spacing (GTK_GRID (ex_grid), 6);
++
++  for (guint i = 0; i < G_N_ELEMENTS (data.examples); i++)
++    {
++      GtkWidget *btn = gtk_button_new ();
++      GtkWidget *vbox = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
++      GtkWidget *pat_lbl = gtk_label_new (data.examples[i].pattern);
++      GtkWidget *desc_lbl = gtk_label_new (data.examples[i].description);
++
++      gtk_button_set_relief (GTK_BUTTON (btn), GTK_RELIEF_NONE);
++      gtk_widget_set_focus_on_click (btn, FALSE);
++      gtk_style_context_add_class (gtk_widget_get_style_context (btn), "kanso-pattern-example");
++      g_signal_connect (btn, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
++      atk_object_set_name (gtk_widget_get_accessible (btn), data.examples[i].pattern);
++      g_object_set_data (G_OBJECT (btn), "kanso-example-pattern", (gpointer) data.examples[i].pattern);
++      g_signal_connect (btn, "clicked", G_CALLBACK (kanso_pattern_example_clicked), &data);
++
++      gtk_label_set_xalign (GTK_LABEL (pat_lbl), 0.0f);
++      gtk_style_context_add_class (gtk_widget_get_style_context (pat_lbl), "kanso-monospace");
++      gtk_style_context_add_class (gtk_widget_get_style_context (pat_lbl), "kanso-pattern-example-pat");
++
++      gtk_label_set_xalign (GTK_LABEL (desc_lbl), 0.0f);
++      gtk_style_context_add_class (gtk_widget_get_style_context (desc_lbl), "kanso-pattern-example-desc");
++
++      gtk_box_pack_start (GTK_BOX (vbox), pat_lbl, FALSE, FALSE, 0);
++      gtk_box_pack_start (GTK_BOX (vbox), desc_lbl, FALSE, FALSE, 0);
++      gtk_container_add (GTK_CONTAINER (btn), vbox);
++
++      data.examples[i].button = btn;
++      gtk_grid_attach (GTK_GRID (ex_grid), btn, (gint) (i % 2), (gint) (i / 2), 1, 1);
++    }
++  gtk_box_pack_start (GTK_BOX (card), ex_grid, FALSE, FALSE, 0);
++
++  /* Collapsed Options disclosure */
++  data.options_button = gtk_button_new_with_label (_("▸ Options"));
++  gtk_button_set_relief (GTK_BUTTON (data.options_button), GTK_RELIEF_NONE);
++  gtk_widget_set_halign (data.options_button, GTK_ALIGN_START);
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.options_button), "kanso-pattern-disclosure");
++  g_signal_connect (data.options_button, "realize", G_CALLBACK (kanso_pattern_pointer_cursor), NULL);
++  g_signal_connect (data.options_button, "clicked", G_CALLBACK (kanso_pattern_options_disclosure_toggled), &data);
++  gtk_box_pack_start (GTK_BOX (card), data.options_button, FALSE, FALSE, 0);
++
++  data.options_revealer = gtk_revealer_new ();
++  gtk_revealer_set_transition_type (GTK_REVEALER (data.options_revealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
++  gtk_revealer_set_transition_duration (GTK_REVEALER (data.options_revealer), 150);
++  gtk_revealer_set_reveal_child (GTK_REVEALER (data.options_revealer), FALSE);
++
++  opts_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
++  gtk_widget_set_margin_start (opts_box, 4);
++
++  data.case_sensitive_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: case sensitive checkbox", "C_ase sensitive"));
++  kanso_pattern_apply_style (data.case_sensitive_button, provider, "ku-indicator");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.case_sensitive_button), "ku-extruded");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.case_sensitive_button), "kanso-body");
++  gtk_widget_set_halign (data.case_sensitive_button, GTK_ALIGN_START);
++  g_signal_connect (data.case_sensitive_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
++  gtk_box_pack_start (GTK_BOX (opts_box), data.case_sensitive_button, FALSE, FALSE, 0);
++
++  data.match_diacritics_button = gtk_check_button_new_with_mnemonic (C_ ("Select by Pattern dialog: labels: match diacritics checkbox", "_Match diacritics"));
++  kanso_pattern_apply_style (data.match_diacritics_button, provider, "ku-indicator");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.match_diacritics_button), "ku-extruded");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.match_diacritics_button), "kanso-body");
++  gtk_widget_set_halign (data.match_diacritics_button, GTK_ALIGN_START);
++  g_signal_connect (data.match_diacritics_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
++  gtk_box_pack_start (GTK_BOX (opts_box), data.match_diacritics_button, FALSE, FALSE, 0);
++
++  data.regex_button = gtk_check_button_new_with_mnemonic (_("Use _regular expression"));
++  kanso_pattern_apply_style (data.regex_button, provider, "ku-indicator");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.regex_button), "ku-extruded");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.regex_button), "kanso-body");
++  gtk_widget_set_halign (data.regex_button, GTK_ALIGN_START);
++  g_signal_connect (data.regex_button, "toggled", G_CALLBACK (kanso_pattern_option_toggled), &data);
++  gtk_box_pack_start (GTK_BOX (opts_box), data.regex_button, FALSE, FALSE, 0);
++
++  if (has_selection)
++    {
++      data.add_selection_button = gtk_check_button_new_with_mnemonic (_("_Add to current selection"));
++      kanso_pattern_apply_style (data.add_selection_button, provider, "ku-indicator");
++      gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "ku-extruded");
++      gtk_style_context_add_class (gtk_widget_get_style_context (data.add_selection_button), "kanso-body");
++      gtk_widget_set_halign (data.add_selection_button, GTK_ALIGN_START);
++      gtk_box_pack_start (GTK_BOX (opts_box), data.add_selection_button, FALSE, FALSE, 0);
++    }
++
++  gtk_container_add (GTK_CONTAINER (data.options_revealer), opts_box);
++  gtk_box_pack_start (GTK_BOX (card), data.options_revealer, FALSE, FALSE, 0);
++
++  /* Footer: live match status + Cancel / Select */
++  footer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
++  gtk_style_context_add_class (gtk_widget_get_style_context (footer), "kanso-pattern-footer");
++
++  data.status_label = gtk_label_new ("");
++  gtk_label_set_xalign (GTK_LABEL (data.status_label), 0.0f);
++  kanso_pattern_apply_style (data.status_label, provider, "ku-muted");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.status_label), "kanso-body");
++  gtk_box_pack_start (GTK_BOX (footer), data.status_label, TRUE, TRUE, 0);
++
++  actions_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
++  cancel_button = gtk_button_new_with_mnemonic (C_ ("Select by Pattern dialog: buttons", "_Cancel"));
++  kanso_pattern_apply_style (cancel_button, provider, "ku-button");
++  gtk_style_context_add_class (gtk_widget_get_style_context (cancel_button), "kanso-body-medium");
++  gtk_style_context_add_class (gtk_widget_get_style_context (cancel_button), "ku-secondary");
++  g_signal_connect (cancel_button, "clicked", G_CALLBACK (kanso_pattern_cancel_clicked), data.dialog);
++  gtk_box_pack_start (GTK_BOX (actions_box), cancel_button, FALSE, FALSE, 0);
++
++  data.select_button = gtk_button_new_with_mnemonic (C_ ("Select by Pattern dialog: buttons", "_Select"));
++  kanso_pattern_apply_style (data.select_button, provider, "ku-button");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.select_button), "kanso-body-medium");
++  gtk_style_context_add_class (gtk_widget_get_style_context (data.select_button), "ku-primary");
++  gtk_widget_set_can_default (data.select_button, TRUE);
++  g_signal_connect (data.select_button, "clicked", G_CALLBACK (kanso_pattern_select_clicked), data.dialog);
++  gtk_box_pack_start (GTK_BOX (actions_box), data.select_button, FALSE, FALSE, 0);
++
++  gtk_box_pack_end (GTK_BOX (footer), actions_box, FALSE, FALSE, 0);
++  gtk_box_pack_start (GTK_BOX (card), footer, FALSE, FALSE, 0);
++  gtk_window_set_default (GTK_WINDOW (data.dialog), data.select_button);
++
++  kanso_pattern_update_ui (&data);
++
++  if (GTK_IS_WINDOW (window))
++    {
++      host = gtk_bin_get_child (GTK_BIN (window));
++      if (GTK_IS_OVERLAY (host))
+         {
+-          THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->select_path (standard_view, lp->data);
+-          gtk_tree_path_free (lp->data);
++          content = gtk_bin_get_child (GTK_BIN (host));
++          shade = gtk_event_box_new ();
++          kanso_pattern_apply_style (shade, provider, "ku-dialog-dim");
++          gtk_overlay_add_overlay (GTK_OVERLAY (host), shade);
++          gtk_widget_show (shade);
++          focus = gtk_window_get_focus (GTK_WINDOW (window));
++          if (focus != NULL)
++            g_object_ref (focus);
++          g_object_ref (window);
++          if (content != NULL)
++            gtk_widget_set_sensitive (content, FALSE);
+         }
+-      g_list_free (paths);
+-      g_free (pattern_extended);
+     }
+ 
+-  gtk_widget_destroy (dialog);
++  g_object_unref (provider);
++  g_object_ref_sink (data.dialog);
++  gtk_widget_show_all (data.dialog);
++  {
++    GList *children = gtk_container_get_children (GTK_CONTAINER (card));
++    for (GList *lp = children; lp != NULL; lp = lp->next)
++      {
++        if (GTK_IS_BUTTON_BOX (lp->data))
++          gtk_widget_hide (GTK_WIDGET (lp->data));
++      }
++    g_list_free (children);
++  }
++  gtk_container_set_border_width (GTK_CONTAINER (card), 0);
++  gtk_widget_grab_focus (data.entry);
++
++  response = gtk_dialog_run (GTK_DIALOG (data.dialog));
++  {
++    GList    *paths = NULL;
++    gboolean  add_mode = data.add_selection_button != NULL
++                         && gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data.add_selection_button));
++
++    if (response == GTK_RESPONSE_OK)
++      {
++        paths = kanso_pattern_collect_matches (
++            standard_view,
++            gtk_entry_get_text (GTK_ENTRY (data.entry)),
++            data.folders_only,
++            gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data.case_sensitive_button)),
++            gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data.match_diacritics_button)),
++            gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (data.regex_button)),
++            NULL);
++      }
++
++    gtk_widget_destroy (data.dialog);
++    g_object_unref (data.dialog);
++
++    if (shade != NULL)
++      gtk_widget_destroy (shade);
++    if (content != NULL)
++      gtk_widget_set_sensitive (content, TRUE);
++    if (focus != NULL)
++      {
++        if (GTK_IS_WINDOW (window) && gtk_widget_get_visible (focus))
++          gtk_widget_grab_focus (focus);
++        g_object_unref (focus);
++      }
++    if (shade != NULL && GTK_IS_WINDOW (window))
++      g_object_unref (window);
++
++    if (response == GTK_RESPONSE_OK)
++      {
++        GList *lp;
++
++        if (!add_mode)
++          THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->unselect_all (standard_view);
++
++        if (paths != NULL)
++          THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->set_cursor (standard_view, g_list_last (paths)->data, FALSE);
++
++        for (lp = paths; lp != NULL; lp = lp->next)
++          {
++            THUNAR_STANDARD_VIEW_GET_CLASS (standard_view)->select_path (standard_view, lp->data);
++            gtk_tree_path_free (lp->data);
++          }
++        g_list_free (paths);
++      }
++  }
++
++  for (guint i = 0; i < KANSO_PATTERN_CAT_COUNT; i++)
++    {
++      g_ptr_array_unref (data.chips[i].extensions);
++      g_free (data.chips[i].pattern);
++    }
+ 
+   /* required in case of shortcut activation, in order to signal that the accel key got handled */
+   return TRUE;
