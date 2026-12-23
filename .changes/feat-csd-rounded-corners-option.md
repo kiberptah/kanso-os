@@ -1,0 +1,1 @@
+Added **Skip Rounding Custom-Header Apps** (default off) to Appearance → Window borders in `kanso-settings`, backed by a new `pixdecor/csd_rounded_corners` option so client-side decorated apps without Kanso's native header can keep their own top and bottom corners unclipped.

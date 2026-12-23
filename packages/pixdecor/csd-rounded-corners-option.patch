@@ -1,0 +1,104 @@
+diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
+index 62240ec..04aaf7c 100644
+--- a/metadata/pixdecor.xml
++++ b/metadata/pixdecor.xml
+@@ -55,6 +55,11 @@
+ 				<_long>Whether or not to keep rounded corners when windows are maximized or tiled.</_long>
+ 				<default>true</default>
+ 			</option>
++			<option name="csd_rounded_corners" type="bool">
++				<_short>Apply rounded corners to custom-header windows</_short>
++				<_long>Whether to apply pixdecor rounded corners to client-side decorated windows that draw their own header instead of using the native titlebar. When disabled, those windows keep their own top and bottom corners.</_long>
++				<default>true</default>
++			</option>
+ 			<option name="ignore_views" type="string">
+ 				<_short>Decoration disabled for specified window types</_short>
+ 				<_long>Disables window decoration for windows matching the specified criteria.</_long>
+diff --git a/src/decoration.cpp b/src/decoration.cpp
+index 03d14de..9825ba4 100644
+--- a/src/decoration.cpp
++++ b/src/decoration.cpp
+@@ -37,6 +37,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+     wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
+     wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
+     wf::option_wrapper_t<bool> maximized_rounded_corners{"pixdecor/maximized_rounded_corners"};
++    wf::option_wrapper_t<bool> csd_rounded_corners{"pixdecor/csd_rounded_corners"};
+     wf::option_wrapper_t<wf::color_t> fg_color{"pixdecor/fg_color"};
+     wf::option_wrapper_t<wf::color_t> bg_color{"pixdecor/bg_color"};
+     wf::option_wrapper_t<wf::color_t> fg_text_color{"pixdecor/fg_text_color"};
+@@ -591,6 +592,20 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+                 }
+             }
+         });
++        csd_rounded_corners.set_callback([=]
++        {
++            sync_all_rounded_corners_transformers();
++            for (auto& view : wf::get_core().get_all_views())
++            {
++                if (auto toplevel = wf::toplevel_cast(view))
++                {
++                    if (!toplevel->toplevel()->get_data<simple_decorator_t>())
++                    {
++                        view->damage();
++                    }
++                }
++            }
++        });
+ 
+         update_event = [=] (void)
+         {
+@@ -829,9 +844,10 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+         const bool has_deco = (toplevel->toplevel()->get_data<simple_decorator_t>() != nullptr);
+         const bool is_rc    = (std::string(overlay_engine) == "rounded_corners");
+         const bool max_rc   = bool(maximized_rounded_corners);
++        const bool csd_rc   = bool(csd_rounded_corners);
+         const auto& cur     = toplevel->toplevel()->current();
+         const auto& pend    = toplevel->toplevel()->pending();
+-        const bool csd_needs_rc = is_rc && (
++        const bool csd_needs_rc = is_rc && csd_rc && (
+             (!pend.fullscreen && (!pend.tiled_edges || max_rc)) ||
+             (!cur.fullscreen && (!cur.tiled_edges || max_rc)));
+         const bool want_rc = !ignored && (has_deco || csd_needs_rc);
+diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
+index c5c4b61..4aac9a1 100644
+--- a/src/rounded-corners.hpp
++++ b/src/rounded-corners.hpp
+@@ -291,6 +291,7 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+     wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
+     wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
+     wf::option_wrapper_t<bool> maximized_rounded_corners{"pixdecor/maximized_rounded_corners"};
++    wf::option_wrapper_t<bool> csd_rounded_corners{"pixdecor/csd_rounded_corners"};
+     wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
+     wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
+     wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
+@@ -360,6 +361,7 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+             const bool maximized  = (toplevel->toplevel()->current().tiled_edges != 0);
+             const bool is_rc      = (std::string(self->overlay_engine) == "rounded_corners");
+             const bool max_rc     = bool(self->maximized_rounded_corners);
++            const bool csd_rc     = bool(self->csd_rounded_corners);
+             const bool activated  = toplevel->activated;
+ 
+             const wf::geometry_t geom = toplevel->get_geometry();
+@@ -374,7 +376,7 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+                 const bool draw_shadows = is_rc && (!maximized || bool(self->maximized_shadows));
+                 srad = draw_shadows ? std::max(0, int(self->shadow_radius)) : 0;
+                 shadow_margin = static_cast<double>(srad * 2);
+-            } else if (is_rc && !maximized && int(self->shadow_radius) > 0)
++            } else if (is_rc && csd_rc && !maximized && int(self->shadow_radius) > 0)
+             {
+                 // For floating CSD windows, geom already excludes client shadow margins.
+                 // Draw a matching pixdecor rounded drop shadow when the client surface
+@@ -401,11 +403,11 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+                 }
+             }
+ 
+-            const bool round_this_view = is_rc && (!maximized || max_rc);
++            const bool round_this_view = is_rc && (has_deco || csd_rc) && (!maximized || max_rc);
+             const int crad = round_this_view ? std::max(0, int(self->rounded_corner_radius)) : 0;
+             const float corner_r = (crad > 0) ? (static_cast<float>(crad) + 0.5f) : 0.0f;
+             const bool keep_maximized_outline = max_rc || bool(self->maximized_borders);
+-            const float outline_w = (!maximized || keep_maximized_outline)
++            const float outline_w = ((has_deco || csd_rc) && (!maximized || keep_maximized_outline))
+                 ? std::max(0.0f, static_cast<float>(double(self->outline_width))) : 0.0f;
+             const std::string tb_mode = std::string(self->titlebar);
+             const bool has_header = has_deco && ((tb_mode == "always") ||

@@ -631,6 +631,9 @@ pub struct AcrylicConfig {
     /// The currently focused (selected) window always stays at 100%.
     pub window_opacity: f64,
     pub corner_radius: i32,
+    /// When true, `pixdecor` does not apply rounded corners to client-side decorated windows
+    /// that draw their own header bar (`pixdecor/csd_rounded_corners = false`). Off by default.
+    pub skip_csd_rounded_corners: bool,
     pub shadow_radius: i32,
     /// Whether the 1px rounded window outline is enabled (`pixdecor/outline_width = 1.0` vs `0.0`).
     pub outline_enabled: bool,
@@ -724,6 +727,7 @@ struct AcrylicConfigWire {
     tint_light: Option<RgbaColorWire>,
     window_opacity: Option<f64>,
     corner_radius: Option<i32>,
+    skip_csd_rounded_corners: Option<bool>,
     shadow_radius: Option<i32>,
     outline_enabled: Option<bool>,
     outline_dark: Option<RgbaColorWire>,
@@ -941,6 +945,9 @@ impl<'de> Deserialize<'de> for AcrylicConfig {
                 .corner_radius
                 .map(|v| v.clamp(0, 20))
                 .unwrap_or(def.corner_radius),
+            skip_csd_rounded_corners: w
+                .skip_csd_rounded_corners
+                .unwrap_or(def.skip_csd_rounded_corners),
             shadow_radius: w
                 .shadow_radius
                 .map(|v| v.clamp(0, 40))
@@ -993,6 +1000,7 @@ impl AcrylicConfig {
             tint_light: DEFAULT_TINT_LIGHT,
             window_opacity: 1.00,
             corner_radius: 20,
+            skip_csd_rounded_corners: false,
             shadow_radius: 12,
             outline_enabled: true,
             outline_dark: DEFAULT_OUTLINE_DARK,
@@ -1075,6 +1083,7 @@ impl AcrylicConfig {
         self.bevel_same_for_both = false;
         self.window_opacity = def.window_opacity;
         self.corner_radius = def.corner_radius;
+        self.skip_csd_rounded_corners = def.skip_csd_rounded_corners;
         self.shadow_radius = def.shadow_radius;
         self.outline_enabled = def.outline_enabled;
         self.shell_outline_enabled = def.shell_outline_enabled;
@@ -1675,6 +1684,11 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
         {
             cfg.corner_radius = v.clamp(0, 20);
         }
+        if let Some(b) =
+            get_key(wf_text, "pixdecor", "csd_rounded_corners").and_then(|s| parse_ini_bool(&s))
+        {
+            cfg.skip_csd_rounded_corners = !b;
+        }
         if let Some(v) =
             get_key(wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse::<i32>().ok())
         {
@@ -1868,6 +1882,11 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
             get_key(app_ini, "geometry", "corner_radius").and_then(|s| s.parse::<i32>().ok())
         {
             cfg.corner_radius = v.clamp(0, 20);
+        }
+        if let Some(b) = get_key(app_ini, "geometry", "skip_csd_rounded_corners")
+            .and_then(|s| parse_ini_bool(&s))
+        {
+            cfg.skip_csd_rounded_corners = b;
         }
         if let Some(v) = get_key(app_ini, "opacity", "unfocused_window_opacity")
             .and_then(|s| parse_finite_f64(&s))
@@ -2334,6 +2353,10 @@ fn apply_appearance_pipeline(
             BTreeMap::from([
                 ("corner_radius".to_string(), corner_radius.to_string()),
                 ("shell_radius".to_string(), shell_radius.to_string()),
+                (
+                    "skip_csd_rounded_corners".to_string(),
+                    bool_str(cfg.skip_csd_rounded_corners),
+                ),
             ]),
         ),
         (
@@ -2655,6 +2678,10 @@ fn apply_appearance_pipeline(
             (
                 "rounded_corner_radius".to_string(),
                 corner_radius.to_string(),
+            ),
+            (
+                "csd_rounded_corners".to_string(),
+                bool_str(!cfg.skip_csd_rounded_corners),
             ),
             ("border_size".to_string(), "0".to_string()),
             ("outline_width".to_string(), format!("{:.1}", outline_width)),
@@ -7240,5 +7267,54 @@ mod tests {
         // Switching back to Dark restores wallpaper-gradient-dark.png with Dark's exact seed.
         switch_theme_mode(&paths, ThemeMode::Dark, false).unwrap();
         assert_eq!(read_current_wallpaper(&paths), grad_dark);
+    }
+
+    #[test]
+    fn skip_csd_rounded_corners_defaults_off_and_roundtrips() {
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path().join("sys"));
+
+        // Default is off (pixdecor applies rounded corners to CSD apps).
+        let mut cfg = load_acrylic_config(&paths);
+        assert!(!cfg.skip_csd_rounded_corners);
+
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        let app = fs::read_to_string(paths.appearance_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf, "pixdecor", "csd_rounded_corners").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            get_key(&app, "geometry", "skip_csd_rounded_corners").as_deref(),
+            Some("false")
+        );
+
+        // Enabling the option writes csd_rounded_corners = false to wayfire.ini and reloads true.
+        cfg.skip_csd_rounded_corners = true;
+        apply_acrylic_config(&paths, &cfg, false).unwrap();
+        let wf = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        let app = fs::read_to_string(paths.appearance_ini()).unwrap();
+        assert_eq!(
+            get_key(&wf, "pixdecor", "csd_rounded_corners").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            get_key(&app, "geometry", "skip_csd_rounded_corners").as_deref(),
+            Some("true")
+        );
+
+        let reloaded = load_acrylic_config(&paths);
+        assert!(reloaded.skip_csd_rounded_corners);
+
+        // Resetting defaults restores skip_csd_rounded_corners to false.
+        let mut reset_cfg = reloaded.clone();
+        reset_cfg.reset_active_mode_to_default();
+        assert!(!reset_cfg.skip_csd_rounded_corners);
+
+        // Seeding from wayfire.ini when appearance.ini is absent honors csd_rounded_corners = false.
+        fs::remove_file(paths.appearance_ini()).unwrap();
+        let seeded = load_acrylic_config(&paths);
+        assert!(seeded.skip_csd_rounded_corners);
     }
 }

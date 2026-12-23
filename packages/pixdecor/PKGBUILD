@@ -3,7 +3,7 @@
 pkgname=pixdecor
 _commit='d74909d3056565a8f2cbfbc33c6951960d486e63'
 pkgver=0.11.0.d74909d
-pkgrel=23
+pkgrel=24
 pkgdesc='Wayfire window decoration plugin for customizable titlebars, shadows, rounded corners, and symbolic SVG icons'
 arch=('x86_64')
 url='https://github.com/soreau/pixdecor'
@@ -48,6 +48,7 @@ source=(
   'resize-handle-outer-grab.patch'
   'smooth-rounded-bevel.patch'
   'safe-decorator-destructor.patch'
+  'csd-rounded-corners-option.patch'
 )
 sha256sums=(
   'SKIP'
@@ -70,6 +71,7 @@ sha256sums=(
   'e8f4a08330ae7c0999a780bce64335bdddf9f769cd768bbb5bb54a498234c59f'
   '008ce57c1b3b1d804cd29f0a5b17752fb9e8ba6f5373112ad0c8cbf6381653b8'
   'da41e6563e47aa945e9a7c29dc3a106bc6a187067c43742c3f52dcdad83cecfe'
+  '038c0b7af939bbe38d5028c094018a4c1b33b7fa15b2ce20a8fc9d6939fa7e05'
 )
 
 prepare() {
@@ -93,6 +95,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/resize-handle-outer-grab.patch"
   patch -Np1 -i "${srcdir}/smooth-rounded-bevel.patch"
   patch -Np1 -i "${srcdir}/safe-decorator-destructor.patch"
+  patch -Np1 -i "${srcdir}/csd-rounded-corners-option.patch"
 }
 
 build() {

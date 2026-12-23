@@ -53,6 +53,7 @@ struct AppearanceHandles {
     surface_opacity: EditableSlider,
     inner_surface_opacity: EditableSlider,
     corner_radius: EditableSlider,
+    skip_csd_rounded_corners_switch: Switch,
     shadow_radius: EditableSlider,
     outline_switch: Switch,
     outline_color_row: GtkBox,
@@ -510,6 +511,18 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         Some("px"),
     )
     .with_default(defaults.corner_radius as f64);
+
+    let (skip_csd_row, skip_csd_ctrl) = make_setting_row(
+        "Skip Rounding Custom-Header Apps",
+        "Don't apply system rounded corners to apps that draw their own header bar; let them use their own top and bottom corners.",
+    );
+    let skip_csd_rounded_corners_switch =
+        kanso_ui::settings::toggle(initial.skip_csd_rounded_corners);
+    skip_csd_rounded_corners_switch.set_valign(Align::Center);
+    disable_scroll_wheel(&skip_csd_rounded_corners_switch);
+    skip_csd_ctrl.pack_start(&skip_csd_rounded_corners_switch, false, false, 0);
+    chrome_card.pack_start(&skip_csd_row, false, false, 0);
+
     let shadow_radius = EditableSlider::add_row(
         &chrome_card,
         "Shadow Radius",
@@ -741,6 +754,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         surface_opacity,
         inner_surface_opacity,
         corner_radius,
+        skip_csd_rounded_corners_switch,
         shadow_radius,
         outline_switch,
         outline_color_row,
@@ -1141,6 +1155,23 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         true,
         |cfg, v| cfg.set_active_bevel_opacity(v),
     );
+
+    // Wire Skip Rounding Custom-Header Apps toggle
+    {
+        let state = state.clone();
+        let sw = handles.skip_csd_rounded_corners_switch.clone();
+        let suppress = suppress.clone();
+        let schedule = schedule_live_apply.clone();
+        let record = record_history_now.clone();
+        sw.connect_state_set(move |_, active| {
+            if !suppress.get() {
+                state.borrow_mut().skip_csd_rounded_corners = active;
+                schedule(true);
+                record();
+            }
+            glib::Propagation::Proceed
+        });
+    }
 
     // Wire Window Outline toggle & color picker
     {
@@ -1817,6 +1848,8 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     h.tint_alpha.set_default_value(Some(def_tint.a));
     h.tint_alpha.set_value_quiet(active_tint.a);
     h.corner_radius.set_value_quiet(cfg.corner_radius as f64);
+    h.skip_csd_rounded_corners_switch
+        .set_active(cfg.skip_csd_rounded_corners);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);
     h.outline_switch.set_active(cfg.outline_enabled);
     h.outline_color_row.set_sensitive(cfg.outline_enabled);

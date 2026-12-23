@@ -250,6 +250,10 @@ enum Commands {
         #[arg(long)]
         corner_radius: Option<i32>,
 
+        /// Skip applying system rounded corners to custom-header (CSD) apps (true or false)
+        #[arg(long)]
+        skip_csd_rounded_corners: Option<bool>,
+
         /// Switch Dark/Light mode (dark, light)
         #[arg(long)]
         mode: Option<String>,
@@ -873,6 +877,7 @@ fn main() -> ExitCode {
                 bevel_opacity,
                 bevel_both,
                 corner_radius,
+                skip_csd_rounded_corners,
                 mode,
                 ui_font,
                 ui_size,
@@ -905,6 +910,7 @@ fn main() -> ExitCode {
                     bevel_opacity,
                     bevel_both,
                     corner_radius,
+                    skip_csd_rounded_corners,
                     mode,
                     ui_font,
                     ui_size,
@@ -1363,6 +1369,7 @@ struct AppearanceCliArgs {
     bevel_opacity: Option<f64>,
     bevel_both: Option<bool>,
     corner_radius: Option<i32>,
+    skip_csd_rounded_corners: Option<bool>,
     mode: Option<String>,
     ui_font: Option<String>,
     ui_size: Option<f64>,
@@ -1442,6 +1449,7 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
         bevel_opacity,
         bevel_both,
         corner_radius,
+        skip_csd_rounded_corners,
         mode,
         ui_font,
         ui_size,
@@ -1635,6 +1643,9 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     if let Some(radius) = corner_radius {
         acrylic.corner_radius = radius.clamp(0, 20);
     }
+    if let Some(skip_csd) = skip_csd_rounded_corners {
+        acrylic.skip_csd_rounded_corners = skip_csd;
+    }
 
     match apply_acrylic_config_with_mode_switch(paths, &acrylic, mode_switch, dry_run) {
         Ok(lines) => actions.extend(lines),
@@ -1679,13 +1690,14 @@ fn run_appearance_cli(paths: &KansoPaths, args: AppearanceCliArgs) -> ExitCode {
     }
     let active_mat = acrylic.active_material();
     println!(
-        "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, outline={}@{}/{:.2}, bevel={}@{}/{:.2}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
+        "[PASS] kanso-settings appearance {} (mode={}, accent={}, accent_dark={}, accent_light={}, accent_both={}, skip_csd_rounded_corners={}, outline={}@{}/{:.2}, bevel={}@{}/{:.2}, window_opacity={:.2}, surface_opacity={:.2}, inner_opacity={:.2}, blur_offset={:.2}, noise={:.3}, ui_font='{} {:.0}')",
         if dry_run { "dry-run" } else { "applied" },
         acrylic.mode.as_str(),
         acrylic.active_accent().to_hex(),
         acrylic.accent_dark.to_hex(),
         acrylic.accent_light.to_hex(),
         acrylic.accent_same_for_both,
+        acrylic.skip_csd_rounded_corners,
         acrylic.outline_enabled,
         acrylic.active_outline().to_hex(),
         acrylic.active_outline().a,
