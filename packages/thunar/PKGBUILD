@@ -168,9 +168,12 @@
 #     local executable. Report completed cross-filesystem moves to Launcher.
 #   - scrollbar-drag.patch: keep resize handles clear of the scrollbars and
 #     follow the launcher’s thumb drag and cursor behavior.
+#   - chooser-dialog-search.patch: add a top search bar to Thunar's Open With /
+#     Set Default Application dialog with instant multi-token filtering, empty
+#     state recovery, and keyboard navigation (Ctrl+F, Down, Enter, Escape).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.85
+pkgrel=1.86
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -253,6 +256,7 @@ source=(
   'add-to-launcher.patch'
   'scrollbar-drag.patch'
   'places-drop-preview.patch'
+  'chooser-dialog-search.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -308,6 +312,7 @@ sha256sums=(
   'd94b577383d5db45db4aed50290a057a6f7168d3f90cbbf7d35861ffba0b793f'
   '1a6dac2eb07d7160e53b35daf75d57eaeee4d1c7302dce18b548cd371a62f27f'
   '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
+  'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
 )
 
 prepare() {
@@ -356,6 +361,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/add-to-launcher.patch"
   patch -Np1 -i "${srcdir}/scrollbar-drag.patch"
   patch -Np1 -i "${srcdir}/places-drop-preview.patch"
+  patch -Np1 -i "${srcdir}/chooser-dialog-search.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

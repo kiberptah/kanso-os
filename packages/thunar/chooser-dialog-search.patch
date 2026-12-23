@@ -1,0 +1,795 @@
+--- a/thunar/thunar-chooser-dialog.c
++++ b/thunar/thunar-chooser-dialog.c
+@@ -29,6 +29,10 @@
+ #include <string.h>
+ #endif
+ 
++#ifdef HAVE_GIO_UNIX
++#include <gio/gdesktopappinfo.h>
++#endif
++
+ #include "thunar/thunar-abstract-dialog.h"
+ #include "thunar/thunar-application.h"
+ #include "thunar/thunar-chooser-dialog.h"
+@@ -65,10 +69,32 @@
+                                     GParamSpec   *pspec);
+ static void
+ thunar_chooser_dialog_realize (GtkWidget *widget);
++static gboolean
++thunar_chooser_dialog_key_press_event (GtkWidget   *widget,
++                                       GdkEventKey *event);
+ static void
+ thunar_chooser_dialog_response (GtkDialog *widget,
+                                 gint       response);
+ static gboolean
++thunar_chooser_dialog_filter_visible_func (GtkTreeModel *model,
++                                           GtkTreeIter  *iter,
++                                           gpointer      user_data);
++static void
++thunar_chooser_dialog_apply_filter (ThunarChooserDialog *dialog);
++static void
++thunar_chooser_dialog_search_changed (GtkEditable         *editable,
++                                      ThunarChooserDialog *dialog);
++static void
++thunar_chooser_dialog_search_activate (GtkEntry            *entry,
++                                       ThunarChooserDialog *dialog);
++static gboolean
++thunar_chooser_dialog_search_key_press_event (GtkWidget           *entry,
++                                              GdkEventKey         *event,
++                                              ThunarChooserDialog *dialog);
++static void
++thunar_chooser_dialog_clear_search_clicked (GtkWidget           *button,
++                                            ThunarChooserDialog *dialog);
++static gboolean
+ thunar_chooser_dialog_selection_func (GtkTreeSelection *selection,
+                                       GtkTreeModel     *model,
+                                       GtkTreePath      *path,
+@@ -132,15 +158,19 @@
+   ThunarFile *file;
+   gboolean    open;
+ 
+-  GtkWidget *header_image;
+-  GtkWidget *header_label;
+-  GtkWidget *tree_view;
+-  GtkWidget *custom_expander;
+-  GtkWidget *custom_entry;
+-  GtkWidget *custom_button;
+-  GtkWidget *default_button;
+-  GtkWidget *cancel_button;
+-  GtkWidget *accept_button;
++  GtkWidget  *header_image;
++  GtkWidget  *header_label;
++  GtkWidget  *search_entry;
++  GtkWidget  *list_stack;
++  GtkWidget  *empty_clear_button;
++  GtkWidget  *tree_view;
++  GtkWidget  *custom_expander;
++  GtkWidget  *custom_entry;
++  GtkWidget  *custom_button;
++  GtkWidget  *default_button;
++  GtkWidget  *cancel_button;
++  GtkWidget  *accept_button;
++  gchar     **search_tokens;
+ };
+ 
+ 
+@@ -163,6 +193,7 @@
+ 
+   gtkwidget_class = GTK_WIDGET_CLASS (klass);
+   gtkwidget_class->realize = thunar_chooser_dialog_realize;
++  gtkwidget_class->key_press_event = thunar_chooser_dialog_key_press_event;
+ 
+   gtkdialog_class = GTK_DIALOG_CLASS (klass);
+   gtkdialog_class->response = thunar_chooser_dialog_response;
+@@ -203,6 +234,11 @@
+   GtkWidget         *vbox;
+   GtkWidget         *box;
+   GtkWidget         *swin;
++  GtkWidget         *empty_frame;
++  GtkWidget         *empty_box;
++  GtkWidget         *empty_icon;
++  GtkWidget         *empty_title;
++  GtkWidget         *empty_hint;
+ 
+   /* setup basic window properties */
+   gtk_window_set_destroy_with_parent (GTK_WINDOW (dialog), TRUE);
+@@ -236,17 +272,73 @@
+   gtk_box_pack_start (GTK_BOX (vbox), box, TRUE, TRUE, 0);
+   gtk_widget_show (box);
+ 
++  /* create the search entry at the top of the application list */
++  dialog->search_entry = gtk_search_entry_new ();
++  gtk_entry_set_placeholder_text (GTK_ENTRY (dialog->search_entry), _("Search applications..."));
++  gtk_widget_set_tooltip_text (dialog->search_entry, _("Filter applications by name, description, or command"));
++  g_signal_connect (G_OBJECT (dialog->search_entry), "changed", G_CALLBACK (thunar_chooser_dialog_search_changed), dialog);
++  g_signal_connect (G_OBJECT (dialog->search_entry), "activate", G_CALLBACK (thunar_chooser_dialog_search_activate), dialog);
++  g_signal_connect (G_OBJECT (dialog->search_entry), "key-press-event", G_CALLBACK (thunar_chooser_dialog_search_key_press_event), dialog);
++  gtk_box_pack_start (GTK_BOX (box), dialog->search_entry, FALSE, FALSE, 0);
++  gtk_widget_show (dialog->search_entry);
++
++  /* create the stack switching between the list and the empty search state */
++  dialog->list_stack = gtk_stack_new ();
++  gtk_stack_set_transition_type (GTK_STACK (dialog->list_stack), GTK_STACK_TRANSITION_TYPE_NONE);
++  gtk_stack_set_homogeneous (GTK_STACK (dialog->list_stack), TRUE);
++  gtk_box_pack_start (GTK_BOX (box), dialog->list_stack, TRUE, TRUE, 0);
++  gtk_widget_show (dialog->list_stack);
++
+   /* create the scrolled window for the tree view */
+   swin = gtk_scrolled_window_new (NULL, NULL);
+   gtk_widget_set_size_request (swin, -1, 270);
+   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (swin), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   thunar_gtk_setup_scrollbars (GTK_SCROLLED_WINDOW (swin));
+   gtk_scrolled_window_set_shadow_type (GTK_SCROLLED_WINDOW (swin), GTK_SHADOW_IN);
+-  gtk_box_pack_start (GTK_BOX (box), swin, TRUE, TRUE, 0);
++  gtk_stack_add_named (GTK_STACK (dialog->list_stack), swin, "list");
+   gtk_widget_show (swin);
+ 
++  /* create the empty search state view */
++  empty_frame = gtk_frame_new (NULL);
++  gtk_frame_set_shadow_type (GTK_FRAME (empty_frame), GTK_SHADOW_IN);
++  gtk_stack_add_named (GTK_STACK (dialog->list_stack), empty_frame, "empty");
++  gtk_widget_show (empty_frame);
++
++  empty_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
++  gtk_widget_set_halign (empty_box, GTK_ALIGN_CENTER);
++  gtk_widget_set_valign (empty_box, GTK_ALIGN_CENTER);
++  gtk_container_set_border_width (GTK_CONTAINER (empty_box), 16);
++  gtk_container_add (GTK_CONTAINER (empty_frame), empty_box);
++  gtk_widget_show (empty_box);
++
++  empty_icon = gtk_image_new_from_icon_name ("edit-find-symbolic", GTK_ICON_SIZE_DIALOG);
++  gtk_style_context_add_class (gtk_widget_get_style_context (empty_icon), "dim-label");
++  gtk_box_pack_start (GTK_BOX (empty_box), empty_icon, FALSE, FALSE, 0);
++  gtk_widget_show (empty_icon);
++
++  empty_title = gtk_label_new (_("No matching applications"));
++  gtk_label_set_justify (GTK_LABEL (empty_title), GTK_JUSTIFY_CENTER);
++  gtk_box_pack_start (GTK_BOX (empty_box), empty_title, FALSE, FALSE, 0);
++  gtk_widget_show (empty_title);
++
++  empty_hint = gtk_label_new (_("Try another search term or use a custom command below."));
++  gtk_label_set_justify (GTK_LABEL (empty_hint), GTK_JUSTIFY_CENTER);
++  gtk_label_set_line_wrap (GTK_LABEL (empty_hint), TRUE);
++  gtk_label_set_max_width_chars (GTK_LABEL (empty_hint), 34);
++  gtk_style_context_add_class (gtk_widget_get_style_context (empty_hint), "dim-label");
++  gtk_box_pack_start (GTK_BOX (empty_box), empty_hint, FALSE, FALSE, 0);
++  gtk_widget_show (empty_hint);
++
++  dialog->empty_clear_button = gtk_button_new_with_mnemonic (_("C_lear Search"));
++  gtk_widget_set_halign (dialog->empty_clear_button, GTK_ALIGN_CENTER);
++  g_signal_connect (G_OBJECT (dialog->empty_clear_button), "clicked", G_CALLBACK (thunar_chooser_dialog_clear_search_clicked), dialog);
++  gtk_box_pack_start (GTK_BOX (empty_box), dialog->empty_clear_button, FALSE, FALSE, 4);
++  gtk_widget_show (dialog->empty_clear_button);
++
++  gtk_stack_set_visible_child_name (GTK_STACK (dialog->list_stack), "list");
++
+   /* create the tree view */
+-  dialog->tree_view = g_object_new (GTK_TYPE_TREE_VIEW, "headers-visible", FALSE, NULL);
++  dialog->tree_view = g_object_new (GTK_TYPE_TREE_VIEW, "enable-search", FALSE, "headers-visible", FALSE, NULL);
+   g_signal_connect (G_OBJECT (dialog->tree_view), "button-press-event", G_CALLBACK (thunar_chooser_dialog_button_press_event), dialog);
+   g_signal_connect (G_OBJECT (dialog->tree_view), "popup-menu", G_CALLBACK (thunar_chooser_dialog_popup_menu), dialog);
+   g_signal_connect (G_OBJECT (dialog->tree_view), "row-activated", G_CALLBACK (thunar_chooser_dialog_row_activated), dialog);
+@@ -282,6 +374,12 @@
+   g_object_bind_property (G_OBJECT (dialog->custom_expander), "expanded",
+                           G_OBJECT (dialog->tree_view), "sensitive",
+                           G_BINDING_INVERT_BOOLEAN | G_BINDING_SYNC_CREATE);
++  g_object_bind_property (G_OBJECT (dialog->custom_expander), "expanded",
++                          G_OBJECT (dialog->search_entry), "sensitive",
++                          G_BINDING_INVERT_BOOLEAN | G_BINDING_SYNC_CREATE);
++  g_object_bind_property (G_OBJECT (dialog->custom_expander), "expanded",
++                          G_OBJECT (dialog->empty_clear_button), "sensitive",
++                          G_BINDING_INVERT_BOOLEAN | G_BINDING_SYNC_CREATE);
+   g_signal_connect (G_OBJECT (dialog->custom_expander), "notify::expanded", G_CALLBACK (thunar_chooser_dialog_notify_expanded), dialog);
+   gtk_box_pack_start (GTK_BOX (box), dialog->custom_expander, FALSE, FALSE, 0);
+   gtk_widget_show (dialog->custom_expander);
+@@ -336,6 +434,9 @@
+   /* drop the reference on the file */
+   thunar_chooser_dialog_set_file (dialog, NULL);
+ 
++  /* release cached search tokens */
++  g_clear_pointer (&dialog->search_tokens, g_strfreev);
++
+   (*G_OBJECT_CLASS (thunar_chooser_dialog_parent_class)->dispose) (object);
+ }
+ 
+@@ -403,6 +504,447 @@
+ 
+   /* update the dialog header */
+   thunar_chooser_dialog_update_header (dialog);
++
++  /* focus the search entry so the user can filter immediately */
++  if (gtk_widget_get_sensitive (dialog->search_entry))
++    gtk_widget_grab_focus (dialog->search_entry);
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_key_press_event (GtkWidget   *widget,
++                                       GdkEventKey *event)
++{
++  ThunarChooserDialog *dialog = THUNAR_CHOOSER_DIALOG (widget);
++  guint                modifiers;
++
++  modifiers = event->state & gtk_accelerator_get_default_mod_mask ();
++  if (modifiers == GDK_CONTROL_MASK
++      && (event->keyval == GDK_KEY_f || event->keyval == GDK_KEY_F)
++      && gtk_widget_get_sensitive (dialog->search_entry))
++    {
++      gtk_widget_grab_focus (dialog->search_entry);
++      gtk_editable_select_region (GTK_EDITABLE (dialog->search_entry), 0, -1);
++      return TRUE;
++    }
++
++  return (*GTK_WIDGET_CLASS (thunar_chooser_dialog_parent_class)->key_press_event) (widget, event);
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_text_matches_token (const gchar *text,
++                                          const gchar *token)
++{
++  gchar    *folded;
++  gboolean  matched;
++
++  if (text == NULL || *text == '\0')
++    return FALSE;
++
++  folded = g_utf8_casefold (text, -1);
++  matched = (strstr (folded, token) != NULL);
++  g_free (folded);
++
++  return matched;
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_app_matches_tokens (GAppInfo     *app_info,
++                                          const gchar  *row_name,
++                                          gchar       **tokens)
++{
++  guint i;
++
++  if (tokens == NULL || tokens[0] == NULL)
++    return TRUE;
++
++  if (app_info == NULL)
++    return FALSE;
++
++  for (i = 0; tokens[i] != NULL; i++)
++    {
++      const gchar *token = tokens[i];
++      gboolean     matched = FALSE;
++
++      matched = thunar_chooser_dialog_text_matches_token (row_name, token)
++                || thunar_chooser_dialog_text_matches_token (g_app_info_get_name (app_info), token)
++                || thunar_chooser_dialog_text_matches_token (g_app_info_get_display_name (app_info), token)
++                || thunar_chooser_dialog_text_matches_token (g_app_info_get_description (app_info), token)
++                || thunar_chooser_dialog_text_matches_token (g_app_info_get_executable (app_info), token)
++                || thunar_chooser_dialog_text_matches_token (g_app_info_get_id (app_info), token);
++
++#ifdef HAVE_GIO_UNIX
++      if (!matched && G_IS_DESKTOP_APP_INFO (app_info))
++        {
++          GDesktopAppInfo     *desktop_info = G_DESKTOP_APP_INFO (app_info);
++          const gchar * const *keywords;
++          guint                k;
++
++          matched = thunar_chooser_dialog_text_matches_token (g_desktop_app_info_get_generic_name (desktop_info), token);
++          if (!matched)
++            {
++              keywords = g_desktop_app_info_get_keywords (desktop_info);
++              if (keywords != NULL)
++                {
++                  for (k = 0; keywords[k] != NULL; k++)
++                    {
++                      if (thunar_chooser_dialog_text_matches_token (keywords[k], token))
++                        {
++                          matched = TRUE;
++                          break;
++                        }
++                    }
++                }
++            }
++        }
++#endif
++
++      if (!matched)
++        return FALSE;
++    }
++
++  return TRUE;
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_filter_visible_func (GtkTreeModel *model,
++                                           GtkTreeIter  *iter,
++                                           gpointer      user_data)
++{
++  ThunarChooserDialog *dialog = THUNAR_CHOOSER_DIALOG (user_data);
++  GtkTreeIter          parent;
++  GtkTreeIter          child;
++  GAppInfo            *app_info = NULL;
++  gchar               *name = NULL;
++  gboolean             visible = FALSE;
++
++  /* show all categories and rows when no search query is active */
++  if (dialog->search_tokens == NULL || dialog->search_tokens[0] == NULL)
++    return TRUE;
++
++  /* category rows stay visible only while at least one child application matches */
++  if (!gtk_tree_model_iter_parent (model, &parent, iter))
++    {
++      if (gtk_tree_model_iter_children (model, &child, iter))
++        {
++          do
++            {
++              gtk_tree_model_get (model, &child,
++                                  THUNAR_CHOOSER_MODEL_COLUMN_NAME, &name,
++                                  THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &app_info,
++                                  -1);
++              visible = thunar_chooser_dialog_app_matches_tokens (app_info, name, dialog->search_tokens);
++              g_clear_object (&app_info);
++              g_clear_pointer (&name, g_free);
++              if (visible)
++                return TRUE;
++            }
++          while (gtk_tree_model_iter_next (model, &child));
++        }
++
++      return FALSE;
++    }
++
++  /* child rows: hide placeholder rows and filter real applications */
++  gtk_tree_model_get (model, iter,
++                      THUNAR_CHOOSER_MODEL_COLUMN_NAME, &name,
++                      THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &app_info,
++                      -1);
++  visible = thunar_chooser_dialog_app_matches_tokens (app_info, name, dialog->search_tokens);
++  g_clear_object (&app_info);
++  g_clear_pointer (&name, g_free);
++
++  return visible;
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_find_first_app_iter (GtkTreeModel *model,
++                                           GtkTreeIter  *result)
++{
++  GtkTreeIter parent;
++  GtkTreeIter child;
++  GValue      value = G_VALUE_INIT;
++
++  if (!gtk_tree_model_get_iter_first (model, &parent))
++    return FALSE;
++
++  do
++    {
++      if (gtk_tree_model_iter_children (model, &child, &parent))
++        {
++          do
++            {
++              gtk_tree_model_get_value (model, &child, THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &value);
++              if (g_value_get_object (&value) != NULL)
++                {
++                  g_value_unset (&value);
++                  *result = child;
++                  return TRUE;
++                }
++              g_value_unset (&value);
++            }
++          while (gtk_tree_model_iter_next (model, &child));
++        }
++    }
++  while (gtk_tree_model_iter_next (model, &parent));
++
++  return FALSE;
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_find_next_app_iter (GtkTreeModel      *model,
++                                          const GtkTreeIter *current,
++                                          GtkTreeIter       *result)
++{
++  GtkTreeIter iter = *current;
++  GtkTreeIter parent;
++  GtkTreeIter child;
++  GValue      value = G_VALUE_INIT;
++
++  while (gtk_tree_model_iter_next (model, &iter))
++    {
++      gtk_tree_model_get_value (model, &iter, THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &value);
++      if (g_value_get_object (&value) != NULL)
++        {
++          g_value_unset (&value);
++          *result = iter;
++          return TRUE;
++        }
++      g_value_unset (&value);
++    }
++
++  if (gtk_tree_model_iter_parent (model, &parent, current))
++    {
++      while (gtk_tree_model_iter_next (model, &parent))
++        {
++          if (gtk_tree_model_iter_children (model, &child, &parent))
++            {
++              do
++                {
++                  gtk_tree_model_get_value (model, &child, THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &value);
++                  if (g_value_get_object (&value) != NULL)
++                    {
++                      g_value_unset (&value);
++                      *result = child;
++                      return TRUE;
++                    }
++                  g_value_unset (&value);
++                }
++              while (gtk_tree_model_iter_next (model, &child));
++            }
++        }
++    }
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_chooser_dialog_apply_filter (ThunarChooserDialog *dialog)
++{
++  GtkTreeModel     *model;
++  GtkTreeSelection *selection;
++  GtkTreeIter       iter;
++  GtkTreePath      *path;
++  gboolean          searching;
++  gboolean          has_match = FALSE;
++
++  _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
++
++  model = gtk_tree_view_get_model (GTK_TREE_VIEW (dialog->tree_view));
++  if (model == NULL)
++    return;
++
++  if (GTK_IS_TREE_MODEL_FILTER (model))
++    gtk_tree_model_filter_refilter (GTK_TREE_MODEL_FILTER (model));
++
++  gtk_tree_view_expand_all (GTK_TREE_VIEW (dialog->tree_view));
++
++  searching = (dialog->search_tokens != NULL && dialog->search_tokens[0] != NULL);
++  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (dialog->tree_view));
++
++  if (searching)
++    {
++      has_match = thunar_chooser_dialog_find_first_app_iter (model, &iter);
++      gtk_stack_set_visible_child_name (GTK_STACK (dialog->list_stack),
++                                        has_match ? "list" : "empty");
++
++      if (!has_match)
++        {
++          gtk_tree_selection_unselect_all (selection);
++        }
++      else if (!gtk_expander_get_expanded (GTK_EXPANDER (dialog->custom_expander))
++               && !gtk_tree_selection_get_selected (selection, NULL, NULL))
++        {
++          path = gtk_tree_model_get_path (model, &iter);
++          gtk_tree_selection_select_path (selection, path);
++          if (gtk_widget_get_realized (dialog->tree_view))
++            gtk_tree_view_scroll_to_cell (GTK_TREE_VIEW (dialog->tree_view), path, NULL, FALSE, 0.0f, 0.0f);
++          gtk_tree_path_free (path);
++        }
++    }
++  else
++    {
++      gtk_stack_set_visible_child_name (GTK_STACK (dialog->list_stack), "list");
++      gtk_tree_selection_unselect_all (selection);
++      if (gtk_widget_get_realized (dialog->tree_view)
++          && gtk_tree_model_get_iter_first (model, &iter))
++        {
++          path = gtk_tree_model_get_path (model, &iter);
++          gtk_tree_view_scroll_to_cell (GTK_TREE_VIEW (dialog->tree_view), path, NULL, FALSE, 0.0f, 0.0f);
++          gtk_tree_path_free (path);
++        }
++    }
++
++  thunar_chooser_dialog_update_accept (dialog);
++}
++
++
++
++static void
++thunar_chooser_dialog_search_changed (GtkEditable         *editable,
++                                      ThunarChooserDialog *dialog)
++{
++  const gchar *text;
++  gchar       *trimmed;
++  gchar       *folded;
++  gchar      **raw_tokens;
++  GPtrArray   *tokens;
++  guint        i;
++
++  _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
++
++  g_clear_pointer (&dialog->search_tokens, g_strfreev);
++
++  text = gtk_entry_get_text (GTK_ENTRY (editable));
++  if (text != NULL && *text != '\0')
++    {
++      trimmed = g_strstrip (g_strdup (text));
++      if (*trimmed != '\0')
++        {
++          folded = g_utf8_casefold (trimmed, -1);
++          raw_tokens = g_strsplit_set (folded, " \t\n\r", -1);
++          tokens = g_ptr_array_new ();
++          for (i = 0; raw_tokens[i] != NULL; i++)
++            {
++              if (raw_tokens[i][0] != '\0')
++                g_ptr_array_add (tokens, g_strdup (raw_tokens[i]));
++            }
++          if (tokens->len > 0)
++            {
++              g_ptr_array_add (tokens, NULL);
++              dialog->search_tokens = (gchar **) g_ptr_array_free (tokens, FALSE);
++            }
++          else
++            {
++              g_ptr_array_free (tokens, TRUE);
++            }
++          g_strfreev (raw_tokens);
++          g_free (folded);
++        }
++      g_free (trimmed);
++    }
++
++  thunar_chooser_dialog_apply_filter (dialog);
++}
++
++
++
++static void
++thunar_chooser_dialog_search_activate (GtkEntry            *entry,
++                                       ThunarChooserDialog *dialog)
++{
++  _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
++
++  if (gtk_widget_get_sensitive (dialog->accept_button))
++    gtk_dialog_response (GTK_DIALOG (dialog), GTK_RESPONSE_ACCEPT);
++}
++
++
++
++static gboolean
++thunar_chooser_dialog_search_key_press_event (GtkWidget           *entry,
++                                              GdkEventKey         *event,
++                                              ThunarChooserDialog *dialog)
++{
++  GtkTreeSelection *selection;
++  GtkTreeModel     *model;
++  GtkTreeIter       iter;
++  GtkTreeIter       target_iter;
++  GtkTreePath      *path;
++  const gchar      *text;
++  guint             modifiers;
++
++  _thunar_return_val_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog), FALSE);
++
++  modifiers = event->state & gtk_accelerator_get_default_mod_mask ();
++  if (modifiers != 0)
++    return FALSE;
++
++  if (event->keyval == GDK_KEY_Escape)
++    {
++      text = gtk_entry_get_text (GTK_ENTRY (entry));
++      if (text != NULL && *text != '\0')
++        {
++          gtk_entry_set_text (GTK_ENTRY (entry), "");
++          return TRUE;
++        }
++      gtk_dialog_response (GTK_DIALOG (dialog), GTK_RESPONSE_CANCEL);
++      return TRUE;
++    }
++
++  if (event->keyval == GDK_KEY_Down || event->keyval == GDK_KEY_KP_Down)
++    {
++      model = gtk_tree_view_get_model (GTK_TREE_VIEW (dialog->tree_view));
++      if (model == NULL)
++        return FALSE;
++
++      selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (dialog->tree_view));
++      if (gtk_tree_selection_get_selected (selection, NULL, &iter))
++        {
++          if (!thunar_chooser_dialog_find_next_app_iter (model, &iter, &target_iter))
++            target_iter = iter;
++        }
++      else if (!thunar_chooser_dialog_find_first_app_iter (model, &target_iter))
++        {
++          return TRUE;
++        }
++
++      path = gtk_tree_model_get_path (model, &target_iter);
++      gtk_tree_selection_select_path (selection, path);
++      gtk_tree_view_set_cursor (GTK_TREE_VIEW (dialog->tree_view), path, NULL, FALSE);
++      gtk_tree_view_scroll_to_cell (GTK_TREE_VIEW (dialog->tree_view), path, NULL, FALSE, 0.0f, 0.0f);
++      gtk_tree_path_free (path);
++      gtk_widget_grab_focus (dialog->tree_view);
++      return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
++static void
++thunar_chooser_dialog_clear_search_clicked (GtkWidget           *button,
++                                            ThunarChooserDialog *dialog)
++{
++  _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
++
++  gtk_entry_set_text (GTK_ENTRY (dialog->search_entry), "");
++  if (gtk_widget_get_sensitive (dialog->search_entry))
++    gtk_widget_grab_focus (dialog->search_entry);
+ }
+ 
+ 
+@@ -794,17 +1336,30 @@
+       /* check if the user confirmed the removal */
+       if (G_LIKELY (response == GTK_RESPONSE_YES))
+         {
++          GtkTreeModel *child_model = model;
++          GtkTreeIter   child_iter = iter;
++
++          if (GTK_IS_TREE_MODEL_FILTER (model))
++            {
++              gtk_tree_model_filter_convert_iter_to_child_iter (GTK_TREE_MODEL_FILTER (model), &child_iter, &iter);
++              child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++            }
++
+           /* try to delete the application from the model */
+-          if (!thunar_chooser_model_remove (THUNAR_CHOOSER_MODEL (model), &iter, TRUE, &error))
++          if (!thunar_chooser_model_remove (THUNAR_CHOOSER_MODEL (child_model), &child_iter, TRUE, &error))
+             {
+               /* display an error to the user */
+               thunar_dialogs_show_error (dialog, error, _("Failed to remove \"%s\""), name);
+               g_error_free (error);
+             }
+-          else if (G_LIKELY (dialog->file != NULL))
++          else
+             {
+-              /* emit "changed" for the file, so the context menu is updated */
+-              thunar_file_changed (dialog->file);
++              thunar_chooser_dialog_apply_filter (dialog);
++              if (G_LIKELY (dialog->file != NULL))
++                {
++                  /* emit "changed" for the file, so the context menu is updated */
++                  thunar_file_changed (dialog->file);
++                }
+             }
+         }
+     }
+@@ -866,21 +1421,34 @@
+       /* check if the user confirmed */
+       if (G_LIKELY (response == GTK_RESPONSE_YES))
+         {
++          GtkTreeModel *child_model = model;
++          GtkTreeIter   child_iter = iter;
++
+           /* Dont support this mime-type any more with that application */
+           content_type = thunar_file_get_content_type (dialog->file);
+           g_app_info_remove_supports_type (app_info, content_type, NULL);
+ 
++          if (GTK_IS_TREE_MODEL_FILTER (model))
++            {
++              gtk_tree_model_filter_convert_iter_to_child_iter (GTK_TREE_MODEL_FILTER (model), &child_iter, &iter);
++              child_model = gtk_tree_model_filter_get_model (GTK_TREE_MODEL_FILTER (model));
++            }
++
+           /* try to delete the application from the model */
+-          if (!thunar_chooser_model_remove (THUNAR_CHOOSER_MODEL (model), &iter, FALSE, &error))
++          if (!thunar_chooser_model_remove (THUNAR_CHOOSER_MODEL (child_model), &child_iter, FALSE, &error))
+             {
+               /* display an error to the user */
+               thunar_dialogs_show_error (dialog, error, _("Failed to forget \"%s\""), name);
+               g_error_free (error);
+             }
+-          else if (G_LIKELY (dialog->file != NULL))
++          else
+             {
+-              /* emit "changed" for the file, so the context menu is updated */
+-              thunar_file_changed (dialog->file);
++              thunar_chooser_dialog_apply_filter (dialog);
++              if (G_LIKELY (dialog->file != NULL))
++                {
++                  /* emit "changed" for the file, so the context menu is updated */
++                  thunar_file_changed (dialog->file);
++                }
+             }
+         }
+     }
+@@ -1070,44 +1638,21 @@
+ thunar_chooser_dialog_expand (ThunarChooserDialog *dialog)
+ {
+   GtkTreeModel *model;
+-  GtkTreePath  *path;
+-  GtkTreeIter   iter;
+ 
+   _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
+ 
+   model = gtk_tree_view_get_model (GTK_TREE_VIEW (dialog->tree_view));
+-
+-  /* expand the first tree view row (the default application) */
+-  if (G_LIKELY (gtk_tree_model_get_iter_first (GTK_TREE_MODEL (model), &iter)))
+-    {
+-      path = gtk_tree_model_get_path (GTK_TREE_MODEL (model), &iter);
+-      gtk_tree_view_expand_to_path (GTK_TREE_VIEW (dialog->tree_view), path);
+-      gtk_tree_path_free (path);
+-    }
+-
+-  /* expand the second tree view row (the recommended applications) */
+-  if (G_LIKELY (gtk_tree_model_iter_next (GTK_TREE_MODEL (model), &iter)))
+-    {
+-      path = gtk_tree_model_get_path (GTK_TREE_MODEL (model), &iter);
+-      gtk_tree_view_expand_to_path (GTK_TREE_VIEW (dialog->tree_view), path);
+-      gtk_tree_path_free (path);
+-    }
+-
+-  /* expand the third tree view row (the other applications) */
+-  if (G_LIKELY (gtk_tree_model_iter_next (GTK_TREE_MODEL (model), &iter)))
+-    {
+-      path = gtk_tree_model_get_path (GTK_TREE_MODEL (model), &iter);
+-      gtk_tree_view_expand_to_path (GTK_TREE_VIEW (dialog->tree_view), path);
+-      gtk_tree_path_free (path);
+-    }
++  if (G_LIKELY (model != NULL))
++    gtk_tree_view_expand_all (GTK_TREE_VIEW (dialog->tree_view));
+ 
+   /* reset the cursor */
+   if (G_LIKELY (gtk_widget_get_realized (GTK_WIDGET (dialog))))
+     gdk_window_set_cursor (gtk_widget_get_window (GTK_WIDGET (dialog)), NULL);
+ 
+-  /* grab focus to the tree view widget */
+-  if (G_LIKELY (gtk_widget_get_realized (dialog->tree_view)))
+-    gtk_widget_grab_focus (dialog->tree_view);
++  /* grab focus to the search entry widget */
++  if (G_LIKELY (gtk_widget_get_realized (dialog->search_entry))
++      && gtk_widget_get_sensitive (dialog->search_entry))
++    gtk_widget_grab_focus (dialog->search_entry);
+ }
+ 
+ 
+@@ -1234,6 +1779,7 @@
+                                 ThunarFile          *file)
+ {
+   ThunarChooserModel *model;
++  GtkTreeModel       *filter_model;
+ 
+   _thunar_return_if_fail (THUNAR_IS_CHOOSER_DIALOG (dialog));
+   _thunar_return_if_fail (file == NULL || THUNAR_IS_FILE (file));
+@@ -1265,10 +1811,17 @@
+       /* destroy the chooser dialog if the file is deleted */
+       g_signal_connect_swapped (G_OBJECT (file), "destroy", G_CALLBACK (gtk_widget_destroy), dialog);
+ 
+-      /* allocate the new chooser model */
++      /* allocate the new chooser model wrapped in a search filter */
+       model = thunar_chooser_model_new (thunar_file_get_content_type (file));
+-      gtk_tree_view_set_model (GTK_TREE_VIEW (dialog->tree_view), GTK_TREE_MODEL (model));
++      filter_model = gtk_tree_model_filter_new (GTK_TREE_MODEL (model), NULL);
++      gtk_tree_model_filter_set_visible_func (GTK_TREE_MODEL_FILTER (filter_model),
++                                              thunar_chooser_dialog_filter_visible_func,
++                                              dialog,
++                                              NULL);
++      gtk_tree_view_set_model (GTK_TREE_VIEW (dialog->tree_view), filter_model);
+       thunar_chooser_dialog_expand (dialog);
++      thunar_chooser_dialog_apply_filter (dialog);
++      g_object_unref (filter_model);
+       g_object_unref (G_OBJECT (model));
+     }
+ 

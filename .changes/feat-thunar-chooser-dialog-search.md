@@ -1,0 +1,1 @@
+- Add a top search bar to Thunar's Open With / Set Default Application dialog with instant multi-token filtering, empty-state recovery, and keyboard navigation (`Ctrl+F`, `Down`, `Enter`, two-step `Escape`).

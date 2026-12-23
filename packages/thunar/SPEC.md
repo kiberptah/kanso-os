@@ -217,6 +217,28 @@ In an isolated session, use a filename containing spaces and an apostrophe.
 Verify that the context action opens Appearance, applies the image and
 highlights its thumbnail. Repeat with Settings already running.
 
+## Open With / Set Default Application search
+
+Place a `GtkSearchEntry` directly above the application tree in Thunar's
+`ThunarChooserDialog` (**Open With** / **Set Default Application**) and focus it
+when the dialog opens. Typing filters applications instantaneously across all
+categories by case-folded multi-token substring match against app name, display
+name, generic name, description, executable, desktop ID and desktop keywords.
+Hide empty categories and `"None available"` placeholders while filtering, and
+auto-select the first matching application so Enter activates it immediately.
+Pressing `Down` from the search entry moves selection and focus into the list,
+`Ctrl+F` returns focus to search, and `Escape` clears non-empty search text
+before a second `Escape` cancels the dialog. When no applications match, show an
+in-place empty state with a **Clear Search** button without resizing the dialog.
+Expanding **Use a custom command** disables the search bar alongside the list.
+Convert filter iterators back to the underlying `ThunarChooserModel` before
+**Remove Launcher** or **Forget Association**.
+
+Run `scripts/tests/test-thunar-chooser-search.py [path-to-thunar]` in an
+isolated session to verify initial focus, live filtering, empty-state recovery,
+keyboard navigation (`Down`, `Ctrl+F`, two-step `Escape`), custom-command
+sensitivity, and accepting a filtered application.
+
 ## File operations
 
 Follow the [user file safety policy](../../docs/design-system.md#user-file-safety).
