@@ -313,8 +313,13 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Record only the actual successful destinations. Never replace a directory
   during creation. Folder merges handle conflicts on individual children.
   Partial copies must leave unrelated `.partial~` files untouched.
+* **Inline rename** — In Details, Icon and Compact views, F2 and Rename
+  edit a single selected item's label. Select the stem for files and the
+  full name for folders. Enter or clicking another item commits. Escape
+  cancels. Keep Bulk Rename for multiple selections, the launcher choice
+  for desktop files and the dialog fallback when no editable cell exists.
 * **Rename conflicts:** When renaming a file or folder to a name that already
-  exists (via the Rename dialog or Properties), prompt instead of failing with
+  exists (inline, via the Rename dialog or Properties), prompt instead of failing with
   a hard error. Focus **Cancel** as the default action so pressing Enter or
   Escape leaves both items untouched, and offer **Rename as New** (using the
   next available numbered filename, advancing automatically if occupied) and

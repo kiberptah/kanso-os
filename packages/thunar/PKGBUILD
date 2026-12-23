@@ -195,7 +195,7 @@
 #     directories or items that cannot be moved to Trash).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.95
+pkgrel=1.96
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -283,6 +283,7 @@ source=(
   'settings-root-menu.patch'
   'select-by-pattern-dialog.patch'
   'rename-conflict-dialog.patch'
+  'inline-rename.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -343,6 +344,7 @@ sha256sums=(
   '07da2481495bcbc67586348cdf768f36d81a1e17404dab7752ebd08fdc7ac28a'
   '0a92912f9c2510ef412223141e633cb59f756f0c9199f4ac92f4d1f0b33e1c27'
   '493996371461125e6c1e03a5f2f7a1b8ac8bc3252c1d9feaeee3722ed7f9701e'
+  'a8985b0a6d1276e7112d5602dfe79978f650cbf3a27d32b6d2e006572ee46f8f'
 )
 
 prepare() {
@@ -396,6 +398,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/settings-root-menu.patch"
   patch -Np1 -i "${srcdir}/select-by-pattern-dialog.patch"
   patch -Np1 -i "${srcdir}/rename-conflict-dialog.patch"
+  patch -Np1 -i "${srcdir}/inline-rename.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

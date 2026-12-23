@@ -44,7 +44,7 @@ def main():
     existing_dir = folder / "existing-dir"
     existing_dir.mkdir()
     (existing_dir / "keep.txt").write_text("dir-content", encoding="utf-8")
-    other = folder / "other.txt"
+    other = folder / "zulu.txt"
     other.write_text("other-content", encoding="utf-8")
 
     process = subprocess.Popen(
@@ -57,7 +57,14 @@ def main():
         parent = wait(title, lambda: find(desktop, title, atspi.Role.FRAME))
         press("KEY_LEFTCTRL", "KEY_2")
 
-        def start_rename(item_name, new_name):
+        def submit_name(new_name):
+            press("KEY_F2")
+            press("KEY_LEFTCTRL", "KEY_A")
+            for char in new_name:
+                press({".": "KEY_DOT", "-": "KEY_MINUS"}.get(char, "KEY_" + char.upper()))
+            press("KEY_ENTER")
+
+        def select_item(item_name):
             def find_item():
                 win = find(desktop, title, atspi.Role.FRAME)
                 if win is None:
@@ -70,12 +77,13 @@ def main():
 
             cell = wait(f"item {item_name}", find_item)
             ui["left_click"](parent, cell)
-            press("KEY_F2")
-            rename_title = f'Rename "{item_name}"'
-            rename_dlg = wait(rename_title, lambda: find(desktop, rename_title, atspi.Role.DIALOG))
-            entry = wait("rename entry", lambda: find(rename_dlg, item_name, atspi.Role.TEXT))
-            assert atspi.EditableText.set_text_contents(entry, new_name)
-            click(rename_dlg, "Rename")
+
+        def start_rename(item_name, new_name):
+            if item_name == other.name:
+                press("KEY_END")
+            else:
+                select_item(item_name)
+            submit_name(new_name)
             conflict = wait(
                 "conflict dialog",
                 lambda: find(desktop, "File already exists", atspi.Role.ALERT)
@@ -85,6 +93,31 @@ def main():
             assert cancel is not None, "Cancel button missing"
             wait("Cancel focused", lambda: cancel.get_state_set().contains(atspi.StateType.FOCUSED))
             return conflict
+
+        # End selects the last file in each view. Keep it last after renaming.
+        for key, view, letter in [("KEY_2", "Details", "w"), ("KEY_1", "Icon", "x"), ("KEY_3", "Compact", "y")]:
+            press("KEY_LEFTCTRL", key)
+            ui["expect_view"](parent, view + " view")
+            press("KEY_END")
+            press("KEY_F2")
+            press("KEY_Q")
+            assert find(desktop, f'Rename "{other.name}"', atspi.Role.DIALOG) is None
+            press("KEY_ESC")
+            press("KEY_F2")
+            press("KEY_" + letter.upper())
+            press("KEY_ENTER")
+            renamed = folder / f"{letter}.txt"
+            wait(f"inline rename in {view}", lambda: renamed.exists() and not other.exists())
+            assert renamed.read_text() == "other-content" and not (folder / "q.txt").exists()
+            other = renamed
+        press("KEY_LEFTCTRL", "KEY_2")
+        ui["expect_view"](parent, "Details view")
+        select_item(other.name)
+        press("KEY_F2")
+        press("KEY_Z")
+        select_item(src.name)
+        wait("click away", lambda: (folder / "z.txt").exists())
+        other = folder / "z.txt"
 
         # 1. Default action is Cancel: Enter leaves both files untouched.
         conflict = start_rename("source.aseprite", "target.aseprite")
@@ -116,12 +149,7 @@ def main():
 
         # 3. Replace moves existing target to Trash and renames source into place.
         # The renamed file stays selected in Thunar; F2 renames it directly.
-        press("KEY_F2")
-        rename_title = 'Rename "target 2.aseprite"'
-        rename_dlg = wait(rename_title, lambda: find(desktop, rename_title, atspi.Role.DIALOG))
-        entry = wait("rename entry", lambda: find(rename_dlg, "target 2.aseprite", atspi.Role.TEXT))
-        assert atspi.EditableText.set_text_contents(entry, "target.aseprite")
-        click(rename_dlg, "Rename")
+        submit_name("target.aseprite")
         conflict = wait(
             "conflict dialog",
             lambda: find(desktop, "File already exists", atspi.Role.ALERT)
@@ -152,7 +180,7 @@ def main():
         assert "target.aseprite" in info_text
 
         # 4. Directory collision omits Replace and allows Rename as New.
-        conflict = start_rename("other.txt", "existing-dir")
+        conflict = start_rename(other.name, existing_dir.name)
         assert find(conflict, "Replace", atspi.Role.PUSH_BUTTON) is None
         assert find(conflict, "Rename as New", atspi.Role.PUSH_BUTTON) is not None
         click(conflict, "Rename as New")
@@ -160,6 +188,14 @@ def main():
         wait("numbered dir collision", lambda: numbered_other.exists() and not other.exists())
         assert numbered_other.read_text(encoding="utf-8") == "other-content"
         assert (existing_dir / "keep.txt").read_text(encoding="utf-8") == "dir-content"
+
+        cell = wait("folder", lambda: find(parent, existing_dir.name, atspi.Role.TABLE_CELL))
+        menu = ui["right_click"](parent, cell)
+        click(menu, "Rename...", atspi.Role.MENU_ITEM)
+        wait("rename menu dismissed", lambda: not ui["popup"](parent))
+        press("KEY_R")
+        press("KEY_ENTER")
+        wait("menu rename", lambda: (folder / "r/keep.txt").exists() and not existing_dir.exists())
 
         print("PASS: rename conflict defaults to Cancel, supports Rename as New, trashes on Replace, and protects folders.")
         return 0

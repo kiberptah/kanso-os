@@ -1,0 +1,230 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -54,6 +54,7 @@
+ #include "thunar/thunar-tree-view.h"
+ #include "thunar/thunar-util.h"
+ #include "thunar/thunar-window.h"
++#include "thunar/thunar-standard-view.h"
+ 
+ #include <libxfce4ui/libxfce4ui.h>
+ #include <libxfce4util/libxfce4util.h>
+@@ -2756,6 +2757,13 @@
+   /* start renaming if we have exactly one selected file */
+   if (g_list_length (action_mgr->files_to_process) == 1)
+     {
++      ThunarFile *file = action_mgr->files_to_process->data;
++      GtkWidget  *view = THUNAR_IS_WINDOW (action_mgr->widget) ? kanso_window_view (window) : NULL;
++
++      if (THUNAR_IS_STANDARD_VIEW (view) && !thunar_file_is_desktop_file (file)
++          && thunar_standard_view_rename_inline (THUNAR_STANDARD_VIEW (view), file))
++        return TRUE;
++
+       application = thunar_application_get ();
+       thunar_application_rename_file (application,
+                                       action_mgr->files_to_process->data,
+--- a/thunar/thunar-application.c
++++ b/thunar/thunar-application.c
+@@ -2035,6 +2035,16 @@
+ 
+   /* run the rename dialog */
+   job = thunar_dialogs_show_rename_file (screen, file, log_mode);
++  thunar_application_track_rename (application, file, screen, job);
++}
++
++
++void
++thunar_application_track_rename (ThunarApplication *application,
++                                 ThunarFile        *file,
++                                 GdkScreen         *screen,
++                                 ThunarJob         *job)
++{
+   if (G_LIKELY (job != NULL))
+     {
+       /* remember the screen and file */
+--- a/thunar/thunar-application.h
++++ b/thunar/thunar-application.h
+@@ -24,6 +24,7 @@
+ #define __THUNAR_APPLICATION_H__
+ 
+ #include "thunar/thunar-job-operation.h"
++#include "thunar/thunar-job.h"
+ #include "thunar/thunar-thumbnail-cache.h"
+ #include "thunar/thunar-window.h"
+ 
+@@ -213,6 +214,12 @@
+ void
+ thunar_application_malloc_trim_on_idle (ThunarApplication *application);
+ 
++void
++thunar_application_track_rename (ThunarApplication *application,
++                                 ThunarFile        *file,
++                                 GdkScreen         *screen,
++                                 ThunarJob         *job);
++
+ G_END_DECLS;
+ 
+ #endif /* !__THUNAR_APPLICATION_H__ */
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -537,13 +537,7 @@
+       if (G_LIKELY (g_strcmp0 (filename, text)) != 0)
+         {
+           /* try to rename the file */
+-          job = thunar_io_jobs_rename_file (file, text, log_mode);
+-          g_signal_connect_data (job, "ask",
+-                                 G_CALLBACK (thunar_dialogs_rename_job_ask),
+-                                 parent != NULL ? g_object_ref (parent) : NULL,
+-                                 parent != NULL ? (GClosureNotify) g_object_unref : NULL,
+-                                 0);
+-          exo_job_launch (EXO_JOB (job));
++          job = thunar_dialogs_start_rename (parent, file, text, log_mode);
+         }
+     }
+ 
+@@ -1674,3 +1668,22 @@
+   g_free (uri);
+   g_clear_error (&error);
+ }
++
++
++ThunarJob *
++thunar_dialogs_start_rename (gpointer               parent,
++                             ThunarFile            *file,
++                             const gchar           *text,
++                             ThunarOperationLogMode log_mode)
++{
++  ThunarJob *job;
++
++  job = thunar_io_jobs_rename_file (file, text, log_mode);
++  g_signal_connect_data (job, "ask",
++                         G_CALLBACK (thunar_dialogs_rename_job_ask),
++                         parent != NULL ? g_object_ref (parent) : NULL,
++                         parent != NULL ? (GClosureNotify) g_object_unref : NULL,
++                         0);
++  exo_job_launch (EXO_JOB (job));
++  return job;
++}
+--- a/thunar/thunar-dialogs.h
++++ b/thunar/thunar-dialogs.h
+@@ -76,6 +76,12 @@
+ thunar_dialog_show_launcher_props (ThunarFile *launcher,
+                                    gpointer    parent);
+ 
++ThunarJob *
++thunar_dialogs_start_rename (gpointer               parent,
++                             ThunarFile            *file,
++                             const gchar           *text,
++                             ThunarOperationLogMode log_mode);
++
+ G_END_DECLS;
+ 
+ #endif /* !__THUNAR_DIALOGS_H__ */
+--- a/thunar/thunar-standard-view.c
++++ b/thunar/thunar-standard-view.c
+@@ -6137,3 +6137,93 @@
+   if (files != NULL)
+     thunar_component_set_selected_files (THUNAR_COMPONENT (standard_view), files);
+ }
++
++
++static void
++inline_rename_done (GtkCellEditable *entry,
++                    ThunarFile      *file)
++{
++  gboolean           cancelled;
++  const gchar       *name = gtk_entry_get_text (GTK_ENTRY (entry));
++  GdkScreen         *screen = gtk_widget_get_screen (GTK_WIDGET (entry));
++  ThunarApplication *app;
++  ThunarJob         *job;
++
++  g_object_get (entry, "editing-canceled", &cancelled, NULL);
++  /* GTK treats a click on another row as cancellation. Commit that edit,
++   * but respect Escape and cancellation during view teardown. */
++  if (cancelled)
++    {
++      GdkEvent *event = gtk_get_current_event ();
++      if (event != NULL)
++        {
++          if (event->type == GDK_BUTTON_PRESS)
++            cancelled = FALSE;
++          gdk_event_free (event);
++        }
++    }
++  if (cancelled || g_str_equal (name, thunar_file_get_basename (file)))
++    return;
++
++  if (*name == '\0' || strchr (name, '/') || g_str_equal (name, ".") || g_str_equal (name, ".."))
++    {
++      gtk_widget_error_bell (GTK_WIDGET (entry));
++      return;
++    }
++
++  app = thunar_application_get ();
++  job = thunar_dialogs_start_rename (screen, file, name, THUNAR_OPERATION_LOG_OPERATIONS);
++  thunar_application_track_rename (app, file, screen, job);
++  g_object_unref (app);
++}
++
++
++static void
++inline_rename_started (GtkCellRenderer  *renderer,
++                       GtkCellEditable  *entry,
++                       const gchar      *path,
++                       GtkWidget       **editor)
++{
++  *editor = GTK_WIDGET (entry);
++}
++
++
++gboolean
++thunar_standard_view_rename_inline (ThunarStandardView *view,
++                                    ThunarFile         *file)
++{
++  GtkCellRenderer *renderer = view->name_renderer;
++  GtkWidget       *editor = NULL;
++  GList            files = { file, NULL, NULL };
++  GList           *paths;
++  gulong           handler;
++  const gchar     *name = thunar_file_get_basename (file);
++  const gchar     *ext;
++
++  if (!g_utf8_validate (name, -1, NULL))
++    return FALSE;
++
++  paths = thunar_standard_view_model_get_paths_for_files (view->model, &files);
++  if (paths == NULL)
++    return FALSE;
++
++  /* Only the explicit Rename action should make the label editable. */
++  handler = g_signal_connect (renderer, "editing-started", G_CALLBACK (inline_rename_started), &editor);
++  g_object_set (renderer, "editable", TRUE, NULL);
++  THUNAR_STANDARD_VIEW_GET_CLASS (view)->set_cursor (view, paths->data, TRUE);
++  g_object_set (renderer, "editable", FALSE, NULL);
++  g_signal_handler_disconnect (renderer, handler);
++  g_list_free_full (paths, (GDestroyNotify) gtk_tree_path_free);
++  if (!GTK_IS_ENTRY (editor))
++    return FALSE;
++
++  /* Keep the original file even if sorting changes while editing. */
++  g_object_set_data_full (G_OBJECT (editor), "rename-file", g_object_ref (file), g_object_unref);
++  g_signal_connect (editor, "editing-done", G_CALLBACK (inline_rename_done), file);
++  gtk_entry_set_text (GTK_ENTRY (editor), name);
++  gtk_widget_grab_focus (editor);
++  ext = thunar_file_is_directory (file) ? NULL : thunar_util_str_get_extension (name);
++  gtk_editable_select_region (GTK_EDITABLE (editor), 0,
++                              ext && ext > name ? g_utf8_pointer_to_offset (name, ext) : -1);
++  return TRUE;
++}
+--- a/thunar/thunar-standard-view.h
++++ b/thunar/thunar-standard-view.h
+@@ -249,6 +249,10 @@
+                                          ThunarStandardView *old_view);
+ 
+ 
++gboolean
++thunar_standard_view_rename_inline (ThunarStandardView *view,
++                                    ThunarFile         *file);
++
+ G_END_DECLS;
+ 
+ #endif /* !__THUNAR_STANDARD_VIEW_H__ */
