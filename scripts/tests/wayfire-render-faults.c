@@ -7,6 +7,8 @@
 #include <time.h>
 #include <GLES3/gl3.h>
 #include <wlr/render/allocator.h>
+#include <libdrm/drm_fourcc.h>
+#include <wlr/render/drm_format_set.h>
 #include <wlr/render/gles2.h>
 #include <wlr/render/pass.h>
 #include <wlr/render/swapchain.h>
@@ -59,7 +61,11 @@ GLuint wlr_gles2_renderer_get_buffer_fbo(struct wlr_renderer *r, struct wlr_buff
 struct wlr_buffer *wlr_allocator_create_buffer(struct wlr_allocator *a,
     int width, int height, const struct wlr_drm_format *format)
 {
-    // At 1280x720 with degrade=4 only the blur pyramid is this small.
+    // Reproduce the failed window-sized allocation during a transform
+    // without starving the output swapchain or the blur pyramid.
+    if (width == 952 && height == 1100 && format->format == DRM_FORMAT_ARGB8888 && fail("transform"))
+        return NULL;
+    // At 1280x1440 with degrade=4 only the blur pyramid is this small.
     if ((width <= 320 && fail("pyramid")) || fail("aux"))
         return NULL;
     struct wlr_buffer *b = REAL(wlr_allocator_create_buffer)(a, width, height, format);

@@ -49,6 +49,7 @@ def exercise(wayfire, runtime, log):
 
     color = (0.1, 0.4, 0.8)
     window = Gtk.Window()
+    window.set_decorated(False)
     window.set_visual(window.get_screen().get_rgba_visual())
     window.set_app_paintable(True)
     window.connect("draw", paint)
@@ -66,11 +67,14 @@ def exercise(wayfire, runtime, log):
     print("PASS pyramid: drew the client and restored blur", flush=True)
 
     for index, fault in enumerate(("begin", "swapchain", "fbo", "nested", "cursor", "submit",
-                                   "commit", "aux", "texture")):
+                                   "commit", "aux", "texture", "transform")):
         start = len(events())
         trigger.write_text(fault)
         color = color[::-1]
-        window.resize(430 + index * 10, 320)
+        if fault == "transform":
+            window.resize(952, 1100)
+        else:
+            window.resize(430 + index * 10, 320)
         window.queue_draw()
         count = 5 if fault == "begin" else 1
         wait_for(lambda: sum(e == fault for _, e in events()[start:]) >= count, fault)
@@ -110,6 +114,8 @@ def main():
 plugins = window-rules blur
 xwayland = false
 background_color = 0.0 0.0 0.0 1.0
+[output:HEADLESS-1]
+mode = 1280x1440@60000
 [window-rules]
 rule_alpha = on created if type is "toplevel" then set alpha 0.9
 [blur]

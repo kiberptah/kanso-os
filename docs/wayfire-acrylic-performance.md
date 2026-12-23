@@ -14,7 +14,9 @@ render node. Set `WLR_RENDER_DRM_DEVICE` to select a GPU. To test before
 installation, pass the extracted package's `usr` directory to
 `scripts/tests/test-wayfire-render-recovery.py`. The test simulates failed
 allocations, texture imports, render passes and commits in a private
-headless compositor. It checks retry timing, repaint coverage, client
+headless compositor. The transform case rejects the 952×1100 ARGB8888
+window buffer seen in the December 23 crash while leaving output and blur
+allocations available. The suite checks retry timing, repaint coverage, client
 pixels and the return of Kawase blur. It does not exhaust physical VRAM
 or simulate a driver reset.
 
