@@ -1,0 +1,1 @@
+Add a dedicated **Settings** root menu in Thunar (with `preferences-system-symbolic` in the inline left-column menu and in the menubar) containing **Configure custom actions...** and **Preferences...**, moving them out of **Edit** and trimming the trailing separator.

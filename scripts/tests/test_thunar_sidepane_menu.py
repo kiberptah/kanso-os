@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 THUNAR_DIR = REPO_ROOT / "packages" / "thunar"
 THUNAR_PKGBUILD = THUNAR_DIR / "PKGBUILD"
 SIDEPANE_MENU_PATCH = THUNAR_DIR / "sidepane-menu.patch"
+SETTINGS_MENU_PATCH = THUNAR_DIR / "settings-root-menu.patch"
 GTK3_CSS = REPO_ROOT / "configs" / "skel" / ".config" / "kanso" / "gtk-3.0.css"
 
 
@@ -51,6 +52,29 @@ class TestThunarSidepaneMenu(unittest.TestCase):
             "thunar_window_sidepane_menu_track_submenu",
             "GDK_KEY_Escape",
             "gtk_box_reorder_child",
+        ):
+            self.assertIn(snippet, patch_text)
+
+    def test_pkgbuild_includes_and_verifies_settings_root_menu_patch(self) -> None:
+        self.assertTrue(SETTINGS_MENU_PATCH.is_file(), f"Missing {SETTINGS_MENU_PATCH}")
+        pkgbuild = THUNAR_PKGBUILD.read_text(encoding="utf-8")
+        digest = hashlib.sha256(SETTINGS_MENU_PATCH.read_bytes()).hexdigest()
+
+        self.assertIn("'settings-root-menu.patch'", pkgbuild)
+        self.assertIn('patch -Np1 -i "${srcdir}/settings-root-menu.patch"', pkgbuild)
+        self.assertIn(f"'{digest}'", pkgbuild)
+        self.assertLess(
+            pkgbuild.index('patch -Np1 -i "${srcdir}/sidepane-menu.patch"'),
+            pkgbuild.index('patch -Np1 -i "${srcdir}/settings-root-menu.patch"'),
+        )
+
+        patch_text = SETTINGS_MENU_PATCH.read_text(encoding="utf-8")
+        for snippet in (
+            "THUNAR_WINDOW_ACTION_SETTINGS_MENU",
+            "thunar_window_update_settings_menu",
+            "preferences-system-symbolic",
+            'N_ ("_Settings")',
+            "GTK_IS_SEPARATOR_MENU_ITEM",
         ):
             self.assertIn(snippet, patch_text)
 

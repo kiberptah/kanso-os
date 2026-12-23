@@ -11,7 +11,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-TOP_MENUS = ("File", "Edit", "View", "Go", "Bookmarks", "Help")
+TOP_MENUS = ("File", "Edit", "View", "Go", "Bookmarks", "Settings", "Help")
 
 
 def find_showing(root, atspi, name, role=None):
@@ -115,6 +115,28 @@ def main():
             assert rect.y >= prev_bottom - 2, f"{label} should stack below previous item"
             assert rect.y + rect.height <= places_open.y, f"{label} must sit above Places ({rect.y + rect.height} <= {places_open.y})"
             prev_bottom = rect.y + rect.height
+
+        # 1b. Verify Settings contains Preferences... and Configure custom actions...,
+        # while Edit no longer contains Preferences... or Configure custom actions...
+        left_click(win, items["Edit"])
+        wait("Edit submenu opened", lambda: find_showing(win, atspi, "Select all Files", atspi.Role.MENU_ITEM) is not None)
+        assert find_showing(win, atspi, "Preferences...", atspi.Role.MENU_ITEM) is None, (
+            "Preferences... should be moved out of Edit into Settings"
+        )
+        assert find_showing(win, atspi, "Configure custom actions...", atspi.Role.MENU_ITEM) is None, (
+            "Configure custom actions... should be moved out of Edit into Settings"
+        )
+        press("KEY_ESC")
+        wait("Edit submenu closed", lambda: find_showing(win, atspi, "Select all Files", atspi.Role.MENU_ITEM) is None)
+
+        left_click(win, items["Settings"])
+        wait("Settings -> Preferences...", lambda: find_showing(win, atspi, "Preferences...", atspi.Role.MENU_ITEM) is not None)
+        wait(
+            "Settings -> Configure custom actions...",
+            lambda: find_showing(win, atspi, "Configure custom actions...", atspi.Role.MENU_ITEM) is not None,
+        )
+        press("KEY_ESC")
+        wait("Settings submenu closed", lambda: find_showing(win, atspi, "Preferences...", atspi.Role.MENU_ITEM) is None)
 
         # 2. Click View to open its submenu beside the left column, then cancel with Escape twice.
         left_click(win, items["View"])

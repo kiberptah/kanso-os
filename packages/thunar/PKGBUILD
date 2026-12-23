@@ -171,14 +171,19 @@
 #   - chooser-dialog-search.patch: add a top search bar to Thunar's Open With /
 #     Set Default Application dialog with instant multi-token filtering, empty
 #     state recovery, and keyboard navigation (Ctrl+F, Down, Enter, Escape).
-#   - sidepane-menu.patch: render the toolbar Menu button's File/Edit/View/Go/
-#     Bookmarks/Help menu as a smooth inline vertical drawer at the top of the
-#     left column above Places instead of a floating context menu, opening each
-#     category's submenu beside the left column and auto-collapsing on command
-#     activation or Escape.
+#   - sidepane-menu.patch: render the toolbar Menu button's application menu as
+#     a smooth inline vertical drawer at the top of the left column above
+#     Places instead of a floating context menu, opening each category's
+#     submenu beside the left column and auto-collapsing on command activation
+#     or Escape.
+#   - settings-root-menu.patch: add a dedicated Settings root menu (both in
+#     the inline left-column menu with preferences-system-symbolic and in the
+#     menubar) containing Configure custom actions... (thunarx preferences
+#     providers) and Preferences..., removing them and any trailing separator
+#     from Edit.
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.90
+pkgrel=1.91
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -263,6 +268,7 @@ source=(
   'places-drop-preview.patch'
   'chooser-dialog-search.patch'
   'sidepane-menu.patch'
+  'settings-root-menu.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -320,6 +326,7 @@ sha256sums=(
   '74791abda765b9a16d2d29b2f86f4a5f9792675f04e4397375808f50e6e01a38'
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
   'cff42353d154309f24e4856b3a186f2096d999080213a97e56a36cf797191424'
+  '07da2481495bcbc67586348cdf768f36d81a1e17404dab7752ebd08fdc7ac28a'
 )
 
 prepare() {
@@ -370,6 +377,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/places-drop-preview.patch"
   patch -Np1 -i "${srcdir}/chooser-dialog-search.patch"
   patch -Np1 -i "${srcdir}/sidepane-menu.patch"
+  patch -Np1 -i "${srcdir}/settings-root-menu.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

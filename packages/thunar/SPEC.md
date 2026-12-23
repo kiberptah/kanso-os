@@ -242,9 +242,12 @@ sensitivity, and accepting a filtered application.
 ## Inline left-column application menu
 
 Clicking Thunar's toolbar **Menu** toggle button opens **File**, **Edit**,
-**View**, **Go**, **Bookmarks**, and **Help** inline at the top of the left
-column directly above **Places** (or the Tree pane) rather than as a floating
-context menu. Wrap the vertical `GtkMenuBar` (`GTK_PACK_DIRECTION_TTB`) in a
+**View**, **Go**, **Bookmarks**, **Settings**, and **Help** inline at the top
+of the left column directly above **Places** (or the Tree pane) rather than as
+a floating context menu. **Settings** (also present in the horizontal menubar)
+groups **Configure custom actions...** (all `thunarx` preferences providers)
+and **Preferences...**, keeping them out of **Edit**. Wrap the vertical
+`GtkMenuBar` (`GTK_PACK_DIRECTION_TTB`) in a
 `GtkRevealer` (`SLIDE_DOWN`, 180 ms ease-out, snapping immediately when GTK
 animations are disabled) inside a recessed Kanso well (`@kanso_bg_recessed`,
 10 px radius, matching the breadcrumb pathbar and pane tab track) so the left

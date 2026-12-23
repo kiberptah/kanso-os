@@ -584,7 +584,7 @@ def test_toolbar_editor(desktop, main_win, screenshot_dir: Path | None) -> None:
 
 def test_uca_chooser(desktop, main_win, uca_path: Path, screenshot_dir: Path | None) -> None:
     print("Testing Custom Actions dialog...")
-    open_menu_item(main_win, "Edit", "Configure custom actions")
+    open_menu_item(main_win, "Settings", "Configure custom actions")
     dlg = wait_for("Custom Actions dialog", lambda: find_thunar_window(desktop, "Custom Actions"))
     focus_window(dlg)
 
@@ -721,7 +721,7 @@ def run_tests(thunar_bin: str, screenshot_dir: Path | None, skip_uca: bool) -> N
             wait_for("Light Columns closed", lambda: find_thunar_window(desktop, "Configure Columns in the Detailed List View") is None)
 
             if not skip_uca:
-                open_menu_item(main_win, "Edit", "Configure custom actions")
+                open_menu_item(main_win, "Settings", "Configure custom actions")
                 dlg = wait_for("Light Custom Actions dialog", lambda: find_thunar_window(desktop, "Custom Actions"))
                 focus_window(dlg)
                 capture_window_shot(dlg, screenshot_dir / "thunar-uca-chooser-light.png")
