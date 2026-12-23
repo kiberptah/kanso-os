@@ -257,6 +257,7 @@ Establishes all zero-reinstall abstractions immediately while keeping hosting fr
    * *Scope note:* ALA is rate-limited and strictly for personal / small-tester development—not public distribution.
 4. **Local VM Smoke-Test Script (Deterministic Hard Gate):**
    * Before publishing a snapshot bump, run a local script that clones a VirtualBox/QEMU VM running release `N-1`, upgrades via `pacman -Syu` against the candidate ALA date + `[kanso]`, reboots, and checks: `greetd` → Wayfire starts cleanly, Acrylic GLSL shader compiles without errors, zero failed `systemd` units, and zero broken shared libs (`checkrebuild`).
+   * See the [update runbook](update-runbook.md) for the available read-only candidate review and remaining release checks.
 5. **On-Demand AI Audit CLI:**
    * A lightweight local script invoked prior to bumping a snapshot. It ingests Arch News RSS, Arch Security Advisories (ASAs/CVEs), and `pacman -Qu` / changelog diffs, using an LLM to:
      * Classify urgency (**Critical Security** vs. **Routine/Feature**).
