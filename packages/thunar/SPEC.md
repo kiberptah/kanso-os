@@ -313,6 +313,15 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   Record only the actual successful destinations. Never replace a directory
   during creation. Folder merges handle conflicts on individual children.
   Partial copies must leave unrelated `.partial~` files untouched.
+* **Rename conflicts:** When renaming a file or folder to a name that already
+  exists (via the Rename dialog or Properties), prompt instead of failing with
+  a hard error. Focus **Cancel** as the default action so pressing Enter or
+  Escape leaves both items untouched, and offer **Rename as New** (using the
+  next available numbered filename, advancing automatically if occupied) and
+  **Replace** (moving the existing regular file or symlink to the Trash after
+  verifying it has not changed). Omit **Replace** for directories, items in
+  Trash, or locations where Trash is unavailable. Verify with
+  `scripts/tests/test-thunar-rename-conflict.py`.
 * **Create Document templates:** `kanso-desktop-config` ships default templates
   under `/usr/share/kanso/templates/` (starting with an empty 0-byte
   `Text File.txt`) and seeds them once into each user's resolved

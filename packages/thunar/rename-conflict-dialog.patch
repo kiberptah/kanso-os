@@ -1,0 +1,486 @@
+diff --git a/thunar/thunar-dialogs.c b/thunar/thunar-dialogs.c
+index 8227aa8..1ff38c7 100644
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -274,6 +274,102 @@ thunar_dialogs_show_create (gpointer     parent,
+ 
+ 
+ 
++static ThunarJobResponse
++thunar_dialogs_rename_job_ask (ThunarJob        *job,
++                               const gchar      *message,
++                               ThunarJobResponse choices,
++                               gpointer          parent)
++{
++  return thunar_dialogs_show_rename_conflict (parent, message, choices);
++}
++
++
++
++/**
++ * thunar_dialogs_show_rename_conflict:
++ * @parent  : a #GtkWidget or #GdkScreen on which the dialog should be shown, or %NULL.
++ * @message : primary and optional secondary prompt separated by a blank line.
++ * @choices : available #ThunarJobResponse choices.
++ *
++ * Prompts the user to resolve a filename collision during a rename operation.
++ * Cancel is focused and set as the default action so pressing Enter or Escape
++ * leaves both items untouched; the user can explicitly choose Rename as New
++ * (incremented filename) or Replace (moves the existing item to the Trash).
++ *
++ * Return value: the chosen #ThunarJobResponse.
++ **/
++ThunarJobResponse
++thunar_dialogs_show_rename_conflict (gpointer          parent,
++                                     const gchar      *message,
++                                     ThunarJobResponse choices)
++{
++  GtkWidget   *dialog;
++  GtkWidget   *cancel_button;
++  GtkWindow   *window = NULL;
++  GdkScreen   *screen;
++  GString     *primary;
++  GString     *secondary;
++  const gchar *separator;
++  gint         response;
++
++  _thunar_return_val_if_fail (parent == NULL || GDK_IS_SCREEN (parent) || GTK_IS_WIDGET (parent), THUNAR_JOB_RESPONSE_CANCEL);
++  _thunar_return_val_if_fail (message != NULL && g_utf8_validate (message, -1, NULL), THUNAR_JOB_RESPONSE_CANCEL);
++
++  screen = thunar_util_parse_parent (parent, &window);
++
++  primary = g_string_sized_new (256);
++  secondary = g_string_sized_new (256);
++
++  separator = strstr (message, "\n\n");
++  if (separator != NULL)
++    {
++      g_string_append_len (primary, message, separator - message);
++      while (g_ascii_isspace (*separator))
++        ++separator;
++      g_string_append (secondary, separator);
++    }
++  else
++    {
++      g_string_append (primary, message);
++    }
++
++  dialog = gtk_message_dialog_new (window,
++                                   GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
++                                   GTK_MESSAGE_QUESTION,
++                                   GTK_BUTTONS_NONE,
++                                   "%s", primary->str);
++  gtk_window_set_title (GTK_WINDOW (dialog), _("File already exists"));
++  if (*secondary->str != '\0')
++    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog), "%s", secondary->str);
++
++  if (G_UNLIKELY (window == NULL && screen != NULL))
++    gtk_window_set_screen (GTK_WINDOW (dialog), screen);
++
++  cancel_button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL);
++  if ((choices & THUNAR_JOB_RESPONSE_RENAME) != 0)
++    gtk_dialog_add_button (GTK_DIALOG (dialog), _("Rename as _New"), THUNAR_JOB_RESPONSE_RENAME);
++  if ((choices & THUNAR_JOB_RESPONSE_REPLACE) != 0)
++    gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE);
++
++  gtk_widget_set_can_default (cancel_button, TRUE);
++  gtk_dialog_set_default_response (GTK_DIALOG (dialog), THUNAR_JOB_RESPONSE_CANCEL);
++  gtk_widget_show_all (dialog);
++  gtk_widget_grab_focus (cancel_button);
++
++  response = gtk_dialog_run (GTK_DIALOG (dialog));
++  gtk_widget_destroy (dialog);
++
++  g_string_free (primary, TRUE);
++  g_string_free (secondary, TRUE);
++
++  if (response != THUNAR_JOB_RESPONSE_REPLACE && response != THUNAR_JOB_RESPONSE_RENAME)
++    return THUNAR_JOB_RESPONSE_CANCEL;
++
++  return (ThunarJobResponse) response;
++}
++
++
++
+ /**
+  * thunar_dialogs_show_rename_file:
+  * @parent : a #GtkWidget on which the error dialog should be shown, or a #GdkScreen
+@@ -442,6 +538,11 @@ thunar_dialogs_show_rename_file (gpointer               parent,
+         {
+           /* try to rename the file */
+           job = thunar_io_jobs_rename_file (file, text, log_mode);
++          g_signal_connect_data (job, "ask",
++                                 G_CALLBACK (thunar_dialogs_rename_job_ask),
++                                 parent != NULL ? g_object_ref (parent) : NULL,
++                                 parent != NULL ? (GClosureNotify) g_object_unref : NULL,
++                                 0);
+           exo_job_launch (EXO_JOB (job));
+         }
+     }
+diff --git a/thunar/thunar-dialogs.h b/thunar/thunar-dialogs.h
+index 7e4105a..a8f15b0 100644
+--- a/thunar/thunar-dialogs.h
++++ b/thunar/thunar-dialogs.h
+@@ -35,6 +35,10 @@ ThunarJob *
+ thunar_dialogs_show_rename_file (gpointer               parent,
+                                  ThunarFile            *file,
+                                  ThunarOperationLogMode log_mode);
++ThunarJobResponse
++thunar_dialogs_show_rename_conflict (gpointer          parent,
++                                     const gchar      *message,
++                                     ThunarJobResponse choices);
+ void
+ thunar_dialogs_show_about (GtkWindow   *parent,
+                            const gchar *title,
+diff --git a/thunar/thunar-io-jobs.c b/thunar/thunar-io-jobs.c
+index 0cd5db1..e3e3c4d 100644
+--- a/thunar/thunar-io-jobs.c
++++ b/thunar/thunar-io-jobs.c
+@@ -1119,6 +1119,77 @@ _thunar_io_jobs_rename_notify (gpointer user_data)
+ 
+ 
+ 
++static gboolean
++_tij_same_file (GFile *a,
++                GFile *b)
++{
++  if (g_file_equal (a, b))
++    return TRUE;
++
++  if (g_file_is_native (a) && g_file_is_native (b))
++    {
++      g_autofree gchar *path_a = g_file_get_path (a);
++      g_autofree gchar *path_b = g_file_get_path (b);
++      GStatBuf          st_a;
++      GStatBuf          st_b;
++
++      if (path_a != NULL && path_b != NULL
++          && g_lstat (path_a, &st_a) == 0
++          && g_lstat (path_b, &st_b) == 0
++          && st_a.st_dev == st_b.st_dev
++          && st_a.st_ino == st_b.st_ino)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
++
++
++static gchar *
++_tij_next_rename_candidate (GFile        *parent,
++                            const gchar  *display_name,
++                            gboolean      is_directory,
++                            guint        *step,
++                            GCancellable *cancel,
++                            GError      **error)
++{
++  while (*step < 10000)
++    {
++      (*step)++;
++      g_autofree gchar *candidate_name = thunar_util_format_numbered_name (display_name, *step, is_directory);
++      g_autoptr (GFile) candidate = g_file_get_child_for_display_name (parent, candidate_name, NULL);
++      if (candidate == NULL)
++        candidate = g_file_get_child (parent, candidate_name);
++
++      g_autoptr (GError) probe_err = NULL;
++      g_autoptr (GFileInfo) occupied = g_file_query_info (candidate, G_FILE_ATTRIBUTE_STANDARD_TYPE,
++                                                          G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancel, &probe_err);
++      if (occupied != NULL)
++        continue;
++      if (g_error_matches (probe_err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
++        return g_steal_pointer (&candidate_name);
++      if (error != NULL && probe_err != NULL)
++        g_propagate_error (error, g_steal_pointer (&probe_err));
++      return NULL;
++    }
++
++  return NULL;
++}
++
++
++
++static gboolean
++_tij_destroy_replaced_file (gpointer user_data)
++{
++  ThunarFile *file = THUNAR_FILE (user_data);
++
++  thunar_file_destroy (file);
++  return FALSE;
++}
++
++
++
+ static gboolean
+ _thunar_io_jobs_rename (ThunarJob *job,
+                         GArray    *param_values,
+@@ -1131,6 +1202,10 @@ _thunar_io_jobs_rename (ThunarJob *job,
+   gchar                 *old_file_uri;
+   ThunarOperationLogMode log_mode;
+   ThunarJobOperation    *operation;
++  GCancellable          *cancel;
++  gboolean               renamed = FALSE;
++  gboolean               replaced = FALSE;
++  g_autoptr (GFile)      replaced_target = NULL;
+ 
+   _thunar_return_val_if_fail (THUNAR_IS_JOB (job), FALSE);
+   _thunar_return_val_if_fail (param_values != NULL, FALSE);
+@@ -1147,11 +1222,128 @@ _thunar_io_jobs_rename (ThunarJob *job,
+   file = g_value_get_object (&g_array_index (param_values, GValue, 0));
+   display_name = g_value_get_string (&g_array_index (param_values, GValue, 1));
+   log_mode = g_value_get_enum (&g_array_index (param_values, GValue, 2));
++  cancel = exo_job_get_cancellable (EXO_JOB (job));
+ 
+   old_file_uri = g_file_get_uri (thunar_file_get_file (file));
+ 
+   /* try to rename the file */
+-  if (thunar_file_rename (file, display_name, exo_job_get_cancellable (EXO_JOB (job)), TRUE, &err))
++  renamed = thunar_file_rename (file, display_name, cancel, TRUE, &err);
++
++  if (!renamed && g_error_matches (err, G_IO_ERROR, G_IO_ERROR_EXISTS)
++      && thunar_job_has_ask_handler (job))
++    {
++      g_autoptr (GFile) source = g_object_ref (thunar_file_get_file (file));
++      g_autoptr (GFile) parent = g_file_get_parent (source);
++
++      if (parent != NULL)
++        {
++          g_autoptr (GFile) target = g_file_get_child_for_display_name (parent, display_name, NULL);
++          if (target == NULL)
++            target = g_file_get_child (parent, display_name);
++
++          g_autoptr (GFileInfo) info = g_file_query_info (target,
++                                                          G_FILE_ATTRIBUTE_STANDARD_TYPE ","
++                                                          G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH ","
++                                                          G_FILE_ATTRIBUTE_ID_FILE ","
++                                                          G_FILE_ATTRIBUTE_ETAG_VALUE,
++                                                          G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
++                                                          cancel, NULL);
++          GFileType         target_type = info != NULL ? g_file_info_get_file_type (info) : G_FILE_TYPE_UNKNOWN;
++          gboolean          same_file = _tij_same_file (source, target);
++          gboolean          can_replace = info != NULL
++                                          && (target_type == G_FILE_TYPE_REGULAR || target_type == G_FILE_TYPE_SYMBOLIC_LINK)
++                                          && !same_file
++                                          && !thunar_g_file_is_trashed (target)
++                                          && g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH);
++          guint             step = 0;
++          g_autoptr (GError) probe_err = NULL;
++          g_autofree gchar *next_name = _tij_next_rename_candidate (parent, display_name,
++                                                                    thunar_file_is_directory (file),
++                                                                    &step, cancel, &probe_err);
++          g_clear_error (&err);
++
++          if (probe_err != NULL)
++            {
++              err = g_steal_pointer (&probe_err);
++            }
++          else
++            {
++              g_autofree gchar *message = NULL;
++              ThunarJobResponse choices = THUNAR_JOB_RESPONSE_CANCEL;
++
++              if (can_replace)
++                choices |= THUNAR_JOB_RESPONSE_REPLACE;
++              if (next_name != NULL)
++                choices |= THUNAR_JOB_RESPONSE_RENAME;
++
++              if (can_replace && next_name != NULL)
++                message = g_strdup_printf (_("“%s” already exists.\n\nReplace the existing item (it will be moved to the Trash), or rename as “%s” to keep both items."),
++                                           display_name, next_name);
++              else if (target_type == G_FILE_TYPE_DIRECTORY && next_name != NULL)
++                message = g_strdup_printf (_("A folder named “%s” already exists.\n\nRename as “%s” to keep the existing folder and its contents."),
++                                           display_name, next_name);
++              else if (next_name != NULL)
++                message = g_strdup_printf (_("“%s” already exists.\n\nThis item cannot be moved safely to the Trash. Rename as “%s” to keep both items."),
++                                           display_name, next_name);
++              else if (can_replace)
++                message = g_strdup_printf (_("“%s” already exists.\n\nReplace the existing item (it will be moved to the Trash), or cancel to keep both items."),
++                                           display_name);
++              else
++                message = g_strdup_printf (_("“%s” already exists.\n\nThis item cannot be moved safely to the Trash. Choose a different name."),
++                                           display_name);
++
++              ThunarJobResponse response = thunar_job_ask_rename_conflict (job, message, choices);
++
++              if (response == THUNAR_JOB_RESPONSE_REPLACE && can_replace)
++                {
++                  if (thunar_g_file_matches_confirmation (target, info, cancel, &err)
++                      && thunar_g_file_trash_for_replace (source, target, cancel, &err))
++                    {
++                      ThunarFile *existing = thunar_file_cache_lookup (target);
++                      if (existing != NULL)
++                        {
++                          if (existing != file)
++                            exo_job_send_to_mainloop (EXO_JOB (job), _tij_destroy_replaced_file,
++                                                      existing, g_object_unref);
++                          else
++                            g_object_unref (existing);
++                        }
++
++                      renamed = thunar_file_rename (file, display_name, cancel, TRUE, &err);
++                      if (renamed)
++                        {
++                          replaced = TRUE;
++                          replaced_target = g_object_ref (target);
++                        }
++                    }
++                }
++              else if (response == THUNAR_JOB_RESPONSE_RENAME && next_name != NULL)
++                {
++                  g_autofree gchar *candidate_name = g_steal_pointer (&next_name);
++                  while (candidate_name != NULL && !exo_job_is_cancelled (EXO_JOB (job)))
++                    {
++                      renamed = thunar_file_rename (file, candidate_name, cancel, TRUE, &err);
++                      if (renamed || !g_error_matches (err, G_IO_ERROR, G_IO_ERROR_EXISTS))
++                        break;
++                      g_clear_error (&err);
++                      g_clear_pointer (&candidate_name, g_free);
++                      candidate_name = _tij_next_rename_candidate (parent, display_name,
++                                                                   thunar_file_is_directory (file),
++                                                                   &step, cancel, &err);
++                      if (candidate_name == NULL && err == NULL)
++                        g_set_error_literal (&err, G_IO_ERROR, G_IO_ERROR_EXISTS,
++                                             _("Could not find an available name in this folder."));
++                    }
++                }
++              else
++                {
++                  exo_job_cancel (EXO_JOB (job));
++                }
++            }
++        }
++    }
++
++  if (renamed)
+     {
+       exo_job_send_to_mainloop (EXO_JOB (job),
+                                 _thunar_io_jobs_rename_notify,
+@@ -1161,6 +1353,8 @@ _thunar_io_jobs_rename (ThunarJob *job,
+         {
+           operation = thunar_job_operation_new (THUNAR_JOB_OPERATION_KIND_RENAME);
+           old_file = g_file_new_for_uri (old_file_uri);
++          if (replaced && replaced_target != NULL)
++            thunar_job_operation_overwrite (operation, replaced_target);
+           thunar_job_operation_add (operation, old_file, thunar_file_get_file (file));
+           thunar_job_operation_history_commit (operation);
+           g_object_unref (old_file);
+@@ -1177,7 +1371,7 @@ _thunar_io_jobs_rename (ThunarJob *job,
+       return FALSE;
+     }
+ 
+-  return TRUE;
++  return !exo_job_is_cancelled (EXO_JOB (job));
+ }
+ 
+ 
+diff --git a/thunar/thunar-job.c b/thunar/thunar-job.c
+index 80f8c95..5af6b6d 100644
+--- a/thunar/thunar-job.c
++++ b/thunar/thunar-job.c
+@@ -388,6 +388,41 @@ thunar_job_ask_create_conflict (ThunarJob   *job,
+ 
+ 
+ 
++gboolean
++thunar_job_has_ask_handler (ThunarJob *job)
++{
++  _thunar_return_val_if_fail (THUNAR_IS_JOB (job), FALSE);
++
++  return g_signal_has_handler_pending (job, job_signals[ASK], 0, FALSE);
++}
++
++
++
++ThunarJobResponse
++thunar_job_ask_rename_conflict (ThunarJob        *job,
++                                const gchar      *message,
++                                ThunarJobResponse choices)
++{
++  ThunarJobResponse response = THUNAR_JOB_RESPONSE_CANCEL;
++
++  _thunar_return_val_if_fail (THUNAR_IS_JOB (job), THUNAR_JOB_RESPONSE_CANCEL);
++  _thunar_return_val_if_fail (message != NULL, THUNAR_JOB_RESPONSE_CANCEL);
++
++  if (exo_job_is_cancelled (EXO_JOB (job)))
++    return THUNAR_JOB_RESPONSE_CANCEL;
++
++  if (!thunar_job_has_ask_handler (job))
++    return THUNAR_JOB_RESPONSE_CANCEL;
++
++  exo_job_emit (EXO_JOB (job), job_signals[ASK], 0, message, choices, &response);
++  if (response == THUNAR_JOB_RESPONSE_CANCEL)
++    exo_job_cancel (EXO_JOB (job));
++
++  return response;
++}
++
++
++
+ ThunarJobResponse
+ thunar_job_ask_create (ThunarJob   *job,
+                        const gchar *format,
+diff --git a/thunar/thunar-job.h b/thunar/thunar-job.h
+index f556fde..769210f 100644
+--- a/thunar/thunar-job.h
++++ b/thunar/thunar-job.h
+@@ -102,6 +102,12 @@ ThunarJobResponse
+ thunar_job_ask_create_conflict (ThunarJob   *job,
+                                 const gchar *message,
+                                 gboolean     can_replace);
++gboolean
++thunar_job_has_ask_handler (ThunarJob *job);
++ThunarJobResponse
++thunar_job_ask_rename_conflict (ThunarJob        *job,
++                                const gchar      *message,
++                                ThunarJobResponse choices);
+ ThunarJobResponse
+ thunar_job_ask_replace (ThunarJob *job,
+                         GFile     *source_path,
+diff --git a/thunar/thunar-properties-dialog.c b/thunar/thunar-properties-dialog.c
+index 58ace01..0c1e65b 100644
+--- a/thunar/thunar-properties-dialog.c
++++ b/thunar/thunar-properties-dialog.c
+@@ -1163,6 +1163,17 @@ thunar_properties_dialog_rename_error (ExoJob                 *job,
+ 
+ 
+ 
++static ThunarJobResponse
++thunar_properties_dialog_rename_ask (ThunarJob              *job,
++                                     const gchar            *message,
++                                     ThunarJobResponse       choices,
++                                     ThunarPropertiesDialog *dialog)
++{
++  return thunar_dialogs_show_rename_conflict (GTK_WIDGET (dialog), message, choices);
++}
++
++
++
+ static void
+ thunar_properties_dialog_rename_finished (ExoJob                 *job,
+                                           ThunarPropertiesDialog *dialog)
+@@ -1177,6 +1188,13 @@ thunar_properties_dialog_rename_finished (ExoJob                 *job,
+       g_object_unref (dialog->rename_job);
+       dialog->rename_job = NULL;
+     }
++
++  if (dialog->files != NULL && g_list_length (dialog->files) == 1)
++    {
++      ThunarFile *file = THUNAR_FILE (dialog->files->data);
++      gtk_entry_set_text (GTK_ENTRY (xfce_filename_input_get_entry (dialog->name_entry)),
++                          thunar_file_get_basename (file));
++    }
+ }
+ 
+ 
+@@ -1206,9 +1224,10 @@ thunar_properties_dialog_name_activate (GtkWidget              *entry,
+ 
+       if (dialog->rename_job != NULL)
+         {
+-          exo_job_launch (EXO_JOB (dialog->rename_job));
++          g_signal_connect (dialog->rename_job, "ask", G_CALLBACK (thunar_properties_dialog_rename_ask), dialog);
+           g_signal_connect (dialog->rename_job, "error", G_CALLBACK (thunar_properties_dialog_rename_error), dialog);
+           g_signal_connect (dialog->rename_job, "finished", G_CALLBACK (thunar_properties_dialog_rename_finished), dialog);
++          exo_job_launch (EXO_JOB (dialog->rename_job));
+         }
+     }
+ }

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Exercise Thunar's rename conflict dialog under private Wayfire and AT-SPI."""
+
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main():
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/"))
+    if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
+        return subprocess.call([
+            ROOT / "scripts/run-isolated-session.py", "--", "env", "LC_ALL=C.UTF-8",
+            "timeout", "60", sys.executable, *sys.argv,
+        ])
+
+    thunar = str(Path(sys.argv[1]).resolve()) if len(sys.argv) > 1 else "thunar"
+    ui = runpy.run_path(str(ROOT / "scripts/tests/test-thunar-chooser.py"))
+    wait, find, atspi = ui["wait_for"], ui["find"], ui["Atspi"]
+    press, click = ui["press"], ui["click"]
+
+    config = Path(os.environ["XDG_CONFIG_HOME"])
+    (Path.home() / ".config").symlink_to(config)
+    data_home = Path.home() / ".local/share"
+    os.environ["XDG_DATA_HOME"] = str(data_home)
+    skel = ROOT / "configs/skel"
+    shutil.copytree(skel / ".config/kanso", config / "kanso")
+    shutil.copytree(skel / ".local/share/themes", data_home / "themes")
+
+    ui["start_session"](thunar)
+    folder = Path.home() / "RenameTest"
+    folder.mkdir()
+
+    src = folder / "source.aseprite"
+    dst = folder / "target.aseprite"
+    src.write_text("new-content", encoding="utf-8")
+    dst.write_text("original-content", encoding="utf-8")
+
+    existing_dir = folder / "existing-dir"
+    existing_dir.mkdir()
+    (existing_dir / "keep.txt").write_text("dir-content", encoding="utf-8")
+    other = folder / "other.txt"
+    other.write_text("other-content", encoding="utf-8")
+
+    process = subprocess.Popen(
+        [thunar, folder], cwd=Path.home(),
+        env={**os.environ, "NO_AT_BRIDGE": "0", "G_DEBUG": "fatal-criticals"},
+    )
+    try:
+        desktop = atspi.get_desktop(0)
+        title = "RenameTest - Thunar"
+        parent = wait(title, lambda: find(desktop, title, atspi.Role.FRAME))
+        press("KEY_LEFTCTRL", "KEY_2")
+
+        def start_rename(item_name, new_name):
+            def find_item():
+                win = find(desktop, title, atspi.Role.FRAME)
+                if win is None:
+                    return None
+                return (
+                    find(win, item_name, atspi.Role.TABLE_CELL)
+                    or find(win, item_name, atspi.Role.ICON)
+                    or find(win, item_name, atspi.Role.LIST_ITEM)
+                )
+
+            cell = wait(f"item {item_name}", find_item)
+            ui["left_click"](parent, cell)
+            press("KEY_F2")
+            rename_title = f'Rename "{item_name}"'
+            rename_dlg = wait(rename_title, lambda: find(desktop, rename_title, atspi.Role.DIALOG))
+            entry = wait("rename entry", lambda: find(rename_dlg, item_name, atspi.Role.TEXT))
+            assert atspi.EditableText.set_text_contents(entry, new_name)
+            click(rename_dlg, "Rename")
+            conflict = wait(
+                "conflict dialog",
+                lambda: find(desktop, "File already exists", atspi.Role.ALERT)
+                or find(desktop, "File already exists", atspi.Role.DIALOG),
+            )
+            cancel = find(conflict, "Cancel", atspi.Role.PUSH_BUTTON)
+            assert cancel is not None, "Cancel button missing"
+            wait("Cancel focused", lambda: cancel.get_state_set().contains(atspi.StateType.FOCUSED))
+            return conflict
+
+        # 1. Default action is Cancel: Enter leaves both files untouched.
+        conflict = start_rename("source.aseprite", "target.aseprite")
+        assert find(conflict, "Rename as New", atspi.Role.PUSH_BUTTON) is not None
+        assert find(conflict, "Replace", atspi.Role.PUSH_BUTTON) is not None
+        press("KEY_ENTER")
+        wait(
+            "conflict closed",
+            lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
+            and find(desktop, "File already exists", atspi.Role.DIALOG) is None,
+        )
+        assert find(desktop, "Error", atspi.Role.ALERT) is None
+        assert find(desktop, "Error", atspi.Role.DIALOG) is None
+        assert src.read_text(encoding="utf-8") == "new-content"
+        assert dst.read_text(encoding="utf-8") == "original-content"
+
+        # 2. Rename as New uses incremented filename and preserves target.
+        conflict = start_rename("source.aseprite", "target.aseprite")
+        click(conflict, "Rename as New")
+        numbered = folder / "target 2.aseprite"
+        wait("numbered rename", lambda: numbered.exists() and not src.exists())
+        wait(
+            "conflict closed after rename",
+            lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
+            and ui["views"]().get(title, {}).get("activated"),
+        )
+        assert numbered.read_text(encoding="utf-8") == "new-content"
+        assert dst.read_text(encoding="utf-8") == "original-content"
+
+        # 3. Replace moves existing target to Trash and renames source into place.
+        # The renamed file stays selected in Thunar; F2 renames it directly.
+        press("KEY_F2")
+        rename_title = 'Rename "target 2.aseprite"'
+        rename_dlg = wait(rename_title, lambda: find(desktop, rename_title, atspi.Role.DIALOG))
+        entry = wait("rename entry", lambda: find(rename_dlg, "target 2.aseprite", atspi.Role.TEXT))
+        assert atspi.EditableText.set_text_contents(entry, "target.aseprite")
+        click(rename_dlg, "Rename")
+        conflict = wait(
+            "conflict dialog",
+            lambda: find(desktop, "File already exists", atspi.Role.ALERT)
+            or find(desktop, "File already exists", atspi.Role.DIALOG),
+        )
+        cancel = find(conflict, "Cancel", atspi.Role.PUSH_BUTTON)
+        assert cancel is not None, "Cancel button missing"
+        wait("Cancel focused", lambda: cancel.get_state_set().contains(atspi.StateType.FOCUSED))
+        click(conflict, "Replace")
+        wait(
+            "replace rename",
+            lambda: not numbered.exists() and dst.read_text(encoding="utf-8") == "new-content",
+        )
+        wait(
+            "conflict closed after replace",
+            lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
+            and ui["views"]().get(title, {}).get("activated"),
+        )
+        trash_files = data_home / "Trash/files"
+        trash_info = data_home / "Trash/info"
+        trashed = wait(
+            "trashed original",
+            lambda: [p for p in trash_files.iterdir() if p.read_text(encoding="utf-8") == "original-content"]
+            if trash_files.exists() else [],
+        )
+        assert len(trashed) == 1
+        info_text = (trash_info / f"{trashed[0].name}.trashinfo").read_text(encoding="utf-8")
+        assert "target.aseprite" in info_text
+
+        # 4. Directory collision omits Replace and allows Rename as New.
+        conflict = start_rename("other.txt", "existing-dir")
+        assert find(conflict, "Replace", atspi.Role.PUSH_BUTTON) is None
+        assert find(conflict, "Rename as New", atspi.Role.PUSH_BUTTON) is not None
+        click(conflict, "Rename as New")
+        numbered_other = folder / "existing-dir 2"
+        wait("numbered dir collision", lambda: numbered_other.exists() and not other.exists())
+        assert numbered_other.read_text(encoding="utf-8") == "other-content"
+        assert (existing_dir / "keep.txt").read_text(encoding="utf-8") == "dir-content"
+
+        print("PASS: rename conflict defaults to Cancel, supports Rename as New, trashes on Replace, and protects folders.")
+        return 0
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

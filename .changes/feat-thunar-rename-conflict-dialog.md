@@ -1,0 +1,1 @@
+- Prompt on Thunar single-file rename collisions (Rename dialog and Properties) instead of failing with an error, defaulting to Cancel while offering Rename as New (incremented filename) and Trash-backed Replace.
