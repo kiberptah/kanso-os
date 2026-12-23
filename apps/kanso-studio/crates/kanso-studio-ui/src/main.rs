@@ -15,6 +15,7 @@ mod segments;
 mod settings;
 mod sliders;
 mod specialized;
+mod storage;
 mod switches;
 mod tabs;
 mod toggles;
@@ -109,6 +110,7 @@ const SECTIONS: &[(&str, &[Page])] = &[
             ("sliders", "multimedia-equalizer-symbolic", "Sliders"),
             ("segments", "view-paged-symbolic", "Segmented controls"),
             ("menus", "open-menu-symbolic", "Menu variants"),
+            ("storage", "drive-harddisk-symbolic", "Storage"),
             ("lab", "applications-development-symbolic", "CSS lab"),
         ],
     ),
@@ -592,7 +594,7 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 28);
+        assert_eq!(pages().count(), 29);
         let sections: Vec<_> = SECTIONS.iter().map(|(name, _)| *name).collect();
         assert_eq!(sections, ["Production", "Examples", "Experiments"]);
         assert!(SECTIONS[0].1.iter().any(|p| p.0 == "menu-reference"));
@@ -987,6 +989,9 @@ mod tests {
             }
             if id == "menu-reference" {
                 menus::verify_reference(&view);
+            }
+            if id == "storage" {
+                storage::verify(&view);
             }
             if id == "menus" {
                 menus::verify(&view);

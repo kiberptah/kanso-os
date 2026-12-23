@@ -13,6 +13,7 @@ pub fn build(id: &str, editor: &TextBuffer) -> Box {
         "segments" => crate::segments::page(),
         "menu-reference" => crate::menus::reference(),
         "menus" => crate::menus::page(),
+        "storage" => crate::storage::page(),
         "compare" => compare(),
         "foundations" => foundations(),
         "materials" => materials(),

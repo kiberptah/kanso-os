@@ -545,3 +545,12 @@ quick-action strip (`F · Quick bar`). Toggle `vs Default` and `App + Shell`
 to evaluate a compact file-manager menu next to an illustrative shell menu at A spacing, and
 click **Open popup** or right-click the stage to test each variant as a real
 Wayfire-blurred `GtkMenu` with a cascading `Open With` submenu.
+
+## Storage experiment
+
+Open `kanso-studio --page storage` in both themes. The sample drive uses
+320 of 512 GB. Select a tile or use the list's arrow keys. Check that the
+highlight, size and share of used space agree. Switch between Folders and
+File types. Both group the same 320 GB and start with the largest item.
+Small tiles may omit text, but the list always provides names and sizes.
+No filesystem scan, permission request or cleanup action runs.
