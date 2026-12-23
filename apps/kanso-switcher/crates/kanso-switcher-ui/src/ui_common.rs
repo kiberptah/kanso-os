@@ -76,6 +76,9 @@ pub fn set_item_selected(item: &GtkBox, selected: bool) {
     } else {
         ctx.remove_class("selected");
     }
+    // Queue damage immediately so a synchronous `flush_window_paint` commits
+    // the highlight change without waiting for GTK3's next frame-clock tick.
+    item.queue_draw();
 }
 
 pub fn set_item_hovered(item: &GtkBox, hovered: bool) {
@@ -273,6 +276,28 @@ pub fn apply_rgba_visual(window: &Window) {
         if let Some(visual) = screen.rgba_visual() {
             window.set_visual(Some(&visual));
         }
+    }
+}
+
+/// Prevent an active `Layer::Overlay` switcher window from ever entering GTK's
+/// `:backdrop` state so `wl_keyboard.enter` after Frame 1 never triggers a
+/// redundant full-viewport restyle and repaint that stalls the next tap.
+pub fn suppress_window_backdrop(window: &Window) {
+    window.unset_state_flags(gtk::StateFlags::BACKDROP);
+    window.connect_state_flags_changed(|w, _| {
+        if w.state_flags().contains(gtk::StateFlags::BACKDROP) {
+            w.unset_state_flags(gtk::StateFlags::BACKDROP);
+        }
+    });
+}
+
+/// Flush pending Wayland requests after a selection step.
+pub fn flush_window_paint(window: &Window) {
+    if !window.is_visible() || !window.is_mapped() {
+        return;
+    }
+    if let Some(disp) = gtk::gdk::Display::default() {
+        disp.flush();
     }
 }
 

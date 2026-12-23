@@ -21,6 +21,31 @@ pub type BackdropScrollCb = extern "C" fn(
     is_stop: c_int,
     user_data: *mut c_void,
 );
+pub type PanelConfigureCb =
+    extern "C" fn(width: c_int, height: c_int, scale: c_int, user_data: *mut c_void);
+pub type PanelKeyCb =
+    extern "C" fn(keysym: u32, keycode: u32, mods_mask: u32, user_data: *mut c_void);
+pub type PanelMotionCb = extern "C" fn(x: f64, y: f64, user_data: *mut c_void);
+pub type PanelLeaveCb = extern "C" fn(user_data: *mut c_void);
+pub type PanelButtonCb =
+    extern "C" fn(button: u32, pressed: c_int, x: f64, y: f64, user_data: *mut c_void);
+pub type PanelScrollCb = extern "C" fn(
+    dx: f64,
+    dy: f64,
+    discrete_x: c_int,
+    discrete_y: c_int,
+    is_stop: c_int,
+    x: f64,
+    y: f64,
+    user_data: *mut c_void,
+);
+pub type PanelClosedCb = extern "C" fn(user_data: *mut c_void);
+
+pub const MOD_SHIFT: u32 = 1 << 0;
+#[allow(dead_code)]
+pub const MOD_CTRL: u32 = 1 << 1;
+pub const MOD_ALT: u32 = 1 << 2;
+pub const MOD_SUPER: u32 = 1 << 3;
 
 extern "C" {
     fn ks_wl_init(
@@ -35,6 +60,27 @@ extern "C" {
     fn ks_wl_set_shortcuts_inhibit_enabled(enabled: c_int);
     fn ks_wl_show_backdrop() -> c_int;
     fn ks_wl_hide_backdrop();
+    fn ks_wl_set_panel_callbacks(
+        configure_cb: Option<PanelConfigureCb>,
+        key_cb: Option<PanelKeyCb>,
+        motion_cb: Option<PanelMotionCb>,
+        leave_cb: Option<PanelLeaveCb>,
+        button_cb: Option<PanelButtonCb>,
+        scroll_cb: Option<PanelScrollCb>,
+        closed_cb: Option<PanelClosedCb>,
+    );
+    fn ks_wl_panel_available() -> c_int;
+    fn ks_wl_panel_show(width: c_int, height: c_int, scale: c_int, passthrough: c_int) -> c_int;
+    fn ks_wl_panel_resize(width: c_int, height: c_int, passthrough: c_int);
+    fn ks_wl_panel_set_passthrough(passthrough: c_int);
+    fn ks_wl_panel_set_cursor_pointer(is_pointer: c_int);
+    fn ks_wl_panel_hide();
+    fn ks_wl_panel_begin_draw(
+        width: c_int,
+        height: c_int,
+        scale: c_int,
+    ) -> *mut cairo::ffi::cairo_surface_t;
+    fn ks_wl_panel_end_draw(dirty_x: c_int, dirty_y: c_int, dirty_w: c_int, dirty_h: c_int);
     fn ks_wl_refresh_app_ids();
     fn ks_wl_set_watched_window(window: *mut gtk::ffi::GtkWidget);
     fn ks_wl_capture_available() -> c_int;
@@ -90,6 +136,75 @@ pub fn show_backdrop() -> bool {
 
 pub fn hide_backdrop() {
     unsafe { ks_wl_hide_backdrop() }
+}
+
+pub fn set_panel_callbacks(
+    configure_cb: PanelConfigureCb,
+    key_cb: PanelKeyCb,
+    motion_cb: PanelMotionCb,
+    leave_cb: PanelLeaveCb,
+    button_cb: PanelButtonCb,
+    scroll_cb: PanelScrollCb,
+    closed_cb: PanelClosedCb,
+) {
+    unsafe {
+        ks_wl_set_panel_callbacks(
+            Some(configure_cb),
+            Some(key_cb),
+            Some(motion_cb),
+            Some(leave_cb),
+            Some(button_cb),
+            Some(scroll_cb),
+            Some(closed_cb),
+        );
+    }
+}
+
+pub fn panel_available() -> bool {
+    unsafe { ks_wl_panel_available() != 0 }
+}
+
+pub fn panel_show(width: i32, height: i32, scale: i32, passthrough: bool) -> bool {
+    unsafe { ks_wl_panel_show(width, height, scale, i32::from(passthrough)) != 0 }
+}
+
+pub fn panel_resize(width: i32, height: i32, passthrough: bool) {
+    unsafe { ks_wl_panel_resize(width, height, i32::from(passthrough)) }
+}
+
+pub fn panel_set_passthrough(passthrough: bool) {
+    unsafe { ks_wl_panel_set_passthrough(i32::from(passthrough)) }
+}
+
+pub fn panel_set_cursor_pointer(is_pointer: bool) {
+    unsafe { ks_wl_panel_set_cursor_pointer(i32::from(is_pointer)) }
+}
+
+pub fn panel_hide() {
+    unsafe { ks_wl_panel_hide() }
+}
+
+/// Draw into the next idle triple-buffered Wayland SHM slot and commit immediately.
+pub fn panel_draw(
+    width: i32,
+    height: i32,
+    scale: i32,
+    dirty: Option<(i32, i32, i32, i32)>,
+    paint: impl FnOnce(&cairo::Context),
+) -> bool {
+    let raw = unsafe { ks_wl_panel_begin_draw(width, height, scale) };
+    if raw.is_null() {
+        return false;
+    }
+    let surf = unsafe { cairo::Surface::from_raw_none(raw) };
+    if let Ok(cr) = cairo::Context::new(&surf) {
+        paint(&cr);
+    }
+    let (dx, dy, dw, dh) = dirty.unwrap_or((0, 0, width, height));
+    unsafe {
+        ks_wl_panel_end_draw(dx, dy, dw, dh);
+    }
+    true
 }
 
 pub fn refresh_app_ids() {

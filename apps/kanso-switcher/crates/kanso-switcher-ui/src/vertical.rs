@@ -19,9 +19,9 @@ use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
     animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
-    is_emulated_scroll_event, set_event_window_pointer, set_item_hovered, set_item_selected,
-    set_nav_indicator, set_window_input_passthrough, snapshot_widget, warm_nav_icons,
-    window_accessible_name, IconCache,
+    flush_window_paint, is_emulated_scroll_event, set_event_window_pointer, set_item_hovered,
+    set_item_selected, set_nav_indicator, set_window_input_passthrough, snapshot_widget,
+    suppress_window_backdrop, warm_nav_icons, window_accessible_name, IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::{constants as keys, Key};
@@ -218,6 +218,7 @@ impl VerticalSwitcher {
         window.set_app_paintable(true);
         window.style_context().add_class("kanso-vswitcher-window");
         apply_rgba_visual(&window);
+        suppress_window_backdrop(&window);
         window.add_events(
             EventMask::KEY_PRESS_MASK
                 | EventMask::KEY_RELEASE_MASK
@@ -290,6 +291,11 @@ impl VerticalSwitcher {
                 let w = f64::from(vp.allocated_width()).max(1.0);
                 let h = f64::from(vp.allocated_height()).max(1.0);
                 let fade_px = 76.0_f64.min(h * 0.24);
+                let (_, cy1, _, cy2) = cr.clip_extents().unwrap_or((0.0, 0.0, w, h));
+                let touches_fade = (do_top && cy1 < fade_px) || (do_bottom && cy2 > h - fade_px);
+                if !touches_fade {
+                    return glib::Propagation::Proceed;
+                }
                 let edge_clear_px = 6.0_f64.min(fade_px * 0.25);
 
                 cr.save().ok();
@@ -474,7 +480,7 @@ impl VerticalSwitcher {
             let d_adj = Rc::clone(ui);
             vadj.connect_changed(move |_| {
                 if let Ok(state) = d_adj.try_borrow() {
-                    state.update_scroll_indicators();
+                    state.update_scroll_indicators_inner(false);
                 }
             });
         }
@@ -1311,6 +1317,7 @@ impl VerticalSwitcher {
         if adjustment.value() != before {
             self.update_scroll_indicators();
         }
+        flush_window_paint(&self.window);
     }
 
     fn cancel_collapses(&mut self, remove_widgets: bool) {

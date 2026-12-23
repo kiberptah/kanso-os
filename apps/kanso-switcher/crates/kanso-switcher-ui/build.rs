@@ -67,6 +67,14 @@ fn main() {
             proto_root.join("stable/xdg-shell/xdg-shell.xml"),
         ),
         (
+            "tablet-v2",
+            proto_root.join("unstable/tablet/tablet-unstable-v2.xml"),
+        ),
+        (
+            "cursor-shape-v1",
+            proto_root.join("staging/cursor-shape/cursor-shape-v1.xml"),
+        ),
+        (
             "wlr-layer-shell-unstable-v1",
             wlr_proto_root.join("unstable/wlr-layer-shell-unstable-v1.xml"),
         ),
@@ -107,8 +115,11 @@ fn main() {
         "gdk-wayland-3.0",
         "cairo",
         "wayland-client",
+        "xkbcommon",
     ])
-    .expect("pkg-config --cflags failed for gtk+-3.0 / gdk-wayland-3.0 / cairo / wayland-client");
+    .expect(
+        "pkg-config --cflags failed for gtk+-3.0 / gdk-wayland-3.0 / cairo / wayland-client / xkbcommon",
+    );
     let cflags: Vec<&str> = cflags_raw.split_whitespace().collect();
 
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
@@ -152,6 +163,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=kanso_switcher_wl");
     println!("cargo:rustc-link-lib=gtk-layer-shell");
     println!("cargo:rustc-link-lib=wayland-client");
+    println!("cargo:rustc-link-lib=xkbcommon");
     println!("cargo:rustc-link-lib=cairo");
     println!("cargo:rustc-link-lib=gdk-3");
     println!("cargo:rustc-link-lib=glib-2.0");

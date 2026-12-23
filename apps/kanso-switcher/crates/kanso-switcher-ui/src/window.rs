@@ -7,6 +7,7 @@
 
 use crate::capture;
 use crate::horizontal::HorizontalSwitcher;
+use crate::native_panel::NativeSwitcher;
 use crate::style::create_provider;
 use crate::ui_common::IconCache;
 use crate::vertical::VerticalSwitcher;
@@ -30,7 +31,7 @@ use kanso_switcher_core::paths::{
 };
 use kanso_switcher_core::wayfire::{
     parse_command_binding_event, parse_overview_plugin_event, switcher_bindings_use_tab,
-    OverviewPlugin, WayfireIpcClient,
+    OverviewPlugin, WayfireIpcClient, WayfireWindowCache, WATCHED_WINDOW_EVENTS,
 };
 use kanso_wayfire_ipc::{watch, State as WayfireState, Update as WayfireUpdate};
 use serde_json::json;
@@ -49,7 +50,6 @@ use std::time::Duration;
 /// Coalesces bursts of filesystem events (e.g., `pacman -S` or `kanso-theme-toggle`)
 /// into a single background refresh while keeping the Alt+Tab open hot-path disk-free.
 const MONITOR_REFRESH_DEBOUNCE: Duration = Duration::from_millis(150);
-const OVERVIEW_EVENTS: &[&str] = &["plugin-activation-state-changed"];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct WatchFlags {
@@ -59,18 +59,30 @@ struct WatchFlags {
 }
 
 enum ActiveUi {
+    Native(Rc<RefCell<NativeSwitcher>>),
     Horizontal(Rc<RefCell<HorizontalSwitcher>>),
     Vertical(Rc<RefCell<VerticalSwitcher>>),
 }
 
 impl ActiveUi {
     fn create(
+        use_native: bool,
         mode: SwitcherLayoutMode,
         paths: KansoSwitcherPaths,
         wf_ipc: Rc<RefCell<WayfireIpcClient>>,
+        window_cache: Rc<RefCell<Option<WayfireWindowCache>>>,
         config: SwitcherConfig,
         theme_mode: ThemeMode,
     ) -> Self {
+        if use_native {
+            return Self::Native(NativeSwitcher::new(
+                paths,
+                wf_ipc,
+                window_cache,
+                config,
+                theme_mode,
+            ));
+        }
         match mode {
             SwitcherLayoutMode::Horizontal => {
                 Self::Horizontal(HorizontalSwitcher::new(paths, wf_ipc, config, theme_mode))
@@ -83,6 +95,7 @@ impl ActiveUi {
 
     fn mode(&self) -> SwitcherLayoutMode {
         match self {
+            Self::Native(ui) => ui.borrow().mode(),
             Self::Horizontal(_) => SwitcherLayoutMode::Horizontal,
             Self::Vertical(_) => SwitcherLayoutMode::Vertical,
         }
@@ -90,6 +103,7 @@ impl ActiveUi {
 
     fn is_visible(&self) -> bool {
         match self {
+            Self::Native(ui) => ui.borrow().is_visible(),
             Self::Horizontal(ui) => ui.borrow().is_visible(),
             Self::Vertical(ui) => ui.borrow().is_visible(),
         }
@@ -97,6 +111,7 @@ impl ActiveUi {
 
     fn is_hold_mode(&self) -> bool {
         match self {
+            Self::Native(ui) => ui.borrow().is_hold_mode(),
             Self::Horizontal(ui) => ui.borrow().is_hold_mode(),
             Self::Vertical(ui) => ui.borrow().is_hold_mode(),
         }
@@ -104,6 +119,7 @@ impl ActiveUi {
 
     fn status_counts(&self) -> (Option<usize>, Option<usize>) {
         match self {
+            Self::Native(ui) => ui.borrow().status_counts(),
             Self::Horizontal(ui) => ui.borrow().status_counts(),
             Self::Vertical(ui) => ui.borrow().status_counts(),
         }
@@ -111,6 +127,7 @@ impl ActiveUi {
 
     fn step_active(&self, direction: StepDirection, hold_mode: bool) -> (usize, usize) {
         match self {
+            Self::Native(ui) => ui.borrow_mut().step_active(direction, hold_mode),
             Self::Horizontal(ui) => ui.borrow_mut().step_active(direction, hold_mode),
             Self::Vertical(ui) => ui.borrow_mut().step_active(direction, hold_mode),
         }
@@ -118,8 +135,17 @@ impl ActiveUi {
 
     fn apply_reload(&self, config: SwitcherConfig, theme_mode: ThemeMode) {
         match self {
+            Self::Native(ui) => ui.borrow_mut().apply_reload(config, theme_mode),
             Self::Horizontal(ui) => ui.borrow_mut().apply_reload(config, theme_mode),
             Self::Vertical(ui) => ui.borrow_mut().apply_reload(config, theme_mode),
+        }
+    }
+
+    fn warm_app_id(&self, app_id: &str, icon_index: &DesktopIconIndex, icon_cache: &mut IconCache) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.warm_app_id(app_id, icon_index, icon_cache);
+            }
         }
     }
 
@@ -136,6 +162,17 @@ impl ActiveUi {
         drag_passthrough: bool,
     ) {
         match self {
+            Self::Native(ui) => NativeSwitcher::present_session(
+                ui,
+                session,
+                config,
+                theme_mode,
+                icon_index,
+                icon_cache,
+                monitor_width,
+                monitor_height,
+                drag_passthrough,
+            ),
             Self::Horizontal(ui) => HorizontalSwitcher::present_session(
                 ui,
                 session,
@@ -162,6 +199,11 @@ impl ActiveUi {
 
     fn handle_fallback_key(&self, action: FallbackKeyAction) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.handle_fallback_key(action);
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(mut state) = ui.try_borrow_mut() {
                     state.handle_fallback_key(action);
@@ -177,6 +219,11 @@ impl ActiveUi {
 
     fn on_frame_ready(&self, view_id: i64) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.on_frame_ready(view_id);
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(state) = ui.try_borrow() {
                     state.on_frame_ready(view_id);
@@ -192,6 +239,11 @@ impl ActiveUi {
 
     fn on_kb_enter(&self, alt_held: bool) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.on_kb_enter(alt_held);
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(mut state) = ui.try_borrow_mut() {
                     state.on_kb_enter(alt_held);
@@ -207,6 +259,11 @@ impl ActiveUi {
 
     fn on_alt_released(&self) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.on_alt_released();
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(mut state) = ui.try_borrow_mut() {
                     state.on_alt_released();
@@ -229,6 +286,11 @@ impl ActiveUi {
         is_stop: bool,
     ) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.handle_backdrop_scroll(dx, dy, discrete_x, discrete_y, is_stop);
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(mut state) = ui.try_borrow_mut() {
                     state.handle_backdrop_scroll(dx, dy, discrete_x, discrete_y, is_stop);
@@ -242,8 +304,71 @@ impl ActiveUi {
         }
     }
 
+    fn on_panel_configure(&self, width: i32, height: i32, scale: i32) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.on_configure(width, height, scale);
+            }
+        }
+    }
+
+    fn handle_panel_key(&self, keysym: u32, keycode: u32, mods: u32) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.handle_key(keysym, keycode, mods);
+            }
+        }
+    }
+
+    fn handle_panel_motion(&self, x: f64, y: f64) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.handle_pointer_motion(x, y);
+            }
+        }
+    }
+
+    fn handle_panel_leave(&self) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.handle_pointer_leave();
+            }
+        }
+    }
+
+    fn handle_panel_button(&self, button: u32, pressed: bool, x: f64, y: f64) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.handle_pointer_button(button, pressed, x, y);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_panel_scroll(
+        &self,
+        dx: f64,
+        dy: f64,
+        discrete_x: i32,
+        discrete_y: i32,
+        is_stop: bool,
+        x: f64,
+        y: f64,
+    ) {
+        if let Self::Native(ui) = self {
+            if let Ok(mut state) = ui.try_borrow_mut() {
+                state.handle_panel_scroll(dx, dy, discrete_x, discrete_y, is_stop, x, y);
+            }
+        }
+    }
+
     fn cancel_and_hide(&self) {
         match self {
+            Self::Native(ui) => {
+                if let Ok(mut state) = ui.try_borrow_mut() {
+                    state.cancel_and_hide();
+                }
+            }
             Self::Horizontal(ui) => {
                 if let Ok(mut state) = ui.try_borrow_mut() {
                     state.cancel_and_hide();
@@ -259,6 +384,7 @@ impl ActiveUi {
 
     fn destroy(&self) {
         match self {
+            Self::Native(ui) => ui.borrow_mut().destroy(),
             Self::Horizontal(ui) => ui.borrow_mut().destroy(),
             Self::Vertical(ui) => ui.borrow_mut().destroy(),
         }
@@ -289,6 +415,8 @@ struct DaemonHost {
     self_weak: Weak<RefCell<Self>>,
     paths: KansoSwitcherPaths,
     wf_ipc: Rc<RefCell<WayfireIpcClient>>,
+    window_cache: Rc<RefCell<Option<WayfireWindowCache>>>,
+    use_native_ui: bool,
     config: SwitcherConfig,
     icon_index: DesktopIconIndex,
     icon_cache: IconCache,
@@ -316,7 +444,7 @@ struct DaemonHost {
 }
 
 impl DaemonHost {
-    fn new(paths: KansoSwitcherPaths) -> Rc<RefCell<Self>> {
+    fn new(paths: KansoSwitcherPaths, use_native_ui: bool) -> Rc<RefCell<Self>> {
         let config = load_switcher_config(&paths);
         let app_dirs = paths.application_dirs();
         let config_fingerprint = paths.fingerprint_config_file();
@@ -328,10 +456,13 @@ impl DaemonHost {
         let provider = create_provider(&paths);
         let wf_ipc = Rc::new(RefCell::new(WayfireIpcClient::new()));
         wf_ipc.borrow_mut().warm_connect(&paths);
+        let window_cache: Rc<RefCell<Option<WayfireWindowCache>>> = Rc::new(RefCell::new(None));
         let active_ui = ActiveUi::create(
+            use_native_ui,
             config.layout_mode,
             paths.clone(),
             Rc::clone(&wf_ipc),
+            Rc::clone(&window_cache),
             config.clone(),
             theme_mode,
         );
@@ -340,6 +471,8 @@ impl DaemonHost {
             self_weak: Weak::new(),
             paths,
             wf_ipc,
+            window_cache,
+            use_native_ui,
             config,
             icon_index,
             icon_cache,
@@ -766,13 +899,20 @@ impl DaemonHost {
 
     fn ensure_layout_mode(&mut self) {
         if self.active_ui.mode() != self.config.layout_mode {
+            if matches!(self.active_ui, ActiveUi::Native(_)) {
+                self.active_ui
+                    .apply_reload(self.config.clone(), self.theme_mode);
+                return;
+            }
             self.stop_input_watchers();
             self.kb_focused = false;
             self.active_ui.destroy();
             self.active_ui = ActiveUi::create(
+                self.use_native_ui,
                 self.config.layout_mode,
                 self.paths.clone(),
                 Rc::clone(&self.wf_ipc),
+                Rc::clone(&self.window_cache),
                 self.config.clone(),
                 self.theme_mode,
             );
@@ -833,13 +973,23 @@ impl DaemonHost {
         };
         let include_minimized = self.config.include_minimized;
 
-        let query_res =
-            self.wf_ipc
-                .borrow_mut()
-                .query_windows(&self.paths, filter, include_minimized);
-        let (focused_output, windows) = match query_res {
-            Ok(pair) => pair,
-            Err(err) => return IpcResponse::err(err),
+        let cached = self
+            .window_cache
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.query(filter, include_minimized));
+        let (focused_output, windows) = match cached {
+            Some(pair) => pair,
+            None => {
+                let query_res =
+                    self.wf_ipc
+                        .borrow_mut()
+                        .query_windows(&self.paths, filter, include_minimized);
+                match query_res {
+                    Ok(pair) => pair,
+                    Err(err) => return IpcResponse::err(err),
+                }
+            }
         };
 
         if windows.is_empty() {
@@ -876,6 +1026,11 @@ impl DaemonHost {
         match decide_open_input_mode(hold_mode, probe) {
             OpenInputMode::ImmediateCommitDuringDrag => {
                 if let Some(target) = session.selected_window() {
+                    if let Ok(mut cache) = self.window_cache.try_borrow_mut() {
+                        if let Some(ref mut c) = *cache {
+                            c.promote_view(target.id);
+                        }
+                    }
                     if let Err(err) = self.wf_ipc.borrow_mut().activate_window(
                         &self.paths,
                         target.id,
@@ -940,14 +1095,31 @@ struct WatcherSnapshot {
     command_binding_next: Option<u64>,
     command_binding_next_matched: bool,
     command_binding_prev: Option<u64>,
+    window_cache: Option<WayfireWindowCache>,
 }
 
 fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()> {
-    // Overview plugin activations are transient; an acknowledged watch starts clean
-    // and cancels the switcher immediately whenever scale or expo activates.
-    // On the same connection, query configured bindings (for shortcuts-inhibit safety)
-    // and claim zero-fork config-binding IPC handover when the compositor supports it.
-    let watcher = watch(OVERVIEW_EVENTS, |snapshot| {
+    // Subscribe to overview plugin activations and toplevel/output/workspace lifecycle
+    // events on one ordered Wayfire IPC connection. On snapshot synchronization, seed
+    // the in-memory MRU window cache (zero blocking IPC on Alt+Tab open), query
+    // configured bindings (for shortcuts-inhibit safety), and claim zero-fork
+    // config-binding IPC handover when supported.
+    let watcher = watch(WATCHED_WINDOW_EVENTS, |snapshot| {
+        let focused_val = snapshot
+            .query("window-rules/get-focused-output", json!({}))
+            .ok();
+        let outputs_val = snapshot.query("window-rules/list-outputs", json!({})).ok();
+        let views_val = snapshot.query("window-rules/list-views", json!({})).ok();
+        let window_cache = match (
+            focused_val.as_ref(),
+            outputs_val.as_ref(),
+            views_val.as_ref(),
+        ) {
+            (Some(focused), Some(outputs), Some(views)) => {
+                Some(WayfireWindowCache::from_snapshot(focused, outputs, views))
+            }
+            _ => None,
+        };
         let allow_inhibit = snapshot
             .query(
                 "wayfire/get-config-option",
@@ -980,6 +1152,7 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
             command_binding_next,
             command_binding_next_matched,
             command_binding_prev,
+            window_cache,
         })
     });
     let weak = Rc::downgrade(host);
@@ -994,6 +1167,7 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
                         state.active_overviews.clear();
                         state.command_binding_next = None;
                         state.command_binding_prev = None;
+                        *state.window_cache.borrow_mut() = None;
                         if state.active_ui.is_visible() {
                             state.handle_hide();
                         }
@@ -1004,10 +1178,37 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
                     state.wayfire_state = WayfireState::Ready;
                     state.command_binding_next = snap.command_binding_next;
                     state.command_binding_prev = snap.command_binding_prev;
+                    let warm_ids = snap
+                        .window_cache
+                        .as_ref()
+                        .map(WayfireWindowCache::app_ids)
+                        .unwrap_or_default();
+                    *state.window_cache.borrow_mut() = snap.window_cache;
                     // When Wayfire delivers switcher_next directly over IPC,
                     // shortcuts-inhibit is unnecessary and global keys stay active.
                     let use_inhibit = snap.allow_inhibit && !snap.command_binding_next_matched;
                     capture::set_shortcuts_inhibit_enabled(use_inhibit);
+                    // Warm icon pixbufs & Cairo surfaces off the Alt+Tab critical path.
+                    if !warm_ids.is_empty() {
+                        let weak_warm = Rc::downgrade(&host);
+                        glib::idle_add_local_once(move || {
+                            let Some(h) = weak_warm.upgrade() else { return };
+                            let Ok(mut st) = h.try_borrow_mut() else {
+                                return;
+                            };
+                            for app_id in warm_ids {
+                                let DaemonHost {
+                                    icon_cache,
+                                    icon_index,
+                                    config,
+                                    active_ui,
+                                    ..
+                                } = &mut *st;
+                                icon_cache.warm(&app_id, icon_index, config);
+                                active_ui.warm_app_id(&app_id, icon_index, icon_cache);
+                            }
+                        });
+                    }
                 }
                 WayfireUpdate::Event(event) => {
                     if let Some(binding_id) = parse_command_binding_event(&event) {
@@ -1018,6 +1219,40 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
                         if state.command_binding_prev == Some(binding_id) {
                             let _ = state.handle_open_or_step(StepDirection::Prev, true, None);
                             continue;
+                        }
+                    }
+                    if let Ok(mut cache_slot) = state.window_cache.try_borrow_mut() {
+                        if let Some(ref mut cache) = *cache_slot {
+                            let _ = cache.apply_event(&event);
+                        }
+                    }
+                    if matches!(
+                        event.get("event").and_then(|v| v.as_str()),
+                        Some("view-mapped" | "view-app-id-changed")
+                    ) {
+                        if let Some(app_id) = event
+                            .get("view")
+                            .and_then(|v| v.get("app-id"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty() && *s != "nil")
+                            .map(str::to_owned)
+                        {
+                            let weak_warm = Rc::downgrade(&host);
+                            glib::idle_add_local_once(move || {
+                                let Some(h) = weak_warm.upgrade() else { return };
+                                let Ok(mut st) = h.try_borrow_mut() else {
+                                    return;
+                                };
+                                let DaemonHost {
+                                    icon_cache,
+                                    icon_index,
+                                    config,
+                                    active_ui,
+                                    ..
+                                } = &mut *st;
+                                icon_cache.warm(&app_id, icon_index, config);
+                                active_ui.warm_app_id(&app_id, icon_index, icon_cache);
+                            });
                         }
                     }
                     if let Some(ov) = parse_overview_plugin_event(&event) {
@@ -1042,38 +1277,40 @@ fn start_wayfire_watcher(host: &Rc<RefCell<DaemonHost>>) -> glib::JoinHandle<()>
 /* ---------------- C -> Rust Wayland callbacks ---------------- */
 
 struct CallbackCtx {
-    host: Weak<RefCell<DaemonHost>>,
+    host: RefCell<Weak<RefCell<DaemonHost>>>,
+}
+
+fn dispatch_host<F>(user_data: *mut c_void, f: F)
+where
+    F: FnOnce(&mut DaemonHost) + 'static,
+{
+    if user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
+    let weak = ctx.host.borrow().clone();
+    if let Some(d) = weak.upgrade() {
+        if let Ok(mut state) = d.try_borrow_mut() {
+            f(&mut state);
+            return;
+        }
+    }
+    glib::idle_add_local_once(move || {
+        if let Some(d) = weak.upgrade() {
+            if let Ok(mut state) = d.try_borrow_mut() {
+                f(&mut state);
+            }
+        }
+    });
 }
 
 extern "C" fn on_wl_kb_enter(alt_held: c_int, user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
     let held = alt_held != 0;
-    glib::idle_add_local_once(move || {
-        if let Some(d) = weak.upgrade() {
-            if let Ok(mut state) = d.try_borrow_mut() {
-                state.handle_kb_enter(held);
-            }
-        }
-    });
+    dispatch_host(user_data, move |state| state.handle_kb_enter(held));
 }
 
 extern "C" fn on_wl_alt_release(user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
-    glib::idle_add_local_once(move || {
-        if let Some(d) = weak.upgrade() {
-            if let Ok(mut state) = d.try_borrow_mut() {
-                state.handle_alt_released();
-            }
-        }
-    });
+    dispatch_host(user_data, |state| state.handle_alt_released());
 }
 
 // Resolve icons when the compositor announces an app. Never decode an image
@@ -1083,7 +1320,7 @@ extern "C" fn on_wl_app_id(app_id: *const c_char, user_data: *mut c_void) {
         return;
     }
     let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
+    let weak = ctx.host.borrow().clone();
     let app_id = unsafe { CStr::from_ptr(app_id) }
         .to_string_lossy()
         .into_owned();
@@ -1096,40 +1333,22 @@ extern "C" fn on_wl_app_id(app_id: *const c_char, user_data: *mut c_void) {
             icon_cache,
             icon_index,
             config,
+            active_ui,
             ..
         } = &mut *state;
         icon_cache.warm(&app_id, icon_index, config);
+        active_ui.warm_app_id(&app_id, icon_index, icon_cache);
     });
 }
 
 extern "C" fn on_wl_frame_ready(view_id: i64, user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
-    glib::idle_add_local_once(move || {
-        if let Some(d) = weak.upgrade() {
-            if let Ok(state) = d.try_borrow() {
-                state.active_ui.on_frame_ready(view_id);
-            }
-        }
+    dispatch_host(user_data, move |state| {
+        state.active_ui.on_frame_ready(view_id);
     });
 }
 
 extern "C" fn on_wl_backdrop_click(user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
-    glib::idle_add_local_once(move || {
-        if let Some(d) = weak.upgrade() {
-            if let Ok(mut state) = d.try_borrow_mut() {
-                state.handle_hide();
-            }
-        }
-    });
+    dispatch_host(user_data, |state| state.handle_hide());
 }
 
 extern "C" fn on_wl_backdrop_scroll(
@@ -1140,24 +1359,83 @@ extern "C" fn on_wl_backdrop_scroll(
     is_stop: c_int,
     user_data: *mut c_void,
 ) {
-    if user_data.is_null() {
-        return;
-    }
-    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
-    let weak = ctx.host.clone();
-    glib::idle_add_local_once(move || {
-        if let Some(d) = weak.upgrade() {
-            if let Ok(state) = d.try_borrow() {
-                state.active_ui.handle_backdrop_scroll(
-                    dx,
-                    dy,
-                    discrete_x,
-                    discrete_y,
-                    is_stop != 0,
-                );
-            }
+    dispatch_host(user_data, move |state| {
+        state
+            .active_ui
+            .handle_backdrop_scroll(dx, dy, discrete_x, discrete_y, is_stop != 0);
+    });
+}
+
+extern "C" fn on_wl_panel_configure(
+    width: c_int,
+    height: c_int,
+    scale: c_int,
+    user_data: *mut c_void,
+) {
+    dispatch_host(user_data, move |state| {
+        state.active_ui.on_panel_configure(width, height, scale);
+    });
+}
+
+extern "C" fn on_wl_panel_key(keysym: u32, keycode: u32, mods_mask: u32, user_data: *mut c_void) {
+    dispatch_host(user_data, move |state| {
+        state.active_ui.handle_panel_key(keysym, keycode, mods_mask);
+        if !state.active_ui.is_visible() {
+            state.stop_input_watchers();
+            state.kb_focused = false;
         }
     });
+}
+
+extern "C" fn on_wl_panel_motion(x: f64, y: f64, user_data: *mut c_void) {
+    dispatch_host(user_data, move |state| {
+        state.active_ui.handle_panel_motion(x, y);
+    });
+}
+
+extern "C" fn on_wl_panel_leave(user_data: *mut c_void) {
+    dispatch_host(user_data, |state| {
+        state.active_ui.handle_panel_leave();
+    });
+}
+
+extern "C" fn on_wl_panel_button(
+    button: u32,
+    pressed: c_int,
+    x: f64,
+    y: f64,
+    user_data: *mut c_void,
+) {
+    dispatch_host(user_data, move |state| {
+        state
+            .active_ui
+            .handle_panel_button(button, pressed != 0, x, y);
+        if !state.active_ui.is_visible() {
+            state.stop_input_watchers();
+            state.kb_focused = false;
+        }
+    });
+}
+
+extern "C" fn on_wl_panel_scroll(
+    dx: f64,
+    dy: f64,
+    discrete_x: c_int,
+    discrete_y: c_int,
+    is_stop: c_int,
+    x: f64,
+    y: f64,
+    user_data: *mut c_void,
+) {
+    dispatch_host(user_data, move |state| {
+        state
+            .active_ui
+            .handle_panel_scroll(dx, dy, discrete_x, discrete_y, is_stop != 0, x, y);
+    });
+}
+
+extern "C" fn on_wl_panel_closed(user_data: *mut c_void) {
+    dispatch_host(user_data, |state| state.handle_hide());
 }
 
 /* ---------------- Resident Daemon Entry Point ---------------- */
@@ -1188,17 +1466,10 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
 
     gtk::init().map_err(|e| format!("failed to initialize GTK3: {e}"))?;
 
-    let has_home_override = paths.has_home_override();
-    let host = DaemonHost::new(paths);
-    let mut wayfire_watcher = if has_home_override {
-        None
-    } else {
-        Some(start_wayfire_watcher(&host))
-    };
-
-    // Initialize shared Wayland registry (wl_keyboard + ext-image-copy-capture-v1).
+    // Initialize shared Wayland registry (wl_keyboard + triple-buffered panel + live capture)
+    // before constructing DaemonHost so we can select the native Wayland panel directly.
     let cb_ctx = Box::into_raw(Box::new(CallbackCtx {
-        host: Rc::downgrade(&host),
+        host: RefCell::new(Weak::new()),
     }));
     let _wl_ok = capture::init(
         on_wl_kb_enter,
@@ -1209,6 +1480,27 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
         on_wl_backdrop_scroll,
         cb_ctx as *mut c_void,
     );
+    capture::set_panel_callbacks(
+        on_wl_panel_configure,
+        on_wl_panel_key,
+        on_wl_panel_motion,
+        on_wl_panel_leave,
+        on_wl_panel_button,
+        on_wl_panel_scroll,
+        on_wl_panel_closed,
+    );
+
+    let has_home_override = paths.has_home_override();
+    let host = DaemonHost::new(paths, capture::panel_available());
+    unsafe {
+        *(*cb_ctx).host.borrow_mut() = Rc::downgrade(&host);
+    }
+    capture::refresh_app_ids();
+    let mut wayfire_watcher = if has_home_override {
+        None
+    } else {
+        Some(start_wayfire_watcher(&host))
+    };
 
     let (mut wake_rx, mut wake_tx) =
         UnixStream::pair().map_err(|e| format!("failed to create IPC wake socket pair: {e}"))?;

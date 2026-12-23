@@ -13,7 +13,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
 
+#include "cursor-shape-v1.h"
 #include "ext-foreign-toplevel-list-v1.h"
 #include "ext-image-capture-source-v1.h"
 #include "ext-image-copy-capture-v1.h"
@@ -82,6 +84,8 @@ static struct zwlr_layer_shell_v1 *g_layer_shell = NULL;
 static struct wp_viewporter *g_viewporter = NULL;
 static struct wp_single_pixel_buffer_manager_v1 *g_single_pixel_mgr = NULL;
 static struct zwp_keyboard_shortcuts_inhibit_manager_v1 *g_inhibit_mgr = NULL;
+static struct wp_cursor_shape_manager_v1 *g_cursor_shape_mgr = NULL;
+static struct wp_cursor_shape_device_v1 *g_cursor_shape_dev = NULL;
 static struct ext_foreign_toplevel_list_v1 *g_toplevel_list = NULL;
 static struct ext_foreign_toplevel_image_capture_source_manager_v1 *g_source_mgr = NULL;
 static struct ext_image_copy_capture_manager_v1 *g_copy_mgr = NULL;
@@ -94,13 +98,62 @@ static struct wl_buffer *g_transparent_buf = NULL;
 static struct wl_surface *g_backdrop_surface = NULL;
 static struct wp_viewport *g_backdrop_viewport = NULL;
 static struct zwlr_layer_surface_v1 *g_backdrop_layer = NULL;
-static int g_pointer_on_backdrop = 0;
-static double g_backdrop_axis_x = 0.0;
-static double g_backdrop_axis_y = 0.0;
-static int g_backdrop_discrete_x = 0;
-static int g_backdrop_discrete_y = 0;
-static int g_backdrop_axis_stop = 0;
-static int g_backdrop_has_axis = 0;
+static int g_backdrop_w = 0;
+static int g_backdrop_h = 0;
+
+/* Native triple-buffered wl_shm layer-shell panel surface */
+#define KS_PANEL_SLOTS 3
+typedef struct {
+    struct wl_buffer *buf;
+    uint8_t *data;
+    cairo_surface_t *cairo_surf;
+    int busy;
+} ks_panel_slot_t;
+
+static struct wl_surface *g_panel_surface = NULL;
+static struct zwlr_layer_surface_v1 *g_panel_layer = NULL;
+static int g_panel_configured = 0;
+static int g_panel_width = 0;
+static int g_panel_height = 0;
+static int g_panel_scale = 1;
+static int g_panel_cursor_pointer = 0;
+
+static ks_panel_slot_t g_panel_slots[KS_PANEL_SLOTS];
+static uint8_t *g_panel_ring_base = NULL;
+static size_t g_panel_ring_size = 0;
+static int g_panel_ring_phys_w = 0;
+static int g_panel_ring_phys_h = 0;
+static int g_panel_draw_slot = -1;
+static int g_panel_draw_w = 0;
+static int g_panel_draw_h = 0;
+static int g_panel_draw_scale = 1;
+static int g_panel_last_slot = 0;
+
+/* Pointer tracking shared across backdrop (1) and native panel (2) */
+static int g_pointer_target = 0;
+static double g_pointer_x = 0.0;
+static double g_pointer_y = 0.0;
+static uint32_t g_pointer_enter_serial = 0;
+static double g_scroll_axis_x = 0.0;
+static double g_scroll_axis_y = 0.0;
+static int g_scroll_discrete_x = 0;
+static int g_scroll_discrete_y = 0;
+static int g_scroll_axis_stop = 0;
+static int g_scroll_has_axis = 0;
+
+/* XKB keymap state for native panel keyboard input */
+static struct xkb_context *g_xkb_ctx = NULL;
+static struct xkb_keymap *g_xkb_keymap = NULL;
+static struct xkb_state *g_xkb_state = NULL;
+static uint32_t g_mods_mask = 0;
+
+/* Client-side Wayland key repeat for held navigation keys on native panel. */
+static int32_t g_repeat_rate = 25;
+static int32_t g_repeat_delay = 400;
+static guint g_repeat_timer = 0;
+static uint32_t g_repeat_key = 0;
+static uint32_t g_repeat_sym = 0;
+static int g_repeat_initial_phase = 0;
 
 static GtkWidget *g_watched_window = NULL;
 static int g_kb_focused = 0;
@@ -114,6 +167,13 @@ static ks_frame_ready_cb g_frame_cb = NULL;
 static ks_app_id_cb g_app_id_cb = NULL;
 static ks_backdrop_click_cb g_backdrop_click_cb = NULL;
 static ks_backdrop_scroll_cb g_backdrop_scroll_cb = NULL;
+static ks_panel_configure_cb g_panel_configure_cb = NULL;
+static ks_panel_key_cb g_panel_key_cb = NULL;
+static ks_panel_motion_cb g_panel_motion_cb = NULL;
+static ks_panel_leave_cb g_panel_leave_cb = NULL;
+static ks_panel_button_cb g_panel_button_cb = NULL;
+static ks_panel_scroll_cb g_panel_scroll_cb = NULL;
+static ks_panel_closed_cb g_panel_closed_cb = NULL;
 static void *g_user_data = NULL;
 
 static GList *g_entries = NULL;
@@ -123,8 +183,13 @@ static uint64_t g_seq_counter = 0;
 static void ks_session_destroy(ks_capture_session_t *session);
 static void ks_session_request_next(ks_capture_session_t *session);
 static void ks_session_open(ks_capture_session_t *session);
+static void ks_panel_free_ring(void);
+static void ks_apply_cursor_shape(void);
 
 static struct wl_surface *ks_watched_wl_surface(void) {
+    if (g_panel_surface) {
+        return g_panel_surface;
+    }
     if (!g_watched_window) {
         return NULL;
     }
@@ -157,16 +222,84 @@ static int ks_str_eq_ci(const char *a, const char *b) {
     return g_ascii_strcasecmp(a, b) == 0;
 }
 
-/* ---------------- wl_keyboard listener (hold-Alt & fast-tap detection) ---------------- */
+/* ---------------- wl_keyboard listener (hold-Alt, fast-tap, & native keys) ---------------- */
+
+static uint32_t ks_fallback_keysym_from_evdev(uint32_t key, uint32_t mods) {
+    switch (key) {
+    case KEY_TAB:
+        return (mods & KS_MOD_SHIFT) ? XKB_KEY_ISO_Left_Tab : XKB_KEY_Tab;
+    case KEY_ESC:
+        return XKB_KEY_Escape;
+    case KEY_ENTER:
+        return XKB_KEY_Return;
+    case KEY_KPENTER:
+        return XKB_KEY_KP_Enter;
+    case KEY_SPACE:
+        return XKB_KEY_space;
+    case KEY_LEFT:
+        return XKB_KEY_Left;
+    case KEY_RIGHT:
+        return XKB_KEY_Right;
+    case KEY_UP:
+        return XKB_KEY_Up;
+    case KEY_DOWN:
+        return XKB_KEY_Down;
+    case KEY_HOME:
+        return XKB_KEY_Home;
+    case KEY_END:
+        return XKB_KEY_End;
+    case KEY_PAGEUP:
+        return XKB_KEY_Page_Up;
+    case KEY_PAGEDOWN:
+        return XKB_KEY_Page_Down;
+    case KEY_W:
+        return XKB_KEY_w;
+    default:
+        return XKB_KEY_NoSymbol;
+    }
+}
 
 static void kb_handle_keymap(void *data,
                              struct wl_keyboard *kb,
                              uint32_t format,
                              int32_t fd,
                              uint32_t size) {
-    if (fd >= 0) {
-        close(fd);
+    if (fd < 0) {
+        return;
     }
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0) {
+        char *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (map != MAP_FAILED) {
+            if (!g_xkb_ctx) {
+                g_xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+            }
+            if (g_xkb_ctx) {
+                struct xkb_keymap *km = xkb_keymap_new_from_buffer(
+                    g_xkb_ctx,
+                    map,
+                    strnlen(map, size),
+                    XKB_KEYMAP_FORMAT_TEXT_V1,
+                    XKB_KEYMAP_COMPILE_NO_FLAGS);
+                if (km) {
+                    struct xkb_state *st = xkb_state_new(km);
+                    if (st) {
+                        if (g_xkb_state) {
+                            xkb_state_unref(g_xkb_state);
+                        }
+                        if (g_xkb_keymap) {
+                            xkb_keymap_unref(g_xkb_keymap);
+                        }
+                        g_xkb_keymap = km;
+                        g_xkb_state = st;
+                    } else {
+                        xkb_keymap_unref(km);
+                    }
+                }
+            }
+            munmap(map, size);
+        }
+    }
+    close(fd);
 }
 
 static void kb_handle_enter(void *data,
@@ -198,12 +331,66 @@ static void kb_handle_enter(void *data,
     g_pending_enter_report = 1;
 }
 
+static void ks_stop_key_repeat(void) {
+    if (g_repeat_timer) {
+        g_source_remove(g_repeat_timer);
+        g_repeat_timer = 0;
+    }
+    g_repeat_key = 0;
+    g_repeat_sym = 0;
+    g_repeat_initial_phase = 0;
+}
+
+static int ks_is_repeatable_sym(uint32_t sym) {
+    switch (sym) {
+    case XKB_KEY_Tab:
+    case XKB_KEY_ISO_Left_Tab:
+    case XKB_KEY_Left:
+    case XKB_KEY_Right:
+    case XKB_KEY_Up:
+    case XKB_KEY_Down:
+    case XKB_KEY_KP_Left:
+    case XKB_KEY_KP_Right:
+    case XKB_KEY_KP_Up:
+    case XKB_KEY_KP_Down:
+    case XKB_KEY_Page_Up:
+    case XKB_KEY_Page_Down:
+    case XKB_KEY_KP_Page_Up:
+    case XKB_KEY_KP_Page_Down:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static gboolean ks_key_repeat_tick(gpointer data) {
+    if (!g_kb_focused || !g_panel_surface || !g_panel_key_cb || g_repeat_rate <= 0) {
+        g_repeat_timer = 0;
+        return G_SOURCE_REMOVE;
+    }
+    uint32_t sym = g_repeat_sym;
+    uint32_t key = g_repeat_key;
+    if (g_repeat_initial_phase) {
+        g_repeat_initial_phase = 0;
+        guint interval_ms = (guint)(1000 / g_repeat_rate);
+        if (interval_ms < 16) {
+            interval_ms = 16;
+        }
+        g_repeat_timer = g_timeout_add(interval_ms, ks_key_repeat_tick, NULL);
+        g_panel_key_cb(sym, key, g_mods_mask, g_user_data);
+        return G_SOURCE_REMOVE;
+    }
+    g_panel_key_cb(sym, key, g_mods_mask, g_user_data);
+    return (g_kb_focused && g_panel_surface) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
 static void kb_handle_leave(void *data,
                             struct wl_keyboard *kb,
                             uint32_t serial,
                             struct wl_surface *surface) {
     struct wl_surface *watched = ks_watched_wl_surface();
     if (!watched || surface == watched) {
+        ks_stop_key_repeat();
         g_kb_focused = 0;
         g_pending_enter_report = 0;
         g_mod1_was_held = 0;
@@ -219,11 +406,35 @@ static void kb_handle_key(void *data,
     if (!g_kb_focused) {
         return;
     }
-    if (state == WL_KEYBOARD_KEY_STATE_RELEASED && ks_is_alt_keycode(key)) {
-        g_mod1_was_held = 0;
-        if (g_release_cb) {
-            g_release_cb(g_user_data);
+    if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        if (key == g_repeat_key) {
+            ks_stop_key_repeat();
         }
+        if (ks_is_alt_keycode(key)) {
+            ks_stop_key_repeat();
+            g_mod1_was_held = 0;
+            if (g_release_cb) {
+                g_release_cb(g_user_data);
+            }
+        }
+        return;
+    }
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && g_panel_surface && g_panel_key_cb) {
+        uint32_t sym = XKB_KEY_NoSymbol;
+        if (g_xkb_state) {
+            sym = xkb_state_key_get_one_sym(g_xkb_state, key + 8);
+        }
+        if (sym == XKB_KEY_NoSymbol) {
+            sym = ks_fallback_keysym_from_evdev(key, g_mods_mask);
+        }
+        ks_stop_key_repeat();
+        if (g_repeat_rate > 0 && g_repeat_delay > 0 && ks_is_repeatable_sym(sym)) {
+            g_repeat_key = key;
+            g_repeat_sym = sym;
+            g_repeat_initial_phase = 1;
+            g_repeat_timer = g_timeout_add((guint)g_repeat_delay, ks_key_repeat_tick, NULL);
+        }
+        g_panel_key_cb(sym, key, g_mods_mask, g_user_data);
     }
 }
 
@@ -234,12 +445,35 @@ static void kb_handle_modifiers(void *data,
                                 uint32_t mods_latched,
                                 uint32_t mods_locked,
                                 uint32_t group) {
+    if (g_xkb_state) {
+        xkb_state_update_mask(g_xkb_state, mods_depressed, mods_latched, mods_locked, 0, 0, group);
+        uint32_t mask = 0;
+        if (xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) {
+            mask |= KS_MOD_SHIFT;
+        }
+        if (xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) {
+            mask |= KS_MOD_CTRL;
+        }
+        if (xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) {
+            mask |= KS_MOD_ALT;
+        }
+        if (xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) {
+            mask |= KS_MOD_SUPER;
+        }
+        g_mods_mask = mask;
+    } else {
+        uint32_t mask = 0;
+        if (mods_depressed & (1u << 0)) mask |= KS_MOD_SHIFT;
+        if (mods_depressed & (1u << 2)) mask |= KS_MOD_CTRL;
+        if (mods_depressed & (1u << 3)) mask |= KS_MOD_ALT;
+        if (mods_depressed & (1u << 6)) mask |= KS_MOD_SUPER;
+        g_mods_mask = mask;
+    }
+
     if (!g_kb_focused) {
         return;
     }
-    /* Standard XKB Mod1 (Alt) is bit 3 (0x08). Check both raw evdev keys on enter
-     * and Mod1 depressed mask so custom keymaps and fast taps both work reliably. */
-    int mod1_held = (mods_depressed & (1u << 3)) != 0;
+    int mod1_held = ((mods_depressed & (1u << 3)) != 0) || ((g_mods_mask & KS_MOD_ALT) != 0);
 
     if (g_pending_enter_report) {
         g_pending_enter_report = 0;
@@ -264,7 +498,10 @@ static void kb_handle_modifiers(void *data,
 static void kb_handle_repeat_info(void *data,
                                   struct wl_keyboard *kb,
                                   int32_t rate,
-                                  int32_t delay) {}
+                                  int32_t delay) {
+    g_repeat_rate = rate;
+    g_repeat_delay = delay;
+}
 
 static const struct wl_keyboard_listener g_kb_listener = {
     .keymap = kb_handle_keymap,
@@ -300,15 +537,25 @@ static void ks_ensure_inhibitor(struct wl_surface *surface) {
     }
 }
 
-/* ---------------- Native zero-SHM backdrop pointer & layer handlers ---------------- */
+/* ---------------- Native backdrop & panel pointer + layer handlers ---------------- */
 
-static void ks_reset_backdrop_axis(void) {
-    g_backdrop_axis_x = 0.0;
-    g_backdrop_axis_y = 0.0;
-    g_backdrop_discrete_x = 0;
-    g_backdrop_discrete_y = 0;
-    g_backdrop_axis_stop = 0;
-    g_backdrop_has_axis = 0;
+static void ks_reset_scroll_axis(void) {
+    g_scroll_axis_x = 0.0;
+    g_scroll_axis_y = 0.0;
+    g_scroll_discrete_x = 0;
+    g_scroll_discrete_y = 0;
+    g_scroll_axis_stop = 0;
+    g_scroll_has_axis = 0;
+}
+
+static void ks_apply_cursor_shape(void) {
+    if (!g_cursor_shape_dev || g_pointer_enter_serial == 0 || g_pointer_target == 0) {
+        return;
+    }
+    uint32_t shape = (g_pointer_target == 2 && g_panel_cursor_pointer)
+                         ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER
+                         : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    wp_cursor_shape_device_v1_set_shape(g_cursor_shape_dev, g_pointer_enter_serial, shape);
 }
 
 static void ptr_handle_enter(void *data,
@@ -317,17 +564,37 @@ static void ptr_handle_enter(void *data,
                              struct wl_surface *surface,
                              wl_fixed_t sx,
                              wl_fixed_t sy) {
-    g_pointer_on_backdrop = (g_backdrop_surface != NULL && surface == g_backdrop_surface) ? 1 : 0;
-    ks_reset_backdrop_axis();
+    g_pointer_enter_serial = serial;
+    g_pointer_x = wl_fixed_to_double(sx);
+    g_pointer_y = wl_fixed_to_double(sy);
+    ks_reset_scroll_axis();
+    if (g_panel_surface != NULL && surface == g_panel_surface) {
+        g_pointer_target = 2;
+        if (g_panel_motion_cb) {
+            g_panel_motion_cb(g_pointer_x, g_pointer_y, g_user_data);
+        }
+        ks_apply_cursor_shape();
+    } else if (g_backdrop_surface != NULL && surface == g_backdrop_surface) {
+        g_pointer_target = 1;
+        ks_apply_cursor_shape();
+    } else {
+        g_pointer_target = 0;
+    }
 }
 
 static void ptr_handle_leave(void *data,
                              struct wl_pointer *ptr,
                              uint32_t serial,
                              struct wl_surface *surface) {
-    if (!g_backdrop_surface || surface == g_backdrop_surface) {
-        g_pointer_on_backdrop = 0;
-        ks_reset_backdrop_axis();
+    if (g_pointer_target == 2 && (!g_panel_surface || surface == g_panel_surface)) {
+        g_pointer_target = 0;
+        ks_reset_scroll_axis();
+        if (g_panel_leave_cb) {
+            g_panel_leave_cb(g_user_data);
+        }
+    } else if (g_pointer_target == 1 && (!g_backdrop_surface || surface == g_backdrop_surface)) {
+        g_pointer_target = 0;
+        ks_reset_scroll_axis();
     }
 }
 
@@ -335,7 +602,13 @@ static void ptr_handle_motion(void *data,
                               struct wl_pointer *ptr,
                               uint32_t time,
                               wl_fixed_t sx,
-                              wl_fixed_t sy) {}
+                              wl_fixed_t sy) {
+    g_pointer_x = wl_fixed_to_double(sx);
+    g_pointer_y = wl_fixed_to_double(sy);
+    if (g_pointer_target == 2 && g_panel_motion_cb) {
+        g_panel_motion_cb(g_pointer_x, g_pointer_y, g_user_data);
+    }
+}
 
 static void ptr_handle_button(void *data,
                               struct wl_pointer *ptr,
@@ -343,11 +616,25 @@ static void ptr_handle_button(void *data,
                               uint32_t time,
                               uint32_t button,
                               uint32_t state) {
-    if (!g_pointer_on_backdrop || state != WL_POINTER_BUTTON_STATE_PRESSED) {
+    int pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED) ? 1 : 0;
+    if (g_pointer_target == 1) {
+        if (pressed && g_backdrop_click_cb) {
+            g_backdrop_click_cb(g_user_data);
+        }
         return;
     }
-    if (g_backdrop_click_cb) {
-        g_backdrop_click_cb(g_user_data);
+    if (g_pointer_target == 2 && g_panel_button_cb) {
+        uint32_t mapped = 0;
+        if (button == BTN_LEFT) {
+            mapped = 1;
+        } else if (button == BTN_MIDDLE) {
+            mapped = 2;
+        } else if (button == BTN_RIGHT) {
+            mapped = 3;
+        }
+        if (mapped != 0) {
+            g_panel_button_cb(mapped, pressed, g_pointer_x, g_pointer_y, g_user_data);
+        }
     }
 }
 
@@ -356,32 +643,37 @@ static void ptr_handle_axis(void *data,
                             uint32_t time,
                             uint32_t axis,
                             wl_fixed_t value) {
-    if (!g_pointer_on_backdrop) {
+    if (g_pointer_target == 0) {
         return;
     }
     /* Match GDK Wayland's smooth-scroll scaling (surface px / 10.0). */
     double delta = wl_fixed_to_double(value) / 10.0;
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
-        g_backdrop_axis_x += delta;
+        g_scroll_axis_x += delta;
     } else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        g_backdrop_axis_y += delta;
+        g_scroll_axis_y += delta;
     }
-    g_backdrop_has_axis = 1;
+    g_scroll_has_axis = 1;
 }
 
 static void ptr_handle_frame(void *data, struct wl_pointer *ptr) {
-    if (!g_pointer_on_backdrop || !g_backdrop_has_axis) {
-        ks_reset_backdrop_axis();
+    if (g_pointer_target == 0 || !g_scroll_has_axis) {
+        ks_reset_scroll_axis();
         return;
     }
-    double dx = g_backdrop_axis_x;
-    double dy = g_backdrop_axis_y;
-    int disc_x = g_backdrop_discrete_x;
-    int disc_y = g_backdrop_discrete_y;
-    int is_stop = g_backdrop_axis_stop;
-    ks_reset_backdrop_axis();
-    if (g_backdrop_scroll_cb) {
+    double dx = g_scroll_axis_x;
+    double dy = g_scroll_axis_y;
+    int disc_x = g_scroll_discrete_x;
+    int disc_y = g_scroll_discrete_y;
+    int is_stop = g_scroll_axis_stop;
+    int target = g_pointer_target;
+    double px = g_pointer_x;
+    double py = g_pointer_y;
+    ks_reset_scroll_axis();
+    if (target == 1 && g_backdrop_scroll_cb) {
         g_backdrop_scroll_cb(dx, dy, disc_x, disc_y, is_stop, g_user_data);
+    } else if (target == 2 && g_panel_scroll_cb) {
+        g_panel_scroll_cb(dx, dy, disc_x, disc_y, is_stop, px, py, g_user_data);
     }
 }
 
@@ -391,26 +683,26 @@ static void ptr_handle_axis_stop(void *data,
                                  struct wl_pointer *ptr,
                                  uint32_t time,
                                  uint32_t axis) {
-    if (!g_pointer_on_backdrop) {
+    if (g_pointer_target == 0) {
         return;
     }
-    g_backdrop_axis_stop = 1;
-    g_backdrop_has_axis = 1;
+    g_scroll_axis_stop = 1;
+    g_scroll_has_axis = 1;
 }
 
 static void ptr_handle_axis_discrete(void *data,
                                      struct wl_pointer *ptr,
                                      uint32_t axis,
                                      int32_t discrete) {
-    if (!g_pointer_on_backdrop) {
+    if (g_pointer_target == 0) {
         return;
     }
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
-        g_backdrop_discrete_x += discrete;
+        g_scroll_discrete_x += discrete;
     } else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        g_backdrop_discrete_y += discrete;
+        g_scroll_discrete_y += discrete;
     }
-    g_backdrop_has_axis = 1;
+    g_scroll_has_axis = 1;
 }
 
 static const struct wl_pointer_listener g_ptr_listener = {
@@ -434,6 +726,15 @@ static void backdrop_layer_configure(void *data,
         return;
     }
     zwlr_layer_surface_v1_ack_configure(layer_surface, serial);
+    int32_t w = width > 0 ? (int32_t)width : 1;
+    int32_t h = height > 0 ? (int32_t)height : 1;
+    if (g_backdrop_w == w && g_backdrop_h == h && g_transparent_buf) {
+        wl_surface_commit(g_backdrop_surface);
+        if (g_wl_display) {
+            wl_display_flush(g_wl_display);
+        }
+        return;
+    }
     if (!g_transparent_buf && g_single_pixel_mgr) {
         g_transparent_buf = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(
             g_single_pixel_mgr, 0, 0, 0, 0);
@@ -441,8 +742,8 @@ static void backdrop_layer_configure(void *data,
     if (!g_transparent_buf) {
         return;
     }
-    int32_t w = width > 0 ? (int32_t)width : 1;
-    int32_t h = height > 0 ? (int32_t)height : 1;
+    g_backdrop_w = w;
+    g_backdrop_h = h;
     wp_viewport_set_destination(g_backdrop_viewport, w, h);
     wl_surface_attach(g_backdrop_surface, g_transparent_buf, 0, 0);
     wl_surface_damage_buffer(g_backdrop_surface, 0, 0, 1, 1);
@@ -480,12 +781,20 @@ static void seat_handle_capabilities(void *data, struct wl_seat *seat, uint32_t 
         g_pointer = wl_seat_get_pointer(seat);
         if (g_pointer) {
             wl_pointer_add_listener(g_pointer, &g_ptr_listener, NULL);
+            if (g_cursor_shape_mgr && !g_cursor_shape_dev) {
+                g_cursor_shape_dev =
+                    wp_cursor_shape_manager_v1_get_pointer(g_cursor_shape_mgr, g_pointer);
+            }
         }
     } else if (!has_ptr && g_pointer) {
+        if (g_cursor_shape_dev) {
+            wp_cursor_shape_device_v1_destroy(g_cursor_shape_dev);
+            g_cursor_shape_dev = NULL;
+        }
         wl_pointer_destroy(g_pointer);
         g_pointer = NULL;
-        g_pointer_on_backdrop = 0;
-        ks_reset_backdrop_axis();
+        g_pointer_target = 0;
+        ks_reset_scroll_axis();
     }
 }
 
@@ -1237,6 +1546,14 @@ static void registry_handle_global(void *data,
                !g_inhibit_mgr) {
         g_inhibit_mgr =
             wl_registry_bind(registry, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
+    } else if (strcmp(interface, wp_cursor_shape_manager_v1_interface.name) == 0 &&
+               !g_cursor_shape_mgr) {
+        g_cursor_shape_mgr =
+            wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+        if (g_cursor_shape_mgr && g_pointer && !g_cursor_shape_dev) {
+            g_cursor_shape_dev =
+                wp_cursor_shape_manager_v1_get_pointer(g_cursor_shape_mgr, g_pointer);
+        }
     } else if (strcmp(interface, ext_foreign_toplevel_list_v1_interface.name) == 0 &&
                !g_toplevel_list) {
         g_toplevel_list =
@@ -1319,7 +1636,7 @@ void ks_wl_set_shortcuts_inhibit_enabled(int enabled) {
     g_inhibit_enabled = enabled ? 1 : 0;
     if (!g_inhibit_enabled) {
         ks_destroy_inhibitor();
-    } else if (g_watched_window) {
+    } else if (ks_watched_wl_surface()) {
         ks_ensure_inhibitor(ks_watched_wl_surface());
     }
 }
@@ -1366,8 +1683,12 @@ int ks_wl_show_backdrop(void) {
 }
 
 void ks_wl_hide_backdrop(void) {
-    g_pointer_on_backdrop = 0;
-    ks_reset_backdrop_axis();
+    g_backdrop_w = 0;
+    g_backdrop_h = 0;
+    if (g_pointer_target == 1) {
+        g_pointer_target = 0;
+        ks_reset_scroll_axis();
+    }
     if (g_backdrop_layer) {
         zwlr_layer_surface_v1_destroy(g_backdrop_layer);
         g_backdrop_layer = NULL;
@@ -1380,6 +1701,368 @@ void ks_wl_hide_backdrop(void) {
         wl_surface_destroy(g_backdrop_surface);
         g_backdrop_surface = NULL;
     }
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+/* ---------------- Native triple-buffered wl_shm layer-shell panel ---------------- */
+
+static void ks_panel_buf_release(void *data, struct wl_buffer *buffer) {
+    ks_panel_slot_t *slot = (ks_panel_slot_t *)data;
+    slot->busy = 0;
+}
+
+static const struct wl_buffer_listener g_panel_buf_listener = {
+    .release = ks_panel_buf_release,
+};
+
+static void ks_panel_free_ring(void) {
+    for (int i = 0; i < KS_PANEL_SLOTS; i++) {
+        if (g_panel_slots[i].cairo_surf) {
+            cairo_surface_destroy(g_panel_slots[i].cairo_surf);
+            g_panel_slots[i].cairo_surf = NULL;
+        }
+        if (g_panel_slots[i].buf) {
+            wl_buffer_destroy(g_panel_slots[i].buf);
+            g_panel_slots[i].buf = NULL;
+        }
+        g_panel_slots[i].data = NULL;
+        g_panel_slots[i].busy = 0;
+    }
+    if (g_panel_ring_base && g_panel_ring_base != MAP_FAILED && g_panel_ring_size > 0) {
+        munmap(g_panel_ring_base, g_panel_ring_size);
+    }
+    g_panel_ring_base = NULL;
+    g_panel_ring_size = 0;
+    g_panel_ring_phys_w = 0;
+    g_panel_ring_phys_h = 0;
+    g_panel_draw_slot = -1;
+}
+
+static int ks_panel_ensure_ring(int phys_w, int phys_h) {
+    if (!g_shm || phys_w <= 0 || phys_h <= 0) {
+        return 0;
+    }
+    if (g_panel_ring_base && g_panel_ring_phys_w == phys_w && g_panel_ring_phys_h == phys_h) {
+        return 1;
+    }
+    ks_panel_free_ring();
+
+    size_t stride = (size_t)phys_w * 4u;
+    size_t frame_sz = stride * (size_t)phys_h;
+    size_t total = frame_sz * KS_PANEL_SLOTS;
+    int fd = memfd_create("kanso-switcher-panel", MFD_CLOEXEC);
+    if (fd < 0) {
+        return 0;
+    }
+    if (ftruncate(fd, (off_t)total) != 0) {
+        close(fd);
+        return 0;
+    }
+    uint8_t *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (base == MAP_FAILED) {
+        close(fd);
+        return 0;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)total);
+    close(fd);
+    if (!pool) {
+        munmap(base, total);
+        return 0;
+    }
+
+    g_panel_ring_base = base;
+    g_panel_ring_size = total;
+    g_panel_ring_phys_w = phys_w;
+    g_panel_ring_phys_h = phys_h;
+
+    for (int i = 0; i < KS_PANEL_SLOTS; i++) {
+        uint8_t *slot_data = base + (size_t)i * frame_sz;
+        struct wl_buffer *buf = wl_shm_pool_create_buffer(
+            pool,
+            (int32_t)((size_t)i * frame_sz),
+            phys_w,
+            phys_h,
+            (int32_t)stride,
+            WL_SHM_FORMAT_ARGB8888);
+        if (!buf) {
+            wl_shm_pool_destroy(pool);
+            ks_panel_free_ring();
+            return 0;
+        }
+        cairo_surface_t *cs = cairo_image_surface_create_for_data(
+            slot_data, CAIRO_FORMAT_ARGB32, phys_w, phys_h, (int)stride);
+        if (cairo_surface_status(cs) != CAIRO_STATUS_SUCCESS) {
+            cairo_surface_destroy(cs);
+            wl_buffer_destroy(buf);
+            wl_shm_pool_destroy(pool);
+            ks_panel_free_ring();
+            return 0;
+        }
+        wl_buffer_add_listener(buf, &g_panel_buf_listener, &g_panel_slots[i]);
+        g_panel_slots[i].buf = buf;
+        g_panel_slots[i].data = slot_data;
+        g_panel_slots[i].cairo_surf = cs;
+        g_panel_slots[i].busy = 0;
+    }
+    wl_shm_pool_destroy(pool);
+    return 1;
+}
+
+static void ks_panel_apply_input_region(int passthrough) {
+    if (!g_panel_surface || !g_compositor) {
+        return;
+    }
+    if (passthrough) {
+        struct wl_region *empty = wl_compositor_create_region(g_compositor);
+        if (empty) {
+            wl_surface_set_input_region(g_panel_surface, empty);
+            wl_region_destroy(empty);
+        }
+    } else {
+        wl_surface_set_input_region(g_panel_surface, NULL);
+    }
+}
+
+static void panel_layer_configure(void *data,
+                                  struct zwlr_layer_surface_v1 *layer_surface,
+                                  uint32_t serial,
+                                  uint32_t width,
+                                  uint32_t height) {
+    if (layer_surface != g_panel_layer || !g_panel_surface) {
+        return;
+    }
+    zwlr_layer_surface_v1_ack_configure(layer_surface, serial);
+    int eff_w = (width > 0) ? (int)width : g_panel_width;
+    int eff_h = (height > 0) ? (int)height : g_panel_height;
+    int already_same = (g_panel_configured && eff_w == g_panel_width && eff_h == g_panel_height);
+    g_panel_configured = 1;
+    g_panel_width = eff_w;
+    g_panel_height = eff_h;
+    if (already_same) {
+        wl_surface_commit(g_panel_surface);
+        if (g_wl_display) {
+            wl_display_flush(g_wl_display);
+        }
+        return;
+    }
+    if (g_panel_configure_cb) {
+        g_panel_configure_cb(eff_w, eff_h, g_panel_scale, g_user_data);
+    }
+}
+
+static void panel_layer_closed(void *data, struct zwlr_layer_surface_v1 *layer_surface) {
+    if (layer_surface == g_panel_layer) {
+        ks_wl_panel_hide();
+        if (g_panel_closed_cb) {
+            g_panel_closed_cb(g_user_data);
+        }
+    }
+}
+
+static const struct zwlr_layer_surface_v1_listener g_panel_layer_listener = {
+    .configure = panel_layer_configure,
+    .closed = panel_layer_closed,
+};
+
+void ks_wl_set_panel_callbacks(ks_panel_configure_cb configure_cb,
+                               ks_panel_key_cb key_cb,
+                               ks_panel_motion_cb motion_cb,
+                               ks_panel_leave_cb leave_cb,
+                               ks_panel_button_cb button_cb,
+                               ks_panel_scroll_cb scroll_cb,
+                               ks_panel_closed_cb closed_cb) {
+    g_panel_configure_cb = configure_cb;
+    g_panel_key_cb = key_cb;
+    g_panel_motion_cb = motion_cb;
+    g_panel_leave_cb = leave_cb;
+    g_panel_button_cb = button_cb;
+    g_panel_scroll_cb = scroll_cb;
+    g_panel_closed_cb = closed_cb;
+}
+
+int ks_wl_panel_available(void) {
+    return (g_compositor != NULL && g_shm != NULL && g_layer_shell != NULL) ? 1 : 0;
+}
+
+int ks_wl_panel_show(int width, int height, int scale, int passthrough) {
+    if (!ks_wl_panel_available() || width <= 0 || height <= 0) {
+        return 0;
+    }
+    if (scale < 1) {
+        scale = 1;
+    }
+    g_panel_width = width;
+    g_panel_height = height;
+    g_panel_scale = scale;
+
+    /* Pre-ensure triple-buffered ring before configure arrives so configure paints immediately. */
+    if (!ks_panel_ensure_ring(width * scale, height * scale)) {
+        return 0;
+    }
+
+    if (g_panel_surface && g_panel_layer) {
+        zwlr_layer_surface_v1_set_size(g_panel_layer, (uint32_t)width, (uint32_t)height);
+        ks_panel_apply_input_region(passthrough);
+        ks_ensure_inhibitor(g_panel_surface);
+        if (g_wl_display) {
+            wl_display_flush(g_wl_display);
+        }
+        return 1;
+    }
+
+    g_panel_configured = 0;
+    g_panel_cursor_pointer = 0;
+    g_panel_surface = wl_compositor_create_surface(g_compositor);
+    if (!g_panel_surface) {
+        return 0;
+    }
+    g_panel_layer = zwlr_layer_shell_v1_get_layer_surface(
+        g_layer_shell,
+        g_panel_surface,
+        NULL,
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+        "kanso-switcher");
+    if (!g_panel_layer) {
+        wl_surface_destroy(g_panel_surface);
+        g_panel_surface = NULL;
+        return 0;
+    }
+
+    zwlr_layer_surface_v1_set_size(g_panel_layer, (uint32_t)width, (uint32_t)height);
+    zwlr_layer_surface_v1_set_anchor(g_panel_layer, 0);
+    zwlr_layer_surface_v1_set_exclusive_zone(g_panel_layer, 0);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        g_panel_layer, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    zwlr_layer_surface_v1_add_listener(g_panel_layer, &g_panel_layer_listener, NULL);
+    ks_panel_apply_input_region(passthrough);
+    ks_ensure_inhibitor(g_panel_surface);
+    wl_surface_commit(g_panel_surface);
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+    return 1;
+}
+
+void ks_wl_panel_resize(int width, int height, int passthrough) {
+    if (!g_panel_layer || !g_panel_surface || width <= 0 || height <= 0) {
+        return;
+    }
+    g_panel_width = width;
+    g_panel_height = height;
+    zwlr_layer_surface_v1_set_size(g_panel_layer, (uint32_t)width, (uint32_t)height);
+    ks_panel_apply_input_region(passthrough);
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+void ks_wl_panel_set_passthrough(int passthrough) {
+    if (!g_panel_surface) {
+        return;
+    }
+    ks_panel_apply_input_region(passthrough);
+    wl_surface_commit(g_panel_surface);
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+void ks_wl_panel_set_cursor_pointer(int is_pointer) {
+    int next = is_pointer ? 1 : 0;
+    if (g_panel_cursor_pointer == next) {
+        return;
+    }
+    g_panel_cursor_pointer = next;
+    ks_apply_cursor_shape();
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+void ks_wl_panel_hide(void) {
+    ks_stop_key_repeat();
+    ks_destroy_inhibitor();
+    if (g_pointer_target == 2) {
+        g_pointer_target = 0;
+        ks_reset_scroll_axis();
+    }
+    g_kb_focused = 0;
+    g_pending_enter_report = 0;
+    g_mod1_was_held = 0;
+    g_panel_configured = 0;
+    g_panel_cursor_pointer = 0;
+    g_panel_draw_slot = -1;
+    if (g_panel_layer) {
+        zwlr_layer_surface_v1_destroy(g_panel_layer);
+        g_panel_layer = NULL;
+    }
+    if (g_panel_surface) {
+        wl_surface_destroy(g_panel_surface);
+        g_panel_surface = NULL;
+    }
+    for (int i = 0; i < KS_PANEL_SLOTS; i++) {
+        g_panel_slots[i].busy = 0;
+    }
+    if (g_wl_display) {
+        wl_display_flush(g_wl_display);
+    }
+}
+
+cairo_surface_t *ks_wl_panel_begin_draw(int width, int height, int scale) {
+    if (!g_panel_surface || !g_panel_configured || width <= 0 || height <= 0) {
+        return NULL;
+    }
+    if (scale < 1) {
+        scale = 1;
+    }
+    int phys_w = width * scale;
+    int phys_h = height * scale;
+    if (!ks_panel_ensure_ring(phys_w, phys_h)) {
+        return NULL;
+    }
+    int slot_idx = -1;
+    for (int i = 0; i < KS_PANEL_SLOTS; i++) {
+        int cand = (g_panel_last_slot + 1 + i) % KS_PANEL_SLOTS;
+        if (!g_panel_slots[cand].busy) {
+            slot_idx = cand;
+            break;
+        }
+    }
+    if (slot_idx < 0) {
+        slot_idx = (g_panel_last_slot + 1) % KS_PANEL_SLOTS;
+    }
+    cairo_surface_t *cs = g_panel_slots[slot_idx].cairo_surf;
+    cairo_surface_set_device_scale(cs, (double)scale, (double)scale);
+    g_panel_draw_slot = slot_idx;
+    g_panel_draw_w = width;
+    g_panel_draw_h = height;
+    g_panel_draw_scale = scale;
+    return cs;
+}
+
+void ks_wl_panel_end_draw(int dirty_x, int dirty_y, int dirty_w, int dirty_h) {
+    if (g_panel_draw_slot < 0 || !g_panel_surface || !g_panel_configured) {
+        g_panel_draw_slot = -1;
+        return;
+    }
+    ks_panel_slot_t *slot = &g_panel_slots[g_panel_draw_slot];
+    cairo_surface_flush(slot->cairo_surf);
+    slot->busy = 1;
+    g_panel_last_slot = g_panel_draw_slot;
+    g_panel_draw_slot = -1;
+
+    int scale = g_panel_draw_scale > 0 ? g_panel_draw_scale : 1;
+    int dx = dirty_x < 0 ? 0 : dirty_x;
+    int dy = dirty_y < 0 ? 0 : dirty_y;
+    int dw = (dirty_w <= 0) ? g_panel_draw_w : dirty_w;
+    int dh = (dirty_h <= 0) ? g_panel_draw_h : dirty_h;
+
+    wl_surface_set_buffer_scale(g_panel_surface, scale);
+    wl_surface_attach(g_panel_surface, slot->buf, 0, 0);
+    wl_surface_damage_buffer(g_panel_surface, dx * scale, dy * scale, dw * scale, dh * scale);
+    wl_surface_commit(g_panel_surface);
     if (g_wl_display) {
         wl_display_flush(g_wl_display);
     }
@@ -1525,7 +2208,16 @@ void ks_wl_shutdown(void) {
     g_app_id_cb = NULL;
     g_backdrop_click_cb = NULL;
     g_backdrop_scroll_cb = NULL;
+    g_panel_configure_cb = NULL;
+    g_panel_key_cb = NULL;
+    g_panel_motion_cb = NULL;
+    g_panel_leave_cb = NULL;
+    g_panel_button_cb = NULL;
+    g_panel_scroll_cb = NULL;
+    g_panel_closed_cb = NULL;
     ks_destroy_inhibitor();
+    ks_wl_panel_hide();
+    ks_panel_free_ring();
     ks_wl_hide_backdrop();
     ks_wl_stop_all_captures();
 
@@ -1535,6 +2227,26 @@ void ks_wl_shutdown(void) {
         ks_entry_free(e);
     }
 
+    if (g_xkb_state) {
+        xkb_state_unref(g_xkb_state);
+        g_xkb_state = NULL;
+    }
+    if (g_xkb_keymap) {
+        xkb_keymap_unref(g_xkb_keymap);
+        g_xkb_keymap = NULL;
+    }
+    if (g_xkb_ctx) {
+        xkb_context_unref(g_xkb_ctx);
+        g_xkb_ctx = NULL;
+    }
+    if (g_cursor_shape_dev) {
+        wp_cursor_shape_device_v1_destroy(g_cursor_shape_dev);
+        g_cursor_shape_dev = NULL;
+    }
+    if (g_cursor_shape_mgr) {
+        wp_cursor_shape_manager_v1_destroy(g_cursor_shape_mgr);
+        g_cursor_shape_mgr = NULL;
+    }
     if (g_transparent_buf) {
         wl_buffer_destroy(g_transparent_buf);
         g_transparent_buf = NULL;

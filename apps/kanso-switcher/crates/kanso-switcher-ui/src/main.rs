@@ -1,6 +1,7 @@
 mod capture;
 mod horizontal;
 mod layer_shell;
+mod native_panel;
 mod style;
 mod ui_common;
 mod vertical;
