@@ -228,23 +228,62 @@ pub fn install_inspected_appimage(
     meta: &AppImageMetadata,
     opts: InstallOptions,
 ) -> Result<InstallReport, String> {
-    integrate(paths, meta, opts, false)
+    integrate(paths, meta, opts, None)
 }
 
-/// Start drops authorize adding a new copy only, never launching or updating.
-pub fn add_to_launcher(paths: &KansoAppImagePaths, file: &Path) -> Result<InstallReport, String> {
-    if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Err("Choose a regular AppImage file.".into());
+/// A reviewed bundle keeps its original identity even if the display name changes.
+pub struct LauncherReview {
+    pub meta: AppImageMetadata,
+    original: fs::Metadata,
+}
+
+impl LauncherReview {
+    pub fn inspect(file: &Path) -> Result<Self, String> {
+        let original = file.symlink_metadata().map_err(|e| e.to_string())?;
+        if !original.is_file() {
+            return Err("Choose a regular AppImage file.".into());
+        }
+        Ok(Self {
+            meta: inspect_appimage(file)?,
+            original,
+        })
     }
-    let meta = inspect_appimage(file)?;
-    integrate(paths, &meta, InstallOptions { move_source: false }, true)
+
+    pub fn add(
+        mut self,
+        paths: &KansoAppImagePaths,
+        name: &str,
+        icon: Option<crate::inspect::ExtractedIcon>,
+    ) -> Result<InstallReport, String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(char::is_control) {
+            return Err("Enter a single-line application name.".into());
+        }
+        if name != self.meta.display_name {
+            self.meta.display_name = name.into();
+            self.meta.desktop.name = Some(name.replace('\\', "\\\\"));
+            self.meta
+                .desktop
+                .localized
+                .retain(|(key, _)| !key.starts_with("Name["));
+        }
+        if let Some(icon) = icon {
+            self.meta.icon = Some(icon);
+        }
+        integrate(
+            paths,
+            &self.meta,
+            InstallOptions { move_source: false },
+            Some(&self.original),
+        )
+    }
 }
 
 fn integrate(
     paths: &KansoAppImagePaths,
     meta: &AppImageMetadata,
     opts: InstallOptions,
-    new_only: bool,
+    reviewed: Option<&fs::Metadata>,
 ) -> Result<InstallReport, String> {
     let apps_dir = paths.applications_storage_dir();
     let desktop_dir = paths.desktop_entries_dir();
@@ -260,7 +299,14 @@ fn integrate(
     let _lock = lock_integrations(paths)?;
     let existing = find_existing_for_metadata(paths, meta);
 
-    if new_only {
+    if let Some(original) = reviewed {
+        if !meta
+            .source_path
+            .symlink_metadata()
+            .is_ok_and(|now| unchanged(original, &now))
+        {
+            return Err("The AppImage changed. Review it again.".into());
+        }
         // Check under the same lock as updates and pruning, including broken launchers.
         let target = paths.desktop_file_for_id(&meta.app_id);
         if existing.is_some()
@@ -743,15 +789,38 @@ mod tests {
     }
 
     #[test]
+    fn reject_changed_bundle_after_review() {
+        let Some(paths) = private_home() else { return };
+        let file = create_test_appimage(paths.home_dir(), "Notes.AppImage", "Notes", "1.0");
+        let review = LauncherReview::inspect(&file).unwrap();
+        fs::write(&file, b"replacement").unwrap();
+        assert!(review
+            .add(&paths, "Edited", None)
+            .unwrap_err()
+            .contains("changed"));
+        assert!(list_integrated(&paths).is_empty());
+        assert_eq!(fs::read(file).unwrap(), b"replacement");
+    }
+
+    #[test]
     fn start_drop_preserves_download_and_refuses_updates() {
         let Some(paths) = private_home() else { return };
         let home = paths.home_dir();
         let first = create_test_appimage(home, "Notes.AppImage", "Notes", "1.0");
-        let added = add_to_launcher(&paths, &first).unwrap();
+        let review = LauncherReview::inspect(&first).unwrap();
+        let id = review.meta.app_id.clone();
+        let added = review.add(&paths, "Personal Notes", None).unwrap();
+        assert_eq!(added.id, id);
+        assert!(fs::read_to_string(&added.desktop_path)
+            .unwrap()
+            .contains("Name=Personal Notes\n"));
         assert_ne!(first, added.appimage_path);
         let bytes = fs::read(&first).unwrap();
         let next = create_test_appimage(home, "Notes-2.AppImage", "Notes", "2.0");
-        assert!(add_to_launcher(&paths, &next).is_err());
+        assert!(LauncherReview::inspect(&next)
+            .unwrap()
+            .add(&paths, "Another name", None)
+            .is_err());
         assert!(next.exists());
         assert_eq!(fs::read(&added.appimage_path).unwrap(), bytes);
         assert_eq!(list_integrated(&paths).len(), 1);

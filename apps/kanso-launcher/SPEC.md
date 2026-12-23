@@ -111,7 +111,7 @@ directory with Cancel focused. Save only the primary application fields to a
 new XDG entry, never actions, handler claims or management IDs. Reject changed
 files and duplicate commands. Verify that a Steam URL survives and nothing
 runs on Add. Route AppImages to `kanso-appimage add-to-launcher` asynchronously
-and report completion without a second review. Never index Desktop directly.
+for name and icon review. Report only completed adds and failures. Exit 3 means the user cancelled. Never index Desktop directly.
 
 For published executable shortcuts, **File types** accepts comma-separated
 MIME types. Blank keeps the original launch-only format. A nonempty list
@@ -256,7 +256,7 @@ lists keep their own URLs when defaults change.
 | `kanso-launcher daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-launcher.sock`. |
 | `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
-| `kanso-launcher --add-executable ABSOLUTE_PATH` | Ask the daemon to add an application. AppImages are copied without launching. Other files require confirmation before saving. |
+| `kanso-launcher --add-executable ABSOLUTE_PATH` | Ask the daemon to add an application. Confirm before saving. AppImages are copied without launching. |
 | `kanso-launcher hide` | Hide launcher if visible. |
 | `kanso-launcher register-handler MIME ABSOLUTE_PATH` | Wait for review and print the desktop ID after saving. Cancellation succeeds without output. |
 | `kanso-launcher launch -- executable:ID FILE...` | Open local files with a registered executable shortcut. |

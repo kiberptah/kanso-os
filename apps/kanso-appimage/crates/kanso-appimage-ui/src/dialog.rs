@@ -65,6 +65,184 @@ impl<'a> OpenDialogInput<'a> {
 }
 
 /// Presents the Acrylic GTK3 AppImage prompt (`Run Once` / `Integrate & Run` / `Update & Run`).
+type LauncherDetails = (String, Option<ExtractedIcon>);
+
+fn load_custom_icon(path: &Path) -> Result<(Pixbuf, ExtractedIcon), String> {
+    if !path.is_file() {
+        return Err("Choose a local image file.".into());
+    }
+    let image = Pixbuf::from_file_at_scale(path, 256, 256, true).map_err(|e| e.to_string())?;
+    let icon = ExtractedIcon {
+        bytes: image
+            .save_to_bufferv("png", &[])
+            .map_err(|e| e.to_string())?,
+        format: kanso_appimage_core::format::ImageFormat::Png,
+        source_member: String::new(),
+    };
+    let preview = image
+        .scale_simple(
+            (image.width() / 4).max(1),
+            (image.height() / 4).max(1),
+            gtk::gdk_pixbuf::InterpType::Bilinear,
+        )
+        .ok_or("Could not preview the selected image.")?;
+    Ok((preview, icon))
+}
+
+pub fn show_launcher_review(
+    paths: &KansoAppImagePaths,
+    meta: &AppImageMetadata,
+) -> Result<Option<LauncherDetails>, String> {
+    init_gtk_app()?;
+    let _provider = install_css(paths);
+    let window = build_kanso_dialog_window("Add to Launcher", 480);
+    let body = ui::styled(ui::column(16), "ku-prompt-body");
+    window.add(&body);
+    let header = ui::row();
+    let badge = ui::styled(ui::column(0), "ku-app-icon");
+    badge.set_size_request(72, 72);
+    badge.set_valign(Align::Center);
+    let preview = build_icon_widget(meta.icon.as_ref(), 64, INSTALLER_ICON);
+    preview.set_size_request(64, 64);
+    badge.add(&preview);
+    header.add(&badge);
+    let info = ui::column(4);
+    let file = ui::label(&meta.file_name, "kanso-subtitle");
+    file.set_ellipsize(EllipsizeMode::Middle);
+    file.set_max_width_chars(32);
+    file.set_tooltip_text(Some(&meta.source_path.to_string_lossy()));
+    info.add(&file);
+    info.add(&ui::supporting(
+        "Add this AppImage to Applications without running it. The original file stays in place.",
+    ));
+    header.pack_start(&info, true, true, 0);
+    body.add(&header);
+
+    let name = ui::entry();
+    name.set_text(&meta.display_name);
+    let label = ui::body("Name");
+    label.set_mnemonic_widget(Some(&name));
+    if let Some(accessible) = name.accessible() {
+        accessible.set_name("Name");
+    }
+    let row = ui::row();
+    row.add(&label);
+    row.pack_start(&name, true, true, 0);
+    body.add(&row);
+    let row = ui::row();
+    let choose = ui::button("Choose Icon…", Action::Secondary);
+    let reset = ui::button("Reset", Action::Quiet);
+    reset.set_tooltip_text(Some("Restore the detected name and icon"));
+    row.add(&choose);
+    row.add(&reset);
+    body.add(&row);
+    let hint = ui::supporting("");
+    hint.set_lines(1);
+    hint.set_ellipsize(EllipsizeMode::End);
+    body.add(&hint);
+    let custom = Rc::new(Cell::new(None));
+    {
+        let parent = window.downgrade();
+        let folder = meta.source_path.parent().map(Path::to_path_buf);
+        let preview = preview.clone();
+        let custom = custom.clone();
+        let hint = hint.clone();
+        choose.connect_clicked(move |_| {
+            let Some(window) = parent.upgrade() else {
+                return;
+            };
+            let picker = ui::file_picker::open(&window, "Choose an icon", "_Choose");
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Images"));
+            filter.add_pixbuf_formats();
+            picker.add_filter(filter);
+            if let Some(folder) = &folder {
+                picker.set_current_folder(folder);
+            }
+            let preview = preview.clone();
+            let custom = custom.clone();
+            let hint = hint.clone();
+            ui::file_picker::present(&picker, move |files| {
+                let Some(path) = files.first() else { return };
+                match load_custom_icon(path) {
+                    Ok((pixbuf, icon)) => {
+                        preview.set_from_pixbuf(Some(&pixbuf));
+                        custom.set(Some(icon));
+                        hint.set_text("");
+                    }
+                    Err(_) => hint.set_text("Could not load this image. Choose another icon."),
+                }
+            });
+        });
+    }
+    {
+        let initial = meta.display_name.clone();
+        let original = build_icon_widget(meta.icon.as_ref(), 64, INSTALLER_ICON);
+        let name = name.clone();
+        let custom = custom.clone();
+        let hint = hint.clone();
+        reset.connect_clicked(move |_| {
+            name.set_text(&initial);
+            if let Some(pb) = original.pixbuf() {
+                preview.set_from_pixbuf(Some(&pb));
+            } else {
+                preview.set_from_icon_name(Some(INSTALLER_ICON), IconSize::Dialog);
+                preview.set_pixel_size(64);
+            }
+            custom.set(None);
+            hint.set_text("");
+        });
+    }
+    let buttons = ui::row();
+    let cancel = ui::button("Cancel", Action::Secondary);
+    let add = ui::button("Add", Action::Primary);
+    buttons.pack_end(&add, false, false, 0);
+    let outcome = Rc::new(Cell::new(None));
+    let saved = outcome.clone();
+    let parent = window.downgrade();
+    let field = name.clone();
+    add.connect_clicked(move |_| {
+        saved.set(Some((field.text().to_string(), custom.take())));
+        if let Some(w) = parent.upgrade() {
+            w.close()
+        }
+    });
+    let validate = move |name: &gtk::Entry| {
+        let valid = !name.text().trim().is_empty();
+        add.set_sensitive(valid);
+        hint.set_text(if valid {
+            ""
+        } else {
+            "Enter a name for the app."
+        });
+    };
+    validate(&name);
+    name.connect_changed(validate);
+    buttons.pack_end(&cancel, false, false, 0);
+    body.add(&buttons);
+    let parent = window.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(w) = parent.upgrade() {
+            w.close()
+        }
+    });
+    window.connect_key_press_event(|w, e| {
+        if e.keyval() == keys::Escape {
+            w.close();
+            return Propagation::Stop;
+        }
+        Propagation::Proceed
+    });
+    window.connect_destroy(|_| gtk::main_quit());
+    cancel.set_can_default(true);
+    window.set_default(Some(&cancel));
+    window.show_all();
+    window.present();
+    cancel.grab_focus();
+    gtk::main();
+    Ok(outcome.take())
+}
+
 pub fn show_open_dialog(
     paths: &KansoAppImagePaths,
     input: &OpenDialogInput<'_>,

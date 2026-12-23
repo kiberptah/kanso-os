@@ -35,7 +35,7 @@
 |---|---|
 | `kanso-appimage open <file> [--prompt]` | Default MIME handler. Launches already-integrated AppImages in `~/Applications/` directly (unless `--prompt` is passed); otherwise opens the Acrylic GTK3 **Run Once / Integrate & Run / Update & Run** dialog. |
 | `kanso-appimage inspect <file> [--json]` | Headless inspection of an AppImage (type, SquashFS offset, parsed `.desktop` metadata, icon detection, and matching existing integration) with zero execution. |
-| `kanso-appimage add-to-launcher <file>` | Add a new regular bundle without a dialog or execution. Verify the download survives and duplicate drops cannot replace an existing integration under the integration lock. |
+| `kanso-appimage add-to-launcher <file>` | Review the detected name and icon before copying a new regular bundle without execution. Allow choosing a local image, preview it and store a managed PNG. Reset restores both defaults. Keep Add disabled for a blank name. Cancel, Escape and close return 3 without writes. Reject changes to the bundle during review. Verify the download survives and duplicate drops cannot replace an existing integration under the integration lock. |
 | `kanso-appimage install <file> [--copy] [--no-launch] [--json]` | Headless CLI integration into `~/Applications/`, `~/.local/share/applications/`, and `~/.local/share/icons/kanso-appimage/`. |
 | `kanso-appimage run <file>` | Temporarily grants owner execute permission across `execve()`, launches `<file>` detached, and restores the original file mode without integrating. |
 | `kanso-appimage uninstall <id-or-path> [--gui] [--json]` | Moves the managed bundle to Trash and removes the launcher and extracted icon. `--gui` shows a confirmation dialog with Cancel focused. |

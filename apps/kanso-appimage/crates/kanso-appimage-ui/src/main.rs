@@ -54,7 +54,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Copy a new AppImage without launching it or replacing an existing installation
+    /// Review and add a new AppImage without launching it or replacing an installation
     AddToLauncher { file: PathBuf },
     /// Integrate (or update) an AppImage headlessly via CLI
     Install {
@@ -151,8 +151,10 @@ fn main() -> ExitCode {
         Command::Open { file, prompt, args } => cmd_open(&paths, &file, prompt, &args),
         Command::Inspect { file, json } => cmd_inspect(&paths, &file, json),
         Command::AddToLauncher { file } => {
-            match kanso_appimage_core::manager::add_to_launcher(&paths, &file) {
-                Ok(_) => ExitCode::SUCCESS,
+            kanso_ui::file_picker::enable_portal();
+            match review_launcher_add(&paths, &file) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(3),
                 Err(error) => {
                     eprintln!("kanso-appimage: {error}");
                     ExitCode::FAILURE
@@ -251,6 +253,23 @@ fn cmd_check(paths: &KansoAppImagePaths, json: bool) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn review_launcher_add(paths: &KansoAppImagePaths, file: &Path) -> Result<bool, String> {
+    use kanso_appimage_core::manager::LauncherReview;
+    let review = dialog::with_activity(paths, "Inspecting AppImage…", None, || {
+        LauncherReview::inspect(file)
+    })?;
+    if find_existing_for_metadata(paths, &review.meta).is_some() {
+        return Err("Already registered. Open the AppImage to review an update.".into());
+    }
+    let Some((name, icon)) = dialog::show_launcher_review(paths, &review.meta)? else {
+        return Ok(false);
+    };
+    dialog::with_activity(paths, "Adding to Launcher…", None, || {
+        review.add(paths, &name, icon)
+    })?;
+    Ok(true)
 }
 
 fn cmd_open(

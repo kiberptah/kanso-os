@@ -206,6 +206,10 @@ impl LauncherDaemon {
         let daemon = self.self_weak.clone();
         glib::MainContext::default().spawn_local(async move {
             if child.wait_check_future().await.is_err() {
+                // The AppImage review distinguishes dismissal from an installation failure.
+                if child.has_exited() && child.exit_status() == 3 {
+                    return;
+                }
                 crate::launch::notify_failure(
                     "AppImage not added",
                     "Open the AppImage to check the file or review an existing installation.",
