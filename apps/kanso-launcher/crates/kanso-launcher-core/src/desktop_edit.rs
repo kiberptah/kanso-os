@@ -83,11 +83,23 @@ pub fn save(path: &Path, name: &str, description: &str, icon: &str) -> Result<()
 pub(crate) fn sync_shortcut(
     path: &Path,
     id: &str,
-    before: Option<&crate::entries::Details>,
-    after: Option<&crate::entries::Details>,
+    before: Option<&crate::entries::Shortcut>,
+    after: Option<&crate::entries::Shortcut>,
 ) -> Result<(), String> {
-    let render = |details: &crate::entries::Details| {
-        let entry = format!("[Desktop Entry]\nType=Application\nX-Kanso-Shortcut=true\nExec=kanso-launcher launch -- {id}\n");
+    let render = |shortcut: &crate::entries::Shortcut| {
+        let details = shortcut
+            .published
+            .as_ref()
+            .ok_or("Missing published details.")?;
+        let suffix = if shortcut.mime_types.is_empty() {
+            String::new()
+        } else {
+            for mime in &shortcut.mime_types {
+                crate::entries::validate_mime(mime)?;
+            }
+            format!(" %F\nMimeType={};", shortcut.mime_types.join(";"))
+        };
+        let entry = format!("[Desktop Entry]\nType=Application\nX-Kanso-Shortcut=true\nExec=kanso-launcher launch -- {id}{suffix}\n");
         edit_fields(&entry, &details.name, &details.description, &details.icon)
     };
     let parent = path.parent().ok_or("Missing applications folder.")?;

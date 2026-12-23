@@ -102,6 +102,8 @@ pub struct Shortcut {
     added_epoch_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<Details>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mime_types: Vec<String>,
 }
 
 pub fn shortcut_desktop_path(paths: &KansoLauncherPaths, id: &str) -> Result<PathBuf, String> {
@@ -122,8 +124,8 @@ fn publish(
     id: &str,
 ) -> Result<(), String> {
     let path = shortcut_desktop_path(paths, id)?;
-    let previous = cfg.shortcuts.get(id).and_then(|s| s.published.as_ref());
-    let next = updated.shortcuts.get(id).and_then(|s| s.published.as_ref());
+    let previous = cfg.shortcuts.get(id).filter(|s| s.published.is_some());
+    let next = updated.shortcuts.get(id).filter(|s| s.published.is_some());
     let existed = path.try_exists().map_err(|e| e.to_string())?;
     crate::desktop_edit::sync_shortcut(&path, id, previous, next)?;
     if updated != cfg {
@@ -170,6 +172,19 @@ impl Shortcut {
             .push(CategoryId::Standard(StandardCategory::Other));
         item.added_epoch_secs = self.added_epoch_secs;
         Some(item)
+    }
+}
+
+pub fn validate_mime(mime: &str) -> Result<(), &'static str> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+    };
+    match mime.split_once('/') {
+        Some((kind, sub)) if valid(kind) && valid(sub) && kind != "x-scheme-handler" => Ok(()),
+        _ => Err("Enter file types like image/png, separated by commas."),
     }
 }
 
@@ -255,6 +270,20 @@ impl Source {
         details: &Details,
         edit_file: bool,
     ) -> Result<(), String> {
+        self.save_with_types(paths, cfg, index, details, edit_file, None)
+            .map(|_| ())
+    }
+
+    /// Return the stable ID on success. Omitting types preserves existing associations.
+    pub fn save_with_types(
+        &self,
+        paths: &KansoLauncherPaths,
+        cfg: &LauncherConfig,
+        index: &LauncherIndex,
+        details: &Details,
+        edit_file: bool,
+        publish_types: Option<Vec<String>>,
+    ) -> Result<String, String> {
         details.validate()?;
         let mut base = self.defaults(index, cfg)?;
         let mut updated = cfg.clone();
@@ -305,25 +334,30 @@ impl Source {
                         path: path.clone(),
                         added_epoch_secs: now.as_secs(),
                         published: None,
+                        mime_types: Vec::new(),
                     },
                 );
                 id
             }
         };
         if edit_file && !matches!(self, Self::Desktop { .. }) {
-            updated
-                .shortcuts
-                .get_mut(&id)
-                .ok_or("Missing shortcut.")?
-                .published = Some(details.clone());
+            let shortcut = updated.shortcuts.get_mut(&id).ok_or("Missing shortcut.")?;
+            shortcut.published = Some(details.clone());
+            if let Some(types) = publish_types {
+                for mime in &types {
+                    validate_mime(mime)?;
+                }
+                shortcut.mime_types = types;
+            }
             updated.app_overrides.remove(&id);
-            return publish(paths, cfg, &updated, &id);
+            publish(paths, cfg, &updated, &id)?;
+            return Ok(id);
         }
         let changes = AppOverride::between(&base, details);
         if changes == AppOverride::default() {
             updated.app_overrides.remove(&id);
         } else {
-            updated.app_overrides.insert(id, changes);
+            updated.app_overrides.insert(id.clone(), changes);
         }
         if &updated != cfg {
             save_launcher_config(paths, &updated).map_err(|err| {
@@ -334,7 +368,7 @@ impl Source {
                 }
             })?;
         }
-        Ok(())
+        Ok(id)
     }
 
     pub fn remove(&self, paths: &KansoLauncherPaths, cfg: &LauncherConfig) -> Result<(), String> {
@@ -488,6 +522,55 @@ mod tests {
         assert!(cfg.shortcuts.is_empty() && cfg.pinned_items.is_empty());
         assert!(cfg.xwayland_apps.is_empty() && cfg.app_overrides.is_empty());
         assert!(file.is_file());
+    }
+
+    #[test]
+    fn file_support_is_opt_in_and_upgrades_old_shortcuts_in_place() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = KansoLauncherPaths::new(Some(home.path().into()));
+        let binary = home.path().join("Paint %F");
+        fs::copy("/usr/bin/true", &binary).unwrap();
+        let source = Source::Add(binary);
+        let cfg = LauncherConfig::default();
+        let index = LauncherIndex::build(&paths.application_dirs(), &cfg);
+        let details = source.defaults(&index, &cfg).unwrap();
+        source.save(&paths, &cfg, &index, &details, true).unwrap();
+        let cfg = load_launcher_config(&paths);
+        let id = cfg.shortcuts.keys().next().unwrap();
+        let desktop = shortcut_desktop_path(&paths, id).unwrap();
+        let original = fs::read_to_string(&desktop).unwrap();
+        assert!(original.contains(&format!("launch -- {id}\n")));
+        let index = LauncherIndex::build(&paths.application_dirs(), &cfg);
+        let source = Source::existing(&index.items[0], &cfg).unwrap();
+        for bad in [
+            "image/png;foo",
+            "image/png\nExec=bad",
+            "image/*",
+            "x-scheme-handler/http",
+            "/png",
+        ] {
+            assert!(source
+                .save_with_types(&paths, &cfg, &index, &details, true, Some(vec![bad.into()]))
+                .is_err());
+            assert_eq!(fs::read_to_string(&desktop).unwrap(), original);
+        }
+        let types = vec!["image/png".to_owned(), "image/svg+xml".to_owned()];
+        assert_eq!(
+            &source
+                .save_with_types(&paths, &cfg, &index, &details, true, Some(types.clone()))
+                .unwrap(),
+            id
+        );
+        let cfg = load_launcher_config(&paths);
+        assert_eq!(cfg.shortcuts.len(), 1);
+        assert_eq!(cfg.shortcuts[id].mime_types, types);
+        assert!(fs::read_to_string(&desktop).unwrap().contains(&format!(
+            "launch -- {id} %F\nMimeType=image/png;image/svg+xml;\n"
+        )));
+        source
+            .save_with_types(&paths, &cfg, &index, &details, true, Some(vec![]))
+            .unwrap();
+        assert_eq!(fs::read_to_string(desktop).unwrap(), original);
     }
 
     #[test]

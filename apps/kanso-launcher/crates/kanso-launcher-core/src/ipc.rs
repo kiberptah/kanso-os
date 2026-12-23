@@ -30,6 +30,14 @@ pub enum IpcRequest {
     AddExecutable {
         path: std::path::PathBuf,
     },
+    RegisterHandler {
+        path: std::path::PathBuf,
+        mime: String,
+    },
+    OpenFiles {
+        desktop_id: String,
+        files: Vec<String>,
+    },
     Launch {
         desktop_id: String,
         #[serde(default)]
@@ -57,7 +65,10 @@ pub fn send_request(socket_path: &Path, request: &IpcRequest) -> io::Result<IpcR
 }
 
 pub fn send_connected(mut stream: UnixStream, request: &IpcRequest) -> io::Result<IpcResponse> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    // Registration waits for a human to confirm or close the editor.
+    stream.set_read_timeout(
+        (!matches!(request, IpcRequest::RegisterHandler { .. })).then_some(Duration::from_secs(2)),
+    )?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
 
     let payload = serde_json::to_string(request)

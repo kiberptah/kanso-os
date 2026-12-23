@@ -5311,6 +5311,38 @@ impl LauncherDaemon {
         true
     }
 
+    fn open_files(&mut self, id: &str, files: Vec<String>) -> Result<(), String> {
+        if files.is_empty()
+            || files
+                .iter()
+                .any(|f| !std::path::Path::new(f).is_absolute() || f.contains('\0'))
+        {
+            return Err("Expected absolute file paths.".into());
+        }
+        let item = self
+            .index
+            .items
+            .iter()
+            .find(|i| i.id == id && i.desktop_path.is_none())
+            .cloned()
+            .ok_or("Unknown executable shortcut.")?;
+        let mut app = self.current_app(&item)?.clone();
+        if !self
+            .config
+            .shortcuts
+            .get(id)
+            .is_some_and(|s| s.published.is_some() && !s.mime_types.is_empty())
+        {
+            return Err("This shortcut does not accept files.".into());
+        }
+        let LaunchAction::ExecCommand { argv, .. } = &mut app.action else {
+            return Err("Expected an executable shortcut.".into());
+        };
+        argv.extend(files);
+        // Focusing a running window would discard the documents.
+        spawn_item(&app)
+    }
+
     fn handle_ipc(&mut self, req: IpcRequest) -> (IpcResponse, bool) {
         let mut should_quit = false;
         let mut message = None;
@@ -5334,6 +5366,13 @@ impl LauncherDaemon {
             }
             IpcRequest::AddExecutable { path } => {
                 message = self.review_executable(path).err();
+            }
+            IpcRequest::RegisterHandler { .. } => {
+                // The socket loop supplies the deferred reply channel for this command.
+                message = Some("Registration requires a reply channel.".into());
+            }
+            IpcRequest::OpenFiles { desktop_id, files } => {
+                message = self.open_files(&desktop_id, files).err();
             }
             IpcRequest::Launch { desktop_id, action } => {
                 let item = self
@@ -5444,6 +5483,16 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
 
             let mut need_monitor_check = false;
             while let Ok((req, reply_tx)) = rx.try_recv() {
+                if let IpcRequest::RegisterHandler { path, mime } = req {
+                    let result =
+                        daemon_for_loop
+                            .borrow_mut()
+                            .register_handler(path, mime, reply_tx.clone());
+                    if let Err(err) = result {
+                        let _ = reply_tx.send(editor::registration_reply(Err(err)));
+                    }
+                    continue;
+                }
                 if matches!(req, IpcRequest::Reload) {
                     need_monitor_check = true;
                 }
@@ -5504,12 +5553,22 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
             };
 
             let (reply_tx, reply_rx) = mpsc::channel();
+            let deferred = matches!(req, IpcRequest::RegisterHandler { .. });
             if tx.send((req, reply_tx)).is_err() {
                 break;
             }
             let _ = wake_tx.write(&[1u8]);
 
-            if let Ok(resp) = reply_rx.recv_timeout(Duration::from_secs(3)) {
+            if deferred {
+                // Keep accepting ordinary IPC while the user reviews the executable.
+                std::thread::spawn(move || {
+                    if let Ok(resp) = reply_rx.recv() {
+                        if let Ok(payload) = serde_json::to_string(&resp) {
+                            let _ = writeln!(stream, "{payload}");
+                        }
+                    }
+                });
+            } else if let Ok(resp) = reply_rx.recv_timeout(Duration::from_secs(3)) {
                 if let Ok(payload) = serde_json::to_string(&resp) {
                     let _ = writeln!(stream, "{payload}");
                     let _ = stream.flush();

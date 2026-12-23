@@ -199,7 +199,7 @@
 #     (ku-secondary for Rename as New, ku-primary for Cancel, ku-destructive for Replace).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.100
+pkgrel=1.101
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -289,6 +289,7 @@ source=(
   'rename-conflict-dialog.patch'
   'inline-rename.patch'
   'rename-conflict-kanso-style.patch'
+  'register-handler.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -351,6 +352,7 @@ sha256sums=(
   '493996371461125e6c1e03a5f2f7a1b8ac8bc3252c1d9feaeee3722ed7f9701e'
   'd29e527b9fde3d07baa8020f9bc34cdc8d04044bd61c3a9aed68ebba2ee12d78'
   '1f203517bfaa14e286d3c636b73b8aef0c5b7ba2f782c08164b2f618c1986c1a'
+  'b0ff06fd932a0fbcbd281e925b35983d2a676893644f943f728c7f780dc89870'
 )
 
 prepare() {
@@ -406,6 +408,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/rename-conflict-dialog.patch"
   patch -Np1 -i "${srcdir}/inline-rename.patch"
   patch -Np1 -i "${srcdir}/rename-conflict-kanso-style.patch"
+  patch -Np1 -i "${srcdir}/register-handler.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

@@ -82,9 +82,13 @@ enum Commands {
     #[command(long_flag = "add-executable")]
     AddExecutable { path: PathBuf },
 
+    /// Review a file handler and print the saved desktop ID (empty on cancel).
+    RegisterHandler { mime: String, path: PathBuf },
+
     /// Ask the resident launcher to start an indexed desktop entry or one of its actions
     Launch {
         desktop_id: String,
+        files: Vec<String>,
         #[arg(long)]
         action: Option<String>,
     },
@@ -193,7 +197,30 @@ fn main() -> ExitCode {
                 IpcRequest::AddExecutable { path },
             )
         }
-        Some(Commands::Launch { desktop_id, action }) => {
+        Some(Commands::RegisterHandler { path, mime }) => run_ipc_with_autostart(
+            &paths,
+            cli.home.as_ref(),
+            IpcRequest::RegisterHandler { path, mime },
+        ),
+        Some(Commands::Launch {
+            desktop_id,
+            action,
+            files,
+        }) => {
+            if !files.is_empty() {
+                if action.is_some()
+                    || !desktop_id.starts_with("executable:")
+                    || files.iter().any(|f| !Path::new(f).is_absolute())
+                {
+                    eprintln!("File arguments require a shortcut and absolute local paths.");
+                    return ExitCode::FAILURE;
+                }
+                return run_ipc_with_autostart(
+                    &paths,
+                    cli.home.as_ref(),
+                    IpcRequest::OpenFiles { desktop_id, files },
+                );
+            }
             run_launch(&paths.socket_path(), desktop_id, action)
         }
         Some(Commands::Xwayland { command }) => {
@@ -383,7 +410,14 @@ fn run_ipc_with_autostart(
 // Replaying a toggle would immediately close the newly opened launcher.
 fn send_once(stream: UnixStream, req: &IpcRequest) -> ExitCode {
     match send_connected(stream, req) {
-        Ok(resp) if resp.ok => return ExitCode::SUCCESS,
+        Ok(resp) if resp.ok => {
+            if matches!(req, IpcRequest::RegisterHandler { .. }) {
+                if let Some(id) = resp.message {
+                    println!("{id}");
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
         Ok(resp) => eprintln!(
             "[FAIL] daemon error: {}",
             resp.message.as_deref().unwrap_or("unknown error")

@@ -13,7 +13,55 @@ use std::path::Path;
 
 const PREVIEW_ICON_SIZE: i32 = 48;
 
+pub(super) fn registration_reply(result: Result<Option<String>, String>) -> IpcResponse {
+    IpcResponse {
+        ok: result.is_ok(),
+        visible: false,
+        app_count: None,
+        category_count: None,
+        message: result.unwrap_or_else(Some),
+    }
+}
+
+struct Registration {
+    mime: String,
+    reply: mpsc::Sender<IpcResponse>,
+}
+
 impl LauncherDaemon {
+    pub(super) fn register_handler(
+        &mut self,
+        path: PathBuf,
+        mime: String,
+        reply: mpsc::Sender<IpcResponse>,
+    ) -> Result<(), String> {
+        self.apply_disk_sync(true, false, false, false, false);
+        validate_executable(&path)?;
+        kanso_launcher_core::entries::validate_mime(&mime)?;
+        let (source, details) =
+            if let Some((id, _)) = self.config.shortcuts.iter().find(|(_, s)| s.path == path) {
+                let item = self
+                    .index
+                    .items
+                    .iter()
+                    .find(|i| i.id == *id)
+                    .ok_or("Shortcut unavailable.")?;
+                (
+                    Source::existing(item, &self.config).ok_or("Shortcut unavailable.")?,
+                    Details {
+                        name: item.title.clone(),
+                        description: item.subtitle.clone().unwrap_or_default(),
+                        icon: item.icon.clone().unwrap_or_default(),
+                    },
+                )
+            } else {
+                let source = Source::Add(path);
+                let details = source.defaults(&self.index, &self.config)?;
+                (source, details)
+            };
+        self.show_editor(source, details, false, Some(Registration { mime, reply }))
+    }
+
     pub(super) fn connect_executable_drop(&self) {
         let targets = [TargetEntry::new("text/uri-list", TargetFlags::OTHER_APP, 0)];
         self.window.drag_dest_set(
@@ -60,7 +108,7 @@ impl LauncherDaemon {
         }
         let source = Source::Add(path);
         let details = source.defaults(&self.index, &self.config)?;
-        self.show_editor(source, details, false)
+        self.show_editor(source, details, false, None)
     }
 
     pub(super) fn edit_menu_item(
@@ -90,7 +138,7 @@ impl LauncherDaemon {
                 description: app.subtitle.clone().unwrap_or_default(),
                 icon: app.icon.clone().unwrap_or_default(),
             };
-            let _ = state.show_editor(source, details, remove);
+            let _ = state.show_editor(source, details, remove, None);
         });
         button
     }
@@ -100,6 +148,7 @@ impl LauncherDaemon {
         source: Source,
         details: Details,
         remove: bool,
+        registration: Option<Registration>,
     ) -> Result<(), String> {
         let defaults = source.defaults(&self.index, &self.config)?;
         self.hide(false);
@@ -161,6 +210,29 @@ impl LauncherDaemon {
         heading.add(&scope);
         header.pack_start(&heading, true, true, 0);
         body.add(&header);
+        let registering = registration.is_some();
+        let mut initial_types = match &source {
+            Source::Shortcut { id, .. } => self.config.shortcuts[id].mime_types.clone(),
+            _ => Vec::new(),
+        };
+        let required_type = registration.as_ref().map(|reg| reg.mime.clone());
+        let reply = Rc::new(RefCell::new(None));
+        if let Some(reg) = registration {
+            if !initial_types.contains(&reg.mime) {
+                initial_types.push(reg.mime);
+            }
+            *reply.borrow_mut() = Some(reg.reply);
+            let pending = reply.clone();
+            window.connect_destroy(move |_| {
+                if let Some(sender) = pending.take() {
+                    let _ = sender.send(registration_reply(Ok(None)));
+                }
+            });
+        }
+        let initial_types = initial_types.join(", ");
+        let types = field("File types", &initial_types);
+        types.set_placeholder_text(Some("Optional, e.g. image/png, image/jpeg"));
+        types.set_tooltip_text(Some("Enter comma-separated MIME types to pass files to the app. Leave blank to disable file opening."));
         let source = Rc::new(RefCell::new(source));
         match &*source.borrow() {
             Source::Shortcut { path, .. } if !remove => {
@@ -259,6 +331,32 @@ impl LauncherDaemon {
                 });
                 create.set_active(adding);
             }
+            if !matches!(*source.borrow(), Source::Desktop { .. }) {
+                let published = published.as_ref().is_some_and(|p| p.is_file());
+                if registering {
+                    if published {
+                        file_switch.set_active(true);
+                    } else {
+                        create.set_active(true);
+                    }
+                    file_switch.set_sensitive(false);
+                    create.set_sensitive(false);
+                    scope.set_text("Save this application for opening the listed file types.");
+                }
+                if published {
+                    file_switch
+                        .bind_property("active", &types, "sensitive")
+                        .sync_create()
+                        .build();
+                } else {
+                    create
+                        .bind_property("active", &types, "sensitive")
+                        .sync_create()
+                        .build();
+                }
+                body.add(&labeled("File types", &types));
+            }
+            let reset_types = types.clone();
             let reset = ui::button("Reset", Action::Quiet);
             reset.set_tooltip_text(Some("Restore the original details and default settings"));
             let fields = (
@@ -272,8 +370,11 @@ impl LauncherDaemon {
                 fields.0.set_text(&defaults.name);
                 fields.1.set_text(&defaults.description);
                 fields.2.set_text(&defaults.icon);
-                fields.3.set_active(false);
-                fields.4.set_active(adding);
+                reset_types.set_text(&initial_types);
+                if !registering {
+                    fields.3.set_active(false);
+                    fields.4.set_active(adding);
+                }
             });
             buttons.add(&reset);
         }
@@ -311,7 +412,7 @@ impl LauncherDaemon {
         });
         let owner = window.downgrade();
         let weak = self.self_weak.clone();
-        let focus = if adding || remove {
+        let focus = if adding || remove || registering {
             cancel.clone().upcast::<Widget>()
         } else {
             name.clone().upcast()
@@ -322,27 +423,77 @@ impl LauncherDaemon {
             state.sync_from_disk(false);
             let source = source.borrow();
             let result = if remove {
-                source.remove(&state.paths, &state.config)
+                source
+                    .remove(&state.paths, &state.config)
+                    .map(|_| String::new())
             } else {
                 let details = Details {
                     name: name.text().trim().to_owned(),
                     description: description.text().trim().to_owned(),
                     icon: icon.text().trim().to_owned(),
                 };
-                source.save(
+                let mut mime_types = Vec::new();
+                for mime in types
+                    .text()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !mime_types.iter().any(|t| t == mime) {
+                        mime_types.push(mime.to_owned());
+                    }
+                }
+                if let Some(required) = required_type.as_ref().filter(|m| !mime_types.contains(m)) {
+                    error.set_text(&format!("Include {required} to open this file type."));
+                    error.show();
+                    return;
+                }
+                source.save_with_types(
                     &state.paths,
                     &state.config,
                     &state.index,
                     &details,
                     file_switch.is_active() || create.is_active(),
+                    Some(mime_types),
                 )
             };
-            if let Err(reason) = result {
-                error.set_text(&reason);
-                error.show();
-                return;
-            }
+            let id = match result {
+                Ok(id) => id,
+                Err(reason) => {
+                    error.set_text(&reason);
+                    error.show();
+                    return;
+                }
+            };
             state.apply_disk_sync(true, false, true, true, false);
+            if !matches!(*source, Source::Desktop { .. })
+                && (remove || create.is_active() || file_switch.is_active())
+            {
+                let directory = state.paths.data_home().join("applications");
+                let desktop = shortcut_desktop_path(&state.paths, &id)
+                    .ok()
+                    .and_then(|p| p.file_name()?.to_str().map(str::to_owned));
+                let sender = reply.take();
+                // Complete the MIME cache update before Thunar queries GIO again.
+                std::thread::spawn(move || {
+                    let status = std::process::Command::new("update-desktop-database")
+                        .arg(directory)
+                        .status();
+                    let result = if status.is_ok_and(|s| s.success()) {
+                        Ok(desktop)
+                    } else {
+                        Err(
+                            "Shortcut saved, but refreshing the application database failed."
+                                .to_string(),
+                        )
+                    };
+                    if let Some(sender) = sender {
+                        let _ = sender.send(registration_reply(result));
+                    } else if let Err(err) = result {
+                        eprintln!("{err}");
+                    }
+                });
+            }
             if state.visible {
                 state.rebuild_dirty_views_if_visible();
             } else {
@@ -352,7 +503,11 @@ impl LauncherDaemon {
                 window.close();
             }
         });
-        let default = if adding || remove { &cancel } else { &confirm };
+        let default = if adding || remove || registering {
+            &cancel
+        } else {
+            &confirm
+        };
         default.set_can_default(true);
         window.set_default(Some(default));
         window.set_focus(Some(&focus));

@@ -234,7 +234,15 @@ Expanding **Use a custom command** disables the search bar alongside the list.
 Convert filter iterators back to the underlying `ThunarChooserModel` before
 **Remove Launcher** or **Forget Association**.
 
-Run `scripts/tests/test-thunar-chooser-search.py [path-to-thunar]` in an
+**Add Application…** opens the native single-executable picker and asks
+Kanso Launcher to review a handler for this file type. Cancel leaves the
+selection unchanged. After saving, clear search, rebuild the model and
+select the returned desktop ID without opening the document or changing
+the default checkbox. Disable registration during custom command entry.
+Pass a launcher binary directory as the second test argument to exercise
+cancellation, registration, selection and literal multi-file forwarding.
+
+Run `scripts/tests/test-thunar-chooser-search.py [path-to-thunar] [launcher-bin-dir]` in an
 isolated session to verify initial focus, live filtering, empty-state recovery,
 keyboard navigation (`Down`, `Ctrl+F`, two-step `Escape`), custom-command
 sensitivity, and accepting a filtered application.

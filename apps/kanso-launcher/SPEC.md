@@ -104,6 +104,20 @@ copying the executable. Pass the original path as
 one argument when launched. **More → Remove from Launcher…** confirms removal
 of the shortcut, its overrides and pin. The executable stays in place.
 
+For published executable shortcuts, **File types** accepts comma-separated
+MIME types. Blank keeps the original launch-only format. A nonempty list
+adds `MimeType` and `%F` to the generated entry. Reject malformed types and
+URI schemes. Refresh the user desktop database after publication or removal.
+File requests validate the shortcut again, preserve the display policy and
+append absolute UTF-8 local paths as separate arguments even for running apps.
+Never send document requests to desktop actions or private shortcuts.
+
+Thunar can request a review with the current file type prefilled. Reuse the
+existing shortcut for the same path and preserve its other types. Require the
+requested type, keep Cancel focused and wait for explicit confirmation before
+publishing. Verify cancellation, legacy upgrades, literal multi-file arguments
+and continued IPC availability throughout review.
+
 For new binaries **Advanced → Create desktop file** starts checked. Clear it
 to keep the shortcut private to Launcher. When editing a private shortcut,
 creation starts unchecked. Show the destination under the user’s
@@ -235,6 +249,8 @@ lists keep their own URLs when defaults change.
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
 | `kanso-launcher --add-executable ABSOLUTE_PATH` | Ask the daemon to review one executable. A successful request opens the prompt. Saving requires the user's confirmation. |
 | `kanso-launcher hide` | Hide launcher if visible. |
+| `kanso-launcher register-handler MIME ABSOLUTE_PATH` | Wait for review and print the desktop ID after saving. Cancellation succeeds without output. |
+| `kanso-launcher launch -- executable:ID FILE...` | Open local files with a registered executable shortcut. |
 | `kanso-launcher launch [--action <action-id>] -- <desktop-id>` | Ask the running daemon to launch an indexed entry or its declared desktop action. Exit 0 means accepted. Exit 1 means the daemon rejected or failed to spawn it (and already notified the user). Exit 3 permits taskbar fallback when the request was never sent or explicitly declined. Exit 4 means the IPC outcome was uncertain (no retry; caller may notify). Other failures must not be retried automatically. |
 | `kanso-launcher xwayland -- PROGRAM [ARG ...]` | Execute a standalone program once with the same X11 environment. Requires `DISPLAY`. Preserves argument boundaries, uses no daemon IPC and saves no preference. |
 | `kanso-launcher reload` | Reload config, Acrylic CSS tokens, taskbar anchor geometry, and `.desktop` index in the running daemon. |

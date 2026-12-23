@@ -1,0 +1,153 @@
+--- a/thunar/thunar-chooser-dialog.c
++++ b/thunar/thunar-chooser-dialog.c
+@@ -223,9 +223,133 @@
+ 
+ 
+ 
++typedef struct
++{
++  GtkTreeView *view;
++  const gchar *id;
++  gboolean     found;
++} RegisteredApp;
++
++
++static gboolean
++select_registered_app (GtkTreeModel *model,
++                       GtkTreePath  *path,
++                       GtkTreeIter  *iter,
++                       gpointer      data)
++{
++  RegisteredApp *app = data;
++  GAppInfo      *info = NULL;
++
++  gtk_tree_model_get (model, iter, THUNAR_CHOOSER_MODEL_COLUMN_APPLICATION, &info, -1);
++  if (info != NULL && g_strcmp0 (g_app_info_get_id (info), app->id) == 0)
++    {
++      gtk_tree_view_set_cursor (app->view, path, NULL, FALSE);
++      gtk_tree_view_scroll_to_cell (app->view, path, NULL, TRUE, 0.5, 0.0);
++      app->found = TRUE;
++    }
++  g_clear_object (&info);
++  return app->found;
++}
++
++
++static void
++registration_finished (GObject      *source,
++                       GAsyncResult *result,
++                       gpointer      data)
++{
++  ThunarChooserDialog *dialog = data;
++  GSubprocess         *process = G_SUBPROCESS (source);
++  GError              *error = NULL;
++  gchar               *id = NULL;
++  gchar               *reason = NULL;
++
++  g_subprocess_communicate_utf8_finish (process, result, &id, &reason, &error);
++  if (dialog->file != NULL)
++    {
++      gtk_widget_set_sensitive (GTK_WIDGET (dialog), TRUE);
++      gtk_window_present (GTK_WINDOW (dialog));
++      if (error != NULL || !g_subprocess_get_successful (process))
++        {
++          if (error == NULL && reason != NULL && *reason != '\0')
++            g_set_error_literal (&error, G_IO_ERROR, G_IO_ERROR_FAILED, g_strstrip (reason));
++          thunar_dialogs_show_error (GTK_WIDGET (dialog), error, _("Could not register application"));
++        }
++      else if (id != NULL && *g_strstrip (id) != '\0')
++        {
++          RegisteredApp app = { GTK_TREE_VIEW (dialog->tree_view), id, FALSE };
++          ThunarFile   *file = g_object_ref (dialog->file);
++
++          gtk_entry_set_text (GTK_ENTRY (dialog->search_entry), "");
++          thunar_chooser_dialog_set_file (dialog, file);
++          g_object_unref (file);
++          gtk_tree_model_foreach (gtk_tree_view_get_model (app.view), select_registered_app, &app);
++          if (!app.found)
++            {
++              gtk_tree_selection_unselect_all (gtk_tree_view_get_selection (app.view));
++              thunar_dialogs_show_error (GTK_WIDGET (dialog), NULL, _("Application saved. Reopen Open With to refresh the list."));
++            }
++        }
++    }
++  g_clear_error (&error);
++  g_free (reason);
++  g_free (id);
++  g_object_unref (dialog);
++}
++
++
++static void
++application_selected (GtkNativeDialog     *chooser,
++                      gint                 response,
++                      ThunarChooserDialog *dialog)
++{
++  GSubprocess *process;
++  GError      *error = NULL;
++  gchar       *path = NULL;
++
++  if (response == GTK_RESPONSE_ACCEPT)
++    path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (chooser));
++  g_object_unref (chooser);
++  if (path != NULL && dialog->file != NULL)
++    {
++      process = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
++                                  &error, "kanso-launcher", "register-handler",
++                                  thunar_file_get_content_type (dialog->file), path, NULL);
++      if (process != NULL)
++        {
++          gtk_widget_set_sensitive (GTK_WIDGET (dialog), FALSE);
++          g_subprocess_communicate_utf8_async (process, NULL, NULL, registration_finished, g_object_ref (dialog));
++          g_object_unref (process);
++        }
++      else
++        {
++          thunar_dialogs_show_error (GTK_WIDGET (dialog), error, _("Could not start Kanso Launcher"));
++          g_error_free (error);
++        }
++    }
++  g_free (path);
++  g_object_unref (dialog);
++}
++
++
++static void
++add_application (GtkWidget           *button,
++                 ThunarChooserDialog *dialog)
++{
++  GtkFileChooserNative *chooser;
++
++  chooser = gtk_file_chooser_native_new (_("Select an Application"), GTK_WINDOW (dialog),
++                                         GTK_FILE_CHOOSER_ACTION_OPEN, _("_Select"), _("_Cancel"));
++  gtk_file_chooser_set_local_only (GTK_FILE_CHOOSER (chooser), TRUE);
++  gtk_native_dialog_set_modal (GTK_NATIVE_DIALOG (chooser), TRUE);
++  g_signal_connect (chooser, "response", G_CALLBACK (application_selected), g_object_ref (dialog));
++  gtk_native_dialog_show (GTK_NATIVE_DIALOG (chooser));
++}
++
++
+ static void
+ thunar_chooser_dialog_init (ThunarChooserDialog *dialog)
+ {
++  GtkWidget         *add;
+   GtkTreeViewColumn *column;
+   GtkTreeSelection  *selection;
+   GtkCellRenderer   *renderer;
+@@ -367,8 +491,16 @@
+                 "show-expanders", FALSE,
+                 NULL);
+ 
++  add = gtk_button_new_with_label (_("Add Application…"));
++  gtk_widget_set_halign (add, GTK_ALIGN_START);
++  gtk_box_pack_start (GTK_BOX (box), add, FALSE, FALSE, 0);
++  g_signal_connect (add, "clicked", G_CALLBACK (add_application), dialog);
++  gtk_widget_show (add);
++
+   /* create the "Custom command" expand */
+   dialog->custom_expander = gtk_expander_new_with_mnemonic (_("Use a _custom command:"));
++  g_object_bind_property (dialog->custom_expander, "expanded", add, "sensitive",
++                          G_BINDING_INVERT_BOOLEAN | G_BINDING_SYNC_CREATE);
+   gtk_widget_set_tooltip_text (dialog->custom_expander, _("Use a custom command for an application that is not "
+                                                           "available from the above application list."));
+   g_object_bind_property (G_OBJECT (dialog->custom_expander), "expanded",
