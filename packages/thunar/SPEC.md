@@ -281,7 +281,8 @@ states. Plain text matches anywhere in a filename; `*` matches any characters,
 live item counts for the current folder; clicking any file category inserts and
 toggles that category's complete static extension list rather than filtering to
 extensions currently present in the folder. Include four clickable **Pattern
-examples** (`draft`, `report_*.pdf`, `IMG_????.png`, `*.png, *.txt`) and a
+examples** (`draft`, `report_*.pdf`, `IMG_????.png`, `*.png, *.txt`) — clicking
+an already-active unedited example a second time clears the pattern — and a
 fixed 2×2 **Options** grid (**Case sensitive**, **Match diacritics**, **Use
 regular expression**, and **Add to current selection**, kept in place and
 disabled when nothing is selected) with extruded checkboxes. Update the

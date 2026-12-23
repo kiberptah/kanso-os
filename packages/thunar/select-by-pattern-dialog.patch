@@ -1,6 +1,6 @@
 --- a/thunar/thunar-standard-view.c
 +++ b/thunar/thunar-standard-view.c
-@@ -2847,124 +2847,1125 @@
+@@ -2847,124 +2847,1135 @@
  
  
  
@@ -677,16 +677,26 @@
 +                               KansoSelectPatternData *data)
 +{
 +  const gchar *pat = g_object_get_data (G_OBJECT (button), "kanso-example-pattern");
++  const gchar *cur;
++  gchar       *trimmed;
++  gboolean     already_active;
 +
 +  if (pat == NULL)
 +    return;
 +
++  cur = gtk_entry_get_text (GTK_ENTRY (data->entry));
++  trimmed = g_strdup (cur != NULL ? cur : "");
++  g_strstrip (trimmed);
++  already_active = !data->folders_only && g_ascii_strcasecmp (trimmed, pat) == 0;
++  g_free (trimmed);
++
 +  data->folders_only = FALSE;
 +  data->updating_entry = TRUE;
-+  gtk_entry_set_text (GTK_ENTRY (data->entry), pat);
++  gtk_entry_set_text (GTK_ENTRY (data->entry), already_active ? "" : pat);
 +  data->updating_entry = FALSE;
 +  gtk_widget_grab_focus (data->entry);
-+  gtk_editable_select_region (GTK_EDITABLE (data->entry), 0, -1);
++  if (!already_active)
++    gtk_editable_select_region (GTK_EDITABLE (data->entry), 0, -1);
 +  kanso_pattern_update_ui (data);
 +}
 +

@@ -1,0 +1,1 @@
+- Clicking an already-active (unedited) pattern example button a second time in Thunar's **Select by Pattern** dialog now clears the pattern entry instead of leaving it selected.

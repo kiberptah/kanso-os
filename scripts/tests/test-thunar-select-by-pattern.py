@@ -165,11 +165,26 @@ def main():
             assert token in arc_text, f"Archives chip missing full extension {token}: {arc_text!r}"
         assert_same_size("Archives chip (0 matches)")
 
-        # 7. Click report_*.pdf example -> 2 items match -> toggle regex & check invalid regex handling -> zero resize.
+        # 7. Click report_*.pdf example -> 2 items match -> second click clears it -> re-click fills it again.
         ex_btn = wait("report_*.pdf example", lambda: find_showing(dlg, atspi, "report_*.pdf", atspi.Role.PUSH_BUTTON))
         left_click(dlg, ex_btn)
         wait("2 items match (report_*.pdf)", lambda: find_showing(dlg, atspi, "2 items match", atspi.Role.LABEL) is not None)
         assert_same_size("report_*.pdf example")
+
+        left_click(dlg, ex_btn)
+        wait(
+            "Pattern cleared on second example click",
+            lambda: atspi.Text.get_text(entry, 0, -1) == "",
+        )
+        wait(
+            "Initial prompt restored after clearing example",
+            lambda: find_showing(dlg, atspi, "Type a pattern or pick a filter", atspi.Role.LABEL) is not None,
+        )
+        assert_same_size("report_*.pdf example cleared on second click")
+
+        left_click(dlg, ex_btn)
+        wait("2 items match (report_*.pdf re-selected)", lambda: find_showing(dlg, atspi, "2 items match", atspi.Role.LABEL) is not None)
+        assert_same_size("report_*.pdf example re-selected")
 
         regex_chk = wait("Use regular expression", lambda: find_showing(dlg, atspi, "Use regular expression", atspi.Role.CHECK_BOX))
         left_click(dlg, regex_chk)

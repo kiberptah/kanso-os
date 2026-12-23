@@ -190,7 +190,7 @@
 #     expression, Add to current selection).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.93
+pkgrel=1.94
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -335,7 +335,7 @@ sha256sums=(
   'f7d4ec63a8c2974955bf0440a0af5880a9433aa9d78293adc1a84e6eba2d8d47'
   'cff42353d154309f24e4856b3a186f2096d999080213a97e56a36cf797191424'
   '07da2481495bcbc67586348cdf768f36d81a1e17404dab7752ebd08fdc7ac28a'
-  'd8f9fefbfac3c20bdc1b16f5647aad5a9d9d8ad938b25355a847a102ae0116c0'
+  '0a92912f9c2510ef412223141e633cb59f756f0c9199f4ac92f4d1f0b33e1c27'
 )
 
 prepare() {
