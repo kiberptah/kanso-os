@@ -394,6 +394,14 @@ The panel stacks one row per playing or paused MPRIS player and scrolls
 after three rows. Each row shows the track, artist, player, a playback-state
 wave and a round play/pause button that controls only that player. Browser
 tabs can appear separately only when the browser exposes separate players.
+For a single Firefox player with one identifiable active stream, the panel
+uses the tab title from the audio server if Firefox reports a different
+video. It omits the unrelated artist. When a paused Firefox controller
+matches an idle stream and another named tab keeps playing, the helper
+releases the paused controller with MPRIS Stop. It pauses the new target
+only after its title matches the running tab. If Firefox cannot switch or
+the widget's Play command produces no audio, it directs the user to the tab.
+Telegram Desktop sessions show the app name without the account suffix.
 Rows from the same app share volume. Each slider displays the highest volume of the matching
 writable PulseAudio playback streams and sets them to the chosen percentage,
 preserving channel balance. It is disabled without a match. Every system

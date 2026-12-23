@@ -50,7 +50,7 @@
      return;
 --- /dev/null
 +++ b/src/gui/barmedia.c
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,584 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Kanso Now Playing. One session-bus subscription serves all tray mirrors.
 + */
@@ -75,6 +75,8 @@
 +typedef struct {
 +  GDBusProxy *proxy;
 +  gboolean playing;
++  gchar *stream_title;
++  gboolean stale;
 +  GtkWidget *box, *title, *subtitle, *wave, *transport;
 +} Player;
 +
@@ -104,7 +106,7 @@
 +
 +static gboolean is_playing ( Player *player )
 +{
-+  return player ? player->playing : any_playing;
++  return player ? player->playing || player->stale : any_playing;
 +}
 +
 +static gboolean animate ( GtkWidget *widget, GdkFrameClock *clock, gpointer data )
@@ -185,6 +187,18 @@
 +      any_playing ? "Now Playing, playing" : "Now Playing, paused");
 +}
 +
++static gboolean one_firefox_player ( void )
++{
++  GHashTableIter iter;
++  gpointer name;
++  gint count = 0;
++  g_hash_table_iter_init(&iter, players);
++  while(g_hash_table_iter_next(&iter, &name, NULL))
++    if(g_str_has_prefix(name, PREFIX "firefox.") || !strcmp(name, PREFIX "firefox"))
++      count++;
++  return count == 1;
++}
++
 +static void refresh_row ( Player *player )
 +{
 +  g_autoptr(GVariant) meta = g_dbus_proxy_get_cached_property(player->proxy, "Metadata");
@@ -199,7 +213,12 @@
 +  }
 +  const gchar *id = g_dbus_proxy_get_name(player->proxy)+strlen(PREFIX);
 +  g_autofree gchar *app = g_strndup(id, strcspn(id, "."));
-+  if(!g_ascii_strcasecmp(app, "org") || !g_ascii_strcasecmp(app, "com"))
++  if(g_str_has_prefix(id, "org.telegram.desktop.") || !strcmp(id, "org.telegram.desktop"))
++  {
++    g_free(app);
++    app = g_strdup("Telegram");
++  }
++  else if(!g_ascii_strcasecmp(app, "org") || !g_ascii_strcasecmp(app, "com"))
 +  {
 +    /* Reverse-DNS service names end with the app, not the vendor. */
 +    const gchar *suffix = strrchr(id, '.');
@@ -213,19 +232,38 @@
 +    app[0] = g_ascii_toupper(app[0]);
 +  if(!player->box)
 +    add_row(player, app);
++  player->stale = player->stream_title && one_firefox_player() &&
++      g_strcmp0(name, player->stream_title);
++  if(player->stale)
++  {
++    name = player->stream_title;
++    artist = NULL;
++  }
 +  g_autofree gchar *detail = artist && *artist ?
 +      g_strdup_printf("%s · %s", artist, app) : g_strdup(app);
 +  gtk_label_set_text(GTK_LABEL(player->title), name && *name ? name : "Now Playing");
 +  gtk_label_set_text(GTK_LABEL(player->subtitle), detail);
++  gtk_widget_set_tooltip_text(player->title, name);
 +  gtk_widget_queue_draw(player->wave);
 +  GtkWidget *button = player->transport;
 +  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(button))),
-+      player->playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
++      is_playing(player) ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON);
-+  g_autofree gchar *action = g_strdup_printf("%s %s", player->playing ? "Pause" : "Play",
++  g_autofree gchar *action = g_strdup_printf("%s %s", is_playing(player) ? "Pause" : "Play",
 +      name && *name ? name : app);
 +  gtk_widget_set_tooltip_text(button, action);
 +  atk_object_set_name(gtk_widget_get_accessible(button), action);
++}
++
++static void stream_title_changed ( gpointer data, const gchar *title )
++{
++  Player *player = data;
++  if(!g_strcmp0(player->stream_title, title))
++    return;
++  g_free(player->stream_title);
++  player->stream_title = g_strdup(title);
++  if(player->box)
++    refresh_row(player);
 +}
 +
 +static gint compare_players ( gconstpointer a, gconstpointer b )
@@ -296,6 +334,7 @@
 +    if(!player->playing && g_strcmp0(state, "Paused"))
 +    {
 +      g_clear_pointer(&player->box, gtk_widget_destroy);
++      g_clear_pointer(&player->stream_title, g_free);
 +      continue;
 +    }
 +    any_playing |= player->playing;
@@ -395,6 +434,7 @@
 +  if(!player)
 +    return;
 +  g_clear_pointer(&player->box, gtk_widget_destroy);
++  g_free(player->stream_title);
 +  g_object_unref(player->proxy);
 +  g_free(player);
 +}
@@ -500,20 +540,29 @@
 +  update_item(item);
 +}
 +
-+static void toggle_playback ( GtkButton *button, GDBusProxy *proxy )
++static void toggle_playback ( GtkButton *button, Player *player )
 +{
++  GDBusProxy *proxy = player->proxy;
++  const gchar *id = g_dbus_proxy_get_name(proxy) + strlen(PREFIX);
++  if(player->stale || (!player->playing && g_str_has_prefix(id, "firefox.") && one_firefox_player()))
++  {
++    gchar *args[] = { "python3", "/usr/lib/kanso/media-keys.py",
++        player->stale ? "firefox-pause" : "firefox-play", (gchar *)id, NULL };
++    if(g_spawn_async(NULL, args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL))
++      return;
++  }
 +  g_dbus_proxy_call(proxy, "PlayPause", NULL, G_DBUS_CALL_FLAGS_NONE,
 +      3000, NULL, NULL, NULL);
 +}
 +
-+static GtkWidget *play_button ( GDBusProxy *proxy )
++static GtkWidget *play_button ( Player *player )
 +{
 +  GtkWidget *button = gtk_button_new();
 +  gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name("media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON));
 +  gtk_button_set_always_show_image(GTK_BUTTON(button), TRUE);
 +  gtk_widget_set_name(button, "playing_toggle");
-+  g_signal_connect(button, "clicked", G_CALLBACK(toggle_playback), proxy);
++  g_signal_connect(button, "clicked", G_CALLBACK(toggle_playback), player);
 +  return button;
 +}
 +
@@ -537,14 +586,16 @@
 +  player->wave = new_wave(player);
 +  player->title = label_new("playing_title");
 +  player->subtitle = label_new("playing_source");
-+  player->transport = play_button(player->proxy);
++  player->transport = play_button(player);
 +  gtk_box_pack_start(GTK_BOX(labels), player->title, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(labels), player->subtitle, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), player->wave, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), labels, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), player->transport, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
-+  gtk_box_pack_start(GTK_BOX(box), player_volume_new(app), FALSE, FALSE, 0);
++  GtkWidget *volume = player_volume_new(app,
++      !g_ascii_strcasecmp(app, "Firefox") ? stream_title_changed : NULL, player);
++  gtk_box_pack_start(GTK_BOX(box), volume, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(list), box, FALSE, FALSE, 0);
 +  gtk_widget_show_all(box);
 +  css_widget_cascade(box, NULL);
@@ -694,7 +745,7 @@
      GdkEvent *event, gint x, gint y );
 --- /dev/null
 +++ b/src/gui/playervolume.c
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,308 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Share one Pulse subscription across rows. Never target a sink.
 + * Keep Pulse callbacks on the GTK main context while the panel is mapped.
@@ -711,12 +762,36 @@
 +typedef struct {
 +  gchar *player;
 +  GtkWidget *slider, *percent;
-+  GHashTable *inputs;
++  GHashTable *inputs, *titles;
++  PlayerTitleChanged title_changed;
++  gpointer title_data;
 +  gboolean updating;
 +  guint settle;
 +} Volume;
 +
 +static GList *volumes;
++
++/* A Firefox audio stream follows the tab title even when the MPRIS
++ * metadata still belongs to a previously selected video. */
++static void update_title ( Volume *v )
++{
++  if(!v->title_changed)
++    return;
++  GHashTableIter iter;
++  gpointer value;
++  const gchar *title = NULL;
++  g_hash_table_iter_init(&iter, v->titles);
++  while(g_hash_table_iter_next(&iter, NULL, &value))
++  {
++    if(title && g_strcmp0(title, value))
++    {
++      title = NULL;
++      break;
++    }
++    title = value;
++  }
++  v->title_changed(v->title_data, title);
++}
 +
 +static void render ( Volume *v )
 +{
@@ -744,6 +819,9 @@
 +    return FALSE;
 +  if(!g_ascii_strcasecmp(name, player))
 +    return TRUE;
++  if(!g_ascii_strcasecmp(player, "telegram"))
++    return !g_ascii_strcasecmp(name, "Telegram Desktop") ||
++        !g_ascii_strcasecmp(name, "telegram-desktop") || !g_ascii_strcasecmp(name, "org.telegram.desktop");
 +  /* Chromium's MPRIS service uses chromium.instance... for branded builds. */
 +  return !g_ascii_strcasecmp(player, "chromium") &&
 +      (!g_ascii_strcasecmp(name, "chrome") || !g_ascii_strcasecmp(name, "Google Chrome"));
@@ -760,8 +838,24 @@
 +  for(GList *it=volumes; it; it=it->next)
 +  {
 +    Volume *v = it->data;
-+    if(info->has_volume && info->volume_writable &&
-+        (matches(v->player, name) || matches(v->player, binary)))
++    gboolean match = matches(v->player, name) || matches(v->player, binary);
++    if(v->title_changed)
++    {
++      const gchar *title = pa_proplist_gets(info->proplist, PA_PROP_MEDIA_NAME);
++      if(match && !info->corked && !info->mute && pa_cvolume_max(&info->volume) &&
++          title && *title && g_ascii_strcasecmp(title, "AudioStream") &&
++          g_ascii_strcasecmp(title, "Firefox") && title[0] != '/')
++      {
++        gchar *clean = g_strdup(title);
++        if(g_str_has_suffix(clean, " - YouTube"))
++          clean[strlen(clean) - strlen(" - YouTube")] = 0;
++        g_hash_table_replace(v->titles, key, clean);
++      }
++      else
++        g_hash_table_remove(v->titles, key);
++      update_title(v);
++    }
++    if(match && info->has_volume && info->volume_writable)
 +      g_hash_table_replace(v->inputs, key, g_memdup2(&info->volume, sizeof(info->volume)));
 +    else if(!g_hash_table_remove(v->inputs, key))
 +      continue;
@@ -786,6 +880,8 @@
 +    for(GList *it=volumes; it; it=it->next)
 +    {
 +      Volume *v = it->data;
++      if(v->titles && g_hash_table_remove(v->titles, GUINT_TO_POINTER(idx)))
++        update_title(v);
 +      if(g_hash_table_remove(v->inputs, GUINT_TO_POINTER(idx)))
 +        render(v);
 +    }
@@ -800,6 +896,11 @@
 +  {
 +    Volume *v = it->data;
 +    g_clear_handle_id(&v->settle, g_source_remove);
++    if(v->titles)
++    {
++      g_hash_table_remove_all(v->titles);
++      update_title(v);
++    }
 +    g_hash_table_remove_all(v->inputs);
 +    render(v);
 +  }
@@ -872,6 +973,7 @@
 +{
 +  volumes = g_list_remove(volumes, v);
 +  g_clear_handle_id(&v->settle, g_source_remove);
++  g_clear_pointer(&v->titles, g_hash_table_unref);
 +  g_hash_table_unref(v->inputs);
 +  g_free(v->player);
 +  g_free(v);
@@ -918,11 +1020,17 @@
 +  return TRUE;
 +}
 +
-+GtkWidget *player_volume_new ( const gchar *name )
++GtkWidget *player_volume_new ( const gchar *name, PlayerTitleChanged changed, gpointer data )
 +{
 +  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 +  Volume *v = g_new0(Volume, 1);
 +  v->player = g_strdup(name);
++  if(changed)
++  {
++    v->title_changed = changed;
++    v->title_data = data;
++    v->titles = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
++  }
 +  v->inputs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 +  volumes = g_list_prepend(volumes, v);
 +  v->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
@@ -948,13 +1056,14 @@
 +}
 --- /dev/null
 +++ b/src/gui/playervolume.h
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,7 @@
 +/* SPDX-License-Identifier: GPL-3.0-only */
 +#pragma once
 +#include <gtk/gtk.h>
 +
 +void player_volume_bind ( GtkWidget *panel );
-+GtkWidget *player_volume_new ( const gchar *name );
++typedef void (*PlayerTitleChanged) ( gpointer data, const gchar *title );
++GtkWidget *player_volume_new ( const gchar *name, PlayerTitleChanged changed, gpointer data );
 --- a/src/gui/tray.c
 +++ b/src/gui/tray.c
 @@ -5,6 +5,7 @@

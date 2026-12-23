@@ -160,7 +160,13 @@ if [[ -f $file.slow ]]; then sleep .08; fi
 case "$3" in
     pause) echo Paused > "$file";;
     play) echo Playing > "$file";;
-    stop) echo Stopped > "$file";;
+    stop)
+        if [[ -f $file.title ]]; then
+            echo Current > "$file.title"
+            echo Playing > "$file"
+        else
+            echo Stopped > "$file"
+        fi;;
 esac
 """)
         return folder
@@ -228,6 +234,57 @@ echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
         self.assertEqual(self._calls(), [f"playerctl:-p {p} pause"
                                          for p in ("reject", "stuck", "ignored", "ok")])
         self.assertEqual((self.runtime / "kanso-media-last-player").read_text(), "ok\n")
+
+    def test_telegram_then_stale_firefox_controller(self):
+        firefox = "firefox.instance_1"
+        telegram = "org.telegram.desktop._123"
+        folder = self._players(**{firefox: "Playing", telegram: "Playing"})
+        (folder / f"{firefox}.title").write_text("Old")
+        last = self.runtime / "kanso-media-last-player"
+        last.write_text(telegram)
+        _write_exe(self.bin_dir / "pactl", """#!/usr/bin/env bash
+if grep -q Current "$PLAYERS/firefox.instance_1.title" && grep -q Paused "$PLAYERS/firefox.instance_1"; then
+    echo '[]'
+else
+    echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
+            "properties":{"application.name":"Firefox","media.name":"Current - YouTube"}},
+           {"corked":true,"properties":{"application.name":"Firefox","media.name":"Old - YouTube"}},
+           {"corked":false,"mute":false,"volume":{"mono":{"value":42}},
+            "properties":{"application.name":"Telegram Desktop"}}]'
+fi
+""")
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [f"playerctl:-p {telegram} pause"])
+        self._run("play-pause")
+        self.assertEqual(self._calls()[1:], [
+            f"playerctl:-p {firefox} pause", f"playerctl:-p {firefox} stop",
+            f"playerctl:-p {firefox} pause",
+        ])
+        self.assertEqual((folder / firefox).read_text().strip(), "Paused")
+        self.assertEqual((folder / telegram).read_text().strip(), "Paused")
+        self.assertEqual(last.read_text().strip(), firefox)
+
+    def test_closed_tab_never_stops_or_resumes_a_different_source(self):
+        directory = self._players(firefox="Paused", telegram="Paused")
+        (directory / "firefox.title").write_text("Old")
+        _write_exe(self.bin_dir / "pactl", """#!/usr/bin/env bash
+echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
+        "properties":{"application.name":"Firefox","media.name":"Current - YouTube"}}]'
+""")
+        self._run("play-pause")
+        self.assertEqual(self._calls()[0], "playerctl:-p firefox pause")
+        self.assertEqual(len(self._calls()), 2)
+        self.assertIn("Firefox did not pause", self._calls()[1])
+        self.assertFalse((self.runtime / "kanso-media-last-player").exists())
+
+    def test_firefox_row_warns_on_silent_play_and_stays_on_target(self):
+        self._players(firefox="Paused", telegram="Playing")
+        _write_exe(self.bin_dir / "pactl", "#!/usr/bin/env bash\necho '[]'\n")
+        subprocess.run(["python3", HELPER.parents[1] / "lib/kanso/media-keys.py",
+                        "firefox-play", "firefox"], env=self.env, check=True, timeout=4)
+        self.assertEqual(self._calls()[0], "playerctl:-p firefox play")
+        self.assertEqual(len(self._calls()), 2)
+        self.assertIn("No audio from Firefox", self._calls()[1])
 
     def test_failed_pause_never_plays_or_changes_history(self):
         directory = self._players(broken="Playing", idle="Paused")
