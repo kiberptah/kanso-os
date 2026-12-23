@@ -352,15 +352,8 @@ fn run_ipc_with_autostart(
     req: IpcRequest,
 ) -> ExitCode {
     let sock = paths.socket_path();
-    if let Ok(resp) = send_request(&sock, &req) {
-        if resp.ok {
-            return ExitCode::SUCCESS;
-        }
-        eprintln!(
-            "[FAIL] daemon error: {}",
-            resp.message.unwrap_or_else(|| "unknown error".to_string())
-        );
-        return ExitCode::FAILURE;
+    if let Ok(stream) = UnixStream::connect(&sock) {
+        return send_once(stream, &req);
     }
 
     // Daemon is not running yet -> spawn it detached, then forward the IPC command.
@@ -374,15 +367,8 @@ fn run_ipc_with_autostart(
     let deadline = Instant::now() + Duration::from_millis(2000);
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
-        if let Ok(resp) = send_request(&sock, &req) {
-            if resp.ok {
-                return ExitCode::SUCCESS;
-            }
-            eprintln!(
-                "[FAIL] daemon error: {}",
-                resp.message.unwrap_or_else(|| "unknown error".to_string())
-            );
-            return ExitCode::FAILURE;
+        if let Ok(stream) = UnixStream::connect(&sock) {
+            return send_once(stream, &req);
         }
     }
 
@@ -390,6 +376,20 @@ fn run_ipc_with_autostart(
         "[FAIL] timed out waiting for kanso-launcher daemon at {}",
         sock.display()
     );
+    ExitCode::FAILURE
+}
+
+// Once connected the daemon may already have acted, even if its reply is lost.
+// Replaying a toggle would immediately close the newly opened launcher.
+fn send_once(stream: UnixStream, req: &IpcRequest) -> ExitCode {
+    match send_connected(stream, req) {
+        Ok(resp) if resp.ok => return ExitCode::SUCCESS,
+        Ok(resp) => eprintln!(
+            "[FAIL] daemon error: {}",
+            resp.message.as_deref().unwrap_or("unknown error")
+        ),
+        Err(err) => eprintln!("[FAIL] launcher reply failed: {err}"),
+    }
     ExitCode::FAILURE
 }
 
@@ -610,6 +610,44 @@ fn run_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_toggle_reply_is_not_replayed() {
+        use std::io::{BufRead, BufReader};
+        let home = tempfile::tempdir().unwrap();
+        let paths = KansoLauncherPaths::new(Some(home.path().to_owned()));
+        let socket = paths.socket_path();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let accept = listener.try_clone().unwrap();
+        let worker = thread::spawn(move || {
+            let mut reader = BufReader::new(accept.accept().unwrap().0);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(matches!(
+                serde_json::from_str(&line).unwrap(),
+                IpcRequest::Toggle { .. }
+            ));
+        });
+        assert_eq!(
+            run_ipc_with_autostart(
+                &paths,
+                None,
+                IpcRequest::Toggle {
+                    output: None,
+                    category: None,
+                    mode: None
+                }
+            ),
+            ExitCode::FAILURE
+        );
+        worker.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 
     #[test]
     fn launch_fallback_requires_definite_non_delivery() {

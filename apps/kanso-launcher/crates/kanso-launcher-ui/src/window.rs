@@ -564,8 +564,9 @@ impl LauncherDaemon {
             let mut state = daemon.borrow_mut();
             state.sync_grouping_buttons();
             state.sync_grid_toggle_button();
-            state.populate_app_list(initial_grouping);
+            state.icon_cache.defer_startup_icons();
             state.rebuild_pinned_board();
+            state.populate_app_list(initial_grouping);
             state.load_search_sources();
             // Pre-show child widgets and measure preferred layout once at startup so
             // even the very first `show()` skips recursive `show_all()`, CSS matching,
@@ -574,6 +575,19 @@ impl LauncherDaemon {
             let _ = state.frame.preferred_size();
         }
 
+        // Let input, IPC and frame callbacks run between individual icon decodes.
+        let weak = Rc::downgrade(&daemon);
+        glib::idle_add_local(move || {
+            let Some(daemon) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if let Ok(mut state) = daemon.try_borrow_mut() {
+                if !state.icon_cache.load_next_icon() {
+                    return glib::ControlFlow::Break;
+                }
+            }
+            glib::ControlFlow::Continue
+        });
         daemon
     }
 

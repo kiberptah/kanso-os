@@ -18,14 +18,45 @@ use std::path::Path;
 /// larger crisp icon) never re-read or re-rasterize icons from disk unless the
 /// active icon theme or base icon size changes.
 pub struct IconCache {
+    startup: Option<std::collections::VecDeque<PendingIcon>>,
     base_icon_size_px: i32,
     entries: HashMap<(String, i32), Option<Pixbuf>>,
     fallbacks: HashMap<i32, Option<Pixbuf>>,
 }
 
+struct PendingIcon {
+    image: gtk::glib::WeakRef<Image>,
+    spec: Option<String>,
+    size: i32,
+}
+
 impl IconCache {
+    pub fn defer_startup_icons(&mut self) {
+        self.startup = Some(Default::default());
+    }
+
+    pub fn load_next_icon(&mut self) -> bool {
+        let Some(queue) = self.startup.as_mut() else {
+            return false;
+        };
+        while let Some(job) = queue.pop_front() {
+            if let Some(image) = job.image.upgrade() {
+                self.fill_image(
+                    &image,
+                    job.spec.as_deref(),
+                    IconTheme::default().as_ref(),
+                    job.size,
+                );
+                return true;
+            }
+        }
+        self.startup = None;
+        false
+    }
+
     pub fn new(base_icon_size_px: i32) -> Self {
         Self {
+            startup: None,
             base_icon_size_px,
             entries: HashMap::new(),
             fallbacks: HashMap::new(),
@@ -67,18 +98,37 @@ impl IconCache {
                 image.set_pixel_size(size);
                 return image;
             }
-            let key = (spec.to_string(), size);
-            if let Some(cached) = self.entries.get(&key) {
-                if let Some(pb) = cached {
-                    return Image::from_pixbuf(Some(pb));
-                }
-            } else {
-                let loaded = resolve_app_pixbuf(spec, theme, size);
-                let result = loaded.as_ref().map(|pb| Image::from_pixbuf(Some(pb)));
-                self.entries.insert(key, loaded);
-                if let Some(img) = result {
-                    return img;
-                }
+        }
+        let image = Image::new();
+        if let Some(queue) = self.startup.as_mut() {
+            // Keep row and tile geometry stable until the idle loader reaches us.
+            image.set_size_request(size, size);
+            queue.push_back(PendingIcon {
+                image: image.downgrade(),
+                spec: icon_spec.map(str::to_owned),
+                size,
+            });
+        } else {
+            self.fill_image(&image, icon_spec, theme, size);
+        }
+        image
+    }
+
+    fn fill_image(
+        &mut self,
+        image: &Image,
+        icon_spec: Option<&str>,
+        theme: Option<&IconTheme>,
+        size: i32,
+    ) {
+        if let Some(spec) = icon_spec.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(pb) = self
+                .entries
+                .entry((spec.to_owned(), size))
+                .or_insert_with(|| resolve_app_pixbuf(spec, theme, size))
+            {
+                image.set_from_pixbuf(Some(pb));
+                return;
             }
         }
 
@@ -95,12 +145,12 @@ impl IconCache {
         });
 
         if let Some(pb) = fallback_pb {
-            return Image::from_pixbuf(Some(pb));
+            image.set_from_pixbuf(Some(pb));
+            return;
         }
 
-        let fallback = Image::from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
-        fallback.set_pixel_size(size);
-        fallback
+        image.set_from_icon_name(Some("application-x-executable"), gtk::IconSize::Dnd);
+        image.set_pixel_size(size);
     }
 }
 
@@ -451,4 +501,31 @@ fn resolve_app_pixbuf(spec: &str, theme: Option<&IconTheme>, size: i32) -> Optio
             .ok()
             .flatten()
     })
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn startup_icons_yield_and_skip_discarded_rows() {
+    kanso_ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let mut cache = IconCache::new(24);
+    cache.defer_startup_icons();
+    drop(cache.image_for(Some("discarded"), None));
+    let first = cache.image_for(Some("application-x-executable"), None);
+    let second = cache.image_for(Some("application-x-executable"), None);
+    assert_eq!(first.width_request(), 24);
+    assert!(first.pixbuf().is_none());
+    assert!(cache.load_next_icon());
+    assert!(first.pixbuf().is_some());
+    assert!(second.pixbuf().is_none());
+    assert!(cache.load_next_icon());
+    assert_eq!(first.pixbuf(), second.pixbuf());
+    assert!(!cache.load_next_icon());
+    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(
+        cache
+            .image_for(Some("application-x-executable"), None)
+            .pixbuf(),
+        first.pixbuf()
+    );
 }
