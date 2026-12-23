@@ -1,0 +1,744 @@
+diff --git a/src/render-recovery.hpp b/src/render-recovery.hpp
+new file mode 100644
+index 00000000..408ffe42
+--- /dev/null
++++ b/src/render-recovery.hpp
+@@ -0,0 +1,49 @@
++#pragma once
++
++namespace wf
++{
++// The output and its nested passes must succeed together. Keep this state
++// private to the renderer, without changing the installed render_pass_t ABI.
++struct render_guard_t
++{
++    static thread_local render_guard_t *current;
++    render_guard_t *parent = current;
++    bool failed = false;
++    bool pressure = false;
++    bool bypass_blur;
++
++    explicit render_guard_t(bool bypass = false) :
++        bypass_blur(bypass || (parent && parent->bypass_blur))
++    {
++        current = this;
++    }
++
++    render_guard_t(const render_guard_t&) = delete;
++    render_guard_t& operator =(const render_guard_t&) = delete;
++
++    ~render_guard_t()
++    {
++        current = parent;
++        if (parent)
++        {
++            parent->failed |= failed;
++            parent->pressure |= pressure;
++        }
++    }
++
++    static bool aborted()
++    {
++        return current && current->failed;
++    }
++
++    static void fail()
++    {
++        if (current)
++        {
++            current->failed = true;
++        }
++    }
++
++    static bool skip_blur();
++};
++}
+diff --git a/src/render.cpp b/src/render.cpp
+index 78697fd8..3b55100f 100644
+--- a/src/render.cpp
++++ b/src/render.cpp
+@@ -1,4 +1,5 @@
+ #include <wayfire/render.hpp>
++#include "render-recovery.hpp"
+ #include "core/core-impl.hpp"
+ #include "wayfire/dassert.hpp"
+ #include "wayfire/nonstd/reverse.hpp"
+@@ -15,6 +16,13 @@
+ constexpr float SDR_REFERENCE_WHITE_NITS = 203.0f;
+ constexpr float PQ_MAX_NITS = 10000.0f;
+
++thread_local wf::render_guard_t *wf::render_guard_t::current = nullptr;
++
++bool wf::render_guard_t::skip_blur()
++{
++    return current && (current->bypass_blur || current->pressure || current->failed);
++}
++
+ wf::explicit_sync_point_t::explicit_sync_point_t(
+     wlr_drm_syncobj_timeline *timeline, uint64_t point) :
+     timeline(timeline ? wlr_drm_syncobj_timeline_ref(timeline) : nullptr), point(point)
+@@ -236,12 +244,12 @@ wlr_texture*wf::texture_t::get_wlr_texture() const
+
+ int32_t wf::texture_t::get_width() const
+ {
+-    return texture->width;
++    return texture ? texture->width : 0;
+ }
+
+ int32_t wf::texture_t::get_height() const
+ {
+-    return texture->height;
++    return texture ? texture->height : 0;
+ }
+
+ wf::render_buffer_t::render_buffer_t(wlr_buffer *buffer, wf::dimensions_t size)
+@@ -455,13 +463,22 @@ wf::buffer_reallocation_result_t wf::auxilliary_buffer_t::allocate(wf::dimension
+     {
+         // On some systems, we may not be able to allocate very big buffers, so try to allocate a smaller
+         // size instead.
+-        size = sanitize_buffer_size(size, FALLBACK_MAX_BUFFER_SIZE);
+-        buffer.buffer = wlr_allocator_create_buffer(wf::get_core_impl().allocator, size.width,
+-            size.height, format);
++        const auto smaller = sanitize_buffer_size(size, FALLBACK_MAX_BUFFER_SIZE);
++        if (smaller != size)
++        {
++            size = smaller;
++            buffer.buffer = wlr_allocator_create_buffer(wf::get_core_impl().allocator, size.width,
++                size.height, format);
++        }
+     }
+
+     if (!buffer.buffer)
+     {
++        if (render_guard_t::current)
++        {
++            render_guard_t::current->pressure = true;
++        }
++
+         LOGE("Failed to allocate auxilliary buffer! Size ", size, " format ", format->format);
+         return buffer_reallocation_result_t::FAILED;
+     }
+@@ -508,6 +525,10 @@ wlr_texture*wf::auxilliary_buffer_t::get_texture()
+     if (!texture)
+     {
+         texture = wlr_texture_from_buffer(wf::get_core().renderer, buffer.get_buffer());
++        if (!texture)
++        {
++            render_guard_t::fail();
++        }
+     }
+
+     return texture;
+@@ -526,6 +547,7 @@ void wf::render_buffer_t::do_blit(wlr_texture *src_wlr_tex, wf::geometry_t src_b
+
+     if (!target_buffer)
+     {
++        render_guard_t::fail();
+         LOGE("Cannot copy to unallocated render buffer!");
+         return;
+     }
+@@ -533,6 +555,7 @@ void wf::render_buffer_t::do_blit(wlr_texture *src_wlr_tex, wf::geometry_t src_b
+     wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(renderer, target_buffer, NULL);
+     if (!pass)
+     {
++        render_guard_t::fail();
+         LOGE("Failed to start wlr render pass for render buffer copy!");
+         return;
+     }
+@@ -554,6 +577,7 @@ void wf::render_buffer_t::do_blit(wlr_texture *src_wlr_tex, wf::geometry_t src_b
+     wlr_render_pass_add_texture(pass, &opts);
+     if (!wlr_render_pass_submit(pass))
+     {
++        render_guard_t::fail();
+         LOGE("Blit to render buffer failed!");
+     }
+ }
+@@ -566,6 +590,7 @@ void wf::render_buffer_t::blit(wf::auxilliary_buffer_t& source, wf::geometry_t s
+         do_blit(src_wlr_tex, src_box, dst_box, filter_mode);
+     } else
+     {
++        render_guard_t::fail();
+         LOGE("Failed to get source texture for auxilliary_buffer_t copy!");
+     }
+ }
+@@ -573,12 +598,19 @@ void wf::render_buffer_t::blit(wf::auxilliary_buffer_t& source, wf::geometry_t s
+ void wf::render_buffer_t::blit(const wf::render_buffer_t& source, wf::geometry_t src_box,
+     wf::geometry_t dst_box, wlr_scale_filter_mode filter_mode) const
+ {
++    if (!source.get_buffer())
++    {
++        render_guard_t::fail();
++        return;
++    }
++
+     if (wlr_texture *src_wlr_tex = wlr_texture_from_buffer(wf::get_core().renderer, source.get_buffer()))
+     {
+         do_blit(src_wlr_tex, src_box, dst_box, filter_mode);
+         wlr_texture_destroy(src_wlr_tex);
+     } else
+     {
++        render_guard_t::fail();
+         LOGE("Failed to create texture from source render_buffer_t for copy!");
+     }
+ }
+@@ -801,9 +833,26 @@ wf::render_pass_t::render_pass_t(const render_pass_params_t& p)
+
+ wf::regionf_t wf::render_pass_t::run(const wf::render_pass_params_t& params)
+ {
++    if (render_guard_t::aborted())
++    {
++        return {};
++    }
++
++    render_guard_t guard;
++    if (!params.target.get_buffer())
++    {
++        guard.failed = true;
++        return {};
++    }
++
+     wf::render_pass_t pass{params};
+     auto damage = pass.run_partial();
+-    pass.submit();
++    if (!pass.submit() || guard.failed)
++    {
++        guard.failed = true;
++        return {};
++    }
++
+     return damage;
+ }
+
+@@ -890,13 +939,22 @@ void wf::render_pass_t::clear(const wf::regionf_t& region, const wf::color_t& co
+         .a = static_cast<float>(color.a),
+     };
+
+-    wlr_render_pass_add_rect(_get_pass(), &opts);
++    if (auto *pass = _get_pass())
++    {
++        wlr_render_pass_add_rect(pass, &opts);
++    }
+ }
+
+ void wf::render_pass_t::add_texture(const std::shared_ptr<wf::texture_t>& texture,
+     const wf::render_target_t& adjusted_target, const wf::geometry_t& geometry,
+     const wf::regionf_t& damage, float alpha)
+ {
++    // Optional snapshots can be unavailable if their allocation failed.
++    if (render_guard_t::aborted() || !texture || !texture->get_wlr_texture())
++    {
++        return;
++    }
++
+     if (wlr_renderer_is_gles2(this->get_wlr_renderer()))
+     {
+         // This is a hack to make sure that plugins can do whatever they want and we render on the correct
+@@ -949,12 +1007,20 @@ void wf::render_pass_t::add_texture(const std::shared_ptr<wf::texture_t>& textur
+         opts.luminance_multiplier = &luminance_multiplier;
+     }
+
+-    wlr_render_pass_add_texture(get_wlr_pass(), &opts);
++    if (auto *pass = get_wlr_pass())
++    {
++        wlr_render_pass_add_texture(pass, &opts);
++    }
+ }
+
+ void wf::render_pass_t::add_rect(const wf::color_t& color, const wf::render_target_t& adjusted_target,
+     const wf::geometry_t& geometry, const wf::regionf_t& damage)
+ {
++    if (render_guard_t::aborted())
++    {
++        return;
++    }
++
+     if (wlr_renderer_is_gles2(this->get_wlr_renderer()))
+     {
+         wf::gles::bind_render_buffer(adjusted_target);
+@@ -968,16 +1034,18 @@ void wf::render_pass_t::add_rect(const wf::color_t& color, const wf::render_targ
+     opts.box  = adjusted_target.framebuffer_texture_dst_box_from_geometry_box(geometry);
+     wf::dassert(opts.box.width >= 0);
+     wf::dassert(opts.box.height >= 0);
+-    wlr_render_pass_add_rect(_get_pass(), &opts);
++    if (auto *pass = _get_pass())
++    {
++        wlr_render_pass_add_rect(pass, &opts);
++    }
+ }
+
+ bool wf::render_pass_t::submit()
+ {
+     if (!this->_pass)
+     {
+-        // No pass currently running.
+-        needs_restart = false;
+-        return true;
++        // A lazy pass with no draws is valid. A failed begin is not.
++        return std::exchange(needs_restart, false);
+     }
+
+     bool status = wlr_render_pass_submit(_pass);
+@@ -1019,6 +1087,11 @@ bool wf::render_pass_t::prepare_gles_subpass()
+
+ bool wf::render_pass_t::prepare_gles_subpass(const wf::render_target_t& target)
+ {
++    if (render_guard_t::aborted())
++    {
++        return false;
++    }
++
+     bool is_gles = wf::gles::run_in_context_if_gles([&]
+     {
+         GL_CALL(glEnable(GL_BLEND));
+@@ -1026,7 +1099,7 @@ bool wf::render_pass_t::prepare_gles_subpass(const wf::render_target_t& target)
+         wf::gles::bind_render_buffer(target);
+     });
+
+-    return is_gles;
++    return is_gles && !render_guard_t::aborted();
+ }
+
+ void wf::render_pass_t::finish_gles_subpass()
+@@ -1066,9 +1139,8 @@ wlr_render_pass*wf::render_pass_t::_get_pass()
+         return this->_pass;
+     }
+
+-    if (!this->needs_restart)
++    if (!this->needs_restart || render_guard_t::aborted())
+     {
+-        LOGE("Cannot get wlr_render_pass before starting the render pass!");
+         return nullptr;
+     }
+
+@@ -1076,6 +1148,12 @@ wlr_render_pass*wf::render_pass_t::_get_pass()
+         params.renderer ?: wf::get_core().renderer,
+         params.target.get_buffer(),
+         & params.pass_opts);
++    if (!_pass)
++    {
++        // Do not retry once per rectangle. submit() will reject this pass.
++        needs_restart = false;
++        render_guard_t::fail();
++    }
+
+     return _pass;
+ }
+diff --git a/src/core/opengl.cpp b/src/core/opengl.cpp
+index 640b5ff0..89c03a1f 100644
+--- a/src/core/opengl.cpp
++++ b/src/core/opengl.cpp
+@@ -3,6 +3,7 @@
+ #include <wayfire/util/log.hpp>
+ #include <map>
+ #include "opengl-priv.hpp"
++#include "../render-recovery.hpp"
+ #include "wayfire/dassert.hpp"
+ #include "wayfire/geometry.hpp"
+ #include "core-impl.hpp"
+@@ -517,7 +518,14 @@ static std::string framebuffer_status_to_str(GLuint status)
+
+ GLuint wf::gles::ensure_render_buffer_fb_id(const render_buffer_t& buffer)
+ {
+-    return wlr_gles2_renderer_get_buffer_fbo(wf::get_core().renderer, buffer.get_buffer());
++    GLuint fbo = buffer.get_buffer() ?
++        wlr_gles2_renderer_get_buffer_fbo(wf::get_core().renderer, buffer.get_buffer()) : 0;
++    if (!fbo)
++    {
++        render_guard_t::fail();
++    }
++
++    return fbo;
+ }
+
+ void wf::gles::bind_render_buffer(const wf::render_buffer_t& buffer)
+@@ -652,6 +660,13 @@ wf::gles_texture_t::gles_texture_t(const std::shared_ptr<wf::texture_t>& tex) :
+
+ wf::gles_texture_t::gles_texture_t(wlr_texture *texture, std::optional<wlr_fbox> viewport)
+ {
++    if (!texture)
++    {
++        render_guard_t::fail();
++        tex_id = 0;
++        return;
++    }
++
+     wf::dassert(wlr_texture_is_gles2(texture));
+     wlr_gles2_texture_attribs attribs;
+     wlr_gles2_texture_get_attribs(texture, &attribs);
+diff --git a/src/view/view-3d.cpp b/src/view/view-3d.cpp
+index 9920cd73..61c93c9e 100644
+--- a/src/view/view-3d.cpp
++++ b/src/view/view-3d.cpp
+@@ -1,4 +1,5 @@
+ #include "wayfire/debug.hpp"
++#include "../render-recovery.hpp"
+ #include "wayfire/geometry.hpp"
+ #include "wayfire/region.hpp"
+ #include "wayfire/scene-input.hpp"
+@@ -647,6 +648,12 @@ std::shared_ptr<wf::texture_t> transformer_base_node_t::get_updated_contents(con
+         cached_damage |= bbox;
+     }
+
++    if (!inner_content.get_buffer())
++    {
++        render_guard_t::fail();
++        return wf::texture_t::from_aux(inner_content);
++    }
++
+     wf::render_target_t target{inner_content};
+     target.scale    = scale;
+     target.geometry = bbox;
+@@ -657,7 +664,13 @@ std::shared_ptr<wf::texture_t> transformer_base_node_t::get_updated_contents(con
+     params.damage    = cached_damage & bbox;
+     params.background_color = {0.0f, 0.0f, 0.0f, 0.0f};
+     params.flags = RPASS_CLEAR_BACKGROUND;
+-    wf::render_pass_t::run(params);
++    // A nested failure must not turn a partial foreground into a cache hit.
++    if (!params.damage.empty() && wf::render_pass_t::run(params).empty())
++    {
++        cached_damage |= bbox;
++        inner_content.free();
++    }
++
+     cached_damage.clear();
+
+     return wf::texture_t::from_aux(inner_content);
+diff --git a/src/output/render-manager.cpp b/src/output/render-manager.cpp
+index 4d81e780..97443641 100644
+--- a/src/output/render-manager.cpp
++++ b/src/output/render-manager.cpp
+@@ -14,6 +14,7 @@
+ #include "wayfire/output.hpp"
+ #include "wayfire/util.hpp"
+ #include "../main.hpp"
++#include "../render-recovery.hpp"
+ #include "wayfire/workspace-set.hpp" // IWYU pragma: keep
+ #include <algorithm>
+ #include <filesystem>
+@@ -188,6 +189,12 @@ struct swapchain_damage_manager_t
+
+         ~frame_object_t()
+         {
++            // Balance swapchain_acquire on every exit, including aborted frames.
++            if (buffer)
++            {
++                wlr_buffer_unlock(buffer);
++            }
++
+             wlr_output_state_finish(&state);
+         }
+
+@@ -301,7 +308,7 @@ struct swapchain_damage_manager_t
+         return next_frame;
+     }
+
+-    void swap_buffers(std::unique_ptr<frame_object_t> next_frame, const wf::region_t& swap_damage)
++    bool swap_buffers(std::unique_ptr<frame_object_t> next_frame, const wf::region_t& swap_damage)
+     {
+         /* If force frame sync option is set, call glFinish to block until
+          * the GPU finishes rendering. This can work around some driver
+@@ -324,19 +331,19 @@ struct swapchain_damage_manager_t
+                 &next_frame->state, release_sync.timeline, release_sync.point);
+         }
+
+-        wlr_buffer_unlock(next_frame->buffer);
+-
+         if (!wlr_output_test_state(output, &next_frame->state))
+         {
+             LOGE("Output test failed!");
+-            return;
++            return false;
+         }
+
+         if (!wlr_output_commit_state(output, &next_frame->state))
+         {
+             LOGE("Output commit failed!");
+-            return;
++            return false;
+         }
++
++        return true;
+     }
+
+     /**
+@@ -476,6 +483,11 @@ struct postprocessing_manager_t
+         for (auto& buffer : post_buffers)
+         {
+             buffer.allocate({width, height});
++            if (buffer.get_size() != wf::dimensions_t{width, height})
++            {
++                render_guard_t::fail();
++                return;
++            }
+         }
+     }
+
+@@ -1282,6 +1294,11 @@ class wf::render_manager::impl
+         {
+             const auto& default_fb = postprocessing->get_target_framebuffer();
+             GLuint default_fb_id   = gles::ensure_render_buffer_fb_id(default_fb);
++            if (!default_fb_id)
++            {
++                return;
++            }
++
+             depth_buffer_manager->ensure_depth_buffer(default_fb_id,
+                 default_fb.get_size().width, default_fb.get_size().height);
+         }
+@@ -1293,11 +1310,44 @@ class wf::render_manager::impl
+         postprocessing->set_current_buffer(nullptr);
+     }
+
++    // Both timers belong to this output and disconnect on hot-unplug.
++    wf::wl_timer<false> retry_frame, restore_blur;
++    static constexpr int initial_retry_ms = 32;
++    int retry_ms = initial_retry_ms;
++
++    void suspend_blur()
++    {
++        // Repaint even an idle desktop when it is time to probe normal rendering.
++        restore_blur.set_timeout(1000, [this] () { damage_manager->damage_whole(); });
++    }
++
++    void frame_failed()
++    {
++        if (retry_ms == initial_retry_ms)
++        {
++            LOGW("Discarding incomplete frame on ", output->to_string(), ", retrying without blur");
++        }
++
++        delay_manager->skip_frame();
++        suspend_blur();
++        // The damage ring may already have rotated. Invalidate the full buffer
++        // and retry independently of client commits or the next page flip.
++        damage_manager->damage_buffer(damage_manager->get_buffer_extents(), false);
++        retry_frame.set_timeout(retry_ms, [this] () { damage_manager->schedule_repaint(); });
++        retry_ms = std::min(2 * retry_ms, 512);
++    }
++
+     /**
+      * Repaints the whole output, includes all effects and hooks
+      */
+     void paint()
+     {
++        if (retry_frame.is_connected())
++        {
++            delay_manager->skip_frame();
++            return;
++        }
++
+         /* Part 1: frame setup: query damage, etc. */
+         effects->run_effects(OUTPUT_EFFECT_PRE);
+         effects->run_effects(OUTPUT_EFFECT_DAMAGE);
+@@ -1315,18 +1365,27 @@ class wf::render_manager::impl
+         {
+             // Yet another optimization: if we can directly scanout, we should
+             // stop the rest of the repaint cycle.
++            retry_ms = initial_retry_ms;
+             return;
+         }
+
+         auto next_frame = damage_manager->start_frame();
+         if (!next_frame)
+         {
+-            delay_manager->skip_frame();
++            frame_failed();
+             return;
+         }
+
+         /* Part 2: call the renderer, which sets swap_damage and draws the scenegraph */
++        render_guard_t guard(restore_blur.is_connected());
+         update_bound_output(next_frame->buffer);
++        if (guard.failed)
++        {
++            unset_bound_output();
++            frame_failed();
++            return;
++        }
++
+         this->swap_damage = start_output_pass(next_frame);
+
+         /* Part 3: overlay effects */
+@@ -1339,14 +1398,11 @@ class wf::render_manager::impl
+         /* Part 4: we are done with the main scene. Submit the main render pass. */
+         const bool pass_status = current_pass->submit();
+         current_pass.reset();
+-        if (!pass_status)
++        if (!pass_status || guard.failed)
+         {
+-            LOGE("Failed to submit render pass!");
+-            wlr_buffer_unlock(next_frame->buffer);
+             unset_bound_output();
+             swap_damage.clear();
+-            damage_manager->damage_whole();
+-            delay_manager->skip_frame();
++            frame_failed();
+             return;
+         }
+
+@@ -1369,21 +1425,25 @@ class wf::render_manager::impl
+             swap_damage |= damage_manager->get_buffer_extents();
+         }
+
+-        if (!render_sw_cursors(next_frame.get()))
++        /* Part 7: only present a complete frame. */
++        bool presented = !guard.failed && render_sw_cursors(next_frame.get()) &&
++            damage_manager->swap_buffers(std::move(next_frame), swap_damage);
++        unset_bound_output();
++        swap_damage.clear();
++        if (!presented)
+         {
+-            wlr_buffer_unlock(next_frame->buffer);
+-            unset_bound_output();
+-            swap_damage.clear();
+-            damage_manager->damage_whole();
+-            delay_manager->skip_frame();
++            frame_failed();
+             return;
+         }
+
+-        /* Part 7: finalize frame: swap buffers, send frame_done, etc */
+-        damage_manager->swap_buffers(std::move(next_frame), swap_damage);
++        retry_ms = initial_retry_ms;
++        if (guard.pressure && !restore_blur.is_connected())
++        {
++            // An optional buffer was unavailable but its fallback succeeded.
++            suspend_blur();
++            damage_manager->damage_whole();
++        }
+
+-        unset_bound_output();
+-        swap_damage.clear();
+         post_paint();
+     }
+
+diff --git a/src/view/view.cpp b/src/view/view.cpp
+index daa50dbf..600a5505 100644
+--- a/src/view/view.cpp
++++ b/src/view/view.cpp
+@@ -112,7 +112,10 @@ void wf::view_interface_t::take_snapshot(wf::auxilliary_buffer_t& buffer)
+     params.target    = target;
+     params.instances = &instances;
+     params.flags     = RPASS_CLEAR_BACKGROUND;
+-    render_pass_t::run(params);
++    if (!buffer.get_buffer() || render_pass_t::run(params).empty())
++    {
++        buffer.free();
++    }
+ }
+
+ wf::view_interface_t::view_interface_t()
+diff --git a/plugins/grid/wayfire/plugins/crossfade.hpp b/plugins/grid/wayfire/plugins/crossfade.hpp
+index 59541fc1..f9d82dab 100644
+--- a/plugins/grid/wayfire/plugins/crossfade.hpp
++++ b/plugins/grid/wayfire/plugins/crossfade.hpp
+@@ -80,7 +80,10 @@ class crossfade_node_t : public scene::view_2d_transformer_t
+         params.target    = target;
+         params.instances = &instances;
+         params.flags     = RPASS_CLEAR_BACKGROUND;
+-        wf::render_pass_t::run(params);
++        if (!original_buffer.get_buffer() || wf::render_pass_t::run(params).empty())
++        {
++            original_buffer.free();
++        }
+     }
+
+     std::string stringify() const override
+diff --git a/plugins/common/workspace-wall.cpp b/plugins/common/workspace-wall.cpp
+index 3429a4dc..bae26507 100644
+--- a/plugins/common/workspace-wall.cpp
++++ b/plugins/common/workspace-wall.cpp
+@@ -150,6 +150,15 @@ class workspace_wall_t::workspace_wall_node_t : public scene::node_t
+             {
+                 for (int j = 0; j < (int)self->workspaces[i].size(); j++)
+                 {
++                    if (!self->aux_buffers[i][j].get_buffer())
++                    {
++                        self->allocate_workspace(i, j);
++                        if (!self->aux_buffers[i][j].get_buffer())
++                        {
++                            continue;
++                        }
++                    }
++
+                     const auto ws_bbox     = self->wall->get_workspace_rectangle({i, j});
+                     const auto visible_box =
+                         geometry_intersection(self->wall->viewport, ws_bbox) - wf::origin(ws_bbox);
+@@ -172,9 +181,10 @@ class workspace_wall_t::workspace_wall_node_t : public scene::node_t
+                         params.reference_output = self->wall->output;
+                         params.target = aux;
+                         params.flags  = RPASS_EMIT_SIGNALS;
+-                        wf::render_pass_t::run(params);
+-
+-                        self->aux_buffer_damage[i][j] ^= visible_damage;
++                        if (!wf::render_pass_t::run(params).empty())
++                        {
++                            self->aux_buffer_damage[i][j] ^= visible_damage;
++                        }
+                     }
+                 }
+             }
+@@ -275,11 +285,7 @@ class workspace_wall_t::workspace_wall_node_t : public scene::node_t
+
+                 auto bbox = workspaces[i][j]->get_bounding_box();
+
+-                aux_buffers[i][j].allocate(wf::dimensions(bbox), wall->output->handle->scale,
+-                    wf::buffer_allocation_hints_t{
+-                        .needs_alpha = false,
+-                        .hdr_linear  = wall->output && wall->output->is_hdr(),
+-                    });
++                allocate_workspace(i, j);
+                 aux_buffer_damage[i][j] |= bbox;
+                 aux_buffer_current_scale[i][j]  = 1.0;
+                 aux_buffer_current_subbox[i][j] = std::nullopt;
+@@ -311,6 +317,16 @@ class workspace_wall_t::workspace_wall_node_t : public scene::node_t
+     }
+
+   private:
++    void allocate_workspace(int i, int j)
++    {
++        const auto bbox = workspaces[i][j]->get_bounding_box();
++        aux_buffers[i][j].allocate(wf::dimensions(bbox), wall->output->handle->scale,
++            wf::buffer_allocation_hints_t{
++                .needs_alpha = false,
++                .hdr_linear  = wall->output->is_hdr(),
++            });
++    }
++
+     workspace_wall_t *wall;
+     std::vector<std::vector<std::shared_ptr<workspace_stream_node_t>>> workspaces;
+
+diff --git a/plugins/cube/cube.cpp b/plugins/cube/cube.cpp
+index d9544f1d..ea80ed4d 100644
+--- a/plugins/cube/cube.cpp
++++ b/plugins/cube/cube.cpp
+@@ -118,8 +118,10 @@ class wayfire_cube : public wf::per_output_plugin_instance_t, public wf::pointer
+                     params.target = target;
+                     params.flags  = wf::RPASS_CLEAR_BACKGROUND | wf::RPASS_EMIT_SIGNALS;
+
+-                    wf::render_pass_t::run(params);
+-                    ws_damage[i].clear();
++                    if (!wf::render_pass_t::run(params).empty())
++                    {
++                        ws_damage[i].clear();
++                    }
+                 }
+             }
+
+diff --git a/plugins/protocols/ext-toplevel.cpp b/plugins/protocols/ext-toplevel.cpp
+index afff07d5..9c7ac80e 100644
+--- a/plugins/protocols/ext-toplevel.cpp
++++ b/plugins/protocols/ext-toplevel.cpp
+@@ -508,7 +508,11 @@ class wf_toplevel_capture_source_t
+         params.target    = target;
+         params.instances = &instance_manager->get_instances();
+         params.flags     = wf::RPASS_CLEAR_BACKGROUND;
+-        wf::render_pass_t::run(params);
++        if (wf::render_pass_t::run(params).empty())
++        {
++            // Keep the request pending. Never publish a partial capture.
++            return;
++        }
+
+         pixman_region32_t full_damage;
+         pixman_region32_init_rect(&full_damage, 0, 0,

@@ -1,5 +1,25 @@
 # Wayfire Acrylic repaint costs
 
+## Recovery under memory pressure
+
+Wayfire 0.11.0-1.92 can draw windows directly when blur buffers are
+unavailable. If a required render pass fails, the output keeps its last
+complete frame. Retries start after 32 ms and double up to 512 ms per
+output. The next frame repaints the entire output with blur suspended.
+After one second without another failed frame, Wayfire requests a full
+repaint with blur enabled, even on an idle desktop.
+
+Run `make test-wayfire-render-recovery` on Kanso with a working GLES2
+render node. Set `WLR_RENDER_DRM_DEVICE` to select a GPU. To test before
+installation, pass the extracted package's `usr` directory to
+`scripts/tests/test-wayfire-render-recovery.py`. The test simulates failed
+allocations, texture imports, render passes and commits in a private
+headless compositor. It checks retry timing, repaint coverage, client
+pixels and the return of Kawase blur. It does not exhaust physical VRAM
+or simulate a driver reset.
+
+## Repaint comparison
+
 On 2026-12-13 we compared Kanso Wayfire 0.11.0-1.74 and 0.11.0-1.75.
 The earlier release already reused the two Kawase pyramid buffers. This
 investigation covers work repeated across windows and across repaints.

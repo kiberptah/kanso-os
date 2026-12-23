@@ -20,6 +20,10 @@ test-wayfire-ipc: ## Exercise Wayfire subscription recovery and backpressure in 
 	$(PYTHON) scripts/test-wayfire-daemons.py
 	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_sfwbar_wayfire_session.py "$(SFWBAR)"
 
+.PHONY: test-wayfire-render-recovery
+test-wayfire-render-recovery: ## Inject GPU allocation failures in an isolated GLES2 session
+	$(PYTHON) scripts/tests/test-wayfire-render-recovery.py
+
 .PHONY: test-wayfire-scale
 test-wayfire-scale: ## Check Super+Tab drag and taskbar selection in private sessions
 	$(PYTHON) scripts/run-isolated-session.py -- $(PYTHON) scripts/tests/test_scale_dnd.py
