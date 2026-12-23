@@ -96,10 +96,11 @@ def confirmed(player, action):
     return False
 
 
-def dispatch(action, last):
+def dispatch(action, last, pending=""):
+    """Return the confirmed target and any resume still awaiting confirmation."""
     players = (run(PLAYERCTL, "-l") or "").splitlines()
     if not players:
-        return None
+        return None, ""
     # A stuck player must not delay every other status query in turn.
     with ThreadPoolExecutor(max_workers=8) as pool:
         states = dict(zip(players, pool.map(status, players)))
@@ -112,10 +113,15 @@ def dispatch(action, last):
         action = "pause" if playing else "play"
     if action == "play":
         candidates = sorted(paused or stopped, key=lambda p: p != last)
+        # Only advance on a new press, after checking for a delayed start.
+        # Rotate rather than swapping the first two so a third player is reachable.
+        if pending in candidates:
+            start = candidates.index(pending) + 1
+            candidates = candidates[start:] + candidates[:start]
     elif playing:
         candidates = rank_playing(playing, last)
     elif action == "pause":
-        return None
+        return None, ""
     else:
         # Transport keys such as seek still follow the last target after Stop.
         candidates = sorted(paused + stopped, key=lambda p: p != last)
@@ -125,11 +131,11 @@ def dispatch(action, last):
         if run(PLAYERCTL, "-p", player, *command) is None:
             continue
         if action not in ("play", "pause") or confirmed(player, action):
-            return player
+            return player, ""
         if action == "play":
             # A slow start may still complete. Do not start a second player.
-            return None
-    return None
+            return None, player
+    return None, ""
 
 
 def main(action):
@@ -140,7 +146,7 @@ def main(action):
         return
     last_file = Path(path) if path else Path(runtime) / "kanso-media-last-player"
     try:
-        lock = last_file.with_name(last_file.name + ".lock").open("a")
+        lock = last_file.with_name(last_file.name + ".lock").open("a+")
     except OSError:
         dispatch(action, "")
         return
@@ -151,7 +157,13 @@ def main(action):
         last = ""
         with suppress(OSError):
             last = last_file.read_text(errors="replace").strip()
-        player = dispatch(action, last)
+        # Keep an unconfirmed attempt separate from the successful target
+        # watched by sfwbar. This file is private to the serialized helpers.
+        lock.seek(0)
+        player, pending = dispatch(action, last, lock.read().strip())
+        lock.truncate(0)
+        if pending:
+            lock.write(pending)
         if player:
             # Atomic replacement also triggers sfwbar's media-key preview.
             with tempfile.NamedTemporaryFile(mode="w", dir=last_file.parent, delete=False) as tmp:

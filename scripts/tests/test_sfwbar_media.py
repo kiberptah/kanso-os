@@ -46,6 +46,9 @@ def fake_player(runtime, name):
 
     def invoke(bus, sender, path, iface, method, args, invocation):
         (runtime / f"called-{name}").write_text(method)
+        if method == "Play" and (runtime / f"ignore-play-{name}").exists():
+            invocation.return_value(None)
+            return
         playing = props["PlaybackStatus"].unpack() == "Playing"
         pause = method == "Pause" or (method == "PlayPause" and playing)
         props["PlaybackStatus"] = GLib.Variant("s", "Paused" if pause else "Playing")
@@ -145,6 +148,36 @@ def exercise(binary, runtime, display, control, path):
                 wait_for(card, "key preview after player selection")
                 wait_for(lambda: not card(), "key preview expired")
             print("PASS hardware keys pause audible first, pause remaining and resume last")
+
+            def press():
+                subprocess.run([helper, "play-pause"], check=True, timeout=4)
+
+            def state(player):
+                return subprocess.check_output(["playerctl", "-p", player, "status"], text=True).strip()
+
+            press()
+            assert state(firefox) == state(name) == "Paused"
+            ignore = runtime / f"ignore-play-{firefox}"
+            ignore.touch()
+            press()
+            assert (runtime / f"called-{firefox}").read_text() == "Play"
+            assert state(firefox) == state(name) == "Paused"
+            press()
+            assert state(firefox) == "Paused" and state(name) == "Playing"
+            assert trigger.read_text().strip() == name
+            ignore.unlink()
+
+            press()
+            ignore = runtime / f"ignore-play-{name}"
+            ignore.touch()
+            press()
+            ignore.unlink()
+            subprocess.run(["playerctl", "-p", name, "play"], check=True)
+            press()
+            assert state(firefox) == state(name) == "Paused"
+            assert (runtime / f"called-{name}").read_text() == "Pause"
+            wait_for(lambda: not card(), "recovery preview expired")
+            print("PASS hardware keys recover from ignored and delayed resume")
         finally:
             extra.terminate()
             extra.wait(timeout=3)

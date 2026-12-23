@@ -378,7 +378,10 @@ sessions from the same app. If the audio server is unavailable, selection
 uses MPRIS status and the last successful target. A failed pause can try
 another playing source but never starts a paused one on the same press.
 Once no player reports playback, the key resumes the last successfully
-controlled paused source when available.
+controlled paused source when available. If a player accepts Play but
+stays paused, the next press checks for a delayed start before trying the
+next paused source. One press never sends a second Play after an accepted
+request.
 
 **Now Playing** has its own taskbar panel. Hover for a preview or click to
 keep it open. Right-click the widget or use the taskbar’s Now Playing submenu

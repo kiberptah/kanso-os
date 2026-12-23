@@ -245,6 +245,32 @@ echo '[{"corked":false,"mute":false,"volume":{"mono":{"value":42}},
         self.assertEqual(self._calls(), ["playerctl:-p first play"])
         self.assertFalse((self.runtime / "kanso-media-last-player").exists())
 
+    def test_unconfirmed_resume_does_not_capture_future_key_presses(self):
+        telegram = "org.telegram.desktop._123"
+        directory = self._players(**{"chromium": "Stopped", "firefox": "Paused", telegram: "Playing"})
+        self._run("play-pause")
+        last = self.runtime / "kanso-media-last-player"
+        self.assertEqual(last.read_text().strip(), telegram)
+        (directory / f"{telegram}.ignore").touch()
+        self._run("play-pause")
+        self.assertEqual(last.read_text().strip(), telegram)
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [
+            f"playerctl:-p {telegram} pause", f"playerctl:-p {telegram} play",
+            "playerctl:-p firefox play",
+        ])
+        self.assertEqual(last.read_text().strip(), "firefox")
+
+    def test_late_resume_is_paused_instead_of_starting_another_player(self):
+        directory = self._players(first="Paused", second="Paused")
+        marker = directory / "first.ignore"
+        marker.touch()
+        self._run("play-pause")
+        marker.unlink()
+        (directory / "first").write_text("Playing")
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p first play", "playerctl:-p first pause"])
+
     def test_missing_audio_data_uses_last_playing_player(self):
         self._players(first="Playing", second="Playing")
         (self.runtime / "kanso-media-last-player").write_text("second")
