@@ -109,7 +109,7 @@ def app_name(player):
     return parts[-1] if parts[0] in ("org", "com") else parts[0]
 
 
-def rank_playing(players, last, streams):
+def rank_playing(players, last, streams, states):
     if len(players) < 2:
         return players
     apps = Counter(map(app_name, players))
@@ -122,7 +122,8 @@ def rank_playing(players, last, streams):
         if titles and apps[app] > 1:
             name = metadata(player)
             exact = any(same_track(name, title) for title in titles)
-        return bool(titles), exact, player == last
+        # A paused app can retain a running output briefly while it drains.
+        return bool(titles), states[player] == "Playing", exact, player == last
 
     return sorted(players, key=priority, reverse=True)
 
@@ -142,17 +143,30 @@ def confirmed(player, action):
     return False
 
 
-def pause_stream(player, title):
-    """Confirm that Pause reached the named stream before remembering the target."""
+def pause_stream(player, title, before):
+    """Distinguish an actual pause from an already-paused stale controller."""
     if run(PLAYERCTL, "-p", player, "pause") is None:
         return False
     app = app_name(player)
-    for delay in (0.05, 0.12, 0.18):
+    for delay in (0.05, 0.12, 0.18, 0.30):
         time.sleep(delay)
-        active, _ = audio_streams()
+        active, idle = audio_streams()
         if title not in active.get(app, []):
             return confirmed(player, "pause")
+    # Telegram can keep an output open after a successful pause. Trust an
+    # actual status transition unless a separate idle track matches the
+    # controller, leaving a different named track running.
+    state = status(player)
+    if before == "Playing" and state in ("Paused", "Stopped"):
+        current = clean_title(metadata(player))
+        if not current or same_track(current, title) or current not in idle.get(app, []):
+            return True
     if player == "firefox" or player.startswith("firefox."):
+        # A page can acknowledge Pause without acting on it. Retry only a
+        # definite Pause on the same, still-playing track, never a toggle.
+        if (before == state == "Playing" and single_title(active, app) == title
+                and same_track(metadata(player), title) and unique_target(player)):
+            return run(PLAYERCTL, "-p", player, "pause") is not None and confirmed(player, "pause")
         return recover_firefox(player, title)
     return False
 
@@ -203,7 +217,7 @@ def row_command(action, player):
     active, idle = audio_streams()
     title = single_title(active, app)
     if action == "row-pause":
-        if title and not pause_stream(player, title):
+        if title and not pause_stream(player, title, status(player)):
             pause_failed(player)
         return
     if status(player) != "Paused" or (title and not same_track(metadata(player), title)):
@@ -257,7 +271,7 @@ def dispatch(action, last, pending=""):
             start = candidates.index(pending) + 1
             candidates = candidates[start:] + candidates[:start]
     elif playing:
-        candidates = rank_playing(playing, last, streams)
+        candidates = rank_playing(playing, last, streams, states)
     elif action == "pause":
         return None, ""
     else:
@@ -270,10 +284,14 @@ def dispatch(action, last, pending=""):
         if action == "pause" and title and (
                 states[player] == "Paused" or app_name(player) == "firefox"
                 or not same_track(metadata(player), title)):
-            if pause_stream(player, title):
+            if pause_stream(player, title, states[player]):
                 return player, ""
-            if len(candidates) == 1:
+            # Once a controller has actually changed state this press is
+            # consumed, even if its stream could not be reconciled.
+            changed = states[player] == "Playing" and status(player) in ("Paused", "Stopped")
+            if changed or len(candidates) == 1:
                 pause_failed(player)
+                return None, ""
             continue
         if run(PLAYERCTL, "-p", player, *command) is None:
             continue

@@ -377,6 +377,10 @@ unmuted audio streams at nonzero volume. Track titles can distinguish
 sessions from the same app. If the audio server is unavailable, selection
 uses MPRIS status and the last successful target. A failed pause can try
 another playing source but never starts a paused one on the same press.
+Once a playing source changes to Paused or Stopped, that press cannot
+pause another app. Audio outputs can stay open briefly after pausing.
+Among apps with active audio, a player reporting playback takes precedence
+over a paused controller with a conflicting title.
 The key also considers a paused player when its only active audio stream
 identifies a different track and the app exposes just one controller.
 Once no playing source remains, the key resumes the last successfully
@@ -402,8 +406,9 @@ omits the unrelated artist. Generic stream labels, paths, URLs, notification
 sounds and ambiguous matches leave the player's metadata in place.
 The row and keyboard helper send an explicit Pause for a conflicting title
 and check whether the stream actually paused. If the player cannot pause
-the stream, the helper directs the user to the app. Only Firefox has an
-additional recovery step. When a paused Firefox controller matches an idle
+the stream, the helper directs the user to the app. If Firefox still
+reports playing the same identifiable track, the helper retries Pause
+once. When a paused Firefox controller matches an idle
 stream and another named tab keeps playing, the helper releases the paused
 controller with MPRIS Stop. It pauses the new target only after its title
 matches the running tab.

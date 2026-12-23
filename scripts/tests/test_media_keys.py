@@ -264,6 +264,60 @@ fi
         self.assertEqual((folder / telegram).read_text().strip(), "Paused")
         self.assertEqual(last.read_text().strip(), firefox)
 
+    def test_lingering_telegram_stream_never_pauses_two_players_per_press(self):
+        telegram = "org.telegram.desktop._123"
+        directory = self._players(firefox="Playing", **{telegram: "Playing"})
+        (directory / "firefox.title").write_text("Video")
+        (directory / f"{telegram}.title").write_text("Song")
+        last = self.runtime / "kanso-media-last-player"
+        last.write_text(telegram)
+        # Telegram changes MPRIS status before releasing its differently named
+        # audio stream. Leave the stream open even across the next keypress.
+        self._streams(self._stream("Telegram Desktop", "Output"),
+                      self._stream("Firefox", "Video"))
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [f"playerctl:-p {telegram} pause"])
+        self.assertEqual(last.read_text().strip(), telegram)
+        self.assertEqual((directory / "firefox").read_text(), "Playing")
+        self._run("play-pause")
+        self.assertEqual(self._calls(), [f"playerctl:-p {telegram} pause",
+                                         "playerctl:-p firefox pause"])
+        self.assertEqual(last.read_text().strip(), "firefox")
+        self._streams()
+        self._run("play-pause")
+        self.assertEqual(self._calls()[-1], "playerctl:-p firefox play")
+
+    def test_row_pause_accepts_status_transition_while_output_drains(self):
+        directory = self._players(music="Playing")
+        (directory / "music.title").write_text("Song")
+        self._streams(self._stream("Music", "Output"))
+        subprocess.run(["python3", HELPER.parents[1] / "lib/kanso/media-keys.py",
+                        "row-pause", "music"], env=self.env, check=True, timeout=4)
+        self.assertEqual(self._calls(), ["playerctl:-p music pause"])
+
+    def test_conflicting_idle_controller_cannot_pause_another_app_on_same_press(self):
+        directory = self._players(music="Playing", other="Playing")
+        (directory / "music.title").write_text("Old")
+        self._streams(self._stream("Music", "New"),
+                      dict(self._stream("Music", "Old"), corked=True))
+        self._run("play-pause")
+        self.assertEqual(self._calls()[0], "playerctl:-p music pause")
+        self.assertEqual((directory / "other").read_text(), "Playing")
+        self.assertFalse((self.runtime / "kanso-media-last-player").exists())
+
+    def test_firefox_retries_ignored_pause_once_only_for_matching_track(self):
+        directory = self._players(firefox="Playing")
+        (directory / "firefox.ignore").touch()
+        self._streams(self._stream("Firefox", "Video"))
+        for title, count in [("Video", 2), ("Other video", 1)]:
+            with self.subTest(title=title):
+                (directory / "firefox.title").write_text(title)
+                self._run("play-pause")
+                calls = self._calls()
+                self.assertEqual(calls[:-1], ["playerctl:-p firefox pause"] * count)
+                self.assertIn("Firefox did not pause", calls[-1])
+                self.log_file.unlink()
+
     def test_closed_tab_never_stops_or_resumes_a_different_source(self):
         directory = self._players(firefox="Paused", telegram="Paused")
         (directory / "firefox.title").write_text("Old")
