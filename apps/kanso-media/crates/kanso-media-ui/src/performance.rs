@@ -24,6 +24,7 @@ pub fn suppress(hidden: bool) {
 
 struct Performance {
     detail: gtk::Label,
+    values: [gtk::Label; 6],
     overlay: gtk::Label,
     window: gtk::Window,
     pin: ui::Toggle,
@@ -32,7 +33,7 @@ struct Performance {
     pending: Cell<bool>,
 }
 
-fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
+fn values(sample: &Sample, previous: Option<Cpu>) -> [String; 6] {
     let percent = |n: Option<u8>| n.map_or_else(|| "—".to_string(), |v| format!("{v}%"));
     let cpu = percent(
         sample
@@ -46,11 +47,20 @@ fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
         .gpu
         .temperature
         .map_or_else(|| "—".to_owned(), |v| format!("{v}°C"));
-    let rate = sample.app.map_or_else(
-        || "— FPS   ·   — ms".to_string(),
-        |r| format!("{:.0} FPS   ·   {:.1} ms", r.fps, r.ms),
+    let (fps, latency) = sample.app.map_or_else(
+        || ("— FPS".into(), "— ms".into()),
+        |r| (format!("{:.0} FPS", r.fps), format!("{:.1} ms", r.ms)),
     );
-    format!("App   {rate}   ·   CPU   {cpu}\nGPU   {load}   ·   {temp}   ·   RAM   {ram}")
+    [fps, latency, cpu, load, temp, ram]
+}
+
+fn summary([fps, latency, cpu, load, temp, ram]: &[String; 6]) -> String {
+    format!("App   {fps}   ·   {latency}   ·   CPU   {cpu}\nGPU   {load}   ·   {temp}   ·   RAM   {ram}")
+}
+
+#[cfg(test)]
+fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
+    summary(&values(sample, previous))
 }
 
 impl Performance {
@@ -83,9 +93,11 @@ impl Performance {
                 .await
                 .unwrap_or_default();
             perf.pending.set(false);
-            let text = readings(&sample, perf.cpu.replace(sample.cpu));
-            perf.detail.set_text(&text);
-            perf.overlay.set_text(&text);
+            let data = values(&sample, perf.cpu.replace(sample.cpu));
+            for (label, value) in perf.values.iter().zip(&data) {
+                label.set_text(value);
+            }
+            perf.overlay.set_text(&summary(&data));
         });
     }
 
@@ -158,9 +170,9 @@ fn overlay(label: &gtk::Label) -> gtk::Window {
 }
 
 pub fn panel() -> gtk::Box {
-    let container = ui::column(4);
+    let container = ui::column(24);
     let row = ui::row();
-    row.pack_start(&ui::label("Performance", "kanso-heading"), true, true, 0);
+    row.pack_start(&ui::label("Performance", "kanso-page-title"), true, true, 0);
     let pin = ui::Toggle::new("Pin", false).compact();
     pin.button().set_sensitive(layer_shell::is_supported());
     if let Some(a) = pin.button().accessible() {
@@ -168,15 +180,37 @@ pub fn panel() -> gtk::Box {
     }
     row.add(pin.widget());
     container.add(&row);
-    let initial = readings(&Sample::default(), None);
-    let detail = ui::label(&initial, "kanso-body");
-    detail.set_tooltip_text(Some("App measures frame submissions by the focused window. Idle or unavailable readings show a dash. GPU shows the busiest available device."));
-    container.add(&detail);
-    let pinned = ui::label(&initial, "kanso-body-medium");
+    let initial = values(&Sample::default(), None);
+    let grid = gtk::Grid::new();
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(20);
+    grid.set_row_spacing(20);
+    let names = [
+        "Frame rate",
+        "Frame time",
+        "CPU usage",
+        "GPU usage",
+        "GPU temperature",
+        "Memory usage",
+    ];
+    let values = std::array::from_fn(|i| {
+        let cell = ui::styled(ui::column(8), "ku-panel");
+        cell.set_border_width(4);
+        cell.add(&ui::label(names[i], "kanso-body-lg ku-muted"));
+        let label = ui::label(&initial[i], "kanso-title-1");
+        cell.add(&label);
+        grid.attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
+        label
+    });
+    container.add(&grid);
+    container.add(&ui::supporting("Frame rate follows the active app. A dash means the app is idle or the reading is unavailable."));
+    let detail = values[0].clone();
+    let pinned = ui::label(&summary(&initial), "kanso-body-medium");
     let perf = Rc::new(Performance {
         window: overlay(&pinned),
         overlay: pinned,
         detail,
+        values,
         pin,
         timer: RefCell::new(None),
         cpu: Cell::default(),

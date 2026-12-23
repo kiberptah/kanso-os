@@ -48,13 +48,22 @@ Read the previous Blur preset as both on, Tint as tint alone and Clear as
 both off. Apply each change immediately and save both flags. Tint strengthens
 the active window material toward its opaque color. Wayfire applies its
 acrylic pass across the entire `kanso-media-shade` layer even at zero tint.
-With blur off, use the excluded `kanso-media-backdrop` layer. Neither
-setting changes the panel's own acrylic or the global blur configuration.
+With blur off, use the excluded `kanso-media-backdrop` layer. When both
+effects are off use an opaque popover with no outer shadow. Keep the
+global blur configuration unchanged.
 
 Map the raised panel after the backdrop submits its first buffer, including
 on namespace changes. Give the floating frame an elevated fill, a bright
-edge and an outer shadow. Clicks over the shadow or outside the panel
+edge and, when effects are enabled, an outer shadow. Clicks over the shadow or outside the panel
 dismiss Media even when both effects are off.
+
+Use the shared segmented switcher for Capture, Replay, Sound, Performance
+and Captures. Keep the switcher and shortcut footer in place across tabs.
+Open on Capture with large actions for recording, screenshots and the
+system microphone. Let users adjust recording and screenshot options
+independently. Show live readings in a grid while keeping the pinned widget
+compact. Check stable geometry on every tab, shadow dismissal, and untouched
+desktop pixels around the panel with both effects off.
 
 Select Set up instant replay to start buffering. Leave the panel to begin
 or resume capture. Opening the panel pauses capture so its contents stay

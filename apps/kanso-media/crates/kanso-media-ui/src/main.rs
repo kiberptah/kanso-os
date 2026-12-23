@@ -106,6 +106,7 @@ struct Media {
     performance: gtk::Box,
     sound: gtk::Box,
     main_page: Cell<bool>,
+    category: Cell<usize>,
     state: RefCell<State>,
     options: RefCell<Options>,
     shot: RefCell<Option<Arc<AtomicBool>>>,
@@ -128,6 +129,12 @@ impl Media {
     fn set_background(&self, background: Background) {
         let style = self.backdrop.style_context();
         let Background { tint, blur } = background;
+        let panel = self.window.style_context();
+        if tint || blur {
+            panel.remove_class("media-clear");
+        } else {
+            panel.add_class("media-clear");
+        }
         let change_layer = style.has_class("media-blur") != blur;
         let remap = self.backdrop.is_visible() && change_layer;
         if remap {
@@ -156,6 +163,7 @@ impl Media {
         }
     }
     fn prepare(&self) {
+        self.category.set(0);
         self.selection.replace(Selection::default());
         self.sources.replace(Sources::default());
         self.home();
@@ -490,6 +498,10 @@ fn main() -> Result<()> {
              border-color: @kanso_border_hi;
              box-shadow: inset 0 1px @kanso_top_bevel,
                          0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
+         }
+         window.media-clear .kanso-extruded.floating.media-panel {
+             background-color: @popover_bg_color;
+             box-shadow: none;
          }",
     );
     let backdrop = layer("kanso-media-backdrop", true);
@@ -533,7 +545,7 @@ fn main() -> Result<()> {
     });
     let content = ui::styled(ui::column(10), "ku-prompt-body");
     let body = ui::column(12);
-    let hint = ui::label(&shortcuts::hint(), "kanso-caption ku-muted");
+    let hint = ui::label(&shortcuts::hint(), "kanso-body ku-muted");
     hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
     hint.set_max_width_chars(38);
     shortcuts::watch_hint(&hint);
@@ -582,6 +594,7 @@ fn main() -> Result<()> {
             performance: performance::panel(),
             sound: sound::panel(),
             main_page: Cell::new(true),
+            category: Cell::default(),
             state: RefCell::default(),
             options: RefCell::new(Options::read()),
             shot: RefCell::default(),

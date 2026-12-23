@@ -77,6 +77,10 @@ def exercise(control, runtime, full, stack):
         step = max(abs(a - b) for a, b in zip(edge, edge[1:]))
         assert span > 50 and (span < 105 if tint else span > 180), (tint, span)
         assert (step < span / 4 if blur else step > span / 2), (blur, span, step)
+        if not tint and not blur:
+            # The desktop must stay untouched right up to the flat panel.
+            y = panel["y"] + 150
+            assert row(panel["x"] - 32, y, 32) == row(panel["x"] - 64, y, 32), "shadow or halo"
         title = b"".join(row(panel["x"] + 20, panel["y"] + y, 240) for y in range(18, 62))
         assert max(title) - min(title) > 125, "panel behind backdrop"
 
@@ -123,6 +127,19 @@ for _ in range(400):
 print('[]')
 """)
     probe.chmod(0o700)
+    volume = gate / "kanso-volume"
+    volume.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+muted = Path(__file__).with_name("muted")
+if sys.argv[1:] == ["mic-mute", "toggle"]:
+    muted.touch()
+elif sys.argv[1:] == ["list", "--json"]:
+    print(json.dumps(dict(connected=True, default_mic=dict(available=True, description="Test", muted=muted.exists()))))
+else:
+    sys.exit(1)
+""")
+    volume.chmod(0o700)
     start("kanso-media", "daemon", env=dict(os.environ, PATH=f"{gate}:{os.environ['PATH']}"))
     wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
     wait_for(lambda: cli("status")["running"], "awake service")
@@ -153,6 +170,12 @@ print('[]')
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
+    for x in (245, 395, 545, 695, 95):
+        click(x, panel["height"] - 38)
+        time.sleep(0.22)
+        assert geometry() == panel, "category switch changed panel geometry"
+    click(panel["width"] - 160, panel["height"] - 200)
+    wait_for((gate / "muted").exists, "microphone tile on Capture")
     # Toggle each effect with the other one both on and off.
     click(panel["width"] - 82, panel["height"] - 38)  # Settings
     settings = wait_for(lambda: (g := geometry()) and g["width"] < panel["width"] and g, "settings")
@@ -167,7 +190,7 @@ print('[]')
     click(240, 40)  # Done
     wait_for(lambda: (g := geometry()) and g["width"] == panel["width"], "home after effects")
     print("PASS  Background choices, immediate remapping and persistence")
-    click(175, 240)  # Set up instant replay
+    click(panel["width"] - 110, 145)  # Set up instant replay
     wait_for(lambda: (rect := geometry()) and rect["width"] < panel["width"], "enable prompt")
     click(240, 40)  # Enable and close
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
@@ -181,7 +204,9 @@ print('[]')
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000")
-    click(35, 144)  # Include desktop
+    click(245, panel["height"] - 38)  # Replay
+    time.sleep(0.25)
+    click(46, 144)  # Include desktop
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"

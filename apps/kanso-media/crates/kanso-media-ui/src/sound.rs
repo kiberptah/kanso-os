@@ -455,10 +455,10 @@ impl Volume {
 }
 
 pub fn panel() -> gtk::Box {
-    let panel = ui::column(8);
+    let panel = ui::column(16);
     let title = ui::row();
     let mixer = ui::Toggle::new("Mixer", false).compact();
-    title.pack_start(&ui::label("Sound", "kanso-subtitle"), true, true, 0);
+    title.pack_start(&ui::label("Sound", "kanso-page-title"), true, true, 0);
     title.add(mixer.widget());
     panel.add(&title);
     let devices = gtk::Stack::new();
@@ -479,6 +479,7 @@ pub fn panel() -> gtk::Box {
     panel.add(&level);
     let mic = ui::row();
     let mic_icon = ui::icon("microphone-sensitivity-high-symbolic");
+    mic_icon.set_pixel_size(40);
     mic.add(&mic_icon);
     mic.pack_start(&ui::body("Microphone"), true, true, 0);
     let microphone = ui::button("Mute", Action::Secondary);
@@ -561,4 +562,57 @@ pub fn panel() -> gtk::Box {
         }
     });
     panel
+}
+
+pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
+    button.set_sensitive(false);
+    let timer = Rc::new(RefCell::new(None));
+    let active = timer.clone();
+    button.connect_map(move |b| {
+        if b.toplevel().is_some_and(|w| w.is::<gtk::OffscreenWindow>()) {
+            return;
+        }
+        let weak = b.downgrade();
+        let image = image.clone();
+        let label = label.clone();
+        active.replace(Some(glib::MainContext::default().spawn_local(async move {
+            loop {
+                let snapshot = gio::spawn_blocking(Sound::read)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                let Some(b) = weak.upgrade() else { break };
+                let mic = snapshot.default_mic;
+                let available = snapshot.connected && mic.available;
+                b.set_sensitive(available);
+                let text = if !available {
+                    "No microphone"
+                } else if mic.muted {
+                    "Unmute mic"
+                } else {
+                    "Mute mic"
+                };
+                label.set_text(text);
+                if let Some(a) = b.accessible() {
+                    a.set_name(text);
+                }
+                image.set_from_icon_name(
+                    Some(if mic.muted {
+                        "microphone-sensitivity-muted-symbolic"
+                    } else {
+                        "microphone-sensitivity-high-symbolic"
+                    }),
+                    gtk::IconSize::Button,
+                );
+                image.set_pixel_size(64);
+                glib::timeout_future(Duration::from_millis(700)).await;
+            }
+        })));
+    });
+    button.connect_unmap(move |_| {
+        if let Some(task) = timer.take() {
+            task.abort();
+        }
+    });
 }
