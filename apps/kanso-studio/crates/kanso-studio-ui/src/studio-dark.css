@@ -12,11 +12,3 @@
 @define-color studio_seg_button_face mix(@kanso_hover, @kanso_pressed, 0.45);
 @define-color studio_seg_outline_face @ku_dropdown_face;
 @define-color studio_seg_flat_face alpha(@kanso_fg, 0.13);
-
-/* Switch intrusion comparison colors in Dark mode */
-@define-color studio_sw_wall mix(@window_bg_color, black, 0.45);
-@define-color studio_sw_wall_ring mix(@window_bg_color, black, 0.30);
-@define-color studio_sw_wall_deep mix(@window_bg_color, black, 0.58);
-@define-color studio_sw_ao alpha(black, 0.46);
-@define-color studio_sw_well_shadow alpha(black, 0.50);
-@define-color studio_sw_border alpha(black, 0.48);

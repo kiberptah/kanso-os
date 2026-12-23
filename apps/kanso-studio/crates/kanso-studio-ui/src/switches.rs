@@ -1,53 +1,39 @@
-//! Local switch comparison: shared `switch.ku-switch` (A · Current) compared with
-//! treatments that keep the recessed walls neutral and color only the bottom/floor
-//! of the cavity.
+//! Compare a shared switch with three ways to mark the on state in a neutral track.
 use gtk::prelude::*;
 use kanso_ui::{settings::preference, settings::toggle, *};
 
-const DEFAULT_VARIANT: usize = 0;
+const DEFAULT_VARIANT: usize = 1;
 
-const VARIANTS: [(&str, &str, &str, &str); 6] = [
+const VARIANTS: [(&str, &str, &str, &str); 4] = [
     (
         "A",
         "A · Current",
-        "Shared switch.ku-switch: flat @kanso_accent fills the whole cavity including walls",
+        "The accent fills the track.",
         "sw-current",
     ),
     (
         "B",
-        "B · Neutral overhang",
-        "Uncolored neutral top wall casts 3D depth over a clean accent floor below",
-        "sw-wall-overhang",
+        "B · Pilot light",
+        "A single dot appears in the recess.",
+        "sw-pilot",
     ),
     (
         "C",
-        "C · Floor plate",
-        "All-around neutral walls surround a recessed accent plate at the bottom",
-        "sw-floor-plate",
+        "C · Rail",
+        "The thumb uncovers a short line of color.",
+        "sw-rail",
     ),
     (
         "D",
-        "D · Bottom pool",
-        "Translucent neutral well stays untouched on top; accent pools along the bottom",
-        "sw-bottom-pool",
-    ),
-    (
-        "E",
-        "E · Floor crescent",
-        "Pure neutral well with a curved accent crescent hugging only the bottom floor",
-        "sw-floor-crescent",
-    ),
-    (
-        "F",
-        "F · Horizon well",
-        "Neutral shadowed upper wall opening onto a bright accent-lit lower floor",
-        "sw-horizon",
+        "D · Accent thumb",
+        "Only the moving part changes color.",
+        "sw-thumb",
     ),
 ];
 
 fn variant_switch(active: bool, name: &str, variant: &str) -> gtk::Switch {
     let sw = toggle(active);
-    sw.style_context().add_class(variant);
+    set_variant(&sw, variant);
     sw.set_halign(gtk::Align::Center);
     sw.set_valign(gtk::Align::Center);
     if let Some(a) = sw.accessible() {
@@ -56,10 +42,23 @@ fn variant_switch(active: bool, name: &str, variant: &str) -> gtk::Switch {
     sw
 }
 
+fn set_variant(sw: &gtk::Switch, variant: &str) {
+    let style = sw.style_context();
+    for &(_, _, _, class) in &VARIANTS {
+        style.remove_class(class);
+    }
+    style.add_class(variant);
+    if variant == "sw-current" {
+        style.remove_class("sw-neutral");
+    } else {
+        style.add_class("sw-neutral");
+    }
+}
+
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Shared switch.ku-switch uses A · Current. Compare treatments (B–F) that keep the cutout walls neutral and place accent color only on the bottom floor.",
+        "Compare the current switch with three ways to show On while keeping the same recessed track.",
     ));
 
     let matrix = gtk::Grid::new();
@@ -158,11 +157,7 @@ pub fn page() -> gtk::Box {
     selector.connect_changed(move |index| {
         let next = VARIANTS[index].3;
         for sw in &targets {
-            let style = sw.style_context();
-            for &(_, _, _, class) in &VARIANTS {
-                style.remove_class(class);
-            }
-            style.add_class(next);
+            set_variant(sw, next);
             sw.queue_draw();
         }
     });
@@ -245,6 +240,14 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     for (code, _, _, class) in VARIANTS {
         pick(code);
         for sw in live {
+            assert_eq!(sw.style_context().has_class("sw-neutral"), code != "A");
+            assert_eq!(
+                VARIANTS
+                    .iter()
+                    .filter(|v| sw.style_context().has_class(v.3))
+                    .count(),
+                1
+            );
             assert!(
                 sw.style_context().has_class(class),
                 "context switch did not switch to {class}"
