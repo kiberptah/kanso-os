@@ -703,6 +703,12 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     transition: none;
 }
 
+/* Details gives the odd-height selection an even-height cell. Trim the
+ * spare pixel below the editor without moving the text or changing row height. */
+.thunar .standard-view treeview.view entry {
+    margin-bottom: 1px;
+}
+
 /* Exo allocates just the label width. Leave room for padding and the caret. */
 .thunar .standard-view :not(treeview) > entry:dir(ltr) { margin-right: -16px; }
 .thunar .standard-view :not(treeview) > entry:dir(rtl) { margin-left: -16px; }

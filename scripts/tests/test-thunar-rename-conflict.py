@@ -200,6 +200,39 @@ def main():
         press("KEY_ENTER")
         wait("menu rename", lambda: (folder / "r/keep.txt").exists() and not existing_dir.exists())
 
+        # The extra scroll range below the last row used to move the list
+        # by 32px after GTK had positioned the editor. Check the painted
+        # selection against the actual row, since the rename still succeeded.
+        for index in range(40):
+            (folder / f"zz-sample-{index:02}.txt").touch()
+        last = wait("last row", lambda: find(parent, "zz-sample-39.txt", atspi.Role.TABLE_CELL))
+        ui["test_list_bottom"](parent, last)
+        row = wait("penultimate row", lambda: find(parent, "zz-sample-38.txt", atspi.Role.TABLE_CELL))
+        ui["left_click"](parent, row)
+        press("KEY_F2")
+
+        def selection_on_row():
+            area = ui["bounds"](row)
+            origin = ui["views"]()[title]["base-geometry"]
+            geometry = f'{int(origin["x"] + area.x)},{int(origin["y"] + area.y)} {area.width}x{area.height}'
+            ppm = subprocess.check_output(["grim", "-g", geometry, "-t", "ppm", "-"])
+            pixels = ppm.split(b"\n", 3)[3]
+            stride = area.width * 3
+            # A solid band at the top and bottom of the selected stem.
+            lines = [y for y in range(area.height)
+                     if any(color * 40 in pixels[y * stride:(y + 1) * stride] for color in accents)]
+            return lines if len(lines) >= 2 else None
+
+        accents = []
+        for mode in ("dark", "light"):
+            tokens = (config / f"kanso/tokens-{mode}.css").read_text().splitlines()
+            token = next(line for line in tokens if line.split()[:2] == ["@define-color", "kanso_accent"])
+            accents.append(bytes.fromhex(token.split()[2].strip("#;")))
+        lines = wait("inline selection on the selected row at scroll end", selection_on_row)
+        # The bottom margin leaves one spare pixel outside the field.
+        assert lines[0] == ui["bounds"](row).height - 2 - lines[-1], lines
+        press("KEY_ESC")
+
         print("PASS: rename conflict defaults to Cancel, supports Rename as New, trashes on Replace, and protects folders.")
         return 0
     finally:

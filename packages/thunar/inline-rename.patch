@@ -228,3 +228,35 @@
  G_END_DECLS;
  
  #endif /* !__THUNAR_STANDARD_VIEW_H__ */
+--- a/thunar/thunar-details-view.c
++++ b/thunar/thunar-details-view.c
+@@ -554,2 +554,29 @@
+                                           - gtk_adjustment_get_page_size (adjustment));
++
++  /* GtkTreeView allocated the editor before the final scroll offset was
++   * restored. Use the cell's current bin-window coordinates, including
++   * when only part of the bottom gap is visible. */
++  GtkTreeView *tree = GTK_TREE_VIEW (THUNAR_DETAILS_VIEW (widget)->tree_view);
++  GtkWidget   *editor = gtk_container_get_focus_child (GTK_CONTAINER (tree));
++  if (GTK_IS_CELL_EDITABLE (editor))
++    {
++      GtkTreePath       *path;
++      GtkTreeViewColumn *column;
++
++      gtk_tree_view_get_cursor (tree, &path, &column);
++      if (path != NULL)
++        {
++          GdkRectangle  cell;
++          GtkAllocation rect;
++
++          gtk_tree_view_get_cell_area (tree, path, column, &cell);
++          gtk_widget_get_allocated_size (editor, &rect, NULL);
++          if (rect.y != cell.y)
++            {
++              rect.y = cell.y;
++              gtk_widget_size_allocate (editor, &rect);
++            }
++          gtk_tree_path_free (path);
++        }
++    }
+ }

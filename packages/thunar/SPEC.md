@@ -316,7 +316,11 @@ Apply it to native Thunar windows and to file operations inside the chooser.
 * **Inline rename** — In Details, Icon and Compact views, F2 and Rename
   edit a single selected item's label. Use a recessed field with a neutral
   border even on focus. Only the selected text gets the accent fill. Cover
-  the original label in both themes. Select the stem for files and the
+  the original label in both themes. At the default text size, leave equal
+  space above and below the selection inside the field without shifting the
+  filename baseline or resizing rows. The editor must stay on the selected
+  row even at the bottom of a long list with the 32px background gap visible.
+  Select the stem for files and the
   full name for folders. Enter or clicking another item commits. Escape
   cancels. Keep Bulk Rename for multiple selections, the launcher choice
   for desktop files and the dialog fallback when no editable cell exists.
