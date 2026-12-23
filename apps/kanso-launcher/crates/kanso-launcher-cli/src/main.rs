@@ -78,7 +78,7 @@ enum Commands {
     /// Hide the launcher if currently visible
     Hide,
 
-    /// Review a launcher shortcut for a local executable. Never runs it.
+    /// Add a local executable, desktop entry or AppImage without running it.
     #[command(long_flag = "add-executable")]
     AddExecutable { path: PathBuf },
 
@@ -187,7 +187,7 @@ fn main() -> ExitCode {
             },
         ),
         Some(Commands::AddExecutable { path }) => {
-            if let Err(err) = kanso_launcher_core::entries::validate_executable(&path) {
+            if let Err(err) = kanso_launcher_core::desktop::import::classify(&path) {
                 eprintln!("[kanso-launcher] {err}");
                 return ExitCode::FAILURE;
             }

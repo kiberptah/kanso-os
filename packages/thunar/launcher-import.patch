@@ -1,0 +1,81 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -244,7 +244,7 @@
+                                            const GError *error,
+                                            gpointer      user_data);
+ static GtkWidget *
+-thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr);
++thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr, GtkWidget *menu);
+ static gboolean
+ thunar_action_manager_menu_item_activated (ThunarActionManager *action_mgr,
+                                            GtkWidget           *menu_item);
+@@ -1802,7 +1802,7 @@
+       if (action_mgr->files_are_selected == FALSE)
+         return NULL;
+       item = xfce_gtk_menu_item_new_from_action_entry (action_entry, G_OBJECT (action_mgr), GTK_MENU_SHELL (menu));
+-      submenu = thunar_action_manager_build_sendto_submenu (action_mgr);
++      submenu = thunar_action_manager_build_sendto_submenu (action_mgr, GTK_WIDGET (menu));
+       gtk_menu_item_set_submenu (GTK_MENU_ITEM (item), submenu);
+       return item;
+
+@@ -2234,6 +2234,15 @@
+
+
+
++static gboolean
++kanso_launcher_import (const gchar *path)
++{
++  const gchar *ext = strrchr (path, '.');
++  return ext != NULL && (g_ascii_strcasecmp (ext, ".desktop") == 0
++                         || g_ascii_strcasecmp (ext, ".appimage") == 0);
++}
++
++
+ /* Match the launcher's shortcut format. Use cached permissions rather than
+  * Thunar's double-click policy, which also considers MIME type and scripts. */
+ const gchar *
+@@ -2241,18 +2250,18 @@
+ {
+   GFileInfo   *info = thunar_file_get_info (file);
+   const gchar *path;
+-  const gchar *extension;
+
+   if (kanso_chooser_mode || thunar_file_is_trashed (file)
+       || !thunar_file_is_local (file) || !thunar_file_is_regular (file)
+-      || info == NULL || !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE))
++      || info == NULL)
+     return NULL;
+
+   path = g_file_peek_path (thunar_file_get_file (file));
+   if (path == NULL || !g_utf8_validate (path, -1, NULL))
+     return NULL;
+-  extension = strrchr (path, '.');
+-  if (extension != NULL && g_ascii_strcasecmp (extension, ".desktop") == 0)
++  if (kanso_launcher_import (path)
++      ? thunar_file_is_symlink (file)
++      : !g_file_info_get_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE))
+     return NULL;
+   for (const gchar *p = path; *p != '\0'; p = g_utf8_next_char (p))
+     if (g_unichar_iscntrl (g_utf8_get_char (p)))
+@@ -2290,7 +2299,7 @@
+
+
+ static GtkWidget *
+-thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr)
++thunar_action_manager_build_sendto_submenu (ThunarActionManager *action_mgr, GtkWidget *menu)
+ {
+   GList                    *lp;
+   gboolean                  linkable = TRUE;
+@@ -2355,9 +2364,10 @@
+           if (path != NULL)
+             {
+               item = xfce_gtk_image_menu_item_new_from_icon_name (_("Add to _Launcher…"),
+-                                                                  _("Review a shortcut to this executable in Kanso Launcher"),
++                                                                  _("Add this application to Kanso Launcher"),
+                                                                   NULL, G_CALLBACK (thunar_action_manager_add_to_launcher),
+-                                                                  G_OBJECT (action_mgr), "view-app-grid-symbolic", GTK_MENU_SHELL (submenu));
++                                                                  G_OBJECT (action_mgr), "view-app-grid-symbolic",
++                                                                  GTK_MENU_SHELL (kanso_launcher_import (path) ? menu : submenu));
+               /* Keep the original selection even if a directory refresh changes it. */
+               g_object_set_data_full (G_OBJECT (item), "kanso-executable", g_strdup (path), g_free);
+             }

@@ -22,6 +22,7 @@ def main():
     parser.add_argument("thunar", nargs="?", type=Path, default=Path("/usr/bin/thunar"))
     parser.add_argument("--launcher-dir", type=Path, default=Path("/usr/bin"))
     parser.add_argument("--sfwbar", type=Path, default=Path("/usr/bin/sfwbar"))
+    parser.add_argument("--appimage", type=Path, default=Path("/usr/bin/kanso-appimage"))
     args = parser.parse_args()
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/"))
     if str(runtime) != os.environ.get("KANSO_ISOLATED_SESSION") or not runtime.match("/tmp/kanso-test-*/run"):
@@ -42,6 +43,7 @@ def main():
     launcher = args.launcher_dir.resolve()
     # The private session has no user systemd manager. Preserve argument
     # boundaries when the test explicitly launches its own harmless fixture.
+    (runtime / "kanso-appimage").symlink_to(args.appimage.resolve())
     scope = runtime / "systemd-run"
     scope.write_text('#!/bin/sh\nset -eu\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
     scope.chmod(0o700)
@@ -63,10 +65,20 @@ def main():
     executable.chmod(0o755)
     (folder / "Not executable").write_bytes(executable.read_bytes())
     shortcut = folder / "Existing.desktop"
-    shortcut.write_text("[Desktop Entry]\nType=Application\nName=Existing\nExec=true\n")
-    shortcut.chmod(0o755)
+    shortcut.write_text("[Desktop Entry]\nType=Application\nName=Existing\nExec=steam steam://rungameid/431730\nIcon=steam\n")
+    shortcut.chmod(0o644)
     shutil.copy(shortcut, folder / "Other.DESKTOP")
 
+    bundle = folder / "Paint.AppImage"
+    appdir = runtime / "appdir"
+    appdir.mkdir()
+    (appdir / "paint.desktop").write_text("[Desktop Entry]\nName=Test Paint\nType=Application\nExec=paint\n")
+    payload = runtime / "payload"
+    subprocess.run(["mksquashfs", appdir, payload, "-quiet", "-noappend"], check=True)
+    header = bytearray(64)
+    header[:11] = b"\x7fELF\x02\x01\x01\x00AI\x02"
+    header[40] = header[58] = 64
+    bundle.write_bytes(header + payload.read_bytes())
     _, window = ui["launch_thunar"](str(args.thunar.resolve()), desktop, folder)
 
     def review():
@@ -114,9 +126,12 @@ def main():
             return button
         return None
 
-    for name in ("Folder", "Not executable", shortcut.name, "Other.DESKTOP"):
+    for name in ("Folder", "Not executable", shortcut.name, "Other.DESKTOP", bundle.name):
         dialog = properties(name)
-        assert add_button(dialog) is None, name
+        if name in ("Folder", "Not executable"):
+            assert add_button(dialog) is None, name
+        else:
+            wait_for("import from Properties", lambda: add_button(dialog))
         ui["dismiss_dialog"](desktop, dialog)
     dialog = properties(executable.name)
     wait_for("Properties shortcut", lambda: add_button(dialog))
@@ -139,8 +154,8 @@ def main():
         ui["wayfire"]("stipc/move_cursor", x=x, y=y)
         time.sleep(.1)
 
-    def drag(into_launcher):
-        cell = find(window, executable.name, atspi.Role.TABLE_CELL) or find(window, executable.name)
+    def drag(into_launcher, source=executable):
+        cell = find(window, source.name, atspi.Role.TABLE_CELL) or find(window, source.name)
         _, origin = ui["view_origin"](window)
         area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
         x = origin["x"] + area.x + area.width / 2
@@ -156,8 +171,32 @@ def main():
             time.sleep(.35)
             move(panel["x"] + 150, panel["y"] + 165)
         ui["wayfire"]("stipc/feed_button", combo="BTN_LEFT", mode="release")
-        return review()
+        if source == executable:
+            return review()
+        return None
 
+    from gi.repository import GLib
+    applications = Path(GLib.get_user_data_dir()) / "applications"
+    menu = ui["selection_menu"](window, shortcut.name)
+    direct = find(menu, "Add to Launcher…", atspi.Role.MENU_ITEM)
+    assert direct and atspi.Action.do_action(direct, 0)
+    prompt = wait_for("desktop review", lambda: find(desktop, "Add to Launcher", atspi.Role.FRAME))
+    assert find(prompt, "steam steam://rungameid/431730", atspi.Role.LABEL)
+    cancel()
+    assert not list(applications.glob("kanso-import-*.desktop"))
+    drag(False, shortcut)
+    prompt = wait_for("drop review", lambda: find(desktop, "Add to Launcher", atspi.Role.FRAME))
+    assert atspi.Action.do_action(find(prompt, "Add", atspi.Role.PUSH_BUTTON), 0)
+    imported = wait_for("desktop import", lambda: next(applications.glob("kanso-import-*.desktop"), None))
+    assert "Exec=steam steam://rungameid/431730" in imported.read_text()
+    assert shortcut.exists()
+    ui["focus_thunar"](window)
+    drag(True, bundle)
+    wait_for("AppImage registration", lambda: list(applications.glob("kanso-appimage-*.desktop")))
+    assert (Path.home() / "Applications" / bundle.name).read_bytes() == bundle.read_bytes()
+    assert "Add to Launcher" not in ui["views"]()
+    print("PASS desktop context menu, reviewed Start drop and silent AppImage integration")
+    ui["focus_thunar"](window)
     drag(False)
     cancel()
     prompt = drag(True)
@@ -206,7 +245,7 @@ def main():
     wait_for("rapid launch after rename", lambda: saved_path() == moved)
     print("PASS same shortcut tracks moves, replaced names and parent renames")
 
-    from gi.repository import Gio, GLib
+    from gi.repository import Gio
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
     def transfer(method, src, dst):

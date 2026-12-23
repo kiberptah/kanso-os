@@ -16,11 +16,12 @@ pointer and keyboard access, tooltip labels, Trash recovery, and Save Here.
 
 Offer **Properties → General → Add to Launcher…** and **Send To → Add
 to Launcher…** for one local regular file with execute
-permission and a UTF-8 path free of control characters. Omit it for desktop
-entries, folders, multiple selections, Trash and file choosers.
+permission and a UTF-8 path free of control characters. For regular non-symlink desktop files and AppImages, offer Add to Launcher
+directly in the selection menu and in Properties even without execute permission.
+Omit it for folders, multiple selections, Trash and file choosers.
 Update the Properties button when the filename or permissions change.
 Pass the absolute path as one argument to
-`kanso-launcher --add-executable`. The launcher asks for confirmation.
+`kanso-launcher --add-executable`. The launcher reviews executable and desktop commands and integrates new AppImages without running them.
 Thunar leaves the file in place and never runs it through this action.
 
 When a move requires copying a local executable to another filesystem,

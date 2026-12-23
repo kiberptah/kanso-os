@@ -81,6 +81,18 @@ fn display_label(title: &str) -> String {
 
 /// Never include an argument, a path or a line of third-party stderr in a notification.
 pub(super) fn notify_failure(title: &str, message: &'static str) {
+    notify(title, message, "dialog-warning");
+}
+
+pub(super) fn notify_added() {
+    notify(
+        "AppImage added",
+        "The application is available in Launcher.",
+        "application-x-executable",
+    );
+}
+
+fn notify(title: &str, message: &'static str, icon: &'static str) {
     let label = display_label(title);
     eprintln!("[kanso-launcher] {label}: {message}");
     glib::idle_add_once(move || {
@@ -88,7 +100,7 @@ pub(super) fn notify_failure(title: &str, message: &'static str) {
             let args = (
                 "Kanso Launcher",
                 0u32,
-                "dialog-warning",
+                icon,
                 label,
                 message,
                 Vec::<String>::new(),

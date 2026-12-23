@@ -133,7 +133,13 @@ with open(os.environ['XDG_RUNTIME_DIR'] + '/requests', 'a') as log:
                         [runtime.as_uri()], [bar.as_uri()], [desktop.as_uri()], [control_name.as_uri()]):
             drag(invalid, hold=.6)
             assert requests() == [], (invalid, requests())
-        print("PASS Start ignores early leave, multiple files, remote hosts, folders, documents and desktop entries")
+        print("PASS Start ignores early leave, multiple files, remote hosts, folders, documents and symlinked desktop entries")
+        for name in ("Game.desktop", "Draw.AppImage"):
+            candidate = runtime / name
+            candidate.write_text("fixture")
+            drag([candidate.as_uri()])
+            wait_for(lambda: requests() == [["--add-executable", str(candidate)]], name)
+            log.write_text("")
         add = ["--add-executable", str(tool)]
         drag([uri])
         wait_for(lambda: requests() == [add], "quick drop confirmation")

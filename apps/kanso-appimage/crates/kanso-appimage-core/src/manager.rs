@@ -228,6 +228,24 @@ pub fn install_inspected_appimage(
     meta: &AppImageMetadata,
     opts: InstallOptions,
 ) -> Result<InstallReport, String> {
+    integrate(paths, meta, opts, false)
+}
+
+/// Start drops authorize adding a new copy only, never launching or updating.
+pub fn add_to_launcher(paths: &KansoAppImagePaths, file: &Path) -> Result<InstallReport, String> {
+    if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err("Choose a regular AppImage file.".into());
+    }
+    let meta = inspect_appimage(file)?;
+    integrate(paths, &meta, InstallOptions { move_source: false }, true)
+}
+
+fn integrate(
+    paths: &KansoAppImagePaths,
+    meta: &AppImageMetadata,
+    opts: InstallOptions,
+    new_only: bool,
+) -> Result<InstallReport, String> {
     let apps_dir = paths.applications_storage_dir();
     let desktop_dir = paths.desktop_entries_dir();
     let icons_dir = paths.managed_icons_dir();
@@ -241,6 +259,16 @@ pub fn install_inspected_appimage(
 
     let _lock = lock_integrations(paths)?;
     let existing = find_existing_for_metadata(paths, meta);
+
+    if new_only {
+        // Check under the same lock as updates and pruning, including broken launchers.
+        let target = paths.desktop_file_for_id(&meta.app_id);
+        if existing.is_some()
+            || !matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err("Already registered. Open the AppImage to review an update.".into());
+        }
+    }
 
     // 1. Place the binary inside ~/Applications/ FIRST (race-free against systemd PathChanged prune).
     let canon_src = fs::canonicalize(&meta.source_path).map_err(|e| e.to_string())?;
@@ -712,6 +740,21 @@ mod tests {
         f.write_all(&fs::read(&sqfs).unwrap()).unwrap();
         f.flush().unwrap();
         out_path
+    }
+
+    #[test]
+    fn start_drop_preserves_download_and_refuses_updates() {
+        let Some(paths) = private_home() else { return };
+        let home = paths.home_dir();
+        let first = create_test_appimage(home, "Notes.AppImage", "Notes", "1.0");
+        let added = add_to_launcher(&paths, &first).unwrap();
+        assert_ne!(first, added.appimage_path);
+        let bytes = fs::read(&first).unwrap();
+        let next = create_test_appimage(home, "Notes-2.AppImage", "Notes", "2.0");
+        assert!(add_to_launcher(&paths, &next).is_err());
+        assert!(next.exists());
+        assert_eq!(fs::read(&added.appimage_path).unwrap(), bytes);
+        assert_eq!(list_integrated(&paths).len(), 1);
     }
 
     #[test]

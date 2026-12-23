@@ -54,6 +54,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Copy a new AppImage without launching it or replacing an existing installation
+    AddToLauncher { file: PathBuf },
     /// Integrate (or update) an AppImage headlessly via CLI
     Install {
         file: PathBuf,
@@ -148,6 +150,15 @@ fn main() -> ExitCode {
     match cmd {
         Command::Open { file, prompt, args } => cmd_open(&paths, &file, prompt, &args),
         Command::Inspect { file, json } => cmd_inspect(&paths, &file, json),
+        Command::AddToLauncher { file } => {
+            match kanso_appimage_core::manager::add_to_launcher(&paths, &file) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("kanso-appimage: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Install {
             file,
             copy,

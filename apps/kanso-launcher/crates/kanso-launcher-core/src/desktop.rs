@@ -1,3 +1,4 @@
+pub mod import;
 use crate::category::{map_xdg_categories, StandardCategory};
 use crate::display::DisplayMode;
 use crate::model::{LaunchAction, LauncherItem};

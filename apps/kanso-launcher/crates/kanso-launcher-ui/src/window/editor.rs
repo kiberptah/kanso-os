@@ -4,6 +4,7 @@
 use super::*;
 use gtk::gdk::DragAction;
 use gtk::{DestDefaults, Entry, TargetEntry, TargetFlags};
+use kanso_launcher_core::desktop::import::{classify, Candidate, Import};
 use kanso_launcher_core::desktop_edit::check_editable;
 use kanso_launcher_core::entries::{
     check_new_executable, shortcut_desktop_path, validate_executable, Details, Source,
@@ -83,14 +84,14 @@ impl LauncherDaemon {
         self.window
             .connect_drag_data_received(move |_, ctx, _, _, data, _, time| {
                 let path = match data.uris().as_slice() {
-                    [uri] => local_path(uri).filter(|p| validate_executable(p).is_ok()),
+                    [uri] => local_path(uri).filter(|p| classify(p).is_ok()),
                     _ => None,
                 };
                 ctx.drag_finish(path.is_some(), false, time);
                 let Some(path) = path else {
                     crate::launch::notify_failure(
                         "Add to Launcher",
-                        "Drop one local file marked as executable.",
+                        "Drop one local executable, desktop file or AppImage.",
                     );
                     return;
                 };
@@ -100,15 +101,145 @@ impl LauncherDaemon {
             });
     }
 
+    fn import_desktop(&mut self, path: &Path) -> Result<(), &'static str> {
+        let import = Import::read(path)?;
+        self.hide(false);
+        if let Some(existing) = self.editor.upgrade() {
+            existing.present();
+            return Err("Finish reviewing the current shortcut first.");
+        }
+        let window = ui::styled(Window::new(WindowType::Toplevel), "ku-prompt");
+        ui::foundation::bind_window(&window);
+        apply_rgba_visual(&window);
+        window.set_title("Add to Launcher");
+        window.set_default_size(460, -1);
+        window.set_resizable(false);
+        window.set_position(gtk::WindowPosition::Center);
+        self.editor.set(Some(&window));
+        let body = ui::styled(ui::column(16), "ku-prompt-body");
+        window.add(&body);
+        let name = ui::label(&import.app.name, "kanso-subtitle");
+        name.set_max_width_chars(38);
+        name.set_ellipsize(EllipsizeMode::End);
+        let header = ui::row();
+        let preview = IconCache::new(PREVIEW_ICON_SIZE)
+            .image_for(import.app.icon.as_deref(), IconTheme::default().as_ref());
+        header.add(&preview);
+        header.add(&name);
+        body.add(&header);
+        body.add(&file_label(path));
+        body.add(&ui::supporting(
+            "Only add shortcuts you trust. Opening this app will run the following command.",
+        ));
+        let mut text = import.app.exec.clone();
+        if import.app.terminal {
+            text.push_str("\nRun in terminal");
+        }
+        if let Some(dir) = &import.app.working_dir {
+            text.push_str(&format!("\nWorking folder: {dir}"));
+        }
+        let command = ui::body(&text);
+        command.set_selectable(true);
+        command.set_line_wrap(true);
+        command.set_line_wrap_mode(WrapMode::WordChar);
+        command.set_max_width_chars(48);
+        let scroll = launcher_scroll(false);
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_min_content_height(96);
+        scroll.add(&command);
+        body.add(&scroll);
+        let buttons = ui::row();
+        let cancel = ui::button("Cancel", Action::Secondary);
+        let add = ui::button("Add", Action::Primary);
+        buttons.pack_end(&add, false, false, 0);
+        buttons.pack_end(&cancel, false, false, 0);
+        body.add(&buttons);
+        let parent = window.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(w) = parent.upgrade() {
+                w.close()
+            }
+        });
+        window.connect_key_press_event(|w, e| {
+            if e.keyval() == keys::Escape {
+                w.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        let parent = window.downgrade();
+        let daemon = self.self_weak.clone();
+        add.connect_clicked(move |_| {
+            if let Some(owner) = daemon.upgrade() {
+                let mut state = owner.borrow_mut();
+                state.sync_from_disk(false);
+                let dir = state.paths.data_home().join("applications");
+                match import.save(&dir, &state.index.apps) {
+                    Ok(()) => state.sync_from_disk(true),
+                    Err(reason) => crate::launch::notify_failure("Add to Launcher", reason),
+                }
+            }
+            if let Some(w) = parent.upgrade() {
+                w.close();
+            }
+        });
+        cancel.set_can_default(true);
+        window.set_default(Some(&cancel));
+        window.set_focus(Some(&cancel));
+        window.show_all();
+        window.present();
+        Ok(())
+    }
+
+    fn integrate_bundle(&mut self, path: &Path) -> Result<(), &'static str> {
+        use gtk::gio::{Subprocess, SubprocessFlags};
+        self.hide(false);
+        let child = Subprocess::newv(
+            &[
+                "kanso-appimage".as_ref(),
+                "add-to-launcher".as_ref(),
+                path.as_os_str(),
+            ],
+            SubprocessFlags::NONE,
+        )
+        .map_err(|_| "Could not start the AppImage installer.")?;
+        let daemon = self.self_weak.clone();
+        glib::MainContext::default().spawn_local(async move {
+            if child.wait_check_future().await.is_err() {
+                crate::launch::notify_failure(
+                    "AppImage not added",
+                    "Open the AppImage to check the file or review an existing installation.",
+                );
+            } else {
+                if let Some(owner) = daemon.upgrade() {
+                    owner.borrow_mut().sync_from_disk(true);
+                }
+                crate::launch::notify_added();
+            }
+        });
+        Ok(())
+    }
+
     pub(super) fn review_executable(&mut self, path: PathBuf) -> Result<(), String> {
         self.apply_disk_sync(true, false, false, false, false);
-        if let Err(reason) = check_new_executable(&self.config, &path) {
+        let result = match classify(&path) {
+            Ok(Candidate::Desktop) => self.import_desktop(&path),
+            Ok(Candidate::AppImage) => self.integrate_bundle(&path),
+            Ok(Candidate::Executable) => {
+                if let Err(reason) = check_new_executable(&self.config, &path) {
+                    crate::launch::notify_failure("Add to Launcher", reason);
+                    return Err(reason.into());
+                }
+                let source = Source::Add(path);
+                let details = source.defaults(&self.index, &self.config)?;
+                return self.show_editor(source, details, false, None);
+            }
+            Err(reason) => Err(reason),
+        };
+        result.map_err(|reason| {
             crate::launch::notify_failure("Add to Launcher", reason);
-            return Err(reason.into());
-        }
-        let source = Source::Add(path);
-        let details = source.defaults(&self.index, &self.config)?;
-        self.show_editor(source, details, false, None)
+            reason.into()
+        })
     }
 
     pub(super) fn edit_menu_item(
