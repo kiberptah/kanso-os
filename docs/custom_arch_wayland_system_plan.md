@@ -397,8 +397,9 @@ removes playback feedback without changing media shortcuts or the compact
 speaker percentage. Preferences live in `~/.config/sfwbar/media.ini`.
 
 The panel stacks one row per playing or paused MPRIS player and scrolls
-after three rows. Each row shows the track, artist, player, a playback-state
-wave and a round play/pause button that controls only that player. Browser
+after three rows. Each row shows the track above a muted app and artist
+line. The round button controls only that player and uses the accent for
+Pause and a neutral fill for Play. The wave stays on the taskbar. Browser
 tabs can appear separately only when the browser exposes separate players.
 For any app with one player and one identifiable active media stream, the
 panel uses the stream title if the player reports a different track. It
@@ -415,7 +416,8 @@ matches the running tab.
 Telegram Desktop sessions show the app name without the account suffix.
 Rows from the same app share volume. Each slider displays the highest volume of the matching
 writable PulseAudio playback streams and sets them to the chosen percentage,
-preserving channel balance. It is disabled without a match. Every system
+preserving channel balance. The volume line collapses without a writable
+match and returns when one appears, independently of playback state. Every system
 volume shortcut continues to use the same percentage display as the wheel.
 
 ### High-Value Fork & Customization Targets (Userland)

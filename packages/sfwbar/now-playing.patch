@@ -50,7 +50,7 @@
      return;
 --- /dev/null
 +++ b/src/gui/barmedia.c
-@@ -0,0 +1,606 @@
+@@ -0,0 +1,618 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Kanso Now Playing. One session-bus subscription serves all tray mirrors.
 + */
@@ -77,7 +77,7 @@
 +  gboolean playing;
 +  gchar *app, *stream_title;
 +  gboolean stale;
-+  GtkWidget *box, *title, *subtitle, *wave, *transport;
++  GtkWidget *box, *title, *subtitle, *transport;
 +} Player;
 +
 +static gboolean prefs[MEDIA_PREFS] = { TRUE, TRUE, FALSE, TRUE };
@@ -106,12 +106,12 @@
 +
 +static gboolean is_playing ( const Player *player )
 +{
-+  return player ? player->playing || player->stale : any_playing;
++  return player->playing || player->stale;
 +}
 +
 +static gboolean animate ( GtkWidget *widget, GdkFrameClock *clock, gpointer data )
 +{
-+  if(!is_playing(data) || !motion_enabled() || (!data && prefs[MEDIA_CLICK_ONLY]))
++  if(!any_playing || !motion_enabled() || prefs[MEDIA_CLICK_ONLY])
 +  {
 +    g_object_set_data(G_OBJECT(widget), "wave-running", NULL);
 +    gtk_widget_queue_draw(widget);
@@ -121,22 +121,22 @@
 +  return G_SOURCE_CONTINUE;
 +}
 +
-+static gboolean draw_wave ( GtkWidget *widget, cairo_t *cr, Player *player )
++static gboolean draw_wave ( GtkWidget *widget, cairo_t *cr, gpointer data )
 +{
 +  GtkStyleContext *ctx = gtk_widget_get_style_context(widget);
 +  GdkRGBA fg;
 +  gdouble x = gtk_widget_get_allocated_width(widget) / 2.0;
 +  gdouble y = gtk_widget_get_allocated_height(widget) / 2.0;
 +  gdouble scale = MIN(1.0, MIN(x,y)/10.0);
-+  gboolean idle = !player && prefs[MEDIA_CLICK_ONLY];
-+  gboolean moving = is_playing(player) && !idle && motion_enabled();
++  gboolean idle = prefs[MEDIA_CLICK_ONLY];
++  gboolean moving = any_playing && !idle && motion_enabled();
 +  gdouble phase = moving ? g_get_monotonic_time() / 180000.0 : 0;
 +  gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &fg);
 +  gdk_cairo_set_source_rgba(cr, &fg);
 +  cairo_translate(cr, x, y);
 +  cairo_scale(cr, scale, scale);
 +  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-+  if(!is_playing(player) && !idle)
++  if(!any_playing && !idle)
 +  {
 +    cairo_set_line_width(cr, 3.5);
 +    for(gint i=-1; i<=1; i+=2)
@@ -159,16 +159,16 @@
 +  if(moving && !g_object_get_data(G_OBJECT(widget), "wave-running"))
 +  {
 +    g_object_set_data(G_OBJECT(widget), "wave-running", GINT_TO_POINTER(1));
-+    gtk_widget_add_tick_callback(widget, animate, player, NULL);
++    gtk_widget_add_tick_callback(widget, animate, NULL, NULL);
 +  }
 +  return TRUE;
 +}
 +
-+static GtkWidget *new_wave ( Player *player )
++static GtkWidget *new_wave ( void )
 +{
 +  GtkWidget *area = gtk_drawing_area_new();
 +  gtk_widget_set_size_request(area, 22, 22);
-+  g_signal_connect(area, "draw", G_CALLBACK(draw_wave), player);
++  g_signal_connect(area, "draw", G_CALLBACK(draw_wave), NULL);
 +  return area;
 +}
 +
@@ -260,12 +260,12 @@
 +    artist = NULL;
 +  }
 +  g_autofree gchar *detail = artist && *artist ?
-+      g_strdup_printf("%s · %s", artist, app) : g_strdup(app);
++      g_strdup_printf("%s · %s", app, artist) : g_strdup(app);
 +  gtk_label_set_text(GTK_LABEL(player->title), name && *name ? name : "Now Playing");
 +  gtk_label_set_text(GTK_LABEL(player->subtitle), detail);
 +  gtk_widget_set_tooltip_text(player->title, name);
-+  gtk_widget_queue_draw(player->wave);
 +  GtkWidget *button = player->transport;
++  css_set_class(button, "playing", is_playing(player));
 +  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(button))),
 +      is_playing(player) ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON);
@@ -300,6 +300,29 @@
 +  return strcmp(x, y);
 +}
 +
++/* A player without a writable stream only needs its playback controls. */
++static void layout_rows ( void )
++{
++  g_autoptr(GList) rows = gtk_container_get_children(GTK_CONTAINER(list));
++  gboolean overflow = g_list_nth(rows, VISIBLE_ROWS) != NULL;
++  gint height = -1;
++  if(overflow)
++  {
++    height = (VISIBLE_ROWS - 1) * gtk_box_get_spacing(GTK_BOX(list));
++    GList *it = rows;
++    for(gint i=0; i<VISIBLE_ROWS; i++, it=it->next)
++    {
++      gint row_height;
++      gtk_widget_get_preferred_height(it->data, &row_height, NULL);
++      height += row_height;
++    }
++  }
++  gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), height);
++  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
++      overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
++  bar_flyout_reposition(flyout);
++}
++
 +/* Sort only on opening so a pause never moves controls under the pointer. */
 +static void order_rows ( GtkWidget *panel, gpointer data )
 +{
@@ -316,23 +339,8 @@
 +  gint index = 0;
 +  for(GList *it=visible; it; it=it->next)
 +    gtk_box_reorder_child(GTK_BOX(list), ((Player *)it->data)->box, index++);
++  layout_rows();
 +  gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll)), 0);
-+}
-+
-+static void layout_rows ( gint count )
-+{
-+  gint height = -1;
-+  if(count > VISIBLE_ROWS)
-+  {
-+    /* Homogeneous rows include the user's current font and theme metrics. */
-+    gint total, gap = gtk_box_get_spacing(GTK_BOX(list));
-+    gtk_widget_get_preferred_height(list, &total, NULL);
-+    height = VISIBLE_ROWS * ((total + gap) / count) - gap;
-+  }
-+  gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), height);
-+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
-+      count > VISIBLE_ROWS ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
-+  bar_flyout_reposition(flyout);
 +}
 +
 +static void refresh ( void )
@@ -368,7 +376,7 @@
 +  if(!available)
 +    bar_flyout_close(flyout);
 +  else if(list)
-+    layout_rows(count);
++    layout_rows();
 +}
 +
 +static void player_ready ( GObject *source, GAsyncResult *res, gpointer data )
@@ -551,7 +559,7 @@
 +{
 +  GtkWidget *button = gtk_button_new();
 +  gtk_widget_set_name(button, "tray_btn");
-+  gtk_container_add(GTK_CONTAINER(button), new_wave(NULL));
++  gtk_container_add(GTK_CONTAINER(button), new_wave());
 +  gtk_widget_show_all(button);
 +  media_init();
 +  bar_flyout_bind(flyout, button);
@@ -602,22 +610,24 @@
 +
 +static void add_row ( Player *player, const gchar *app )
 +{
-+  GtkWidget *box = player->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-+  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
++  GtkWidget *box = player->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
++  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
 +  GtkWidget *labels = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 +
-+  player->wave = new_wave(player);
++  css_add_class(box, "player-row");
 +  player->title = label_new("playing_title");
++  css_add_class(player->title, "kanso-heading");
 +  player->subtitle = label_new("playing_source");
++  css_add_class(player->subtitle, "kanso-caption");
 +  player->transport = play_button(player);
 +  gtk_box_pack_start(GTK_BOX(labels), player->title, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(labels), player->subtitle, TRUE, TRUE, 0);
-+  gtk_box_pack_start(GTK_BOX(row), player->wave, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), labels, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), player->transport, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
 +  GtkWidget *volume = player_volume_new(app, stream_title_changed, player);
 +  gtk_box_pack_start(GTK_BOX(box), volume, FALSE, FALSE, 0);
++  g_signal_connect_swapped(volume, "notify::visible", G_CALLBACK(layout_rows), NULL);
 +  gtk_box_pack_start(GTK_BOX(list), box, FALSE, FALSE, 0);
 +  gtk_widget_show_all(box);
 +  css_widget_cascade(box, NULL);
@@ -628,8 +638,7 @@
 +  GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 +  scroll = gtk_scrolled_window_new(NULL, NULL);
 +  gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll), FALSE);
-+  list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
-+  gtk_box_set_homogeneous(GTK_BOX(list), TRUE);
++  list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
 +  gtk_container_add(GTK_CONTAINER(scroll), list);
 +  gtk_container_add(GTK_CONTAINER(panel), scroll);
 +  g_signal_connect(panel, "map", G_CALLBACK(order_rows), NULL);
@@ -637,22 +646,25 @@
 +  gtk_widget_set_size_request(panel, 344, -1);
 +  gtk_widget_set_name(panel, "playing_panel");
 +  css_provider_add(
-+      "#playing_panel { padding: 12px; }"
++      "#playing_panel { padding: 16px; }"
++      "#playing_panel .player-row + .player-row { border-top: 1px solid @kanso_border; padding-top: 12px; }"
 +      "#playing_panel scrolledwindow, #playing_panel viewport { background: transparent; border: none; }"
 +      "#playing_panel label { color: @kanso_fg; }"
-+      "#playing_panel label#playing_title { font-weight: 600; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
++      "#playing_panel label#playing_title { -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
 +      "#playing_panel label#playing_source { color: @kanso_fg_muted; -GtkWidget-ellipsize: true; -GtkWidget-align: 0; }"
 +      "#playing_panel button, #playing_panel scale { -GtkWidget-valign: center; }"
 +      "#playing_panel button { padding: 0; margin: 0; min-width: 36px; min-height: 36px;"
 +      " border: none; border-radius: 50%; background-image: none; box-shadow: none; }"
-+      "#playing_panel button#playing_toggle { background-color: @kanso_accent; color: @kanso_accent_fg; }"
-+      "#playing_panel button#playing_toggle:hover { background-color: @kanso_accent_text; }"
-+      "#playing_panel #player_name { -GtkWidget-ellipsize: true; }"
-+      "#playing_panel scale { padding: 6px; }"
-+      "#playing_panel scale trough { min-height: 6px; border-radius: 3px; background: @kanso_active; }"
-+      "#playing_panel scale highlight { background: @kanso_accent; border-radius: 3px; }"
-+      "#playing_panel scale slider { min-width: 10px; min-height: 18px; margin: -6px 0;"
-+      " border-radius: 5px; background: @kanso_accent; }");
++      "#playing_panel button#playing_toggle { background-color: @kanso_hover; color: @kanso_fg; }"
++      "#playing_panel button#playing_toggle:hover { background-color: @kanso_active; }"
++      "#playing_panel button#playing_toggle.playing { background-color: @kanso_accent; color: @kanso_accent_fg; }"
++      "#playing_panel button#playing_toggle.playing:hover { background-color: @kanso_accent_text; }"
++      "#playing_panel #player_volume image, #playing_panel #player_volume label { color: @kanso_fg_muted; }"
++      "#playing_panel scale { padding: 8px 6px; }"
++      "#playing_panel scale trough { min-height: 4px; border-radius: 2px; background: @kanso_active; }"
++      "#playing_panel scale highlight { min-height: 4px; background: @kanso_fg_muted; border-radius: 2px; }"
++      "#playing_panel scale slider { min-width: 12px; min-height: 12px; margin: -4px 0;"
++      " border-radius: 50%; background: @kanso_fg; }");
 +  gtk_widget_show_all(panel);
 +  refresh();
 +  return panel;
@@ -767,7 +779,7 @@
      GdkEvent *event, gint x, gint y );
 --- /dev/null
 +++ b/src/gui/playervolume.c
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,316 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Share one Pulse subscription across rows. Never target a sink.
 + * Keep Pulse callbacks on the GTK main context while the panel is mapped.
@@ -775,6 +787,7 @@
 +#include <pulse/glib-mainloop.h>
 +#include <pulse/pulseaudio.h>
 +#include <gtk/gtk.h>
++#include "gui/css.h"
 +#include "gui/playervolume.h"
 +
 +static pa_glib_mainloop *loop;
@@ -783,7 +796,7 @@
 +
 +typedef struct {
 +  gchar *player;
-+  GtkWidget *slider, *percent;
++  GtkWidget *row, *slider, *percent;
 +  GHashTable *inputs, *titles;
 +  PlayerTitleChanged title_changed;
 +  gpointer title_data;
@@ -813,14 +826,17 @@
 +  gpointer volume;
 +  pa_volume_t peak = 0;
 +  guint count = g_hash_table_size(v->inputs);
++  css_set_class(v->row, "hidden", !count);
++  gtk_widget_set_visible(v->row, count > 0);
++  if(!count)
++    return;
 +  g_hash_table_iter_init(&iter, v->inputs);
 +  while(g_hash_table_iter_next(&iter, NULL, &volume))
 +    peak = MAX(peak, pa_cvolume_max(volume));
 +  gint pct = (gint)((100.0 * peak / PA_VOLUME_NORM) + 0.5);
 +  g_autofree gchar *value = g_strdup_printf("%d%%", pct);
-+  gtk_widget_set_sensitive(v->slider, count > 0);
-+  gtk_label_set_text(GTK_LABEL(v->percent), count ? value : "—");
-+  gtk_widget_set_tooltip_text(v->slider, !count ? "No adjustable audio stream" :
++  gtk_label_set_text(GTK_LABEL(v->percent), value);
++  gtk_widget_set_tooltip_text(v->slider,
 +      count > 1 ? "Adjust all audio streams from this app" : "App volume");
 +  v->updating = TRUE;
 +  gtk_range_set_value(GTK_RANGE(v->slider), pct);
@@ -1049,8 +1065,9 @@
 +
 +GtkWidget *player_volume_new ( const gchar *name, PlayerTitleChanged changed, gpointer data )
 +{
-+  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 +  Volume *v = g_new0(Volume, 1);
++  GtkWidget *row = v->row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++  gtk_widget_set_name(row, "player_volume");
 +  v->player = g_strdup(name);
 +  v->title_changed = changed;
 +  v->title_data = data;
@@ -1060,12 +1077,11 @@
 +  v->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
 +  gtk_scale_set_draw_value(GTK_SCALE(v->slider), FALSE);
 +  gtk_widget_set_size_request(v->slider, 120, -1);
-+  GtkWidget *label = gtk_label_new(name);
-+  gtk_widget_set_name(label, "player_name");
-+  gtk_label_set_max_width_chars(GTK_LABEL(label), 13);
++  GtkWidget *icon = gtk_image_new_from_icon_name("audio-volume-high-symbolic", GTK_ICON_SIZE_MENU);
 +  v->percent = gtk_label_new(NULL);
++  css_add_class(v->percent, "kanso-caption");
 +  gtk_label_set_width_chars(GTK_LABEL(v->percent), 5);
-+  gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
++  gtk_box_pack_start(GTK_BOX(row), icon, FALSE, FALSE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), v->slider, TRUE, TRUE, 0);
 +  gtk_box_pack_start(GTK_BOX(row), v->percent, FALSE, FALSE, 0);
 +  g_autofree gchar *description = g_strdup_printf("%s volume", name);
@@ -1073,6 +1089,8 @@
 +  g_signal_connect(v->slider, "value-changed", G_CALLBACK(set_volume), v);
 +  g_signal_connect(v->slider, "scroll-event", G_CALLBACK(scroll_list), NULL);
 +  g_signal_connect(row, "destroy", G_CALLBACK(removed), v);
++  gtk_widget_show_all(row);
++  gtk_widget_set_no_show_all(row, TRUE);
 +  render(v);
 +  if(context && pa_context_get_state(context) == PA_CONTEXT_READY)
 +    release(pa_context_get_sink_input_info_list(context, input_info, NULL));

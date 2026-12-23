@@ -200,8 +200,23 @@ def exercise(binary, runtime, display, control, path):
             return rect if rect and rect["height"] > previous["height"] else None
 
         try:
+            # A player can keep its playback controls while its stream comes
+            # and goes. Measure both layouts before exercising mixed scrolling.
+            add("fourth")
+            compact = wait_for(lambda: taller(single), "player without a stream")
+            stream = subprocess.Popen(["pacat", "--playback", "--client-name=Fourth", "/dev/zero"])
+            try:
+                two = wait_for(lambda: taller(compact), "show newly writable volume")
+                assert two["width"] == compact["width"] == single["width"]
+            finally:
+                stream.terminate()
+                stream.wait(timeout=3)
+            wait_for(lambda: card() == compact, "collapse missing volume")
+            remove()
+            wait_for(lambda: card() == single, "remove compact row")
+
             add("other")
-            two = wait_for(lambda: taller(single), "two player rows")
+            wait_for(lambda: card() == two, "two player rows with sliders")
             step = two["height"] - single["height"]
             right = two["x"] + two["width"]
             before, sink = levels(), master()
@@ -213,8 +228,8 @@ def exercise(binary, runtime, display, control, path):
             assert card() == two, "pause should keep both players available"
 
             add("firefox.instance_2")
-            three = wait_for(lambda: taller(two), "third player row")
-            assert three["height"] == two["height"] + step
+            three = dict(two, y=two["y"] - step, height=two["height"] + step)
+            wait_for(lambda: card() == three, "third player row with shared volume")
             # The second Firefox session shares app volume, but its playback
             # command must reach its own MPRIS service even after reordering.
             before = levels()
@@ -227,13 +242,16 @@ def exercise(binary, runtime, display, control, path):
             bottom = three["y"] + three["height"]
             click(right - 19, bottom - 20)
             time.sleep(0.3)
-            click(right - 44, three["y"] + 2 * step + 32)
+            click(right - 44, bottom - 35)
             wait_for((runtime / "called-fourth").exists, "scrolled fourth player's PlayPause")
             click(widget_x, y)
             wait_for(lambda: not card(), "close scrolled list")
             click(widget_x, y)
-            wait_for(lambda: card() == three, "reopen scrolled list")
-            click(right - 44, three["y"] + 32)
+            # Playing Firefox sorts first. The compact fourth player now
+            # precedes Other, so exactly two sliders fit in the first three rows.
+            mixed = dict(compact, y=compact["y"] - step, height=compact["height"] + step)
+            wait_for(lambda: card() == mixed, "reopen three mixed-height rows")
+            click(right - 44, mixed["y"] + 32)
             wait_for((runtime / "called-firefox.instance_2").exists, "playing session first")
             remove()
             remove()
@@ -316,7 +334,9 @@ def exercise(binary, runtime, display, control, path):
                     assert card(), "media-key timer closed over the button"
                     move(widget_x, rect["y"] + 30)
                     time.sleep(0.5)
-                    assert card(), "crossing into the panel dismissed it"
+                    # The first mapped frame can precede the audio subscription.
+                    rect = card()
+                    assert rect, "crossing into the panel dismissed it"
                     before, sink = levels(), master()
                     click(widget_x, rect["y"] + rect["height"] - 25)
                     wait_for(lambda: levels()["Firefox"] < before["Firefox"], "app volume change")
@@ -369,7 +389,8 @@ def exercise(binary, runtime, display, control, path):
                         time.sleep(0.035)
                         assert not card(), "reduced motion still animating"
                         click(widget_x, y)
-                        multiple_players(wait_for(card, "manual reopen"))
+                        wait_for(lambda: card() == rect, "manual reopen with app volume")
+                        multiple_players(rect)
                         stale_player(wait_for(card, "single player"))
                         player.terminate()
                         player.wait(timeout=3)
