@@ -52,18 +52,27 @@ fn choice(
     d.set_width(225);
     ui::setting(title, &d.button)
 }
+fn option(title: &str, action: impl Fn(&Media) + 'static) -> gtk::Button {
+    let b = button(title, "", Action::Quiet, action);
+    b.set_halign(gtk::Align::Center);
+    b.style_context().add_class("ku-compact");
+    b
+}
+
 fn tile(title: &str, symbol: &str, action: fn(&Media)) -> (gtk::Button, gtk::Image, gtk::Label) {
-    let tile = ui::action_button(gtk::Button::new(), Action::Secondary);
-    let contents = ui::column(16);
+    let tile = ui::styled(gtk::Button::new(), "ku-choice ku-pointer");
+    tile.set_halign(gtk::Align::Center);
+    tile.set_width_request(184);
+    let contents = ui::column(12);
     contents.set_valign(gtk::Align::Center);
     let image = ui::icon(symbol);
-    image.set_pixel_size(64);
-    let label = ui::label(title, "kanso-title-2");
+    image.set_pixel_size(56);
+    let label = ui::label(title, "kanso-subtitle");
     label.set_xalign(0.5);
     contents.add(&image);
     contents.add(&label);
     tile.add(&contents);
-    tile.set_height_request(186);
+    tile.set_height_request(132);
     tile.connect_clicked(move |_| app(action));
     if let Some(a) = tile.accessible() {
         a.set_name(title);
@@ -144,24 +153,21 @@ impl Media {
         } else if !state.visible || self.discovering.get() {
             "Finding capture sources…".into()
         } else {
-            format!("Window  ·  {window}      Display  ·  {display}")
+            format!("{window}  ·  {display}")
         };
         label.set_text(&description);
         label.set_tooltip_text(Some(&description));
     }
     pub fn home(&self) {
         self.begin("");
-        let nav = ui::Segmented::with_icons(
-            &[
-                ("camera-photo-symbolic", "Capture"),
-                ("media-playlist-repeat-symbolic", "Replay"),
-                ("audio-volume-high-symbolic", "Sound"),
-                ("utilities-system-monitor-symbolic", "Performance"),
-                ("folder-pictures-symbolic", "Captures"),
-            ],
+        let nav = ui::Segmented::new(
+            &["Capture", "Replay", "Sound", "Performance", "Library"],
             self.category.get(),
         );
         let bar = ui::row();
+        let title = ui::label("Media", "kanso-page-title");
+        title.set_width_request(84);
+        bar.add(&title);
         bar.pack_start(nav.widget(), true, true, 0);
         bar.add(&icon("emblem-system-symbolic", "Capture settings", |a| {
             a.with_sources(Self::settings)
@@ -170,8 +176,9 @@ impl Media {
             a.send(Request::Close)
         }));
         self.body.add(&bar);
-        let content = ui::column(16);
-        content.set_margin(12);
+        let content = ui::column(12);
+        content.set_margin_top(12);
+        content.set_margin_bottom(8);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         let display = self.window.display();
@@ -233,8 +240,8 @@ impl Media {
     fn capture(&self, content: &gtk::Box) {
         let recording = self.state.borrow().recording;
         let top = ui::row();
-        top.pack_start(&ui::label("Capture", "kanso-page-title"), true, true, 0);
-        let source = ui::label("", "kanso-body-lg ku-muted");
+        top.pack_start(&heading("Quick capture"), true, true, 0);
+        let source = ui::label("", "kanso-body ku-muted");
         source.set_ellipsize(gtk::pango::EllipsizeMode::End);
         source.set_max_width_chars(55);
         self.source_label.set(Some(&source));
@@ -243,7 +250,8 @@ impl Media {
         content.add(&top);
         let actions = gtk::Box::new(Orientation::Horizontal, 20);
         actions.set_homogeneous(true);
-        let record = ui::column(8);
+        actions.set_valign(gtk::Align::Center);
+        let record = ui::column(4);
         let (title, symbol) = if recording.is_some() {
             ("Stop recording", "media-playback-stop-symbolic")
         } else {
@@ -252,34 +260,25 @@ impl Media {
         let (rec, _, _) = tile(title, symbol, Self::record);
         record.add(&rec);
         if let Some((_, paused)) = recording {
-            record.add(&button(
-                if paused { "Resume" } else { "Pause" },
-                "",
-                Action::Quiet,
-                |a| a.send(Request::Pause),
-            ));
+            record.add(&option(if paused { "Resume" } else { "Pause" }, |a| {
+                a.send(Request::Pause)
+            }));
         } else {
-            record.add(&button(
-                "Recording options",
-                "pan-down-symbolic",
-                Action::Quiet,
-                |a| a.with_sources(Self::record_options),
-            ));
+            record.add(&option("Recording options", |a| {
+                a.with_sources(Self::record_options)
+            }));
         }
         actions.add(&record);
-        let shot = ui::column(8);
+        let shot = ui::column(4);
         let (take, _, _) = tile("Screenshot", "camera-photo-symbolic", |a| {
             a.with_sources(Self::shoot)
         });
         shot.add(&take);
-        shot.add(&button(
-            "Screenshot options",
-            "pan-down-symbolic",
-            Action::Quiet,
-            |a| a.with_sources(Self::shot_options),
-        ));
+        shot.add(&option("Screenshot options", |a| {
+            a.with_sources(Self::shot_options)
+        }));
         actions.add(&shot);
-        let mic = ui::column(8);
+        let mic = ui::column(4);
         let (mute, image, label) =
             tile("Microphone", "microphone-sensitivity-high-symbolic", |a| {
                 a.job(|| {
@@ -289,40 +288,32 @@ impl Media {
             });
         super::sound::watch_mic(&mute, image, label);
         mic.add(&mute);
-        mic.add(&button(
-            "Sound settings",
-            "audio-volume-high-symbolic",
-            Action::Quiet,
-            |a| {
-                a.category.set(2);
-                a.home();
-            },
-        ));
+        mic.add(&option("Sound settings", |a| {
+            a.category.set(2);
+            a.home();
+        }));
         actions.add(&mic);
-        content.add(&actions);
+        content.pack_start(&actions, true, true, 0);
         let replay = self.state.borrow().replay;
-        let row = ui::row();
-        row.set_margin_top(4);
-        row.pack_start(
-            &ui::label(
-                if replay {
-                    "Instant replay is on"
-                } else {
-                    "Instant replay is off"
-                },
-                "kanso-body-lg",
-            ),
-            true,
-            true,
-            0,
-        );
+        let row = ui::styled(ui::row(), "ku-detail");
+        let symbol = ui::icon("media-playlist-repeat-symbolic");
+        symbol.set_pixel_size(28);
+        row.add(&symbol);
+        let text = ui::column(3);
+        text.add(&heading("Instant replay"));
+        text.add(&ui::supporting(if replay {
+            "Buffering is paused while Media is open."
+        } else {
+            "Save the last minute of an app or your desktop."
+        }));
+        row.pack_start(&text, true, true, 0);
         row.add(&button(
             if replay {
                 "Review replay"
             } else {
-                "Set up instant replay"
+                "Set up replay"
             },
-            "media-playlist-repeat-symbolic",
+            "",
             Action::Secondary,
             move |a| {
                 a.category.set(1);
@@ -339,12 +330,7 @@ impl Media {
     fn replay(&self, left: &gtk::Box) {
         let s = self.state.borrow();
         let header = ui::row();
-        header.pack_start(
-            &ui::label("Instant replay", "kanso-page-title"),
-            true,
-            true,
-            0,
-        );
+        header.pack_start(&heading("Instant replay"), true, true, 0);
         let opts = self.options.borrow().clone();
         let active = s.replay;
         let available = s.frozen.available(export::visual(opts.desktop));
@@ -378,12 +364,13 @@ impl Media {
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
         let dest = if opts.desktop { display } else { window };
-        let source = ui::label("", "kanso-body-lg ku-muted");
+        let source = ui::label("", "kanso-body ku-muted");
         source.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        source.set_max_width_chars(62);
+        source.set_max_width_chars(45);
         self.source_label.set(Some(&source));
         self.update_source_label();
-        left.add(&source);
+        header.pack_start(&source, false, false, 0);
+        header.reorder_child(&source, 1);
         if available > 0. {
             let image = gtk::Image::new();
             image.set_size_request(312, 176);
@@ -427,19 +414,16 @@ impl Media {
             } else {
                 "Keep the last minute of a window and your display. Choose which one to save after it happens."
             };
-            let hint = ui::label(explanation, "kanso-body-lg ku-muted");
+            let hint = ui::label(explanation, "kanso-body ku-muted");
             hint.set_line_wrap(true);
             hint.set_max_width_chars(52);
             hint.set_justify(gtk::Justification::Center);
             hint.set_halign(gtk::Align::Center);
             center.add(&hint);
             if !active {
-                let turn = button(
-                    "Set up instant replay",
-                    "media-playlist-repeat-symbolic",
-                    Action::Secondary,
-                    |a| a.with_sources(Self::enable),
-                );
+                let turn = button("Set up replay", "", Action::Secondary, |a| {
+                    a.with_sources(Self::enable)
+                });
                 turn.set_halign(gtk::Align::Center);
                 center.add(&turn);
             }
@@ -462,8 +446,7 @@ impl Media {
         let audio = button(&audio, "pan-down-symbolic", Action::Quiet, Self::clip_audio);
         audio.set_halign(gtk::Align::End);
         row.pack_start(&audio, true, true, 0);
-        left.add(&row);
-        let row = gtk::Box::new(Orientation::Horizontal, 5);
+        let save_group = gtk::Box::new(Orientation::Horizontal, 4);
         let seconds = available.min(opts.duration.into());
         let title = if seconds < 0.01 || seconds >= 59.95 {
             "Save last minute".into()
@@ -474,8 +457,9 @@ impl Media {
             a.send(Request::QuickSave)
         });
         save.set_sensitive(available > 0.);
-        row.pack_start(&save, true, true, 0);
-        row.add(&icon("pan-down-symbolic", "Replay length", Self::length));
+        save_group.add(&save);
+        save_group.add(&icon("pan-down-symbolic", "Replay length", Self::length));
+        row.add(&save_group);
         left.add(&row);
     }
     fn sources(&self) {
@@ -769,17 +753,17 @@ impl Media {
         self.finish()
     }
     fn gallery(&self, content: &gtk::Box) {
-        content.add(&ui::label("Recent captures", "kanso-page-title"));
+        content.add(&heading("Recent captures"));
         let items = export::recent();
         if items.is_empty() {
             let empty = ui::column(16);
             empty.set_valign(gtk::Align::Center);
             let image = ui::icon("folder-pictures-symbolic");
-            image.set_pixel_size(64);
+            image.set_pixel_size(48);
             empty.add(&image);
             let text = ui::label(
                 "Screenshots and recordings will appear here.",
-                "kanso-body-lg ku-muted",
+                "kanso-body ku-muted",
             );
             text.set_xalign(0.5);
             empty.add(&text);

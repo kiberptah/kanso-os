@@ -494,8 +494,8 @@ fn main() -> Result<()> {
              background-color: mix(@kanso_bg, alpha(@kanso_bg, 2), 0.36);
          }
          .kanso-extruded.floating.media-panel {
-             background-color: mix(@kanso_bg_menu, alpha(@kanso_bg_elevated, 2.6), 0.7);
-             border-color: @kanso_border_hi;
+             background-color: @kanso_bg_menu;
+             border-color: @kanso_border;
              box-shadow: inset 0 1px @kanso_top_bevel,
                          0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
          }
@@ -543,7 +543,8 @@ fn main() -> Result<()> {
         ));
         window.input_shape_combine_region(Some(&region));
     });
-    let content = ui::styled(ui::column(10), "ku-prompt-body");
+    let content = ui::column(10);
+    content.set_margin(28);
     let body = ui::column(12);
     let hint = ui::label(&shortcuts::hint(), "kanso-body ku-muted");
     hint.set_ellipsize(gtk::pango::EllipsizeMode::End);

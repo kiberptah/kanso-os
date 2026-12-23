@@ -58,9 +58,11 @@ edge and, when effects are enabled, an outer shadow. Clicks over the shadow or o
 dismiss Media even when both effects are off.
 
 Use the shared segmented switcher for Capture, Replay, Sound, Performance
-and Captures. Keep the switcher and shortcut footer in place across tabs.
+and Library. Keep the switcher and shortcut footer in place across tabs.
 Open on Capture with large actions for recording, screenshots and the
-system microphone. Let users adjust recording and screenshot options
+system microphone. Center the options beneath each action and show replay
+status in a separate row. Use the same section headings across tabs.
+Let users adjust recording and screenshot options
 independently. Show live readings in a grid while keeping the pinned widget
 compact. Check stable geometry on every tab, shadow dismissal, and untouched
 desktop pixels around the panel with both effects off.

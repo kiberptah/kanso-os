@@ -172,8 +172,8 @@ fn overlay(label: &gtk::Label) -> gtk::Window {
 pub fn panel() -> gtk::Box {
     let container = ui::column(24);
     let row = ui::row();
-    row.pack_start(&ui::label("Performance", "kanso-page-title"), true, true, 0);
-    let pin = ui::Toggle::new("Pin", false).compact();
+    row.pack_start(&ui::label("Performance", "kanso-subtitle"), true, true, 0);
+    let pin = ui::Toggle::new("Pin widget", false).compact();
     pin.button().set_sensitive(layer_shell::is_supported());
     if let Some(a) = pin.button().accessible() {
         a.set_name("Pin performance widget")
@@ -181,7 +181,7 @@ pub fn panel() -> gtk::Box {
     row.add(pin.widget());
     container.add(&row);
     let initial = values(&Sample::default(), None);
-    let grid = gtk::Grid::new();
+    let grid = ui::styled(gtk::Grid::new(), "ku-panel");
     grid.set_column_homogeneous(true);
     grid.set_column_spacing(20);
     grid.set_row_spacing(20);
@@ -194,8 +194,8 @@ pub fn panel() -> gtk::Box {
         "Memory usage",
     ];
     let values = std::array::from_fn(|i| {
-        let cell = ui::styled(ui::column(8), "ku-panel");
-        cell.set_border_width(4);
+        let cell = ui::column(8);
+        cell.set_border_width(12);
         cell.add(&ui::label(names[i], "kanso-body-lg ku-muted"));
         let label = ui::label(&initial[i], "kanso-title-1");
         cell.add(&label);

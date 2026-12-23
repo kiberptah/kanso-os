@@ -137,7 +137,7 @@ impl Player {
         text.add(&title);
         text.add(&artist);
         let row = ui::row();
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let prev = ui::icon_button("media-skip-backward-symbolic", "Previous track");
         let (play, symbol) = ui::icon_button_with_image("media-playback-start-symbolic", "Play");
         let next = ui::icon_button("media-skip-forward-symbolic", "Next track");
@@ -146,7 +146,7 @@ impl Player {
         controls.add(&next);
         row.pack_start(&text, true, true, 0);
         row.add(&controls);
-        panel.add(&ui::label("Now playing", "kanso-heading"));
+        panel.add(&ui::label("Now playing", "kanso-subtitle"));
         panel.add(&row);
         let player = Rc::new(Self {
             title,
@@ -458,7 +458,7 @@ pub fn panel() -> gtk::Box {
     let panel = ui::column(16);
     let title = ui::row();
     let mixer = ui::Toggle::new("Mixer", false).compact();
-    title.pack_start(&ui::label("Sound", "kanso-page-title"), true, true, 0);
+    title.pack_start(&ui::label("Audio output", "kanso-subtitle"), true, true, 0);
     title.add(mixer.widget());
     panel.add(&title);
     let devices = gtk::Stack::new();
@@ -479,16 +479,16 @@ pub fn panel() -> gtk::Box {
     panel.add(&level);
     let mic = ui::row();
     let mic_icon = ui::icon("microphone-sensitivity-high-symbolic");
-    mic_icon.set_pixel_size(40);
+    mic_icon.set_pixel_size(24);
     mic.add(&mic_icon);
-    mic.pack_start(&ui::body("Microphone"), true, true, 0);
+    mic.pack_start(&ui::label("Microphone", "kanso-body-lg"), true, true, 0);
     let microphone = ui::button("Mute", Action::Secondary);
     mic.add(&microphone);
     panel.add(&mic);
     let error = ui::label("", "ku-error kanso-caption");
     error.set_no_show_all(true);
     panel.add(&error);
-    panel.add(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    mic.set_margin_bottom(12);
     let player = Player::attach(&panel);
 
     let v = Rc::new(Volume {
@@ -586,6 +586,7 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
                 let mic = snapshot.default_mic;
                 let available = snapshot.connected && mic.available;
                 b.set_sensitive(available);
+                image.set_opacity(if available { 1.0 } else { 0.45 });
                 let text = if !available {
                     "No microphone"
                 } else if mic.muted {
@@ -605,7 +606,7 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
                     }),
                     gtk::IconSize::Button,
                 );
-                image.set_pixel_size(64);
+                image.set_pixel_size(56);
                 glib::timeout_future(Duration::from_millis(700)).await;
             }
         })));

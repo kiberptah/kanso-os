@@ -170,18 +170,18 @@ else:
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
-    for x in (245, 395, 545, 695, 95):
-        click(x, panel["height"] - 38)
+    for x in (320, 450, 580, 710, 190):
+        click(x, panel["height"] - 46)
         time.sleep(0.22)
         assert geometry() == panel, "category switch changed panel geometry"
-    click(panel["width"] - 160, panel["height"] - 200)
+    click(panel["width"] - 160, panel["height"] - 225)
     wait_for((gate / "muted").exists, "microphone tile on Capture")
     # Toggle each effect with the other one both on and off.
-    click(panel["width"] - 82, panel["height"] - 38)  # Settings
+    click(panel["width"] - 95, panel["height"] - 46)  # Settings
     settings = wait_for(lambda: (g := geometry()) and g["width"] < panel["width"] and g, "settings")
     for offset, tint, blur in ((150, False, True), (47, False, False),
                                (150, True, False), (47, True, True)):
-        click(settings["width"] - offset, settings["height"] - 245)
+        click(settings["width"] - offset, settings["height"] - 253)
         expected = {"tint": tint, "blur": blur}
         wait_for(lambda: cli("--check")["background"] == expected, str(expected))
         surface = "kanso-media-shade" if blur else "kanso-media-backdrop"
@@ -190,7 +190,7 @@ else:
     click(240, 40)  # Done
     wait_for(lambda: (g := geometry()) and g["width"] == panel["width"], "home after effects")
     print("PASS  Background choices, immediate remapping and persistence")
-    click(panel["width"] - 110, 145)  # Set up instant replay
+    click(panel["width"] - 95, 130)  # Set up instant replay
     wait_for(lambda: (rect := geometry()) and rect["width"] < panel["width"], "enable prompt")
     click(240, 40)  # Enable and close
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
@@ -204,9 +204,9 @@ else:
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000")
-    click(245, panel["height"] - 38)  # Replay
+    click(320, panel["height"] - 46)  # Replay
     time.sleep(0.25)
-    click(46, 144)  # Include desktop
+    click(40, 118)  # Include desktop
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"
