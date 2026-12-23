@@ -16,8 +16,9 @@ use kanso_settings_core::audio_routing::{
     run_audio_diagnostics,
 };
 use kanso_settings_core::displays::{
-    count_kanshi_profiles, format_refresh_mhz, format_scale_percent, load_display_preferences,
-    query_live_displays, run_auto_scale_if_needed,
+    count_kanshi_profiles, format_app_scales, format_refresh_mhz, format_scale_percent,
+    load_app_scales, load_display_preferences, parse_app_scale_value, query_live_displays,
+    remove_app_scale, run_auto_scale_if_needed, save_app_scales, upsert_app_scale,
 };
 use kanso_settings_core::fonts::{
     apply_font_config, load_font_config, FontRenderingPreset, StemWeight, SubpixelMode,
@@ -386,7 +387,7 @@ enum Commands {
         overflow: Option<String>,
     },
 
-    /// Headless Wayland display inspection, EDID auto-scaling, and kanshi profile verification
+    /// Headless Wayland display inspection, EDID auto-scaling, per-app scaling, and kanshi profile verification
     Displays {
         /// List detected Wayland displays, modes, and EDID-recommended scales
         #[arg(long)]
@@ -403,6 +404,18 @@ enum Commands {
         /// Apply EDID-recommended HiDPI scales when no saved kanshi profile matches the current displays
         #[arg(long)]
         auto_scale: bool,
+
+        /// List configured per-app UI scale overrides from wayfire.ini
+        #[arg(long)]
+        list_app_scales: bool,
+
+        /// Set a per-app UI scale override as APP_ID=SCALE (e.g. Unity-*=125% or foot=0.90; 100% removes)
+        #[arg(long, value_name = "APP_ID=SCALE")]
+        set_app_scale: Option<String>,
+
+        /// Remove a per-app UI scale override by APP_ID
+        #[arg(long, value_name = "APP_ID")]
+        remove_app_scale: Option<String>,
     },
 
     /// Headless language, regional format, keyboard layout, and layout switching configuration
@@ -971,7 +984,19 @@ fn main() -> ExitCode {
                 json,
                 dry_run,
                 auto_scale,
-            } => run_displays_cli(&paths, list, json, dry_run, auto_scale),
+                list_app_scales,
+                set_app_scale,
+                remove_app_scale,
+            } => run_displays_cli(
+                &paths,
+                list,
+                json,
+                dry_run,
+                auto_scale,
+                list_app_scales,
+                set_app_scale,
+                remove_app_scale,
+            ),
             Commands::Language {
                 dry_run,
                 list,
@@ -1969,16 +1994,120 @@ fn run_taskbar_cli(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_displays_cli(
     paths: &KansoPaths,
     list: bool,
     json: bool,
     dry_run: bool,
     auto_scale: bool,
+    list_app_scales: bool,
+    set_app_scale: Option<String>,
+    remove_app_scale_id: Option<String>,
 ) -> ExitCode {
     let prefs = load_display_preferences(paths);
+    let mut app_scales = load_app_scales(paths);
     let kanshi_text = std::fs::read_to_string(paths.kanshi_config()).unwrap_or_default();
     let saved_profiles = count_kanshi_profiles(&kanshi_text);
+
+    if let Some(spec) = set_app_scale {
+        let Some((app_id, scale_str)) = spec.rsplit_once('=') else {
+            eprintln!(
+                "kanso-settings displays --set-app-scale expects APP_ID=SCALE (e.g. Unity-*=125%)."
+            );
+            return ExitCode::from(2);
+        };
+        let Some(scale) = parse_app_scale_value(scale_str) else {
+            eprintln!("kanso-settings displays --set-app-scale: invalid scale '{scale_str}' (use 50%–300% or 0.50–3.00).");
+            return ExitCode::from(2);
+        };
+        match upsert_app_scale(&mut app_scales, app_id, scale) {
+            Ok(_) => {
+                if !dry_run {
+                    if let Err(err) = save_app_scales(paths, &app_scales) {
+                        eprintln!("kanso-settings displays --set-app-scale: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                if json {
+                    let payload = serde_json::json!({
+                        "dry_run": dry_run,
+                        "app_scales": app_scales,
+                        "wayfire_value": format_app_scales(&app_scales),
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!(
+                        "[PASS] kanso-settings displays app-scale {} ({} -> {}, total={})",
+                        if dry_run { "dry-run" } else { "saved" },
+                        app_id.trim(),
+                        format_scale_percent(scale),
+                        app_scales.len()
+                    );
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("kanso-settings displays --set-app-scale: {err}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    if let Some(app_id) = remove_app_scale_id {
+        let removed = remove_app_scale(&mut app_scales, &app_id);
+        if removed && !dry_run {
+            if let Err(err) = save_app_scales(paths, &app_scales) {
+                eprintln!("kanso-settings displays --remove-app-scale: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if json {
+            let payload = serde_json::json!({
+                "dry_run": dry_run,
+                "removed": removed,
+                "app_scales": app_scales,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!(
+                "[PASS] kanso-settings displays remove-app-scale {} ({}, removed={}, remaining={})",
+                if dry_run { "dry-run" } else { "saved" },
+                app_id.trim(),
+                removed,
+                app_scales.len()
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    if list_app_scales {
+        if json {
+            let payload = serde_json::json!({
+                "app_scales": app_scales,
+                "wayfire_value": format_app_scales(&app_scales),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            for entry in &app_scales {
+                println!("{} = {}", entry.app_id, format_scale_percent(entry.scale));
+            }
+            println!(
+                "[PASS] kanso-settings displays list-app-scales ({} override(s))",
+                app_scales.len()
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
 
     if auto_scale {
         match run_auto_scale_if_needed(paths, dry_run) {
@@ -2020,6 +2149,7 @@ fn run_displays_cli(
             if json {
                 let payload = serde_json::json!({
                     "preferences": prefs,
+                    "app_scales": app_scales,
                     "saved_kanshi_profiles": saved_profiles,
                     "displays": heads,
                 });
@@ -2077,6 +2207,7 @@ fn run_displays_cli(
                         "headless": true,
                         "reason": err,
                         "preferences": prefs,
+                        "app_scales": app_scales,
                         "saved_kanshi_profiles": saved_profiles,
                     });
                     println!(

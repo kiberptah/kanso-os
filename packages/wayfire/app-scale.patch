@@ -1,0 +1,2480 @@
+diff --git a/metadata/core.xml b/metadata/core.xml
+index e6bea1fc..90990767 100644
+--- a/metadata/core.xml
++++ b/metadata/core.xml
+@@ -115,5 +115,10 @@
+ 			<_long>Send a desktop notification when copied content exceeds the buffer limit or is lost because the owning app closed or crashed.</_long>
+ 			<default>true</default>
+ 		</option>
++		<option name="app_scales" type="string">
++			<_short>Per-application UI scale overrides</_short>
++			<_long>Semicolon-separated app_id=scale entries (e.g. Unity-6000.7.0f1=1.25; foot=0.90) scaling individual apps from 0.50 to 3.00.</_long>
++			<default></default>
++		</option>
+ 	</plugin>
+ </wayfire>
+diff --git a/src/meson.build b/src/meson.build
+index 6b698b34..dfb801ff 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -39,6 +39,7 @@ wayfire_sources = ['geometry.cpp',
+                    'core/seat/touch.cpp',
+                    'core/seat/seat.cpp',
+ 
++                   'view/app-scale.cpp',
+                    'view/wlr-surface-controller.cpp',
+                    'view/wlr-subsurface-controller.cpp',
+                    'view/view.cpp',
+diff --git a/src/view/app-scale-logic.hpp b/src/view/app-scale-logic.hpp
+new file mode 100644
+index 00000000..346146fd
+--- /dev/null
++++ b/src/view/app-scale-logic.hpp
+@@ -0,0 +1,343 @@
++#pragma once
++
++#include <algorithm>
++#include <cctype>
++#include <cmath>
++#include <sstream>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace wf
++{
++namespace app_scale
++{
++inline constexpr float MIN_APP_SCALE = 0.50f;
++inline constexpr float MAX_APP_SCALE = 3.00f;
++inline constexpr float SCALE_EPSILON = 0.001f;
++
++struct rule_t
++{
++    std::string pattern;
++    std::string pattern_lower;
++    float scale = 1.0f;
++    bool has_wildcard = false;
++    size_t literal_len = 0;
++};
++
++struct point2d_t
++{
++    double x = 0.0;
++    double y = 0.0;
++};
++
++struct dims2d_t
++{
++    int width = 0;
++    int height = 0;
++};
++
++struct rect2d_t
++{
++    double x = 0.0;
++    double y = 0.0;
++    double width = 0.0;
++    double height = 0.0;
++};
++
++inline std::string trim_whitespace(const std::string& input)
++{
++    size_t start = 0;
++    while (start < input.size() && std::isspace(static_cast<unsigned char>(input[start])))
++    {
++        ++start;
++    }
++
++    size_t end = input.size();
++    while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1])))
++    {
++        --end;
++    }
++
++    return input.substr(start, end - start);
++}
++
++inline std::string to_ascii_lower(const std::string& input)
++{
++    std::string out;
++    out.reserve(input.size());
++    for (unsigned char ch : input)
++    {
++        out.push_back(static_cast<char>(std::tolower(ch)));
++    }
++    return out;
++}
++
++inline float clamp_scale(float scale)
++{
++    if (!std::isfinite(scale) || scale <= 0.0f)
++    {
++        return 1.0f;
++    }
++
++    return std::clamp(scale, MIN_APP_SCALE, MAX_APP_SCALE);
++}
++
++inline bool is_identity_scale(float scale)
++{
++    return std::abs(scale - 1.0f) < SCALE_EPSILON;
++}
++
++inline bool parse_scale_value(const std::string& raw, float& out_scale)
++{
++    std::string trimmed = trim_whitespace(raw);
++    if (trimmed.empty())
++    {
++        return false;
++    }
++
++    bool is_percent = false;
++    if (trimmed.back() == '%')
++    {
++        is_percent = true;
++        trimmed.pop_back();
++        trimmed = trim_whitespace(trimmed);
++    }
++
++    if (trimmed.empty())
++    {
++        return false;
++    }
++
++    char *endptr = nullptr;
++    const double parsed = std::strtod(trimmed.c_str(), &endptr);
++    if (!endptr || endptr != trimmed.c_str() + trimmed.size() || !std::isfinite(parsed) || parsed <= 0.0)
++    {
++        return false;
++    }
++
++    double value = is_percent ? (parsed / 100.0) : parsed;
++    if (!is_percent && value > 10.0)
++    {
++        // Tolerate bare percentages such as 125 when written manually.
++        value /= 100.0;
++    }
++
++    out_scale = clamp_scale(static_cast<float>(value));
++    return true;
++}
++
++inline bool glob_match_ci(const std::string& pattern_lower, const std::string& text_lower)
++{
++    size_t p = 0;
++    size_t t = 0;
++    size_t star_idx = std::string::npos;
++    size_t match_idx = 0;
++
++    while (t < text_lower.size())
++    {
++        if (p < pattern_lower.size() && pattern_lower[p] == text_lower[t])
++        {
++            ++p;
++            ++t;
++        } else if (p < pattern_lower.size() && pattern_lower[p] == '*')
++        {
++            star_idx = p++;
++            match_idx = t;
++        } else if (star_idx != std::string::npos)
++        {
++            p = star_idx + 1;
++            t = ++match_idx;
++        } else
++        {
++            return false;
++        }
++    }
++
++    while (p < pattern_lower.size() && pattern_lower[p] == '*')
++    {
++        ++p;
++    }
++
++    return p == pattern_lower.size();
++}
++
++inline std::vector<rule_t> parse_rules(const std::string& raw)
++{
++    std::vector<rule_t> rules;
++    size_t start = 0;
++    while (start <= raw.size())
++    {
++        size_t sep = raw.find(';', start);
++        if (sep == std::string::npos)
++        {
++            sep = raw.size();
++        }
++
++        const std::string item = trim_whitespace(raw.substr(start, sep - start));
++        if (!item.empty())
++        {
++            const size_t eq = item.rfind('=');
++            if (eq != std::string::npos && eq > 0 && eq + 1 < item.size())
++            {
++                const std::string pattern = trim_whitespace(item.substr(0, eq));
++                const std::string val_str = trim_whitespace(item.substr(eq + 1));
++                float scale = 1.0f;
++                if (!pattern.empty() && parse_scale_value(val_str, scale))
++                {
++                    rule_t r;
++                    r.pattern = pattern;
++                    r.pattern_lower = to_ascii_lower(pattern);
++                    r.scale = scale;
++                    r.has_wildcard = pattern.find('*') != std::string::npos;
++                    r.literal_len = static_cast<size_t>(
++                        std::count_if(pattern.begin(), pattern.end(), [] (char c) { return c != '*'; }));
++
++                    // Later duplicate rules for the same pattern overwrite earlier ones.
++                    auto it = std::find_if(rules.begin(), rules.end(),
++                        [&] (const rule_t& existing) { return existing.pattern_lower == r.pattern_lower; });
++                    if (it != rules.end())
++                    {
++                        *it = std::move(r);
++                    } else
++                    {
++                        rules.push_back(std::move(r));
++                    }
++                }
++            }
++        }
++
++        if (sep == raw.size())
++        {
++            break;
++        }
++        start = sep + 1;
++    }
++
++    return rules;
++}
++
++inline float match_rules(const std::vector<rule_t>& rules, const std::string& app_id)
++{
++    const std::string trimmed = trim_whitespace(app_id);
++    if (trimmed.empty() || rules.empty())
++    {
++        return 1.0f;
++    }
++
++    const std::string lower = to_ascii_lower(trimmed);
++
++    // 1. Exact case-insensitive match always wins over wildcards.
++    for (const auto& rule : rules)
++    {
++        if (!rule.has_wildcard && rule.pattern_lower == lower)
++        {
++            return rule.scale;
++        }
++    }
++
++    // 2. Wildcard match: prefer the most specific pattern (most literal characters).
++    bool found = false;
++    size_t best_literal_len = 0;
++    float best_scale = 1.0f;
++    for (const auto& rule : rules)
++    {
++        if (rule.has_wildcard && glob_match_ci(rule.pattern_lower, lower))
++        {
++            if (!found || rule.literal_len >= best_literal_len)
++            {
++                found = true;
++                best_literal_len = rule.literal_len;
++                best_scale = rule.scale;
++            }
++        }
++    }
++
++    return found ? best_scale : 1.0f;
++}
++
++inline float xwayland_surface_scale(float base_xwl_scale, float app_scale)
++{
++    const float safe_base = (std::isfinite(base_xwl_scale) && base_xwl_scale > 0.0f) ? base_xwl_scale : 1.0f;
++    const float safe_app = clamp_scale(app_scale);
++    return safe_base / safe_app;
++}
++
++inline dims2d_t xwayland_configure_size(double logical_width, double logical_height, float surface_scale)
++{
++    return {
++        std::max(1, static_cast<int>(std::lround(logical_width * surface_scale))),
++        std::max(1, static_cast<int>(std::lround(logical_height * surface_scale))),
++    };
++}
++
++inline dims2d_t xwayland_logical_size(int xwl_width, int xwl_height, float surface_scale)
++{
++    if (xwl_width <= 0 || xwl_height <= 0 || !std::isfinite(surface_scale) || surface_scale <= 0.0f)
++    {
++        return {0, 0};
++    }
++
++    return {
++        std::max(1, static_cast<int>(std::lround(xwl_width / surface_scale))),
++        std::max(1, static_cast<int>(std::lround(xwl_height / surface_scale))),
++    };
++}
++
++inline point2d_t xwayland_popup_wayfire_origin(
++    point2d_t anchor_wf_origin,
++    point2d_t anchor_x11_origin,
++    point2d_t popup_x11_origin,
++    float surface_scale)
++{
++    const double safe_scale = (std::isfinite(surface_scale) && surface_scale > 0.0f) ? surface_scale : 1.0;
++    return {
++        anchor_wf_origin.x + (popup_x11_origin.x - anchor_x11_origin.x) / safe_scale,
++        anchor_wf_origin.y + (popup_x11_origin.y - anchor_x11_origin.y) / safe_scale,
++    };
++}
++
++inline dims2d_t xdg_client_configure_size(double logical_width, double logical_height, float app_scale)
++{
++    const float safe_app = clamp_scale(app_scale);
++    return {
++        std::max(1, static_cast<int>(std::lround(logical_width / safe_app))),
++        std::max(1, static_cast<int>(std::lround(logical_height / safe_app))),
++    };
++}
++
++inline dims2d_t xdg_logical_size(int client_width, int client_height, float app_scale)
++{
++    if (client_width <= 0 || client_height <= 0)
++    {
++        return {0, 0};
++    }
++
++    const float safe_app = clamp_scale(app_scale);
++    return {
++        std::max(1, static_cast<int>(std::lround(client_width * safe_app))),
++        std::max(1, static_cast<int>(std::lround(client_height * safe_app))),
++    };
++}
++
++inline float xdg_preferred_fractional_scale(float output_scale, float app_scale)
++{
++    const float safe_out = (std::isfinite(output_scale) && output_scale > 0.0f) ? output_scale : 1.0f;
++    const float safe_app = clamp_scale(app_scale);
++    // Keep client buffer density >= 1.0 so clients never crash on < 1.0 scale
++    // and downscaled (< 100%) windows stay supersampled for GLES2 filtering.
++    return std::clamp(std::max(1.0f, safe_out * safe_app), 1.0f, 6.0f);
++}
++
++inline rect2d_t xdg_popup_unconstrain_box(rect2d_t output_rel_box, float app_scale)
++{
++    const float safe_app = clamp_scale(app_scale);
++    return {
++        output_rel_box.x / safe_app,
++        output_rel_box.y / safe_app,
++        output_rel_box.width / safe_app,
++        output_rel_box.height / safe_app,
++    };
++}
++}
++}
+diff --git a/src/view/app-scale.cpp b/src/view/app-scale.cpp
+new file mode 100644
+index 00000000..8a618bea
+--- /dev/null
++++ b/src/view/app-scale.cpp
+@@ -0,0 +1,428 @@
++#include "app-scale.hpp"
++#include "wayfire/core.hpp"
++#include "wayfire/option-wrapper.hpp"
++#include "wayfire/scene-operations.hpp"
++#include "wayfire/toplevel-view.hpp"
++#include "wayfire/unstable/wlr-subsurface-controller.hpp"
++#include "wayfire/view-helpers.hpp"
++#include <cmath>
++#include <memory>
++#include <sstream>
++#include <unordered_map>
++
++namespace wf
++{
++namespace app_scale
++{
++namespace
++{
++struct surface_scale_entry_t
++{
++    float app_scale = 1.0f;
++    wf::wl_listener_wrapper on_destroy;
++};
++
++struct manager_t
++{
++    wf::option_wrapper_t<std::string> app_scales_opt{"core/app_scales"};
++    std::vector<rule_t> rules;
++    std::unordered_map<wlr_surface*, std::unique_ptr<surface_scale_entry_t>> surface_scales;
++
++    manager_t()
++    {
++        reload();
++        app_scales_opt.set_callback([this] ()
++        {
++            reload();
++            app_scales_changed_signal ev;
++            wf::get_core().emit(&ev);
++        });
++    }
++
++    ~manager_t()
++    {
++        surface_scales.clear();
++    }
++
++    void reload()
++    {
++        rules = parse_rules(app_scales_opt.value());
++    }
++};
++
++std::unique_ptr<manager_t> manager;
++
++manager_t& ensure_manager()
++{
++    if (!manager)
++    {
++        manager = std::make_unique<manager_t>();
++    }
++    return *manager;
++}
++}
++
++void init()
++{
++    ensure_manager();
++}
++
++void fini()
++{
++    manager.reset();
++}
++
++float match_app_id(const std::string& app_id)
++{
++    return match_rules(ensure_manager().rules, app_id);
++}
++
++float match_xwayland_ids(const char *class_t, const char *instance)
++{
++    auto& mgr = ensure_manager();
++    if (class_t && class_t[0] != '\0')
++    {
++        const float by_class = match_rules(mgr.rules, class_t);
++        if (!is_identity_scale(by_class))
++        {
++            return by_class;
++        }
++    }
++
++    if (instance && instance[0] != '\0')
++    {
++        return match_rules(mgr.rules, instance);
++    }
++
++    return 1.0f;
++}
++
++void set_surface_scale(wlr_surface *surface, float app_scale)
++{
++    if (!surface)
++    {
++        return;
++    }
++
++    const float clamped = clamp_scale(app_scale);
++    auto& table = ensure_manager().surface_scales;
++
++    if (is_identity_scale(clamped))
++    {
++        table.erase(surface);
++        return;
++    }
++
++    auto it = table.find(surface);
++    if (it != table.end())
++    {
++        it->second->app_scale = clamped;
++        return;
++    }
++
++    auto entry = std::make_unique<surface_scale_entry_t>();
++    entry->app_scale = clamped;
++    entry->on_destroy.set_callback([surface] (void*)
++    {
++        if (manager)
++        {
++            manager->surface_scales.erase(surface);
++        }
++    });
++    entry->on_destroy.connect(&surface->events.destroy);
++    table.emplace(surface, std::move(entry));
++}
++
++void clear_surface_scale(wlr_surface *surface)
++{
++    if (!surface || !manager)
++    {
++        return;
++    }
++
++    manager->surface_scales.erase(surface);
++}
++
++float get_surface_scale(wlr_surface *surface)
++{
++    if (!surface || !manager)
++    {
++        return 1.0f;
++    }
++
++    auto it = manager->surface_scales.find(surface);
++    return (it != manager->surface_scales.end()) ? it->second->app_scale : 1.0f;
++}
++
++void notify_surface_preferred_scale(wlr_surface *surface, wf::output_t *output, float app_scale)
++{
++    if (!surface)
++    {
++        return;
++    }
++
++    const float out_scale = output ? output->get_scale() : 1.0f;
++    const float effective = xdg_preferred_fractional_scale(out_scale, app_scale);
++    wlr_fractional_scale_v1_notify_scale(surface, effective);
++    wlr_surface_set_preferred_buffer_scale(surface, std::max(1, static_cast<int>(std::ceil(effective))));
++}
++
++namespace
++{
++struct subsurface_scale_ctx_t
++{
++    wlr_surface *root_surface;
++    wf::output_t *output;
++    float app_scale;
++};
++
++void update_subsurface_scale_cb(wlr_surface *surface, int, int, void *data)
++{
++    auto *ctx = static_cast<subsurface_scale_ctx_t*>(data);
++    set_surface_scale(surface, ctx->app_scale);
++    notify_surface_preferred_scale(surface, ctx->output, ctx->app_scale);
++
++    if (surface == ctx->root_surface)
++    {
++        return;
++    }
++
++    if (wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface(surface))
++    {
++        if (sub->data)
++        {
++            auto sub_root = static_cast<wf::wlr_subsurface_controller_t*>(sub->data)->get_subsurface_root();
++            for (const auto& ch : sub_root->get_children())
++            {
++                if (auto scaled = dynamic_cast<wf::scaled_wlr_surface_node_t*>(ch.get()))
++                {
++                    if (scaled->get_surface() == surface)
++                    {
++                        scaled->set_scale(1.0f / ctx->app_scale);
++                    }
++                }
++            }
++            sub_root->update_offset();
++        }
++    }
++}
++}
++
++void apply_scale_to_subsurface_tree(wlr_surface *root_surface, wf::output_t *output, float app_scale)
++{
++    if (!root_surface)
++    {
++        return;
++    }
++
++    subsurface_scale_ctx_t ctx{root_surface, output, clamp_scale(app_scale)};
++    wlr_surface_for_each_surface(root_surface, update_subsurface_scale_cb, &ctx);
++}
++
++#if WF_HAS_XWAYLAND
++namespace
++{
++std::optional<xwayland_anchor_t> make_anchor_from_toplevel(
++    wayfire_toplevel_view tv, wlr_xwayland_surface *anchor_xw)
++{
++    if (!tv || !tv->is_mapped() || !anchor_xw || !tv->get_output())
++    {
++        return std::nullopt;
++    }
++
++    wlr_surface *surf = tv->get_wlr_surface();
++    float scale = surf ? get_surface_scale(surf) : 1.0f;
++    if (is_identity_scale(scale))
++    {
++        scale = match_xwayland_ids(anchor_xw->class_t, anchor_xw->instance);
++    }
++
++    auto base = wf::shrink_geometry_by_margins(tv->get_geometry(), tv->toplevel()->current().margins);
++    xwayland_anchor_t out;
++    out.wf_origin = {base.x, base.y};
++    out.x11_origin = {static_cast<double>(anchor_xw->x), static_cast<double>(anchor_xw->y)};
++    out.app_scale = scale;
++    out.output = tv->get_output();
++    return out;
++}
++}
++
++std::optional<xwayland_anchor_t> find_xwayland_popup_anchor(
++    wlr_xwayland_surface *xw, wf::output_t *target_output)
++{
++    if (!xw)
++    {
++        return std::nullopt;
++    }
++
++    // 1. Climb X11 parent chain first for an exact parent toplevel.
++    for (wlr_xwayland_surface *p = xw->parent; p != nullptr; p = p->parent)
++    {
++        if (p->data)
++        {
++            auto *view = static_cast<wf::view_interface_t*>(p->data);
++            if (auto tv = wf::toplevel_cast(view ? view->self() : nullptr))
++            {
++                if (!target_output || tv->get_output() == target_output)
++                {
++                    if (auto anchor = make_anchor_from_toplevel(tv, p))
++                    {
++                        return anchor;
++                    }
++                }
++            }
++        }
++    }
++
++    // 2. Fall back to mapped XWayland toplevels sharing PID or WM_CLASS, preferring:
++    //    (a) currently activated toplevel, (b) toplevel containing popup's X11 origin,
++    //    (c) closest/any matching toplevel.
++    wayfire_toplevel_view best_tv = nullptr;
++    wlr_xwayland_surface *best_xw = nullptr;
++    int best_score = -1;
++
++    const std::string popup_class = xw->class_t ? to_ascii_lower(xw->class_t) : "";
++
++    for (const auto& view : wf::get_core().get_all_views())
++    {
++        auto tv = wf::toplevel_cast(view);
++        if (!tv || !tv->is_mapped())
++        {
++            continue;
++        }
++
++        if (target_output && tv->get_output() != target_output)
++        {
++            continue;
++        }
++
++        wlr_surface *surf = tv->get_wlr_surface();
++        wlr_xwayland_surface *cand_xw = surf ? wlr_xwayland_surface_try_from_wlr_surface(surf) : nullptr;
++        if (!cand_xw)
++        {
++            continue;
++        }
++
++        const bool pid_match = (xw->pid > 0) && (cand_xw->pid == xw->pid);
++        const bool class_match = !popup_class.empty() && cand_xw->class_t &&
++            (to_ascii_lower(cand_xw->class_t) == popup_class);
++        if (!pid_match && !class_match)
++        {
++            continue;
++        }
++
++        int score = pid_match ? 10 : 5;
++        if (tv->activated)
++        {
++            score += 100;
++        }
++
++        if (xw->x >= cand_xw->x && xw->x <= cand_xw->x + cand_xw->width &&
++            xw->y >= cand_xw->y && xw->y <= cand_xw->y + cand_xw->height)
++        {
++            score += 50;
++        }
++
++        if (score > best_score)
++        {
++            best_score = score;
++            best_tv = tv;
++            best_xw = cand_xw;
++        }
++    }
++
++    if (best_tv && best_xw)
++    {
++        return make_anchor_from_toplevel(best_tv, best_xw);
++    }
++
++    return std::nullopt;
++}
++#endif
++}
++
++void wf::scaled_wlr_surface_node_t::set_scale(float scale)
++{
++    if (!std::isfinite(scale) || scale <= 0.0f)
++    {
++        scale = 1.0f;
++    }
++
++    if (std::abs(scale - this->current_scale) < 1e-5f)
++    {
++        return;
++    }
++
++    wf::scene::damage_node(this, this->get_bounding_box());
++
++    if (auto *surf = this->get_surface(); surf && surf->buffer)
++    {
++        this->current_state.size = wf::dimensions_t{
++            std::max(1, static_cast<int>(std::lround(surf->current.width / scale))),
++            std::max(1, static_cast<int>(std::lround(surf->current.height / scale))),
++        };
++        this->current_state.opaque_region = wf::regionf_t{&surf->opaque_region};
++        this->current_state.opaque_region *= (1.0 / scale);
++    } else
++    {
++        const float rescale = this->current_scale / scale;
++        this->current_state.size.width  = static_cast<int>(std::lround(this->current_state.size.width * rescale));
++        this->current_state.size.height = static_cast<int>(std::lround(this->current_state.size.height * rescale));
++        this->current_state.opaque_region *= rescale;
++    }
++
++    const float rescale = this->current_scale / scale;
++    this->current_state.accumulated_damage *= rescale;
++    this->current_scale = scale;
++    this->size_on_primary_output = calculate_primary_output_size(this->current_state);
++    this->current_state.opaque_region &= get_render_geometry();
++
++    wf::scene::damage_node(this, this->get_bounding_box());
++    wf::scene::update(this->shared_from_this(), wf::scene::update_flag::GEOMETRY);
++}
++
++std::string wf::scaled_wlr_surface_node_t::stringify() const
++{
++    std::ostringstream name;
++    if (std::abs(current_scale - 1.0f) >= 1e-5f)
++    {
++        name << "scaled-surface(scale=" << current_scale << ") ";
++    }
++    name << wlr_surface_node_t::stringify();
++    return name.str();
++}
++
++wf::pointf_t wf::scaled_wlr_surface_node_t::to_local(const wf::pointf_t& point)
++{
++    return {point.x * current_scale, point.y * current_scale};
++}
++
++wf::pointf_t wf::scaled_wlr_surface_node_t::to_global(const wf::pointf_t& point)
++{
++    return {point.x / current_scale, point.y / current_scale};
++}
++
++void wf::scaled_wlr_surface_node_t::apply_state(scene::surface_state_t&& state)
++{
++    if (std::abs(current_scale - 1.0f) >= 1e-5f)
++    {
++        if (state.size.width > 0 && state.size.height > 0)
++        {
++            state.size = wf::dimensions_t{
++                std::max(1, static_cast<int>(std::lround(state.size.width / current_scale))),
++                std::max(1, static_cast<int>(std::lround(state.size.height / current_scale))),
++            };
++        }
++        state.accumulated_damage *= (1.0 / current_scale);
++        state.opaque_region *= (1.0 / current_scale);
++    }
++
++    wlr_surface_node_t::apply_state(std::move(state));
++}
++
++std::optional<wf::scene::input_node_t> wf::scaled_wlr_surface_node_t::find_node_at(const wf::pointf_t& at)
++{
++    auto local = to_local(at);
++    return wlr_surface_node_t::find_node_at(local);
++}
++}
+diff --git a/src/view/app-scale.hpp b/src/view/app-scale.hpp
+new file mode 100644
+index 00000000..c09e444a
+--- /dev/null
++++ b/src/view/app-scale.hpp
+@@ -0,0 +1,71 @@
++#pragma once
++
++#include "app-scale-logic.hpp"
++#include "config.h"
++#include <optional>
++#include <string>
++#include <wayfire/geometry.hpp>
++#include <wayfire/nonstd/wlroots-full.hpp>
++#include <wayfire/output.hpp>
++#include <wayfire/unstable/wlr-surface-node.hpp>
++
++namespace wf
++{
++namespace app_scale
++{
++struct app_scales_changed_signal
++{};
++
++void init();
++void fini();
++
++float match_app_id(const std::string& app_id);
++float match_xwayland_ids(const char *class_t, const char *instance);
++
++void set_surface_scale(wlr_surface *surface, float app_scale);
++void clear_surface_scale(wlr_surface *surface);
++float get_surface_scale(wlr_surface *surface);
++
++void notify_surface_preferred_scale(wlr_surface *surface, wf::output_t *output, float app_scale);
++void apply_scale_to_subsurface_tree(wlr_surface *root_surface, wf::output_t *output, float app_scale);
++
++#if WF_HAS_XWAYLAND
++struct xwayland_anchor_t
++{
++    wf::pointf_t wf_origin{0.0, 0.0};
++    wf::pointf_t x11_origin{0.0, 0.0};
++    float app_scale = 1.0f;
++    wf::output_t *output = nullptr;
++};
++
++std::optional<xwayland_anchor_t> find_xwayland_popup_anchor(
++    wlr_xwayland_surface *xw, wf::output_t *target_output);
++#endif
++}
++
++/**
++ * Internal wlr_surface_node_t subclass applying a logical surface scale divisor
++ * (current_scale = 1.0 / app_scale) for Wayland toplevels, popups, and subsurfaces
++ * without modifying any public src/api/ header or ABI.
++ */
++class scaled_wlr_surface_node_t : public wf::scene::wlr_surface_node_t
++{
++  public:
++    using wlr_surface_node_t::wlr_surface_node_t;
++
++    std::string stringify() const override;
++    wf::pointf_t to_local(const wf::pointf_t& point) override;
++    wf::pointf_t to_global(const wf::pointf_t& point) override;
++    std::optional<wf::scene::input_node_t> find_node_at(const wf::pointf_t& at) override;
++    void apply_state(scene::surface_state_t&& state) override;
++
++    void set_scale(float scale);
++    float get_scale() const
++    {
++        return current_scale;
++    }
++
++  private:
++    float current_scale = 1.0f;
++};
++}
+diff --git a/src/view/view-impl.cpp b/src/view/view-impl.cpp
+index f5ea3748..ee4db804 100644
+--- a/src/view/view-impl.cpp
++++ b/src/view/view-impl.cpp
+@@ -1,4 +1,5 @@
+ #include "wayfire/core.hpp"
++#include "app-scale.hpp"
+ #include "view-impl.hpp"
+ #include "wayfire/scene-input.hpp"
+ #include "wayfire/scene-render.hpp"
+@@ -160,6 +161,7 @@ void wf::view_implementation::emit_toplevel_state_change_signals(wayfire_topleve
+ 
+ void wf::init_desktop_apis()
+ {
++    wf::app_scale::init();
+     init_xdg_shell();
+     init_layer_shell();
+ 
+@@ -450,6 +452,7 @@ void wf::fini_desktop_apis()
+ {
+     fini_xdg_shell();
+     fini_layer_shell();
++    wf::app_scale::fini();
+     // xwayland destroyed separately by core
+ }
+ 
+diff --git a/src/view/wlr-subsurface-controller.cpp b/src/view/wlr-subsurface-controller.cpp
+index 564a8c47..df9c2c8e 100644
+--- a/src/view/wlr-subsurface-controller.cpp
++++ b/src/view/wlr-subsurface-controller.cpp
+@@ -1,4 +1,5 @@
+ #include "wayfire/geometry.hpp"
++#include "app-scale.hpp"
+ #include "wayfire/scene-operations.hpp"
+ #include "wayfire/scene.hpp"
+ #include "wayfire/unstable/wlr-subsurface-controller.hpp"
+@@ -16,7 +17,11 @@ wf::wlr_subsurface_controller_t::wlr_subsurface_controller_t(wlr_subsurface *sub
+     this->sub = sub;
+     sub->data = this;
+ 
+-    auto surface_node = std::make_shared<scene::wlr_surface_node_t>(sub->surface, true);
++    const float app_scale = wf::app_scale::get_surface_scale(sub->parent);
++    wf::app_scale::set_surface_scale(sub->surface, app_scale);
++
++    auto surface_node = std::make_shared<wf::scaled_wlr_surface_node_t>(sub->surface, true);
++    surface_node->set_scale(1.0f / app_scale);
+     if (!sub->surface->mapped)
+     {
+         surface_node->set_enabled(false);
+@@ -69,7 +74,8 @@ wf::wlr_subsurface_root_node_t::wlr_subsurface_root_node_t(wlr_subsurface *subsu
+     on_subsurface_destroy.connect(&subsurface->events.destroy);
+     on_subsurface_commit.connect(&subsurface->surface->events.commit);
+     // Set initial offset but don't damage yet
+-    this->offset = {(double)subsurface->current.x, (double)subsurface->current.y};
++    const float app_scale = wf::app_scale::get_surface_scale(subsurface->surface);
++    this->offset = {(double)subsurface->current.x * app_scale, (double)subsurface->current.y * app_scale};
+ }
+ 
+ std::string wf::wlr_subsurface_root_node_t::stringify() const
+@@ -79,7 +85,11 @@ std::string wf::wlr_subsurface_root_node_t::stringify() const
+ 
+ bool wf::wlr_subsurface_root_node_t::update_offset(bool apply_damage)
+ {
+-    wf::pointf_t offset = {(double)subsurface->current.x, (double)subsurface->current.y};
++    const float app_scale = wf::app_scale::get_surface_scale(subsurface->surface);
++    wf::pointf_t offset = {
++        (double)subsurface->current.x * app_scale,
++        (double)subsurface->current.y * app_scale
++    };
+     const bool changed  = offset != get_offset();
+ 
+     if (changed && apply_damage)
+diff --git a/src/view/wlr-surface-node.cpp b/src/view/wlr-surface-node.cpp
+index 6cd2c455..259aa099 100644
+--- a/src/view/wlr-surface-node.cpp
++++ b/src/view/wlr-surface-node.cpp
+@@ -1,4 +1,5 @@
+ #include "wayfire/unstable/wlr-surface-node.hpp"
++#include "app-scale.hpp"
+ #include "wayfire/geometry.hpp"
+ #include "wayfire/render-manager.hpp"
+ #include "wayfire/scene-render.hpp"
+@@ -229,7 +230,8 @@ wf::dimensionsf_t wf::scene::wlr_surface_node_t::calculate_primary_output_size(c
+     // By calculating the floating size in logical coordinates, we can ensure we render aligned with the
+     // underlying pixel grid and avoid blurriness.
+     if (auto primary_output = guess_primary_output();
+-        primary_output && state.current_buffer && use_native_buffer_size)
++        primary_output && state.current_buffer && use_native_buffer_size &&
++        wf::app_scale::is_identity_scale(wf::app_scale::get_surface_scale(surface)))
+     {
+         auto vp = state.src_viewport.value_or(wlr_fbox{0, 0,
+             (float)state.current_buffer->width, (float)state.current_buffer->height});
+@@ -374,9 +376,13 @@ class wf::scene::wlr_surface_node_t::wlr_surface_render_instance_t : public rend
+             // Make sure to expand damage, because stretching the surface may cause additional damage.
+             const float scale = self->surface->current.scale;
+             const float output_scale = visible_on ? visible_on->handle->scale : 1.0;
+-            if (scale != output_scale)
++            const float app_scale = wf::app_scale::get_surface_scale(self->surface);
++            if ((scale != output_scale) || !wf::app_scale::is_identity_scale(app_scale))
+             {
+-                data->region.expand_edges(std::ceil(std::abs(scale - output_scale)));
++                const float expand = std::max(
++                    std::ceil(std::abs(scale - output_scale)),
++                    std::ceil(std::max(app_scale, 1.0f / app_scale)));
++                data->region.expand_edges(expand);
+             }
+         }
+ 
+@@ -466,7 +472,8 @@ class wf::scene::wlr_surface_node_t::wlr_surface_render_instance_t : public rend
+ 
+         // Must have a wlr surface with the correct scale and transform
+         auto wlr_surf = self->surface;
+-        if ((self->current_state.scale != output->handle->scale) ||
++        if (!wf::app_scale::is_identity_scale(wf::app_scale::get_surface_scale(wlr_surf)) ||
++            (self->current_state.scale != output->handle->scale) ||
+             (self->current_state.transform != output->handle->transform))
+         {
+             return direct_scanout::OCCLUSION;
+@@ -646,8 +653,11 @@ void wf::scene::wlr_surface_node_t::update_pending_outputs()
+ 
+     if (auto primary_output = guess_primary_output();primary_output && surface)
+     {
+-        wlr_fractional_scale_v1_notify_scale(surface, primary_output->get_scale());
+-        wlr_surface_set_preferred_buffer_scale(surface, primary_output->get_scale());
++        const float app_scale = wf::app_scale::get_surface_scale(surface);
++        const float effective_scale = wf::app_scale::xdg_preferred_fractional_scale(
++            primary_output->get_scale(), app_scale);
++        wlr_fractional_scale_v1_notify_scale(surface, effective_scale);
++        wlr_surface_set_preferred_buffer_scale(surface, std::max(1, (int)std::ceil(effective_scale)));
+         update_preferred_image_description();
+     }
+ 
+diff --git a/src/view/xdg-shell.cpp b/src/view/xdg-shell.cpp
+index cb66f91f..c5dd9236 100644
+--- a/src/view/xdg-shell.cpp
++++ b/src/view/xdg-shell.cpp
+@@ -127,7 +127,13 @@ wayfire_xdg_popup::wayfire_xdg_popup(wlr_xdg_popup *popup) : wf::view_interface_
+     on_surface_commit.connect(&popup->base->surface->events.commit);
+ 
+     LOGC(VIEWS, "New xdg popup");
+-    this->main_surface = std::make_shared<wf::scene::wlr_surface_node_t>(popup->base->surface, false);
++    this->main_surface = std::make_shared<wf::scaled_wlr_surface_node_t>(popup->base->surface, false);
++    this->app_scale = wf::app_scale::get_surface_scale(popup->parent);
++    wf::app_scale::set_surface_scale(popup->base->surface, this->app_scale);
++    if (auto scaled = std::dynamic_pointer_cast<wf::scaled_wlr_surface_node_t>(this->main_surface))
++    {
++        scaled->set_scale(1.0f / this->app_scale);
++    }
+ 
+     on_map.set_callback([&] (void*) { map(); });
+     on_unmap.set_callback([&] (void*) { unmap(); });
+@@ -167,6 +173,33 @@ wayfire_xdg_popup::wayfire_xdg_popup(wlr_xdg_popup *popup) : wf::view_interface_
+     parent_ptr->connect(&this->parent_geometry_changed);
+     parent_ptr->connect(&this->parent_app_id_changed);
+     parent_ptr->connect(&this->parent_title_changed);
++    this->on_app_scales_changed = [=] (wf::app_scale::app_scales_changed_signal*)
++    {
++        this->refresh_app_scale();
++    };
++    wf::get_core().connect(&this->on_app_scales_changed);
++}
++
++void wayfire_xdg_popup::refresh_app_scale()
++{
++    if (!popup || !popup->parent)
++    {
++        return;
++    }
++
++    const float new_scale = wf::app_scale::get_surface_scale(popup->parent);
++    this->app_scale = new_scale;
++    wf::app_scale::apply_scale_to_subsurface_tree(popup->base->surface, get_output(), new_scale);
++    if (auto scaled = std::dynamic_pointer_cast<wf::scaled_wlr_surface_node_t>(main_surface))
++    {
++        scaled->set_scale(1.0f / new_scale);
++    }
++
++    if (is_mapped())
++    {
++        update_size();
++        update_position();
++    }
+ }
+ 
+ wayfire_xdg_popup::~wayfire_xdg_popup() = default;
+@@ -193,6 +226,7 @@ void wayfire_xdg_popup::map()
+     // Update main surface before everything else.
+     // Note that map() happens before commit(), so the next commit will just set the same surface state
+     // again.
++    refresh_app_scale();
+     main_surface->apply_current_surface_state();
+     update_position();
+ 
+@@ -288,6 +322,9 @@ void wayfire_xdg_popup::update_position()
+         local_offset.y += xdg_surface->geometry.y;
+     }
+ 
++    local_offset.x *= app_scale;
++    local_offset.y *= app_scale;
++
+     wf::pointf_t popup_offset = wf::place_popup_at(popup->parent, popup->base->surface, local_offset);
+     this->move(popup_offset.x, popup_offset.y);
+ }
+@@ -316,12 +353,15 @@ void wayfire_xdg_popup::unconstrain()
+     auto parent_offset = toplevel_parent->get_surface_root_node()->to_global({0, 0});
+     box.x -= parent_offset.x;
+     box.y -= parent_offset.y;
+-    auto fb_box = wf::to_integer_box(box);
++    const auto scaled_box = wf::app_scale::xdg_popup_unconstrain_box(
++        {box.x, box.y, box.width, box.height}, app_scale);
++    auto fb_box = wf::to_integer_box({scaled_box.x, scaled_box.y, scaled_box.width, scaled_box.height});
+     wlr_xdg_popup_unconstrain_from_box(popup, &fb_box);
+ }
+ 
+ void wayfire_xdg_popup::destroy()
+ {
++    on_app_scales_changed.disconnect();
+     on_map.disconnect();
+     on_unmap.disconnect();
+     on_new_popup.disconnect();
+@@ -355,7 +395,9 @@ void wayfire_xdg_popup::update_size()
+         return;
+     }
+ 
+-    wf::dimensions_t current_size{popup->base->surface->current.width, popup->base->surface->current.height};
++    const auto scaled = wf::app_scale::xdg_logical_size(
++        popup->base->surface->current.width, popup->base->surface->current.height, app_scale);
++    wf::dimensions_t current_size{scaled.width, scaled.height};
+     if (current_size == wf::dimensions(geometry))
+     {
+         return;
+diff --git a/src/view/xdg-shell.hpp b/src/view/xdg-shell.hpp
+index 1e3b5f2d..c79e0031 100644
+--- a/src/view/xdg-shell.hpp
++++ b/src/view/xdg-shell.hpp
+@@ -9,6 +9,7 @@
+ #include "wayfire/seat.hpp"
+ #include "wayfire/signal-provider.hpp"
+ #include "wayfire/view.hpp"
++#include "app-scale.hpp"
+ 
+ class wayfire_xdg_popup_node;
+ 
+@@ -24,7 +25,9 @@ class wayfire_xdg_popup : public wf::view_interface_t
+     wf::signal::connection_t<wf::view_title_changed_signal> parent_title_changed;
+     wf::signal::connection_t<wf::view_app_id_changed_signal> parent_app_id_changed;
+     wf::signal::connection_t<wf::keyboard_focus_changed_signal> on_keyboard_focus_changed;
++    wf::signal::connection_t<wf::app_scale::app_scales_changed_signal> on_app_scales_changed;
+ 
++    void refresh_app_scale();
+     void unconstrain();
+     void update_position();
+     wayfire_xdg_popup(wlr_xdg_popup *popup);
+@@ -71,6 +74,7 @@ class wayfire_xdg_popup : public wf::view_interface_t
+     wf::wl_listener_wrapper on_surface_commit;
+     std::shared_ptr<wf::scene::wlr_surface_node_t> main_surface;
+     std::shared_ptr<wayfire_xdg_popup_node> surface_root_node;
++    float app_scale = 1.0f;
+ 
+     std::string title, app_id;
+     void handle_app_id_changed(std::string new_app_id);
+diff --git a/src/view/xdg-shell/xdg-toplevel-view.cpp b/src/view/xdg-shell/xdg-toplevel-view.cpp
+index d8d558a6..43764c4b 100644
+--- a/src/view/xdg-shell/xdg-toplevel-view.cpp
++++ b/src/view/xdg-shell/xdg-toplevel-view.cpp
+@@ -28,7 +28,7 @@ wf::xdg_toplevel_view_base_t::xdg_toplevel_view_base_t(wlr_xdg_toplevel *topleve
+     this->xdg_toplevel = toplevel;
+     LOGI("new xdg_shell_stable surface: ", xdg_toplevel->title, " app-id: ", xdg_toplevel->app_id);
+ 
+-    this->main_surface = std::make_shared<scene::wlr_surface_node_t>(toplevel->base->surface, autocommit);
++    this->main_surface = std::make_shared<wf::scaled_wlr_surface_node_t>(toplevel->base->surface, autocommit);
+ 
+     on_destroy.set_callback([&] (void*) { destroy(); });
+     on_new_popup.set_callback([&] (void *data)
+@@ -191,8 +191,9 @@ wf::xdg_toplevel_view_t::xdg_toplevel_view_t(wlr_xdg_toplevel *tlvl) : xdg_tople
+ 
+         wf::view_show_window_menu_signal d;
+         d.view = view;
+-        d.relative_position.x = event->x;
+-        d.relative_position.y = event->y;
++        const float app_scale = wtoplevel ? wtoplevel->get_app_scale() : 1.0f;
++        d.relative_position.x = std::lround(event->x * app_scale);
++        d.relative_position.y = std::lround(event->y * app_scale);
+         output->emit(&d);
+         wf::get_core().emit(&d);
+     });
+@@ -248,6 +249,47 @@ wf::xdg_toplevel_view_t::xdg_toplevel_view_t(wlr_xdg_toplevel *tlvl) : xdg_tople
+     {
+         this->has_client_decoration = uses_csd[xdg_toplevel->base->surface];
+     }
++
++    this->on_self_app_id_changed = [&] (wf::view_app_id_changed_signal*)
++    {
++        this->refresh_app_scale(true);
++    };
++    this->on_app_scales_changed = [&] (wf::app_scale::app_scales_changed_signal*)
++    {
++        this->refresh_app_scale(true);
++    };
++    this->connect(&on_self_app_id_changed);
++    wf::get_core().connect(&on_app_scales_changed);
++}
++
++void wf::xdg_toplevel_view_t::refresh_app_scale(bool schedule_reconfigure)
++{
++    if (!wtoplevel)
++    {
++        return;
++    }
++
++    const float new_scale = wf::app_scale::match_app_id(get_app_id());
++    const bool changed = std::abs(new_scale - wtoplevel->get_app_scale()) >= 1e-5f;
++
++    if (xdg_toplevel && xdg_toplevel->base && xdg_toplevel->base->surface)
++    {
++        wf::app_scale::apply_scale_to_subsurface_tree(
++            xdg_toplevel->base->surface, get_output(), new_scale);
++    }
++
++    if (auto scaled = std::dynamic_pointer_cast<wf::scaled_wlr_surface_node_t>(main_surface))
++    {
++        scaled->set_scale(1.0f / new_scale);
++    }
++
++    wtoplevel->set_app_scale(new_scale);
++
++    if (changed && schedule_reconfigure && is_mapped())
++    {
++        damage();
++        wf::get_core().tx_manager->schedule_object(wtoplevel);
++    }
+ }
+ 
+ std::shared_ptr<wf::xdg_toplevel_view_t> wf::xdg_toplevel_view_t::create(wlr_xdg_toplevel *toplevel)
+@@ -341,6 +383,8 @@ void wf::xdg_toplevel_view_t::handle_toplevel_state_changed(wf::toplevel_state_t
+ 
+ void wf::xdg_toplevel_view_t::destroy()
+ {
++    on_self_app_id_changed.disconnect();
++    on_app_scales_changed.disconnect();
+     wf::xdg_toplevel_view_base_t::destroy();
+     on_set_parent.disconnect();
+     on_request_move.disconnect();
+@@ -525,7 +569,11 @@ void wf::fini_xdg_decoration_handlers()
+ void wf::xdg_toplevel_view_t::start_map_tx()
+ {
+     LOGC(VIEWS, "Start mapping ", self());
++    refresh_app_scale(false);
++    const float app_scale = wtoplevel ? wtoplevel->get_app_scale() : 1.0f;
+     wf::geometry_t box = wf::from_integer_box(xdg_toplevel->base->geometry);
++    box.width  = std::max(1.0, std::round(box.width * app_scale));
++    box.height = std::max(1.0, std::round(box.height * app_scale));
+     auto margins = wtoplevel->pending().margins;
+     box.x = wtoplevel->pending().geometry.x + margins.left;
+     box.y = wtoplevel->pending().geometry.y + margins.top;
+diff --git a/src/view/xdg-shell/xdg-toplevel-view.hpp b/src/view/xdg-shell/xdg-toplevel-view.hpp
+index 024a9713..a2457ef1 100644
+--- a/src/view/xdg-shell/xdg-toplevel-view.hpp
++++ b/src/view/xdg-shell/xdg-toplevel-view.hpp
+@@ -12,6 +12,7 @@
+ #include "wayfire/toplevel.hpp"
+ #include "wayfire/util.hpp"
+ #include "xdg-toplevel.hpp"
++#include "../app-scale.hpp"
+ 
+ namespace wf
+ {
+@@ -48,7 +49,10 @@ class xdg_toplevel_view_t : public xdg_toplevel_view_base_t, public wf::toplevel
+ 
+     std::shared_ptr<wf::xdg_toplevel_t> wtoplevel;
+     wf::signal::connection_t<xdg_toplevel_applied_state_signal> on_toplevel_applied;
++    wf::signal::connection_t<wf::view_app_id_changed_signal> on_self_app_id_changed;
++    wf::signal::connection_t<wf::app_scale::app_scales_changed_signal> on_app_scales_changed;
+ 
++    void refresh_app_scale(bool schedule_reconfigure);
+     void map() override;
+     void destroy() override;
+     void handle_toplevel_state_changed(toplevel_state_t old_state);
+diff --git a/src/view/xdg-shell/xdg-toplevel.cpp b/src/view/xdg-shell/xdg-toplevel.cpp
+index fff930a5..8eafb1c2 100644
+--- a/src/view/xdg-shell/xdg-toplevel.cpp
++++ b/src/view/xdg-shell/xdg-toplevel.cpp
+@@ -1,4 +1,5 @@
+ #include "xdg-toplevel.hpp"
++#include "../app-scale.hpp"
+ #include "wayfire/core.hpp"
+ #include <memory>
+ #include <wayfire/txn/transaction-manager.hpp>
+@@ -38,6 +39,28 @@ void wf::xdg_toplevel_t::request_native_size()
+     }
+ }
+ 
++void wf::xdg_toplevel_t::set_app_scale(float scale)
++{
++    const float clamped = wf::app_scale::clamp_scale(scale);
++    if (std::abs(clamped - this->app_scale) < 1e-5f)
++    {
++        return;
++    }
++
++    this->app_scale = clamped;
++    if (_current.mapped)
++    {
++        this->scale_dirty = true;
++    }
++    if (toplevel)
++    {
++        this->wm_offset = {
++            toplevel->base->geometry.x * (double)app_scale,
++            toplevel->base->geometry.y * (double)app_scale,
++        };
++    }
++}
++
+ void wf::xdg_toplevel_t::commit()
+ {
+     this->pending_ready = true;
+@@ -54,7 +77,9 @@ void wf::xdg_toplevel_t::commit()
+         return;
+     }
+ 
+-    auto configure_serial = configure_surface_with_state(_pending, _current);
++    const bool force_size = this->scale_dirty;
++    this->scale_dirty = false;
++    auto configure_serial = configure_surface_with_state(_pending, _current, force_size);
+     if (configure_serial.has_value())
+     {
+         // Send frame done to let the client know it update its state as fast as possible.
+@@ -67,7 +92,7 @@ void wf::xdg_toplevel_t::commit()
+ }
+ 
+ std::optional<uint32_t> wf::xdg_toplevel_t::configure_surface_with_state(
+-    const wf::toplevel_state_t& desired_state, const wf::toplevel_state_t& base_state)
++    const wf::toplevel_state_t& desired_state, const wf::toplevel_state_t& base_state, bool force_size)
+ {
+     wf::dimensionsf_t current_size =
+         shrink_dimensions_by_margins(wf::fdimensions(base_state.geometry), base_state.margins);
+@@ -82,12 +107,12 @@ std::optional<uint32_t> wf::xdg_toplevel_t::configure_surface_with_state(
+         wf::shrink_dimensions_by_margins(wf::fdimensions(desired_state.geometry), desired_state.margins);
+     std::optional<uint32_t> configure_serial;
+ 
+-    if ((current_size != desired_size) && (desired_state.geometry.width > 0) &&
++    if (((current_size != desired_size) || force_size) && (desired_state.geometry.width > 0) &&
+         (desired_state.geometry.height > 0))
+     {
+-        const int configure_width  = std::max(1, (int)std::floor(desired_size.width));
+-        const int configure_height = std::max(1, (int)std::floor(desired_size.height));
+-        configure_serial = wlr_xdg_toplevel_set_size(this->toplevel, configure_width, configure_height);
++        const auto cfg = wf::app_scale::xdg_client_configure_size(
++            desired_size.width, desired_size.height, app_scale);
++        configure_serial = wlr_xdg_toplevel_set_size(this->toplevel, cfg.width, cfg.height);
+     }
+ 
+     if (base_state.tiled_edges != desired_state.tiled_edges)
+@@ -197,10 +222,14 @@ void wf::xdg_toplevel_t::handle_surface_commit()
+     {
+         if (toplevel)
+         {
+-            if (this->wm_offset != wf::origin(wf::from_integer_box(toplevel->base->geometry)))
++            const wf::pointf_t scaled_offset = {
++                toplevel->base->geometry.x * (double)app_scale,
++                toplevel->base->geometry.y * (double)app_scale,
++            };
++            if (this->wm_offset != scaled_offset)
+             {
+                 // Trigger reppositioning in the view implementation
+-                this->wm_offset = wf::origin(wf::from_integer_box(toplevel->base->geometry));
++                this->wm_offset = scaled_offset;
+                 xdg_toplevel_applied_state_signal event_applied;
+                 event_applied.old_state = current();
+                 this->emit(&event_applied);
+@@ -240,7 +269,10 @@ void wf::xdg_toplevel_t::apply_pending_state()
+ 
+     if (toplevel)
+     {
+-        this->wm_offset = wf::origin(wf::from_integer_box(toplevel->base->geometry));
++        this->wm_offset = {
++            toplevel->base->geometry.x * (double)app_scale,
++            toplevel->base->geometry.y * (double)app_scale,
++        };
+     }
+ }
+ 
+@@ -256,14 +288,19 @@ void wf::xdg_toplevel_t::emit_ready()
+ wf::dimensions_t wf::xdg_toplevel_t::get_current_wlr_toplevel_size()
+ {
+     // Size did change => Start a new transaction to change the size.
+-    return wf::dimensions(toplevel->base->geometry);
++    const auto scaled = wf::app_scale::xdg_logical_size(
++        toplevel->base->geometry.width, toplevel->base->geometry.height, app_scale);
++    return wf::dimensions_t{scaled.width, scaled.height};
+ }
+ 
+ wf::dimensions_t wf::xdg_toplevel_t::get_min_size()
+ {
+     if (toplevel)
+     {
+-        return wf::dimensions_t{toplevel->current.min_width, toplevel->current.min_height};
++        return wf::dimensions_t{
++            toplevel->current.min_width > 0 ? std::max(1, (int)std::lround(toplevel->current.min_width * app_scale)) : 0,
++            toplevel->current.min_height > 0 ? std::max(1, (int)std::lround(toplevel->current.min_height * app_scale)) : 0
++        };
+     }
+ 
+     return {0, 0};
+@@ -273,7 +310,10 @@ wf::dimensions_t wf::xdg_toplevel_t::get_max_size()
+ {
+     if (toplevel)
+     {
+-        return wf::dimensions_t{toplevel->current.max_width, toplevel->current.max_height};
++        return wf::dimensions_t{
++            toplevel->current.max_width > 0 ? std::max(1, (int)std::lround(toplevel->current.max_width * app_scale)) : 0,
++            toplevel->current.max_height > 0 ? std::max(1, (int)std::lround(toplevel->current.max_height * app_scale)) : 0
++        };
+     }
+ 
+     return {0, 0};
+diff --git a/src/view/xdg-shell/xdg-toplevel.hpp b/src/view/xdg-shell/xdg-toplevel.hpp
+index f22d012a..aa6d94d4 100644
+--- a/src/view/xdg-shell/xdg-toplevel.hpp
++++ b/src/view/xdg-shell/xdg-toplevel.hpp
+@@ -30,12 +30,18 @@ class xdg_toplevel_t : public toplevel_t, public std::enable_shared_from_this<xd
+     wf::dimensions_t get_min_size() override;
+     wf::dimensions_t get_max_size() override;
+ 
++    void set_app_scale(float scale);
++    float get_app_scale() const
++    {
++        return app_scale;
++    }
++
+   private:
+     std::shared_ptr<wf::scene::wlr_surface_node_t> main_surface;
+     scene::surface_state_t pending_state;
+ 
+     std::optional<uint32_t> configure_surface_with_state(const wf::toplevel_state_t& desired_state,
+-        const wf::toplevel_state_t& base_state);
++        const wf::toplevel_state_t& base_state, bool force_size = false);
+ 
+     void apply_pending_state();
+     wf::dimensions_t get_current_wlr_toplevel_size();
+@@ -50,5 +56,7 @@ class xdg_toplevel_t : public toplevel_t, public std::enable_shared_from_this<xd
+ 
+     void emit_ready();
+     bool pending_ready = false;
++    float app_scale = 1.0f;
++    bool scale_dirty = false;
+ };
+ }
+diff --git a/src/view/xwayland/xwayland-surface.cpp b/src/view/xwayland/xwayland-surface.cpp
+index 06b4d850..c494e6d7 100644
+--- a/src/view/xwayland/xwayland-surface.cpp
++++ b/src/view/xwayland/xwayland-surface.cpp
+@@ -1,16 +1,35 @@
+ #include "xwayland-surface.hpp"
++#include "wayfire/scene-operations.hpp"
++#include <cmath>
+ 
+ void wf::xw::xwayland_surface_node_t::set_scale(float scale)
+ {
+-    if (scale != this->current_scale)
++    if (!std::isfinite(scale) || scale <= 0.0f)
++    {
++        scale = 1.0f;
++    }
++
++    if (std::abs(scale - this->current_scale) >= 1e-5f)
+     {
+         wf::scene::damage_node(this, this->get_bounding_box());
+         const float rescale = this->current_scale / scale;
+ 
+-        this->current_state.size.width  = int(this->current_state.size.width * rescale);
+-        this->current_state.size.height = int(this->current_state.size.height * rescale);
++        if (auto *surf = this->get_surface(); surf && surf->buffer)
++        {
++            this->current_state.size = wf::dimensions_t{
++                std::max(1, static_cast<int>(std::lround(surf->current.width / scale))),
++                std::max(1, static_cast<int>(std::lround(surf->current.height / scale))),
++            };
++            this->current_state.opaque_region = wf::regionf_t{&surf->opaque_region};
++            this->current_state.opaque_region *= (1.0 / scale);
++        } else
++        {
++            this->current_state.size.width  = static_cast<int>(std::lround(this->current_state.size.width * rescale));
++            this->current_state.size.height = static_cast<int>(std::lround(this->current_state.size.height * rescale));
++            this->current_state.opaque_region *= rescale;
++        }
++
+         this->current_state.accumulated_damage *= rescale;
+-        this->current_state.opaque_region *= rescale;
+         if (this->current_state.src_viewport.has_value())
+         {
+             wlr_fbox& box = this->current_state.src_viewport.value();
+@@ -21,7 +40,10 @@ void wf::xw::xwayland_surface_node_t::set_scale(float scale)
+         }
+ 
+         this->current_scale = scale;
++        this->size_on_primary_output = calculate_primary_output_size(this->current_state);
++        this->current_state.opaque_region &= get_render_geometry();
+         wf::scene::damage_node(this, this->get_bounding_box());
++        wf::scene::update(this->shared_from_this(), wf::scene::update_flag::GEOMETRY);
+     }
+ }
+ 
+@@ -44,10 +66,13 @@ wf::pointf_t wf::xw::xwayland_surface_node_t::to_global(const wf::pointf_t& poin
+ 
+ void wf::xw::xwayland_surface_node_t::apply_state(scene::surface_state_t&& state)
+ {
+-    state.size = wf::dimensions_t{
+-        int(state.size.width / current_scale),
+-        int(state.size.height / current_scale)
+-    };
++    if (state.size.width > 0 && state.size.height > 0)
++    {
++        state.size = wf::dimensions_t{
++            std::max(1, static_cast<int>(std::lround(state.size.width / current_scale))),
++            std::max(1, static_cast<int>(std::lround(state.size.height / current_scale)))
++        };
++    }
+     state.accumulated_damage *= (1.0 / current_scale);
+     state.opaque_region *= (1.0 / current_scale);
+     if (state.src_viewport.has_value())
+diff --git a/src/view/xwayland/xwayland-toplevel-view.hpp b/src/view/xwayland/xwayland-toplevel-view.hpp
+index 14a5f915..857e5c78 100644
+--- a/src/view/xwayland/xwayland-toplevel-view.hpp
++++ b/src/view/xwayland/xwayland-toplevel-view.hpp
+@@ -17,6 +17,7 @@
+ #include <wayfire/workarea.hpp>
+ #include <wayfire/window-manager.hpp>
+ #include "xwayland-toplevel.hpp"
++#include "../app-scale.hpp"
+ #include <wayfire/txn/transaction-manager.hpp>
+ #include <wayfire/view-helpers.hpp>
+ #include "../toplevel-node.hpp"
+@@ -140,6 +141,44 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+         toplevel->update_output(ev->output);
+     };
+ 
++    wf::signal::connection_t<wf::view_app_id_changed_signal> on_self_app_id_changed =
++        [&] (wf::view_app_id_changed_signal*)
++    {
++        refresh_app_scale(true);
++    };
++
++    wf::signal::connection_t<wf::app_scale::app_scales_changed_signal> on_app_scales_changed =
++        [&] (wf::app_scale::app_scales_changed_signal*)
++    {
++        refresh_app_scale(true);
++    };
++
++    void refresh_app_scale(bool schedule_reconfigure)
++    {
++        if (!toplevel)
++        {
++            return;
++        }
++
++        const float new_scale = xw
++            ? wf::app_scale::match_xwayland_ids(xw->class_t, xw->instance)
++            : wf::app_scale::match_app_id(get_app_id());
++        const bool changed = std::abs(new_scale - toplevel->get_app_scale()) >= 1e-5f;
++
++        if (xw && xw->surface)
++        {
++            wf::app_scale::set_surface_scale(xw->surface, new_scale);
++        }
++
++        toplevel->set_app_scale(new_scale);
++
++        if (changed && schedule_reconfigure && is_mapped())
++        {
++            damage();
++            wf::get_core().tx_manager->schedule_object(toplevel);
++        }
++    }
++
+     void handle_client_configure(wlr_xwayland_surface_configure_event *ev) override
+     {
+         if ((ev->mask & XCB_CONFIG_WINDOW_X) && (ev->mask & XCB_CONFIG_WINDOW_Y))
+@@ -175,6 +214,9 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+         {
+             configure_geometry = wf::xw::calculate_wayfire_geometry(get_output(), configure_geometry);
+         }
++        const float app_scale = toplevel ? toplevel->get_app_scale() : 1.0f;
++        configure_geometry.width  = std::max(1.0, std::round(configure_geometry.width * app_scale));
++        configure_geometry.height = std::max(1.0, std::round(configure_geometry.height * app_scale));
+ 
+         LOGC(XWL, "Client configures ", self(), " to ", configure_geometry);
+         if (!is_mapped())
+@@ -392,6 +434,8 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+         on_request_maximize.connect(&xw->events.request_maximize);
+         on_request_minimize.connect(&xw->events.request_minimize);
+         on_request_fullscreen.connect(&xw->events.request_fullscreen);
++        this->connect(&on_self_app_id_changed);
++        wf::get_core().connect(&on_app_scales_changed);
+     }
+ 
+     static std::shared_ptr<wayfire_xwayland_view> create(wlr_xwayland_surface *surface)
+@@ -403,6 +447,7 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+         // Set the output early, so that we can emit the signals on the output
+         self->set_output(wf::get_core().seat->get_active_output());
+         self->_initialize();
++        self->refresh_app_scale(false);
+ 
+         self->update_decorated();
+         // set initial parent
+@@ -427,6 +472,8 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+ 
+     virtual void destroy() override
+     {
++        on_self_app_id_changed.disconnect();
++        on_app_scales_changed.disconnect();
+         on_set_parent.disconnect();
+         on_set_hints.disconnect();
+         on_set_decorations.disconnect();
+@@ -461,6 +508,9 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+ 
+             /* Make sure geometry is properly visible on the view output */
+             save_geometry = wf::xw::calculate_wayfire_geometry(get_output(), save_geometry);
++            const float app_scale = toplevel ? toplevel->get_app_scale() : 1.0f;
++            save_geometry.width  = std::max(1.0, std::round(save_geometry.width * app_scale));
++            save_geometry.height = std::max(1.0, std::round(save_geometry.height * app_scale));
+             save_geometry = wf::clamp(save_geometry, get_output()->workarea->get_workarea());
+             wf::get_core().default_wm->update_last_windowed_geometry({this}, save_geometry);
+         }
+@@ -469,6 +519,7 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+     void handle_map_request(wlr_surface*) override
+     {
+         LOGC(VIEWS, "Start mapping ", self());
++        refresh_app_scale(false);
+         this->main_surface = std::make_shared<wf::xw::xwayland_surface_node_t>(xw->surface, false);
+         priv->set_mapped_surface_contents(main_surface);
+         toplevel->set_main_surface(std::dynamic_pointer_cast<wf::xw::xwayland_surface_node_t>(main_surface));
+@@ -495,6 +546,9 @@ class wayfire_xwayland_view : public wf::toplevel_view_interface_t, public wayfi
+         };
+ 
+         desired_geometry = wf::xw::calculate_wayfire_geometry(get_output(), desired_geometry);
++        const float app_scale = toplevel ? toplevel->get_app_scale() : 1.0f;
++        desired_geometry.width  = std::max(1.0, std::round(desired_geometry.width * app_scale));
++        desired_geometry.height = std::max(1.0, std::round(desired_geometry.height * app_scale));
+         const auto expanded_desired = wf::expand_geometry_by_margins(desired_geometry, toplevel->pending().margins);
+         if (map_fs && get_output() &&
+             wf::xw::is_fullscreen_border_overhang(expanded_desired, get_output()->get_relative_geometry()))
+diff --git a/src/view/xwayland/xwayland-toplevel.cpp b/src/view/xwayland/xwayland-toplevel.cpp
+index c10145ce..aae80b68 100644
+--- a/src/view/xwayland/xwayland-toplevel.cpp
++++ b/src/view/xwayland/xwayland-toplevel.cpp
+@@ -1,4 +1,5 @@
+ #include "xwayland-toplevel.hpp"
++#include "../app-scale.hpp"
+ #include "wayfire/core.hpp"
+ #include "wayfire/debug.hpp"
+ #include "wayfire/geometry.hpp"
+@@ -52,7 +53,26 @@ void wf::xw::xwayland_toplevel_t::set_main_surface(
+         _pending.geometry.height   = size.height;
+         _current.geometry.height   = size.height;
+         _committed.geometry.height = size.height;
+-        main_surface->set_scale(output_scale);
++        main_surface->set_scale(get_surface_scale());
++    }
++}
++
++void wf::xw::xwayland_toplevel_t::set_app_scale(float scale)
++{
++    const float clamped = wf::app_scale::clamp_scale(scale);
++    if (std::abs(clamped - this->app_scale) < 1e-5f)
++    {
++        return;
++    }
++
++    this->app_scale = clamped;
++    if (_current.mapped)
++    {
++        this->scale_dirty = true;
++    }
++    if (main_surface)
++    {
++        main_surface->set_scale(get_surface_scale());
+     }
+ }
+ 
+@@ -87,7 +107,7 @@ void wf::xw::xwayland_toplevel_t::update_output(wf::output_t *output)
+ 
+     if (main_surface)
+     {
+-        main_surface->set_scale(output_scale);
++        main_surface->set_scale(get_surface_scale());
+     }
+ 
+     if (pending().mapped)
+@@ -108,8 +128,9 @@ void wf::xw::xwayland_toplevel_t::request_native_size()
+ 
+     if ((xw->size_hints->base_width > 0) && (xw->size_hints->base_height > 0))
+     {
+-        this->pending().geometry.width  = std::min(1, int(xw->size_hints->base_width / output_scale));
+-        this->pending().geometry.height = std::min(1, int(xw->size_hints->base_height / output_scale));
++        const float surf_scale = get_surface_scale();
++        this->pending().geometry.width  = std::max(1, (int)std::lround(xw->size_hints->base_width / surf_scale));
++        this->pending().geometry.height = std::max(1, (int)std::lround(xw->size_hints->base_height / surf_scale));
+         wf::get_core().tx_manager->schedule_object(this->shared_from_this());
+     }
+ }
+@@ -143,7 +164,9 @@ void wf::xw::xwayland_toplevel_t::commit()
+         wf::fdimensions(_pending.geometry), _pending.margins);
+ 
+     bool wait_for_client = false;
+-    if (desired_size != current_size)
++    const bool force_size = this->scale_dirty;
++    this->scale_dirty = false;
++    if ((desired_size != current_size) || force_size)
+     {
+         wait_for_client = true;
+         reconfigure_xwayland_surface();
+@@ -178,18 +201,21 @@ void wf::xw::xwayland_toplevel_t::reconfigure_xwayland_surface(bool position_onl
+         return;
+     }
+ 
+-    const wf::geometry_t configure =
+-        shrink_geometry_by_margins(_pending.geometry, _pending.margins) * output_scale + output_offset;
++    const wf::geometry_t client_geom = shrink_geometry_by_margins(_pending.geometry, _pending.margins);
++    const wf::pointf_t xwl_pos{
++        client_geom.x * output_scale + output_offset.x,
++        client_geom.y * output_scale + output_offset.y,
++    };
+ 
+     if (position_only)
+     {
+         LOGC(XWL, "Configuring xwayland surface position ", nonull(xw->title), " ", nonull(xw->class_t), " ",
+-            wf::origin(configure));
+-        wlr_xwayland_surface_configure(xw, configure.x, configure.y, xw->width, xw->height);
++            xwl_pos);
++        wlr_xwayland_surface_configure(xw, xwl_pos.x, xwl_pos.y, xw->width, xw->height);
+         return;
+     }
+ 
+-    if ((configure.width <= 0) || (configure.height <= 0))
++    if ((client_geom.width <= 0) || (client_geom.height <= 0))
+     {
+         /* such a configure request would freeze xwayland.
+          * This is most probably a bug somewhere in the compositor. */
+@@ -197,9 +223,11 @@ void wf::xw::xwayland_toplevel_t::reconfigure_xwayland_surface(bool position_onl
+         return;
+     }
+ 
+-    LOGC(XWL, "Configuring xwayland surface ", nonull(xw->title), " ", nonull(xw->class_t), " ", configure);
+-    wlr_xwayland_surface_configure(xw, configure.x, configure.y,
+-        std::ceil(configure.width), std::ceil(configure.height));
++    const auto xwl_size = wf::app_scale::xwayland_configure_size(
++        client_geom.width, client_geom.height, get_surface_scale());
++    LOGC(XWL, "Configuring xwayland surface ", nonull(xw->title), " ", nonull(xw->class_t), " ",
++        xwl_pos.x, ",", xwl_pos.y, " ", xwl_size.width, "x", xwl_size.height);
++    wlr_xwayland_surface_configure(xw, xwl_pos.x, xwl_pos.y, xwl_size.width, xwl_size.height);
+ }
+ 
+ void wf::xw::xwayland_toplevel_t::apply()
+@@ -265,8 +293,11 @@ void wf::xw::xwayland_toplevel_t::handle_surface_commit()
+     {
+         const wf::dimensionsf_t configure_size =
+             shrink_dimensions_by_margins(wf::fdimensions(_committed.geometry), _committed.margins);
++        const auto expected_xw = wf::app_scale::xwayland_configure_size(
++            configure_size.width, configure_size.height, get_surface_scale());
++        const auto *surf = main_surface ? main_surface->get_surface() : nullptr;
+ 
+-        if (get_current_xw_size() != wf::dimensions_t{(int)configure_size.width, (int)configure_size.height})
++        if (!surf || (surf->current.width != expected_xw.width) || (surf->current.height != expected_xw.height))
+         {
+             // Desired state not reached => wait for the desired state to be reached. In the meantime, send a
+             // frame done so that the client can redraw faster.
+@@ -340,20 +371,19 @@ wf::dimensions_t wf::xw::xwayland_toplevel_t::get_current_xw_size()
+     }
+ 
+     auto surf = main_surface->get_surface();
+-    wf::dimensions_t size = wf::dimensions_t{
+-        int(surf->current.width / output_scale),
+-        int(surf->current.height / output_scale)
+-    };
+-    return size;
++    const auto logical = wf::app_scale::xwayland_logical_size(
++        surf->current.width, surf->current.height, get_surface_scale());
++    return wf::dimensions_t{logical.width, logical.height};
+ }
+ 
+ wf::dimensions_t wf::xw::xwayland_toplevel_t::get_min_size()
+ {
+     if (xw && xw->size_hints)
+     {
++        const float surf_scale = get_surface_scale();
+         return wf::dimensions_t{
+-            std::max(0, int(xw->size_hints->min_width / output_scale)),
+-            std::max(0, int(xw->size_hints->min_height / output_scale))
++            xw->size_hints->min_width > 0 ? std::max(1, (int)std::lround(xw->size_hints->min_width / surf_scale)) : 0,
++            xw->size_hints->min_height > 0 ? std::max(1, (int)std::lround(xw->size_hints->min_height / surf_scale)) : 0
+         };
+     }
+ 
+@@ -364,9 +394,10 @@ wf::dimensions_t wf::xw::xwayland_toplevel_t::get_max_size()
+ {
+     if (xw && xw->size_hints)
+     {
++        const float surf_scale = get_surface_scale();
+         return wf::dimensions_t{
+-            std::max(0, int(xw->size_hints->max_width / output_scale)),
+-            std::max(0, int(xw->size_hints->max_height / output_scale))
++            xw->size_hints->max_width > 0 ? std::max(1, (int)std::lround(xw->size_hints->max_width / surf_scale)) : 0,
++            xw->size_hints->max_height > 0 ? std::max(1, (int)std::lround(xw->size_hints->max_height / surf_scale)) : 0
+         };
+     }
+ 
+diff --git a/src/view/xwayland/xwayland-toplevel.hpp b/src/view/xwayland/xwayland-toplevel.hpp
+index 470ba3e2..a1b597cb 100644
+--- a/src/view/xwayland/xwayland-toplevel.hpp
++++ b/src/view/xwayland/xwayland-toplevel.hpp
+@@ -35,6 +35,16 @@ class xwayland_toplevel_t : public wf::toplevel_t, public std::enable_shared_fro
+ 
+     void set_main_surface(std::shared_ptr<wf::xw::xwayland_surface_node_t> main_surface);
+     void update_output(wf::output_t *output);
++    void set_app_scale(float scale);
++    float get_app_scale() const
++    {
++        return app_scale;
++    }
++
++    float get_surface_scale() const
++    {
++        return output_scale / app_scale;
++    }
+ 
+     wf::geometry_t calculate_base_geometry();
+ 
+@@ -53,6 +63,8 @@ class xwayland_toplevel_t : public wf::toplevel_t, public std::enable_shared_fro
+ 
+     wlr_xwayland_surface *xw;
+     float output_scale = 1.0;
++    float app_scale = 1.0;
++    bool scale_dirty = false;
+     wf::pointf_t output_offset = {0, 0};
+     void handle_surface_commit();
+ 
+diff --git a/src/view/xwayland/xwayland-unmanaged-view.hpp b/src/view/xwayland/xwayland-unmanaged-view.hpp
+index 76e7f7ba..c22e5cc1 100644
+--- a/src/view/xwayland/xwayland-unmanaged-view.hpp
++++ b/src/view/xwayland/xwayland-unmanaged-view.hpp
+@@ -8,6 +8,7 @@
+ #include "wayfire/util.hpp"
+ #include "wayfire/view.hpp"
+ #include "xwayland-view-base.hpp"
++#include "../app-scale.hpp"
+ #include <wayfire/render-manager.hpp>
+ #include <wayfire/scene-operations.hpp>
+ #include <wayfire/window-manager.hpp>
+@@ -81,6 +82,7 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+ {
+   protected:
+     wf::wl_listener_wrapper on_set_geometry;
++    wf::signal::connection_t<wf::app_scale::app_scales_changed_signal> on_app_scales_changed;
+ 
+     /**
+      * The bounding box of the view the last time it was rendered.
+@@ -100,6 +102,11 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+ 
+     void update_geometry_from_xsurface()
+     {
++        if (!xw)
++        {
++            return;
++        }
++
+         static wf::option_wrapper_t<bool> force_xwayland_scaling{"workarounds/force_xwayland_scaling"};
+         wf::regionf_t damage_region = last_bounding_box; // last bounding box
+         damage_region |= get_bounding_box(); // in case resize happened since last move
+@@ -109,18 +116,42 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+         auto new_geometry = wf::xw::calculate_wayfire_geometry(wo, {
+             (double)xw->x, (double)xw->y, (double)xw->width, (double)xw->height});
+ 
++        const bool is_dnd = (get_current_impl_type() == wf::xw::view_type::DND);
++        auto anchor = is_dnd ? std::nullopt : wf::app_scale::find_xwayland_popup_anchor(xw, wo);
++        float app_scale = wf::app_scale::match_xwayland_ids(xw->class_t, xw->instance);
++        if (anchor && wf::app_scale::is_identity_scale(app_scale))
++        {
++            app_scale = anchor->app_scale;
++        }
++
++        const float base_xwl_scale = (wo && force_xwayland_scaling) ? wo->get_scale() : 1.0f;
++        const float surface_scale = wf::app_scale::xwayland_surface_scale(base_xwl_scale, app_scale);
++
+         auto offset = wf::origin(new_geometry);
+-        if (wo && (get_current_impl_type() == wf::xw::view_type::DND))
++        if (anchor && !wf::app_scale::is_identity_scale(app_scale))
++        {
++            const auto anchored = wf::app_scale::xwayland_popup_wayfire_origin(
++                {anchor->wf_origin.x, anchor->wf_origin.y},
++                {anchor->x11_origin.x, anchor->x11_origin.y},
++                {static_cast<double>(xw->x), static_cast<double>(xw->y)},
++                surface_scale);
++            offset = {anchored.x, anchored.y};
++        } else if (wo && is_dnd)
+         {
+             // DnD icons are attached directly to the scenegraph root,
+             // so we need to offset them by the output geometry.
+             offset = offset + wf::origin(wo->get_layout_geometry());
+         }
+ 
++        if (xw->surface)
++        {
++            wf::app_scale::set_surface_scale(xw->surface, app_scale);
++        }
++
+         surface_root_node->set_offset(offset);
+-        if (main_surface && force_xwayland_scaling)
++        if (main_surface)
+         {
+-            main_surface->set_scale(wo ? wo->get_scale() : 1.0);
++            main_surface->set_scale(surface_scale);
+         }
+ 
+         if (wo != get_output())
+@@ -128,7 +159,7 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+             LOGC(XWL, "Transferring xwayland unmanaged surface ", self(),
+                 " to output ", wo ? wo->to_string() : "null");
+             set_output(wo);
+-            if (wo && (get_current_impl_type() != wf::xw::view_type::DND))
++            if (wo && !is_dnd)
+             {
+                 wf::scene::readd_front(wo->node_for_layer(wf::scene::layer::UNMANAGED), get_root_node());
+             }
+@@ -151,6 +182,14 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+         role = wf::VIEW_ROLE_UNMANAGED;
+         on_set_geometry.set_callback([&] (void*) { update_geometry_from_xsurface(); });
+         on_set_geometry.connect(&xw->events.set_geometry);
++        on_app_scales_changed = [&] (wf::app_scale::app_scales_changed_signal*)
++        {
++            if (is_mapped())
++            {
++                update_geometry_from_xsurface();
++            }
++        };
++        wf::get_core().connect(&on_app_scales_changed);
+         _initialize();
+     }
+ 
+@@ -166,15 +205,9 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+ 
+     void handle_map_request(wlr_surface *surface) override
+     {
+-        static wf::option_wrapper_t<bool> force_xwayland_scaling{"workarounds/force_xwayland_scaling"};
+-
+         LOGC(XWL, "Mapping unmanaged xwayland surface ", self());
+-        update_geometry_from_xsurface();
+         do_map(surface, true, false);
+-        if (main_surface && get_output() && force_xwayland_scaling)
+-        {
+-            main_surface->set_scale(get_output()->get_scale());
+-        }
++        update_geometry_from_xsurface();
+ 
+         /* We update the keyboard focus before emitting the map event, so that
+          * plugins can detect that this view can have keyboard focus.
+@@ -203,6 +236,7 @@ class wayfire_unmanaged_xwayland_view : public wayfire_xwayland_view_internal_ba
+ 
+     void destroy() override
+     {
++        on_app_scales_changed.disconnect();
+         on_set_geometry.disconnect();
+         wayfire_xwayland_view_internal_base::destroy();
+     }
+diff --git a/test/misc/app-scale-test.cpp b/test/misc/app-scale-test.cpp
+new file mode 100644
+index 00000000..880adb51
+--- /dev/null
++++ b/test/misc/app-scale-test.cpp
+@@ -0,0 +1,111 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include "view/app-scale-logic.hpp"
++
++using namespace wf::app_scale;
++
++TEST_CASE("parse_rules parses exact, spaced, wildcard, and percent entries")
++{
++    auto rules = parse_rules(
++        "Unity-6000.7.0f1=1.25; LDtk Fork = 85%; Unity-*=1.50; badentry; empty=; zero=0; high=5.0; low=0.1");
++
++    REQUIRE(rules.size() == 5);
++    CHECK(match_rules(rules, "Unity-6000.7.0f1") == doctest::Approx(1.25f));
++    CHECK(match_rules(rules, "unity-6000.7.0f1") == doctest::Approx(1.25f));
++    CHECK(match_rules(rules, "Unity-6000.8.0f1") == doctest::Approx(1.50f));
++    CHECK(match_rules(rules, "LDtk Fork") == doctest::Approx(0.85f));
++    CHECK(match_rules(rules, "high") == doctest::Approx(MAX_APP_SCALE));
++    CHECK(match_rules(rules, "low") == doctest::Approx(MIN_APP_SCALE));
++    CHECK(match_rules(rules, "unmatched") == doctest::Approx(1.0f));
++}
++
++TEST_CASE("match_rules prefers exact over wildcard and more specific wildcard over broad wildcard")
++{
++    auto rules = parse_rules("*=0.90; Unity-*=1.25; Unity-6000.*=1.35; Unity-6000.7.0f1=1.50");
++
++    CHECK(match_rules(rules, "Unity-6000.7.0f1") == doctest::Approx(1.50f));
++    CHECK(match_rules(rules, "Unity-6000.8.1f1") == doctest::Approx(1.35f));
++    CHECK(match_rules(rules, "Unity-2022.3.1f1") == doctest::Approx(1.25f));
++    CHECK(match_rules(rules, "firefox") == doctest::Approx(0.90f));
++}
++
++TEST_CASE("parse_rules keeps last value on duplicate pattern")
++{
++    auto rules = parse_rules("Unity=1.25; unity=1.40");
++    REQUIRE(rules.size() == 1);
++    CHECK(match_rules(rules, "Unity") == doctest::Approx(1.40f));
++}
++
++TEST_CASE("XWayland scaling > 100% maps window size and nested popups accurately")
++{
++    // 1920x1080 display at 1.0x, Unity scaled to 125% (bigger)
++    const float surf_scale = xwayland_surface_scale(1.0f, 1.25f);
++    CHECK(surf_scale == doctest::Approx(0.80f));
++
++    // Maximized window 1920x1040 -> Unity configured at 1536x832 X11 pixels
++    const auto cfg = xwayland_configure_size(1920, 1040, surf_scale);
++    CHECK(cfg.width == 1536);
++    CHECK(cfg.height == 832);
++
++    const auto logical = xwayland_logical_size(cfg.width, cfg.height, surf_scale);
++    CHECK(logical.width == 1920);
++    CHECK(logical.height == 1040);
++
++    // Parent at Wayfire (100, 100) / X11 (100, 100). User clicks at Wayfire (500, 300).
++    // Local Wayfire offset (400, 200) -> X11 local (320, 160) -> X11 root (420, 260).
++    const auto popup_wf = xwayland_popup_wayfire_origin(
++        {100.0, 100.0}, {100.0, 100.0}, {420.0, 260.0}, surf_scale);
++    CHECK(popup_wf.x == doctest::Approx(500.0));
++    CHECK(popup_wf.y == doctest::Approx(300.0));
++
++    // Nested submenu opened 160x40 X11 pixels from first popup -> X11 root (580, 300).
++    const auto submenu_wf = xwayland_popup_wayfire_origin(
++        {100.0, 100.0}, {100.0, 100.0}, {580.0, 300.0}, surf_scale);
++    CHECK(submenu_wf.x == doctest::Approx(700.0));
++    CHECK(submenu_wf.y == doctest::Approx(350.0));
++}
++
++TEST_CASE("XWayland scaling < 100% maps window size and popups accurately")
++{
++    // 1920x1080 display at 1.0x, app scaled to 80% (smaller)
++    const float surf_scale = xwayland_surface_scale(1.0f, 0.80f);
++    CHECK(surf_scale == doctest::Approx(1.25f));
++
++    const auto cfg = xwayland_configure_size(1920, 1040, surf_scale);
++    CHECK(cfg.width == 2400);
++    CHECK(cfg.height == 1300);
++
++    const auto logical = xwayland_logical_size(cfg.width, cfg.height, surf_scale);
++    CHECK(logical.width == 1920);
++    CHECK(logical.height == 1040);
++
++    const auto popup_wf = xwayland_popup_wayfire_origin(
++        {0.0, 0.0}, {0.0, 0.0}, {1000.0, 500.0}, surf_scale);
++    CHECK(popup_wf.x == doctest::Approx(800.0));
++    CHECK(popup_wf.y == doctest::Approx(400.0));
++}
++
++TEST_CASE("Wayland XDG configure size, preferred scale, and popup unconstrain box")
++{
++    const auto cfg_big = xdg_client_configure_size(1920, 1040, 1.25f);
++    CHECK(cfg_big.width == 1536);
++    CHECK(cfg_big.height == 832);
++    CHECK(xdg_logical_size(cfg_big.width, cfg_big.height, 1.25f).width == 1920);
++
++    const auto cfg_small = xdg_client_configure_size(1920, 1040, 0.80f);
++    CHECK(cfg_small.width == 2400);
++    CHECK(cfg_small.height == 1300);
++    CHECK(xdg_logical_size(cfg_small.width, cfg_small.height, 0.80f).width == 1920);
++
++    // Preferred fractional scale stays >= 1.0 when downscaling on a 1.0x output
++    CHECK(xdg_preferred_fractional_scale(1.0f, 1.25f) == doctest::Approx(1.25f));
++    CHECK(xdg_preferred_fractional_scale(1.0f, 0.80f) == doctest::Approx(1.00f));
++    CHECK(xdg_preferred_fractional_scale(2.0f, 0.75f) == doctest::Approx(1.50f));
++
++    const auto box = xdg_popup_unconstrain_box({-100.0, -50.0, 1920.0, 1080.0}, 1.25f);
++    CHECK(box.x == doctest::Approx(-80.0));
++    CHECK(box.y == doctest::Approx(-40.0));
++    CHECK(box.width == doctest::Approx(1536.0));
++    CHECK(box.height == doctest::Approx(864.0));
++}
+diff --git a/test/misc/meson.build b/test/misc/meson.build
+index 44e3c714..020ad8d9 100644
+--- a/test/misc/meson.build
++++ b/test/misc/meson.build
+@@ -99,6 +99,14 @@ workarea_handoff = executable(
+     install: false)
+ test('Layer-shell workarea handoff test', workarea_handoff)
+ 
++app_scale_test = executable(
++    'app-scale-test',
++    'app-scale-test.cpp',
++    dependencies: [doctest],
++    include_directories: tests_include_dirs,
++    install: false)
++test('Per-app scaling logic test', app_scale_test)
++
+ xwayland_embedded_focus = executable(
+     'xwayland-embedded-focus-test',
+     'xwayland-embedded-focus-test.cpp',
+diff --git a/test/protocol/app-scale-protocol-test.cpp b/test/protocol/app-scale-protocol-test.cpp
+new file mode 100644
+index 00000000..255b87b7
+--- /dev/null
++++ b/test/protocol/app-scale-protocol-test.cpp
+@@ -0,0 +1,364 @@
++#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
++#include <doctest/doctest.h>
++
++#include <config.h>
++#include <xcb/xcb.h>
++
++#include <chrono>
++#include <cmath>
++#include <future>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include <wayfire/config/config-manager.hpp>
++#include <wayfire/config/option.hpp>
++#include <wayfire/core.hpp>
++#include <wayfire/output-layout.hpp>
++#include <wayfire/signal-definitions.hpp>
++#include <wayfire/toplevel-view.hpp>
++#include <wayfire/view-helpers.hpp>
++
++#include "../support/headless-core-harness.hpp"
++#include "../support/wayland-xdg-client.hpp"
++
++namespace
++{
++void set_app_scales_option(const std::string& value)
++{
++    auto opt = wf::get_core().config->get_option("core/app_scales");
++    REQUIRE(opt != nullptr);
++    REQUIRE(opt->set_value_str(value));
++}
++
++#if WF_HAS_XWAYLAND
++class xwl_popup_client_t
++{
++  public:
++    xwl_popup_client_t(const std::string& display, const std::string& wm_class, int width, int height)
++    {
++        conn = xcb_connect(display.c_str(), nullptr);
++        REQUIRE(conn != nullptr);
++        REQUIRE(!xcb_connection_has_error(conn));
++
++        auto *setup = xcb_get_setup(conn);
++        screen = xcb_setup_roots_iterator(setup).data;
++        win = xcb_generate_id(conn);
++        gc = xcb_generate_id(conn);
++
++        uint32_t values[] = {
++            screen->black_pixel,
++            XCB_EVENT_MASK_STRUCTURE_NOTIFY,
++        };
++        xcb_create_window(conn, XCB_COPY_FROM_PARENT, win, screen->root,
++            100, 100, width, height, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
++            screen->root_visual, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
++
++        uint32_t gc_vals[] = {screen->white_pixel};
++        xcb_create_gc(conn, gc, win, XCB_GC_FOREGROUND, gc_vals);
++
++        std::string cls = wm_class + '\0' + wm_class + '\0';
++        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
++            XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8, cls.size(), cls.data());
++        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, win,
++            XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8, wm_class.size(), wm_class.data());
++
++        initial_w = width;
++        initial_h = height;
++        xcb_flush(conn);
++    }
++
++    void map()
++    {
++        xcb_map_window(conn, win);
++        draw_window(win, initial_w, initial_h);
++        xcb_flush(conn);
++    }
++
++    ~xwl_popup_client_t()
++    {
++        if (conn)
++        {
++            if (popup != XCB_WINDOW_NONE)
++            {
++                xcb_destroy_window(conn, popup);
++            }
++            xcb_free_gc(conn, gc);
++            xcb_destroy_window(conn, win);
++            xcb_flush(conn);
++            xcb_disconnect(conn);
++        }
++    }
++
++    void open_popup(int x, int y, int width, int height)
++    {
++        popup = xcb_generate_id(conn);
++        uint32_t values[] = {
++            screen->white_pixel,
++            1, // override_redirect = true
++            XCB_EVENT_MASK_STRUCTURE_NOTIFY,
++        };
++        xcb_create_window(conn, XCB_COPY_FROM_PARENT, popup, screen->root,
++            x, y, width, height, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT,
++            screen->root_visual,
++            XCB_CW_BACK_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK,
++            values);
++
++        // Set transient-for to our main toplevel, matching Unity/GTK menus.
++        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, popup,
++            XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &win);
++
++        xcb_map_window(conn, popup);
++        draw_window(popup, width, height);
++        xcb_flush(conn);
++    }
++
++    void dispatch_configure_and_redraw()
++    {
++        xcb_generic_event_t *ev = nullptr;
++        while ((ev = xcb_poll_for_event(conn)) != nullptr)
++        {
++            if ((ev->response_type & ~0x80) == XCB_CONFIGURE_NOTIFY)
++            {
++                auto *cfg = reinterpret_cast<xcb_configure_notify_event_t*>(ev);
++                if (cfg->window == win)
++                {
++                    last_x = cfg->x;
++                    last_y = cfg->y;
++                    last_w = cfg->width;
++                    last_h = cfg->height;
++                    draw_window(win, cfg->width, cfg->height);
++                }
++            }
++            free(ev);
++        }
++        xcb_flush(conn);
++    }
++
++    void draw_window(xcb_window_t target, int w, int h)
++    {
++        xcb_rectangle_t rect{0, 0, uint16_t(w), uint16_t(h)};
++        xcb_poly_fill_rectangle(conn, target, gc, 1, &rect);
++    }
++
++    int last_x = 100;
++    int last_y = 100;
++    int last_w = 0;
++    int last_h = 0;
++    int initial_w = 0;
++    int initial_h = 0;
++
++  private:
++    xcb_connection_t *conn = nullptr;
++    xcb_screen_t *screen = nullptr;
++    xcb_window_t win = XCB_WINDOW_NONE;
++    xcb_window_t popup = XCB_WINDOW_NONE;
++    xcb_gcontext_t gc = XCB_NONE;
++};
++#endif
++}
++
++TEST_CASE("Wayland xdg-toplevel per-app scaling (>100%, <100%, pointer mapping, live reload)")
++{
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "app_scales = org.kanso.ScaleTest=1.25\n"};
++    harness.enable_pointer_input();
++
++    wf::test::wayland_xdg_client_t client{harness.socket_name()};
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        return client.has_required_globals() && client.has_pointer();
++    }));
++
++    std::vector<wayfire_view> mapped;
++    wf::signal::connection_t<wf::view_mapped_signal> on_map = [&] (wf::view_mapped_signal *ev)
++    {
++        mapped.push_back(ev->view);
++    };
++    wf::get_core().connect(&on_map);
++
++    client.create_toplevel("Scale Test", "org.kanso.ScaleTest");
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        return client.has_pending_configure();
++    }));
++
++    client.attach_and_commit(400, 200);
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        return mapped.size() == 1;
++    }));
++
++    auto view = wf::toplevel_cast(mapped.front());
++    REQUIRE(view != nullptr);
++    view->move(100, 100);
++
++    // 400x200 client logical surface at 1.25x -> 500x250 Wayfire geometry
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        auto g = view->get_geometry();
++        return g.x == 100 && g.y == 100 && g.width == 500 && g.height == 250;
++    }));
++
++    // Client receives wp_fractional_scale_v1 = 1.25 * 120 = 150
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        return client.last_fractional_scale().has_value() &&
++            client.last_fractional_scale().value() == 150;
++    }));
++
++    // Pointer at Wayfire (350, 225) = (250, 125) inside view -> (200, 100) client-local
++    client.clear_pointer_events();
++    harness.pointer_motion(350.0, 225.0);
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        for (const auto& ev : client.pointer_events())
++        {
++            if (ev.type == wf::test::pointer_event_t::ENTER ||
++                ev.type == wf::test::pointer_event_t::MOTION)
++            {
++                if (std::abs(ev.x - 200.0) < 1.5 && std::abs(ev.y - 100.0) < 1.5)
++                {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }));
++
++    // Live-reload to 80% (smaller): outer frame stays 500x250, so client gets configured to ~625x312
++    client.clear_pending_configure();
++    set_app_scales_option("org.kanso.ScaleTest=0.80");
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        auto sz = client.last_toplevel_size();
++        return client.has_pending_configure() && sz.has_value() &&
++            std::abs(sz->first - 625) <= 1 && std::abs(sz->second - 312) <= 1;
++    }));
++
++    // Preferred fractional scale stays clamped >= 1.0 (120) when downscaling on 1.0x output
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        return client.last_fractional_scale().has_value() &&
++            client.last_fractional_scale().value() == 120;
++    }));
++
++    auto configured = client.last_toplevel_size().value();
++    client.attach_and_commit(configured.first, configured.second);
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        auto g = view->get_geometry();
++        return g.width == 500 && g.height == 250;
++    }));
++
++    // Pointer at Wayfire (300, 200) = (200, 100) inside view -> (250, 125) client-local at 0.80x
++    client.clear_pointer_events();
++    harness.pointer_motion(300.0, 200.0);
++    REQUIRE(harness.run_until([&]
++    {
++        client.dispatch_once();
++        for (const auto& ev : client.pointer_events())
++        {
++            if (ev.type == wf::test::pointer_event_t::MOTION)
++            {
++                if (std::abs(ev.x - 250.0) < 1.5 && std::abs(ev.y - 125.0) < 1.5)
++                {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }));
++}
++
++#if WF_HAS_XWAYLAND
++TEST_CASE("XWayland per-app scaling (>100%, <100%, anchored popup, live reload)")
++{
++    using namespace std::chrono_literals;
++
++    wf::test::headless_core_harness_t harness{
++        "[core]\n"
++        "xwayland = lazy\n"
++        "app_scales = Unity-*=1.25\n"};
++
++    REQUIRE(harness.run_until([]
++    {
++        return !wf::get_core().get_xwayland_display().empty();
++    }));
++
++    std::vector<wayfire_view> mapped;
++    wf::signal::connection_t<wf::view_mapped_signal> on_map = [&] (wf::view_mapped_signal *ev)
++    {
++        mapped.push_back(ev->view);
++    };
++    wf::get_core().connect(&on_map);
++
++    const auto display = wf::get_core().get_xwayland_display();
++    auto client_future = std::async(std::launch::async, [display] ()
++    {
++        return std::make_unique<xwl_popup_client_t>(display, "Unity-6000.7.0f1", 400, 200);
++    });
++    REQUIRE(harness.run_until([&]
++    {
++        return client_future.wait_for(0ms) == std::future_status::ready;
++    }, 500));
++    auto client = client_future.get();
++    harness.roundtrip();
++    client->map();
++
++    REQUIRE(harness.run_until([&]
++    {
++        client->dispatch_configure_and_redraw();
++        return mapped.size() >= 1;
++    }));
++
++    auto tv = wf::toplevel_cast(mapped.front());
++    REQUIRE(tv != nullptr);
++    tv->move(100, 100);
++
++    // 400x200 X11 surface scaled to 125% -> 500x250 Wayfire geometry
++    REQUIRE(harness.run_until([&]
++    {
++        client->dispatch_configure_and_redraw();
++        auto g = tv->get_geometry();
++        return g.x == 100 && g.y == 100 && g.width == 500 && g.height == 250;
++    }));
++
++    // Open an override-redirect popup 80x40 X11 px inside the parent (at X11 180,140), size 120x60 X11 px.
++    // Anchored Wayfire position must be (100 + 80*1.25, 100 + 40*1.25) = (200, 150) and size 150x75!
++    client->open_popup(client->last_x + 80, client->last_y + 40, 120, 60);
++    REQUIRE(harness.run_until([&]
++    {
++        client->dispatch_configure_and_redraw();
++        return mapped.size() >= 2;
++    }));
++
++    auto popup = mapped[1];
++    REQUIRE(popup != nullptr);
++    REQUIRE(harness.run_until([&]
++    {
++        client->dispatch_configure_and_redraw();
++        auto bbox = popup->get_bounding_box();
++        return std::abs(bbox.x - 200) <= 2 && std::abs(bbox.y - 150) <= 2 &&
++            std::abs(bbox.width - 150) <= 2 && std::abs(bbox.height - 75) <= 2;
++    }));
++
++    // Live-reload to 80% (smaller): outer frame stays 500x250 -> client configured to 625x313 X11 px
++    set_app_scales_option("Unity-*=0.80");
++    REQUIRE(harness.run_until([&]
++    {
++        client->dispatch_configure_and_redraw();
++        return std::abs(client->last_w - 625) <= 1 && std::abs(client->last_h - 313) <= 1;
++    }));
++}
++#endif
+diff --git a/test/protocol/meson.build b/test/protocol/meson.build
+index ee763d17..435669c3 100644
+--- a/test/protocol/meson.build
++++ b/test/protocol/meson.build
+@@ -165,4 +165,17 @@ if not get_option('xwayland').disabled() and wlroots_features['xwayland']
+ 
+     test('Xwayland fullscreen test', xwayland_fullscreen_test,
+         env: ['WAYFIRE_PLUGIN_PATH=' + meson.project_build_root() + '/plugins/grid'])
++
++    app_scale_protocol_test = executable(
++        'app-scale-protocol-test',
++        'app-scale-protocol-test.cpp',
++        test_support_sources,
++        dependencies: [doctest, libwayfire, wayland_client, xcb],
++        cpp_args: [
++            '-DTEST_METADATA_DIR="' + meson.project_source_root() + '/metadata"',
++            '-DTEST_DEFAULTS_INI="' + meson.project_source_root() + '/wayfire.ini"',
++        ],
++        install: false)
++
++    test('Per-app scaling protocol test', app_scale_protocol_test)
+ endif

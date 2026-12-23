@@ -14,13 +14,16 @@ use gtk::{
 };
 use kanso_settings_core::displays::{
     apply_display_layout, apply_topology_preset, attach_and_normalize_after_drop,
-    can_disable_display, compute_auto_scaled_layout, count_kanshi_profiles, detect_topology_preset,
-    format_refresh_mhz, format_resolution_label, format_scale_percent, hint_xwayland_primary,
-    layouts_differ, load_display_preferences, normalize_layout_origin, persist_kanshi_profile,
-    probe_backlight, probe_gpu_summary, query_live_displays, repack_after_logical_resize,
-    save_display_preferences, set_backlight_percent, snap_drag_position, test_display_layout,
-    DisplayHead, DisplayPreferences, DisplaySnapGuide, DisplayTopologyPreset, DisplayTransform,
-    SnapGuideOrientation, CONFIRM_REVERT_SECONDS, DISPLAY_SCALE_MAX, DISPLAY_SCALE_MIN,
+    can_disable_display, compute_auto_scaled_layout, count_kanshi_profiles, describe_app_scale,
+    detect_topology_preset, discover_running_apps, format_refresh_mhz, format_resolution_label,
+    format_scale_percent, hint_xwayland_primary, layouts_differ, load_app_scales,
+    load_display_preferences, normalize_layout_origin, persist_kanshi_profile, probe_backlight,
+    probe_gpu_summary, query_live_displays, remove_app_scale, repack_after_logical_resize,
+    save_app_scales, save_display_preferences, set_backlight_percent, snap_drag_position,
+    test_display_layout, upsert_app_scale, AppScaleOverride, DisplayHead, DisplayPreferences,
+    DisplaySnapGuide, DisplayTopologyPreset, DisplayTransform, RunningAppCandidate,
+    SnapGuideOrientation, APP_SCALE_MAX, APP_SCALE_MIN, CONFIRM_REVERT_SECONDS, DISPLAY_SCALE_MAX,
+    DISPLAY_SCALE_MIN,
 };
 use kanso_settings_core::history::UndoStack;
 use kanso_settings_core::paths::KansoPaths;
@@ -114,6 +117,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         &[
             ("Arrangement", "displays#arrangement"),
             ("Selected display", "displays#display"),
+            ("App scaling", "displays#app-scaling"),
             ("Scaling and profiles", "displays#profiles"),
         ],
         "Apply changes to preview your layout for 15 seconds.",
@@ -434,6 +438,258 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     }
 
     body.pack_start(&detail_card, false, false, 0);
+
+    // ── Per-Application UI Scaling ──────────────────────────────────────────
+    let app_scale_card = make_section(
+        "App scaling",
+        Some(
+            "Scale individual apps smaller or larger than your display. Changes apply live to running Wayland and XWayland windows.",
+        ),
+    );
+
+    let (pick_app_row, pick_app_ctrl) = make_setting_row(
+        "Pick a running app",
+        "Choose an open window to fill its exact app ID below.",
+    );
+    let running_apps_cache: Rc<RefCell<Vec<RunningAppCandidate>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let running_dd = DropdownButton::new(&["Running apps…"], "Running apps…");
+    running_dd.set_width(220);
+    pick_app_ctrl.pack_start(&running_dd.button, false, false, 0);
+    app_scale_card.pack_start(&pick_app_row, false, false, 0);
+
+    let (add_app_row, add_app_ctrl) = make_setting_row(
+        "App ID or wildcard",
+        "Enter an app ID or pattern such as Unity-* to add an override.",
+    );
+    let app_id_entry = kanso_ui::entry();
+    app_id_entry.set_placeholder_text(Some("e.g. Unity-*"));
+    app_id_entry.set_width_chars(14);
+    app_id_entry.set_valign(Align::Center);
+    if let Some(a) = app_id_entry.accessible() {
+        a.set_name("App ID or wildcard pattern");
+    }
+
+    let add_app_btn = kanso_ui::button("Add", kanso_ui::Action::Secondary);
+    add_app_btn.set_valign(Align::Center);
+
+    add_app_ctrl.pack_start(&app_id_entry, false, false, 0);
+    add_app_ctrl.pack_start(&add_app_btn, false, false, 0);
+    app_scale_card.pack_start(&add_app_row, false, false, 0);
+
+    let app_scale_list = kanso_ui::column(kanso_ui::GAP);
+    app_scale_card.pack_start(&app_scale_list, false, false, 0);
+    body.pack_start(&app_scale_card, false, false, 0);
+
+    let app_scales_state: Rc<RefCell<Vec<AppScaleOverride>>> =
+        Rc::new(RefCell::new(load_app_scales(&paths)));
+    let refresh_app_scales_slot: RefreshSlot = Rc::new(RefCell::new(None));
+
+    let refresh_running_apps: Rc<dyn Fn()> = {
+        let running_apps_cache = running_apps_cache.clone();
+        let running_dd = running_dd.clone();
+        Rc::new(move || {
+            let apps = discover_running_apps();
+            let mut labels = vec!["Running apps…".to_string()];
+            for app in &apps {
+                if app.title.eq_ignore_ascii_case(&app.app_id) {
+                    labels.push(app.app_id.clone());
+                } else {
+                    labels.push(format!("{} ({})", app.app_id, app.title));
+                }
+            }
+            *running_apps_cache.borrow_mut() = apps;
+            running_dd.set_options(&labels, "Running apps…");
+        })
+    };
+
+    let rebuild_app_scales_ui: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let app_scales_state = app_scales_state.clone();
+        let app_scale_list = app_scale_list.clone();
+        let footer = footer.clone();
+        let refresh_slot = refresh_app_scales_slot.clone();
+        Rc::new(move || {
+            for child in app_scale_list.children() {
+                app_scale_list.remove(&child);
+            }
+            let entries = app_scales_state.borrow().clone();
+            if entries.is_empty() {
+                let empty_lbl = kanso_ui::supporting(
+                    "No app scaling overrides configured. All apps currently follow your display scale.",
+                );
+                app_scale_list.pack_start(&empty_lbl, false, false, 0);
+                app_scale_list.show_all();
+                return;
+            }
+
+            for entry in entries {
+                let row_container = kanso_ui::column(0);
+                let slider = EditableSlider::add_row(
+                    &row_container,
+                    &entry.app_id,
+                    &describe_app_scale(&entry),
+                    APP_SCALE_MIN,
+                    APP_SCALE_MAX,
+                    0.05,
+                    entry.scale,
+                    100.0,
+                    0,
+                    Some("%"),
+                )
+                .with_default(1.0);
+
+                // Attach a quiet reset/remove button to the right of the slider's control cluster.
+                if let Some(row_widget) = row_container.children().into_iter().next() {
+                    if let Ok(row_box) = row_widget.downcast::<GtkBox>() {
+                        if let Some(ctrl_widget) = row_box.children().into_iter().last() {
+                            if let Ok(ctrl_box) = ctrl_widget.downcast::<GtkBox>() {
+                                let remove_btn = kanso_ui::icon_button(
+                                    "window-close-symbolic",
+                                    &format!("Reset {} to display scale", entry.app_id),
+                                );
+                                remove_btn.set_valign(Align::Center);
+                                ctrl_box.pack_start(&remove_btn, false, false, 0);
+
+                                let paths_rm = paths.clone();
+                                let state_rm = app_scales_state.clone();
+                                let footer_rm = footer.clone();
+                                let slot_rm = refresh_slot.clone();
+                                let app_id_rm = entry.app_id.clone();
+                                remove_btn.connect_clicked(move |_| {
+                                    let mut next = state_rm.borrow().clone();
+                                    if remove_app_scale(&mut next, &app_id_rm) {
+                                        match save_app_scales(&paths_rm, &next) {
+                                            Ok(()) => {
+                                                *state_rm.borrow_mut() = next;
+                                                footer_rm.set_status_ok(&format!(
+                                                    "Reset {app_id_rm} to display scale."
+                                                ));
+                                                if let Some(ref cb) = *slot_rm.borrow() {
+                                                    cb();
+                                                }
+                                            }
+                                            Err(err) => {
+                                                footer_rm.set_status_warn(&format!(
+                                                    "Failed to save app scaling: {err}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+
+                let paths_chg = paths.clone();
+                let state_chg = app_scales_state.clone();
+                let footer_chg = footer.clone();
+                let slot_chg = refresh_slot.clone();
+                let app_id_chg = entry.app_id.clone();
+                slider.connect_committed(move |val| {
+                    let rounded = (val * 20.0).round() / 20.0;
+                    let mut next = state_chg.borrow().clone();
+                    match upsert_app_scale(&mut next, &app_id_chg, rounded) {
+                        Ok(changed) if changed => match save_app_scales(&paths_chg, &next) {
+                            Ok(()) => {
+                                *state_chg.borrow_mut() = next;
+                                let pct = (rounded * 100.0).round() as i32;
+                                if pct == 100 {
+                                    footer_chg.set_status_ok(&format!(
+                                        "Reset {app_id_chg} to display scale."
+                                    ));
+                                } else {
+                                    footer_chg.set_status_ok(&format!(
+                                        "Updated {app_id_chg} scale to {pct}%."
+                                    ));
+                                }
+                                if let Some(ref cb) = *slot_chg.borrow() {
+                                    cb();
+                                }
+                            }
+                            Err(err) => {
+                                footer_chg
+                                    .set_status_warn(&format!("Failed to save app scaling: {err}"));
+                            }
+                        },
+                        Ok(_) => {}
+                        Err(err) => footer_chg.set_status_warn(&err),
+                    }
+                });
+
+                app_scale_list.pack_start(&row_container, false, false, 0);
+            }
+            app_scale_list.show_all();
+        })
+    };
+    *refresh_app_scales_slot.borrow_mut() = Some(rebuild_app_scales_ui.clone());
+
+    {
+        let running_apps_cache = running_apps_cache.clone();
+        let app_id_entry = app_id_entry.clone();
+        let running_dd_sel = running_dd.clone();
+        running_dd.connect_selected(move |idx, _| {
+            if idx == 0 {
+                return;
+            }
+            if let Some(cand) = running_apps_cache.borrow().get(idx - 1) {
+                app_id_entry.set_text(&cand.app_id);
+                app_id_entry.grab_focus();
+                app_id_entry.set_position(-1);
+            }
+            running_dd_sel.set_label_quiet("Running apps…");
+        });
+    }
+
+    let add_app_action: Rc<dyn Fn()> = {
+        let paths = paths.clone();
+        let app_id_entry = app_id_entry.clone();
+        let app_scales_state = app_scales_state.clone();
+        let rebuild_app_scales_ui = rebuild_app_scales_ui.clone();
+        let footer = footer.clone();
+        Rc::new(move || {
+            let raw_id = app_id_entry.text().to_string();
+            let mut next = app_scales_state.borrow().clone();
+            let already = next
+                .iter()
+                .any(|e| e.app_id.eq_ignore_ascii_case(raw_id.trim()));
+            if already {
+                footer.set_status_ok(&format!(
+                    "{} already has a scale override below.",
+                    raw_id.trim()
+                ));
+                return;
+            }
+            match upsert_app_scale(&mut next, &raw_id, 1.25) {
+                Ok(_) => match save_app_scales(&paths, &next) {
+                    Ok(()) => {
+                        let added_id = raw_id.trim().to_string();
+                        *app_scales_state.borrow_mut() = next;
+                        app_id_entry.set_text("");
+                        rebuild_app_scales_ui();
+                        footer.set_status_ok(&format!(
+                            "Added {added_id} at 125% scale. Adjust slider for smaller or larger."
+                        ));
+                    }
+                    Err(err) => {
+                        footer.set_status_warn(&format!("Failed to save app scaling: {err}"));
+                    }
+                },
+                Err(err) => {
+                    footer.set_status_warn(&err);
+                }
+            }
+        })
+    };
+    {
+        let add_app_action = add_app_action.clone();
+        add_app_btn.connect_clicked(move |_| add_app_action());
+    }
+    {
+        let add_app_action = add_app_action.clone();
+        app_id_entry.connect_activate(move |_| add_app_action());
+    }
 
     // ── Automatic Scaling & Hardware Profiles ───────────────────────
     let sys_card = make_section(
@@ -898,9 +1154,15 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
         let refresh_ui = refresh_ui.clone();
         let dismiss_identify = dismiss_identify.clone();
         let footer = footer.clone();
+        let app_scales_state = app_scales_state.clone();
+        let rebuild_app_scales_ui = rebuild_app_scales_ui.clone();
+        let refresh_running_apps = refresh_running_apps.clone();
         Rc::new(move || {
             dismiss_identify();
             let prefs = load_display_preferences(&paths);
+            *app_scales_state.borrow_mut() = load_app_scales(&paths);
+            rebuild_app_scales_ui();
+            refresh_running_apps();
             match query_live_displays() {
                 Ok(live) => {
                     {
@@ -1474,6 +1736,8 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     // pending, no-display and multiple-display states chosen by refresh_ui.
     container.show_all();
     container.set_no_show_all(true);
+    refresh_running_apps();
+    rebuild_app_scales_ui();
     refresh_ui();
 
     BuiltPage {
@@ -1489,6 +1753,7 @@ pub fn build_displays_page(paths: KansoPaths) -> BuiltPage {
     }
     .with_anchor("arrangement", &arrange_card)
     .with_anchor("display", &handles.detail_card)
+    .with_anchor("app-scaling", &app_scale_card)
     .with_anchor("profiles", &sys_card)
 }
 

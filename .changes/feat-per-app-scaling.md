@@ -1,0 +1,2 @@
+- Add OS-level per-application UI scaling (`50%–300%`, both smaller and larger than display scale) via Wayfire `[core] app_scales` supporting live updates across Wayland toplevels/popups/subsurfaces and XWayland toplevels/anchored popups with exact `app_id` and `*` wildcard matching.
+- Add **App scaling** controls (`displays#app-scaling`) with running-app quick-pick and headless CLI flags (`--list-app-scales`, `--set-app-scale`, `--remove-app-scale`) to `kanso-settings`.

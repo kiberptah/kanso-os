@@ -5,6 +5,8 @@
 use crate::fs_util::write_atomic;
 use crate::ini::{get_key, update_sections};
 use crate::paths::KansoPaths;
+use crate::wayfire_ipc_call;
+use kanso_wayfire_ipc::discover_socket as discover_wayfire_socket;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -16,6 +18,8 @@ use std::process::{Command, Stdio};
 pub const DISPLAY_SCALE_MIN: f64 = 0.50;
 pub const DISPLAY_SCALE_MAX: f64 = 3.00;
 pub const DISPLAY_SCALE_PRESETS: &[f64] = &[1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 3.00];
+pub const APP_SCALE_MIN: f64 = 0.50;
+pub const APP_SCALE_MAX: f64 = 3.00;
 pub const CONFIRM_REVERT_SECONDS: u32 = 15;
 
 // ── FFI to src/wlr_output_bridge.c ──────────────────────────────────────────
@@ -597,6 +601,239 @@ pub fn save_display_preferences(paths: &KansoPaths, prefs: &DisplayPreferences) 
     updates.insert("displays".to_string(), section);
     let updated = update_sections(&existing, &updates, true);
     write_atomic(&paths.displays_ini(), &updated)
+}
+
+// ── Per-Application UI Scaling ([core] app_scales in wayfire.ini) ───────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppScaleOverride {
+    pub app_id: String,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningAppCandidate {
+    pub app_id: String,
+    pub title: String,
+}
+
+pub fn normalize_app_scale(scale: f64) -> f64 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 1.0;
+    }
+    ((scale.clamp(APP_SCALE_MIN, APP_SCALE_MAX) * 100.0).round()) / 100.0
+}
+
+pub fn is_default_app_scale(scale: f64) -> bool {
+    (normalize_app_scale(scale) - 1.0).abs() < 0.005
+}
+
+/// Parses a single scale token such as `1.25`, `125%`, `0.85`, `85%`, or `125`.
+pub fn parse_app_scale_value(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("default") || trimmed.eq_ignore_ascii_case("reset") {
+        return Some(1.0);
+    }
+    let (num_str, is_percent) = match trimmed.strip_suffix('%') {
+        Some(rest) => (rest.trim(), true),
+        None => (trimmed, false),
+    };
+    let parsed: f64 = num_str.parse().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+    let raw_scale = if is_percent || parsed > 10.0 {
+        parsed / 100.0
+    } else {
+        parsed
+    };
+    Some(normalize_app_scale(raw_scale))
+}
+
+/// Validates a per-app scale pattern (exact `app_id` or glob wildcard such as `Unity-*`).
+pub fn validate_app_scale_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter an app ID or wildcard pattern (for example, Unity-*).".to_string());
+    }
+    if trimmed.contains(';')
+        || trimmed.contains('=')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return Err("App ID cannot contain ';', '=', or line breaks.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parses Wayfire's `[core] app_scales` string (`app_id=1.25; other=0.85`).
+pub fn parse_app_scales(raw: &str) -> Vec<AppScaleOverride> {
+    let mut out: Vec<AppScaleOverride> = Vec::new();
+    for item in raw.split(';') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((id_part, scale_part)) = trimmed.rsplit_once('=') else {
+            continue;
+        };
+        let Ok(app_id) = validate_app_scale_id(id_part) else {
+            continue;
+        };
+        let Some(scale) = parse_app_scale_value(scale_part) else {
+            continue;
+        };
+        if is_default_app_scale(scale) {
+            remove_app_scale(&mut out, &app_id);
+            continue;
+        }
+        let _ = upsert_app_scale(&mut out, &app_id, scale);
+    }
+    out
+}
+
+/// Formats per-app scale overrides for Wayfire's `[core] app_scales` key.
+pub fn format_app_scales(entries: &[AppScaleOverride]) -> String {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let app_id = validate_app_scale_id(&entry.app_id).ok()?;
+            let scale = normalize_app_scale(entry.scale);
+            if is_default_app_scale(scale) {
+                return None;
+            }
+            Some(format!("{app_id}={scale:.2}"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Inserts, updates, or removes (when `scale == 1.0`) a per-app scale override.
+/// Returns `Ok(true)` if the list changed.
+pub fn upsert_app_scale(
+    entries: &mut Vec<AppScaleOverride>,
+    app_id: &str,
+    scale: f64,
+) -> Result<bool, String> {
+    let clean_id = validate_app_scale_id(app_id)?;
+    let normalized = normalize_app_scale(scale);
+    if is_default_app_scale(normalized) {
+        return Ok(remove_app_scale(entries, &clean_id));
+    }
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|e| e.app_id.eq_ignore_ascii_case(&clean_id))
+    {
+        let changed = existing.app_id != clean_id || (existing.scale - normalized).abs() >= 0.005;
+        existing.app_id = clean_id;
+        existing.scale = normalized;
+        return Ok(changed);
+    }
+    entries.push(AppScaleOverride {
+        app_id: clean_id,
+        scale: normalized,
+    });
+    Ok(true)
+}
+
+/// Removes a per-app scale override (case-insensitive match).
+pub fn remove_app_scale(entries: &mut Vec<AppScaleOverride>, app_id: &str) -> bool {
+    let needle = app_id.trim();
+    let before = entries.len();
+    entries.retain(|e| !e.app_id.eq_ignore_ascii_case(needle));
+    entries.len() != before
+}
+
+pub fn describe_app_scale(entry: &AppScaleOverride) -> String {
+    let pct = (normalize_app_scale(entry.scale) * 100.0).round() as i32;
+    let delta = pct - 100;
+    let direction = if delta > 0 {
+        format!("Larger (+{delta}%)")
+    } else if delta < 0 {
+        format!("Smaller ({delta}%)")
+    } else {
+        "Matches display scale".to_string()
+    };
+    if entry.app_id.contains('*') {
+        format!("{direction} · Wildcard pattern")
+    } else {
+        direction
+    }
+}
+
+pub fn load_app_scales(paths: &KansoPaths) -> Vec<AppScaleOverride> {
+    let Ok(text) = fs::read_to_string(paths.wayfire_ini()) else {
+        return Vec::new();
+    };
+    get_key(&text, "core", "app_scales")
+        .map(|raw| parse_app_scales(&raw))
+        .unwrap_or_default()
+}
+
+pub fn save_app_scales(paths: &KansoPaths, entries: &[AppScaleOverride]) -> io::Result<()> {
+    let existing = fs::read_to_string(paths.wayfire_ini()).unwrap_or_default();
+    let mut core_section = BTreeMap::new();
+    core_section.insert("app_scales".to_string(), format_app_scales(entries));
+    let mut updates = BTreeMap::new();
+    updates.insert("core".to_string(), core_section);
+    let updated = update_sections(&existing, &updates, true);
+    write_atomic(&paths.wayfire_ini(), &updated)
+}
+
+/// Queries Wayfire IPC for currently mapped toplevel windows so users can pick a running
+/// app's exact `app_id` without having to look it up manually.
+pub fn discover_running_apps() -> Vec<RunningAppCandidate> {
+    let Some(sock) = discover_wayfire_socket() else {
+        return Vec::new();
+    };
+    let Ok(views_val) = wayfire_ipc_call(&sock, "window-rules/list-views", None) else {
+        return Vec::new();
+    };
+    let Some(views) = views_val.as_array() else {
+        return Vec::new();
+    };
+
+    let mut seen: BTreeMap<String, RunningAppCandidate> = BTreeMap::new();
+    for view in views {
+        let is_mapped = view
+            .get("mapped")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_toplevel = view
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t == "toplevel");
+        if !is_mapped || !is_toplevel {
+            continue;
+        }
+        let Some(app_id) = view.get("app-id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let app_id = app_id.trim();
+        if app_id.is_empty()
+            || app_id.eq_ignore_ascii_case("nil")
+            || app_id.eq_ignore_ascii_case("kanso-settings")
+        {
+            continue;
+        }
+        let title = view
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("nil"))
+            .unwrap_or(app_id)
+            .to_string();
+        let key = app_id.to_ascii_lowercase();
+        seen.entry(key).or_insert_with(|| RunningAppCandidate {
+            app_id: app_id.to_string(),
+            title,
+        });
+    }
+
+    seen.into_values().collect()
 }
 
 // ── Layout Geometry, Magnetic Snapping & Topology Presets ───────────────────
@@ -1920,5 +2157,68 @@ profile "office-dock" {
         let info = probe_backlight(&paths).unwrap();
         assert_eq!(info.device, "intel_backlight");
         assert_eq!(info.percent, 75);
+    }
+
+    #[test]
+    fn app_scale_parse_format_and_wayfire_ini_roundtrip() {
+        let parsed = parse_app_scales(
+            "Unity-6000.7.0f1=1.25; LDtk Fork = 85%; Unity-*=150%; ignored=1.0; bad; zero=0",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                AppScaleOverride {
+                    app_id: "Unity-6000.7.0f1".to_string(),
+                    scale: 1.25,
+                },
+                AppScaleOverride {
+                    app_id: "LDtk Fork".to_string(),
+                    scale: 0.85,
+                },
+                AppScaleOverride {
+                    app_id: "Unity-*".to_string(),
+                    scale: 1.50,
+                },
+            ]
+        );
+        assert_eq!(
+            format_app_scales(&parsed),
+            "Unity-6000.7.0f1=1.25; LDtk Fork=0.85; Unity-*=1.50"
+        );
+        assert_eq!(describe_app_scale(&parsed[0]), "Larger (+25%)");
+        assert_eq!(describe_app_scale(&parsed[1]), "Smaller (-15%)");
+        assert_eq!(
+            describe_app_scale(&parsed[2]),
+            "Larger (+50%) · Wildcard pattern"
+        );
+
+        let mut list = parsed.clone();
+        assert!(upsert_app_scale(&mut list, "unity-6000.7.0f1", 1.35).unwrap());
+        assert_eq!(list[0].scale, 1.35);
+        // Setting to 100% removes the override cleanly.
+        assert!(upsert_app_scale(&mut list, "LDtk Fork", 1.0).unwrap());
+        assert_eq!(list.len(), 2);
+        assert!(upsert_app_scale(&mut list, "bad;id", 1.25).is_err());
+
+        // Round-trip through wayfire.ini preserving comments and unrelated keys.
+        let tmp = TempDir::new().unwrap();
+        let paths = KansoPaths::new(tmp.path(), tmp.path());
+        fs::create_dir_all(paths.wayfire_ini().parent().unwrap()).unwrap();
+        fs::write(
+            paths.wayfire_ini(),
+            "# Keep this comment\n[core]\nvwidth = 2\n\n[blur]\nmethod = kawase\n",
+        )
+        .unwrap();
+
+        save_app_scales(&paths, &list).unwrap();
+        let ini_after = fs::read_to_string(paths.wayfire_ini()).unwrap();
+        assert!(ini_after.contains("# Keep this comment"));
+        assert!(ini_after.contains("vwidth = 2"));
+        assert!(ini_after.contains("method = kawase"));
+        assert_eq!(load_app_scales(&paths), list);
+
+        // Removing all overrides clears app_scales cleanly.
+        save_app_scales(&paths, &[]).unwrap();
+        assert!(load_app_scales(&paths).is_empty());
     }
 }
