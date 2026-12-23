@@ -1,0 +1,9 @@
+/* Thunar GTK3 tab and breadcrumb values derived from the active palette. */
+@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);
+@define-color kanso_tab_drag_face alpha(@kanso_tab_selected, 1.40);
+@define-color kanso_tab_track_shadow alpha(@kanso_shadow, 0.45);
+@define-color kanso_tab_shadow alpha(@kanso_shadow, 0.50);
+@define-color kanso_tab_shadow_inactive alpha(@kanso_shadow, 0.30);
+@define-color kanso_tab_drag_shadow alpha(@kanso_shadow, 0.70);
+@define-color kanso_tab_close_hover alpha(@kanso_accent_fg, 0.12);
+@define-color kanso_tab_close_pressed alpha(@kanso_accent_fg, 0.22);

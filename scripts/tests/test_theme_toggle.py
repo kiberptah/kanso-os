@@ -378,7 +378,15 @@ class TestKansoThemeToggle(unittest.TestCase):
         self.assertIn("border-radius: 6px;", gtk3_css)
         self.assertIn(".thunar .kanso-pane-tab.active {\n    background-color: @kanso_accent;", gtk3_css)
         self.assertIn(
-            "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);",
+            "box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px @kanso_tab_shadow;",
+            gtk3_css,
+        )
+        self.assertIn(
+            "@define-color kanso_tab_shadow alpha(@kanso_shadow, 0.50);",
+            (SKEL_DIR / ".config/kanso/thunar-tokens.css").read_text(),
+        )
+        self.assertIn(
+            '@import url("thunar-tokens.css");',
             gtk3_css,
         )
         self.assertIn(".thunar notebook > header > tabs > tab button.flat {", gtk3_css)
@@ -795,17 +803,12 @@ class TestKansoThemeToggle(unittest.TestCase):
             self.assertEqual(p_dark["pixdecor"]["inactive_top_bevel_color"], "1.000 0.800 0.533 0.267")
 
     def test_live_gtk3_theme_reloads_mode_and_accent_without_restart(self) -> None:
-        if not (Path("/usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css").is_file() and os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-            self.skipTest("Requires adw-gtk-theme and an active graphical display")
+        if not Path("/usr/share/themes/adw-gtk3-dark/gtk-3.0/gtk.css").is_file():
+            self.skipTest("Requires adw-gtk-theme")
+        self.assertIsNotNone(shutil.which("cage"), "Install cage for the private Wayland test")
 
         with tempfile.TemporaryDirectory() as tmp:
             home = self._make_fake_home(tmp)
-            env = dict(os.environ)
-            env["HOME"] = str(home)
-            env["XDG_CONFIG_HOME"] = str(home / ".config")
-            env["XDG_DATA_HOME"] = str(home / ".local" / "share")
-            env["GSETTINGS_BACKEND"] = "memory"
-
             code = f"""
 import pathlib, sys
 try:
@@ -886,8 +889,11 @@ assert rgb("accent_bg_color") == (0x3F, 0x3F, 0x46), rgb("accent_bg_color")
 check_thunar()
 """
             proc = subprocess.run(
-                [sys.executable, "-c", code],
-                env=env,
+                [str(REPO_ROOT / "scripts/run-isolated-session.py"), "--", "env", "WLR_BACKENDS=headless",
+                 "WLR_RENDERER=pixman", "GDK_BACKEND=wayland", "GIO_USE_VFS=local",
+                 "timeout", "30", "cage", "--", "env",
+                 f"HOME={home}", f"XDG_CONFIG_HOME={home / '.config'}",
+                 f"XDG_DATA_HOME={home / '.local/share'}", sys.executable, "-c", code],
                 capture_output=True,
                 text=True,
                 check=False,

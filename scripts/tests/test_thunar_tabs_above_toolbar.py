@@ -55,12 +55,28 @@ class TestThunarNativeTabsStyling(unittest.TestCase):
     def test_gtk3_css_styles_non_overlapping_arrows_and_kanso_ui_tabs(self) -> None:
         css = GTK3_CSS.read_text(encoding="utf-8")
         self.assertNotIn(".kanso-thunar-titlebar", css)
+        self.assertIn('@import url("thunar-tokens.css");', css)
+        palette = GTK3_CSS.with_name("thunar-tokens.css").read_text()
+        # Resolve each tab role before checking the exact rendered declarations.
+        for role, expression in (
+            ("kanso_tab_close_pressed", "alpha(@kanso_accent_fg, 0.22)"),
+            ("kanso_tab_close_hover", "alpha(@kanso_accent_fg, 0.12)"),
+            ("kanso_tab_drag_shadow", "alpha(@kanso_shadow, 0.70)"),
+            ("kanso_tab_shadow_inactive", "alpha(@kanso_shadow, 0.30)"),
+            ("kanso_tab_shadow", "alpha(@kanso_shadow, 0.50)"),
+            ("kanso_tab_track_shadow", "alpha(@kanso_shadow, 0.45)"),
+            ("kanso_tab_drag_face", "alpha(@kanso_tab_selected, 1.40)"),
+            ("kanso_tab_satin_face", "alpha(@kanso_tab_selected, 1.25)"),
+        ):
+            self.assertIn(f"@define-color {role} {expression};", palette)
+            self.assertIn(f"@{role};", css)
+            css = css.replace(f"@{role};", f"{expression};")
         for snippet in (
             ".thunar .sidebar,\n.thunar .sidebar:backdrop,\n.thunar .shortcuts-pane,\n.thunar .shortcuts-pane:backdrop {",
             "border-top-width: 0;",
             ".thunar .standard-view:not(:drop(active)),\n.thunar .standard-view:backdrop:not(:drop(active)) {",
             "border-top-color: transparent;",
-            "@define-color kanso_tab_satin_face alpha(@kanso_tab_selected, 1.25);",
+            "background-color: alpha(@kanso_tab_selected, 1.25);",
             ".thunar .kanso-pane-tab-bar {",
             "padding: 4px 6px;",
             "border-bottom: none;",

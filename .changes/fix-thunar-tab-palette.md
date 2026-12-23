@@ -1,0 +1,1 @@
+- Share the existing Thunar tab color formulas across GTK3 states and exercise live theme reloads in an isolated Wayland session.

@@ -232,8 +232,11 @@ class TestDesignSystem(unittest.TestCase):
             ".thunar notebook > header > tabs > tab:checked button.flat",
         ):
             self.assertEqual(overlay[close]["color"], "@kanso_accent_fg")
-            for state in (":hover", ":active"):
-                self.assertIn("@kanso_accent_fg", overlay[close + state]["background-color"])
+            palette = (THEME / "thunar-tokens.css").read_text(encoding="utf-8")
+            for state, role, opacity in ((":hover", "hover", "0.12"), (":active", "pressed", "0.22")):
+                token = f"kanso_tab_close_{role}"
+                self.assertEqual(overlay[close + state]["background-color"], f"@{token}")
+                self.assertIn(f"@define-color {token} alpha(@kanso_accent_fg, {opacity});", palette)
         self.assertNotIn("background-color", overlay[".thunar .kanso-pane-tab.active.dragging"])
 
     def test_shared_segmented_geometry_and_soft_satin_defaults(self):
