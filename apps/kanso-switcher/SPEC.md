@@ -91,4 +91,5 @@ Optional JSON file (`schema_version = 1`; clean defaults apply when absent):
 * Headless CLI checks (`kanso-switcher check`, `kanso-switcher check --json`, `kanso-switcher --dry-run`) succeed with `WAYLAND_DISPLAY` and `DISPLAY` unset.
 * Built Arch package passes `scripts/check-pkg-deps.sh` with zero GNOME/KDE dependency bleed.
 * Live Wayfire verification: daemon starts cleanly, `Alt+Tab` / `Alt+Shift+Tab` display all open windows in a horizontal row of rounded-corner live previews with app icons underneath, releasing `Alt` focuses (and unminimizes if needed) the selected window, and `kanso-theme-toggle` reloads Dark/Light styling cleanly.
+* With GTK animations enabled, consecutive Tab and Shift+Tab presses must immediately move the full selection fill and clear it from the previous item in both layouts. Pointer hover retains the normal 120 ms fade.
 * Test [shared overflow buttons and scrollbar dragging](../kanso-ui/SPEC.md) in both layouts. Buttons hide when their count reaches zero without changing the panel size. The vertical thumb stays centered between the fixed-width list and its outer border.

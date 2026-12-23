@@ -5,8 +5,9 @@ use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
     animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
-    is_emulated_scroll_event, set_event_window_pointer, set_nav_indicator,
-    set_window_input_passthrough, snapshot_widget, window_accessible_name, IconCache,
+    is_emulated_scroll_event, set_event_window_pointer, set_item_hovered, set_item_selected,
+    set_nav_indicator, set_window_input_passthrough, snapshot_widget, window_accessible_name,
+    IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::{constants as keys, Key};
@@ -1101,7 +1102,7 @@ impl HorizontalSwitcher {
                 event_box.connect_enter_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         set_event_window_pointer(ev.window().as_ref(), true);
-                        vbox_enter.style_context().add_class("hovered");
+                        set_item_hovered(&vbox_enter, true);
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
                             state.hovered_view_id = Some(view_id);
                             state.caption_follows_hover = true;
@@ -1117,7 +1118,7 @@ impl HorizontalSwitcher {
                 event_box.connect_leave_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         set_event_window_pointer(ev.window().as_ref(), false);
-                        vbox_leave.style_context().remove_class("hovered");
+                        set_item_hovered(&vbox_leave, false);
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
                             if state.hovered_view_id == Some(view_id) {
                                 state.hovered_view_id = None;
@@ -1264,13 +1265,7 @@ impl HorizontalSwitcher {
         let sel = sess.selected;
 
         for (idx, card) in self.cards.iter().enumerate() {
-            let is_sel = idx == sel;
-            let ctx = card.card_box.style_context();
-            if is_sel {
-                ctx.add_class("selected");
-            } else {
-                ctx.remove_class("selected");
-            }
+            set_item_selected(&card.card_box, idx == sel);
         }
     }
 
@@ -2058,9 +2053,16 @@ pub(crate) fn assert_horizontal_switcher_gtk_invariants() {
         );
         assert!(s.caption_area.style_context().has_class("kanso-subtitle"));
 
-        // LTR: Right advances selection (1 -> 2), Left moves backward (2 -> 1).
         let no_mods = ModifierType::empty();
         s.window.set_direction(gtk::TextDirection::Ltr);
+        // Observe the actual fill on consecutive taps without waiting for a fade.
+        for (mods, from, to) in [(no_mods, 1, 2), (ModifierType::SHIFT_MASK, 2, 1)] {
+            s.handle_key_press(keys::Tab, mods);
+            crate::ui_common::assert_selection_fill(&s.cards[to].card_box, true);
+            crate::ui_common::assert_selection_fill(&s.cards[from].card_box, false);
+        }
+
+        // LTR: Right advances selection (1 -> 2), Left moves backward (2 -> 1).
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
             s.handle_key_press(keys::Right, no_mods),

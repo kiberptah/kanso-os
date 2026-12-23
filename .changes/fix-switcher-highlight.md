@@ -1,0 +1,1 @@
+- Alt+Tab now moves the highlight immediately in both switcher layouts, even when taps come faster than the hover fade.

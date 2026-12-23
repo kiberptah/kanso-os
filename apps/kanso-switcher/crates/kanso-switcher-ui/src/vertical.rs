@@ -19,8 +19,9 @@ use crate::capture;
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use crate::ui_common::{
     animations_enabled, apply_rgba_visual, build_nav_button, cairo_rounded_rect,
-    is_emulated_scroll_event, set_event_window_pointer, set_nav_indicator,
-    set_window_input_passthrough, snapshot_widget, window_accessible_name, IconCache,
+    is_emulated_scroll_event, set_event_window_pointer, set_item_hovered, set_item_selected,
+    set_nav_indicator, set_window_input_passthrough, snapshot_widget, window_accessible_name,
+    IconCache,
 };
 use gtk::cairo::{self, Operator};
 use gtk::gdk::keys::{constants as keys, Key};
@@ -1073,7 +1074,7 @@ impl VerticalSwitcher {
                 event_box.connect_enter_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         set_event_window_pointer(ev.window().as_ref(), true);
-                        row_enter.style_context().add_class("hovered");
+                        set_item_hovered(&row_enter, true);
                         if let Ok(mut state) = d_enter.try_borrow_mut() {
                             state.hovered_view_id = Some(view_id);
                         }
@@ -1087,7 +1088,7 @@ impl VerticalSwitcher {
                 event_box.connect_leave_notify_event(move |_, ev| {
                     if ev.detail() != NotifyType::Inferior {
                         set_event_window_pointer(ev.window().as_ref(), false);
-                        row_leave.style_context().remove_class("hovered");
+                        set_item_hovered(&row_leave, false);
                         if let Ok(mut state) = d_leave.try_borrow_mut() {
                             if state.hovered_view_id == Some(view_id) {
                                 state.hovered_view_id = None;
@@ -1211,14 +1212,7 @@ impl VerticalSwitcher {
         let sel = sess.selected;
 
         for (idx, row) in self.rows.iter().enumerate() {
-            let is_sel = idx == sel;
-            let ctx = row.row_box.style_context();
-            if is_sel {
-                ctx.add_class("selected");
-            } else {
-                ctx.remove_class("selected");
-            }
-            row.title_area.queue_draw();
+            set_item_selected(&row.row_box, idx == sel);
         }
     }
 
@@ -2159,8 +2153,15 @@ pub(crate) fn assert_vertical_switcher_gtk_invariants() {
         assert_eq!((rtl_pad.left, rtl_pad.right), (0, 12));
         s.frame.set_direction(gtk::TextDirection::Ltr);
 
-        // Keypad Home / End / Tab / Up / Down navigation works cleanly.
         let no_mods = ModifierType::empty();
+        // Observe the actual fill on consecutive taps without waiting for a fade.
+        for (mods, from, to) in [(no_mods, 1, 2), (ModifierType::SHIFT_MASK, 2, 1)] {
+            s.handle_key_press(keys::Tab, mods);
+            crate::ui_common::assert_selection_fill(&s.rows[to].row_box, true);
+            crate::ui_common::assert_selection_fill(&s.rows[from].row_box, false);
+        }
+
+        // Keypad Home / End / Tab / Up / Down navigation works cleanly.
         assert_eq!(s.session.as_ref().unwrap().selected, 1);
         assert_eq!(
             s.handle_key_press(keys::KP_Down, no_mods),

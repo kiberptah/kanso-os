@@ -182,7 +182,7 @@ allow = [
 ]
 
 [kanso-switcher]
-reason = "Preview tiles carry live Wayland buffers and horizontal overflow navigation keeps fixed column width while hiding zero-count slots. Both layouts use the shared 14 px scrollbar target and drag behavior."
+reason = "Selection changes immediately so repeated Alt+Tab presses never crossfade between tiles. Pointer hover keeps the standard fade. Preview tiles carry live Wayland buffers and horizontal overflow navigation keeps fixed column width while hiding zero-count slots. Both layouts use the shared 14 px scrollbar target and drag behavior."
 allow = [
     "style.rs override button.kanso-switcher-nav-btn",
     "style.rs override button.kanso-switcher-nav-btn.empty",

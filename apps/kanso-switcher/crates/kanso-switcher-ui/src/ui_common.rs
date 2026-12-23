@@ -63,6 +63,31 @@ pub fn lookup_accent_rgba(area: &DrawingArea) -> (f64, f64, f64) {
     (0.894, 0.894, 0.906)
 }
 
+// GTK uses the destination style for transitions. Snap both ends of a step,
+// then restore the ordinary hover fade on the next pointer crossing.
+pub fn set_item_selected(item: &GtkBox, selected: bool) {
+    let ctx = item.style_context();
+    if ctx.has_class("selected") == selected {
+        return;
+    }
+    ctx.add_class("instant-selection");
+    if selected {
+        ctx.add_class("selected");
+    } else {
+        ctx.remove_class("selected");
+    }
+}
+
+pub fn set_item_hovered(item: &GtkBox, hovered: bool) {
+    let ctx = item.style_context();
+    ctx.remove_class("instant-selection");
+    if hovered {
+        ctx.add_class("hovered");
+    } else {
+        ctx.remove_class("hovered");
+    }
+}
+
 pub fn set_event_window_pointer(window: Option<&gtk::gdk::Window>, pointer: bool) {
     if let Some(window) = window {
         if pointer {
@@ -314,6 +339,20 @@ pub fn set_nav_indicator(btn: &Button, count_label: &Label, edge: Edge, count: u
 }
 
 #[cfg(test)]
+pub(crate) fn assert_selection_fill(item: &GtkBox, selected: bool) {
+    let ctx = item.style_context();
+    let fill = ctx
+        .style_property_for_state("background-color", ctx.state())
+        .get::<gtk::gdk::RGBA>()
+        .unwrap();
+    if selected {
+        assert_eq!(fill, ctx.lookup_color("kanso_active").unwrap());
+    } else {
+        assert_eq!(fill.alpha(), 0.0, "previous highlight still visible");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kanso_switcher_core::model::WindowGeometry;
@@ -489,6 +528,9 @@ mod tests {
         vhost.hide();
 
         // Exercise horizontal and vertical switcher RTL, accessibility, flat styling & reduced motion.
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(true);
         crate::horizontal::assert_horizontal_switcher_gtk_invariants();
         crate::vertical::assert_vertical_switcher_gtk_invariants();
     }

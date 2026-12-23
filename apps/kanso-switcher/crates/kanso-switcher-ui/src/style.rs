@@ -35,6 +35,11 @@ window.kanso-switcher-backdrop {
     transition: background-color 120ms ease-out;
 }
 
+.kanso-switcher-card.instant-selection,
+.kanso-vswitcher-row.instant-selection {
+    transition: none;
+}
+
 .kanso-switcher-card.hovered {
     background-color: @kanso_hover;
 }
@@ -158,7 +163,7 @@ mod tests {
         // Horizontal nav column keeps 8px padding on the 4px spacing grid.
         assert!(STATIC_SWITCHER_CSS.contains("padding: 8px;"));
         assert!(!STATIC_SWITCHER_CSS.contains("padding: 9px;"));
-        // Flat fills with 120ms ease-out and zero outer accent border frames.
+        // Flat hover fills with 120ms ease-out and zero outer accent border frames.
         assert_eq!(
             STATIC_SWITCHER_CSS
                 .matches("transition: background-color 120ms ease-out;")
