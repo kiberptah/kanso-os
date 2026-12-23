@@ -1,0 +1,221 @@
+diff --git a/thunar/thunar-dialogs.c b/thunar/thunar-dialogs.c
+index af05f29..4ff5e99 100644
+--- a/thunar/thunar-dialogs.c
++++ b/thunar/thunar-dialogs.c
+@@ -285,16 +285,32 @@ thunar_dialogs_rename_job_ask (ThunarJob        *job,
+ 
+ 
+ 
++static void
++kanso_close_style (GtkWidget      *widget,
++                   GtkCssProvider *provider,
++                   const gchar    *style);
++static void
++kanso_close_focus (GtkWindow *dialog);
++static GtkWidget *
++kanso_close_action (GtkDialog      *dialog,
++                    GtkCssProvider *provider,
++                    const gchar    *label,
++                    gint            response,
++                    const gchar    *role);
++
++
++
+ /**
+  * thunar_dialogs_show_rename_conflict:
+  * @parent  : a #GtkWidget or #GdkScreen on which the dialog should be shown, or %NULL.
+  * @message : primary and optional secondary prompt separated by a blank line.
+  * @choices : available #ThunarJobResponse choices.
+  *
+- * Prompts the user to resolve a filename collision during a rename operation.
+- * Cancel is focused and set as the default action so pressing Enter or Escape
+- * leaves both items untouched; the user can explicitly choose Rename as New
+- * (incremented filename) or Replace (moves the existing item to the Trash).
++ * Prompts the user to resolve a filename collision during a rename operation
++ * using the shared Kanso modal card and button roles. Cancel is focused and
++ * set as the default action so pressing Enter or Escape leaves both items
++ * untouched; the user can explicitly choose Rename as New (incremented
++ * filename) or Replace (moves the existing item to the Trash).
+  *
+  * Return value: the chosen #ThunarJobResponse.
+  **/
+@@ -303,14 +319,26 @@ thunar_dialogs_show_rename_conflict (gpointer          parent,
+                                      const gchar      *message,
+                                      ThunarJobResponse choices)
+ {
+-  GtkWidget   *dialog;
+-  GtkWidget   *cancel_button;
+-  GtkWindow   *window = NULL;
+-  GdkScreen   *screen;
+-  GString     *primary;
+-  GString     *secondary;
+-  const gchar *separator;
+-  gint         response;
++  GtkWidget      *dialog;
++  GtkWidget      *titlebar;
++  GtkWidget      *card;
++  GtkWidget      *text;
++  GtkWidget      *label;
++  GtkWidget      *cancel_button;
++  GtkWidget      *host = NULL;
++  GtkWidget      *content = NULL;
++  GtkWidget      *focus = NULL;
++  GtkWidget      *shade = NULL;
++  GtkWindow      *window = NULL;
++  GdkScreen      *screen;
++  GtkSettings    *settings;
++  GtkCssProvider *provider;
++  GString        *primary;
++  GString        *secondary;
++  const gchar    *separator;
++  gchar          *theme = NULL;
++  gchar          *path;
++  gint            response;
+ 
+   _thunar_return_val_if_fail (parent == NULL || GDK_IS_SCREEN (parent) || GTK_IS_WIDGET (parent), THUNAR_JOB_RESPONSE_CANCEL);
+   _thunar_return_val_if_fail (message != NULL && g_utf8_validate (message, -1, NULL), THUNAR_JOB_RESPONSE_CANCEL);
+@@ -333,31 +361,133 @@ thunar_dialogs_show_rename_conflict (gpointer          parent,
+       g_string_append (primary, message);
+     }
+ 
+-  dialog = gtk_message_dialog_new (window,
+-                                   GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+-                                   GTK_MESSAGE_QUESTION,
+-                                   GTK_BUTTONS_NONE,
+-                                   "%s", primary->str);
+-  gtk_window_set_title (GTK_WINDOW (dialog), _("File already exists"));
+-  if (*secondary->str != '\0')
+-    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog), "%s", secondary->str);
++  provider = gtk_css_provider_new ();
++  if (window != NULL)
++    settings = gtk_widget_get_settings (GTK_WIDGET (window));
++  else
++    settings = gtk_settings_get_for_screen (screen != NULL ? screen : gdk_screen_get_default ());
++  if (settings != NULL)
++    g_object_get (settings, "gtk-theme-name", &theme, NULL);
++  path = xfce_resource_lookup (XFCE_RESOURCE_DATA,
++                               (theme != NULL && g_str_has_suffix (theme, "-dark"))
++                               ? "kanso/ui/dialog-dark.css" : "kanso/ui/dialog.css");
++  if (path != NULL)
++    gtk_css_provider_load_from_path (provider, path, NULL);
++  g_free (theme);
++  g_free (path);
+ 
++  dialog = g_object_new (GTK_TYPE_DIALOG,
++                         "title", _("File already exists"),
++                         "transient-for", window,
++                         "modal", TRUE,
++                         "destroy-with-parent", TRUE,
++                         "resizable", FALSE,
++                         "use-header-bar", FALSE,
++                         NULL);
++  if (window != NULL)
++    {
++      gtk_widget_set_visual (dialog, gtk_widget_get_visual (GTK_WIDGET (window)));
++    }
++  else
++    {
++      GdkScreen *visual_screen = screen != NULL ? screen : gdk_screen_get_default ();
++      GdkVisual *visual = visual_screen != NULL ? gdk_screen_get_rgba_visual (visual_screen) : NULL;
++      if (visual != NULL)
++        gtk_widget_set_visual (dialog, visual);
++    }
+   if (G_UNLIKELY (window == NULL && screen != NULL))
+     gtk_window_set_screen (GTK_WINDOW (dialog), screen);
+ 
+-  cancel_button = gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL);
++  titlebar = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++  gtk_widget_set_no_show_all (titlebar, TRUE);
++  gtk_window_set_titlebar (GTK_WINDOW (dialog), titlebar);
++  kanso_close_style (dialog, provider, "ku-dialog-window");
++  g_signal_connect (dialog, "notify::focus-visible", G_CALLBACK (kanso_close_focus), NULL);
++  if (window != NULL)
++    g_signal_connect_object (window, "hide", G_CALLBACK (gtk_widget_hide), dialog, G_CONNECT_SWAPPED);
++
++  card = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
++  kanso_close_style (card, provider, "ku-dialog-card");
++  gtk_style_context_add_class (gtk_widget_get_style_context (card), "acrylic");
++  gtk_box_set_spacing (GTK_BOX (card), 18);
++
++  text = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
++  gtk_box_pack_start (GTK_BOX (card), text, FALSE, FALSE, 0);
++
++  label = gtk_label_new (primary->str);
++  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++  gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
++  gtk_label_set_max_width_chars (GTK_LABEL (label), 44);
++  gtk_style_context_add_class (gtk_widget_get_style_context (label), "kanso-subtitle");
++  gtk_box_pack_start (GTK_BOX (text), label, FALSE, FALSE, 0);
++
++  if (*secondary->str != '\0')
++    {
++      label = gtk_label_new (secondary->str);
++      gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
++      gtk_label_set_line_wrap (GTK_LABEL (label), TRUE);
++      gtk_label_set_max_width_chars (GTK_LABEL (label), 44);
++      kanso_close_style (label, provider, "ku-muted");
++      gtk_style_context_add_class (gtk_widget_get_style_context (label), "kanso-body");
++      gtk_box_pack_start (GTK_BOX (text), label, FALSE, FALSE, 0);
++    }
++
+   if ((choices & THUNAR_JOB_RESPONSE_RENAME) != 0)
+-    gtk_dialog_add_button (GTK_DIALOG (dialog), _("Rename as _New"), THUNAR_JOB_RESPONSE_RENAME);
++    kanso_close_action (GTK_DIALOG (dialog), provider, _("Rename as _New"), THUNAR_JOB_RESPONSE_RENAME, "ku-secondary");
++  cancel_button = kanso_close_action (GTK_DIALOG (dialog), provider, _("_Cancel"), THUNAR_JOB_RESPONSE_CANCEL, "ku-secondary");
+   if ((choices & THUNAR_JOB_RESPONSE_REPLACE) != 0)
+-    gtk_dialog_add_button (GTK_DIALOG (dialog), _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE);
++    kanso_close_action (GTK_DIALOG (dialog), provider, _("_Replace"), THUNAR_JOB_RESPONSE_REPLACE, "ku-destructive");
+ 
+   gtk_widget_set_can_default (cancel_button, TRUE);
+   gtk_dialog_set_default_response (GTK_DIALOG (dialog), THUNAR_JOB_RESPONSE_CANCEL);
++
++  if (window != NULL)
++    {
++      GtkWidget *child = gtk_bin_get_child (GTK_BIN (window));
++      if (GTK_IS_OVERLAY (child))
++        {
++          host = child;
++          content = gtk_bin_get_child (GTK_BIN (host));
++          focus = gtk_window_get_focus (window);
++          if (focus != NULL)
++            g_object_ref (focus);
++          shade = gtk_event_box_new ();
++          kanso_close_style (shade, provider, "ku-dialog-dim");
++          gtk_overlay_add_overlay (GTK_OVERLAY (host), shade);
++          gtk_widget_show (shade);
++          if (content != NULL)
++            gtk_widget_set_sensitive (content, FALSE);
++        }
++      g_object_ref (window);
++    }
++  g_object_unref (provider);
++
++  g_object_ref_sink (dialog);
+   gtk_widget_show_all (dialog);
++  gtk_container_set_border_width (GTK_CONTAINER (card), 0);
++  gtk_box_set_spacing (GTK_BOX (gtk_widget_get_parent (cancel_button)), 12);
+   gtk_widget_grab_focus (cancel_button);
+ 
+   response = gtk_dialog_run (GTK_DIALOG (dialog));
+   gtk_widget_destroy (dialog);
++  g_object_unref (dialog);
++
++  if (window != NULL)
++    {
++      if (host != NULL && gtk_bin_get_child (GTK_BIN (window)) == host)
++        {
++          if (shade != NULL)
++            gtk_widget_destroy (shade);
++          if (content != NULL)
++            {
++              gtk_widget_set_sensitive (content, TRUE);
++              if (focus != NULL && gtk_widget_is_ancestor (focus, content))
++                gtk_widget_grab_focus (focus);
++            }
++        }
++      g_clear_object (&focus);
++      g_object_unref (window);
++    }
+ 
+   g_string_free (primary, TRUE);
+   g_string_free (secondary, TRUE);

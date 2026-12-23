@@ -127,7 +127,8 @@ def main():
         wait(
             "conflict closed",
             lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
-            and find(desktop, "File already exists", atspi.Role.DIALOG) is None,
+            and find(desktop, "File already exists", atspi.Role.DIALOG) is None
+            and ui["views"]().get(title, {}).get("activated"),
         )
         assert find(desktop, "Error", atspi.Role.ALERT) is None
         assert find(desktop, "Error", atspi.Role.DIALOG) is None
@@ -142,6 +143,7 @@ def main():
         wait(
             "conflict closed after rename",
             lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
+            and find(desktop, "File already exists", atspi.Role.DIALOG) is None
             and ui["views"]().get(title, {}).get("activated"),
         )
         assert numbered.read_text(encoding="utf-8") == "new-content"
@@ -166,6 +168,7 @@ def main():
         wait(
             "conflict closed after replace",
             lambda: find(desktop, "File already exists", atspi.Role.ALERT) is None
+            and find(desktop, "File already exists", atspi.Role.DIALOG) is None
             and ui["views"]().get(title, {}).get("activated"),
         )
         trash_files = data_home / "Trash/files"
