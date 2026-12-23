@@ -257,17 +257,31 @@ menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) men
     color: @kanso_fg_disabled;
 }
 
+/* Global quiet bare marks for floating command menu check and radio items */
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:active,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:active,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:active,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:active,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio {
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:active {
     min-width: 14px;
     min-height: 14px;
-    padding: 1px;
-    border: 1px solid @kanso_control_edge;
-    background-color: @kanso_bg_recessed;
+    padding: 0;
+    border: none;
+    border-color: transparent;
+    background-color: transparent;
     background-image: none;
     box-shadow: none;
     -gtk-icon-shadow: none;
@@ -292,60 +306,72 @@ menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) men
     margin: 0 0 0 8px;
 }
 
-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check {
-    border-radius: 5px;
-}
-
-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio {
-    border-radius: 50%;
-}
-
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:active,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate {
-    background-color: @kanso_accent;
-    border-color: @kanso_accent;
-    color: @kanso_accent_fg;
-}
-
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:active,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:active,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:hover,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:active,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:active,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:active,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:active,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:hover,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:active,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate {
-    background-color: @kanso_accent_subtle;
-    border-color: @kanso_accent_edge;
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:active,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:hover,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:active {
+    background-color: transparent;
+    border-color: transparent;
     color: @kanso_accent_text;
 }
 
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
+.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled {
+    background-color: transparent;
+    border-color: transparent;
+    color: transparent;
+}
+
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
 menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
-.menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
 .menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:disabled,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:checked:disabled,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem check:indeterminate:disabled,
-.context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:disabled,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:checked:disabled,
 .context-menu:not(.ku-popup):not(.ku-actions):not(.float-sample):not(.kanso-extruded) menuitem radio:indeterminate:disabled {
     background-color: transparent;
-    border-color: @kanso_fg_disabled;
+    border-color: transparent;
     color: @kanso_fg_disabled;
 }
 

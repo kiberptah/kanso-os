@@ -1505,17 +1505,45 @@ def default_menu_violations(root: Path):
                     (f"{menu} {sep}", {"min-height": "1px", "margin": "4px 8px"}),
                 ])
             if path == gtk3:
+                quiet_off = {
+                    "background-color": "transparent",
+                    "border-color": "transparent",
+                    "color": "transparent",
+                }
+                quiet_on = {
+                    "background-color": "transparent",
+                    "border-color": "transparent",
+                    "color": "@kanso_accent_text",
+                }
                 checks.extend([
                     (menu, {"padding": "4px"}),
                     (f"{menu} menuitem", {**snug, "min-width": "40px"}),
                     (f"{menu} separator", {"min-height": "1px", "margin": "3px 6px"}),
                     (f"{menu} menuitem.kanso-menu-quick-item", quick),
+                    (f"{menu} menuitem check", quiet_off),
+                    (f"{menu} menuitem radio", quiet_off),
+                    (f"{menu} menuitem check:checked", quiet_on),
+                    (f"{menu} menuitem radio:checked", quiet_on),
                 ])
             if path == gtk4:
+                quiet_off = {
+                    "background-color": "transparent",
+                    "border-color": "transparent",
+                    "color": "transparent",
+                }
+                quiet_on = {
+                    "background-color": "transparent",
+                    "border-color": "transparent",
+                    "color": "@kanso_accent_text",
+                }
                 checks.extend([
                     (f"{menu} > contents", {"padding": "4px"}),
                     (f"{menu} modelbutton", snug),
                     (f"{menu} separator", {"min-height": "1px", "margin": "3px 6px"}),
+                    (f"{menu} check", quiet_off),
+                    (f"{menu} radio", quiet_off),
+                    (f"{menu} check:checked", quiet_on),
+                    (f"{menu} radio:checked", quiet_on),
                 ])
             if path == studio:
                 for variant in ("menu-snug", "menu-quickbar"):

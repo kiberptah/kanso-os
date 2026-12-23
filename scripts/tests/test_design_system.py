@@ -335,16 +335,32 @@ class TestDesignSystem(unittest.TestCase):
         self.assertEqual(overlay[menu_sel + " menuitem:disabled"]["color"], "@kanso_fg_disabled")
         self.assertEqual(overlay[menu_sel + " menuitem:disabled:hover"]["background-color"], "transparent")
 
-        # Translucent inset separators, accent check/radio indicators and translucent scroll caps.
+        # Translucent inset separators, quiet bare check/radio marks and translucent scroll caps.
         sep = overlay[menu_sel + " separator"]
         self.assertEqual(sep["background-color"], "@kanso_border")
         self.assertEqual(sep["margin"], "3px 6px")
         self.assertEqual(overlay[menu_sel + " menuitem arrow"]["color"], "@kanso_fg_muted")
         self.assertEqual(overlay[menu_sel + " menuitem:hover arrow"]["color"], "@kanso_fg")
         self.assertEqual(overlay[menu_sel + " menuitem accelerator"]["color"], "@kanso_fg_muted")
-        self.assertEqual(overlay[menu_sel + " menuitem check:checked"]["background-color"], "@kanso_accent")
-        self.assertEqual(overlay[menu_sel + " menuitem check:checked"]["color"], "@kanso_accent_fg")
-        self.assertEqual(overlay[menu_sel + " menuitem radio:checked"]["color"], "@kanso_accent_text")
-        self.assertEqual(overlay[menu_sel + " menuitem radio:checked"]["border-color"], "@kanso_accent_edge")
+        for kind in ("check", "radio"):
+            off = overlay[f"{menu_sel} menuitem {kind}"]
+            self.assertEqual(off["background-color"], "transparent")
+            self.assertEqual(off["border-color"], "transparent")
+            self.assertEqual(off["color"], "transparent")
+            on = overlay[f"{menu_sel} menuitem {kind}:checked"]
+            self.assertEqual(on["background-color"], "transparent")
+            self.assertEqual(on["border-color"], "transparent")
+            self.assertEqual(on["color"], "@kanso_accent_text")
+            dis = overlay[f"{menu_sel} menuitem {kind}:checked:disabled"]
+            self.assertEqual(dis["color"], "@kanso_fg_disabled")
         self.assertEqual(overlay[menu_sel + " > arrow"]["background-color"], "transparent")
         self.assertEqual(overlay[menu_sel + " > arrow:hover"]["background-color"], "@kanso_hover")
+
+        for kind in ("check", "radio"):
+            self.assertEqual(gtk4[f"popover.menu {kind}"]["background-color"], "transparent")
+            self.assertEqual(gtk4[f"popover.menu {kind}"]["border-color"], "transparent")
+            self.assertEqual(gtk4[f"popover.menu {kind}"]["color"], "transparent")
+            self.assertEqual(gtk4[f"popover.menu {kind}:checked"]["background-color"], "transparent")
+            self.assertEqual(gtk4[f"popover.menu {kind}:checked"]["border-color"], "transparent")
+            self.assertEqual(gtk4[f"popover.menu {kind}:checked"]["color"], "@kanso_accent_text")
+            self.assertEqual(gtk4[f"popover.menu {kind}:checked:disabled"]["color"], "@kanso_fg_disabled")

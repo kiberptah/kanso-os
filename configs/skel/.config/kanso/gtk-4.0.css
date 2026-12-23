@@ -119,6 +119,54 @@ popover.menu separator {
     margin: 3px 6px;
 }
 
+/* Global quiet bare marks for floating command menu check and radio items */
+popover.menu check,
+popover.menu check:hover,
+popover.menu check:active,
+popover.menu radio,
+popover.menu radio:hover,
+popover.menu radio:active {
+    border: none;
+    border-color: transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: transparent;
+}
+
+popover.menu check:checked,
+popover.menu check:checked:hover,
+popover.menu check:checked:active,
+popover.menu check:indeterminate,
+popover.menu check:indeterminate:hover,
+popover.menu check:indeterminate:active,
+popover.menu radio:checked,
+popover.menu radio:checked:hover,
+popover.menu radio:checked:active,
+popover.menu radio:indeterminate,
+popover.menu radio:indeterminate:hover,
+popover.menu radio:indeterminate:active {
+    background-color: transparent;
+    border-color: transparent;
+    color: @kanso_accent_text;
+}
+
+popover.menu check:disabled,
+popover.menu radio:disabled {
+    background-color: transparent;
+    border-color: transparent;
+    color: transparent;
+}
+
+popover.menu check:checked:disabled,
+popover.menu check:indeterminate:disabled,
+popover.menu radio:checked:disabled,
+popover.menu radio:indeterminate:disabled {
+    background-color: transparent;
+    border-color: transparent;
+    color: @kanso_fg_disabled;
+}
+
 /* Global Kanso minimal static-thickness floating scrollbars (4px thumb, zero hover/drag resize) */
 scrollbar,
 scrollbar.overlay-indicator,

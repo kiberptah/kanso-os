@@ -1,0 +1,1 @@
+Standardize floating command menu check and radio items on quiet bare marks across GTK3, GTK4, Kanso Studio, and the design system (no boxes or borders on unchecked rows; bare checkmarks, dashes, and bullets in `@kanso_accent_text` on active rows).

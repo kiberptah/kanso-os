@@ -306,6 +306,13 @@ Settings keeps the row corners 4 px inside the shell radius (6 px by
 default, clamped at zero). Separators use a 1 px line and 3 px vertical
 and 6 px horizontal margins. Allow larger content to grow.
 
+Use **quiet bare marks** for check and radio items inside floating command
+menus across GTK3 and GTK4: leave unchecked rows free of boxes or borders
+(`transparent` fill, edge and mark), and show only a bare checkmark, dash
+or bullet in `@kanso_accent_text` (`@kanso_fg_disabled` when disabled) on
+active rows. Reserve **B · Extruded** indicators for dialogs, forms and
+settings.
+
 **Quick bar (F)** puts Cut, Copy, Paste, Rename and Move to Trash in one
 row of five equal columns above C rows. Reserve this for Thunar's file
 and folder selections. Give each command at least 30 × 30 px, a

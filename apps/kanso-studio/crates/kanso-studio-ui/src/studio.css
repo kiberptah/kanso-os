@@ -922,15 +922,15 @@ menu.studio-menu-popup menuitem:hover arrow {
 .studio-menu-check {
     min-width: 14px;
     min-height: 14px;
-    border-radius: 5px;
-    border: 1px solid @kanso_control_edge;
-    background-color: @kanso_bg_recessed;
+    border: none;
+    border-color: transparent;
+    background-color: transparent;
     color: transparent;
 }
 .studio-menu-check.checked {
-    background-color: @kanso_accent;
-    border-color: @kanso_accent;
-    color: @kanso_accent_fg;
+    background-color: transparent;
+    border-color: transparent;
+    color: @kanso_accent_text;
 }
 .studio-menu-check image { color: inherit; }
 
