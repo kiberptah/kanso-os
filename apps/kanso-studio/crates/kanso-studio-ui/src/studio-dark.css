@@ -12,3 +12,15 @@
 @define-color studio_seg_button_face mix(@kanso_hover, @kanso_pressed, 0.45);
 @define-color studio_seg_outline_face @ku_dropdown_face;
 @define-color studio_seg_flat_face alpha(@kanso_fg, 0.13);
+
+/* Switch intrusion comparison colors in Dark mode */
+@define-color studio_sw_border alpha(black, 0.50);
+@define-color studio_sw_shadow_off alpha(black, 0.48);
+@define-color studio_sw_shadow_top alpha(black, 0.56);
+@define-color studio_sw_shadow_ring alpha(black, 0.44);
+@define-color studio_sw_shadow_deep alpha(black, 0.62);
+@define-color studio_sw_acrylic alpha(@kanso_accent, 0.62);
+@define-color studio_sw_sunken mix(@kanso_accent, black, 0.18);
+@define-color studio_sw_backlit_base mix(@kanso_accent, black, 0.34);
+@define-color studio_sw_backlit_core alpha(@kanso_accent, 0.94);
+@define-color studio_sw_backlit_edge alpha(black, 0.52);

@@ -88,7 +88,7 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 27 pages follow the
+Studio opens at Examples → Sound. The 28 pages follow the
 [Studio index](../../docs/design-system.md#studio-index) in order under
 Production, Examples and Experiments. Check that the scope above the title
 matches the selected group on direct launch and after every page change.
@@ -486,6 +486,18 @@ across active, inactive, icon-only, and text-only buttons. Switch the `A`–`F`
 segmented selector in the pane header preview (defaulting to `F`) to inspect
 each treatment beside the shared `All apps` icon-only segmented control and a
 disabled checked toggle.
+
+## Switches experiment
+
+Open `kanso-studio --page switches` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. `A · Current` renders the shared `switch.ku-switch`
+default, while `B`–`F` compare treatments that keep the accent color when on
+while preserving an intruded recess below the window surface (`B · Carved
+cavity`, `C · Tinted acrylic`, `D · Concave channel`, `E · Sunken bed`, and
+`F · Backlit well`) across On, Off, and Disabled checked samples. Switch the
+`A`–`F` segmented selector in the **In context** panel (defaulting to `A`) to
+inspect each treatment on realistic settings rows over `@kanso_bg` and check
+that keyboard focus preserves each variant's inner shadow.
 
 ## Sliders experiment
 

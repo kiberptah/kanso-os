@@ -1056,3 +1056,207 @@ menu.studio-menu-popup menuitem.studio-menu-quick-item:disabled .studio-menu-ico
 menu.studio-menu-popup menuitem.studio-menu-quick-item:hover .studio-menu-icon {
     color: @kanso_fg;
 }
+
+/* Switch intrusion experiments (A: shared baseline, B–F: recessed colored cavity proposals) */
+@define-color studio_sw_border alpha(black, 0.20);
+@define-color studio_sw_shadow_off alpha(black, 0.32);
+@define-color studio_sw_shadow_top alpha(black, 0.38);
+@define-color studio_sw_shadow_ring alpha(black, 0.30);
+@define-color studio_sw_shadow_deep alpha(black, 0.44);
+@define-color studio_sw_acrylic alpha(@kanso_accent, 0.76);
+@define-color studio_sw_sunken mix(@kanso_accent, black, 0.08);
+@define-color studio_sw_backlit_base mix(@kanso_accent, black, 0.16);
+@define-color studio_sw_backlit_core alpha(@kanso_accent, 0.96);
+@define-color studio_sw_backlit_edge alpha(black, 0.24);
+
+.ku-panel.switches-preview { padding: 12px 16px; }
+.ku-segmented.ku-compact.switches-picker .ku-segmented-strip button.ku-button.ku-compact {
+    min-width: 32px;
+    padding: 1px 6px;
+}
+.switches-surface {
+    padding: 10px 16px;
+    border-radius: 10px;
+    background-color: @kanso_bg;
+    box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
+}
+
+switch.ku-switch.sw-carved,
+switch.ku-switch.sw-acrylic,
+switch.ku-switch.sw-concave,
+switch.ku-switch.sw-sunken,
+switch.ku-switch.sw-backlit {
+    transition: background-color 140ms ease-out, box-shadow 140ms ease-out, border-color 140ms ease-out;
+}
+
+/* B · Carved cavity: pure full accent inside a top-shadowed slot with lower cutout bevel */
+switch.ku-switch.sw-carved {
+    border-color: @studio_sw_border;
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_off,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-carved:checked {
+    border-color: @studio_sw_border;
+    background-color: @kanso_accent;
+    background-image: none;
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_top,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-carved.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-carved:focus {
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_off,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+switch.ku-switch.sw-carved:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-carved:checked:focus {
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_top,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+
+/* C · Tinted acrylic: translucent accent lets the dark well and blurred surface show through */
+switch.ku-switch.sw-acrylic {
+    border-color: @studio_sw_border;
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_off,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-acrylic:checked {
+    border-color: @studio_sw_border;
+    background-color: @studio_sw_acrylic;
+    background-image: linear-gradient(to bottom, alpha(black, 0.24), alpha(black, 0.04) 58%, transparent);
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_top,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-acrylic.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-acrylic:focus {
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_off,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+switch.ku-switch.sw-acrylic:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-acrylic:checked:focus {
+    box-shadow: inset 0 2px 4px @studio_sw_shadow_top,
+                inset 0 0 4px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+
+/* D · Concave channel: cylindrical groove with shaded top wall and soft bottom bounce */
+switch.ku-switch.sw-concave {
+    border-color: @studio_sw_border;
+    background-color: alpha(black, 0.14);
+    background-image: linear-gradient(to bottom, alpha(black, 0.20) 0%, transparent 55%, alpha(white, 0.08) 100%);
+    box-shadow: inset 0 2px 3px @studio_sw_shadow_off,
+                inset 0 1px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-concave:checked {
+    border-color: @studio_sw_border;
+    background-color: @kanso_accent;
+    background-image: linear-gradient(to bottom,
+        alpha(black, 0.34) 0%,
+        alpha(black, 0.10) 34%,
+        transparent 62%,
+        alpha(white, 0.18) 100%);
+    box-shadow: inset 0 2px 3px @studio_sw_shadow_top,
+                inset 0 1px 1px @studio_sw_shadow_ring,
+                inset 0 -1px 1px alpha(white, 0.18),
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-concave.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-concave:focus {
+    box-shadow: inset 0 2px 3px @studio_sw_shadow_off,
+                inset 0 1px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+switch.ku-switch.sw-concave:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-concave:checked:focus {
+    box-shadow: inset 0 2px 3px @studio_sw_shadow_top,
+                inset 0 1px 1px @studio_sw_shadow_ring,
+                inset 0 -1px 1px alpha(white, 0.18),
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+
+/* E · Sunken bed: deeper accent tone, stronger cavity walls and richer thumb drop shadow */
+switch.ku-switch.sw-sunken {
+    border-color: @studio_sw_border;
+    background-color: alpha(black, 0.16);
+    box-shadow: inset 0 2px 5px 1px @studio_sw_shadow_off,
+                inset 0 0 2px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-sunken:checked {
+    border-color: @studio_sw_border;
+    background-color: @studio_sw_sunken;
+    background-image: linear-gradient(to bottom, alpha(black, 0.22), transparent 50%, alpha(black, 0.06));
+    box-shadow: inset 0 2px 5px 1px @studio_sw_shadow_deep,
+                inset 0 0 3px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-sunken:checked slider {
+    box-shadow: inset 0 1px alpha(white, 0.55),
+                0 1px @ku_key_lip,
+                0 2px 5px alpha(black, 0.50);
+}
+switch.ku-switch.sw-sunken:checked:active slider,
+switch.ku-switch.sw-sunken:checked slider:active {
+    box-shadow: inset 0 1px 2px alpha(black, 0.36), inset 0 0 2px alpha(black, 0.24);
+}
+switch.ku-switch.sw-sunken.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-sunken:focus {
+    box-shadow: inset 0 2px 5px 1px @studio_sw_shadow_off,
+                inset 0 0 2px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+switch.ku-switch.sw-sunken:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-sunken:checked:focus {
+    box-shadow: inset 0 2px 5px 1px @studio_sw_shadow_deep,
+                inset 0 0 3px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+
+/* F · Backlit well: dark cavity walls around an inner accent glow from the recessed floor */
+switch.ku-switch.sw-backlit {
+    border-color: @studio_sw_border;
+    background-color: alpha(black, 0.16);
+    box-shadow: inset 0 2px 4px 1px @studio_sw_shadow_off,
+                inset 0 0 2px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-backlit:checked {
+    border-color: @studio_sw_border;
+    background-color: @studio_sw_backlit_base;
+    background-image: radial-gradient(ellipse farthest-corner at 50% 64%,
+        @studio_sw_backlit_core 0%,
+        alpha(@kanso_accent, 0.58) 60%,
+        @studio_sw_backlit_edge 100%);
+    box-shadow: inset 0 2px 4px 1px @studio_sw_shadow_deep,
+                inset 0 0 3px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel;
+}
+switch.ku-switch.sw-backlit.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-backlit:focus {
+    box-shadow: inset 0 2px 4px 1px @studio_sw_shadow_off,
+                inset 0 0 2px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}
+switch.ku-switch.sw-backlit:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-backlit:checked:focus {
+    box-shadow: inset 0 2px 4px 1px @studio_sw_shadow_deep,
+                inset 0 0 3px 1px @studio_sw_shadow_ring,
+                0 1px @kanso_top_bevel,
+                0 0 9px 2px @ku_control_focus;
+}

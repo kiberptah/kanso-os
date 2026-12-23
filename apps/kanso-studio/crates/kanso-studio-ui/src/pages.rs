@@ -8,6 +8,7 @@ pub fn build(id: &str, editor: &TextBuffer) -> Box {
         "sound" => sound(),
         "gradients" => crate::gradients::page(DEVICES),
         "toggles" => crate::toggles::page(),
+        "switches" => crate::switches::page(),
         "sliders" => crate::sliders::page(),
         "segments" => crate::segments::page(),
         "menu-reference" => crate::menus::reference(),
