@@ -213,8 +213,9 @@ and counts visible. Selection and focus leave the type unchanged.
   (`@kanso_accent_edge`), committing forms with side effects on day activation
   or Apply. In the taskbar calendar, fill today with solid `@kanso_accent` and
   outline the day being browsed.
-- Use `settings::toggle` for switches. Slide a neutral raised thumb over a
-  recessed track. Accent the track when on. Support click, drag and Space.
+- Use `settings::toggle` for switches. Keep the recessed track neutral in both
+  states. Only the raised thumb takes `@kanso_accent` when on, including in
+  the GTK3 and GTK4 overlays. Support click, drag and Space.
 - Use `slider`, `range` or `style_range` for horizontal scales. Center a
   raised 10 × 18 top-lit keycap (`@ku_key_face`, 5 px corners) carrying a
   centered 2 × 8 accent line on an intruded 6 px recessed well
@@ -483,7 +484,7 @@ destructive warnings. Include an icon and explanatory text without adding extra
 chromatic status colors.
 
 - Use a short 120 ms ease-out for ordinary fill changes. Do not shift or
-  resize on hover. Keep immediate press travel, the switch's 140 ms fill
+  resize on hover. Keep immediate press travel, the switch thumb’s 140 ms color transition
   and static scrollbars specific to their controls. Respect GTK's animation
   preference. Show the resulting state immediately when motion is disabled.
 - Use `.ku-progress` with an 8 px recessed trough and accent fill for known
@@ -555,7 +556,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `compare` | Experiments | Quiet and B are the defaults. Framed density and indicators A and C stay here. |
 | `gradients` | Experiments | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
-| `switches` | Experiments | Shared `switch.ku-switch` (A · Current) compared with a pilot light, rail and accent thumb (B–D) on a neutral recessed track. |
+| `switches` | Experiments | Shared accent thumb (D, default) compared with the previous filled track (A), pilot light (B) and rail (C). |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiments | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; flatter references (B–E) and the legacy keycap (F) stay here. |
 | `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |

@@ -1,6 +1,7 @@
 /* Kanso OS — GTK3 Neutral Grayscale Acrylic Overlay (layered cleanly over adw-gtk-theme) */
 @import url("typography.css");
 @import url("extruded.css");
+@import url("switch.css");
 
 window.background:not(.popup):not(.tooltip):not(.menu),
 dialog.background,
@@ -1303,7 +1304,6 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 /* Ensure interactive accents always follow @kanso_accent */
 scale highlight,
 progressbar progress,
-switch:checked,
 checkbutton check:checked,
 radiobutton radio:checked {
     background-color: @kanso_accent;
@@ -1560,4 +1560,95 @@ scale:not(.color):not(.ku-scale):focus slider {
 
 scale:not(.color):not(.ku-scale):disabled {
     opacity: 0.48;
+}
+
+/* Thunar Select by Pattern modal card (quick pick chips, pattern examples, options disclosure) */
+.kanso-pattern-dialog button.kanso-pattern-chip {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    border: 1px solid @kanso_border;
+    background-color: @kanso_control_bg;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg;
+    outline: none;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-chip:hover {
+    background-color: @kanso_hover;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-chip.active {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+    font-weight: 500;
+}
+
+.kanso-pattern-dialog .kanso-pattern-chip-count {
+    font-size: 0.85em;
+    color: @kanso_fg_muted;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-example {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid @kanso_subtle_border;
+    background-color: @kanso_control_bg;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg;
+    outline: none;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-example:hover {
+    background-color: @kanso_hover;
+    border-color: @kanso_border;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-example.active {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+}
+
+.kanso-pattern-dialog .kanso-pattern-example-pat {
+    font-size: 0.92em;
+    font-weight: 500;
+    color: @kanso_fg;
+}
+
+.kanso-pattern-dialog .kanso-pattern-example-desc {
+    font-size: 0.82em;
+    color: @kanso_fg_muted;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-disclosure {
+    min-height: 24px;
+    padding: 2px 6px;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @kanso_fg_muted;
+    font-weight: 500;
+    outline: none;
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.kanso-pattern-dialog button.kanso-pattern-disclosure:hover {
+    background-color: @kanso_hover;
+    color: @kanso_fg;
+}
+
+.kanso-pattern-dialog .kanso-pattern-footer {
+    margin-top: 4px;
+    padding-top: 12px;
+    border-top: 1px solid @kanso_subtle_border;
+}
+
+.kanso-pattern-dialog .kanso-pattern-error {
+    color: @kanso_urgent;
 }

@@ -1,0 +1,30 @@
+/* GTK3 and GTK4. Native Kanso controls supply their own interaction states. */
+switch:not(.ku-switch),
+switch:not(.ku-switch):checked {
+    min-width: 40px;
+    min-height: 20px;
+    padding: 3px;
+    border: 1px solid @kanso_border;
+    border-radius: 20px;
+    background: alpha(black, 0.12);
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48);
+}
+switch:not(.ku-switch) image {
+    color: transparent;
+    -gtk-icon-shadow: none;
+}
+switch:not(.ku-switch) slider {
+    min-width: 18px;
+    min-height: 18px;
+    margin: 0;
+    border: 1px solid alpha(black, 0.25);
+    border-radius: 50%;
+    background-color: mix(mix(@window_bg_color, @kanso_fg, 0.16), white, 0.15);
+    background-image: linear-gradient(to bottom, alpha(white, 0.22), transparent 50%, alpha(black, 0.12));
+    box-shadow: inset 0 1px alpha(white, 0.52), 0 1px alpha(black, 0.20), 0 2px 3px alpha(black, 0.35);
+    transition: background-color 140ms ease-out;
+}
+switch:not(.ku-switch):checked slider {
+    background-color: @kanso_accent;
+}
+switch:not(.ku-switch):disabled { opacity: 0.48; }

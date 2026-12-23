@@ -1070,14 +1070,22 @@ menu.studio-menu-popup menuitem.studio-menu-quick-item:hover .studio-menu-icon {
     box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
 }
 
-/* Match the shared off state even when checked or focused. */
-switch.ku-switch.sw-neutral:checked {
-    background-color: alpha(black, 0.12);
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.48);
+/* D uses the shared switch unchanged. Keep neutral thumbs for A–C. */
+switch.ku-switch.sw-previous:checked slider,
+switch.ku-switch.sw-pilot:checked slider,
+switch.ku-switch.sw-rail:checked slider {
+    background-color: mix(@ku_key_face, white, 0.15);
 }
-switch.ku-switch.sw-neutral:checked.ku-key-target:focus,
-window.keyboard-focus switch.ku-switch.sw-neutral:checked:focus {
-    box-shadow: inset 0 0 4px 1px alpha(black, 0.48), 0 0 9px 2px @ku_control_focus;
+switch.ku-switch.sw-previous {
+    transition: background-color 140ms ease-out;
+}
+switch.ku-switch.sw-previous:checked {
+    background-color: @kanso_accent;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.30);
+}
+switch.ku-switch.sw-previous:checked.ku-key-target:focus,
+window.keyboard-focus switch.ku-switch.sw-previous:checked:focus {
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.30), 0 0 9px 2px @ku_control_focus;
 }
 
 /* Anchor the marks under the resting thumb, including in mirrored layouts. */
@@ -1101,7 +1109,4 @@ switch.ku-switch.sw-rail:checked {
 switch.ku-switch.sw-pilot:checked:dir(rtl) { background-position: 81.25% center; }
 switch.ku-switch.sw-rail:checked:dir(rtl) {
     background-position: 91.67% center, 83.33% center, 63.89% center;
-}
-switch.ku-switch.sw-thumb:checked slider {
-    background-color: @kanso_accent;
 }

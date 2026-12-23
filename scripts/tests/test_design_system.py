@@ -72,13 +72,26 @@ class TestDesignSystem(unittest.TestCase):
             self.assertIn(token, documented)
             self.assertEqual(gallery["." + sample]["background"], "@" + token)
 
+    def test_switch_accent_is_confined_to_the_thumb(self):
+        for version in ("3.0", "4.0"):
+            overlay = (THEME / f"gtk-{version}.css").read_text(encoding="utf-8")
+            self.assertIn('@import url("switch.css");', overlay)
+            self.assertNotIn("switch:checked", lint.parse_css_rules(overlay))
+        for path, selector in (
+            (UI / "components.css", "switch.ku-switch"),
+            (THEME / "switch.css", "switch:not(.ku-switch)"),
+        ):
+            rules = lint.parse_css_rules(path.read_text(encoding="utf-8"))
+            self.assertEqual(rules[selector + ":checked slider"]["background-color"], "@kanso_accent")
+            self.assertEqual(rules.get(selector + ":checked", rules[selector]), rules[selector])
+
     def test_shared_and_gallery_colors_exist_in_both_modes(self):
         documented = set(re.findall(r"@(kanso_\w+)", RULES))
         for mode in ("dark", "light"):
             palette = (THEME / f"tokens-{mode}.css").read_text(encoding="utf-8")
             defined = set(re.findall(r"@define-color\s+(\w+)", palette))
             self.assertFalse(documented - defined, (mode, documented - defined))
-            styles = [UI / "components.css", STUDIO / "studio.css"]
+            styles = [UI / "components.css", STUDIO / "studio.css", THEME / "switch.css"]
             if mode == "dark":
                 styles.extend([UI / "components-dark.css", STUDIO / "studio-dark.css"])
             for path in styles:

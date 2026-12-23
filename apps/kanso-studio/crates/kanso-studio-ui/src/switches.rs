@@ -1,15 +1,15 @@
-//! Compare a shared switch with three ways to mark the on state in a neutral track.
+//! Compare the shared accent thumb with the former track and two alternative marks.
 use gtk::prelude::*;
 use kanso_ui::{settings::preference, settings::toggle, *};
 
-const DEFAULT_VARIANT: usize = 1;
+const DEFAULT_VARIANT: usize = 3;
 
 const VARIANTS: [(&str, &str, &str, &str); 4] = [
     (
         "A",
-        "A · Current",
+        "A · Previous",
         "The accent fills the track.",
-        "sw-current",
+        "sw-previous",
     ),
     (
         "B",
@@ -25,9 +25,9 @@ const VARIANTS: [(&str, &str, &str, &str); 4] = [
     ),
     (
         "D",
-        "D · Accent thumb",
+        "D · Accent thumb (default)",
         "Only the moving part changes color.",
-        "sw-thumb",
+        "sw-default",
     ),
 ];
 
@@ -48,17 +48,12 @@ fn set_variant(sw: &gtk::Switch, variant: &str) {
         style.remove_class(class);
     }
     style.add_class(variant);
-    if variant == "sw-current" {
-        style.remove_class("sw-neutral");
-    } else {
-        style.add_class("sw-neutral");
-    }
 }
 
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Compare the current switch with three ways to show On while keeping the same recessed track.",
+        "D is the shared switch. Compare its accent thumb with the previous track, pilot light and rail.",
     ));
 
     let matrix = gtk::Grid::new();
@@ -220,7 +215,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     assert!(!live_disabled.is_sensitive() && live_disabled.is_active());
 
     for sw in live {
-        assert!(sw.style_context().has_class(VARIANTS[DEFAULT_VARIANT].3));
+        assert!(sw.style_context().has_class("sw-default"));
     }
 
     let boxes = crate::find::<gtk::Box>(view.upcast_ref());
@@ -240,7 +235,6 @@ pub fn verify(view: &gtk::ScrolledWindow) {
     for (code, _, _, class) in VARIANTS {
         pick(code);
         for sw in live {
-            assert_eq!(sw.style_context().has_class("sw-neutral"), code != "A");
             assert_eq!(
                 VARIANTS
                     .iter()

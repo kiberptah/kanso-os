@@ -305,8 +305,8 @@ outside the header should restore the normal cursor.
 ## Switch preview
 
 On Selection, compare Play sounds, Repeat alerts and Unavailable in both
-themes. The neutral raised thumb should slide over a recessed track that
-takes the accent color when enabled. Try a click, drag and Space. Check
+themes. The raised thumb should take the accent when on while the
+recessed track stays neutral. Try a click, drag and Space. Check
 that keyboard focus lights the track and skips the disabled switch.
 These switches only change their own state in Studio.
 
@@ -490,11 +490,11 @@ disabled checked toggle.
 ## Switches experiment
 
 Open `kanso-studio --page switches` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. `A · Current` renders the shared `switch.ku-switch`
-default. Compare the On, Off and Disabled samples for B · Pilot light,
+and 150% text size. `D · Accent thumb` renders the shared `switch.ku-switch`
+default. A shows the former filled track. Compare the On, Off and Disabled samples for B · Pilot light,
 C · Rail and D · Accent thumb. The track should keep its Off depth in all
 three. Only the dot, line or thumb should carry the accent when on.
-Use the A–D selector in **In context** (initially B) and verify that switching
+Use the A–D selector in **In context** (initially D) and verify that switching
 variants preserves toggle states and keyboard focus leaves the recess intact.
 
 ## Sliders experiment
