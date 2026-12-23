@@ -8,9 +8,48 @@ use kanso_media_core::shortcuts::{self, Change, ACTIONS};
 use kanso_ui::{self as ui, Action};
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(test)]
 pub fn hint() -> String {
     let keys = shortcuts::labels();
     format!("Media {}   ·   Save {}", keys[0], keys[1])
+}
+
+#[cfg(test)]
+pub fn watch_hint(label: &gtk::Label) {
+    let weak = label.downgrade();
+    watch(label, move || {
+        if let Some(label) = weak.upgrade() {
+            label.set_text(&hint());
+        }
+    });
+}
+
+pub fn hint_strip() -> gtk::Box {
+    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    strip.set_valign(gtk::Align::Center);
+    let keys = shortcuts::labels();
+    let open_key = ui::label(&keys[0], "kanso-caption kanso-monospace media-keycap");
+    let save_key = ui::label(&keys[1], "kanso-caption kanso-monospace media-keycap");
+    strip.add(&open_key);
+    strip.add(&ui::label("Overlay", "kanso-caption ku-muted"));
+    let dot = ui::label("·", "kanso-caption ku-muted");
+    dot.set_margin_start(4);
+    dot.set_margin_end(4);
+    strip.add(&dot);
+    strip.add(&save_key);
+    strip.add(&ui::label("Save replay", "kanso-caption ku-muted"));
+    let open_weak = open_key.downgrade();
+    let save_weak = save_key.downgrade();
+    watch(&strip, move || {
+        let keys = shortcuts::labels();
+        if let Some(l) = open_weak.upgrade() {
+            l.set_text(&keys[0]);
+        }
+        if let Some(l) = save_weak.upgrade() {
+            l.set_text(&keys[1]);
+        }
+    });
+    strip
 }
 
 // Re-read after a WCM save, including atomic replacement, or on remap if
@@ -29,15 +68,6 @@ fn watch(owner: &impl IsA<gtk::Widget>, refresh: impl Fn() + 'static) {
         });
     }
     refresh();
-}
-
-pub fn watch_hint(label: &gtk::Label) {
-    let weak = label.downgrade();
-    watch(label, move || {
-        if let Some(label) = weak.upgrade() {
-            label.set_text(&hint());
-        }
-    });
 }
 
 struct Capture {

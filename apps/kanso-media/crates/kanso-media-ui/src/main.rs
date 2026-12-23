@@ -94,7 +94,8 @@ struct Media {
     backdrop: gtk::Window,
     body: gtk::Box,
     notice: gtk::Label,
-    hint: gtk::Label,
+    hint: gtk::Box,
+    toast: gtk::Label,
     generation: Cell<u64>,
     epoch: Cell<u64>,
     opening: Cell<bool>,
@@ -250,9 +251,14 @@ impl Media {
         self.clear();
     }
     fn clear(&self) {
-        for panel in [&self.performance, &self.sound] {
-            if let Some(parent) = panel.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
-                parent.remove(panel)
+        for widget in [
+            self.performance.upcast_ref::<gtk::Widget>(),
+            self.sound.upcast_ref::<gtk::Widget>(),
+            self.hint.upcast_ref::<gtk::Widget>(),
+            self.toast.upcast_ref::<gtk::Widget>(),
+        ] {
+            if let Some(parent) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                parent.remove(widget)
             }
         }
         for child in self.body.children() {
@@ -303,13 +309,15 @@ impl Media {
             if self.main_page.get() {
                 let generation = self.generation.get() + 1;
                 self.generation.set(generation);
-                self.hint.set_text(text);
-                self.hint.set_tooltip_text(Some(text));
+                self.toast.set_text(text);
+                self.toast.set_tooltip_text(Some(text));
+                self.hint.hide();
+                self.toast.show();
                 glib::timeout_add_local_once(Duration::from_secs(5), move || {
                     app(|a| {
                         if a.generation.get() == generation {
-                            a.hint.set_text(&shortcuts::hint());
-                            a.hint.set_tooltip_text(None)
+                            a.toast.hide();
+                            a.hint.show();
                         }
                     })
                 });
@@ -488,22 +496,7 @@ fn main() -> Result<()> {
         }
     });
     let window = layer("kanso-media", false);
-    let _style = ui::foundation::initialize(
-        &window,
-        "window.kanso-extruded-shell.media-tint {
-             background-color: mix(@kanso_bg, alpha(@kanso_bg, 2), 0.36);
-         }
-         .kanso-extruded.floating.media-panel {
-             background-color: @kanso_bg_menu;
-             border-color: @kanso_border;
-             box-shadow: inset 0 1px @kanso_top_bevel,
-                         0 3px 7px @kanso_shadow, 0 8px 18px @kanso_shadow;
-         }
-         window.media-clear .kanso-extruded.floating.media-panel {
-             background-color: @popover_bg_color;
-             box-shadow: none;
-         }",
-    );
+    let _style = ui::foundation::initialize(&window, include_str!("style.css"));
     let backdrop = layer("kanso-media-backdrop", true);
     backdrop.set_accept_focus(false);
     backdrop.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
@@ -544,12 +537,13 @@ fn main() -> Result<()> {
         window.input_shape_combine_region(Some(&region));
     });
     let content = ui::column(10);
-    content.set_margin(28);
+    content.set_margin(24);
     let body = ui::column(12);
-    let hint = ui::label(&shortcuts::hint(), "kanso-body ku-muted");
-    hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    hint.set_max_width_chars(38);
-    shortcuts::watch_hint(&hint);
+    let hint = shortcuts::hint_strip();
+    let toast = ui::label("", "kanso-caption media-toast");
+    toast.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    toast.set_max_width_chars(46);
+    toast.set_no_show_all(true);
     let notice = ui::supporting("");
     notice.set_no_show_all(true);
     notice.set_max_width_chars(70);
@@ -584,6 +578,7 @@ fn main() -> Result<()> {
             body,
             notice,
             hint,
+            toast,
             generation: Cell::new(0),
             epoch: Cell::default(),
             opening: Cell::default(),

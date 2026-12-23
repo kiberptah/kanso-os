@@ -101,10 +101,10 @@ fn describe(button: &gtk::Button, text: &str) {
     }
 }
 
-fn clipped(style: &str) -> gtk::Label {
+fn clipped(style: &str, max_chars: i32) -> gtk::Label {
     let label = ui::label("", style);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_max_width_chars(18);
+    label.set_max_width_chars(max_chars);
     label.set_single_line_mode(true);
     label
 }
@@ -131,23 +131,24 @@ struct Player {
 
 impl Player {
     fn attach(panel: &gtk::Box) -> Rc<Self> {
-        let title = clipped("kanso-body-medium");
-        let artist = clipped("kanso-caption ku-muted");
+        let card = ui::styled(ui::column(10), "media-card");
+        card.add(&ui::label("Now playing", "kanso-caption ku-muted"));
+        let title = clipped("kanso-body-medium", 32);
+        let artist = clipped("kanso-caption ku-muted", 32);
         let text = ui::column(2);
         text.add(&title);
         text.add(&artist);
-        let row = ui::row();
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        controls.set_halign(gtk::Align::Start);
         let prev = ui::icon_button("media-skip-backward-symbolic", "Previous track");
         let (play, symbol) = ui::icon_button_with_image("media-playback-start-symbolic", "Play");
         let next = ui::icon_button("media-skip-forward-symbolic", "Next track");
         controls.add(&prev);
         controls.add(&play);
         controls.add(&next);
-        row.pack_start(&text, true, true, 0);
-        row.add(&controls);
-        panel.add(&ui::label("Now playing", "kanso-subtitle"));
-        panel.add(&row);
+        card.add(&text);
+        card.add(&controls);
+        panel.pack_start(&card, true, true, 0);
         let player = Rc::new(Self {
             title,
             artist,
@@ -232,6 +233,7 @@ struct Volume {
     app: Dropdown,
     microphone: gtk::Button,
     mic_icon: gtk::Image,
+    mic_detail: gtk::Label,
     mute: gtk::Button,
     speaker: gtk::Image,
     scale: gtk::Scale,
@@ -377,6 +379,19 @@ impl Volume {
             }),
             gtk::IconSize::Button,
         );
+        self.mic_icon.set_pixel_size(18);
+        self.mic_detail.set_text(if !mic.available {
+            "No microphone available"
+        } else if mic.muted {
+            "Muted"
+        } else {
+            mic.description.as_str()
+        });
+        self.mic_detail.set_tooltip_text(if mic.available {
+            Some(mic.description.as_str())
+        } else {
+            None
+        });
         ui::set_action(
             &self.microphone,
             if mic.muted {
@@ -455,47 +470,73 @@ impl Volume {
 }
 
 pub fn panel() -> gtk::Box {
-    let panel = ui::column(16);
+    let split = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+
+    // Left column: Output & Mixer card
+    let left = ui::styled(ui::column(14), "media-card");
     let title = ui::row();
     let mixer = ui::Toggle::new("Mixer", false).compact();
-    title.pack_start(&ui::label("Audio output", "kanso-subtitle"), true, true, 0);
+    title.pack_start(&ui::label("Audio output", "kanso-heading"), true, true, 0);
     title.add(mixer.widget());
-    panel.add(&title);
+    left.add(&title);
     let devices = gtk::Stack::new();
     let output = dropdown("Output device");
     let app = dropdown("Application volume");
     devices.add_named(&output.button, "output");
     devices.add_named(&app.button, "app");
-    panel.add(&devices);
-    let level = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    left.add(&devices);
+    let level = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let (mute, speaker) = ui::icon_button_with_image("audio-volume-high-symbolic", "Mute output");
     let scale = ui::slider(0., "Output volume");
-    let percent = ui::label("0%", "kanso-body-medium");
+    let percent = ui::label("0%", "kanso-body-medium kanso-monospace");
     percent.set_width_chars(5);
     percent.set_xalign(1.);
     level.add(&mute);
     level.pack_start(&scale, true, true, 0);
     level.add(&percent);
-    panel.add(&level);
-    let mic = ui::row();
-    let mic_icon = ui::icon("microphone-sensitivity-high-symbolic");
-    mic_icon.set_pixel_size(24);
-    mic.add(&mic_icon);
-    mic.pack_start(&ui::label("Microphone", "kanso-body-lg"), true, true, 0);
-    let microphone = ui::button("Mute", Action::Secondary);
-    mic.add(&microphone);
-    panel.add(&mic);
+    left.add(&level);
     let error = ui::label("", "ku-error kanso-caption");
     error.set_no_show_all(true);
-    panel.add(&error);
-    mic.set_margin_bottom(12);
-    let player = Player::attach(&panel);
+    left.add(&error);
+    split.pack_start(&left, true, true, 0);
+
+    // Right column: Microphone card + Now playing card
+    let right = ui::column(14);
+    right.set_width_request(336);
+    let mic_card = ui::styled(ui::row(), "media-card");
+    let mic_well = ui::styled(
+        gtk::Box::new(gtk::Orientation::Horizontal, 0),
+        "media-icon-well-sm",
+    );
+    mic_well.set_valign(gtk::Align::Center);
+    let mic_icon = ui::icon("microphone-sensitivity-high-symbolic");
+    mic_icon.set_pixel_size(18);
+    mic_icon.set_halign(gtk::Align::Center);
+    mic_icon.set_valign(gtk::Align::Center);
+    mic_well.pack_start(&mic_icon, true, true, 0);
+    mic_card.add(&mic_well);
+    let mic_text = ui::column(2);
+    mic_text.set_valign(gtk::Align::Center);
+    mic_text.add(&ui::label("Microphone", "kanso-body-medium"));
+    let mic_detail = clipped("kanso-caption ku-muted", 22);
+    mic_text.add(&mic_detail);
+    mic_card.pack_start(&mic_text, true, true, 0);
+    let microphone = ui::button("Mute", Action::Secondary);
+    microphone.set_valign(gtk::Align::Center);
+    mic_card.add(&microphone);
+    right.add(&mic_card);
+    let player = Player::attach(&right);
+    split.add(&right);
+
+    let panel = ui::column(0);
+    panel.pack_start(&split, true, true, 0);
 
     let v = Rc::new(Volume {
         output,
         app,
         microphone,
         mic_icon,
+        mic_detail,
         mute,
         speaker,
         scale,
@@ -564,17 +605,26 @@ pub fn panel() -> gtk::Box {
     panel
 }
 
-pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
+pub fn watch_mic(
+    card: &gtk::Box,
+    button: &gtk::Button,
+    image: gtk::Image,
+    label: gtk::Label,
+    subtitle: gtk::Label,
+) {
     button.set_sensitive(false);
     let timer = Rc::new(RefCell::new(None));
     let active = timer.clone();
+    let card_weak = card.downgrade();
     button.connect_map(move |b| {
         if b.toplevel().is_some_and(|w| w.is::<gtk::OffscreenWindow>()) {
             return;
         }
         let weak = b.downgrade();
+        let card_weak = card_weak.clone();
         let image = image.clone();
         let label = label.clone();
+        let subtitle = subtitle.clone();
         active.replace(Some(glib::MainContext::default().spawn_local(async move {
             loop {
                 let snapshot = gio::spawn_blocking(Sound::read)
@@ -587,16 +637,25 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
                 let available = snapshot.connected && mic.available;
                 b.set_sensitive(available);
                 image.set_opacity(if available { 1.0 } else { 0.45 });
-                let text = if !available {
-                    "No microphone"
+                let (text, sub) = if !available {
+                    ("Microphone", "Unavailable")
                 } else if mic.muted {
-                    "Unmute mic"
+                    ("Unmute mic", "Muted")
                 } else {
-                    "Mute mic"
+                    ("Mute mic", "Active")
                 };
                 label.set_text(text);
+                subtitle.set_text(sub);
                 if let Some(a) = b.accessible() {
                     a.set_name(text);
+                }
+                if let Some(card) = card_weak.upgrade() {
+                    let style = card.style_context();
+                    if available && mic.muted {
+                        style.add_class("media-hero-urgent");
+                    } else {
+                        style.remove_class("media-hero-urgent");
+                    }
                 }
                 image.set_from_icon_name(
                     Some(if mic.muted {
@@ -606,7 +665,7 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, label: gtk::Label) {
                     }),
                     gtk::IconSize::Button,
                 );
-                image.set_pixel_size(56);
+                image.set_pixel_size(24);
                 glib::timeout_future(Duration::from_millis(700)).await;
             }
         })));

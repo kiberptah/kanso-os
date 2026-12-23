@@ -1,0 +1,1 @@
+Redesign the Super+G `kanso-media` overlay UI with elevated hero action cards, clickable source pill, live recording/mute state styling, balanced 2-column Replay and Sound layouts with inline controls, individual monospace Performance stat cards with utilization bars, a visual Library thumbnail grid, styled footer shortcut keycaps, and stable geometry across tabs and subpages.

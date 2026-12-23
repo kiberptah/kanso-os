@@ -25,6 +25,7 @@ pub fn suppress(hidden: bool) {
 struct Performance {
     detail: gtk::Label,
     values: [gtk::Label; 6],
+    bars: [(Rc<Cell<Option<u8>>>, gtk::DrawingArea); 3],
     overlay: gtk::Label,
     window: gtk::Window,
     pin: ui::Toggle,
@@ -33,14 +34,13 @@ struct Performance {
     pending: Cell<bool>,
 }
 
-fn values(sample: &Sample, previous: Option<Cpu>) -> [String; 6] {
+fn values(sample: &Sample, previous: Option<Cpu>) -> ([String; 6], [Option<u8>; 3]) {
     let percent = |n: Option<u8>| n.map_or_else(|| "—".to_string(), |v| format!("{v}%"));
-    let cpu = percent(
-        sample
-            .cpu
-            .zip(previous)
-            .and_then(|(now, old)| now.usage(old)),
-    );
+    let cpu_pct = sample
+        .cpu
+        .zip(previous)
+        .and_then(|(now, old)| now.usage(old));
+    let cpu = percent(cpu_pct);
     let ram = percent(sample.ram);
     let load = percent(sample.gpu.busy);
     let temp = sample
@@ -51,16 +51,21 @@ fn values(sample: &Sample, previous: Option<Cpu>) -> [String; 6] {
         || ("— FPS".into(), "— ms".into()),
         |r| (format!("{:.0} FPS", r.fps), format!("{:.1} ms", r.ms)),
     );
-    [fps, latency, cpu, load, temp, ram]
+    (
+        [fps, latency, cpu, load, temp, ram],
+        [cpu_pct, sample.gpu.busy, sample.ram],
+    )
 }
 
 fn summary([fps, latency, cpu, load, temp, ram]: &[String; 6]) -> String {
-    format!("App   {fps}   ·   {latency}   ·   CPU   {cpu}\nGPU   {load}   ·   {temp}   ·   RAM   {ram}")
+    format!(
+        "App {fps:>7}  ·  {latency:>7}  ·  CPU {cpu:>4}\nGPU {load:>7}  ·  {temp:>7}  ·  RAM {ram:>4}"
+    )
 }
 
 #[cfg(test)]
 fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
-    summary(&values(sample, previous))
+    summary(&values(sample, previous).0)
 }
 
 impl Performance {
@@ -93,9 +98,13 @@ impl Performance {
                 .await
                 .unwrap_or_default();
             perf.pending.set(false);
-            let data = values(&sample, perf.cpu.replace(sample.cpu));
+            let (data, pcts) = values(&sample, perf.cpu.replace(sample.cpu));
             for (label, value) in perf.values.iter().zip(&data) {
                 label.set_text(value);
+            }
+            for ((cell, bar), pct) in perf.bars.iter().zip(pcts) {
+                cell.set(pct);
+                bar.queue_draw();
             }
             perf.overlay.set_text(&summary(&data));
         });
@@ -158,21 +167,77 @@ fn overlay(label: &gtk::Label) -> gtk::Window {
         layer_shell::set_anchor(&window, Edge::Left, true);
     }
     window.connect_realize(|w| w.input_shape_combine_region(Some(&gtk::cairo::Region::create())));
-    let frame = ui::styled(ui::column(0), "kanso-extruded floating");
-    frame.set_border_width(12);
-    label.set_margin_start(12);
-    label.set_margin_end(12);
-    label.set_margin_top(8);
-    label.set_margin_bottom(8);
+    let frame = ui::styled(ui::column(0), "kanso-extruded floating media-hud");
     frame.add(label);
     window.add(&frame);
     window
 }
 
+fn meter() -> (Rc<Cell<Option<u8>>>, gtk::DrawingArea) {
+    let pct = Rc::new(Cell::new(None::<u8>));
+    let area = gtk::DrawingArea::new();
+    area.set_size_request(-1, 6);
+    let value = pct.clone();
+    area.connect_draw(move |widget, cr| {
+        let alloc = widget.allocation();
+        let w = f64::from(alloc.width());
+        let h = f64::from(alloc.height()).max(4.0);
+        let r = h / 2.0;
+        let style = widget.style_context();
+        let track = style
+            .lookup_color("kanso_bg_recessed")
+            .unwrap_or_else(|| gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 0.2));
+        let fill = style
+            .lookup_color("kanso_accent")
+            .unwrap_or_else(|| gtk::gdk::RGBA::new(0.9, 0.9, 0.9, 0.85));
+        let rounded = |x: f64, width: f64| {
+            let rad = r.min(width / 2.0);
+            cr.new_sub_path();
+            cr.arc(x + width - rad, rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
+            cr.arc(
+                x + width - rad,
+                h - rad,
+                rad,
+                0.0,
+                std::f64::consts::FRAC_PI_2,
+            );
+            cr.arc(
+                x + rad,
+                h - rad,
+                rad,
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
+            );
+            cr.arc(
+                x + rad,
+                rad,
+                rad,
+                std::f64::consts::PI,
+                3.0 * std::f64::consts::FRAC_PI_2,
+            );
+            cr.close_path();
+        };
+        rounded(0.0, w);
+        cr.set_source_rgba(track.red(), track.green(), track.blue(), track.alpha());
+        let _ = cr.fill();
+        if let Some(p) = value.get() {
+            let frac = (f64::from(p.min(100)) / 100.0).clamp(0.0, 1.0);
+            let fw = (w * frac).max(if p > 0 { h } else { 0.0 });
+            if fw > 0.0 {
+                rounded(0.0, fw);
+                cr.set_source_rgba(fill.red(), fill.green(), fill.blue(), fill.alpha());
+                let _ = cr.fill();
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    (pct, area)
+}
+
 pub fn panel() -> gtk::Box {
-    let container = ui::column(24);
+    let container = ui::column(16);
     let row = ui::row();
-    row.pack_start(&ui::label("Performance", "kanso-subtitle"), true, true, 0);
+    row.pack_start(&ui::label("Live telemetry", "kanso-heading"), true, true, 0);
     let pin = ui::Toggle::new("Pin widget", false).compact();
     pin.button().set_sensitive(layer_shell::is_supported());
     if let Some(a) = pin.button().accessible() {
@@ -180,11 +245,12 @@ pub fn panel() -> gtk::Box {
     }
     row.add(pin.widget());
     container.add(&row);
-    let initial = values(&Sample::default(), None);
-    let grid = ui::styled(gtk::Grid::new(), "ku-panel");
+    let (initial, _) = values(&Sample::default(), None);
+    let grid = gtk::Grid::new();
     grid.set_column_homogeneous(true);
-    grid.set_column_spacing(20);
-    grid.set_row_spacing(20);
+    grid.set_row_homogeneous(true);
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(12);
     let names = [
         "Frame rate",
         "Frame time",
@@ -193,24 +259,36 @@ pub fn panel() -> gtk::Box {
         "GPU temperature",
         "Memory usage",
     ];
+    let bars = [meter(), meter(), meter()];
     let values = std::array::from_fn(|i| {
-        let cell = ui::column(8);
-        cell.set_border_width(12);
-        cell.add(&ui::label(names[i], "kanso-body-lg ku-muted"));
-        let label = ui::label(&initial[i], "kanso-title-1");
+        let cell = ui::styled(ui::column(8), "media-stat-card");
+        cell.add(&ui::label(names[i], "kanso-caption ku-muted"));
+        let label = ui::label(&initial[i], "kanso-title-2 kanso-monospace");
         cell.add(&label);
+        let bar_idx = match i {
+            2 => Some(0),
+            3 => Some(1),
+            5 => Some(2),
+            _ => None,
+        };
+        if let Some(idx) = bar_idx {
+            let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            cell.pack_start(&spacer, true, true, 0);
+            cell.add(&bars[idx].1);
+        }
         grid.attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
         label
     });
-    container.add(&grid);
+    container.pack_start(&grid, true, true, 0);
     container.add(&ui::supporting("Frame rate follows the active app. A dash means the app is idle or the reading is unavailable."));
     let detail = values[0].clone();
-    let pinned = ui::label(&summary(&initial), "kanso-body-medium");
+    let pinned = ui::label(&summary(&initial), "kanso-caption kanso-monospace");
     let perf = Rc::new(Performance {
         window: overlay(&pinned),
         overlay: pinned,
         detail,
         values,
+        bars,
         pin,
         timer: RefCell::new(None),
         cpu: Cell::default(),
@@ -236,7 +314,7 @@ mod tests {
             app: Some(metrics::Timing { fps: 120., ms: 8.3 }),
             ..Default::default()
         };
-        assert!(readings(&sample, None).contains("App   120 FPS"));
+        assert!(readings(&sample, None).contains("120 FPS"));
     }
 
     #[test]
