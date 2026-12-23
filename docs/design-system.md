@@ -243,9 +243,9 @@ The controller owns the layer window, attached styling, input and motion.
   bar, downward on a top bar, rightward on the left and leftward on the
   right. It opens on click or when a tray icon is dragged over it.
 - **Tray dragging** keeps the icon under the pointer across surfaces while
-  its neighbors slide into place. Preview a transfer with **Hide in drawer**
-  or **Show on taskbar**. Reserve an accent-filled cell showing the actual
-  icon at its destination size. Shift neighbors and wrap rows before release.
+  its neighbors slide into place. Keep the cursor free of captions. Preview
+  the icon at its destination size in an accent-filled cell. Shift neighbors
+  and wrap rows before release.
   Use a soft fill on the chevron and leave the drawer frame unchanged.
   Commit the previewed order on release.
   Dropping outside both surfaces preserves the original placement and order.

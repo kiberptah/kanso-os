@@ -262,15 +262,14 @@ def exercise(binary, runtime, display, control, path):
         assert precedes_peer(order.read_text()) != precedes_peer(saved) and preference() == placement
         return end, start
 
-    def check_hint(point, edge):
-        # The caption travels with the cursor. Look beside the tile, toward
-        # the desktop, so the chevron and landing slot cannot pass this.
+    def check_no_caption(point, edge):
+        # The old caption occupied the desktop-facing area beside the tile.
+        # Compositing the drag cursor must leave that area clear.
         x, y = point
         region = dict(x=x + 32 if edge == "left" else x - 160,
                       y=y - 6 if edge == "top" else y - 34, width=128, height=40)
-        plain = len(capture(region)["cue"])
-        wait_for(lambda: len(capture(region, cursor=True)["cue"]) > plain + 900,
-                 f"{edge} transfer caption")
+        plain = capture(region)["cue"]
+        assert capture(region, cursor=True)["cue"] == plain, f"{edge} unexpected drag caption"
 
     def preview(rect, peer, expected):
         def settled():
@@ -412,7 +411,7 @@ def exercise(binary, runtime, display, control, path):
                     preview(rect, "network", (earlier, network))
                     move(*network)
                     landing = preview(rect, "network", (network, earlier))
-                    check_hint(network, edge)
+                    check_no_caption(network, edge)
                     assert preference() is None, "pinned before release"
                 wait_for(lambda: preference() == "show" and capture(rect)["app"], "drag out to pin")
                 click((300, 300))
@@ -441,7 +440,7 @@ def exercise(binary, runtime, display, control, path):
                              and not capture(rect)["cue"], "left drop target")
                     assert preference() == "show", "hid before release"
                     move(*arrow)
-                    check_hint(arrow, edge)
+                    check_no_caption(arrow, edge)
                 wait_for(lambda: preference() == "hide" and not capture(rect)["app"], "drop on arrow")
                 wait_for(lambda: not view(), "drag hover dismissed")
                 click(center(capture(rect)["arrow"]))
