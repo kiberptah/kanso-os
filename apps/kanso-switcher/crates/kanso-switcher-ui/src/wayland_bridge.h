@@ -11,13 +11,18 @@ extern "C" {
 
 typedef void (*ks_kb_enter_cb)(int alt_held, void *user_data);
 typedef void (*ks_alt_release_cb)(void *user_data);
+typedef void (*ks_app_id_cb)(const char *app_id, void *user_data);
 typedef void (*ks_frame_ready_cb)(int64_t view_id, void *user_data);
 
 /* Initialize Wayland registry bindings on GTK's shared wl_display. */
 int ks_wl_init(ks_kb_enter_cb enter_cb,
                ks_alt_release_cb release_cb,
                ks_frame_ready_cb frame_cb,
+               ks_app_id_cb app_id_cb,
                void *user_data);
+
+/* Re-announce existing apps after a local icon theme or layout change. */
+void ks_wl_refresh_app_ids(void);
 
 /* Register the switcher's main GtkWindow so wl_keyboard.enter/leave checks match its surface. */
 void ks_wl_set_watched_window(GtkWidget *window);

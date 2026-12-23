@@ -10,6 +10,7 @@ use std::ffi::{c_char, c_int, c_void, CString};
 
 pub type KbEnterCb = extern "C" fn(alt_held: c_int, user_data: *mut c_void);
 pub type AltReleaseCb = extern "C" fn(user_data: *mut c_void);
+pub type AppIdCb = extern "C" fn(app_id: *const c_char, user_data: *mut c_void);
 pub type FrameReadyCb = extern "C" fn(view_id: i64, user_data: *mut c_void);
 
 extern "C" {
@@ -17,8 +18,10 @@ extern "C" {
         enter_cb: Option<KbEnterCb>,
         release_cb: Option<AltReleaseCb>,
         frame_cb: Option<FrameReadyCb>,
+        app_id_cb: Option<AppIdCb>,
         user_data: *mut c_void,
     ) -> c_int;
+    fn ks_wl_refresh_app_ids();
     fn ks_wl_set_watched_window(window: *mut gtk::ffi::GtkWidget);
     fn ks_wl_capture_available() -> c_int;
     fn ks_wl_begin_binding_pass();
@@ -45,9 +48,22 @@ pub fn init(
     enter_cb: KbEnterCb,
     release_cb: AltReleaseCb,
     frame_cb: FrameReadyCb,
+    app_id_cb: AppIdCb,
     user_data: *mut c_void,
 ) -> bool {
-    unsafe { ks_wl_init(Some(enter_cb), Some(release_cb), Some(frame_cb), user_data) != 0 }
+    unsafe {
+        ks_wl_init(
+            Some(enter_cb),
+            Some(release_cb),
+            Some(frame_cb),
+            Some(app_id_cb),
+            user_data,
+        ) != 0
+    }
+}
+
+pub fn refresh_app_ids() {
+    unsafe { ks_wl_refresh_app_ids() }
 }
 
 pub fn set_watched_window(window: &Window) {

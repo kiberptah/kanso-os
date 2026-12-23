@@ -34,6 +34,22 @@ def exercise(binary, runtime, control, trace):
 
     for layout in ("vertical", "horizontal"):
         subprocess.run([binary, "layout", layout], check=True)
+        # Include the opening tap. Waiting for a status reply between taps
+        # hides cases where the next command arrives during first paint.
+        windows = json.loads(subprocess.check_output([binary, "list", "--json"]))["windows"]
+        key("LEFTALT", True)
+        start = time.monotonic()
+        for offset in (0, .04, .08):
+            time.sleep(max(0, start + offset - time.monotonic()))
+            key("TAB", True)
+            key("TAB", False)
+        wait_for(lambda: status()["selected_index"] == 3, "opening triple tap")
+        key("LEFTALT", False)
+        wait_for(lambda: not status()["visible"], "triple tap release")
+        wait_for(lambda: call(control, "window-rules/get-focused-view").get("info", {}).get("id")
+                 == windows[3]["id"], "focus after opening triple tap")
+        print(f"PASS {layout} opening triple tap and release")
+
         # Populate the cache, then close while refresh requests are still pending.
         ready = frames(".ready()")
         subprocess.run([binary, "show"], check=True)

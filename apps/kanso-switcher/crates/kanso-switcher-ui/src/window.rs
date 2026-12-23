@@ -32,7 +32,7 @@ use kanso_switcher_core::wayfire::{parse_overview_plugin_event, OverviewPlugin, 
 use kanso_wayfire_ipc::{watch, State as WayfireState, Update as WayfireUpdate};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -344,6 +344,7 @@ impl DaemonHost {
                 if let Some(h) = weak.upgrade() {
                     if let Ok(mut state) = h.try_borrow_mut() {
                         state.icon_cache.clear();
+                        capture::refresh_app_ids();
                     }
                 }
             });
@@ -462,6 +463,7 @@ impl DaemonHost {
         self.force_reindex_on_refresh = false;
 
         let mut ui_needs_reload = false;
+        let mut reindexed = false;
 
         if check_config {
             let current_cfg_fp = self.paths.fingerprint_config_file();
@@ -494,6 +496,7 @@ impl DaemonHost {
                 self.apps_fingerprint = fp;
                 self.icon_index = DesktopIconIndex::build(&app_dirs);
                 self.icon_cache.clear();
+                reindexed = true;
             }
         }
 
@@ -502,6 +505,9 @@ impl DaemonHost {
         } else if ui_needs_reload {
             self.active_ui
                 .apply_reload(self.config.clone(), self.theme_mode);
+        }
+        if ui_needs_reload || reindexed {
+            capture::refresh_app_ids();
         }
     }
 
@@ -801,7 +807,7 @@ impl DaemonHost {
             self.wf_ipc
                 .borrow_mut()
                 .query_windows(&self.paths, filter, include_minimized);
-        let (focused_output, mut windows) = match query_res {
+        let (focused_output, windows) = match query_res {
             Ok(pair) => pair,
             Err(err) => return IpcResponse::err(err),
         };
@@ -828,10 +834,6 @@ impl DaemonHost {
             .map(|o| o.height.round() as i32)
             .filter(|&h| h > 0)
             .unwrap_or(1080);
-
-        for win in &mut windows {
-            win.icon_name = self.icon_index.resolve_icon(&win.app_id);
-        }
 
         let Some(session) = SwitcherSession::open(windows, direction, hold_mode) else {
             return IpcResponse::ok(false);
@@ -982,6 +984,32 @@ extern "C" fn on_wl_alt_release(user_data: *mut c_void) {
     });
 }
 
+// Resolve icons when the compositor announces an app. Never decode an image
+// inside a Wayland callback, which can also run during a GTK roundtrip.
+extern "C" fn on_wl_app_id(app_id: *const c_char, user_data: *mut c_void) {
+    if app_id.is_null() || user_data.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(user_data as *const CallbackCtx) };
+    let weak = ctx.host.clone();
+    let app_id = unsafe { CStr::from_ptr(app_id) }
+        .to_string_lossy()
+        .into_owned();
+    glib::idle_add_local_once(move || {
+        let Some(host) = weak.upgrade() else { return };
+        let Ok(mut state) = host.try_borrow_mut() else {
+            return;
+        };
+        let DaemonHost {
+            icon_cache,
+            icon_index,
+            config,
+            ..
+        } = &mut *state;
+        icon_cache.warm(&app_id, icon_index, config);
+    });
+}
+
 extern "C" fn on_wl_frame_ready(view_id: i64, user_data: *mut c_void) {
     if user_data.is_null() {
         return;
@@ -1041,6 +1069,7 @@ pub fn run_daemon(paths: KansoSwitcherPaths, show_on_start: bool) -> Result<(), 
         on_wl_kb_enter,
         on_wl_alt_release,
         on_wl_frame_ready,
+        on_wl_app_id,
         cb_ctx as *mut c_void,
     );
 

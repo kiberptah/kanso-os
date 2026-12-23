@@ -168,6 +168,31 @@ impl IconCache {
         self.fallbacks.clear();
     }
 
+    pub fn warm(
+        &mut self,
+        app_id: &str,
+        icon_index: &DesktopIconIndex,
+        config: &kanso_switcher_core::config::SwitcherConfig,
+    ) {
+        use kanso_switcher_core::config::SwitcherLayoutMode;
+        // Bound speculative work for clients that change IDs frequently.
+        // Only the normal on-demand path may look up an app ID as a file.
+        if self.entries.len() >= 128 || app_id.contains('/') {
+            return;
+        }
+        let theme = IconTheme::default();
+        let mut load = |size| {
+            self.pixbuf_for_app(app_id, icon_index, theme.as_ref(), size);
+        };
+        match config.layout_mode {
+            SwitcherLayoutMode::Vertical => load(config.vertical_icon_size_px),
+            SwitcherLayoutMode::Horizontal => {
+                load(config.icon_size_px);
+                load(48);
+            }
+        }
+    }
+
     pub fn pixbuf_for_app(
         &mut self,
         app_id: &str,
@@ -397,11 +422,31 @@ mod tests {
         assert_eq!(window_accessible_name(&win), "Mozilla Firefox");
     }
 
+    fn assert_icons_warmed_for_layout() {
+        use kanso_switcher_core::config::{SwitcherConfig, SwitcherLayoutMode};
+        let mut cache = IconCache::new();
+        let index = DesktopIconIndex::default();
+        let mut config = SwitcherConfig::default();
+        cache.warm("/untrusted/path", &index, &config);
+        assert!(cache.entries.is_empty());
+        cache.warm("Foot", &index, &config);
+        assert!(cache
+            .entries
+            .contains_key(&("foot".into(), config.vertical_icon_size_px)));
+        cache.clear();
+        config.layout_mode = SwitcherLayoutMode::Horizontal;
+        cache.warm("Foot", &index, &config);
+        for size in [config.icon_size_px, 48] {
+            assert!(cache.entries.contains_key(&("foot".into(), size)));
+        }
+    }
+
     #[test]
     #[ignore = "requires an isolated GTK display"]
     fn overflow_actions_keep_keyboard_ownership_and_hide_when_empty() {
         kanso_ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
+        assert_icons_warmed_for_layout();
         let _style = crate::style::create_provider(
             &kanso_switcher_core::paths::KansoSwitcherPaths::new(None),
         );

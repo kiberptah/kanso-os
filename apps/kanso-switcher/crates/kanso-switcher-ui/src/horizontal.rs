@@ -417,9 +417,9 @@ impl HorizontalSwitcher {
 
         // Pre-show static container hierarchy and warm CSS/Pango layout once at startup.
         frame.show_all();
+        let _ = frame.preferred_size();
         left_nav_btn.hide();
         right_nav_btn.hide();
-        let _ = frame.preferred_size();
         let _ = caption_area.create_pango_layout(Some("Ag")).pixel_extents();
 
         let ui = Rc::new(RefCell::new(Self {

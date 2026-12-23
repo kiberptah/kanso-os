@@ -85,6 +85,7 @@ static int g_mod1_was_held = 0;
 static ks_kb_enter_cb g_enter_cb = NULL;
 static ks_alt_release_cb g_release_cb = NULL;
 static ks_frame_ready_cb g_frame_cb = NULL;
+static ks_app_id_cb g_app_id_cb = NULL;
 static void *g_user_data = NULL;
 
 static GList *g_entries = NULL;
@@ -303,6 +304,10 @@ static void ext_handle_done(void *data, struct ext_foreign_toplevel_handle_v1 *h
         e->title = g_steal_pointer(&e->pending_title);
     }
     if (e->pending_app_id) {
+        if (g_app_id_cb && ks_str_valid(e->pending_app_id) &&
+            !ks_str_eq(e->app_id, e->pending_app_id)) {
+            g_app_id_cb(e->pending_app_id, g_user_data);
+        }
         g_free(e->app_id);
         e->app_id = g_steal_pointer(&e->pending_app_id);
     }
@@ -1019,10 +1024,12 @@ static const struct wl_registry_listener g_registry_listener = {
 int ks_wl_init(ks_kb_enter_cb enter_cb,
                ks_alt_release_cb release_cb,
                ks_frame_ready_cb frame_cb,
+               ks_app_id_cb app_id_cb,
                void *user_data) {
     g_enter_cb = enter_cb;
     g_release_cb = release_cb;
     g_frame_cb = frame_cb;
+    g_app_id_cb = app_id_cb;
     g_user_data = user_data;
 
     GdkDisplay *disp = gdk_display_get_default();
@@ -1044,6 +1051,18 @@ int ks_wl_init(ks_kb_enter_cb enter_cb,
     wl_display_roundtrip(g_wl_display);
     wl_display_roundtrip(g_wl_display);
     return 1;
+}
+
+void ks_wl_refresh_app_ids(void) {
+    if (!g_app_id_cb) {
+        return;
+    }
+    for (GList *iter = g_entries; iter; iter = g_list_next(iter)) {
+        ks_toplevel_entry_t *e = iter->data;
+        if (ks_str_valid(e->app_id)) {
+            g_app_id_cb(e->app_id, g_user_data);
+        }
+    }
 }
 
 void ks_wl_set_watched_window(GtkWidget *window) {
@@ -1180,6 +1199,7 @@ void ks_wl_stop_all_captures(void) {
 }
 
 void ks_wl_shutdown(void) {
+    g_app_id_cb = NULL;
     ks_wl_stop_all_captures();
 
     while (g_entries) {

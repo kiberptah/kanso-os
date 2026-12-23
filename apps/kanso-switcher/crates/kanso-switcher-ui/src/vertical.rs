@@ -359,9 +359,9 @@ impl VerticalSwitcher {
         // Pre-show static container hierarchy and warm CSS/Pango layout once at startup
         // so `present_session()` avoids recursive `show_all()` walks on the open hot path.
         frame.show_all();
+        let _ = frame.preferred_size();
         top_nav_btn.hide();
         bottom_nav_btn.hide();
-        let _ = frame.preferred_size();
         let _ = frame.create_pango_layout(Some("Ag")).pixel_extents();
 
         let ui = Rc::new(RefCell::new(Self {

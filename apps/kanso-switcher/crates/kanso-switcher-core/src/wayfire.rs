@@ -97,16 +97,25 @@ impl WayfireIpc {
         filter: WorkspaceFilter,
         include_minimized: bool,
     ) -> io::Result<(Option<OutputInfo>, Vec<WindowEntry>)> {
-        // Missing output metadata is allowed. A lost frame invalidates the
-        // stream, since a late response could belong to the previous request.
-        let focused =
-            parse_focused_output(&self.call("window-rules/get-focused-output", json!({}))?);
-        let outputs = if filter == WorkspaceFilter::Current {
-            parse_outputs(&self.call("window-rules/list-outputs", json!({}))?)
+        // These independent lookups share a command-only connection. Send all
+        // three before waiting so a busy compositor can answer in one pass.
+        let current = filter == WorkspaceFilter::Current;
+        let mut send = |method: &str| {
+            wayfire::write_frame(&mut self.stream, &json!({"method":method, "data":{}}))
+        };
+        send("window-rules/get-focused-output")?;
+        if current {
+            send("window-rules/list-outputs")?;
+        }
+        send("window-rules/list-views")?;
+
+        let focused = parse_focused_output(&wayfire::read_frame(&mut self.stream)?);
+        let outputs = if current {
+            parse_outputs(&wayfire::read_frame(&mut self.stream)?)
         } else {
             Vec::new()
         };
-        let views_val = self.call("window-rules/list-views", json!({}))?;
+        let views_val = wayfire::read_frame(&mut self.stream)?;
         let windows = filter_and_sort_views(
             &views_val,
             focused.as_ref(),
@@ -630,6 +639,41 @@ mod tests {
             .expect_err("unexpected IPC error should fail");
         assert!(err.contains("window-rules/close-view(42)"));
         assert!(parse_close_view_response(42, &json!({})).is_err());
+    }
+
+    #[test]
+    fn opening_pipelines_queries_and_consumes_exactly_their_replies() {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            for current in [true, false] {
+                // Withhold every reply until the complete batch has arrived.
+                let mut expect = |method: &str| {
+                    let request = wayfire::read_frame(&mut server).unwrap();
+                    assert_eq!(request, json!({"method": method, "data": {}}));
+                };
+                expect("window-rules/get-focused-output");
+                if current {
+                    expect("window-rules/list-outputs");
+                }
+                expect("window-rules/list-views");
+                let output = json!({"id": 7, "geometry": {"width": 1920, "height": 1080}});
+                wayfire::write_frame(&mut server, &json!({"info": output})).unwrap();
+                if current {
+                    wayfire::write_frame(&mut server, &json!([output])).unwrap();
+                }
+                wayfire::write_frame(&mut server, &json!([])).unwrap();
+            }
+        });
+        let mut client = WayfireIpc { stream };
+        for filter in [WorkspaceFilter::Current, WorkspaceFilter::All] {
+            let (output, windows) = client.query_windows(filter, true).unwrap();
+            assert_eq!(output.unwrap().id, 7);
+            assert!(windows.is_empty());
+        }
+        worker.join().unwrap();
     }
 
     #[test]
