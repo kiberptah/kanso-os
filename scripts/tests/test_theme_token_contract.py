@@ -165,6 +165,19 @@ def _contrast_ratio(c1: tuple[float, float, float], c2: tuple[float, float, floa
 
 
 class TestThemeTokenContract(unittest.TestCase):
+    def test_thunar_inline_rename_has_neutral_recessed_focus(self) -> None:
+        css = (SKEL_KANSO / "gtk-3.0.css").read_text()
+        for state in (":focus", ":focus:hover", ":backdrop"):
+            selector = re.escape(".thunar .standard-view entry" + state)
+            rule = re.search(selector + r"(?=,|\s*\{)[^{}]*\{([^}]+)\}", css)
+            self.assertIsNotNone(rule, state)
+            face = rule.group(1)
+            self.assertIn("border: 1px solid @kanso_border;", face)
+            self.assertIn("background-color: @window_bg_color;", face)
+            self.assertIn("@kanso_bg_recessed", face)
+            self.assertIn("@kanso_field_shadow", face)
+            self.assertNotIn("@kanso_accent", face)
+
     def test_both_palettes_define_full_semantic_token_contract(self) -> None:
         for path in (TOKENS_DARK, TOKENS_LIGHT):
             tokens = _parse_tokens(path)

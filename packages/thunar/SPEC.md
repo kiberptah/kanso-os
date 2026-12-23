@@ -314,7 +314,9 @@ Apply it to native Thunar windows and to file operations inside the chooser.
   during creation. Folder merges handle conflicts on individual children.
   Partial copies must leave unrelated `.partial~` files untouched.
 * **Inline rename** — In Details, Icon and Compact views, F2 and Rename
-  edit a single selected item's label. Select the stem for files and the
+  edit a single selected item's label. Use a recessed field with a neutral
+  border even on focus. Only the selected text gets the accent fill. Cover
+  the original label in both themes. Select the stem for files and the
   full name for folders. Enter or clicking another item commits. Escape
   cancels. Keep Bulk Rename for multiple selections, the launcher choice
   for desktop files and the dialog fallback when no editable cell exists.

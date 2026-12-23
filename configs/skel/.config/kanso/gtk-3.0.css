@@ -683,6 +683,32 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
     color: @kanso_fg;
 }
 
+/* Inline rename shares the recessed field face, sized to the filename cell. */
+.thunar .standard-view entry,
+.thunar .standard-view entry:focus,
+.thunar .standard-view entry:focus:hover,
+.thunar .standard-view entry:backdrop {
+    min-height: 0;
+    min-width: 0;
+    padding: 0 6px;
+    border-radius: 7px;
+    border: 1px solid @kanso_border;
+    /* Cover the label painted beneath the cell editor. */
+    background-color: @window_bg_color;
+    background-image: linear-gradient(@kanso_bg_recessed, @kanso_bg_recessed);
+    box-shadow: inset 0 2px 3px @kanso_field_shadow, inset 0 -1px @kanso_top_bevel;
+    color: @kanso_fg;
+    text-shadow: none;
+    outline: none;
+    transition: none;
+}
+
+/* Exo allocates just the label width. Leave room for padding and the caret. */
+.thunar .standard-view :not(treeview) > entry:dir(ltr) { margin-right: -16px; }
+.thunar .standard-view :not(treeview) > entry:dir(rtl) { margin-left: -16px; }
+
+.thunar .standard-view entry selection,
+.thunar .standard-view entry selection:focus,
 .thunar toolbar entry selection,
 .thunar toolbar entry selection:focus,
 .thunar .location-bar entry selection,
