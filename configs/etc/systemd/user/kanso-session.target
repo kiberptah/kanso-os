@@ -14,6 +14,7 @@ Wants=kanso-launcher.service
 Wants=kanso-switcher.service
 Wants=kanso-window-menu.service
 Wants=kanso-volume.service
+Wants=kanso-vram-log.service
 Wants=kanso-calendar.service
 Wants=kanso-audio-router.service
 Wants=kanso-settings.service

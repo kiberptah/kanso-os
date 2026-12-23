@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Keep bounded NVIDIA memory history across graphical session restarts."""
+
+from collections import deque
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+def mib(node, field):
+    value = node.findtext(field, "").split()
+    return int(value[0]) if value and value[0].isdigit() else None
+
+
+def sample(xml):
+    gpus = []
+    for gpu in ET.fromstring(xml).findall("gpu"):
+        total = mib(gpu, "fb_memory_usage/total")
+        used = mib(gpu, "fb_memory_usage/used")
+        if not total or used is None:
+            continue
+        processes = []
+        for proc in gpu.findall("processes/process_info"):
+            pid = proc.findtext("pid", "")
+            if not pid.isdigit():
+                continue
+            # NVIDIA's process_name can contain the entire command line.
+            try:
+                name = Path(f"/proc/{pid}/comm").read_text(errors="replace").rstrip()
+            except OSError:
+                name = "unknown"
+            processes.append(dict(pid=int(pid), name=name, kind=proc.findtext("type"),
+                                  used_mib=mib(proc, "used_memory")))
+        processes.sort(key=lambda p: p["used_mib"] or 0, reverse=True)
+        gpus.append(dict(device=gpu.get("id"), total_mib=total, used_mib=used,
+                         free_mib=mib(gpu, "fb_memory_usage/free"), processes=processes))
+    if not gpus:
+        raise ValueError("No NVIDIA framebuffer counters available")
+    return dict(time=datetime.now(timezone.utc).isoformat(timespec="seconds"), gpus=gpus)
+
+
+def append(path, data, limit, backups):
+    line = (json.dumps(data, separators=(",", ":")) + "\n").encode()
+    if path.exists() and path.stat().st_size + len(line) > limit:
+        for i in range(backups, 0, -1):
+            src = Path(f"{path}.{i - 1}") if i > 1 else path
+            if src.exists():
+                src.replace(f"{path}.{i}")
+    with path.open("ab") as stream:
+        stream.write(line)
+
+
+class Recorder:
+    def __init__(self, directory):
+        self.directory = directory
+        self.recent = deque(maxlen=4)
+        self.high = set()
+
+    def record(self, reading):
+        high = {g["device"] for g in reading["gpus"]
+                if g["used_mib"] * 100 >= g["total_mib"] * 90}
+        if high - self.high:
+            snapshot = dict(trigger=sorted(high - self.high), before=list(self.recent), current=reading)
+            append(self.directory / "pressure.jsonl", snapshot, 1024 ** 2, 1)
+            print("VRAM reached 90% on", *snapshot["trigger"], flush=True)
+        self.high = high
+        self.recent.append(reading)
+        append(self.directory / "usage.jsonl", reading, 4 * 1024 ** 2, 2)
+
+
+def main():
+    os.umask(0o077)
+    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+    directory = Path(root) / "kanso/vram"
+    directory.mkdir(parents=True, exist_ok=True)
+    recorder = Recorder(directory)
+    while True:
+        try:
+            xml = subprocess.check_output(["/usr/bin/nvidia-smi", "-q", "-x"],
+                                          timeout=8, stderr=subprocess.DEVNULL)
+            recorder.record(sample(xml))
+        except (subprocess.SubprocessError, ET.ParseError, ValueError, OSError) as error:
+            print(f"VRAM sampling failed: {error}", file=sys.stderr)
+            time.sleep(60)
+        else:
+            time.sleep(15)
+
+
+if __name__ == "__main__":
+    main()

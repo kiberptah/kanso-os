@@ -1,0 +1,14 @@
+[Unit]
+Description=Kanso NVIDIA VRAM usage and pressure history
+PartOf=kanso-session.target
+After=graphical-session.target
+ConditionFileIsExecutable=/usr/bin/nvidia-smi
+ConditionPathExists=/dev/nvidiactl
+
+[Service]
+ExecStart=/usr/bin/kanso-vram-log
+Restart=on-failure
+RestartSec=60
+Nice=10
+UMask=0077
+NoNewPrivileges=yes

@@ -118,3 +118,21 @@ without repeating the switch. An open language menu must track the available
 layouts even when the keyboard disappears and returns.
 Each desktop test uses a disposable session. Run these checks when changing
 the shared protocol, a subscriber or the compositor's IPC handling.
+
+## NVIDIA VRAM history
+
+On NVIDIA sessions, `kanso-vram-log.service` samples framebuffer memory
+every 15 seconds via `nvidia-smi`. Inspect `$XDG_STATE_HOME/kanso/vram`
+(default `~/.local/state/kanso/vram`) after a crash. The private JSON Lines
+files persist across logins. Read older numbered files first, highest suffix
+first. Timestamps use UTC and memory values use MiB.
+
+- `usage.jsonl` records total, used and free memory per GPU, with processes
+  sorted by reported usage. It keeps three files of about 4 MiB each.
+- `pressure.jsonl` captures the current sample and up to four preceding
+  samples when a GPU first reaches 90% used/total, including on startup.
+  It rearms below 90% and keeps two files of about 1 MiB each.
+
+Process names come from Linux comm, without command arguments. The driver
+can reserve memory or omit per-process figures. Short spikes between samples
+can go unseen. Sampling errors go to the user journal and retry after a minute.
