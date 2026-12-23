@@ -4,6 +4,7 @@ pub mod content;
 pub mod feedback;
 pub mod gradients;
 pub mod specialized;
+pub mod storage;
 pub mod windows;
 use std::fs;
 use std::io::ErrorKind;

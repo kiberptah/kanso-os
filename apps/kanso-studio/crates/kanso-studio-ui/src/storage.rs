@@ -1,76 +1,11 @@
-//! Synthetic drive contents. The list is also the keyboard interface to the map.
-use gtk::{glib, prelude::*};
+//! Explore simulated drives without touching the user's filesystem.
+use gtk::{glib, prelude::*, DrawingArea, TreeIter, TreePath, TreeStore, TreeView};
+use kanso_studio_core::storage::*;
 use kanso_ui::*;
-use std::{cell::Cell, rc::Rc};
-
-type Group = (&'static str, u32, &'static str);
-const GROUPS: [[Group; 6]; 2] = [
-    [
-        ("Games", 128, "applications-games-symbolic"),
-        ("Videos", 72, "folder-videos-symbolic"),
-        ("Projects", 48, "folder-symbolic"),
-        ("Downloads", 32, "folder-download-symbolic"),
-        ("Pictures", 24, "folder-pictures-symbolic"),
-        ("System", 16, "drive-harddisk-symbolic"),
-    ],
-    [
-        ("Video", 96, "video-x-generic-symbolic"),
-        ("Game data", 80, "applications-games-symbolic"),
-        ("Archives", 56, "package-x-generic-symbolic"),
-        ("Images", 40, "image-x-generic-symbolic"),
-        ("Audio", 28, "audio-x-generic-symbolic"),
-        ("Other", 20, "text-x-generic-symbolic"),
-    ],
-];
-
-fn total(groups: &[Group]) -> u32 {
-    groups.iter().map(|g| g.1).sum()
-}
-
-#[derive(Clone, Copy)]
-struct Rect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-// Bisect the longer edge near half the weight, preserving list order.
-fn partition(groups: &[Group], rect: Rect, tiles: &mut [Rect]) {
-    if groups.len() == 1 {
-        tiles[0] = rect;
-        return;
-    }
-    let sum = total(groups);
-    let n = (1..groups.len())
-        .min_by_key(|&i| (2 * total(&groups[..i])).abs_diff(sum))
-        .unwrap();
-    let share = f64::from(total(&groups[..n])) / f64::from(sum);
-    let (mut a, mut b) = (rect, rect);
-    if rect.w >= rect.h {
-        a.w *= share;
-        b.x += a.w;
-        b.w -= a.w;
-    } else {
-        a.h *= share;
-        b.y += a.h;
-        b.h -= a.h;
-    }
-    partition(&groups[..n], a, &mut tiles[..n]);
-    partition(&groups[n..], b, &mut tiles[n..]);
-}
-
-fn tiles(area: &gtk::DrawingArea, groups: &[Group]) -> [Rect; 6] {
-    let frame = Rect {
-        x: 0.,
-        y: 0.,
-        w: area.allocated_width().into(),
-        h: area.allocated_height().into(),
-    };
-    let mut result = [frame; 6];
-    partition(groups, frame, &mut result);
-    result
-}
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 // Chart artwork only. Selection and text follow the current GTK palette.
 const INKS: [(f64, f64, f64); 6] = [
@@ -82,212 +17,369 @@ const INKS: [(f64, f64, f64); 6] = [
     (0.46, 0.56, 0.67),
 ];
 
-fn hit(area: &gtk::DrawingArea, mode: usize, x: f64, y: f64) -> Option<usize> {
-    tiles(area, &GROUPS[mode])
-        .iter()
-        .position(|r| x >= r.x + 2. && x < r.x + r.w - 2. && y >= r.y + 2. && y < r.y + r.h - 2.)
+fn tree_view() -> TreeView {
+    let tree = styled(TreeView::new(), "storage-tree kanso-body");
+    tree.set_headers_clickable(false);
+    tree.set_enable_search(false);
+    tree.set_tooltip_column(4);
+    for (idx, title) in ["Name", "Size", "Share"].iter().enumerate() {
+        let col = gtk::TreeViewColumn::new();
+        col.set_title(title);
+        col.set_expand(idx == 0);
+        let text = gtk::CellRendererText::new();
+        text.set_padding(6, 4);
+        if idx == 0 {
+            text.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            let icon = gtk::CellRendererPixbuf::new();
+            gtk::prelude::TreeViewColumnExt::pack_start(&col, &icon, false);
+            gtk::prelude::TreeViewColumnExt::add_attribute(&col, &icon, "icon-name", 5);
+        } else {
+            text.set_xalign(1.);
+            col.set_alignment(1.);
+        }
+        gtk::prelude::TreeViewColumnExt::pack_start(&col, &text, true);
+        gtk::prelude::TreeViewColumnExt::add_attribute(&col, &text, "text", idx as i32);
+        tree.append_column(&col);
+    }
+    tree
 }
 
-fn map(list: &gtk::ListBox, mode: Rc<Cell<usize>>) -> gtk::DrawingArea {
-    let area = styled(gtk::DrawingArea::new(), "kanso-body");
-    area.set_size_request(100, 260);
-    area.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
-    let target = list.downgrade();
-    let current = mode.clone();
-    area.connect_button_press_event(move |area, event| {
-        let (x, y) = event.position();
-        if event.button() == 1 {
-            if let (Some(list), Some(i)) = (target.upgrade(), hit(area, current.get(), x, y)) {
-                list.select_row(list.row_at_index(i as i32).as_ref());
-            }
-        }
-        glib::Propagation::Proceed
-    });
-    let current = mode.clone();
-    area.set_has_tooltip(true);
-    area.connect_query_tooltip(move |area, x, y, _, tip| {
-        let Some(i) = hit(area, current.get(), x.into(), y.into()) else {
-            return false;
+struct Explorer {
+    data: RefCell<Vec<Entry>>,
+    paths: RefCell<Vec<Option<TreePath>>>,
+    root: Cell<usize>,
+    selected: Cell<usize>,
+    tree: glib::WeakRef<TreeView>,
+    map: DrawingArea,
+    path: gtk::Label,
+    up: gtk::Button,
+    bar: gtk::ProgressBar,
+    stats: gtk::Label,
+}
+
+fn insert(
+    store: &TreeStore,
+    data: &[Entry],
+    paths: &mut [Option<TreePath>],
+    parent: Option<&TreeIter>,
+    id: usize,
+    used: u32,
+) {
+    let entry = &data[id];
+    let percent = format!("{:.1}%", 100. * entry.mb as f64 / used as f64);
+    let icon = if entry.kind.is_some() {
+        "text-x-generic-symbolic"
+    } else {
+        "folder-symbolic"
+    };
+    let iter = store.insert_with_values(
+        parent,
+        None,
+        &[
+            (0, &entry.name()),
+            (1, &entry.size()),
+            (2, &percent),
+            (3, &(id as u32)),
+            (4, &entry.path),
+            (5, &icon),
+        ],
+    );
+    paths[id] = store.path(&iter);
+    for &child in &entry.children {
+        insert(store, data, paths, Some(&iter), child, used);
+    }
+}
+
+impl Explorer {
+    fn load(&self, drive: usize, mode: bool) {
+        let data = sample(drive, mode);
+        let capacity = DRIVES[drive].2;
+        let used = data[0].mb as f64 / 1000.;
+        self.stats.set_text(&format!(
+            "{used:.0} GB of {capacity} GB used  ·  {:.0} GB free",
+            capacity as f64 - used
+        ));
+        self.bar.set_fraction(used / capacity as f64);
+        self.data.replace(data);
+        self.open(0);
+    }
+
+    fn open(&self, id: usize) {
+        let Some(tree) = self.tree.upgrade() else {
+            return;
         };
-        let (name, size, _) = GROUPS[current.get()][i];
-        tip.set_text(Some(&format!("{name} · {size} GB")));
-        true
-    });
-    let target = list.downgrade();
-    area.connect_draw(move |area, cr| {
-        let groups = &GROUPS[mode.get()];
-        let selected = target
-            .upgrade()
-            .and_then(|l| l.selected_row())
-            .map(|r| r.index() as usize);
-        let style = area.style_context();
-        let fg = style.color(area.state_flags());
-        let accent = style.lookup_color("kanso_accent").unwrap_or(fg);
-        for (i, r) in tiles(area, groups).iter().enumerate() {
-            let active = selected == Some(i);
-            let (red, green, blue) = INKS[i];
-            let fill = gtk::cairo::LinearGradient::new(r.x, r.y, r.x + r.w, r.y + r.h);
-            fill.add_color_stop_rgba(0., red, green, blue, 0.48);
-            fill.add_color_stop_rgba(1., red, green, blue, 0.24);
-            let _ = cr.set_source(&fill);
-            let (left, top, right, bottom) = (r.x + 7., r.y + 7., r.x + r.w - 7., r.y + r.h - 7.);
-            let quarter = std::f64::consts::FRAC_PI_2;
-            cr.new_path();
-            for (x, y, start) in [
-                (right, top, -quarter),
-                (right, bottom, 0.),
-                (left, bottom, quarter),
-                (left, top, 2. * quarter),
-            ] {
-                cr.arc(x, y, 5., start, start + quarter);
-            }
-            cr.close_path();
-            let _ = cr.fill();
-            if active {
-                cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), 1.);
-                cr.set_line_width(2.);
-                cr.set_line_join(gtk::cairo::LineJoin::Round);
-                cr.rectangle(r.x + 3., r.y + 3., r.w - 6., r.h - 6.);
-                let _ = cr.stroke();
-            }
-            let (name, size, _) = groups[i];
-            let layout = area.create_pango_layout(None);
-            layout.set_markup(&format!("<b>{name}</b>\n{size} GB"));
-            if f64::from(layout.pixel_size().0) + 20. > r.w
-                || f64::from(layout.pixel_size().1) + 16. > r.h
-            {
-                layout.set_text(&format!("{size} GB"));
-            }
-            let (w, h) = layout.pixel_size();
-            if f64::from(w) + 16. <= r.w && f64::from(h) + 12. <= r.h {
-                gtk::render_layout(
-                    &style,
-                    cr,
-                    (r.x + 12.).round(),
-                    (r.y + (r.h - f64::from(h)) / 2.).round(),
-                    &layout,
-                );
-            }
+        let data = self.data.borrow();
+        if data[id].kind.is_some() {
+            return;
         }
-        glib::Propagation::Proceed
-    });
-    area
-}
+        self.root.set(id);
+        self.up.set_sensitive(data[id].parent.is_some());
+        let s = String::static_type();
+        let store = TreeStore::new(&[s, s, s, u32::static_type(), s, s]);
+        let mut paths = vec![None; data.len()];
+        insert(&store, &data, &mut paths, None, id, data[id].mb);
+        tree.set_model(Some(&store));
+        // Show a real file immediately, leaving sibling branches collapsed.
+        let mut first = id;
+        while let Some(&child) = data[first].children.first() {
+            tree.expand_row(paths[first].as_ref().unwrap(), false);
+            first = child;
+        }
+        self.paths.replace(paths);
+        self.select(id);
+    }
 
-fn populate(list: &gtk::ListBox, groups: &[Group]) {
-    for child in list.children() {
-        list.remove(&child);
+    fn select(&self, id: usize) {
+        let Some(tree) = self.tree.upgrade() else {
+            return;
+        };
+        let paths = self.paths.borrow();
+        let Some(path) = &paths[id] else { return };
+        tree.expand_to_path(path);
+        TreeViewExt::set_cursor(&tree, path, None::<&gtk::TreeViewColumn>, false);
+        tree.scroll_to_cell(Some(path), None::<&gtk::TreeViewColumn>, true, 0.5, 0.);
     }
-    for &(name, size, symbol) in groups {
-        let line = row();
-        line.add(&icon(symbol));
-        let title = body(name);
-        title.set_width_chars(11);
-        line.pack_start(&title, true, true, 0);
-        let amount = body(&format!("{size} GB"));
-        amount.set_width_chars(7);
-        amount.set_xalign(1.);
-        line.add(&amount);
-        let item = gtk::ListBoxRow::new();
-        item.add(&line);
-        if let Some(a) = item.accessible() {
-            a.set_name(&format!("{name}, {size} GB"));
+
+    fn tiles(&self) -> Vec<(usize, Rect)> {
+        layout(
+            &self.data.borrow(),
+            self.root.get(),
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: self.map.allocated_width().into(),
+                h: self.map.allocated_height().into(),
+            },
+        )
+    }
+
+    fn hit(&self, x: f64, y: f64) -> Option<usize> {
+        self.tiles()
+            .into_iter()
+            .find(|(_, r)| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            .map(|(id, _)| id)
+    }
+
+    fn draw(&self, cr: &gtk::cairo::Context) {
+        let data = self.data.borrow();
+        let fg = self.map.style_context().color(self.map.state_flags());
+        let selected = self.selected.get();
+        let mut border = None;
+        for (id, r) in self.tiles() {
+            let mut ancestor = Some(id);
+            while let Some(p) = ancestor {
+                if p == selected {
+                    break;
+                }
+                ancestor = data[p].parent;
+            }
+            let (red, green, blue) = INKS[data[id].kind.unwrap()];
+            let alpha = if ancestor.is_some() { 0.94 } else { 0.36 };
+            let fill = gtk::cairo::LinearGradient::new(r.x, r.y, r.x + r.w, r.y + r.h);
+            fill.add_color_stop_rgba(0., red, green, blue, alpha);
+            fill.add_color_stop_rgba(1., red, green, blue, alpha * 0.58);
+            let _ = cr.set_source(&fill);
+            cr.rectangle(
+                r.x + 0.5,
+                r.y + 0.5,
+                (r.w - 1.).max(0.25),
+                (r.h - 1.).max(0.25),
+            );
+            let _ = cr.fill();
+            if id == selected {
+                border = Some(r);
+            }
         }
-        list.add(&item);
+        if let Some(r) = border {
+            cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), 1.);
+            cr.set_line_width(2.);
+            cr.rectangle(r.x, r.y, r.w.max(3.), r.h.max(3.));
+            let _ = cr.stroke();
+        }
     }
-    crate::focus::mark_rows(list);
-    list.show_all();
-    list.select_row(list.row_at_index(0).as_ref());
 }
 
 pub fn page() -> gtk::Box {
-    let page = column(SECTION);
-    let drive = styled(column(12), "ku-panel ku-hero");
-    let title = row();
-    let disk = icon("drive-harddisk-symbolic");
-    disk.set_pixel_size(28);
-    title.add(&disk);
-    title.pack_start(&label("System drive", "kanso-body-medium"), true, true, 0);
-    title.add(&supporting("Sample data"));
-    drive.add(&title);
+    let page = column(10);
+    let top = row();
+    let drives = menu(&DRIVES.map(|d| d.0));
+    top.add(&icon("drive-harddisk-symbolic"));
+    top.add(&drives);
+    top.pack_start(&supporting("Sample data"), true, true, 0);
+    let mode = segmented(&["Folders", "File types"], 0);
+    top.add(mode.widget());
+    page.add(&top);
+    let usage = row();
     let bar = styled(gtk::ProgressBar::new(), "ku-progress");
-    let used = total(&GROUPS[0]);
-    bar.set_fraction(f64::from(used) / 512.);
-    drive.add(&bar);
-    let stats = row();
-    stats.pack_start(&body(&format!("{used} GB of 512 GB used")), true, true, 0);
-    stats.add(&supporting(&format!("{} GB free", 512 - used)));
-    drive.add(&stats);
-    page.add(&drive);
-
-    let panel = styled(column(12), "ku-panel");
+    let stats = body("");
+    usage.add(&stats);
+    usage.pack_start(&bar, true, true, 0);
+    page.add(&usage);
     let toolbar = row();
-    let picker = segmented(&["Folders", "File types"], 0);
-    toolbar.pack_start(&label("Space used", "kanso-body-medium"), true, true, 0);
-    toolbar.add(picker.widget());
-    panel.add(&toolbar);
-    let split = row();
-    split.set_spacing(16);
-    let list = choice_list();
-    let mode = Rc::new(Cell::new(0));
-    let area = map(&list, mode.clone());
-    split.add(&list);
-    split.pack_start(&area, true, true, 0);
-    panel.add(&split);
-    let detail = supporting("");
-    panel.add(&detail);
-    let current = mode.clone();
-    list.connect_row_selected(move |_, row| {
-        if let Some(row) = row {
-            let groups = &GROUPS[current.get()];
-            let (name, size, _) = groups[row.index() as usize];
-            detail.set_text(&format!(
-                "{name}  ·  {size} GB  ·  {:.1}% of used space",
-                f64::from(size) * 100. / f64::from(total(groups))
-            ));
-            area.queue_draw();
-        }
-    });
-    populate(&list, &GROUPS[0]);
-    picker.connect_changed(move |i| {
-        mode.set(i);
-        populate(&list, &GROUPS[i]);
-    });
-    page.add(&panel);
-    page
-}
-
-#[test]
-fn map_preserves_usage() {
-    for groups in GROUPS {
-        assert_eq!(total(&groups), 320);
-        let frame = Rect {
-            x: 0.,
-            y: 0.,
-            w: 480.,
-            h: 260.,
-        };
-        let mut result = [frame; 6];
-        partition(&groups, frame, &mut result);
-        for (tile, (_, size, _)) in result.iter().zip(groups) {
-            assert!((tile.w * tile.h / (frame.w * frame.h) - f64::from(size) / 320.).abs() < 1e-9);
-        }
+    let up = icon_button("go-up-symbolic", "Parent folder");
+    let path = label("", "kanso-body-medium");
+    path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    toolbar.add(&up);
+    toolbar.pack_start(&path, true, true, 0);
+    page.add(&toolbar);
+    let pane = styled(
+        gtk::Paned::new(gtk::Orientation::Vertical),
+        "album-split storage-split",
+    );
+    let tree = tree_view();
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    style_scroll(&scroll);
+    scroll.add(&tree);
+    scroll.set_height_request(86);
+    pane.pack1(&scroll, true, false);
+    let map = DrawingArea::new();
+    map.set_height_request(74);
+    map.set_has_tooltip(true);
+    map.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    pane.pack2(&map, true, false);
+    pane.set_height_request(354);
+    pane.set_position(226);
+    page.pack_start(&pane, true, true, 0);
+    let legend = row();
+    legend.set_halign(gtk::Align::Center);
+    for ((_, ext), (r, g, b)) in TYPES.into_iter().zip(INKS) {
+        let item = row();
+        item.set_spacing(4);
+        let dot = DrawingArea::new();
+        dot.set_width_request(10);
+        dot.connect_draw(move |area, cr| {
+            cr.set_source_rgb(r, g, b);
+            cr.arc(
+                5.,
+                area.allocated_height() as f64 / 2.,
+                4.,
+                0.,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+            glib::Propagation::Proceed
+        });
+        item.add(&dot);
+        item.add(&label(&format!(".{ext}"), "kanso-caption ku-muted"));
+        legend.add(&item);
     }
+    page.add(&legend);
+    let state = Rc::new(Explorer {
+        data: Default::default(),
+        paths: Default::default(),
+        root: Cell::new(0),
+        selected: Cell::new(0),
+        tree: tree.downgrade(),
+        map: map.clone(),
+        path,
+        up: up.clone(),
+        bar,
+        stats,
+    });
+    let s = state.clone();
+    tree.selection().connect_changed(move |sel| {
+        if let Some((model, iter)) = sel.selected() {
+            let id = model.value(&iter, 3).get::<u32>().unwrap() as usize;
+            s.selected.set(id);
+            let data = s.data.borrow();
+            let item = &data[id];
+            let text = format!("{}  ·  {}", item.path, item.size());
+            s.path.set_text(&text);
+            s.path.set_tooltip_text(Some(&text));
+            s.map.queue_draw();
+        }
+    });
+    let s = state.clone();
+    tree.connect_row_activated(move |tree, path, _| {
+        let model = tree.model().unwrap();
+        let iter = model.iter(path).unwrap();
+        s.open(model.value(&iter, 3).get::<u32>().unwrap() as usize);
+    });
+    let weak = Rc::downgrade(&state);
+    up.connect_clicked(move |_| {
+        if let Some(s) = weak.upgrade() {
+            let parent = s.data.borrow()[s.root.get()].parent;
+            if let Some(id) = parent {
+                s.open(id);
+            }
+        }
+    });
+    let weak = Rc::downgrade(&state);
+    map.connect_draw(move |_, cr| {
+        if let Some(s) = weak.upgrade() {
+            s.draw(cr);
+        }
+        glib::Propagation::Proceed
+    });
+    let weak = Rc::downgrade(&state);
+    map.connect_query_tooltip(move |_, x, y, _, tip| {
+        let Some(s) = weak.upgrade() else {
+            return false;
+        };
+        let Some(id) = s.hit(x.into(), y.into()) else {
+            return false;
+        };
+        let data = s.data.borrow();
+        tip.set_text(Some(&format!("{} · {}", data[id].path, data[id].size())));
+        true
+    });
+    let weak = Rc::downgrade(&state);
+    map.connect_button_press_event(move |_, event| {
+        if event.button() == 1 {
+            if let Some(s) = weak.upgrade() {
+                let (x, y) = event.position();
+                if let Some(id) = s.hit(x, y) {
+                    s.select(id);
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    state.load(0, false);
+    let types = Rc::new(Cell::new(false));
+    let current = types.clone();
+    let s = state.clone();
+    drives.connect_changed(move |combo| {
+        if let Some(i) = combo.active() {
+            s.load(i as usize, current.get());
+        }
+    });
+    mode.connect_changed(move |i| {
+        types.set(i == 1);
+        state.load(drives.active().unwrap_or_default() as usize, types.get());
+    });
+    page
 }
 
 #[cfg(test)]
 pub fn verify(view: &gtk::ScrolledWindow) {
-    let list = crate::find::<gtk::ListBox>(view.upcast_ref())
-        .pop()
+    use crate::find;
+    let tree = find::<TreeView>(view.upcast_ref()).pop().unwrap();
+    let drives = find::<gtk::ComboBoxText>(view.upcast_ref()).pop().unwrap();
+    let selected = || {
+        let (model, iter) = tree.selection().selected().unwrap();
+        model.value(&iter, 4).get::<String>().unwrap()
+    };
+    assert_eq!(selected(), "/");
+    let child = TreePath::from_string("0:0");
+    tree.row_activated(&child, &tree.column(0).unwrap());
+    assert_eq!(selected(), "/home");
+    let up = find::<gtk::Button>(view.upcast_ref())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Parent folder"))
         .unwrap();
-    list.select_row(list.row_at_index(1).as_ref());
-    assert!(crate::find::<gtk::Label>(view.upcast_ref())
-        .iter()
-        .any(|l| l.text().contains("22.5% of used space")));
-    let modes = crate::find::<gtk::RadioButton>(view.upcast_ref());
-    modes[1].set_active(true);
-    assert_eq!(list.selected_row().unwrap().index(), 0);
-    assert!(crate::find::<gtk::Label>(view.upcast_ref())
-        .iter()
-        .any(|l| l.text().contains("30.0% of used space")));
+    up.emit_clicked();
+    assert_eq!(selected(), "/");
+    for (i, drive) in DRIVES.iter().enumerate() {
+        drives.set_active(Some(i as u32));
+        assert_eq!(selected(), drive.1);
+    }
+    find::<gtk::RadioButton>(view.upcast_ref())[1].set_active(true);
+    assert_eq!(
+        tree.model()
+            .unwrap()
+            .iter_n_children(tree.model().unwrap().iter_first().as_ref()),
+        5
+    );
 }

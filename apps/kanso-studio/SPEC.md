@@ -548,9 +548,11 @@ Wayfire-blurred `GtkMenu` with a cascading `Open With` submenu.
 
 ## Storage experiment
 
-Open `kanso-studio --page storage` in both themes. The sample drive uses
-320 of 512 GB. Select a tile or use the list's arrow keys. Check that the
-highlight, size and share of used space agree. Switch between Folders and
-File types. Both group the same 320 GB and start with the largest item.
-Small tiles may omit text, but the list always provides names and sizes.
-No filesystem scan, permission request or cleanup action runs.
+Open `kanso-studio --page storage` in both themes. Switch among System SSD,
+Media HDD and USB drive. Verify capacity and free space update and selection
+returns to the drive root. Folders and File types group the same sample files.
+Expand a branch with its arrow. Double-click a folder to zoom and use Parent
+folder to return. Shares refer to the current subtree. Drag the horizontal
+divider to resize the tree and map. Each rectangle represents a file. Hover
+for its path and size, then click to reveal the row. Selecting a folder
+highlights its descendants. No filesystem scan or cleanup action runs.

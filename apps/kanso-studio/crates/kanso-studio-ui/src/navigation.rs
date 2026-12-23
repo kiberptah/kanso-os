@@ -162,7 +162,14 @@ fn command(event: &EventKey, direction: gtk::TextDirection) -> Option<Command> {
 
 fn uses_arrows(w: &Widget, cmd: Command) -> bool {
     w.is::<gtk::Scale>()
-        || (w.is::<gtk::Paned>() && matches!(cmd, In | Out))
+        || w.is::<gtk::TreeView>()
+        || w.downcast_ref::<gtk::Paned>().is_some_and(|pane| {
+            if pane.orientation() == gtk::Orientation::Vertical {
+                matches!(cmd, Up | Down)
+            } else {
+                matches!(cmd, In | Out)
+            }
+        })
         || w.is::<gtk::SpinButton>()
         || w.style_context().has_class("date-day")
         || w.is::<gtk::TextView>()

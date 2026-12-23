@@ -1110,3 +1110,19 @@ switch.ku-switch.sw-pilot:checked:dir(rtl) { background-position: 81.25% center;
 switch.ku-switch.sw-rail:checked:dir(rtl) {
     background-position: 91.67% center, 83.33% center, 63.89% center;
 }
+
+treeview.storage-tree { color: @kanso_fg; background: transparent; }
+treeview.storage-tree:selected { color: @kanso_fg; background: @kanso_active; }
+window.keyboard-focus treeview.storage-tree:focus,
+treeview.storage-tree.ku-key-target:focus { outline: 2px solid @kanso_focus_ring; outline-offset: -2px; }
+paned.storage-split > separator {
+    min-height: 13px;
+    background: linear-gradient(@kanso_border_hi, @kanso_border_hi) center / 36px 3px no-repeat,
+        linear-gradient(@kanso_border, @kanso_border) center / 100% 1px no-repeat;
+}
+paned.storage-split > separator:hover, paned.storage-split > separator:active,
+paned.storage-split.ku-key-target:focus > separator,
+window.keyboard-focus paned.storage-split:focus > separator {
+    background: linear-gradient(@kanso_accent, @kanso_accent) center / 36px 3px no-repeat,
+        linear-gradient(@kanso_accent_edge, @kanso_accent_edge) center / 100% 1px no-repeat;
+}
