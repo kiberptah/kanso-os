@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packaging, patch, and styling assertions for Thunar's inline left-column menu."""
+"""Packaging, patch, and styling assertions for Thunar's inline left-column drill-down menu."""
 
 from __future__ import annotations
 
@@ -28,19 +28,20 @@ class TestThunarSidepaneMenu(unittest.TestCase):
             pkgbuild.index('patch -Np1 -i "${srcdir}/sidepane-menu.patch"'),
         )
 
-    def test_patch_uses_inline_revealer_and_vertical_menubar(self) -> None:
+    def test_patch_uses_inline_revealer_and_smooth_drilldown(self) -> None:
         patch_text = SIDEPANE_MENU_PATCH.read_text(encoding="utf-8")
         for snippet in (
             "GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN",
-            "GTK_PACK_DIRECTION_TTB",
             "kanso-sidepane-menu",
             "kanso-sidepane-menu-item",
+            "kanso-sidepane-menu-header",
+            "kanso-sidepane-menu-subitem",
+            "kanso-sidepane-menu-gliding",
             "kanso-sidepane-menu-icon",
             "kanso-sidepane-menu-arrow",
-            "kanso-hovered",
-            "kanso-submenu-open",
-            "enter-notify-event",
-            "leave-notify-event",
+            "kanso-sidepane-menu-back-arrow",
+            "kanso-sidepane-toggle",
+            "kanso-sidepane-radio",
             "folder-documents-symbolic",
             "document-edit-symbolic",
             "view-reveal-symbolic",
@@ -48,7 +49,9 @@ class TestThunarSidepaneMenu(unittest.TestCase):
             "user-bookmarks-symbolic",
             "help-about-symbolic",
             "thunar_window_sidepane_menu_set_open",
-            "thunar_window_sidepane_menu_track_submenu",
+            "thunar_window_sidepane_menu_transition",
+            "thunar_window_sidepane_menu_anim_tick_cb",
+            "thunar_window_sidepane_menu_go_back",
             "GDK_KEY_Escape",
             "gtk_box_reorder_child",
         ):
@@ -57,13 +60,18 @@ class TestThunarSidepaneMenu(unittest.TestCase):
     def test_gtk3_css_styles_inline_sidepane_menu_with_kanso_tokens(self) -> None:
         css = GTK3_CSS.read_text(encoding="utf-8")
         for snippet in (
-            ".thunar menubar.kanso-sidepane-menu",
+            ".thunar .kanso-sidepane-menu",
             "background-color: @kanso_bg_recessed;",
-            ".thunar menubar.kanso-sidepane-menu > menuitem.kanso-sidepane-menu-item",
-            ".kanso-hovered",
-            ".kanso-submenu-open",
+            "button.kanso-sidepane-menu-item",
+            "button.kanso-sidepane-menu-header",
+            "button.kanso-sidepane-menu-subitem",
+            ".kanso-sidepane-menu-gliding",
+            ".kanso-sidepane-toggle",
+            ".kanso-sidepane-toggle-knob",
+            ".kanso-sidepane-radio",
             "image.kanso-sidepane-menu-icon",
             "image.kanso-sidepane-menu-arrow",
+            "image.kanso-sidepane-menu-back-arrow",
         ):
             self.assertIn(snippet, css)
 

@@ -243,28 +243,37 @@ sensitivity, and accepting a filtered application.
 
 Clicking Thunar's toolbar **Menu** toggle button opens **File**, **Edit**,
 **View**, **Go**, **Bookmarks**, and **Help** inline at the top of the left
-column directly above **Places** (or the Tree pane) rather than as a floating
-context menu. Wrap the vertical `GtkMenuBar` (`GTK_PACK_DIRECTION_TTB`) in a
-`GtkRevealer` (`SLIDE_DOWN`, 180 ms ease-out, snapping immediately when GTK
-animations are disabled) inside a recessed Kanso well (`@kanso_bg_recessed`,
-10 px radius, matching the breadcrumb pathbar and pane tab track) so the left
-column extends smoothly downward without shifting the pane divider
-horizontally. Give each row a leading 16 px symbolic category icon, mnemonic
-label, trailing `pan-end-symbolic` chevron, immediate pointer-hover highlight
-before clicking (`.kanso-hovered`), and a top-lit satin active pill while its
-submenu is open (`.kanso-submenu-open`). Keep the toolbar button checked while
-open, show each category's submenu to the right of the left column without
-obscuring **Places**, and collapse the drawer automatically when a submenu
-command is activated, when the toolbar **Menu** button is clicked again, when
-`Escape` is pressed with no inner prompt or submenu open, or when the horizontal
-menubar is enabled. If the side pane is hidden (`F9`), show the left column
-temporarily without revealing the embedded image preview and hide it again once
-the menu collapses, preserving `last-separator-position`.
+column directly above **Places** (or the Tree pane) with zero floating popup
+menus. Wrap the inline menu well (`@kanso_bg_recessed`, 10 px radius, matching
+the breadcrumb pathbar and pane tab track) in a `GtkRevealer` (`SLIDE_DOWN`,
+180 ms ease-out, snapping immediately when GTK animations are disabled) so the
+left column extends smoothly downward without shifting the pane divider
+horizontally. Give each root row a leading 16 px symbolic category icon, label,
+trailing `pan-end-symbolic` chevron, and immediate native button hover
+highlight without requiring a click first.
+
+Clicking any category or nested submenu row drills down inline inside the well
+using a 220 ms VSync (`GdkFrameClock`, cubic ease-out) transition: the selected
+row's title glides smoothly from its exact vertical position up to the top
+header (`y = 0`) while fading in a leading `pan-start-symbolic` back arrow,
+fading out sibling rows and the trailing chevron, smoothly interpolating the
+well height (clamped to a 260 px scroll viewport so **Places** remains visible
+below), and revealing the submenu items underneath. Clicking the back header or
+pressing `Escape` reverses the glide smoothly back to the exact parent row
+position. Toggle items render with Kanso mini pill switches and update live in
+place without collapsing the drawer; radio items render with leading dots and
+update in place; regular commands execute, auto-collapse the drawer, and reset
+to the root level for the next open. Keep the toolbar button checked while
+open, collapse automatically when the horizontal menubar is enabled (`Ctrl+M`),
+and when the side pane is hidden (`F9`) show the left column temporarily
+without revealing the embedded image preview and hide it again once collapsed,
+preserving `last-separator-position`.
 
 Run `scripts/tests/test-thunar-sidepane-menu.py [path-to-thunar]` in an
-isolated session to verify smooth vertical reveal above **Places**, submenu
-placement, command activation and auto-collapse, two-step `Escape`, hidden
-sidepane handling, `Ctrl+M` menubar interaction, and reduced motion.
+isolated session to verify smooth vertical reveal above **Places**, inline
+drill-down and nested submenu navigation, live toggles in place, command
+activation and auto-collapse, multi-step `Escape`, hidden sidepane handling,
+`Ctrl+M` menubar interaction, and reduced motion.
 
 ## File operations
 

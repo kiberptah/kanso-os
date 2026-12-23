@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Thunar's inline left-column menu above Places under private Wayfire."""
+"""Exercise Thunar's inline left-column drill-down menu above Places under private Wayfire."""
 
 from gi.repository import GLib
 import os
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOP_MENUS = ("File", "Edit", "View", "Go", "Bookmarks", "Help")
 
 
-def find_showing(root, atspi, name, role=None):
+def find_showing(root, atspi, name, role=None, min_y=None):
     if root is None:
         return None
     try:
@@ -22,7 +22,11 @@ def find_showing(root, atspi, name, role=None):
         node_name = root.get_name()
         if (role is None or node_role == role) and node_name == name:
             if root.get_state_set().contains(atspi.StateType.SHOWING):
-                return root
+                if min_y is None:
+                    return root
+                rect = root.get_extents(atspi.CoordType.WINDOW)
+                if rect.y >= min_y:
+                    return root
         count = root.get_child_count()
     except GLib.Error:
         return None
@@ -31,7 +35,7 @@ def find_showing(root, atspi, name, role=None):
             child = root.get_child_at_index(idx)
         except GLib.Error:
             continue
-        match = find_showing(child, atspi, name, role)
+        match = find_showing(child, atspi, name, role, min_y=min_y)
         if match is not None:
             return match
     return None
@@ -91,14 +95,17 @@ def main():
         time.sleep(0.25)
         places_closed = bounds(places)
         assert not menu_btn.get_state_set().contains(atspi.StateType.CHECKED), "Menu button should start unchecked"
-        assert find_showing(win, atspi, "File", atspi.Role.MENU) is None, "Inline menu should start collapsed"
+        assert find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None, "Inline menu should start collapsed"
 
         # 1. Open inline left-column menu via toolbar toggle button.
         left_click(win, menu_btn)
         wait("Menu toggle checked", lambda: menu_btn.get_state_set().contains(atspi.StateType.CHECKED))
         items = {}
         for label in TOP_MENUS:
-            items[label] = wait(f"{label} menu item", lambda name=label: find_showing(win, atspi, name, atspi.Role.MENU))
+            items[label] = wait(
+                f"{label} root row",
+                lambda name=label: find_showing(win, atspi, name, atspi.Role.PUSH_BUTTON),
+            )
 
         # Wait for the 180 ms slide-down reveal to settle.
         time.sleep(0.35)
@@ -116,75 +123,127 @@ def main():
             assert rect.y + rect.height <= places_open.y, f"{label} must sit above Places ({rect.y + rect.height} <= {places_open.y})"
             prev_bottom = rect.y + rect.height
 
-        # 2. Click View to open its submenu beside the left column, then cancel with Escape twice.
+        # 2. Click View to drill down smoothly inline (with View gliding to top header).
         left_click(win, items["View"])
-        show_hidden = wait(
-            "Show Hidden Files",
-            lambda: find_showing(win, atspi, "Show Hidden Files", atspi.Role.CHECK_MENU_ITEM),
+        back_view = wait(
+            "Back from View header",
+            lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON),
         )
-        assert show_hidden is not None
+        show_hidden = wait(
+            "Show Hidden Files row",
+            lambda: find_showing(win, atspi, "Show Hidden Files", atspi.Role.PUSH_BUTTON),
+        )
+        time.sleep(0.35)
+        places_sub = bounds(places)
+        assert bounds(back_view).y < bounds(show_hidden).y < places_sub.y, (
+            "Drilled-down View header and items must sit inline above Places"
+        )
+        assert find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None, (
+            "Root items should be replaced by the View subpage"
+        )
 
-        # First Escape closes only the submenu; inline left-column menu stays open.
+        # 3. Activate Show Hidden Files toggle -> updates live in place WITHOUT collapsing drawer!
+        left_click(win, show_hidden)
+        wait("Hidden file appears", lambda: find_showing(win, atspi, ".hidden-file") is not None)
+        time.sleep(0.15)
+        assert menu_btn.get_state_set().contains(atspi.StateType.CHECKED), "Toggle item should keep inline menu open"
+        wait(
+            "Still on View subpage after toggle",
+            lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON) is not None,
+        )
+
+        # 4. Drill into nested submenu (View -> Side Pane), then step back via Escape level by level.
+        side_pane_row = wait(
+            "Side Pane submenu row",
+            lambda: find_showing(win, atspi, "Side Pane", atspi.Role.PUSH_BUTTON),
+        )
+        left_click(win, side_pane_row)
+        wait(
+            "Back from Side Pane header",
+            lambda: find_showing(win, atspi, "Back from Side Pane", atspi.Role.PUSH_BUTTON),
+        )
+        wait(
+            "Shortcuts toggle inside Side Pane",
+            lambda: find_showing(win, atspi, "Shortcuts", atspi.Role.PUSH_BUTTON),
+        )
+        time.sleep(0.35)
+
+        # First Escape returns from Side Pane -> View.
         press("KEY_ESC")
         wait(
-            "View submenu closed",
-            lambda: find_showing(win, atspi, "Show Hidden Files", atspi.Role.CHECK_MENU_ITEM) is None,
+            "Returned to View subpage",
+            lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON),
         )
-        assert menu_btn.get_state_set().contains(atspi.StateType.CHECKED), "First Escape should keep inline menu open"
-        assert find_showing(win, atspi, "View", atspi.Role.MENU) is not None
+        time.sleep(0.3)
 
-        # Second Escape collapses the inline menu smoothly back above Places.
+        # Second Escape returns from View -> Root categories.
         press("KEY_ESC")
-        wait("Menu button unchecked on second Escape", lambda: not menu_btn.get_state_set().contains(atspi.StateType.CHECKED))
-        wait("Inline menu collapsed", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is None)
+        wait(
+            "Returned to root categories",
+            lambda: find_showing(win, atspi, "View", atspi.Role.PUSH_BUTTON),
+        )
+        assert menu_btn.get_state_set().contains(atspi.StateType.CHECKED), "Returning to root should keep inline menu open"
+        time.sleep(0.3)
+
+        # Third Escape collapses the inline menu smoothly back above Places.
+        press("KEY_ESC")
+        wait("Menu button unchecked on root Escape", lambda: not menu_btn.get_state_set().contains(atspi.StateType.CHECKED))
+        wait("Inline menu collapsed", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None)
         time.sleep(0.25)
         places_after_esc = bounds(places)
         assert abs(places_after_esc.y - places_closed.y) <= 2, (
             f"Places did not return to top after Escape: expected {places_closed.y}, got {places_after_esc.y}"
         )
 
-        # 3. Reopen, open View submenu, activate Show Hidden Files -> command runs AND menu auto-collapses.
+        # 5. Reopen, drill into View, click header back button, then drill into View -> Reload (normal command auto-collapses).
         left_click(win, menu_btn)
-        view_item = wait("View showing again", lambda: find_showing(win, atspi, "View", atspi.Role.MENU))
+        view_item = wait("View showing again", lambda: find_showing(win, atspi, "View", atspi.Role.PUSH_BUTTON))
         time.sleep(0.3)
         left_click(win, view_item)
-        show_hidden = wait(
-            "Show Hidden Files again",
-            lambda: find_showing(win, atspi, "Show Hidden Files", atspi.Role.CHECK_MENU_ITEM),
+        back_view = wait("Back from View again", lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON))
+        time.sleep(0.3)
+        left_click(win, back_view)
+        view_item = wait("Returned to root via Back header", lambda: find_showing(win, atspi, "View", atspi.Role.PUSH_BUTTON))
+        time.sleep(0.3)
+        left_click(win, view_item)
+        back_view = wait("Back from View for command", lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON))
+        time.sleep(0.3)
+        reload_row = wait(
+            "Reload command row",
+            lambda: find_showing(win, atspi, "Reload", atspi.Role.PUSH_BUTTON, min_y=bounds(back_view).y + 10),
         )
-        assert atspi.Action.do_action(show_hidden, 0)
-        wait("Hidden file appears", lambda: find_showing(win, atspi, ".hidden-file") is not None)
+        left_click(win, reload_row)
         wait("Menu auto-collapsed after command", lambda: not menu_btn.get_state_set().contains(atspi.StateType.CHECKED))
-        wait("File item hidden after command", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is None)
+        wait("Subpage hidden after command", lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON) is None)
         time.sleep(0.25)
         assert abs(bounds(places).y - places_closed.y) <= 2
 
-        # 4. Clicking Menu button toggles open and closed directly.
+        # 6. Next open resets cleanly to root level; Menu toggle closes directly.
         left_click(win, menu_btn)
-        wait("File showing on toggle open", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is not None)
+        wait("File showing on next open (reset to root)", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is not None)
         time.sleep(0.25)
         left_click(win, menu_btn)
         wait("Menu unchecked on toggle close", lambda: not menu_btn.get_state_set().contains(atspi.StateType.CHECKED))
-        wait("File hidden on toggle close", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is None)
+        wait("File hidden on toggle close", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None)
 
-        # 5. Hidden sidepane (F9): Menu still opens cleanly in temporary left column and closes cleanly.
+        # 7. Hidden sidepane (F9): Menu still opens cleanly in temporary left column and closes cleanly.
         press("KEY_F9")
         wait("Places hidden by F9", lambda: find_showing(win, atspi, "Places") is None)
         left_click(win, menu_btn)
-        file_temp = wait("File shown while sidepane hidden", lambda: find_showing(win, atspi, "File", atspi.Role.MENU))
+        file_temp = wait("File shown while sidepane hidden", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON))
         time.sleep(0.3)
         assert bounds(file_temp).width >= 100
         assert find_showing(win, atspi, "Places") is None, "Places should remain hidden when F9 hid the sidepane"
         press("KEY_ESC")
-        wait("Temporary menu closed by Escape", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is None)
+        wait("Temporary menu closed by Escape", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None)
         press("KEY_F9")
         places_restored = wait("Places restored by F9", lambda: find_showing(win, atspi, "Places"))
         time.sleep(0.2)
         assert abs(bounds(places_restored).y - places_closed.y) <= 2
 
-        # 6. Enabling horizontal Menubar (Ctrl+M) automatically closes the inline sidepane menu.
+        # 8. Enabling horizontal Menubar (Ctrl+M) automatically closes the inline sidepane menu.
         left_click(win, menu_btn)
-        wait("Menu open before Ctrl+M", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is not None)
+        wait("Menu open before Ctrl+M", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is not None)
         time.sleep(0.25)
         press("KEY_LEFTCTRL", "KEY_M")
         wait("Menu toggle hidden when menubar shown", lambda: find_showing(win, atspi, "Menu", atspi.Role.TOGGLE_BUTTON) is None)
@@ -192,9 +251,9 @@ def main():
         press("KEY_LEFTCTRL", "KEY_M")
         menu_btn = wait("Menu toggle restored", lambda: find_showing(win, atspi, "Menu", atspi.Role.TOGGLE_BUTTON))
         assert not menu_btn.get_state_set().contains(atspi.StateType.CHECKED)
-        assert find_showing(win, atspi, "File", atspi.Role.MENU) is None
+        assert find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None
 
-        # 7. Verify reduced-motion (gtk-enable-animations=0) opens and closes cleanly.
+        # 9. Verify reduced-motion (gtk-enable-animations=0) opens, drills down, and closes cleanly.
         subprocess.run(
             ["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false"],
             check=False,
@@ -220,13 +279,17 @@ def main():
         time.sleep(0.2)
         places_rm_closed = bounds(places)
         left_click(win, menu_btn)
-        wait("File showing (reduced motion)", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is not None)
+        view_rm = wait("View showing (reduced motion)", lambda: find_showing(win, atspi, "View", atspi.Role.PUSH_BUTTON))
         wait("Places shifted (reduced motion)", lambda: bounds(places).y > places_rm_closed.y + 120)
+        left_click(win, view_rm)
+        wait("Back from View (reduced motion)", lambda: find_showing(win, atspi, "Back from View", atspi.Role.PUSH_BUTTON))
         press("KEY_ESC")
-        wait("File hidden (reduced motion)", lambda: find_showing(win, atspi, "File", atspi.Role.MENU) is None)
+        wait("Root restored (reduced motion)", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is not None)
+        press("KEY_ESC")
+        wait("File hidden (reduced motion)", lambda: find_showing(win, atspi, "File", atspi.Role.PUSH_BUTTON) is None)
         wait("Places restored (reduced motion)", lambda: abs(bounds(places).y - places_rm_closed.y) <= 2)
 
-        print("PASS: Thunar inline left-column menu verified under private Wayfire.")
+        print("PASS: Thunar inline left-column drill-down menu verified under private Wayfire.")
     finally:
         process.terminate()
         try:

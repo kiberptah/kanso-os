@@ -1,0 +1,1 @@
+Upgrade Thunar's inline left-column menu into a zero-popup drill-down drawer where clicking any category or nested submenu glides its title smoothly to the top header via a 220 ms VSync animation, renders toggle items as live Kanso pill switches and radio items with leading dots, and supports smooth back navigation via header click or `Escape`.
