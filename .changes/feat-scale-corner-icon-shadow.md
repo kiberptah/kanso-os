@@ -1,0 +1,1 @@
+- Strengthened the unhovered top-left app-icon corner shadow in Wayfire's `Super+Tab` (`scale`) overview with a prominent radial corner shadow and stronger icon drop shadow strictly clipped to each window's rounded bounds so it never spills outside the window.

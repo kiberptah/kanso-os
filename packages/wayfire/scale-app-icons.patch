@@ -1929,10 +1929,61 @@ diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-o
 index 091d1838..102a2484 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
-@@ -27,6 +27,24 @@ namespace
+@@ -27,6 +27,75 @@ namespace
  constexpr int HEADER_SHADOW_DEPTH = 6;
  constexpr int RING_PAD            = 6;
  
++struct badge_shadow_layout_t
++{
++    int draw_w = 0;
++    int draw_h = 0;
++    double shadow_cx = 0.0;
++    double shadow_cy = 0.0;
++    double shadow_rx = 0.0;
++    double shadow_ry = 0.0;
++    double r_tl = 0.0;
++    double r_tr = 0.0;
++    double r_br = 0.0;
++    double r_bl = 0.0;
++    int clip_mask = 0;
++};
++
++badge_shadow_layout_t compute_badge_shadow_layout(
++    const wf::scale_ext::icon_badge_metrics_t& metrics,
++    int bbox_w, int bbox_h, double corner_r)
++{
++    badge_shadow_layout_t s;
++    if (!metrics.valid)
++    {
++        return s;
++    }
++
++    s.shadow_cx = metrics.icon_x + metrics.icon_size * 0.35;
++    s.shadow_cy = metrics.icon_y + metrics.icon_size * 0.35;
++    s.shadow_rx = std::max(static_cast<double>(metrics.badge_w) * 1.65,
++        metrics.icon_size * 3.1);
++    s.shadow_ry = std::max(static_cast<double>(metrics.badge_h) * 1.65,
++        metrics.icon_size * 2.8);
++
++    const int desired_w = std::max(metrics.badge_w,
++        static_cast<int>(std::ceil(s.shadow_cx + s.shadow_rx)) + 2);
++    const int desired_h = std::max(metrics.badge_h,
++        static_cast<int>(std::ceil(s.shadow_cy + s.shadow_ry)) + 2);
++
++    s.draw_w = std::min(bbox_w, desired_w);
++    s.draw_h = std::min(bbox_h, desired_h);
++
++    const double win_r = std::clamp(corner_r, 0.0, std::min(bbox_w, bbox_h) * 0.5);
++    const bool touches_right  = s.draw_w >= bbox_w;
++    const bool touches_bottom = s.draw_h >= bbox_h;
++    s.r_tl = win_r;
++    s.r_tr = touches_right ? win_r : 0.0;
++    s.r_bl = touches_bottom ? win_r : 0.0;
++    s.r_br = (touches_right && touches_bottom) ? win_r : 0.0;
++    s.clip_mask = (touches_right ? 1 : 0) | (touches_bottom ? 2 : 0);
++    return s;
++}
++
 +// Blur the icon silhouette in two passes, in logical pixels. The triangular
 +// weights sum to 36 on each axis. Only runs when the cached texture changes.
 +cairo_pattern_t *blur_icon_alpha(cairo_t *cr, cairo_pattern_t *source, bool horizontal)
@@ -2026,7 +2077,7 @@ index 091d1838..102a2484 100644
      std::string cached_font;
      int cached_font_size = 0;
      int cached_header_w = 0;
-@@ -233,6 +293,15 @@ class title_overlay_node_t : public node_t
+@@ -233,6 +340,18 @@ class title_overlay_node_t : public node_t
      wf::color_t cached_bevel_color{0, 0, 0, 0};
      int cached_btn_w = 0;
  
@@ -2035,6 +2086,9 @@ index 091d1838..102a2484 100644
 +    int cached_badge_w = 0;
 +    int cached_badge_h = 0;
 +    int cached_badge_icon_sz = 0;
++    int cached_badge_clip_mask = 0;
++    double cached_badge_icon_x = 0.0;
++    double cached_badge_icon_y = 0.0;
 +    double cached_badge_radius = 0.0;
 +    float cached_badge_scale = 0.0f;
 +    wf::color_t cached_badge_text_color{0, 0, 0, 0};
@@ -2096,7 +2150,7 @@ index 091d1838..102a2484 100644
          view_weak.reset();
  
          if (old_bbox.width > 0 && old_bbox.height > 0)
-@@ -435,8 +523,77 @@ class title_overlay_node_t : public node_t
+@@ -435,8 +573,103 @@ class title_overlay_node_t : public node_t
          cairo_surface_destroy(surface);
      }
  
@@ -2110,6 +2164,8 @@ index 091d1838..102a2484 100644
 +        const int header_h  = compute_header_height(bbox_h, font_size);
 +        const auto metrics  = wf::scale_ext::compute_icon_badge_metrics(
 +            bbox_w, bbox_h, header_h, corner_r);
++        const auto shadow_layout = compute_badge_shadow_layout(
++            metrics, bbox_w, bbox_h, corner_r);
 +        if (!metrics.valid)
 +        {
 +            return false;
@@ -2121,9 +2177,12 @@ index 091d1838..102a2484 100644
 +        if (badge_texture.get_texture() &&
 +            cached_badge_app_id == app_id &&
 +            cached_badge_icon_gen == icon_gen &&
-+            cached_badge_w == metrics.badge_w &&
-+            cached_badge_h == metrics.badge_h &&
++            cached_badge_w == shadow_layout.draw_w &&
++            cached_badge_h == shadow_layout.draw_h &&
 +            cached_badge_icon_sz == metrics.icon_size &&
++            cached_badge_clip_mask == shadow_layout.clip_mask &&
++            std::fabs(cached_badge_icon_x - metrics.icon_x) < 1e-3 &&
++            std::fabs(cached_badge_icon_y - metrics.icon_y) < 1e-3 &&
 +            std::fabs(cached_badge_radius - corner_r) < 1e-3 &&
 +            std::fabs(cached_badge_scale - output_scale) < 1e-3f &&
 +            colors_equal(cached_badge_text_color, tc))
@@ -2133,28 +2192,49 @@ index 091d1838..102a2484 100644
 +
 +        cached_badge_app_id     = app_id;
 +        cached_badge_icon_gen   = icon_gen;
-+        cached_badge_w          = metrics.badge_w;
-+        cached_badge_h          = metrics.badge_h;
++        cached_badge_w          = shadow_layout.draw_w;
++        cached_badge_h          = shadow_layout.draw_h;
 +        cached_badge_icon_sz    = metrics.icon_size;
++        cached_badge_clip_mask  = shadow_layout.clip_mask;
++        cached_badge_icon_x     = metrics.icon_x;
++        cached_badge_icon_y     = metrics.icon_y;
 +        cached_badge_radius     = corner_r;
 +        cached_badge_scale      = output_scale;
 +        cached_badge_text_color = tc;
 +
-+        const int surf_w = std::ceil(metrics.badge_w * output_scale);
-+        const int surf_h = std::ceil(metrics.badge_h * output_scale);
++        const int surf_w = std::ceil(shadow_layout.draw_w * output_scale);
++        const int surf_h = std::ceil(shadow_layout.draw_h * output_scale);
 +        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
 +        cairo_t *cr = cairo_create(surface);
 +        cairo_scale(cr, output_scale, output_scale);
-+        cairo_rounded_rect_corners(cr, 0, 0, metrics.badge_w, metrics.badge_h,
-+            metrics.r_tl, 0, 0, 0);
++        cairo_rounded_rect_corners(cr, 0, 0, shadow_layout.draw_w, shadow_layout.draw_h,
++            shadow_layout.r_tl, shadow_layout.r_tr, shadow_layout.r_br, shadow_layout.r_bl);
 +        cairo_clip(cr);
++
++        // Full, noticeable top-left corner shadow strictly clipped to the window silhouette.
++        cairo_save(cr);
++        cairo_translate(cr, shadow_layout.shadow_cx, shadow_layout.shadow_cy);
++        cairo_scale(cr, shadow_layout.shadow_rx, shadow_layout.shadow_ry);
++        cairo_pattern_t *corner_shadow = cairo_pattern_create_radial(
++            0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 0.00, 0.0, 0.0, 0.0, 0.88);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 0.28, 0.0, 0.0, 0.0, 0.80);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 0.52, 0.0, 0.0, 0.0, 0.54);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 0.74, 0.0, 0.0, 0.0, 0.24);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 0.90, 0.0, 0.0, 0.0, 0.05);
++        cairo_pattern_add_color_stop_rgba(corner_shadow, 1.00, 0.0, 0.0, 0.0, 0.00);
++        cairo_set_source(cr, corner_shadow);
++        cairo_paint(cr);
++        cairo_pattern_destroy(corner_shadow);
++        cairo_restore(cr);
++
 +        cairo_push_group(cr);
 +        parent.app_icons.draw_app_icon(cr, app_id,
 +            metrics.icon_x, metrics.icon_y, metrics.icon_size, output_scale, tc);
 +        auto icon = cairo_pop_group(cr);
 +        auto horizontal = blur_icon_alpha(cr, icon, true);
 +        auto shadow = blur_icon_alpha(cr, horizontal, false);
-+        cairo_set_source_rgba(cr, 0, 0, 0, 0.65);
++        cairo_set_source_rgba(cr, 0, 0, 0, 0.80);
 +        cairo_mask(cr, shadow);
 +        cairo_set_source(cr, icon);
 +        cairo_paint(cr);
@@ -2638,7 +2718,7 @@ new file mode 100644
 index 00000000..82ea325b
 --- /dev/null
 +++ b/test/plugins/scale/scale-app-icon-test.cpp
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,651 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -3182,20 +3262,34 @@ index 00000000..82ea325b
 +    CHECK(red_tl_unhovered >= 120);
 +    CHECK(green_tl_unhovered >= 120);
 +
-+    // The old clipped title bar covered this entire region. Keep the outer
-+    // edge clear and check for a soft shadow just beneath the red silhouette.
++    // Verify a strong, noticeable top-left corner shadow under and around the icon
++    // that fades smoothly to untouched window content and never spills outside the window.
 +    const auto is_content = [] (uint8_t r, uint8_t g, uint8_t b)
 +    {
 +        return r >= 198 && g >= 198 && b >= 198;
 +    };
-+    const auto is_shadow = [] (uint8_t r, uint8_t g, uint8_t b)
++    const auto is_strong_shadow = [] (uint8_t r, uint8_t g, uint8_t b)
 +    {
-+        return r > 100 && r < 190 && r == g && g == b;
++        return r < 110 && std::abs((int)r - (int)g) <= 2 && std::abs((int)g - (int)b) <= 2;
++    };
++    const auto is_backdrop = [] (uint8_t r, uint8_t g, uint8_t b)
++    {
++        return r >= 10 && r <= 16 && g >= 10 && g <= 16 && b >= 15 && b <= 21;
 +    };
 +    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
-+        (int)bbox_a.x + 39, (int)bbox_a.y + 10, 5, 18, is_content) == 90);
++        (int)bbox_a.x + 16, (int)bbox_a.y + 30, 12, 5, is_strong_shadow) >= 40);
 +    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
-+        (int)bbox_a.x + 16, (int)bbox_a.y + 30, 12, 5, is_shadow) >= 12);
++        (int)bbox_a.x + 39, (int)bbox_a.y + 10, 5, 18, is_strong_shadow) >= 60);
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x + 110, (int)bbox_a.y + 10, 10, 18, is_content) == 180);
++    // Outside the top-left rounded corner (corner_radius = 20) must remain unshadowed,
++    // and outside the left/top window edges must remain pure backdrop (zero spill).
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x, (int)bbox_a.y, 4, 4, is_content) == 16);
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x - 4, (int)bbox_a.y + 10, 3, 12, is_backdrop) == 36);
++    CHECK(count_matching_pixels(unhovered_px, out_w, out_h,
++        (int)bbox_a.x + 10, (int)bbox_a.y - 4, 12, 3, is_backdrop) == 36);
 +
 +    // Top-right of unhovered windows must remain unpainted window content (not full header bar)
 +    const int dark_tr_unhovered = count_matching_pixels(unhovered_px, out_w, out_h,
