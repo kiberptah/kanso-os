@@ -19,8 +19,10 @@ new file mode 100644
 index 00000000..e0553160
 --- /dev/null
 +++ b/src/core/seat/primary-selection-policy.hpp
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,73 @@
 +#pragma once
++
++#include <cstring>
 +
 +namespace wf
 +{
@@ -38,6 +40,24 @@ index 00000000..e0553160
 +    bool workarounds_disable_primary_selection) noexcept
 +{
 +    return input_primary_selection && !workarounds_disable_primary_selection;
++}
++
++inline bool is_primary_selection_global(const char *interface_name) noexcept
++{
++    if (!interface_name)
++    {
++        return false;
++    }
++
++    return std::strcmp(interface_name, "zwp_primary_selection_device_manager_v1") == 0 ||
++           std::strcmp(interface_name, "gtk_primary_selection_device_manager") == 0;
++}
++
++inline bool should_advertise_global(
++    bool primary_selection_enabled,
++    const char *interface_name) noexcept
++{
++    return primary_selection_enabled || !is_primary_selection_global(interface_name);
 +}
 +
 +inline request_action_t decide_request_action(
@@ -77,15 +97,16 @@ diff --git a/src/core/seat/seat-impl.hpp b/src/core/seat/seat-impl.hpp
 index c10217d8..6ea14ae4 100644
 --- a/src/core/seat/seat-impl.hpp
 +++ b/src/core/seat/seat-impl.hpp
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  #pragma once
  
  #include <wayfire/config/section.hpp>
++#include <wayfire/core.hpp>
 +#include <wayfire/option-wrapper.hpp>
  #include <wayfire/signal-definitions.hpp>
  #include <wayfire/nonstd/wlroots-full.hpp>
  #include <wayfire/seat.hpp>
-@@ -123,7 +124,11 @@ struct seat_t::impl
+@@ -123,7 +125,12 @@ struct seat_t::impl
  
      wf::wl_listener_wrapper request_start_drag, start_drag, end_drag,
          drag_focus, drag_motion,
@@ -95,6 +116,7 @@ index c10217d8..6ea14ae4 100644
 +    wf::wl_idle_call idle_clear_primary_selection;
 +    wf::option_wrapper_t<bool> primary_selection_opt{"input/primary_selection"};
 +    wf::option_wrapper_t<bool> disable_primary_selection_opt{"workarounds/disable_primary_selection"};
++    std::unique_ptr<wf::wayland_global_filter_t> primary_selection_global_filter;
      wf::wl_timer<true> drag_cursor_timer;
  
      wf::signal::connection_t<wf::input_device_added_signal> on_new_device;
@@ -110,7 +132,7 @@ index 2e679921..d7e504f5 100644
  #include "wayfire/util.hpp"
  #include "wayfire/view.hpp"
  
-@@ -371,10 +372,68 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
+@@ -371,10 +372,81 @@ wf::seat_t::seat_t(wl_display *display, std::string name) : seat(wlr_seat_create
      priv->request_set_primary_selection.set_callback([&] (void *data)
      {
          auto ev = static_cast<wlr_seat_request_set_primary_selection_event*>(data);
@@ -177,6 +199,19 @@ index 2e679921..d7e504f5 100644
 +    priv->primary_selection_opt.set_callback(clear_primary_if_disabled);
 +    priv->disable_primary_selection_opt.set_callback(clear_primary_if_disabled);
 +
++    // Hide zwp_primary_selection_device_manager_v1 from connecting Wayland clients
++    // while primary selection is disabled so toolkits (Chromium/Electron, Qt, etc.)
++    // disable their in-process primary-selection buffer and never paste on middle-click.
++    priv->primary_selection_global_filter = wf::get_core().create_global_filter();
++    priv->primary_selection_global_filter->set_filter(
++        [this] (const wl_client*, const wl_global *global) -> bool
++        {
++            const bool enabled = wf::primary_selection_policy::is_primary_selection_enabled(
++                priv->primary_selection_opt, priv->disable_primary_selection_opt);
++            const char *iface_name = global ? wl_global_get_interface(global)->name : nullptr;
++            return wf::primary_selection_policy::should_advertise_global(enabled, iface_name);
++        });
++
      priv->on_wlr_keyboard_grab_end.set_callback([&] (void*)
      {
          if (priv->keyboard_focus &&
@@ -201,7 +236,7 @@ new file mode 100644
 index 00000000..5e34240e
 --- /dev/null
 +++ b/test/misc/primary-selection-policy-test.cpp
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,51 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +
@@ -236,4 +271,20 @@ index 00000000..5e34240e
 +TEST_CASE("should_cancel_rejected_source stays false so GTK3 keeps text selection")
 +{
 +    CHECK_FALSE(should_cancel_rejected_source());
++}
++
++TEST_CASE("should_advertise_global hides primary-selection managers only when disabled")
++{
++    CHECK(is_primary_selection_global("zwp_primary_selection_device_manager_v1"));
++    CHECK(is_primary_selection_global("gtk_primary_selection_device_manager"));
++    CHECK_FALSE(is_primary_selection_global("wl_data_device_manager"));
++    CHECK_FALSE(is_primary_selection_global(nullptr));
++
++    CHECK_FALSE(should_advertise_global(false, "zwp_primary_selection_device_manager_v1"));
++    CHECK_FALSE(should_advertise_global(false, "gtk_primary_selection_device_manager"));
++    CHECK(should_advertise_global(false, "wl_data_device_manager"));
++    CHECK(should_advertise_global(false, nullptr));
++
++    CHECK(should_advertise_global(true, "zwp_primary_selection_device_manager_v1"));
++    CHECK(should_advertise_global(true, "gtk_primary_selection_device_manager"));
 +}
