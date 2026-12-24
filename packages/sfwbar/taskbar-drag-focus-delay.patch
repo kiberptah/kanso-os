@@ -1,0 +1,287 @@
+--- a/src/gui/drag-hover-delay.h
++++ b/src/gui/drag-hover-delay.h
+@@ -0,0 +1,60 @@
++/* This entire file is licensed under GNU General Public License v3.0
++ *
++ * Kanso OS — Pure state helpers for delaying external drag-hover focus
++ * switching on taskbar items so brushing across neighboring icons while
++ * dragging files does not accidentally steal focus.
++ */
++
++#ifndef __DRAG_HOVER_DELAY_H__
++#define __DRAG_HOVER_DELAY_H__
++
++#include <glib.h>
++
++#define BASE_WIDGET_DRAG_HOVER_DELAY_MS 300
++
++typedef struct _base_widget_drag_hover_state {
++  gboolean active;
++  gboolean fired;
++} base_widget_drag_hover_state_t;
++
++static inline gboolean base_widget_drag_hover_enter (
++    base_widget_drag_hover_state_t *state,
++    gboolean is_internal_flow_drag )
++{
++  if(!state || state->active)
++    return FALSE;
++
++  state->active = TRUE;
++  if(is_internal_flow_drag)
++  {
++    state->fired = TRUE;
++    return FALSE;
++  }
++
++  state->fired = FALSE;
++  return TRUE;
++}
++
++static inline gboolean base_widget_drag_hover_fire (
++    base_widget_drag_hover_state_t *state,
++    gboolean is_mapped,
++    gboolean is_visible )
++{
++  if(!state || !state->active || state->fired || !is_mapped || !is_visible)
++    return FALSE;
++
++  state->fired = TRUE;
++  return TRUE;
++}
++
++static inline void base_widget_drag_hover_leave (
++    base_widget_drag_hover_state_t *state )
++{
++  if(!state)
++    return;
++
++  state->active = FALSE;
++  state->fired = FALSE;
++}
++
++#endif
+--- a/src/gui/basewidget.h
++++ b/src/gui/basewidget.h
+@@ -3,6 +3,7 @@
+ 
+ #include "vm/expr.h"
+ #include "vm/vm.h"
++#include "gui/drag-hover-delay.h"
+ 
+ 
+ #define BASE_WIDGET_TYPE            (base_widget_get_type())
+@@ -50,6 +51,8 @@
+   gint dir;
+   gboolean local_state;
+   gboolean is_drag_dest;
++  base_widget_drag_hover_state_t drag_hover;
++  guint drag_hover_timer;
+   gboolean disabled;
+   guint user_state;
+   GdkRectangle rect;
+--- a/src/gui/basewidget.c
++++ b/src/gui/basewidget.c
+@@ -42,6 +42,21 @@
+ static GPtrArray *base_widgets;
+ static GThreadPool *pool;
+ static gint base_widget_double_click_time;
++static GtkWidget *base_widget_drag_hover_pending = NULL;
++
++static void base_widget_drag_hover_cancel ( GtkWidget *self )
++{
++  BaseWidgetPrivate *priv;
++
++  if(!self || !IS_BASE_WIDGET(self))
++    return;
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  g_clear_handle_id(&priv->drag_hover_timer, g_source_remove);
++  base_widget_drag_hover_leave(&priv->drag_hover);
++  priv->is_drag_dest = FALSE;
++  if(base_widget_drag_hover_pending == self)
++    base_widget_drag_hover_pending = NULL;
++}
+ 
+ static gboolean base_widget_is_interactive_label ( GtkWidget *self,
+     GtkWidget *child )
+@@ -204,6 +219,7 @@
+ {
+   (void)data;
+   base_widget_hover_reset(self);
++  base_widget_drag_hover_cancel(self);
+ }
+ 
+ static void base_widget_hover_grab_cb ( GtkWidget *self,
+@@ -409,6 +425,7 @@
+       (trigger_func_t)base_widget_update_expressions, self);
+   priv->trigger = NULL;
+   base_widget_hover_reset(self);
++  base_widget_drag_hover_cancel(self);
+   g_idle_remove_by_data(self);
+   g_mutex_lock(&widget_mutex);
+   widgets_scan = g_list_remove(widgets_scan, self);
+@@ -741,42 +758,72 @@
+   return !!action;
+ }
+ 
++static gboolean base_widget_drag_hover_timeout_cb ( gpointer data )
++{
++  GtkWidget *self = data;
++  BaseWidgetPrivate *priv;
++
++  priv = base_widget_get_instance_private(BASE_WIDGET(self));
++  priv->drag_hover_timer = 0;
++  if(base_widget_drag_hover_pending == self)
++    base_widget_drag_hover_pending = NULL;
++
++  if(!base_widget_drag_hover_fire(&priv->drag_hover,
++        gtk_widget_get_mapped(self), gtk_widget_get_visible(self)))
++    return G_SOURCE_REMOVE;
++
++  base_widget_action_exec(self, BASE_WIDGET_ACTION_DRAG, NULL);
++  return G_SOURCE_REMOVE;
++}
++
+ static gboolean base_widget_drag_motion( GtkWidget *self, GdkDragContext *ctx,
+     gint x, gint y, guint time )
+ {
+   BaseWidgetPrivate *priv;
+   GList *target;
+   gchar *name;
++  gboolean is_flow_drag = FALSE;
++
++  (void)x;
++  (void)y;
++  (void)time;
+ 
+   priv = base_widget_get_instance_private(BASE_WIDGET(self));
+ 
+-  if (priv->is_drag_dest)
++  if(priv->is_drag_dest)
+     return TRUE;
+ 
+-  priv->is_drag_dest = TRUE;
+-
+   for(target=gdk_drag_context_list_targets(ctx); target; target=target->next)
+   {
+     name = gdk_atom_name(target->data);
+     if(g_str_has_prefix(name, "flow-item-"))
+     {
+       g_free(name);
+-      return TRUE;
++      is_flow_drag = TRUE;
++      break;
+     }
+     g_free(name);
+   }
+ 
+-  base_widget_action_exec(self, 8, NULL);
++  priv->is_drag_dest = TRUE;
++  if(!base_widget_drag_hover_enter(&priv->drag_hover, is_flow_drag))
++    return TRUE;
++
++  if(base_widget_drag_hover_pending && base_widget_drag_hover_pending != self)
++    base_widget_drag_hover_cancel(base_widget_drag_hover_pending);
++
++  base_widget_drag_hover_pending = self;
++  priv->drag_hover_timer = g_timeout_add(BASE_WIDGET_DRAG_HOVER_DELAY_MS,
++      base_widget_drag_hover_timeout_cb, self);
+   return TRUE;
+ }
+ 
+ static void base_widget_drag_leave (GtkWidget *self,
+     GdkDragContext *context, guint time )
+ {
+-  BaseWidgetPrivate *priv;
+-
+-  priv = base_widget_get_instance_private(BASE_WIDGET(self));
+-  priv->is_drag_dest = FALSE;
++  (void)context;
++  (void)time;
++  base_widget_drag_hover_cancel(self);
+ }
+ 
+ static void base_widget_set_trigger ( GtkWidget *self, gchar *trigger )
+--- a/drag-hover-delay-test.c
++++ b/drag-hover-delay-test.c
+@@ -0,0 +1,80 @@
++#include "src/gui/drag-hover-delay.h"
++
++static void test_drag_hover_delay_constant ( void )
++{
++  g_assert_cmpint(BASE_WIDGET_DRAG_HOVER_DELAY_MS, ==, 300);
++}
++
++static void test_drag_hover_enter_fire_and_reenter ( void )
++{
++  base_widget_drag_hover_state_t st = { 0 };
++
++  /* First external drag enter arms the 300ms timer */
++  g_assert_true(base_widget_drag_hover_enter(&st, FALSE));
++  g_assert_true(st.active);
++  g_assert_false(st.fired);
++
++  /* Subsequent drag-motion events while staying on the same icon do not re-arm */
++  g_assert_false(base_widget_drag_hover_enter(&st, FALSE));
++
++  /* Timer expires while widget is mapped and visible -> fires once */
++  g_assert_true(base_widget_drag_hover_fire(&st, TRUE, TRUE));
++  g_assert_true(st.fired);
++
++  /* Staying on the same icon never double-fires */
++  g_assert_false(base_widget_drag_hover_fire(&st, TRUE, TRUE));
++  g_assert_false(base_widget_drag_hover_enter(&st, FALSE));
++
++  /* Leaving resets state so re-entering arms a fresh timer */
++  base_widget_drag_hover_leave(&st);
++  g_assert_false(st.active);
++  g_assert_false(st.fired);
++  g_assert_true(base_widget_drag_hover_enter(&st, FALSE));
++  g_assert_true(base_widget_drag_hover_fire(&st, TRUE, TRUE));
++}
++
++static void test_drag_hover_quick_cross_cancels ( void )
++{
++  base_widget_drag_hover_state_t st = { 0 };
++
++  /* Brushing over a neighboring icon arms, then drag-leave cancels before 300ms */
++  g_assert_true(base_widget_drag_hover_enter(&st, FALSE));
++  base_widget_drag_hover_leave(&st);
++  g_assert_false(base_widget_drag_hover_fire(&st, TRUE, TRUE));
++}
++
++static void test_drag_hover_internal_flow_ignored ( void )
++{
++  base_widget_drag_hover_state_t st = { 0 };
++
++  /* Internal taskbar icon reorder drag ("flow-item-*") never arms or fires */
++  g_assert_false(base_widget_drag_hover_enter(&st, TRUE));
++  g_assert_false(base_widget_drag_hover_fire(&st, TRUE, TRUE));
++  base_widget_drag_hover_leave(&st);
++}
++
++static void test_drag_hover_unmapped_or_hidden_blocked ( void )
++{
++  base_widget_drag_hover_state_t st = { 0 };
++
++  g_assert_true(base_widget_drag_hover_enter(&st, FALSE));
++  g_assert_false(base_widget_drag_hover_fire(&st, FALSE, TRUE));
++  g_assert_false(base_widget_drag_hover_fire(&st, TRUE, FALSE));
++  g_assert_false(st.fired);
++}
++
++int main ( int argc, char **argv )
++{
++  g_test_init(&argc, &argv, NULL);
++  g_test_add_func("/drag-hover-delay/constant",
++      test_drag_hover_delay_constant);
++  g_test_add_func("/drag-hover-delay/enter-fire-and-reenter",
++      test_drag_hover_enter_fire_and_reenter);
++  g_test_add_func("/drag-hover-delay/quick-cross-cancels",
++      test_drag_hover_quick_cross_cancels);
++  g_test_add_func("/drag-hover-delay/internal-flow-ignored",
++      test_drag_hover_internal_flow_ignored);
++  g_test_add_func("/drag-hover-delay/unmapped-or-hidden-blocked",
++      test_drag_hover_unmapped_or_hidden_blocked);
++  return g_test_run();
++}

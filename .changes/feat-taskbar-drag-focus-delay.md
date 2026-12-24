@@ -1,0 +1,1 @@
+Added a 300ms drag-hover dwell delay before taskbar icons execute `action[Drag]` (`Focus()`) in `sfwbar` (`taskbar-drag-focus-delay.patch`, `sfwbar` `1.0_beta17-1.157`), preventing accidental window focus switches when brushing past neighboring icons while dragging files across the taskbar.
