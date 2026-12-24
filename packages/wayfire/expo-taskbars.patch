@@ -1,0 +1,66 @@
+--- a/plugins/ipc-rules/ipc-rules-common.hpp
++++ b/plugins/ipc-rules/ipc-rules-common.hpp
+@@ -26,6 +26,8 @@
+     response["geometry"]   = wf::ipc::geometry_to_json(o->get_layout_geometry());
+     response["workarea"]   = wf::ipc::geometry_to_json(o->workarea->get_workarea());
+     response["wset-index"] = o->wset()->get_index();
++    // This field also advertises support for preview-only layer surfaces.
++    response["sfwbar-expo"] = o->is_plugin_active("expo");
+     response["scale-active"] = o->is_plugin_active("scale");
+     response["workspace"]["x"] = o->wset()->get_current_workspace().x;
+     response["workspace"]["y"] = o->wset()->get_current_workspace().y;
+--- a/src/view/layer-shell/layer-shell.cpp
++++ b/src/view/layer-shell/layer-shell.cpp
+@@ -685,7 +685,12 @@
+
+     priv->set_mapped_surface_contents(main_surface);
+     priv->set_mapped(main_surface->get_surface());
+-    priv->set_enabled(true);
++    // Workspace streams render these roots directly. Keep them out of the
++    // normal scene, including hit testing, for their entire mapped lifetime.
++    if (app_id.rfind("sfwbar-expo:", 0) != 0)
++    {
++        priv->set_enabled(true);
++    }
+     on_surface_commit.connect(&lsurface->surface->events.commit);
+
+     /* Read initial data */
+@@ -713,7 +718,10 @@
+     priv->set_mapped(nullptr);
+     on_surface_commit.disconnect();
+     emit_view_unmap();
+-    priv->set_enabled(false);
++    if (app_id.rfind("sfwbar-expo:", 0) != 0)
++    {
++        priv->set_enabled(false);
++    }
+     wf_layer_shell_manager::get_instance().handle_unmap(this);
+ }
+
+--- a/src/output/workspace-stream.cpp
++++ b/src/output/workspace-stream.cpp
+@@ -46,16 +46,19 @@
+             }
+         };
+
++        const auto panel = "sfwbar-expo:" + std::to_string(self->ws.x) + ":" +
++            std::to_string(self->ws.y);
+         for (auto& output_node : wf::collect_output_nodes(wf::get_core().scene(), self->output))
+         {
+             for (auto& ch : output_node->get_children())
+             {
+-                if (ch->is_enabled())
++                auto view = node_to_view(ch);
++                const bool is_de = view && (view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT);
++                const bool preview = is_de && view->is_mapped() &&
++                    (view->get_title() == "layer-shell") && (view->get_app_id() == panel);
++                if (ch->is_enabled() || preview)
+                 {
+-                    auto view = node_to_view(ch);
+-                    const bool is_de     = (view && (view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT));
+-                    // sfwbar represents the active workspace only. Keep it on the
+-                    // real output, out of the tiles used by Expo and vswitch.
++                    // The interactive panel always tracks the current workspace.
+                     if (is_de && (view->get_app_id() == "sfwbar"))
+                     {
+                         continue;

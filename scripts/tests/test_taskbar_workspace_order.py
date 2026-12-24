@@ -29,6 +29,27 @@ class TaskbarWorkspaceOrderTests(unittest.TestCase):
         self.assertLess(bar.index("if(!syncing)"), bar.index("wf_ws_ensure_grid(wset)"))
         self.assertLess(bar.index("wf_ws_ensure_grid(wset)"), bar.index("need_views_refresh = TRUE"))
 
+    def test_expo_uses_matching_noninteractive_workspace_bars(self) -> None:
+        patches = {}
+        for package in ("wayfire", "sfwbar"):
+            root = REPO_ROOT / "packages" / package
+            build = (root / "PKGBUILD").read_text()
+            self.assertIn("'expo-taskbars.patch'", build)
+            self.assertLess(build.index('srcdir}/workspace-taskbar.patch'),
+                            build.index('srcdir}/expo-taskbars.patch'))
+            patches[package] = (root / "expo-taskbars.patch").read_text()
+
+        stream, bar = patches["wayfire"], patches["sfwbar"]
+        self.assertIn('app_id.rfind("sfwbar-expo:", 0) != 0', stream)
+        self.assertIn('view->get_app_id() == panel', stream)
+        self.assertIn('ch->is_enabled() || preview', stream)
+        self.assertIn('"sfwbar-expo:%d:%d", x, y', bar)
+        self.assertIn('WF_WS_ID(wset->index, x, y), x, y, y * wset->w + x + 1', bar)
+        self.assertIn('active = bar_expo_workspace(widget)', bar)
+        self.assertIn('gtk_layer_set_exclusive_zone(GTK_WINDOW(self), -1)', bar)
+        self.assertIn('wf_ws_expo(output, json_bool_by_name(json, "state", FALSE))', bar)
+        self.assertIn('g_clear_pointer(&o->previews, g_ptr_array_unref)', bar)
+
     def test_wintree_workspace_updates_preserve_non_pager_order(self) -> None:
         patch = (
             REPO_ROOT / "packages/sfwbar/taskbar-workspace-order.patch"

@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.96
+pkgrel=1.97
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -92,6 +92,7 @@ source=(
   'command-config-binding-ipc.patch'
   'render-recovery.patch'
   'workspace-taskbar.patch'
+  'expo-taskbars.patch'
 )
 b2sums=(
   'e647a8c659fdcad29dfdc3fdbf0041607030c79ba176e6eea6fcdca533feb56411ec7d86b12cc1372849c594e416b9a162d0466a553013827e3cfffa06db2e33'
@@ -139,6 +140,7 @@ b2sums=(
   '76f726fda8916a850ded4c168cd13a62875d315c972ef4ad8e45d3ef066540cffafe0a8696f25e3f8856edd8101f6fb6c03d4a56766ccbf5b26364036484f1b6'
   '2833ee1b2ea571da322d043c28f0bc0e154b4a15ae0397745abf2cd1edf120900547f17e7be13545e9d1e6aff675eda55d9fb2b0c7c8d3eb3387e81d92c837e9'
   '92503ac80dee4a2617fa564a212b22b052344361e94a26b378b86f400584319de4159cd0fe010646c5832da5d02e4323177d58e6229b78937f847a96836e9456'
+  '7ea4c4d7450bbba2ba48dcfbf70234eecd0527cf0713c2814551ff1fce2e04209108a37f185d2695d8160564de6daa7a352d0a4ad5de6fcc5b0cc6ee08911085'
 )
 
 prepare() {
@@ -267,6 +269,7 @@ prepare() {
   # Reject incomplete frames and recover after GPU buffer allocation failures.
   patch -Np1 -i "${srcdir}/render-recovery.patch"
   patch -Np1 -i "${srcdir}/workspace-taskbar.patch"
+  patch -Np1 -i "${srcdir}/expo-taskbars.patch"
 }
 
 build() {

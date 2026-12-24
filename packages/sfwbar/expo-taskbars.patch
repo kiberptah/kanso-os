@@ -1,0 +1,306 @@
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -145,6 +145,10 @@
+ void bar_set_theme ( gchar *new_theme );
+ void bar_set_icon_theme ( gchar *new_theme );
+ GtkWidget *bar_mirror ( GtkWidget *, GdkMonitor * );
++GtkWidget *bar_expo_mirror ( GtkWidget *src, GdkMonitor *monitor,
++    gpointer workspace, gint x, gint y, gint number );
++gboolean bar_on_monitor ( GtkWidget *bar, GdkMonitor *monitor );
++gpointer bar_expo_workspace ( GtkWidget *widget );
+ void bar_handle_direction ( GtkWidget *self );
+ void bar_sensor_cancel_hide ( GtkWidget *self );
+ gboolean bar_get_locked ( GtkWidget *self );
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -6228,7 +6228,7 @@
+   return TRUE;
+ }
+
+-GtkWidget *bar_new ( gchar *name )
++static GtkWidget *bar_create ( gchar *name, const gchar *preview )
+ {
+   GtkWidget *self;
+   BarPrivate *priv;
+@@ -6258,7 +6258,7 @@
+   gtk_container_add(GTK_CONTAINER(priv->ebox), GTK_WIDGET(priv->revealer));
+   g_object_set_data(G_OBJECT(priv->box), "parent_window", self);
+   gtk_layer_init_for_window(GTK_WINDOW(self));
+-  gtk_layer_set_namespace(GTK_WINDOW(self), "sfwbar");
++  gtk_layer_set_namespace(GTK_WINDOW(self), preview ? preview : "sfwbar");
+   gtk_widget_set_name(self, priv->name);
+   css_add_class(self, "kanso-bar");
+   bar_ensure_outline_css(self);
+@@ -6266,7 +6266,10 @@
+       GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+       GDK_POINTER_MOTION_MASK | GDK_BUTTON1_MOTION_MASK |
+       GDK_KEY_PRESS_MASK);
+-  gtk_layer_auto_exclusive_zone_enable (GTK_WINDOW(self));
++  if(preview)
++    gtk_layer_set_exclusive_zone(GTK_WINDOW(self), -1);
++  else
++    gtk_layer_auto_exclusive_zone_enable (GTK_WINDOW(self));
+ #if GTK_LAYER_VER_MINOR > 5
+   gtk_layer_set_keyboard_mode(GTK_WINDOW(self), GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+ #else
+@@ -6285,8 +6288,11 @@
+       "window#%s.sensor { background-color: rgba(0,0,0,0); }", priv->name);
+   css_widget_apply(self, tmp);
+   g_free(tmp);
+-  bar_update_monitor(self);
+-  bar_reveal(self);
++  if(!preview)
++  {
++    bar_update_monitor(self);
++    bar_reveal(self);
++  }
+
+   if(name)
+   {
+@@ -6299,22 +6305,66 @@
+   return self;
+ }
+
++GtkWidget *bar_new ( gchar *name )
++{
++  return bar_create(name, NULL);
++}
++
++gboolean bar_on_monitor ( GtkWidget *bar, GdkMonitor *monitor )
++{
++  BarPrivate *priv = bar_get_instance_private(BAR(bar));
++  if(bar_get_monitor(bar) == monitor)
++    return TRUE;
++  for(GList *it = priv->mirror_children; it; it = it->next)
++    if(bar_get_monitor(it->data) == monitor)
++      return TRUE;
++  return FALSE;
++}
++
++gpointer bar_expo_workspace ( GtkWidget *widget )
++{
++  return widget ? g_object_get_data(G_OBJECT(gtk_widget_get_toplevel(widget)),
++      "expo-workspace") : NULL;
++}
++
+ GtkWidget *bar_mirror ( GtkWidget *src, GdkMonitor *monitor )
++{
++  return bar_expo_mirror(src, monitor, NULL, 0, 0, 0);
++}
++
++GtkWidget *bar_expo_mirror ( GtkWidget *src, GdkMonitor *monitor,
++    gpointer workspace, gint x, gint y, gint number )
+ {
+   GtkWidget *self;
+   BarPrivate *spriv, *dpriv;
+
+   g_return_val_if_fail(IS_BAR(src), NULL);
+-  self = bar_new(NULL);
++  gchar *ns = workspace ? g_strdup_printf("sfwbar-expo:%d:%d", x, y) : NULL;
++  self = bar_create(NULL, ns);
++  g_free(ns);
+   spriv = bar_get_instance_private(BAR(src));
+   dpriv = bar_get_instance_private(BAR(self));
+
+-  spriv->mirror_children = g_list_prepend(spriv->mirror_children, self);
+-  dpriv->mirror_parent = src;
++  // Preview bars live only for Expo. Keep them out of monitor enumeration,
++  // interactive geometry updates and workarea negotiations.
++  if(workspace)
++  {
++    g_object_set_data(G_OBJECT(self), "expo-workspace", workspace);
++    g_object_set_data(G_OBJECT(self), "expo-number", GINT_TO_POINTER(number));
++    g_object_set(self, "edge", bar_get_edge(src), NULL);
++    gtk_revealer_set_transition_duration(dpriv->revealer, 0);
++    gtk_revealer_set_reveal_child(dpriv->revealer, TRUE);
++  }
++  else
++  {
++    spriv->mirror_children = g_list_prepend(spriv->mirror_children, self);
++    dpriv->mirror_parent = src;
++  }
+   dpriv->visible = spriv->visible;
+   dpriv->hidden = spriv->hidden;
+   dpriv->jump = spriv->jump;
+   dpriv->current_monitor = monitor;
++  g_free(dpriv->output);
+   dpriv->output = g_strdup(monitor_get_name(monitor));
+
+   gtk_widget_set_name(self, gtk_widget_get_name(src));
+@@ -6336,8 +6386,9 @@
+
+   g_object_bind_property(G_OBJECT(src), "margin",
+       G_OBJECT(self), "margin", G_BINDING_SYNC_CREATE);
+-  g_object_bind_property(G_OBJECT(src), "sensor",
+-      G_OBJECT(self), "sensor", G_BINDING_SYNC_CREATE);
++  if(!workspace)
++    g_object_bind_property(G_OBJECT(src), "sensor",
++        G_OBJECT(self), "sensor", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "sensor_delay",
+       G_OBJECT(self), "sensor_delay", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "transition",
+@@ -6346,8 +6397,9 @@
+       G_OBJECT(self), "size", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "layer",
+       G_OBJECT(self), "layer", G_BINDING_SYNC_CREATE);
+-  g_object_bind_property(G_OBJECT(src), "exclusive_zone",
+-      G_OBJECT(self), "exclusive_zone", G_BINDING_SYNC_CREATE);
++  if(!workspace)
++    g_object_bind_property(G_OBJECT(src), "exclusive_zone",
++        G_OBJECT(self), "exclusive_zone", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "bar_id",
+       G_OBJECT(self), "bar_id", G_BINDING_SYNC_CREATE);
+   g_object_bind_property(G_OBJECT(src), "locked",
+--- a/src/workspace.c
++++ b/src/workspace.c
+@@ -215,6 +215,8 @@
+   GdkMonitor *mon;
+   gpointer active = NULL;
+
++  if((active = bar_expo_workspace(widget)))
++    return active;
+   if(!actives)
+     return workspace_get_focused();
+
+--- a/src/gui/taskbarshell.c
++++ b/src/gui/taskbarshell.c
+@@ -94,7 +94,8 @@
+     return;
+
+   bar = gtk_widget_get_ancestor(self, BAR_TYPE);
+-  if(!bar || !gtk_widget_get_visible(bar) || !gtk_widget_get_mapped(bar))
++  if(!bar || bar_expo_workspace(bar) ||
++      !gtk_widget_get_visible(bar) || !gtk_widget_get_mapped(bar))
+     return;
+   gwin = gtk_widget_get_window(bar);
+   if(!gwin || !GDK_IS_WAYLAND_WINDOW(gwin))
+--- a/src/gui/barworkspaces.c
++++ b/src/gui/barworkspaces.c
+@@ -383,7 +383,10 @@
+
+   bar_ws_snapshot_or_default(bar_ws_output_for_widget(btn), &snap);
+   cols = CLAMP(snap.grid_w, 1, 10);
+-  active_num = snap.active_y * cols + snap.active_x + 1;
++  active_num = GPOINTER_TO_INT(g_object_get_data(
++        G_OBJECT(gtk_widget_get_toplevel(btn)), "expo-number"));
++  if(!active_num)
++    active_num = snap.active_y * cols + snap.active_x + 1;
+
+   ctx = gtk_widget_get_style_context(btn);
+   state = gtk_style_context_get_state(ctx);
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -25,6 +25,7 @@
+ #include "wintree.h"
+ #include "workspace.h"
+ #include "gui/bar.h"
++#include "gui/monitor.h"
+ #include "gui/barmenu.h"
+ #include "util/json.h"
+ #include "util/string.h"
+@@ -51,7 +52,8 @@
+   gchar *name;
+   gdouble geo_x, geo_y, geo_w, geo_h;
+   gint wset_index;
+-  gboolean scale_active;
++  gboolean scale_active, expo_active;
++  GPtrArray *previews;
+ } wf_ws_output_t;
+
+ typedef struct _wf_ws_wset {
+@@ -651,10 +653,48 @@
+   return NULL;
+ }
+
++static void wf_ws_destroy_preview ( gpointer bar )
++{
++  gtk_widget_destroy(GTK_WIDGET(bar));
++  g_object_unref(bar);
++}
++
++static void wf_ws_expo ( wf_ws_output_t *o, gboolean active )
++{
++  wf_ws_wset_t *wset;
++  GdkMonitor *monitor;
++  GHashTableIter iter;
++  gpointer bar;
++
++  o->expo_active = active;
++  if(!active)
++  {
++    g_clear_pointer(&o->previews, g_ptr_array_unref);
++    return;
++  }
++  if(o->previews || !o->name || !bar_get_list() ||
++      !(monitor = monitor_from_name(o->name)) ||
++      !(wset = wf_wset_find_by_index(o->wset_index)))
++    return;
++
++  o->previews = g_ptr_array_new_with_free_func(wf_ws_destroy_preview);
++  g_hash_table_iter_init(&iter, bar_get_list());
++  while(g_hash_table_iter_next(&iter, NULL, &bar))
++  {
++    if(!bar_on_monitor(bar, monitor))
++      continue;
++    for(gint y = 0; y < wset->h; y++)
++      for(gint x = 0; x < wset->w; x++)
++        g_ptr_array_add(o->previews, g_object_ref(bar_expo_mirror(bar, monitor,
++              WF_WS_ID(wset->index, x, y), x, y, y * wset->w + x + 1)));
++  }
++}
++
+ static void wf_output_free ( wf_ws_output_t *o )
+ {
+   if(!o)
+     return;
++  wf_ws_expo(o, FALSE);
+   g_free(o->name);
+   g_free(o);
+ }
+@@ -752,6 +792,7 @@
+     o->geo_h = json_double_by_name(geo, "height", o->geo_h);
+   }
+
++  o->expo_active = json_bool_by_name(json, "sfwbar-expo", o->expo_active);
+   o->scale_active = json_bool_by_name(json, "scale-active", o->scale_active);
+   o->wset_index = (gint)json_int_by_name(json, "wset-index", o->wset_index);
+
+@@ -1219,6 +1260,11 @@
+       wf_ws_ensure_grid(iter->data);
+   }
+
++  for(iter = wf_outputs; iter; iter = iter->next)
++  {
++    wf_ws_output_t *output = iter->data;
++    wf_ws_expo(output, output->expo_active);
++  }
+   wf_ws_notify_change();
+   if(syncing)
+   {
+@@ -1588,6 +1634,15 @@
+
+   if(!g_strcmp0(event, "plugin-activation-state-changed"))
+   {
++    // The field advertises support. Activation fires before Wayfire
++    // updates its active plugin set, so use the event for the new state.
++    if(!g_strcmp0(json_string_by_name(json, "plugin"), "expo"))
++    {
++      wf_ws_output_t *output = wf_output_find_by_id(json_int_by_name(json, "output", -1));
++      if(output && json_object_object_get_ex(json, "output-data", &ptr) &&
++          json_object_object_get_ex(ptr, "sfwbar-expo", NULL))
++        wf_ws_expo(output, json_bool_by_name(json, "state", FALSE));
++    }
+     if(!g_strcmp0(json_string_by_name(json, "plugin"), "scale"))
+     {
+       wf_ws_output_t *output = wf_output_find_by_id(json_int_by_name(json, "output", -1));
+@@ -1737,7 +1792,10 @@
+ static void wf_ws_close_event_socket ( void )
+ {
+   for(GList *it = wf_outputs; it; it = it->next)
++  {
+     ((wf_ws_output_t *)it->data)->scale_active = FALSE;
++    wf_ws_expo(it->data, FALSE);
++  }
+   wf_ws_cancel_geom_sync();
+   if(wf_launcher_views)
+   {

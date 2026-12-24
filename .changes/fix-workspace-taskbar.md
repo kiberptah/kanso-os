@@ -1,1 +1,1 @@
-Switch taskbar icons as soon as Wayfire reports a desktop change. Omit the live taskbar from workspace slides and Super+Esc previews so it never appears on the wrong desktop.
+Switch taskbar icons immediately on desktop changes. Show each desktop’s own running apps, pins and desktop number in Super+Esc overview.
