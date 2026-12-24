@@ -22,13 +22,17 @@ window.kanso-extruded-shell.media-tint {
     padding: 0;
 }
 
-/* Inline clickable target selector */
-.media-panel .media-source-btn {
-    padding: 4px 8px;
-    border-radius: 8px;
+/* Join the two actions into a single square tile. */
+.media-panel .media-split > button:first-child {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
 }
 
-/* State text emphasis (urgent only when recording or mic muted) */
+.media-panel .media-split > button:last-child {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+
 .media-urgent-text {
     color: @kanso_urgent;
 }

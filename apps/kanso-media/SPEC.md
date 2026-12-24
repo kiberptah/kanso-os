@@ -7,13 +7,13 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 
 ## Behavior
 
-* Start with instant replay off. On explicit enable, buffer the selected
+* Start instant replay automatically at session login. Buffer the selected
   display and a selected application window separately in the private runtime
   directory. Hold the last minute on open. Stay with that window across
   focus changes. Never use desktop frames as a fallback for a missing app.
   Remember Include desktop (off initially), duration and audio preferences.
   Microphone capture needs separate consent from system mute. Clear replay
-  on lock, disable or session end. Never auto-enable capture at login.
+  on lock, disable or session end. After lock, keep automatic buffering suspended until the next explicit overlay invocation and dismissal. Disable in Replay settings to stop for the session.
 * Record forward, pause, resume and stop. Show capture activity even when
   the panel is closed, including a floating top-right blinking red recording
   widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
@@ -38,8 +38,8 @@ No streaming service, cloud upload or permanent desktop archive.
 ## Capture and controls
 
 The session starts the Media service with both desktop layers hidden.
-Paint the first frame off screen once without sampling devices or capturing
-content. Super+G uses a lightweight socket client. On open, signal all
+Paint the first frame off screen once. Discover replay sources asynchronously,
+retrying until a display and the first eligible window are available. Super+G uses a lightweight socket client. On open, signal all
 capture producers to stop before mapping the layers. Let video encoders
 finish and enumerate sources in the background. Defer early capture actions
 until fresh sources are ready. Discard pending actions on dismissal and
@@ -54,23 +54,27 @@ Map the raised panel after the backdrop submits its first buffer. Give the
 floating frame an elevated fill, a crisp edge and top bevel with no outer
 shadow margin. Clicks outside the panel dismiss Media.
 
-Use the shared segmented switcher for Capture, Replay, Sound, Performance
-and Library. Keep the switcher and shortcut footer in place across tabs.
-Open on Capture with large actions for recording, screenshots and the
-system microphone. Center the options beneath each action and show replay
-status in a separate row. Use the same section headings across tabs.
-Let users adjust recording and screenshot options
-independently. Show live readings in a grid while keeping the pinned widget
-compact. Check stable geometry on every tab, shadow dismissal, and untouched
-desktop pixels around the panel with both effects off.
+Open on two separately framed surfaces in a single transparent layer.
+The left has neutral Record / Save replay and Full screen / Region tiles
+with a 2:1 split, plus system microphone mute. Below, inset the Include
+desktop and Include voice switches and offer Include app and Include
+system sounds. Apply these choices to replay exports and new recordings.
+Voice is independent of system mute, off at login and reset on lock.
+Its buffer changes when capture resumes. The system monitor contains
+the app, so enabling it includes app playback once. Excluding app audio
+excludes the mix as well. Retain playback preferences across sessions.
+Align Captures and Screenshots under their tiles and filter before limiting
+the recent list. The right panel lists active playback streams with individual
+mute, sliders and percentages above the fixed output selector and master.
+Keep audio I/O off GTK's main thread and refresh only while mapped.
 
-Select Set up instant replay to start buffering. Leave the panel to begin
-or resume capture. Opening the panel pauses capture so its contents stay
-out of the video. Reopening holds the last 60 seconds until dismissal.
-The arrow beside Save selects 15, 30 or 60 seconds. Trim adjusts the
-in and out points, and Save frame exports the current preview at video
-resolution. Closing a source stops buffering. Its held footage remains
-available until the next dismissal or lock.
+The gears open Capture, Replay, Sound and Performance settings. Keep these
+tabs at a stable size and restore the compact layout on Back. Expose
+shortcut editing there. Opening pauses capture to exclude the overlay.
+Keep the last 60 seconds until dismissal. Replay settings select 15, 30
+or 60 seconds, let users stop buffering to change sources and offer Trim
+and Save frame. A closed source retains its held footage until dismissal
+or lock. Never substitute a display for an unavailable window.
 
 Window and display are separate Wayland image-copy sessions. Replay stores
 bounded one-second segments in the private session runtime directory. App
@@ -82,7 +86,7 @@ manual recording unless paused. Lock stops and finalizes manual recordings,
 cancels pending screenshots and drops replay. If a recording export fails,
 retain the original segment directories and CSV lists in Videos/Captures.
 
-The shortcut reminder and all six actions on the Shortcuts page follow
+The settings shortcut reminder and all six actions on the Shortcuts page follow
 the active Wayfire configuration, including changes from Kanso Settings
 via Wayfire Config Manager. Esc cancels editing, Backspace clears, and
 Restore reads the packaged default. Save only the edited binding. Reject

@@ -99,6 +99,8 @@ struct Media {
     toast: gtk::Label,
     generation: Cell<u64>,
     epoch: Cell<u64>,
+    automatic: Cell<bool>,
+    locked: Cell<bool>,
     opening: Cell<bool>,
     discovering: Cell<bool>,
     deferred: Cell<Option<fn(&Media)>>,
@@ -108,6 +110,7 @@ struct Media {
     indicator: recording::Indicator,
     performance: gtk::Box,
     sound: gtk::Box,
+    mixer: gtk::Box,
     main_page: Cell<bool>,
     category: Cell<usize>,
     state: RefCell<State>,
@@ -125,6 +128,7 @@ impl Media {
     fn persist(&self, f: impl FnOnce(&mut Options)) {
         let mut options = self.options.borrow_mut();
         f(&mut options);
+        options.sync_recording();
         if let Err(e) = options.write() {
             self.message(&format!("Could not store preferences. {e}"))
         }
@@ -219,6 +223,7 @@ impl Media {
     fn clear(&self) {
         for widget in [
             self.performance.upcast_ref::<gtk::Widget>(),
+            self.mixer.upcast_ref::<gtk::Widget>(),
             self.sound.upcast_ref::<gtk::Widget>(),
             self.hint.upcast_ref::<gtk::Widget>(),
             self.toast.upcast_ref::<gtk::Widget>(),
@@ -236,8 +241,61 @@ impl Media {
             cancelled.store(true, Ordering::Release);
         }
     }
+    fn auto_replay(&self) {
+        glib::MainContext::default().spawn_local(async {
+            loop {
+                let mut probe = None;
+                app(|a| {
+                    let state = a.state.borrow();
+                    if a.automatic.get()
+                        && !a.locked.get()
+                        && !a.opening.get()
+                        && !a.backdrop.is_visible()
+                        && !state.visible
+                        && state.recording.is_none()
+                        && state.ended.is_none()
+                        && state.fixed.as_ref().is_none_or(|s| s.window.is_none())
+                    {
+                        probe = Some(a.epoch.get());
+                    }
+                });
+                if let Some(epoch) = probe {
+                    if let Ok(Ok(sources)) = gtk::gio::spawn_blocking(Sources::load).await {
+                        app(|a| {
+                            if a.epoch.get() != epoch
+                                || !a.automatic.get()
+                                || a.backdrop.is_visible()
+                                || a.opening.get()
+                            {
+                                return;
+                            }
+                            let state = a.state.borrow();
+                            if sources.selected.display.is_some()
+                                && (!state.replay || sources.selected.window.is_some())
+                            {
+                                let _ = a.worker.send((
+                                    epoch,
+                                    Request::AutoReplay,
+                                    a.options.borrow().clone(),
+                                    sources.selected,
+                                    None,
+                                ));
+                            }
+                        });
+                    }
+                }
+                glib::timeout_future(Duration::from_secs(2)).await;
+            }
+        });
+    }
+
     fn send(&self, cmd: Request) {
+        if matches!(cmd, Request::Disable | Request::Enable(_)) {
+            self.automatic.set(false);
+        }
         if matches!(cmd, Request::Open) {
+            // Only a new user invocation arms replay after a lock.
+            self.locked.set(false);
             self.cancel_shot();
             self.opening.set(true);
             self.epoch.set(self.epoch.get() + 1);
@@ -330,9 +388,12 @@ impl Media {
                     "status" => {
                         let s = self.state.borrow();
                         response=serde_json::json!({"running":true,"visible":self.window.is_visible(),"replay":s.replay,
-                            "recording":s.recording,"held_seconds":s.frozen.duration.min(60.)}).to_string();
+                            "recording":s.recording,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.)}).to_string();
                     }
                     "lock" => {
+                        self.locked.set(true);
+                        self.options.borrow_mut().mic = false;
+                        self.options.borrow_mut().sync_recording();
                         self.epoch.set(self.epoch.get() + 1);
                         self.cancel_shot();
                         self.hide();
@@ -377,6 +438,7 @@ impl Media {
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );
+                let replay_changed = self.state.borrow().replay != next.replay;
                 let was_visible = self.state.borrow().visible;
                 if let Some(fixed) = &next.fixed {
                     self.selection.replace(fixed.clone());
@@ -390,6 +452,8 @@ impl Media {
                 } else if !self.backdrop.is_visible() {
                     self.prepare();
                     self.present();
+                } else if replay_changed && !self.main_page.get() && self.category.get() == 1 {
+                    self.advanced();
                 } else if redraw && self.main_page.get() {
                     self.home();
                 }
@@ -495,9 +559,8 @@ fn main() -> Result<()> {
         });
         glib::Propagation::Proceed
     });
-    let frame = ui::styled(ui::column(0), "kanso-extruded floating media-panel");
     let content = ui::column(12);
-    content.set_margin(24);
+
     let body = ui::column(16);
     let hint = shortcuts::hint_strip();
     let toast = ui::label("", "kanso-caption");
@@ -509,8 +572,7 @@ fn main() -> Result<()> {
     notice.set_max_width_chars(70);
     content.add(&body);
     content.add(&notice);
-    frame.add(&content);
-    window.add(&frame);
+    window.add(&content);
     window.connect_key_press_event(|_, e| {
         if e.keyval() == gdk::keys::constants::Escape {
             if !shortcuts::cancel() {
@@ -543,6 +605,8 @@ fn main() -> Result<()> {
             toast,
             generation: Cell::new(0),
             epoch: Cell::default(),
+            automatic: Cell::new(true),
+            locked: Cell::default(),
             opening: Cell::default(),
             discovering: Cell::default(),
             deferred: Cell::default(),
@@ -551,7 +615,8 @@ fn main() -> Result<()> {
             tray,
             indicator,
             performance: performance::panel(),
-            sound: sound::panel(),
+            sound: sound::panel(false),
+            mixer: sound::panel(true),
             main_page: Cell::new(true),
             category: Cell::default(),
             state: RefCell::default(),
@@ -565,6 +630,7 @@ fn main() -> Result<()> {
     app(|a| {
         a.prepare();
         a.warm_first_frame();
+        a.auto_replay();
     });
     glib::MainContext::default().spawn_local(async move {
         while let Ok(e) = events.recv().await {

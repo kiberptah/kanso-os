@@ -379,7 +379,7 @@ pub fn launch(program: &str, arg: Option<&str>, path: &Path) -> Result<()> {
     });
     Ok(())
 }
-pub fn recent() -> Vec<PathBuf> {
+pub fn recent(extension: &str) -> Vec<PathBuf> {
     let mut dirs = vec![home().join("Videos/Captures")];
     if let Ok(all) = fs::read_dir(home().join("Pictures/Screenshots")) {
         dirs.extend(
@@ -393,7 +393,7 @@ pub fn recent() -> Vec<PathBuf> {
         if let Ok(files) = fs::read_dir(dir) {
             for entry in files.flatten() {
                 let p = entry.path();
-                if matches!(p.extension().and_then(|s| s.to_str()), Some("png" | "mp4"))
+                if p.extension().and_then(|s| s.to_str()) == Some(extension)
                     && entry.file_type().is_ok_and(|t| t.is_file())
                 {
                     results.push((entry.metadata().and_then(|m| m.modified()).ok(), p))

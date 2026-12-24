@@ -108,9 +108,13 @@ def exercise(control, runtime, full, stack):
     gate.mkdir()
     probe = gate / "pactl"
     probe.write_text("""#!/usr/bin/env python3
-import os, time
+import sys, time
 from pathlib import Path
 gate = Path(__file__).parent
+if sys.argv[1:] == ["set-sink-input-mute", "2", "toggle"]:
+    (gate / "app-muted").touch()
+if sys.argv[1:] == ["set-sink-mute", "8", "toggle"]:
+    (gate / "master-muted").touch()
 (gate / 'started').touch()
 for _ in range(400):
     if (gate / 'release').exists():
@@ -128,7 +132,13 @@ muted = Path(__file__).with_name("muted")
 if sys.argv[1:] == ["mic-mute", "toggle"]:
     muted.touch()
 elif sys.argv[1:] == ["list", "--json"]:
-    print(json.dumps(dict(connected=True, default_mic=dict(available=True, description="Test", muted=muted.exists()))))
+    print(json.dumps(dict(
+        connected=True,
+        master=dict(sink_index=8, volume_percent=68, muted=muted.with_name("master-muted").exists()),
+        outputs=[dict(index=8, name="headphones", description="Headphones")],
+        apps=[dict(index=i, name=n, muted=i==2 and muted.with_name("app-muted").exists(), volume_percent=i*25)
+              for i, n in enumerate(["Firefox", "Music", "Discord"], 1)],
+        default_mic=dict(available=True, description="Test", muted=muted.exists()))))
 else:
     sys.exit(1)
 """)
@@ -150,6 +160,7 @@ else:
     time.sleep(0.1)
     assert not geometry()
     print("PASS  Immediate open and dismissal during stalled discovery")
+    wait_for(lambda: cli("status")["replay"], "automatic replay after login")
     for i in range(3):
         shortcut("LEFTMETA", "G")
         check_backdrop()
@@ -162,21 +173,40 @@ else:
     print("PASS  Always-on tinted backdrop, zero glow, and panel contrast across opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
-    assert not cli("status")["replay"] and not cli("--check")["desktop"]
-    for x in (320, 450, 580, 710, 190):
-        click(x, panel["height"] - 42)
-        time.sleep(0.22)
-        assert geometry() == panel, "category switch changed panel geometry"
-    click(496, panel["height"] - 372)
+    assert cli("status")["replay"] and not cli("--check")["desktop"]
+    assert panel["width"] < 890 and panel["height"] < 420, panel
+    click(416, panel["height"] - 138)
     wait_for((gate / "muted").exists, "microphone toggle on Capture")
-    click(panel["width"] - 86, panel["height"] - 42)  # Settings
-    time.sleep(0.22)
-    assert geometry() == panel, "settings subpage changed panel geometry"
-    click(panel["width"] - 56, 42)  # Done
-    time.sleep(0.22)
-    assert geometry() == panel, "home geometry changed after settings"
-    print("PASS  Stable geometry across tabs and Settings")
-    click(panel["width"] - 160, 132)  # Enable replay (immediate, no submenu)
+    click(550, panel["height"] - 163)
+    wait_for((gate / "app-muted").exists, "mute second stream by ID")
+    click(550, panel["height"] - 329)
+    wait_for((gate / "master-muted").exists, "mute output by ID")
+    assert not cli("status")["voice"], "system microphone changed capture consent"
+    click(148, panel["height"] - 273)
+    wait_for(lambda: cli("status")["voice"], "include voice")
+    click(148, panel["height"] - 273)
+    wait_for(lambda: not cli("status")["voice"], "exclude voice")
+    click(347, panel["height"] - 273)
+    wait_for(lambda: cli("--check")["sound"] == "System", "full mix")
+    click(347, panel["height"] - 239)
+    wait_for(lambda: cli("--check")["sound"] == "Silent", "exclude all playback")
+    click(347, panel["height"] - 239)
+    wait_for(lambda: cli("--check")["sound"] == "App", "app only")
+    click(417, panel["height"] - 34)
+    settings = wait_for(lambda: geometry() if geometry() and geometry() != panel else None, "settings")
+    for x in (325, 550, 745, 125):
+        click(x, settings["height"] - 92)
+        time.sleep(0.22)
+        assert geometry() == settings, "category switch changed settings geometry"
+    click(40, settings["height"] - 38)
+    wait_for(lambda: geometry() == panel, "home geometry restored after settings")
+    for x in (90, 245):
+        click(x, panel["height"] - 325)
+        wait_for(lambda: geometry() != panel, "filtered library")
+        shortcut("ESC")
+        wait_for(lambda: geometry() == panel, "home after library")
+    print("PASS  Compact home, microphone, both libraries and stable settings tabs")
+    shortcut("LEFTMETA", "G")
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
 
     # Cover the original window completely. Both saves use the same held interval.
@@ -188,9 +218,8 @@ else:
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000")
-    click(320, panel["height"] - 42)  # Replay
-    time.sleep(0.25)
-    click(panel["width"] - 220, panel["height"] - 300)  # Include desktop
+    assert geometry() == panel, "save message moved the capture controls"
+    click(140, panel["height"] - 239)  # Include desktop below Record
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"
@@ -199,6 +228,7 @@ else:
     assert any(buffer.rglob("*.mkv"))
     subprocess.run(["kanso-media", "lock"], check=True, timeout=6)
     wait_for(lambda: not any(buffer.rglob("*")), "discarded replay files")
+    time.sleep(2.2)  # Wait through automatic discovery after lock.
     status = cli("status")
     assert not (status["visible"] or status["replay"] or status["held_seconds"]), status
     assert cli("--check")["desktop"], "lock reset the Include desktop preference"

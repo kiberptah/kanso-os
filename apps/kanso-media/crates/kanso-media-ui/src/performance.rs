@@ -325,7 +325,7 @@ mod tests {
         let _style = ui::foundation::initialize(&owner, "");
         let column = ui::column(8);
         let perf = panel();
-        let sound = crate::sound::panel();
+        let sound = crate::sound::panel(false);
         owner.add(&column);
         column.add(&sound);
         column.add(&perf);

@@ -1,0 +1,1 @@
+Super+G opens split recording and screenshot tiles alongside a live application mixer. Instant replay starts at login with voice off. Choose desktop, voice, app and system audio and browse videos and screenshots separately.

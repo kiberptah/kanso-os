@@ -66,6 +66,7 @@ impl Drop for Inhibitor {
 pub enum Request {
     Open,
     Close,
+    AutoReplay,
     Enable(bool),
     Disable,
     Record,
@@ -196,9 +197,44 @@ impl Engine {
         options: Options,
         selection: Selection,
     ) -> Result<Option<Job>> {
+        // While the overlay is visible all producers are held. Apply voice
+        // consent before any action that can resume a replay producer.
+        if self.visible {
+            if let Some(r) = &mut self.replay {
+                r.buffer_mic = options.mic;
+            }
+        }
         match cmd {
             Request::Open => self.show(),
             Request::Close => self.close()?,
+            Request::AutoReplay => {
+                // Discovery can race an open, a manual selection or a source loss.
+                if self.visible || self.record.is_some() || self.ended.is_some() {
+                    return Ok(None);
+                }
+                if let Some(r) = &mut self.replay {
+                    if r.selection.window.is_none()
+                        && selection.window.is_some()
+                        && r.selection.display == selection.display
+                    {
+                        // Login often precedes the first application. Preserve the
+                        // desktop history while attaching the first real window.
+                        r.hold();
+                        r.selection = selection;
+                        r.resume()?;
+                    }
+                } else if selection.display.is_some() {
+                    let mut r = Session {
+                        buffer_mic: options.mic,
+                        selection,
+                        options,
+                        replay: true,
+                        ..Session::default()
+                    };
+                    r.resume()?;
+                    self.replay = Some(r);
+                }
+            }
             Request::Enable(mic) => {
                 ensure!(selection.display.is_some(), "Select a display in Settings");
                 self.replay = Some(Session {
@@ -284,7 +320,7 @@ impl Engine {
                     return Ok(Some((self.held.clone(), Clip::new(&options, false))));
                 } else {
                     self.show();
-                    ensure!(false, "Turn on instant replay to start collecting a minute")
+                    ensure!(false, "Replay is not ready. Check Media settings → Replay.")
                 }
             }
         }

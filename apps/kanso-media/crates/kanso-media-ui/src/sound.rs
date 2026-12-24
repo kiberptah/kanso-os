@@ -228,7 +228,18 @@ impl Player {
     }
 }
 
+struct StreamRow {
+    id: u32,
+    label: gtk::Label,
+    scale: gtk::Scale,
+    mute: gtk::Button,
+    speaker: gtk::Image,
+    percent: gtk::Label,
+}
+
 struct Volume {
+    streams: Option<gtk::Box>,
+    rows: RefCell<Vec<StreamRow>>,
     output: Dropdown,
     app: Dropdown,
     microphone: gtk::Button,
@@ -314,7 +325,100 @@ impl Volume {
         self.updating.set(false);
     }
 
-    fn update(&self, snap: Sound) {
+    fn sync_streams(self: &Rc<Self>, snap: &Sound, names: &[String]) {
+        let Some(list) = &self.streams else { return };
+        let mut rows = self.rows.borrow_mut();
+        if rows
+            .iter()
+            .map(|r| r.id)
+            .ne(snap.apps.iter().map(|a| a.index))
+            || rows.is_empty()
+        {
+            for child in list.children() {
+                list.remove(&child);
+            }
+            rows.clear();
+            if snap.apps.is_empty() {
+                list.add(&ui::supporting(if snap.connected {
+                    "No applications playing"
+                } else {
+                    "Sound unavailable"
+                }));
+            }
+            for stream in &snap.apps {
+                let id = stream.index;
+                let label = clipped("kanso-body-medium", 24);
+                let line = ui::row();
+                let (mute, speaker) =
+                    ui::icon_button_with_image("audio-volume-high-symbolic", "Mute");
+                let scale = ui::slider(0., &stream.name);
+                let percent = ui::label("", "kanso-caption kanso-monospace");
+                percent.set_width_chars(5);
+                percent.set_xalign(1.);
+                line.add(&mute);
+                line.pack_start(&scale, true, true, 0);
+                line.add(&percent);
+                let group = ui::column(2);
+                group.add(&label);
+                group.add(&line);
+                list.add(&group);
+                let weak = Rc::downgrade(self);
+                mute.connect_clicked(move |_| {
+                    if let Some(v) = weak.upgrade() {
+                        v.send(Change::Mute(Target::App(id)))
+                    }
+                });
+                let weak = Rc::downgrade(self);
+                let readout = percent.clone();
+                scale.connect_value_changed(move |s| {
+                    if let Some(v) = weak.upgrade() {
+                        if !v.updating.get() {
+                            let value = s.value().round() as u32;
+                            readout.set_text(&format!("{value}%"));
+                            v.send(Change::Level(Target::App(id), value));
+                        }
+                    }
+                });
+                rows.push(StreamRow {
+                    id,
+                    label,
+                    scale,
+                    mute,
+                    speaker,
+                    percent,
+                });
+            }
+            list.show_all();
+        }
+        self.updating.set(true);
+        for ((row, stream), name) in rows.iter().zip(&snap.apps).zip(names) {
+            row.label.set_text(name);
+            row.label.set_tooltip_text(Some(name));
+            if row.scale.has_grab() {
+                continue;
+            }
+            row.scale.set_value(stream.volume_percent.into());
+            row.percent.set_text(&format!("{}%", stream.volume_percent));
+            let action = if stream.muted { "Unmute" } else { "Mute" };
+            describe(&row.mute, &format!("{action} {name}"));
+            row.speaker.set_from_icon_name(
+                Some(if stream.muted || stream.volume_percent == 0 {
+                    "audio-volume-muted-symbolic"
+                } else {
+                    "audio-volume-high-symbolic"
+                }),
+                gtk::IconSize::Button,
+            );
+            if stream.muted {
+                row.scale.style_context().add_class("ku-muted")
+            } else {
+                row.scale.style_context().remove_class("ku-muted")
+            }
+        }
+        self.updating.set(false);
+    }
+
+    fn update(self: &Rc<Self>, snap: Sound) {
         let selected_app = self.app.button.active().and_then(|idx| {
             self.snapshot
                 .borrow()
@@ -352,6 +456,7 @@ impl Volume {
                 .map(|a| (a.index, a.name.as_str()))
                 .collect::<Vec<_>>(),
         );
+        self.sync_streams(&snap, &apps);
         let selected = snap
             .apps
             .iter()
@@ -469,7 +574,7 @@ impl Volume {
     }
 }
 
-pub fn panel() -> gtk::Box {
+pub fn panel(quick: bool) -> gtk::Box {
     let split = gtk::Box::new(gtk::Orientation::Horizontal, 24);
 
     // Left column: Output & Mixer (borderless, left-aligned)
@@ -526,7 +631,42 @@ pub fn panel() -> gtk::Box {
     let panel = ui::column(0);
     panel.pack_start(&split, true, true, 0);
 
+    let streams = if quick {
+        panel.remove(&split);
+        left.remove(&devices);
+        left.remove(&level);
+        left.remove(&error);
+        panel.set_spacing(8);
+        panel.set_width_request(268);
+        let header = ui::row();
+        header.pack_start(&ui::label("Applications", "kanso-subtitle"), true, true, 0);
+        let settings = ui::icon_button("emblem-system-symbolic", "Sound settings");
+        settings.connect_clicked(|_| {
+            super::app(|a| {
+                a.category.set(2);
+                a.with_sources(super::Media::advanced)
+            })
+        });
+        header.add(&settings);
+        panel.add(&header);
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_min_content_height(186);
+        ui::style_scroll(&scroll);
+        let list = ui::column(8);
+        scroll.add(&list);
+        panel.add(&scroll);
+        panel.add(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        panel.add(&devices);
+        panel.add(&level);
+        panel.add(&error);
+        Some(list)
+    } else {
+        None
+    };
     let v = Rc::new(Volume {
+        streams,
+        rows: RefCell::default(),
         output,
         app,
         microphone,
@@ -580,14 +720,18 @@ pub fn panel() -> gtk::Box {
             return;
         }
         v.refresh();
-        player.refresh();
+        if !quick {
+            player.refresh();
+        }
         let v = v.clone();
         let player = player.clone();
         active.replace(Some(glib::timeout_add_local(
-            Duration::from_millis(900),
+            Duration::from_millis(if quick { 500 } else { 900 }),
             move || {
                 v.refresh();
-                player.refresh();
+                if !quick {
+                    player.refresh();
+                }
                 glib::ControlFlow::Continue
             },
         )));
@@ -629,22 +773,7 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, status: gtk::Label) {
                 } else {
                     ("Mute", "Active")
                 };
-                b.set_label(btn_text);
-                ui::set_action(
-                    &b,
-                    if available && mic.muted {
-                        Action::Destructive
-                    } else {
-                        Action::Secondary
-                    },
-                );
                 status.set_text(sub_text);
-                let style = status.style_context();
-                if available && mic.muted {
-                    style.add_class("media-urgent-text");
-                } else {
-                    style.remove_class("media-urgent-text");
-                }
                 if let Some(a) = b.accessible() {
                     a.set_name(&format!("{btn_text} microphone"));
                 }

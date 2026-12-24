@@ -215,3 +215,10 @@ allow = [
     "storage.css override paned.storage-split.ku-key-target:focus > separator",
     "storage.css override treeview.storage-tree.ku-key-target:focus",
 ]
+
+[kanso-media]
+reason = "The two independently focusable actions in each capture tile share a straight horizontal seam. Only the adjoining corners of the shared buttons are squared."
+allow = [
+    "style.css override .media-panel .media-split > button:first-child",
+    "style.css override .media-panel .media-split > button:last-child",
+]

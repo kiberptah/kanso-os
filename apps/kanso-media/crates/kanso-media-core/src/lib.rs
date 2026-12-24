@@ -33,9 +33,11 @@ pub struct Options {
     pub desktop: bool,
     pub duration: u32,
     pub sound: Sound,
+    #[serde(skip)]
     pub mic: bool,
     pub record_desktop: bool,
     pub record_sound: Sound,
+    #[serde(skip)]
     pub record_mic: bool,
     pub quality: usize,
     pub quiet: bool,
@@ -81,10 +83,16 @@ impl Options {
         if ![0, 3, 5, 10].contains(&s.delay) {
             s.delay = 0
         }
+        s.sync_recording();
         s.quality = s.quality.min(2);
         s.shot = s.shot.min(3);
         s.after = s.after.min(2);
         s
+    }
+    pub fn sync_recording(&mut self) {
+        self.record_desktop = self.desktop;
+        self.record_sound = self.sound;
+        self.record_mic = self.mic;
     }
     pub fn write(&self) -> Result<()> {
         let path = Self::file();
@@ -117,5 +125,40 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(options.duration, 15);
+    }
+}
+
+// The output monitor already contains app playback. Never mix it twice.
+impl Sound {
+    pub fn playback(app: bool, system: bool) -> Self {
+        match (app, system) {
+            (false, _) => Self::Silent,
+            (true, false) => Self::App,
+            (true, true) => Self::System,
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_preferences {
+    use super::*;
+    #[test]
+    fn playback_never_duplicates_the_app_or_leaks_it_when_excluded() {
+        assert_eq!(Sound::playback(false, false), Sound::Silent);
+        assert_eq!(Sound::playback(false, true), Sound::Silent);
+        assert_eq!(Sound::playback(true, false), Sound::App);
+        assert_eq!(Sound::playback(true, true), Sound::System);
+    }
+    #[test]
+    fn voice_consent_is_session_only() {
+        let mut options = Options {
+            mic: true,
+            ..Options::default()
+        };
+        options.sync_recording();
+        assert!(options.record_mic);
+        let saved = serde_json::to_string(&options).unwrap();
+        let next: Options = serde_json::from_str(&saved).unwrap();
+        assert!(!next.mic && !next.record_mic);
     }
 }
