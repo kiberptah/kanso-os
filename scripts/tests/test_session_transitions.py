@@ -305,9 +305,17 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         desktop_pkg = DESKTOP_PKGBUILD.read_text(encoding="utf-8")
         self.assertIn("bin/kanso-session-fade", desktop_pkg)
         self.assertIn("greetd.service.d/kanso.conf", desktop_pkg)
+        self.assertIn("session-.scope.d/50-kanso-compositor.conf", desktop_pkg)
         self.assertIn("'gtk-layer-shell'", desktop_pkg)
         self.assertIn("'python-gobject'", desktop_pkg)
         self.assertIn("'python-cairo'", desktop_pkg)
+
+        scope_dropin = (
+            REPO_ROOT / "configs" / "etc" / "systemd" / "system" / "session-.scope.d" / "50-kanso-compositor.conf"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CPUWeight=500", scope_dropin)
+        self.assertIn("IOWeight=500", scope_dropin)
+        self.assertIn("MemoryLow=256M", scope_dropin)
 
         wf_pkg = WAYFIRE_PKGBUILD.read_text(encoding="utf-8")
         self.assertIn("Exec=/usr/bin/kanso-session", wf_pkg)
@@ -511,6 +519,59 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
             (self.stub_dir / "wayfire.args").read_text(encoding="utf-8").strip(),
             "-c /etc/greetd/kanso-wayfire-greeter.ini",
         )
+
+    def test_interactive_session_elevates_wayfire_with_reset_on_fork(self) -> None:
+        chrt_stub = self.stub_bin / "chrt"
+        chrt_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'chrt %s\\n' \"$*\" >> \"${STUB_DIR}/calls.log\"\n"
+            "if [[ \"$*\" == *\" true\" ]]; then\n"
+            "    exit 0\n"
+            "fi\n"
+            "while (($# > 0)); do\n"
+            "    case \"$1\" in\n"
+            "        --rr|--other|--reset-on-fork|[0-9]*) shift ;;\n"
+            "        *) break ;;\n"
+            "    esac\n"
+            "done\n"
+            "exec \"$@\"\n",
+            encoding="utf-8",
+        )
+        chrt_stub.chmod(0o755)
+
+        proc = subprocess.run(
+            ["bash", str(self.script)],
+            env=self._env(STUB_WAYFIRE_EXIT="0"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        calls = self._calls()
+        self.assertIn(
+            "chrt --rr --reset-on-fork 1 systemd-cat -t kanso-session -- " + str(self.stub_bin / "wayfire"),
+            calls,
+        )
+
+    def test_interactive_session_falls_back_when_chrt_denied(self) -> None:
+        chrt_stub = self.stub_bin / "chrt"
+        chrt_stub.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        chrt_stub.chmod(0o755)
+
+        proc = subprocess.run(
+            ["bash", str(self.script)],
+            env=self._env(STUB_WAYFIRE_EXIT="0"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        calls = self._calls()
+        self.assertIn("systemd-cat -t kanso-session -- " + str(self.stub_bin / "wayfire"), calls)
 
 
 if __name__ == "__main__":

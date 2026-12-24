@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=262
+pkgrel=263
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -211,6 +211,8 @@ EOF
     "${pkgdir}/usr/lib/kanso/kanso-apply-wallpaper"
   install -Dm644 "${src}/etc/systemd/system/greetd.service.d/kanso.conf" \
     "${pkgdir}/usr/lib/systemd/system/greetd.service.d/kanso.conf"
+  install -Dm644 "${src}/etc/systemd/system/session-.scope.d/50-kanso-compositor.conf" \
+    "${pkgdir}/usr/lib/systemd/system/session-.scope.d/50-kanso-compositor.conf"
   local _portal
   for _portal in xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-kanso; do
     install -Dm644 "${src}/etc/systemd/user/kanso-portal-backend.conf" \
