@@ -1,0 +1,372 @@
+--- a/src/appchooserdialog.c
++++ b/src/appchooserdialog.c
+@@ -37,6 +37,7 @@
+ struct _AppChooserDialog {
+   GtkWindow parent;
+ 
++  GtkCssProvider *provider;
+   GtkWidget *scrolled_window;
+   GtkWidget *titlebar;
+   GtkWidget *cancel_button;
+@@ -73,28 +74,57 @@
+ 
+ G_DEFINE_TYPE (AppChooserDialog, app_chooser_dialog, GTK_TYPE_WINDOW)
+ 
++/* Keep shared component rules local to this chooser, including rows added
++ * after expansion or an UpdateChoices call. */
+ static void
+-update_header (GtkListBoxRow *row,
+-               GtkListBoxRow *before,
+-               gpointer       data)
++style_widget (GtkWidget *widget, gpointer provider)
+ {
+-  if (before != NULL &&
+-      gtk_list_box_row_get_header (row) == NULL)
+-    {
+-      GtkWidget *separator;
++  gtk_style_context_add_provider (gtk_widget_get_style_context (widget),
++                                  GTK_STYLE_PROVIDER (provider),
++                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++  if (GTK_IS_CONTAINER (widget))
++    gtk_container_foreach (GTK_CONTAINER (widget), style_widget, provider);
++}
+ 
+-      separator = gtk_separator_new (GTK_ORIENTATION_HORIZONTAL);
+-      gtk_widget_show (separator);
+-      gtk_list_box_row_set_header (row, separator);
+-    }
++static void
++focus_changed (GtkWindow *window, GParamSpec *pspec, gpointer data)
++{
++  GtkStyleContext *context = gtk_widget_get_style_context (GTK_WIDGET (window));
++  if (gtk_window_get_focus_visible (window))
++    gtk_style_context_add_class (context, "keyboard");
++  else
++    gtk_style_context_remove_class (context, "keyboard");
+ }
+ 
+ static void
+ app_chooser_dialog_init (AppChooserDialog *dialog)
+ {
++  g_autofree char *theme = NULL;
++  g_autofree char *css = NULL;
+   gtk_widget_init_template (GTK_WIDGET (dialog));
+ 
+-  gtk_list_box_set_header_func (GTK_LIST_BOX (dialog->list), update_header, NULL, NULL);
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (dialog)), "gtk-theme-name", &theme, NULL);
++  dialog->provider = gtk_css_provider_new ();
++  css = g_strdup_printf (
++    "@import url('file:///usr/share/kanso/ui/%s');"
++    "list.ku-choices { background-color: @kanso_bg_elevated; border-radius: 14px;"
++    " padding: 6px; box-shadow: inset 0 1px @kanso_top_bevel; }"
++    "list.ku-choices row { min-height: 44px; }"
++    "button.ku-button { min-width: 64px; }"
++    "window.keyboard list.ku-choices row:focus, window.keyboard button.ku-button:focus {"
++    " outline: 2px solid @kanso_focus_ring; outline-offset: -2px; }",
++    theme && g_str_has_suffix (theme, "-dark") ? "dialog-dark.css" : "dialog.css");
++  gtk_css_provider_load_from_data (dialog->provider, css, -1, NULL);
++  style_widget (GTK_WIDGET (dialog), dialog->provider);
++  g_signal_connect (dialog, "notify::focus-visible", G_CALLBACK (focus_changed), NULL);
++}
++
++static void
++append_row (AppChooserDialog *dialog, GtkWidget *row)
++{
++  style_widget (row, dialog->provider);
++  gtk_widget_set_visible (row, TRUE);
++  gtk_list_box_insert (GTK_LIST_BOX (dialog->list), row, -1);
+ }
+ 
+ static void
+@@ -102,6 +132,7 @@
+ {
+   AppChooserDialog *dialog = APP_CHOOSER_DIALOG (object);
+ 
++  g_clear_object (&dialog->provider);
+   g_free (dialog->content_type);
+   g_strfreev (dialog->choices);
+ 
+@@ -127,9 +158,6 @@
+ {
+   int i;
+ 
+-  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (dialog->scrolled_window),
+-                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+-  gtk_window_set_resizable (GTK_WINDOW (dialog), TRUE);
+   gtk_widget_hide (dialog->more_row);
+ 
+   g_return_if_fail (g_strv_length ((char **)dialog->choices) > INITIAL_LIST_SIZE);
+@@ -141,8 +169,7 @@
+       GtkWidget *row;
+ 
+       row = GTK_WIDGET (app_chooser_row_new (info));
+-      gtk_widget_set_visible (row, TRUE);
+-      gtk_list_box_insert (GTK_LIST_BOX (dialog->list), row, -1);
++      append_row (dialog, row);
+    }
+ }
+ 
+@@ -169,7 +196,11 @@
+               GtkWidget *row,
+               AppChooserDialog *dialog)
+ {
+-  gtk_widget_set_sensitive (dialog->open_button, TRUE);
++  if (dialog->selected_row)
++    app_chooser_row_set_selected (APP_CHOOSER_ROW (dialog->selected_row), FALSE);
++  if (row)
++    app_chooser_row_set_selected (APP_CHOOSER_ROW (row), TRUE);
++  gtk_widget_set_sensitive (dialog->open_button, row != NULL);
+   dialog->selected_row = row;
+ }
+ 
+@@ -380,10 +411,8 @@
+ 
+   if (location)
+     {
+-      g_autofree char *heading = NULL;
+-
+-      heading = g_strdup_printf (_("Choose an application to open the file “%s”."), short_location);
+-      gtk_label_set_label (GTK_LABEL (dialog->heading), heading);
++      gtk_label_set_text (GTK_LABEL (dialog->heading), location);
++      gtk_widget_set_tooltip_text (dialog->heading, location);
+     }
+   else
+     {
+@@ -397,6 +426,7 @@
+   n_choices = g_strv_length ((char **)choices);
+   if (n_choices == 0)
+     {
++      gtk_widget_hide (dialog->heading);
+       gtk_widget_show (dialog->empty_box);
+       gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "empty");
+       gtk_widget_grab_default (dialog->find_software_button);
+@@ -423,14 +453,11 @@
+           GtkWidget *row;
+ 
+           row = GTK_WIDGET (app_chooser_row_new (info));
+-          gtk_widget_set_visible (row, TRUE);
+-          gtk_list_box_insert (GTK_LIST_BOX (dialog->list), row, -1);
++          append_row (dialog, row);
+ 
+           if (default_id && strcmp (choices[i], default_id) == 0)
+             {
+               gtk_list_box_select_row (GTK_LIST_BOX (dialog->list), GTK_LIST_BOX_ROW (row));
+-              gtk_widget_set_sensitive (dialog->open_button, TRUE);
+-              dialog->selected_row = row;
+             }
+         }
+       if (n_choices > INITIAL_LIST_SIZE)
+@@ -449,17 +476,26 @@
+           g_signal_connect (gesture, "pressed", G_CALLBACK (more_pressed), dialog);
+ 
+           gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
+-          image = gtk_image_new_from_icon_name ("view-more-symbolic", GTK_ICON_SIZE_BUTTON);
+-          g_object_set (image, "margin", 14, NULL);
+-          gtk_container_add (GTK_CONTAINER (row), image);
+-          gtk_widget_set_visible (row, TRUE);
+-          gtk_widget_set_visible (image, TRUE);
+-          gtk_list_box_insert (GTK_LIST_BOX (dialog->list), row, -1);
++          GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++          gtk_widget_set_halign (box, GTK_ALIGN_CENTER);
++          image = gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
++          gtk_container_add (GTK_CONTAINER (box), gtk_label_new (_("Show more applications")));
++          gtk_container_add (GTK_CONTAINER (box), image);
++          gtk_container_add (GTK_CONTAINER (row), box);
++          gtk_widget_show_all (box);
++          append_row (dialog, row);
+           dialog->more_row = row;
+         }
+       
+     }
+ 
++  /* Reserve the initial rows and scroll additional choices in place. */
++  if (n_choices > 0)
++    {
++      gint height;
++      gtk_widget_get_preferred_height (dialog->list, NULL, &height);
++      gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (dialog->scrolled_window), height);
++    }
+   return dialog;
+ }
+ 
+@@ -492,8 +528,7 @@
+           info = G_APP_INFO (g_desktop_app_info_new (desktop_id));
+ 
+           row = GTK_WIDGET (app_chooser_row_new (info));
+-          gtk_widget_set_visible (row, TRUE);
+-          gtk_list_box_insert (GTK_LIST_BOX (dialog->list), row, -1);
++          append_row (dialog, row);
+        }
+     }
+ 
+--- a/src/appchooserdialog.ui
++++ b/src/appchooserdialog.ui
+@@ -8,77 +8,48 @@
+       <object class="GtkHeaderBar" id="titlebar">
+         <property name="visible">1</property>
+         <property name="title" translatable="yes">Open With…</property>
+-        <child>
+-          <object class="GtkButton" id="cancel_button">
+-            <property name="visible">1</property>
+-            <property name="label" translatable="yes">_Cancel</property>
+-            <property name="use-underline">1</property>
+-            <signal name="clicked" handler="cancel_clicked"/>
+-          </object>
+-        </child>
+-        <child>
+-          <object class="GtkButton" id="open_button">
+-            <property name="visible">1</property>
+-            <property name="sensitive">0</property>
+-            <property name="label" translatable="yes">_Open</property>
+-            <property name="use-underline">1</property>
+-            <property name="can-default">1</property>
+-            <signal name="clicked" handler="open_clicked"/>
+-            <style>
+-              <class name="suggested-action"/>
+-            </style>
+-          </object>
+-          <packing>
+-            <property name="pack-type">end</property>
+-          </packing>
+-        </child>
+       </object>
+     </child>
+     <child>
+       <object class="GtkBox">
+         <property name="visible">1</property>
+         <property name="orientation">vertical</property>
++        <property name="margin-start">20</property>
++        <property name="margin-end">20</property>
++        <property name="margin-bottom">20</property>
++        <child>
++          <object class="GtkLabel" id="heading">
++            <property name="visible">1</property>
++            <property name="ellipsize">middle</property>
++            <property name="max-width-chars">48</property>
++            <property name="single-line-mode">1</property>
++            <property name="margin-bottom">16</property>
++            <attributes>
++              <attribute name="weight" value="600"/>
++              <attribute name="scale" value="1.15"/>
++            </attributes>
++          </object>
++        </child>
+         <child>
+           <object class="GtkStack" id="stack">
++            <property name="homogeneous">0</property>
+             <property name="visible">1</property>
+             <child>
+               <object class="GtkScrolledWindow" id="scrolled_window">
+                 <property name="visible">1</property>
+                 <property name="expand">1</property>
+                 <property name="hscrollbar-policy">never</property>
+-                <property name="vscrollbar-policy">never</property>
++                <property name="vscrollbar-policy">automatic</property>
+                 <child>
+-                  <object class="GtkBox">
++                  <object class="GtkListBox" id="list">
++                    <style>
++                      <class name="ku-choices"/>
++                    </style>
++                    <signal name="row-activated" handler="row_activated"/>
++                    <signal name="row-selected" handler="row_selected"/>
++                    <property name="selection-mode">single</property>
++                    <property name="activate-on-single-click">0</property>
+                     <property name="visible">1</property>
+-                    <property name="orientation">vertical</property>
+-                    <property name="halign">fill</property>
+-                    <property name="valign">fill</property>
+-                    <child>
+-                      <object class="GtkLabel" id="heading">
+-                        <property name="visible">1</property>
+-                        <property name="halign">start</property>
+-                        <property name="xalign">0</property>
+-                        <property name="margin">20</property>
+-                      </object>
+-                    </child>
+-                    <child>
+-                      <object class="GtkListBox" id="list">
+-                        <style>
+-                          <class name="frame"/>
+-                          <class name="view"/>
+-                        </style>
+-                        <signal name="row-activated" handler="row_activated"/>
+-                        <signal name="row-selected" handler="row_selected"/>
+-                        <property name="selection-mode">single</property>
+-                        <property name="activate-on-single-click">0</property>
+-                        <property name="visible">1</property>
+-                        <property name="margin-left">20</property>
+-                        <property name="margin-right">20</property>
+-                        <property name="margin-bottom">20</property>
+-                        <property name="halign">fill</property>
+-                        <property name="valign">fill</property>
+-                      </object>
+-                    </child>
+                   </object>
+                 </child>
+               </object>
+@@ -173,6 +144,40 @@
+             </child>
+           </object>
+         </child>
++        <child>
++          <object class="GtkBox">
++            <property name="visible">1</property>
++            <property name="halign">end</property>
++            <property name="spacing">12</property>
++            <property name="margin-top">16</property>
++            <child>
++              <object class="GtkButton" id="cancel_button">
++                <property name="visible">1</property>
++                <property name="label" translatable="yes">_Cancel</property>
++                <property name="use-underline">1</property>
++                <signal name="clicked" handler="cancel_clicked"/>
++                <style>
++                  <class name="ku-button"/>
++                  <class name="ku-secondary"/>
++                </style>
++              </object>
++            </child>
++            <child>
++              <object class="GtkButton" id="open_button">
++                <property name="visible">1</property>
++                <property name="sensitive">0</property>
++                <property name="label" translatable="yes">_Open</property>
++                <property name="use-underline">1</property>
++                <property name="can-default">1</property>
++                <signal name="clicked" handler="open_clicked"/>
++                <style>
++                  <class name="ku-button"/>
++                  <class name="ku-primary"/>
++                </style>
++              </object>
++            </child>
++          </object>
++        </child>
+       </object>
+     </child>
+   </template>
+--- a/src/appchooserrow.ui
++++ b/src/appchooserrow.ui
+@@ -7,12 +7,11 @@
+       <object class="GtkBox">
+         <property name="visible">1</property>
+         <property name="orientation">horizontal</property>
+-        <property name="spacing">10</property>
++        <property name="spacing">12</property>
+         <property name="halign">fill</property>
+         <child>
+           <object class="GtkImage" id="icon">
+             <property name="visible">1</property>
+-            <property name="margin">10</property>
+           </object>
+         </child>
+         <child>
+@@ -28,7 +27,6 @@
+         <child>
+           <object class="GtkImage" id="check">
+             <property name="visible">1</property>
+-            <property name="margin">10</property>
+             <property name="opacity">0</property>
+             <property name="icon-name">object-select-symbolic</property>
+           </object>

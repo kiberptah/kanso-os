@@ -1,0 +1,33 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+pkgname=xdg-desktop-portal-gtk
+pkgver=1.15.3
+pkgrel=2.1
+pkgdesc='GTK portal backend with the Kanso Open With dialog'
+arch=('x86_64')
+url='https://github.com/flatpak/xdg-desktop-portal-gtk'
+license=('LGPL-2.0-or-later')
+depends=(fontconfig gdk-pixbuf2 glib2 glibc gsettings-desktop-schemas gtk3 libgcc xdg-desktop-portal)
+makedepends=(glib2-devel meson)
+optdepends=('evince: Print preview' 'kanso-desktop-config: Kanso dialog styles')
+provides=(xdg-desktop-portal-impl)
+source=("${url}/releases/download/${pkgver}/${pkgname}-${pkgver}.tar.xz"
+        'open-with.patch')
+b2sums=(
+  'ecb4f965342148064dcca288031d0a31631652f6b1aa8d2d18558e79613783bc950225d540e7db925b96f9d66b351e2aa87403b58898505be36f3e4a878111c0'
+  'e82f5c9661a670086f3a3c2d62f98d499ff5b3cee6198d823e980bd9073eb550873949c6ac106cec82d54ac7b1f12bdd14814029534121c594485a71dca79b42'
+)
+
+prepare() {
+  patch -d "${pkgname}-${pkgver}" -Np1 -i "${srcdir}/open-with.patch"
+}
+
+build() {
+  arch-meson "${pkgname}-${pkgver}" build -Dwallpaper=disabled -Dsettings=enabled
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  # Preserve the fallback configuration shipped by Arch.
+  printf '[preferred]\ndefault=gtk\n' > "${pkgdir}/usr/share/xdg-desktop-portal/gtk-portals.conf"
+}

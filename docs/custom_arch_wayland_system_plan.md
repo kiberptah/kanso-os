@@ -103,7 +103,7 @@ This plan describes the platform and compositor constraints they work within.
 | `xdg-desktop-portal` (patched) | Custom Repo | Core portal broker for sandboxed apps and Flatpaks (`packages/xdg-desktop-portal/` with `open-uri-activation-token.patch`). |
 | `xdg-desktop-portal-wlr` + `kanso-share-picker` | Official + Custom Repo | Screen sharing and screenshot backend for wlroots-based compositors, paired with Kanso's native Acrylic GTK3/Rust screen & window share picker (`apps/kanso-share-picker/`). |
 | `thunar` (patched) | Custom Repo | [Kanso FileChooser backend](../packages/thunar/SPEC.md) for portal Open and Save dialogs, including Firefox by default. Shares the file manager's Places, view preferences and folder colors. |
-| `xdg-desktop-portal-gtk` | Official | Theme and dark-mode hints, other GTK portals and the alternate file chooser. |
+| `xdg-desktop-portal-gtk` | Custom Repo | Kanso Open With dialog. Theme and dark-mode hints, other GTK portals and the alternate file chooser. |
 | `xdg-user-dirs` | Official | Creates and maintains `~/.config/user-dirs.dirs` (`xdg-user-dirs.service` + early `kanso-session` initialization) so GLib and Flatpak `xdg-download`/`xdg-*` bind-mounts resolve on first login. |
 | `xdg-terminal-exec` | Official | Freedesktop default terminal launcher (`/etc/xdg/xdg-terminals.list` -> `foot.desktop`, paired with `TERMINAL=foot`) so GLib/GIO `Terminal=true` apps launch Kanso's default terminal cleanly. |
 | `oo7` + `kanso-prompter` | Official + Custom Repo | Rust Freedesktop Secret Service (`oo7-daemon`) paired with Kanso's D-Bus-activated GTK3/Rust `org.gnome.keyring.SystemPrompter` (`apps/kanso-prompter/`). |
