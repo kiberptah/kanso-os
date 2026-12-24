@@ -33,6 +33,7 @@
 * `slurp/` — Arch official `slurp` (`1.5.0`) PKGBUILD + Kanso `right-click-cancel.patch` (right-click immediately cancels region selection and only left-click starts/completes selection).
 * `xdg-desktop-portal/` — Arch official `xdg-desktop-portal` (`1.22.1`) PKGBUILD + Kanso `open-uri-activation-token.patch` (forwards `OpenURI` Wayland `activation_token` even when target `.desktop` entries omit `StartupNotify=true`; see `docs/wayland-window-activation.md`).
 * `thunar/` — Arch official `thunar` (`4.20.10`) PKGBUILD + Kanso row-spacing/highlight, auto-switch image preview, terminal menu, live toolbar drag-reorder, context-menu view switcher, compact/smooth-scrolling per-pane tabs (with new-tab button & no-switch right-click), preferences confirmations, and standalone right-pane preview details patches.
+* `xarchiver/` — Arch official `xarchiver` (`0.5.4.27`) PKGBUILD + Kanso `kanso-portal-and-defaults.patch` (routes all file dialogs through `GtkFileChooserNative` / Thunar's `kanso` FileChooser portal, defaults to `zip` instead of single-file `bzip2`, excludes single-file compressors for directories/multi-file archives, and trashes existing archives on overwrite).
 
 ### Pinned Upstream Desktop, Font & Utility Packages (Zero AUR)
 * `xfce-polkit/` — Pinned upstream `ncopa/xfce-polkit` (`0.3`) GTK3 PolicyKit agent.

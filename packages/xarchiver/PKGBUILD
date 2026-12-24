@@ -1,0 +1,75 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch Linux official xarchiver PKGBUILD (0.5.4.27-1) with Kanso OS patches:
+#   - kanso-portal-and-defaults.patch:
+#       * use GtkFileChooserNative so GTK_USE_PORTAL=1 routes all file dialogs
+#         through Kanso's Thunar FileChooser portal (including Archive type choices
+#         and suffix reconciliation on Create Archive),
+#       * default to zip (instead of single-file bzip2) when no preferred format is set,
+#       * exclude single-file compressors when compressing directories or multiple files,
+#       * move existing archives to Trash instead of unlinking on overwrite.
+
+pkgname=xarchiver
+pkgver=0.5.4.27
+pkgrel=1.1
+pkgdesc='GTK frontend to various command line archivers (with Kanso OS portal file chooser and archive defaults)'
+arch=('x86_64')
+url='https://github.com/ib/xarchiver'
+license=('GPL-2.0-or-later')
+depends=(
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+)
+makedepends=(
+  'intltool'
+)
+optdepends=(
+  '7zip: 7z support'
+  'arj: ARJ support'
+  'binutils: deb support'
+  'bzip2: bzip2 support'
+  'cpio: RPM support'
+  'gzip: gzip support'
+  'lhasa: LHA support'
+  'lrzip: lrzip support'
+  'lz4: LZ4 support'
+  'lzip: lzip support'
+  'lzop: LZOP support'
+  'tar: tar support'
+  'unarj: ARJ support'
+  'unrar: RAR support'
+  'unzip: ZIP support'
+  'xdg-utils: recognize more file types to open'
+  'xz: xz support'
+  'zip: ZIP support'
+  'zstd: zstd support'
+)
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/ib/xarchiver/archive/refs/tags/${pkgver}.tar.gz"
+  'kanso-portal-and-defaults.patch'
+)
+sha256sums=(
+  'a52db2697f433621346dc4af59952728192878471e29f46b4b4221b7d5623a86'
+  '79a88744e78a31d2d262d5361ac78cfba11a892de88d7f408ff9aeb8b69b889c'
+)
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  patch -Np1 -i "${srcdir}/kanso-portal-and-defaults.patch"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  ./configure \
+    --prefix=/usr \
+    --libexecdir=/usr/lib/xfce4 \
+    --disable-doc
+  make
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  make DESTDIR="${pkgdir}" install
+}

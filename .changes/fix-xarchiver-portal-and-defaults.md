@@ -1,0 +1,2 @@
+- **xarchiver:** Package patched `xarchiver` (`0.5.4.27-1.1`) using `GtkFileChooserNative` so file dialogs route through Kanso's Thunar FileChooser portal (including the `Archive type:` choice and suffix reconciliation on Create Archive), default new configs to `zip` instead of single-file `bzip2`, exclude single-file compressors when archiving directories or multiple files, and move overwritten archives to Trash instead of unlinking.
+- **kanso-desktop-config:** Ship default `/etc/skel/.config/xarchiver/xarchiverrc` with `preferred_format=zip`.

@@ -1,0 +1,1143 @@
+diff -ruN orig/src/extract_dialog.c patched/src/extract_dialog.c
+--- orig/src/extract_dialog.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/extract_dialog.c	2026-12-24 19:06:46.587462624 +0300
+@@ -39,27 +39,22 @@
+ 
+ static void xa_select_where_to_extract (GtkEntry *entry, gint icon_pos, GTK_COMPAT_ENTRY_ICON_TYPE button_release, gpointer user_data)
+ {
+-	GtkWidget *file_selector;
++	GtkFileChooserNative *file_selector;
+ 	gchar *dest_dir, *dest_dir_utf8;
+ 	const char *current_path;
+ 	gint response;
+ 
+-	file_selector = gtk_file_chooser_dialog_new (_("Please select the destination directory"),
++	file_selector = gtk_file_chooser_native_new (_("Please select the destination directory"),
+ 							GTK_WINDOW (xa_main_window),
+ 							GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+-							GTK_STOCK_CANCEL,
+-							GTK_RESPONSE_CANCEL,
+-							GTK_STOCK_OPEN,
+-							GTK_RESPONSE_ACCEPT,
+-							NULL);
+-
+-	xa_set_xarchiver_icon(GTK_WINDOW(file_selector));
++							_("_Open"),
++							_("_Cancel"));
+ 
+ 	current_path = gtk_entry_get_text(GTK_ENTRY(entry));
+ 	if (strlen(current_path) > 0)
+ 		gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER (file_selector),current_path);
+ 
+-	response = gtk_dialog_run (GTK_DIALOG(file_selector));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(file_selector));
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 	{
+ 		dest_dir = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER (file_selector));
+@@ -68,7 +63,7 @@
+ 		g_free(dest_dir_utf8);
+ 		g_free(dest_dir);
+ 	}
+-	gtk_widget_destroy(file_selector);
++	g_object_unref(file_selector);
+ }
+ 
+ static void xa_toggle_all_files_radio (GtkToggleButton *button, ExtractDialog *extract_dialog)
+@@ -133,20 +128,17 @@
+ 
+ static void xa_multi_extract_dialog_select_files_to_add (GtkButton *button, MultiExtractDialog *multi_extract)
+ {
+-	GtkWidget *file_selector;
++	GtkFileChooserNative *file_selector;
+ 	GSList *dummy = NULL;
+ 	gint response;
+ 
+-	file_selector = gtk_file_chooser_dialog_new (_("Please select the archives you want to extract"),
++	file_selector = gtk_file_chooser_native_new (_("Please select the archives you want to extract"),
+ 							GTK_WINDOW (xa_main_window),
+ 							GTK_FILE_CHOOSER_ACTION_OPEN,
+-							GTK_STOCK_CANCEL,
+-							GTK_RESPONSE_CANCEL,
+-							GTK_STOCK_OPEN,
+-							GTK_RESPONSE_ACCEPT,
+-							NULL);
++							_("_Open"),
++							_("_Cancel"));
+ 	gtk_file_chooser_set_select_multiple (GTK_FILE_CHOOSER(file_selector),TRUE);
+-	response = gtk_dialog_run (GTK_DIALOG(file_selector));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(file_selector));
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 	{
+ 		dummy = gtk_file_chooser_get_filenames (GTK_FILE_CHOOSER (file_selector));
+@@ -154,7 +146,7 @@
+ 	}
+ 	if (dummy != NULL)
+ 		g_slist_free (dummy);
+-	gtk_widget_destroy(file_selector);
++	g_object_unref(file_selector);
+ 	return;
+ }
+ 
+diff -ruN orig/src/gzip_et_al.h patched/src/gzip_et_al.h
+--- orig/src/gzip_et_al.h	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/gzip_et_al.h	2026-12-24 19:06:25.458721735 +0300
+@@ -24,19 +24,21 @@
+ #include <glib.h>
+ #include "archive.h"
+ 
+-#define SINGLE_FILE_COMPRESSOR(archive) (archive->type == XARCHIVETYPE_BZIP     || \
+-                                         archive->type == XARCHIVETYPE_BZIP2    || \
+-                                         archive->type == XARCHIVETYPE_BZIP3    || \
+-                                         archive->type == XARCHIVETYPE_COMPRESS || \
+-                                         archive->type == XARCHIVETYPE_GZIP     || \
+-                                         archive->type == XARCHIVETYPE_LRZIP    || \
+-                                         archive->type == XARCHIVETYPE_LZ4      || \
+-                                         archive->type == XARCHIVETYPE_LZIP     || \
+-                                         archive->type == XARCHIVETYPE_LZMA     || \
+-                                         archive->type == XARCHIVETYPE_LZOP     || \
+-                                         archive->type == XARCHIVETYPE_RZIP     || \
+-                                         archive->type == XARCHIVETYPE_XZ       || \
+-                                         archive->type == XARCHIVETYPE_ZSTD)
++#define SINGLE_FILE_COMPRESSOR_TYPE(type) ((type) == XARCHIVETYPE_BZIP     || \
++                                           (type) == XARCHIVETYPE_BZIP2    || \
++                                           (type) == XARCHIVETYPE_BZIP3    || \
++                                           (type) == XARCHIVETYPE_COMPRESS || \
++                                           (type) == XARCHIVETYPE_GZIP     || \
++                                           (type) == XARCHIVETYPE_LRZIP    || \
++                                           (type) == XARCHIVETYPE_LZ4      || \
++                                           (type) == XARCHIVETYPE_LZIP     || \
++                                           (type) == XARCHIVETYPE_LZMA     || \
++                                           (type) == XARCHIVETYPE_LZOP     || \
++                                           (type) == XARCHIVETYPE_RZIP     || \
++                                           (type) == XARCHIVETYPE_XZ       || \
++                                           (type) == XARCHIVETYPE_ZSTD)
++
++#define SINGLE_FILE_COMPRESSOR(archive) SINGLE_FILE_COMPRESSOR_TYPE((archive)->type)
+ 
+ #define LZ4_MAGIC "\x04\x22\x4d\x18"
+ #define MOZLZ4_MAGIC "mozLz40\x00"
+diff -ruN orig/src/interface.c patched/src/interface.c
+--- orig/src/interface.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/interface.c	2026-12-24 19:07:57.163772249 +0300
+@@ -23,6 +23,7 @@
+ #include <gdk/gdkkeysyms.h>
+ #include "interface.h"
+ #include "add_dialog.h"
++#include "gzip_et_al.h"
+ #include "main.h"
+ #include "pref_dialog.h"
+ #include "rar.h"
+@@ -1842,14 +1843,14 @@
+ 	}
+ }
+ 
+-void xa_combo_box_text_append_compressor_types (GtkComboBoxText *combo_box_text)
++GSList *xa_get_compressor_types (gboolean multi_only)
+ {
+ 	int i;
+ 	GSList *sorted = NULL;
+ 
+ 	for (i = XARCHIVETYPE_FIRST; i < XARCHIVETYPE_TYPES; i++)
+ 	{
+-		if (archiver[i].is_compressor)
++		if (archiver[i].is_compressor && (!multi_only || !SINGLE_FILE_COMPRESSOR_TYPE(i)))
+ 		{
+ 			GSList *list = archiver[i].type;
+ 
+@@ -1885,13 +1886,16 @@
+ 		}
+ 	}
+ 
+-	sorted = g_slist_sort(sorted, xa_slist_strcmp);
++	return g_slist_sort(sorted, xa_slist_strcmp);
++}
+ 
+-	while (sorted)
+-	{
+-		gtk_combo_box_text_append_text(combo_box_text, sorted->data);
+-		sorted = sorted->next;
+-	}
++void xa_combo_box_text_append_compressor_types (GtkComboBoxText *combo_box_text)
++{
++	GSList *sorted = xa_get_compressor_types(FALSE);
++	GSList *iter;
++
++	for (iter = sorted; iter != NULL; iter = iter->next)
++		gtk_combo_box_text_append_text(combo_box_text, iter->data);
+ 
+ 	g_slist_free(sorted);
+ }
+diff -ruN orig/src/interface.h patched/src/interface.h
+--- orig/src/interface.h	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/interface.h	2026-12-24 19:06:25.461721842 +0300
+@@ -94,6 +94,7 @@
+ gboolean select_matched_rows(GtkTreeModel *, GtkTreePath *, GtkTreeIter *, gpointer);
+ void xa_add_page(XArchive *);
+ void xa_block_signal_dir_treeview_selection(gboolean);
++GSList *xa_get_compressor_types(gboolean);
+ void xa_combo_box_text_append_compressor_types(GtkComboBoxText *);
+ gint xa_combo_box_text_find_compressor_type(GtkComboBoxText *, const gchar *);
+ gboolean xa_check_password(XArchive *);
+diff -ruN orig/src/main.c patched/src/main.c
+--- orig/src/main.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/main.c	2026-12-24 19:06:25.475722341 +0300
+@@ -1435,6 +1435,9 @@
+ 		/* Switch -c */
+ 		else if (opt_compress)
+ 		{
++			gchar *fname;
++			gboolean is_dir;
++
+ 			if (*opt_compress == 0)
+ 			{
+ 				xa_show_message_dialog(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, _("Can't perform this action:"), _("You haven't selected any files to add!"));
+@@ -1442,7 +1445,11 @@
+ 				goto leave;
+ 			}
+ 
+-			archive = xa_new_archive_dialog(argc == 1 ? opt_compress : NULL, NULL);
++			fname = xa_make_full_path(opt_compress);
++			is_dir = g_file_test(fname, G_FILE_TEST_IS_DIR);
++			g_free(fname);
++
++			archive = xa_new_archive_dialog_full(argc == 1 ? opt_compress : NULL, NULL, is_dir || (argc > 1));
+ 
+ 			if (archive == NULL)
+ 			{
+@@ -1452,14 +1459,8 @@
+ 
+ 			if (archive->path[0] != NULL)
+ 			{
+-				gchar *fname;
+-				gboolean is_dir;
+ 				GSList *files = NULL;
+ 
+-				fname = xa_make_full_path(opt_compress);
+-				is_dir = g_file_test(fname, G_FILE_TEST_IS_DIR);
+-				g_free(fname);
+-
+ 				if (SINGLE_FILE_COMPRESSOR(archive) && (is_dir || (argc > 1)))
+ 				{
+ 					xa_show_message_dialog(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, _("An error occurred!"), _("The archiver doesn't support compression of directories or multiple files!"));
+diff -ruN orig/src/new_dialog.c patched/src/new_dialog.c
+--- orig/src/new_dialog.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/new_dialog.c	2026-12-24 19:07:57.170772466 +0300
+@@ -20,6 +20,7 @@
+ 
+ #include <string.h>
+ #include <unistd.h>
++#include <gio/gio.h>
+ #include <gtk/gtk.h>
+ #include "new_dialog.h"
+ #include "interface.h"
+@@ -29,8 +30,7 @@
+ #include "support.h"
+ #include "window.h"
+ 
+-static GtkWidget *create;
+-static gint new_combo_box = -1;
++static gchar *new_combo_type;
+ static gchar *ComboArchiveType;
+ static gchar *current_new_directory;
+ 
+@@ -58,29 +58,75 @@
+ 	return "";
+ }
+ 
+-static void xa_change_archive_extension (GtkComboBox *combo_box, GtkWidget *xa_file_chooser)
++static gboolean xa_slist_contains_string (GSList *list, const gchar *value)
+ {
+-	gpointer suffix;
+-	gchar *fname, *file = NULL, *file_suffix = NULL, *stem, *newfile, *newfile_utf8;
+-	size_t longest = 0;
+-	int i;
++	GSList *iter;
+ 
+-	g_free(ComboArchiveType);
+-	ComboArchiveType = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(GTK_WIDGET(combo_box)));
+-	suffix = xa_get_suffix(ComboArchiveType);
++	if (!value)
++		return FALSE;
++
++	for (iter = list; iter != NULL; iter = iter->next)
++	{
++		if (iter->data && strcmp(iter->data, value) == 0)
++			return TRUE;
++	}
++
++	return FALSE;
++}
++
++static const gchar *xa_pick_initial_archive_type (GSList *types)
++{
++	static const gchar *const defaults[] = { "zip", "tar.gzip", "7zip", "tar.zstd", "tar.xz", "tar", NULL };
++	gchar *preferred;
++	gint i;
+ 
+-	gtk_widget_set_sensitive(create, *(char *) suffix != 0);
++	if (types == NULL)
++		return NULL;
+ 
+-	fname = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(xa_file_chooser));
++	if (new_combo_type && xa_slist_contains_string(types, new_combo_type))
++		return new_combo_type;
+ 
+-	if (fname)
++	preferred = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(prefs_window->preferred_format));
++	if (preferred)
+ 	{
+-		file = g_path_get_basename(fname);
+-		g_free(fname);
++		GSList *iter;
++
++		for (iter = types; iter != NULL; iter = iter->next)
++		{
++			if (iter->data && strcmp(iter->data, preferred) == 0)
++			{
++				g_free(preferred);
++				return iter->data;
++			}
++		}
++		g_free(preferred);
+ 	}
+ 
+-	if (!file)
+-		file = g_strdup("");
++	for (i = 0; defaults[i] != NULL; i++)
++	{
++		GSList *iter;
++
++		for (iter = types; iter != NULL; iter = iter->next)
++		{
++			if (iter->data && strcmp(iter->data, defaults[i]) == 0)
++				return iter->data;
++		}
++	}
++
++	return types->data;
++}
++
++static gchar *xa_reconcile_archive_suffix (const gchar *path, const gchar *suffix)
++{
++	gchar *dirname, *file, *stem, *newfile, *result;
++	size_t longest = 0;
++	int i;
++
++	if (!path || !suffix || *suffix == '\0' || g_str_has_suffix(path, suffix))
++		return g_strdup(path);
++
++	dirname = g_path_get_dirname(path);
++	file = g_path_get_basename(path);
+ 
+ 	for (i = XARCHIVETYPE_FIRST; i < XARCHIVETYPE_TYPES; i++)
+ 	{
+@@ -95,11 +141,7 @@
+ 					size_t l = strlen(list->data + 1);
+ 
+ 					if (l > longest)
+-					{
+ 						longest = l;
+-						g_free(file_suffix);
+-						file_suffix = g_strdup(list->data + 1);
+-					}
+ 				}
+ 			}
+ 
+@@ -107,53 +149,63 @@
+ 		}
+ 	}
+ 
+-	if (file_suffix)
++	if (longest > 0 && longest < strlen(file))
+ 		stem = g_strndup(file, strlen(file) - longest);
+ 	else
+ 		stem = g_strdup(file);
+ 
+ 	newfile = g_strconcat(stem, suffix, NULL);
+-	newfile_utf8 = g_filename_display_name(newfile);
+-
+-	gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(xa_file_chooser), newfile_utf8);
++	result = g_build_filename(dirname, newfile, NULL);
+ 
+-	g_free(newfile_utf8);
+ 	g_free(newfile);
+ 	g_free(stem);
+-	g_free(file_suffix);
+ 	g_free(file);
++	g_free(dirname);
++
++	return result;
+ }
+ 
+ XArchive *xa_new_archive_dialog (gchar *path, XArchive *archive_open[])
+ {
+-	GTK_COMPAT_TOOLTIPS;
+-	const int XA_RESPONSE_CREATE = 1;
++	return xa_new_archive_dialog_full(path, archive_open, FALSE);
++}
++
++XArchive *xa_new_archive_dialog_full (gchar *path, XArchive *archive_open[], gboolean require_multi)
++{
+ 	XArchive *archive = NULL;
+-	GtkWidget *xa_file_chooser;
+-	GtkWidget *hbox = NULL;
+-	GtkWidget *combo_box = NULL;
++	GtkFileChooserNative *xa_file_chooser;
+ 	GtkFileFilter *xa_new_archive_dialog_filter;
+-	GSList *sorted;
++	GSList *sorted, *iter;
++	GSList *types;
++	const gchar **options;
++	const gchar *initial_type;
++	const gchar *chosen_type;
+ 	gchar *my_path = NULL;
+-	gchar *basepath, *filename;
++	gchar *basepath, *filename, *folder;
+ 	gchar *current_dir = NULL;
+ 	gint idx, response;
++	guint n_types, k;
+ 	ArchiveType xa = {XARCHIVETYPE_UNKNOWN, 0};
+-	gpointer suffix;
++	const gchar *suffix;
+ 	int i;
+ 
+-	xa_file_chooser = gtk_file_chooser_dialog_new ( _("Create a new archive"),
+-							GTK_WINDOW (xa_main_window),
+-							GTK_FILE_CHOOSER_ACTION_SAVE,
+-							GTK_STOCK_CANCEL,
+-							GTK_RESPONSE_CANCEL,
+-							NULL);
++	types = xa_get_compressor_types(require_multi);
++	if (types == NULL && require_multi)
++		types = xa_get_compressor_types(FALSE);
+ 
+-	xa_set_xarchiver_icon(GTK_WINDOW(xa_file_chooser));
++	if (types == NULL)
++		return NULL;
+ 
+-	create = gtk_dialog_add_button(GTK_DIALOG(xa_file_chooser), _("Cr_eate"), XA_RESPONSE_CREATE);
++	initial_type = xa_pick_initial_archive_type(types);
++	suffix = xa_get_suffix(initial_type);
++
++	xa_file_chooser = gtk_file_chooser_native_new ( _("Create a new archive"),
++							GTK_WINDOW (xa_main_window),
++							GTK_FILE_CHOOSER_ACTION_SAVE,
++							_("Cr_eate"),
++							_("_Cancel"));
+ 
+-	gtk_dialog_set_default_response(GTK_DIALOG(xa_file_chooser), XA_RESPONSE_CREATE);
++	gtk_file_chooser_set_do_overwrite_confirmation (GTK_FILE_CHOOSER (xa_file_chooser), TRUE);
+ 
+ 	xa_new_archive_dialog_filter = gtk_file_filter_new ();
+ 	gtk_file_filter_set_name ( xa_new_archive_dialog_filter , _("All files") );
+@@ -166,39 +218,28 @@
+ 
+ 	sorted = xa_file_filter_add_archiver_pattern_sort(xa_new_archive_dialog_filter);
+ 
+-	while (sorted)
++	for (iter = sorted; iter != NULL; iter = iter->next)
+ 	{
+ 		xa_new_archive_dialog_filter = gtk_file_filter_new();
+-		gtk_file_filter_set_name(xa_new_archive_dialog_filter, sorted->data);
+-		gtk_file_filter_add_pattern(xa_new_archive_dialog_filter, sorted->data);
++		gtk_file_filter_set_name(xa_new_archive_dialog_filter, iter->data);
++		gtk_file_filter_add_pattern(xa_new_archive_dialog_filter, iter->data);
+ 		gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(xa_file_chooser), xa_new_archive_dialog_filter);
+-		sorted = sorted->next;
+ 	}
+ 
+ 	g_slist_free(sorted);
+ 
+-	hbox = gtk_hbox_new (FALSE, 6);
+-	gtk_box_pack_start (GTK_BOX (hbox),gtk_label_new (_("Archive type:")),FALSE,FALSE,0);
+-
+-	combo_box = gtk_combo_box_text_new();
+-	gtk_combo_box_set_focus_on_click(GTK_COMBO_BOX(combo_box), FALSE);
+-
+-	gtk_widget_set_tooltip_text(combo_box, _("Choose the archive type to create"));
+-	xa_combo_box_text_append_compressor_types(GTK_COMBO_BOX_TEXT(combo_box));
+-
+-	if (new_combo_box == -1)
+-		gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), gtk_combo_box_get_active(GTK_COMBO_BOX(prefs_window->preferred_format)));
+-	else
+-		gtk_combo_box_set_active (GTK_COMBO_BOX (combo_box),new_combo_box);
+-
+-	gtk_box_pack_start(GTK_BOX(hbox), combo_box, FALSE, FALSE, 0);
+-
+-	gtk_widget_show_all (hbox);
+-	gtk_file_chooser_set_extra_widget (GTK_FILE_CHOOSER (xa_file_chooser), hbox);
+-	ComboArchiveType = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(combo_box));
+-	suffix = xa_get_suffix(ComboArchiveType);
+-	gtk_widget_set_sensitive(create, *(char *) suffix != 0);
+-	g_signal_connect(G_OBJECT(combo_box), "changed", G_CALLBACK(xa_change_archive_extension), xa_file_chooser);
++	n_types = g_slist_length(types);
++	options = g_new0(const gchar *, n_types + 1);
++	for (iter = types, k = 0; iter != NULL; iter = iter->next, k++)
++		options[k] = iter->data;
++
++	gtk_file_chooser_add_choice(GTK_FILE_CHOOSER(xa_file_chooser),
++	                            "archive-type",
++	                            _("Archive type:"),
++	                            options,
++	                            options);
++	if (initial_type)
++		gtk_file_chooser_set_choice(GTK_FILE_CHOOSER(xa_file_chooser), "archive-type", initial_type);
+ 
+ 	if (path != NULL)
+ 	{
+@@ -224,103 +265,138 @@
+ 	{
+ 		gtk_file_chooser_set_current_folder ( GTK_FILE_CHOOSER (xa_file_chooser),current_new_directory);
+ 		g_free(current_new_directory);
++		current_new_directory = NULL;
+ 	}
+-	response = gtk_dialog_run (GTK_DIALOG (xa_file_chooser));
+-	current_new_directory = gtk_file_chooser_get_current_folder (GTK_FILE_CHOOSER (xa_file_chooser));
+ 
+-	if (!ComboArchiveType || (response == GTK_RESPONSE_CANCEL || response == GTK_RESPONSE_DELETE_EVENT))
+-		gtk_widget_destroy(xa_file_chooser);
+-	else if (response == XA_RESPONSE_CREATE)
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG (xa_file_chooser));
++
++	chosen_type = gtk_file_chooser_get_choice(GTK_FILE_CHOOSER(xa_file_chooser), "archive-type");
++	g_free(ComboArchiveType);
++	ComboArchiveType = g_strdup(chosen_type && *chosen_type ? chosen_type : initial_type);
++
++	if (!ComboArchiveType || response != GTK_RESPONSE_ACCEPT)
+ 	{
+-		my_path = gtk_file_chooser_get_filename ( GTK_FILE_CHOOSER (xa_file_chooser) );
++		g_object_unref(xa_file_chooser);
++		g_free(options);
++		g_slist_free(types);
++		return NULL;
++	}
+ 
+-		if (xa_main_window)
+-		{
+-			gint n;
++	my_path = gtk_file_chooser_get_filename ( GTK_FILE_CHOOSER (xa_file_chooser) );
++	folder = gtk_file_chooser_get_current_folder (GTK_FILE_CHOOSER (xa_file_chooser));
++	if (folder == NULL && my_path != NULL)
++		folder = g_path_get_dirname(my_path);
++	current_new_directory = folder;
++
++	g_object_unref(xa_file_chooser);
++	g_free(options);
++	g_slist_free(types);
+ 
+-			for (n = 0; n < gtk_notebook_get_n_pages(notebook); n++)
+-			{
+-				idx = xa_find_archive_index(n);
+-				if (idx == -1)
+-					break;
+-				if (strcmp(my_path, archive_open[idx]->path[0]) == 0)
+-				{
+-					gchar *msg = g_strdup_printf(_("\"%s\" is already open!"),my_path);
+-					xa_show_message_dialog(GTK_WINDOW(xa_main_window), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, _("Can't create a new archive:"), msg);
+-					g_free (my_path);
+-					g_free (msg);
+-					gtk_widget_destroy (xa_file_chooser);
+-					return NULL;
+-				}
+-			}
+-		}
++	if (!my_path)
++		return NULL;
+ 
+-		if ( g_file_test ( my_path , G_FILE_TEST_EXISTS ) )
+-		{
+-			gchar *path_utf8;
+-			gchar  *msg;
++	suffix = xa_get_suffix(ComboArchiveType);
++	if (suffix && *suffix && !g_str_has_suffix(my_path, suffix))
++	{
++		gchar *reconciled = xa_reconcile_archive_suffix(my_path, suffix);
++		g_free(my_path);
++		my_path = reconciled;
++	}
++
++	if (xa_main_window)
++	{
++		gint n;
+ 
+-			path_utf8 = g_filename_display_name(my_path);
+-			msg = g_strdup_printf (_("The archive \"%s\" already exists!"), path_utf8);
+-			response = xa_show_message_dialog (GTK_WINDOW (xa_main_window),
+-							GTK_DIALOG_MODAL,
+-							GTK_MESSAGE_QUESTION,
+-							GTK_BUTTONS_OK_CANCEL,
+-							msg,
+-							_("Do you want to overwrite it?")
+-							);
+-			g_free (path_utf8);
+-			g_free (msg);
+-			if (response != GTK_RESPONSE_OK)
++		for (n = 0; n < gtk_notebook_get_n_pages(notebook); n++)
++		{
++			idx = xa_find_archive_index(n);
++			if (idx == -1)
++				break;
++			if (strcmp(my_path, archive_open[idx]->path[0]) == 0)
+ 			{
++				gchar *msg = g_strdup_printf(_("\"%s\" is already open!"),my_path);
++				xa_show_message_dialog(GTK_WINDOW(xa_main_window), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, _("Can't create a new archive:"), msg);
+ 				g_free (my_path);
+-				gtk_widget_destroy (xa_file_chooser);
+-			    return NULL;
++				g_free (msg);
++				return NULL;
+ 			}
+-			/* The following to avoid to update the archive instead of adding to it since the filename exists */
+-			unlink (my_path);
+ 		}
++	}
+ 
+-		new_combo_box = gtk_combo_box_get_active (GTK_COMBO_BOX (combo_box));
++	if ( g_file_test ( my_path , G_FILE_TEST_EXISTS ) )
++	{
++		GFile *existing;
++		GError *error = NULL;
++		gchar *path_utf8;
++		gchar *msg;
++
++		path_utf8 = g_filename_display_name(my_path);
++		msg = g_strdup_printf (_("The archive \"%s\" already exists!"), path_utf8);
++		response = xa_show_message_dialog (GTK_WINDOW (xa_main_window),
++						GTK_DIALOG_MODAL,
++						GTK_MESSAGE_QUESTION,
++						GTK_BUTTONS_OK_CANCEL,
++						msg,
++						_("Do you want to overwrite it?")
++						);
++		g_free (path_utf8);
++		g_free (msg);
++		if (response != GTK_RESPONSE_OK)
++		{
++			g_free (my_path);
++			return NULL;
++		}
++		/* Move the existing archive to Trash rather than unlinking permanently. */
++		existing = g_file_new_for_path(my_path);
++		if (!g_file_trash(existing, NULL, &error))
++		{
++			xa_show_message_dialog(GTK_WINDOW(xa_main_window), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK,
++			                       _("Can't create a new archive:"),
++			                       error ? error->message : _("Failed to move existing archive to Trash."));
++			g_clear_error(&error);
++			g_object_unref(existing);
++			g_free(my_path);
++			return NULL;
++		}
++		g_object_unref(existing);
++	}
++
++	g_free(new_combo_type);
++	new_combo_type = g_strdup(ComboArchiveType);
+ 
+-		for (i = XARCHIVETYPE_FIRST; i < XARCHIVETYPE_TYPES; i++)
++	for (i = XARCHIVETYPE_FIRST; i < XARCHIVETYPE_TYPES; i++)
++	{
++		if (archiver[i].is_compressor)
+ 		{
+-			if (archiver[i].is_compressor)
+-			{
+-				GSList *list = archiver[i].type;
++			GSList *list = archiver[i].type;
+ 
+-				while (list)
++			while (list)
++			{
++				if (list->data && (strcmp(ComboArchiveType, list->data) == 0))
+ 				{
+-					if (list->data && (strcmp(ComboArchiveType, list->data) == 0))
+-					{
+-						gint pos;
+-
+-						xa.type = i;
+-						pos = g_slist_index(archiver[xa.type].tags, list->data);
++					gint pos;
+ 
+-						if (pos > 0)
+-							xa.tag = (gushort) GPOINTER_TO_UINT(g_slist_nth_data(archiver[xa.type].tags, pos - 1));
++					xa.type = i;
++					pos = g_slist_index(archiver[xa.type].tags, list->data);
+ 
+-						i = XARCHIVETYPE_TYPES;
+-						break;
+-					}
++					if (pos > 0)
++						xa.tag = (gushort) GPOINTER_TO_UINT(g_slist_nth_data(archiver[xa.type].tags, pos - 1));
+ 
+-					list = list->next;
++					i = XARCHIVETYPE_TYPES;
++					break;
+ 				}
++
++				list = list->next;
+ 			}
+ 		}
++	}
+ 
+-		gtk_widget_destroy(xa_file_chooser);
+-
+-		archive = xa_init_archive_structure(xa);
++	archive = xa_init_archive_structure(xa);
+ 
+-		archive->path[0] = g_strdup(my_path);
+-		archive->path[1] = xa_escape_bad_chars(archive->path[0], ESCAPES);
++	archive->path[0] = g_strdup(my_path);
++	archive->path[1] = xa_escape_bad_chars(archive->path[0], ESCAPES);
+ 
+-		g_free(my_path);
+-
+-		return archive;
+-	}
++	g_free(my_path);
+ 
+-	return NULL;
++	return archive;
+ }
+diff -ruN orig/src/new_dialog.h patched/src/new_dialog.h
+--- orig/src/new_dialog.h	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/new_dialog.h	2026-12-24 19:06:25.470722162 +0300
+@@ -25,5 +25,6 @@
+ #include "archive.h"
+ 
+ XArchive *xa_new_archive_dialog(gchar *, XArchive *[]);
++XArchive *xa_new_archive_dialog_full(gchar *, XArchive *[], gboolean);
+ 
+ #endif
+diff -ruN orig/src/open-with-dlg.c patched/src/open-with-dlg.c
+--- orig/src/open-with-dlg.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/open-with-dlg.c	2026-12-24 19:06:46.595462900 +0300
+@@ -133,21 +133,18 @@
+ 
+ static void xa_open_with_dialog_browse_custom_command (GtkButton *button, Open_with_data *data)
+ {
+-	GtkWidget *file_selector;
++	GtkFileChooserNative *file_selector;
+ 	gchar *dest_dir, *dest_dir_utf8;
+ 	gint response;
+ 
+-	file_selector = gtk_file_chooser_dialog_new (_("Select an application"),
++	file_selector = gtk_file_chooser_native_new (_("Select an application"),
+ 							GTK_WINDOW (xa_main_window),
+ 							GTK_FILE_CHOOSER_ACTION_OPEN,
+-							GTK_STOCK_CANCEL,
+-							GTK_RESPONSE_CANCEL,
+-							GTK_STOCK_OPEN,
+-							GTK_RESPONSE_ACCEPT,
+-							NULL);
++							_("_Open"),
++							_("_Cancel"));
+ 
+ 	gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER (file_selector),"/usr/bin");
+-	response = gtk_dialog_run (GTK_DIALOG(file_selector));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(file_selector));
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 	{
+ 		dest_dir = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER (file_selector));
+@@ -156,7 +153,7 @@
+ 		g_free(dest_dir_utf8);
+ 		g_free(dest_dir);
+ 	}
+-	gtk_widget_destroy(file_selector);
++	g_object_unref(file_selector);
+ }
+ 
+ static void xa_parse_desktop_file (const gchar *path, const gchar *name, Open_with_data *data)
+diff -ruN orig/src/pref_dialog.c patched/src/pref_dialog.c
+--- orig/src/pref_dialog.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/pref_dialog.c	2026-12-24 19:06:46.582462452 +0300
+@@ -37,23 +37,36 @@
+ static gchar *xa_prefs_choose_program (gboolean flag)
+ {
+ 	gchar *filename = NULL;
+-	GtkWidget *dialog;
++	GtkFileChooserNative *dialog;
+ 
+-	dialog = gtk_file_chooser_dialog_new (flag ? _("Choose the directory to use") : _("Choose the application to use"),
++	dialog = gtk_file_chooser_native_new (flag ? _("Choose the directory to use") : _("Choose the application to use"),
+ 				      GTK_WINDOW(xa_main_window),
+ 				      flag ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER : GTK_FILE_CHOOSER_ACTION_OPEN,
+-				      GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-				      GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
+-				      NULL);
++				      _("_Open"), _("_Cancel"));
+ 
+-	if (gtk_dialog_run (GTK_DIALOG (dialog)) == GTK_RESPONSE_ACCEPT)
++	if (gtk_native_dialog_run (GTK_NATIVE_DIALOG (dialog)) == GTK_RESPONSE_ACCEPT)
+ 		filename = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (dialog));
+ 
+-	gtk_widget_destroy (dialog);
++	g_object_unref (dialog);
+ 
+ 	return filename;
+ }
+ 
++static gint xa_find_default_compressor_index (GtkComboBoxText *combo_box_text)
++{
++	static const gchar *const defaults[] = { "zip", "tar.gzip", "7zip", "tar.zstd", "tar.xz", "tar", NULL };
++	gint i, idx;
++
++	for (i = 0; defaults[i] != NULL; i++)
++	{
++		idx = xa_combo_box_text_find_compressor_type(combo_box_text, defaults[i]);
++		if (idx >= 0)
++			return idx;
++	}
++
++	return 0;
++}
++
+ static void xa_prefs_combo_changed (GtkComboBox *widget, gpointer data)
+ {
+ 	gchar *filename, *filename_utf8;
+@@ -76,7 +89,7 @@
+ 
+ static void xa_prefs_dialog_set_default_options (PrefsDialog *prefs_dialog)
+ {
+-	gtk_combo_box_set_active(GTK_COMBO_BOX(prefs_dialog->preferred_format), 0);
++	gtk_combo_box_set_active(GTK_COMBO_BOX(prefs_dialog->preferred_format), xa_find_default_compressor_index(GTK_COMBO_BOX_TEXT(prefs_dialog->preferred_format)));
+ 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prefs_dialog->prefer_unzip), TRUE);
+ 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prefs_dialog->confirm_deletion), TRUE);
+ 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prefs_dialog->advanced_isearch), TRUE);
+@@ -830,7 +843,7 @@
+ 
+ void xa_prefs_adapt_options (PrefsDialog *prefs_dialog)
+ {
+-	gint index = 0;
++	gint index = -1;
+ 
+ 	xa_combo_box_text_append_compressor_types(GTK_COMBO_BOX_TEXT(prefs_dialog->preferred_format));
+ 
+@@ -848,6 +861,9 @@
+ 			index = xa_combo_box_text_find_compressor_type(GTK_COMBO_BOX_TEXT(prefs_dialog->preferred_format), preferred_format);
+ 	}
+ 
++	if (index < 0)
++		index = xa_find_default_compressor_index(GTK_COMBO_BOX_TEXT(prefs_dialog->preferred_format));
++
+ 	gtk_combo_box_set_active(GTK_COMBO_BOX(prefs_dialog->preferred_format), index);
+ 
+ 	g_free(preferred_format);
+diff -ruN orig/src/window.c patched/src/window.c
+--- orig/src/window.c	2026-06-29 22:46:42.000000000 +0300
++++ patched/src/window.c	2026-12-24 19:08:01.892918478 +0300
+@@ -93,68 +93,77 @@
+ 
+ static gchar *xa_open_file_dialog ()
+ {
+-	static GtkWidget *File_Selector = NULL;
+-	static GtkFileFilter *open_file_filter;
+-	GtkFileFilter *filter;
+-	GSList *sorted;
++	static gchar *open_file_filter_name = NULL;
++	GtkFileChooserNative *File_Selector;
++	GtkFileFilter *filter, *active_filter = NULL;
++	GSList *sorted, *iter;
+ 	gchar *path = NULL;
+ 	int response;
+ 
+-	if (File_Selector == NULL)
+-	{
+-		File_Selector = gtk_file_chooser_dialog_new(_("Open an archive"),
+-		                                            GTK_WINDOW(xa_main_window),
+-		                                            GTK_FILE_CHOOSER_ACTION_OPEN,
+-		                                            GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-		                                            GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
+-		                                            NULL);
+-
+-		gtk_dialog_set_default_response (GTK_DIALOG (File_Selector),GTK_RESPONSE_ACCEPT);
+-		gtk_window_set_destroy_with_parent (GTK_WINDOW (File_Selector) ,TRUE);
+-
+-		filter = gtk_file_filter_new ();
+-		gtk_file_filter_set_name ( filter ,_("All files"));
+-		gtk_file_filter_add_pattern ( filter,"*");
+-		gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (File_Selector),filter);
+-
+-		filter = gtk_file_filter_new ();
+-		gtk_file_filter_set_name ( filter ,_("Only archives"));
+-		gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (File_Selector),filter);
+-
+-		sorted = xa_file_filter_add_archiver_pattern_sort(filter);
++	File_Selector = gtk_file_chooser_native_new(_("Open an archive"),
++	                                            GTK_WINDOW(xa_main_window),
++	                                            GTK_FILE_CHOOSER_ACTION_OPEN,
++	                                            _("_Open"),
++	                                            _("_Cancel"));
++
++	filter = gtk_file_filter_new ();
++	gtk_file_filter_set_name ( filter ,_("All files"));
++	gtk_file_filter_add_pattern ( filter,"*");
++	gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (File_Selector),filter);
++	if (open_file_filter_name && strcmp(open_file_filter_name, _("All files")) == 0)
++		active_filter = filter;
++
++	filter = gtk_file_filter_new ();
++	gtk_file_filter_set_name ( filter ,_("Only archives"));
++	gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (File_Selector),filter);
++	if (open_file_filter_name && strcmp(open_file_filter_name, _("Only archives")) == 0)
++		active_filter = filter;
++
++	sorted = xa_file_filter_add_archiver_pattern_sort(filter);
++
++	for (iter = sorted; iter != NULL; iter = iter->next)
++	{
++		filter = gtk_file_filter_new();
++		gtk_file_filter_set_name(filter, iter->data);
++		gtk_file_filter_add_pattern(filter, iter->data);
++		gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(File_Selector), filter);
++		if (open_file_filter_name && strcmp(open_file_filter_name, iter->data) == 0)
++			active_filter = filter;
++	}
+ 
+-		while (sorted)
+-		{
+-			filter = gtk_file_filter_new();
+-			gtk_file_filter_set_name(filter, sorted->data);
+-			gtk_file_filter_add_pattern(filter, sorted->data);
+-			gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(File_Selector), filter);
+-			sorted = sorted->next;
+-		}
++	g_slist_free(sorted);
+ 
+-		g_slist_free(sorted);
+-	}
+-	if (open_file_filter != NULL)
+-		gtk_file_chooser_set_filter (GTK_FILE_CHOOSER (File_Selector) ,open_file_filter);
++	if (active_filter != NULL)
++		gtk_file_chooser_set_filter (GTK_FILE_CHOOSER (File_Selector), active_filter);
+ 
+ 	if (current_open_directory != NULL)
+ 		gtk_file_chooser_set_current_folder ( GTK_FILE_CHOOSER (File_Selector) ,current_open_directory);
+ 
+-	response = gtk_dialog_run (GTK_DIALOG (File_Selector));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG (File_Selector));
+ 
+-	if (current_open_directory != NULL)
+-		g_free (current_open_directory);
+-
+-	current_open_directory = gtk_file_chooser_get_current_folder ( GTK_FILE_CHOOSER (File_Selector));
+-	open_file_filter = gtk_file_chooser_get_filter ( GTK_FILE_CHOOSER (File_Selector));
++	filter = gtk_file_chooser_get_filter ( GTK_FILE_CHOOSER (File_Selector));
++	if (filter != NULL && gtk_file_filter_get_name(filter) != NULL)
++	{
++		g_free(open_file_filter_name);
++		open_file_filter_name = g_strdup(gtk_file_filter_get_name(filter));
++	}
+ 
+ 	if (response == GTK_RESPONSE_ACCEPT)
++	{
++		gchar *folder;
++
+ 		path = gtk_file_chooser_get_filename ( GTK_FILE_CHOOSER (File_Selector));
+-	else if ( (response == GTK_RESPONSE_CANCEL) || (response == GTK_RESPONSE_DELETE_EVENT))
+-		path = NULL;
++		folder = gtk_file_chooser_get_current_folder ( GTK_FILE_CHOOSER (File_Selector));
++		if (folder == NULL && path != NULL)
++			folder = g_path_get_dirname(path);
++		if (folder != NULL)
++		{
++			g_free (current_open_directory);
++			current_open_directory = folder;
++		}
++	}
+ 
+-	/* Hiding the window instead of destroying it will preserve the pointers to the file chooser stuff */
+-	gtk_widget_hide (File_Selector);
++	g_object_unref (File_Selector);
+ 	return path;
+ }
+ 
+@@ -348,24 +357,22 @@
+ static gchar *xa_open_sfx_file_selector ()
+ {
+ 	gchar *sfx_name = NULL;
+-	GtkWidget *sfx_file_selector = NULL;
++	GtkFileChooserNative *sfx_file_selector = NULL;
+ 	int response;
+ 
+-	sfx_file_selector = gtk_file_chooser_dialog_new(_("Save the self-extracting archive as"),
++	sfx_file_selector = gtk_file_chooser_native_new(_("Save the self-extracting archive as"),
+ 	                                                GTK_WINDOW(xa_main_window),
+ 	                                                GTK_FILE_CHOOSER_ACTION_SAVE,
+-	                                                GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-	                                                GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
+-	                                                NULL);
++	                                                _("_Save"),
++	                                                _("_Cancel"));
+ 
+-	gtk_dialog_set_default_response (GTK_DIALOG (sfx_file_selector),GTK_RESPONSE_ACCEPT);
+ 	gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER (sfx_file_selector),TRUE);
+-	response = gtk_dialog_run ( GTK_DIALOG(sfx_file_selector));
++	response = gtk_native_dialog_run ( GTK_NATIVE_DIALOG(sfx_file_selector));
+ 
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 		sfx_name = gtk_file_chooser_get_filename ( GTK_FILE_CHOOSER (sfx_file_selector));
+ 
+-	gtk_widget_destroy (sfx_file_selector);
++	g_object_unref (sfx_file_selector);
+ 	return sfx_name;
+ }
+ 
+@@ -577,23 +584,22 @@
+ {
+ 	GtkTextMark *textmark;
+ 	GtkTextIter iter;
+-	GtkWidget *file;
++	GtkFileChooserNative *file;
+ 	gchar *path = NULL;
+ 	gchar *content = NULL;
+ 	GError *error = NULL;
+ 	gboolean response;
+ 
+-	file = gtk_file_chooser_dialog_new(_("Open a text file"),
++	file = gtk_file_chooser_native_new(_("Open a text file"),
+ 	                                   GTK_WINDOW(xa_main_window),
+ 	                                   GTK_FILE_CHOOSER_ACTION_OPEN,
+-	                                   GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-	                                   GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
+-	                                   NULL);
++	                                   _("_Open"),
++	                                   _("_Cancel"));
+ 
+-	response = gtk_dialog_run (GTK_DIALOG(file));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(file));
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 		path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER(file));
+-	gtk_widget_destroy (file);
++	g_object_unref (file);
+ 	if (path != NULL)
+ 	{
+ 		response = g_file_get_contents(path, &content, NULL, &error);
+@@ -1024,27 +1030,26 @@
+ void xa_save_archive (GtkMenuItem *menuitem, gpointer user_data)
+ {
+ 	gint idx;
+-	GtkWidget *save = NULL;
++	GtkFileChooserNative *save = NULL;
+ 	gchar *path = NULL, *command, *filename_utf8;
+ 	int response;
+ 
+ 	idx = xa_find_archive_index(gtk_notebook_get_current_page(notebook));
+ 
+-	save = gtk_file_chooser_dialog_new(_("Save the archive as"),
++	save = gtk_file_chooser_native_new(_("Save the archive as"),
+ 	                                   GTK_WINDOW(xa_main_window),
+ 	                                   GTK_FILE_CHOOSER_ACTION_SAVE,
+-	                                   GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-	                                   GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
+-	                                   NULL);
++	                                   _("_Save"),
++	                                   _("_Cancel"));
+ 
+ 	filename_utf8 = g_filename_display_basename(archive[idx]->path[1]);
+ 	gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(save), filename_utf8);
+ 	gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER (save),TRUE);
+ 	g_free(filename_utf8);
+-	response = gtk_dialog_run (GTK_DIALOG(save));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(save));
+ 	if (response == GTK_RESPONSE_ACCEPT)
+ 		path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER(save));
+-	gtk_widget_destroy (save);
++	g_object_unref (save);
+ 	if (path != NULL)
+ 	{
+ 		command = g_strconcat ("cp ",archive[idx]->path[1]," ",path,NULL);
+@@ -1166,7 +1171,7 @@
+ 	unsigned short int bp = GPOINTER_TO_UINT(data);
+ 	gint idx;
+ 	FILE *stream;
+-	GtkWidget *save = NULL;
++	GtkFileChooserNative *save = NULL;
+ 	gchar *t, *_filename, *filename, *filename_plus, *filename_plus_utf8, *pref_path, *pref_path_local = NULL;
+ 	int response;
+ 	struct stat my_stat;
+@@ -1179,12 +1184,11 @@
+ 	else
+ 		_filename = _("Print the archive content as text");
+ 
+-	save = gtk_file_chooser_dialog_new(_filename,
++	save = gtk_file_chooser_native_new(_filename,
+ 	                                   GTK_WINDOW(xa_main_window),
+ 	                                   GTK_FILE_CHOOSER_ACTION_SAVE,
+-	                                   GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-	                                   GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
+-	                                   NULL);
++	                                   _("_Save"),
++	                                   _("_Cancel"));
+ 
+ 	filename = g_path_get_basename(archive[idx]->path[1]);
+ 	_filename = strstr(filename,".");
+@@ -1211,16 +1215,23 @@
+ 	if (current_open_directory || pref_path_local)
+ 		gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(save), pref_path_local ? pref_path_local : current_open_directory);
+ 	g_free(pref_path_local);
+-	response = gtk_dialog_run (GTK_DIALOG(save));
+-
+-	if (current_open_directory != NULL)
+-		g_free (current_open_directory);
+-
+-	current_open_directory = gtk_file_chooser_get_current_folder(GTK_FILE_CHOOSER(save));
++	response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(save));
+ 
+ 	if (response == GTK_RESPONSE_ACCEPT)
++	{
++		gchar *folder;
++
+ 		filename = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER(save));
+-	gtk_widget_destroy (save);
++		folder = gtk_file_chooser_get_current_folder(GTK_FILE_CHOOSER(save));
++		if (folder == NULL && filename != NULL)
++			folder = g_path_get_dirname(filename);
++		if (folder != NULL)
++		{
++			g_free (current_open_directory);
++			current_open_directory = folder;
++		}
++	}
++	g_object_unref (save);
+ 
+ 	if (filename != NULL)
+ 	{
+@@ -1542,7 +1553,7 @@
+ 			gchar *sfx_path = NULL;
+ 			gchar buffer[1024];
+ 			int response;
+-			GtkWidget *locate_7zcon = NULL;
++			GtkFileChooserNative *locate_7zcon = NULL;
+ 			GtkFileFilter *sfx_filter;
+ 
+         	archive_name = xa_open_sfx_file_selector ();
+@@ -1562,24 +1573,22 @@
+ 				gtk_file_filter_set_name (sfx_filter,"");
+ 				gtk_file_filter_add_pattern (sfx_filter,"*.sfx");
+ 
+-				locate_7zcon = gtk_file_chooser_dialog_new(_("Please select the 7zCon.sfx module"),
++				locate_7zcon = gtk_file_chooser_native_new(_("Please select the 7zCon.sfx module"),
+ 				                                           GTK_WINDOW(xa_main_window),
+ 				                                           GTK_FILE_CHOOSER_ACTION_OPEN,
+-				                                           GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
+-				                                           GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
+-				                                           NULL);
++				                                           _("_Open"),
++				                                           _("_Cancel"));
+ 
+ 				gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (locate_7zcon),sfx_filter);
+-				gtk_dialog_set_default_response (GTK_DIALOG (locate_7zcon),GTK_RESPONSE_ACCEPT);
+-				response = gtk_dialog_run (GTK_DIALOG(locate_7zcon));
++				response = gtk_native_dialog_run (GTK_NATIVE_DIALOG(locate_7zcon));
+ 				if (response == GTK_RESPONSE_ACCEPT)
+ 				{
+ 					sfx_path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(locate_7zcon));
+-					gtk_widget_destroy (locate_7zcon);
++					g_object_unref (locate_7zcon);
+ 				}
+ 				else
+ 				{
+-					gtk_widget_destroy (locate_7zcon);
++					g_object_unref (locate_7zcon);
+ 					return;
+ 				}
+ 			}

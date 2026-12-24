@@ -379,6 +379,7 @@ main() {
         pixdecor
         sfwbar
         thunar
+        xarchiver
         kanso-prompter
         kanso-screenshot-freeze
         kanso-appimage
