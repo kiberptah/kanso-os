@@ -1,6 +1,6 @@
 //! Linux metadata scan and a bounded, lazy presentation index.
 mod scan;
-pub use scan::{read_scan, scan, write_scan};
+pub use scan::{read_scan, scan, write_scan, Progress};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},

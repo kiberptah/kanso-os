@@ -104,7 +104,46 @@ enum Update {
     Capacity(io::Result<kanso_drives::Volume>),
     Finished(io::Result<Index>),
 }
+// Keep the in-flight GTK model small. The completed index remains lazy.
+const PREVIEW_LIMIT: usize = 4096;
+struct Preview {
+    store: TreeStore,
+    rows: std::collections::HashMap<usize, TreeIter>,
+}
+impl Preview {
+    fn new(tree: &TreeView, path: &Path) -> Self {
+        let store = tree_store();
+        let mut preview = Self {
+            store,
+            rows: Default::default(),
+        };
+        preview.append(0, 0, &path.to_string_lossy());
+        tree.set_model(Some(&preview.store));
+        preview
+    }
+    fn append(&mut self, id: usize, parent: usize, name: &str) {
+        let tip = glib::markup_escape_text(name);
+        let iter = self.store.insert_with_values(
+            self.rows.get(&parent),
+            None,
+            &[
+                (0, &name),
+                (1, &"…"),
+                (2, &"—"),
+                (3, &(id as u32)),
+                (4, &tip.as_str()),
+                (5, &"folder-symbolic"),
+            ],
+        );
+        self.rows.insert(id, iter);
+    }
+}
+fn tree_store() -> TreeStore {
+    let s = String::static_type();
+    TreeStore::new(&[s, s, s, u32::static_type(), s, s])
+}
 struct Explorer {
+    spinner: gtk::Spinner,
     data: RefCell<Index>,
     root: Cell<usize>,
     selected: Cell<usize>,
@@ -151,7 +190,10 @@ fn insert(store: &TreeStore, data: &Index, parent: Option<&TreeIter>, id: usize,
     }
 }
 
-fn authorized(path: &Path, progress: impl FnMut(usize) -> io::Result<()>) -> io::Result<Index> {
+fn authorized(
+    path: &Path,
+    progress: impl FnMut(Progress<'_>) -> io::Result<()>,
+) -> io::Result<Index> {
     let mut child = std::process::Command::new("/usr/bin/pkexec")
         .arg("--disable-internal-agent")
         .arg("/usr/lib/kanso/kanso-storage-scan")
@@ -178,6 +220,9 @@ impl Explorer {
         self.location.replace(path.clone());
         self.protected.hide();
         self.stop.show();
+        self.spinner.show();
+        self.spinner.start();
+        let tree = self.tree.upgrade().unwrap();
         self.status.set_text("Scanning…");
         if !admin {
             self.tree.upgrade().unwrap().set_model(gtk::TreeModel::NONE);
@@ -193,13 +238,31 @@ impl Explorer {
             self.stats.set_text("Checking drive space…");
             self.bar.set_fraction(0.);
         }
+        let mut preview = self
+            .data
+            .borrow()
+            .nodes
+            .is_empty()
+            .then(|| Preview::new(&tree, &path));
+        let mut remaining = if preview.is_some() { PREVIEW_LIMIT } else { 0 };
+        let (folders, preview_rx) = std::sync::mpsc::channel();
         let (tx, rx) = std::sync::mpsc::channel();
         let count = Arc::new(AtomicUsize::new(0));
         let counter = count.clone();
         let interrupted = cancel.clone();
         std::thread::spawn(move || {
-            let progress = |n| {
-                counter.store(n, Ordering::Relaxed);
+            let progress = |event: Progress<'_>| {
+                counter.store(event.entries, Ordering::Relaxed);
+                if remaining > 0 {
+                    if let Some((parent, name)) = event.folder {
+                        remaining -= 1;
+                        let _ = folders.send((
+                            event.entries - 1,
+                            parent,
+                            name.to_string_lossy().into_owned(),
+                        ));
+                    }
+                }
                 if interrupted.load(Ordering::Relaxed) {
                     Err(io::Error::other("Canceled"))
                 } else {
@@ -216,12 +279,21 @@ impl Explorer {
             let _ = tx.send(Update::Finished(result));
         });
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(100), move || {
+        glib::timeout_add_local(Duration::from_millis(60), move || {
             let Some(s) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             if !Arc::ptr_eq(&cancel, &s.cancel.borrow()) {
                 return glib::ControlFlow::Break;
+            }
+            if let Some(preview) = preview.as_mut() {
+                let first = preview.rows.len() == 1;
+                for (id, parent, name) in preview_rx.try_iter().take(128) {
+                    preview.append(id, parent, &name);
+                }
+                if first && preview.rows.len() > 1 {
+                    tree.expand_row(&TreePath::from_string("0"), false);
+                }
             }
             if cancel.load(Ordering::Relaxed) {
                 s.status.set_text("Scan stopped");
@@ -251,11 +323,20 @@ impl Explorer {
                                 data.skipped
                             );
                             s.status.set_text(&summary);
+                            let chosen = preview
+                                .as_ref()
+                                .and_then(|_| tree.selection().selected())
+                                .and_then(|(m, it)| m.value(&it, 3).get::<u32>().ok());
                             let old = s.data.replace(data);
                             if !old.nodes.is_empty() {
                                 std::thread::spawn(move || drop(old));
                             }
                             s.open(s.base());
+                            if !s.types.get() {
+                                if let Some(id) = chosen {
+                                    s.select(id as usize);
+                                }
+                            }
                         }
                         Err(e) => s.status.set_text(&format!("Scan failed: {e}")),
                     },
@@ -269,6 +350,11 @@ impl Explorer {
                     Err(_) => s.status.set_text("Scan interrupted"),
                 }
             }
+            if s.data.borrow().nodes.is_empty() {
+                tree.set_model(gtk::TreeModel::NONE);
+            }
+            s.spinner.stop();
+            s.spinner.hide();
             s.stop.hide();
             if s.protected.is_sensitive()
                 && (s.data.borrow().nodes.is_empty() || s.data.borrow().skipped != 0)
@@ -293,8 +379,7 @@ impl Explorer {
         let tree = self.tree.upgrade().unwrap();
         self.root.set(id);
         self.up.set_sensitive(id != self.base());
-        let s = String::static_type();
-        let store = TreeStore::new(&[s, s, s, u32::static_type(), s, s]);
+        let store = tree_store();
         insert(&store, &data, None, id, data.nodes[id].bytes);
         tree.set_model(Some(&store));
         let mut path = TreePath::from_string("0");
@@ -450,7 +535,15 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
     map.set_width_request(170);
     map.set_has_tooltip(true);
     map.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
-    pane.pack2(&map, true, false);
+    let overlay = gtk::Overlay::new();
+    overlay.add(&map);
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(40, 40);
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
+    spinner.set_no_show_all(true);
+    overlay.add_overlay(&spinner);
+    pane.pack2(&overlay, true, false);
     pane.set_height_request(354);
     page.pack_start(&pane, true, true, 0);
     let legend = row();
@@ -488,6 +581,7 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
     footer.add(&protected);
     page.add(&footer);
     let state = Rc::new(Explorer {
+        spinner,
         data: Default::default(),
         root: Cell::new(0),
         selected: Cell::new(0),
@@ -737,13 +831,32 @@ fn linked_tree_and_map() {
     window.add(&content);
     window.set_default_size(850, 650);
     window.show_all();
+    assert!(s.spinner.is_active() && s.spinner.is_visible());
+    let initial = s.tree.upgrade().unwrap().model().unwrap();
+    assert_eq!(
+        initial
+            .value(&initial.iter_first().unwrap(), 0)
+            .get::<String>()
+            .unwrap(),
+        root.to_string_lossy()
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    let tree = s.tree.upgrade().unwrap();
+    while initial.iter_n_children(initial.iter_first().as_ref()) == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        gtk::main_iteration_do(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(s.spinner.is_active());
+    tree.selection().select_path(&TreePath::from_string("0:0"));
     while s.data.borrow().files != 2 {
         assert!(std::time::Instant::now() < deadline);
         gtk::main_iteration_do(false);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let tree = s.tree.upgrade().unwrap();
+    assert!(!s.spinner.is_active() && !s.spinner.is_visible());
+    assert_eq!(initial.iter_n_children(initial.iter_first().as_ref()), 1);
+    assert_eq!(s.data.borrow().path(s.selected.get()), root.join("sub"));
     for mode in [false, true] {
         s.types.set(mode);
         s.open(s.base());
@@ -773,5 +886,13 @@ fn linked_tree_and_map() {
     assert_eq!(s.tiles.borrow().len(), 1);
     s.up.emit_clicked();
     assert_eq!(s.root.get(), 0);
+    s.start(root, false);
+    s.stop.emit_clicked();
+    while s.spinner.is_active() {
+        assert!(std::time::Instant::now() < deadline);
+        gtk::main_iteration_do(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(tree.model().is_none());
     window.hide();
 }

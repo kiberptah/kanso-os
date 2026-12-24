@@ -24,3 +24,7 @@ file metadata after system authorization. Never elevate the GTK process.
 - Include protected files is offered for incomplete volume scans. It runs
   the installed scan helper via pkexec. Declining preserves existing results.
   The helper accepts only local volume roots. It never reads file contents.
+- While scanning, a centered spinner covers the map and the root is visible
+  immediately. Expand incoming folders before sizes are known. The preview
+  shows up to 4,096 folders. Finishing restores the selection in folder mode.
+  Stop and failure clear the preview. Protected rescans keep previous results.

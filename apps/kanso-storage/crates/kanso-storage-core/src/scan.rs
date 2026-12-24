@@ -31,6 +31,9 @@ impl Walker<'_> {
         depth: usize,
     ) -> io::Result<()> {
         let mut dir = Dir::read_from(&fd)?;
+        // Announce sibling folders before a large first subtree delays them.
+        // Only defer a bounded number of descriptors at the scan root.
+        let mut pending = Vec::new();
         while let Some(item) = dir.read() {
             let Ok(item) = item else {
                 self.skipped += 1;
@@ -70,7 +73,11 @@ impl Walker<'_> {
                             let id = self.next;
                             (self.emit)(parent, label, 0, false)?;
                             self.next += 1;
-                            self.visit(child, path, id, depth + 1)?;
+                            if depth == 0 && pending.len() < 64 {
+                                pending.push((child, label.to_owned(), id));
+                            } else {
+                                self.visit(child, path, id, depth + 1)?;
+                            }
                         }
                         Err(rustix::io::Errno::XDEV) => (),
                         Err(_) => self.skipped += 1,
@@ -79,6 +86,11 @@ impl Walker<'_> {
                 }
                 _ => (),
             }
+        }
+        for (child, name, id) in pending {
+            path.push(name);
+            self.visit(child, path, id, depth + 1)?;
+            path.pop();
         }
         Ok(())
     }
@@ -123,14 +135,32 @@ fn walk(path: &Path, emit: &mut Emit<'_>) -> io::Result<u64> {
     walker.visit(fd, &mut root, 0, 0)?;
     Ok(walker.skipped)
 }
-pub fn scan(path: &Path, mut progress: impl FnMut(usize) -> io::Result<()>) -> io::Result<Index> {
+pub struct Progress<'a> {
+    pub entries: usize,
+    pub folder: Option<(usize, &'a OsStr)>,
+}
+impl Index {
+    fn report(&self, progress: &mut impl FnMut(Progress<'_>) -> io::Result<()>) -> io::Result<()> {
+        let entries = self.nodes.len();
+        let node = &self.nodes[entries - 1];
+        if node.kind.is_none() || entries.is_multiple_of(1024) {
+            progress(Progress {
+                entries,
+                folder: node.kind.is_none().then_some((node.parent, &node.name)),
+            })?;
+        }
+        Ok(())
+    }
+}
+pub fn scan(
+    path: &Path,
+    mut progress: impl FnMut(Progress<'_>) -> io::Result<()>,
+) -> io::Result<Index> {
     let mut index = Index::default();
     index.push(0, path.as_os_str().into(), 0, false);
     index.skipped = walk(path, &mut |p, n, b, f| {
         index.push(p, n.into(), b, f);
-        if index.nodes.len() % 1024 == 0 {
-            progress(index.nodes.len())?;
-        }
+        index.report(&mut progress)?;
         Ok(())
     })?;
     Ok(index.finish())
@@ -153,7 +183,7 @@ pub fn write_scan(path: &Path, mut out: impl Write) -> io::Result<()> {
 pub fn read_scan(
     path: &Path,
     mut input: impl Read,
-    mut progress: impl FnMut(usize) -> io::Result<()>,
+    mut progress: impl FnMut(Progress<'_>) -> io::Result<()>,
 ) -> io::Result<Index> {
     let mut index = Index::default();
     index.push(0, path.as_os_str().into(), 0, false);
@@ -186,9 +216,7 @@ pub fn read_scan(
             u64::from_le_bytes(field),
             flag[0] != 0,
         );
-        if index.nodes.len() % 1024 == 0 {
-            progress(index.nodes.len())?;
-        }
+        index.report(&mut progress)?;
     }
 }
 
