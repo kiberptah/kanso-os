@@ -1,0 +1,1 @@
+- Limit `xdg-desktop-portal` OpenURI AppChooser ("Open With...") to a single active dialog by closing any previous in-flight chooser request before opening a new one.

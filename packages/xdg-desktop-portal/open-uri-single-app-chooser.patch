@@ -1,0 +1,246 @@
+diff --git a/src/open-uri.c b/src/open-uri.c
+index 818fd35..65c6ba2 100644
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -60,6 +60,51 @@ typedef struct _OpenURI OpenURI;
+ 
+ typedef struct _OpenURIClass OpenURIClass;
+ 
++typedef struct _ActiveChooser
++{
++  gatomicrefcount ref_count;
++  XdpRequest *request;
++  XdpDbusImplRequest *impl_request;
++  gint completed;
++} ActiveChooser;
++
++static ActiveChooser *
++active_chooser_new (XdpRequest         *request,
++                    XdpDbusImplRequest *impl_request)
++{
++  ActiveChooser *chooser = g_new0 (ActiveChooser, 1);
++
++  g_atomic_ref_count_init (&chooser->ref_count);
++  chooser->request = g_object_ref (request);
++  chooser->impl_request = g_object_ref (impl_request);
++  chooser->completed = 0;
++
++  return chooser;
++}
++
++static ActiveChooser *
++active_chooser_ref (ActiveChooser *chooser)
++{
++  g_atomic_ref_count_inc (&chooser->ref_count);
++  return chooser;
++}
++
++static void
++active_chooser_unref (ActiveChooser *chooser)
++{
++  if (chooser == NULL)
++    return;
++
++  if (g_atomic_ref_count_dec (&chooser->ref_count))
++    {
++      g_clear_object (&chooser->request);
++      g_clear_object (&chooser->impl_request);
++      g_free (chooser);
++    }
++}
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC (ActiveChooser, active_chooser_unref)
++
+ struct _OpenURI
+ {
+   XdpDbusOpenURISkeleton parent_instance;
+@@ -67,6 +112,10 @@ struct _OpenURI
+   XdpDbusImplAppChooser *impl;
+   XdpDbusImplLockdown *lockdown_impl;
+   GAppInfoMonitor *monitor;
++
++  GMutex chooser_serial_mutex;
++  GMutex active_chooser_mutex;
++  ActiveChooser *active_chooser;
+ };
+ 
+ struct _OpenURIClass
+@@ -513,17 +562,74 @@ out:
+     }
+ }
+ 
++static void
++clear_active_app_chooser (OpenURI       *open_uri,
++                          ActiveChooser *chooser)
++{
++  g_autoptr(ActiveChooser) old_chooser = NULL;
++
++  g_atomic_int_set (&chooser->completed, 1);
++
++  if (open_uri == NULL)
++    return;
++
++  g_mutex_lock (&open_uri->active_chooser_mutex);
++  if (open_uri->active_chooser == chooser)
++    old_chooser = g_steal_pointer (&open_uri->active_chooser);
++  g_mutex_unlock (&open_uri->active_chooser_mutex);
++}
++
++static void
++close_previous_app_chooser (ActiveChooser *prev)
++{
++  const int max_attempts = 40;
++
++  if (prev == NULL || prev->impl_request == NULL)
++    return;
++
++  for (int attempt = 0; attempt < max_attempts; attempt++)
++    {
++      g_autoptr(GError) error = NULL;
++
++      if (g_atomic_int_get (&prev->completed))
++        return;
++
++      if (xdp_dbus_impl_request_call_close_sync (prev->impl_request, NULL, &error))
++        return;
++
++      if (g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT) ||
++          g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD))
++        {
++          g_usleep (15 * 1000);
++          continue;
++        }
++
++      g_dbus_error_strip_remote_error (error);
++      g_debug ("Failed to close previous app chooser request %s: %s",
++               prev->request ? prev->request->id : "(unknown)",
++               error->message);
++      return;
++    }
++
++  g_debug ("Timed out waiting to close previous app chooser request %s",
++           prev->request ? prev->request->id : "(unknown)");
++}
++
+ static void
+ app_chooser_done (GObject *source,
+                   GAsyncResult *result,
+                   gpointer data)
+ {
+-  g_autoptr(XdpRequest) request = data;
++  g_autoptr(ActiveChooser) chooser = data;
++  XdpRequest *request = chooser->request;
++  OpenURI *open_uri = (OpenURI *)g_object_get_data (G_OBJECT (request), "open-uri");
+   guint response = 2;
+   g_autoptr(GVariant) options = NULL;
+   g_autoptr(GError) error = NULL;
+   g_autoptr(GTask) task = NULL;
+ 
++  clear_active_app_chooser (open_uri, chooser);
++
+   if (!xdp_dbus_impl_app_chooser_call_choose_application_finish (XDP_DBUS_IMPL_APP_CHOOSER (source),
+                                                                  &response,
+                                                                  &options,
+@@ -1014,6 +1120,9 @@ handle_open_in_thread_func (GTask *task,
+   if (activation_token)
+     g_variant_builder_add (&opts_builder, "{sv}", "activation_token", g_variant_new_string (activation_token));
+ 
++  if (!request->exported)
++    return;
++
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (open_uri->impl)),
+                                           G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES,
+@@ -1029,15 +1138,40 @@ handle_open_in_thread_func (GTask *task,
+ 
+   g_debug ("Opening app chooser");
+ 
+-  xdp_dbus_impl_app_chooser_call_choose_application (open_uri->impl,
+-                                                     request->id,
+-                                                     app_id,
+-                                                     parent_window,
+-                                                     (const char * const *)choices,
+-                                                     g_variant_builder_end (&opts_builder),
+-                                                     NULL,
+-                                                     app_chooser_done,
+-                                                     g_object_ref (request));
++  {
++    g_autoptr(ActiveChooser) prev_chooser = NULL;
++    g_autoptr(ActiveChooser) next_chooser = active_chooser_new (request, impl_request);
++
++    g_mutex_lock (&open_uri->chooser_serial_mutex);
++
++    g_mutex_lock (&open_uri->active_chooser_mutex);
++    prev_chooser = g_steal_pointer (&open_uri->active_chooser);
++    g_mutex_unlock (&open_uri->active_chooser_mutex);
++
++    if (prev_chooser != NULL)
++      {
++        g_debug ("Closing previous active app chooser request %s before opening %s",
++                 prev_chooser->request ? prev_chooser->request->id : "(unknown)",
++                 request->id);
++        close_previous_app_chooser (prev_chooser);
++      }
++
++    g_mutex_lock (&open_uri->active_chooser_mutex);
++    open_uri->active_chooser = active_chooser_ref (next_chooser);
++    g_mutex_unlock (&open_uri->active_chooser_mutex);
++
++    xdp_dbus_impl_app_chooser_call_choose_application (open_uri->impl,
++                                                       request->id,
++                                                       app_id,
++                                                       parent_window,
++                                                       (const char * const *)choices,
++                                                       g_variant_builder_end (&opts_builder),
++                                                       NULL,
++                                                       app_chooser_done,
++                                                       active_chooser_ref (next_chooser));
++
++    g_mutex_unlock (&open_uri->chooser_serial_mutex);
++  }
+ }
+ 
+ static gboolean
+@@ -1245,6 +1379,11 @@ static void
+ open_uri_dispose (GObject *object)
+ {
+   OpenURI *openuri = (OpenURI *) object;
++  g_autoptr(ActiveChooser) active = NULL;
++
++  g_mutex_lock (&openuri->active_chooser_mutex);
++  active = g_steal_pointer (&openuri->active_chooser);
++  g_mutex_unlock (&openuri->active_chooser_mutex);
+ 
+   g_clear_object (&openuri->impl);
+   g_clear_object (&openuri->lockdown_impl);
+@@ -1253,9 +1392,22 @@ open_uri_dispose (GObject *object)
+   G_OBJECT_CLASS (open_uri_parent_class)->dispose (object);
+ }
+ 
++static void
++open_uri_finalize (GObject *object)
++{
++  OpenURI *openuri = (OpenURI *) object;
++
++  g_mutex_clear (&openuri->active_chooser_mutex);
++  g_mutex_clear (&openuri->chooser_serial_mutex);
++
++  G_OBJECT_CLASS (open_uri_parent_class)->finalize (object);
++}
++
+ static void
+ open_uri_init (OpenURI *openuri)
+ {
++  g_mutex_init (&openuri->chooser_serial_mutex);
++  g_mutex_init (&openuri->active_chooser_mutex);
+ }
+ 
+ static void
+@@ -1264,6 +1416,7 @@ open_uri_class_init (OpenURIClass *klass)
+   GObjectClass *object_class = G_OBJECT_CLASS (klass);
+ 
+   object_class->dispose = open_uri_dispose;
++  object_class->finalize = open_uri_finalize;
+ }
+ 
+ static OpenURI *
