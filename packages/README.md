@@ -25,6 +25,7 @@
 * `kanso-window-menu/` — Packages `apps/kanso-window-menu/` (Acrylic GTK3/`gtk-layer-shell`/Wayfire IPC/Rust window header right-click context menu with Maximize/Restore, Comfort Size, Minimize, and Close).
 
 ### Patched Compositor, Shell, Portal & File Manager
+* `wlroots0.20/` — Preserve completed Wayland-to-X11 drops until the target reads the selection. Run `scripts/tests/test-xwayland-drop.sh` after updates.
 * `wayfire/` — Arch official `wayfire` (`0.11.0`) PKGBUILD + Kanso Acrylic Kawase shader (including opaque-view solid backing), ext-toplevel capture, scale mosaic, workspace edge gradient, snap/resize/comfort-size/window-menu IPC, mouse accel curves, portal DnD, clipboard persistence, live primary-selection toggle, layer-shell `xdg-activation` & workarea handoff, and XWayland popup role patches.
 * `wayfire-plugins-extra/` — Official `wayfire-plugins-extra` (`0.11.2`) built against patched `wayfire 0.11.0`.
 * `pixdecor/` — Pinned upstream `soreau/pixdecor` (`0.11.0.d74909d`) + Kanso symbolic icon, rounded corner/CSD/maximized outline, smooth bevel, asymmetric shadow, titlebar right-click menu, outer resize handle, and safe destructor patches.

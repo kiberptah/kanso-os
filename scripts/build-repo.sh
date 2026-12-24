@@ -374,6 +374,7 @@ main() {
     local ordered_local=(
         kanso-mirrorlist
         kanso-repo-config
+        wlroots0.20
         wayfire
         wayfire-plugins-extra
         pixdecor

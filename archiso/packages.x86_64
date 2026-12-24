@@ -67,6 +67,7 @@ egl-wayland
 xorg-xwayland
 
 # === Compositor & Login ===
+wlroots0.20
 wayfire
 wayfire-plugins-extra
 pixdecor

@@ -1,0 +1,15 @@
+--- a/xwayland/selection/dnd.c
++++ b/xwayland/selection/dnd.c
+@@ -317,6 +317,12 @@
+ 	wl_signal_add(&xwm->drop_focus->events.destroy, &xwm->drop_focus_destroy);
+ 
+ 	xwm_dnd_send_drop(xwm, event->time);
++
++	// XdndDrop ends the hover. Keep drop_focus for selection transfer and
++	// XdndFinished, but do not send XdndLeave when the seat clears focus.
++	wl_list_remove(&xwm->drag_focus_destroy.link);
++	wl_list_init(&xwm->drag_focus_destroy.link);
++	xwm->drag_focus = NULL;
+ }
+ 
+ static void seat_handle_drag_destroy(struct wl_listener *listener, void *data) {

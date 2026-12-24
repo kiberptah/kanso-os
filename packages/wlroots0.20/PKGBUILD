@@ -1,0 +1,39 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+# Based on Arch wlroots0.20 0.20.2-1 by Robin Candau. Pin the verified release commit.
+
+pkgname=wlroots0.20
+pkgver=0.20.2
+pkgrel=1.1
+pkgdesc="Modular Wayland compositor library"
+url="https://gitlab.freedesktop.org/wlroots/wlroots"
+license=('MIT')
+arch=('x86_64')
+depends=('glibc' 'libdisplay-info.so' 'libdrm' 'libglvnd' 'libinput' 'liblcms2.so' 'libliftoff.so' 'libpixman-1.so'
+         'libseat.so' 'libudev.so' 'libvulkan.so' 'libwayland-client.so' 'libwayland-server.so' 'libxcb' 'libxkbcommon.so'
+         'wayland-protocols' 'opengl-driver' 'xcb-util-errors' 'xcb-util-renderutil' 'xcb-util-wm')
+makedepends=('git' 'glslang' 'meson' 'ninja' 'systemd' 'vulkan-headers' 'xorg-xwayland')
+optdepends=('xorg-xwayland: Xwayland support'
+            'vulkan-validation-layers: validation layers for the experimental vulkan renderer backend')
+provides=("libwlroots-${pkgver%.*}.so")
+source=(
+  "${pkgname}::git+${url}.git#commit=d783533489e1f75d6886c2ab5c5960090ef268f8"
+  'xdnd-drop.patch'
+)
+sha256sums=(
+  '6c8595da579a8df74bc307294c2485e90f5379b84390381f500da33ff3f276d2'
+  '0fedf96c8aec868bbf715eebf1b42766323012a645240eceb57f9023e4299471'
+)
+
+prepare() {
+    patch -d "${pkgname}" -Np1 -i "${srcdir}/xdnd-drop.patch"
+}
+
+build() {
+	arch-meson "${pkgname}" build
+	ninja -C build
+}
+
+package() {
+	DESTDIR="${pkgdir}" ninja -C build install
+	install -Dm 644 "${pkgname}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
