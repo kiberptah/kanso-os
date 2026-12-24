@@ -1,12 +1,16 @@
 //! Serialize lifecycle changes on one worker. GTK never waits for FFmpeg.
 use crate::{
-    capture::{Live, Timeline},
+    capture::{Live, Timeline, Track},
     export::{self, Clip},
     sources::{Selection, Sources},
     Options,
 };
 use anyhow::{ensure, Result};
-use std::{process::Command, thread, time::Duration};
+use std::{
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 struct Session {
@@ -37,7 +41,8 @@ impl Session {
         Ok(())
     }
     fn lost(&mut self) -> bool {
-        if let Some(live) = self.live.as_ref().filter(|_| self.replay) {
+        if let Some(live) = self.live.as_mut().filter(|_| self.replay) {
+            live.retry_idle_display(&self.selection, &self.options);
             self.timeline.expire(live.since.elapsed().as_secs_f64());
         }
         self.live.as_mut().is_some_and(Live::lost_video)
@@ -91,6 +96,7 @@ pub struct Engine {
     record: Option<Session>,
     held: Timeline,
     ended: Option<Selection>,
+    failed_window: Option<(String, Instant)>,
 }
 pub type Job = (Timeline, Clip);
 impl Engine {
@@ -168,6 +174,11 @@ impl Engine {
         if let Some(mut s) = self.replay.take() {
             s.hold();
             self.held = std::mem::take(&mut s.timeline);
+            self.failed_window = s
+                .selection
+                .window
+                .as_ref()
+                .map(|w| (w.id.clone(), Instant::now()));
             self.ended = Some(s.selection.clone());
         }
     }
@@ -209,8 +220,18 @@ impl Engine {
             Request::Close => self.close()?,
             Request::AutoReplay => {
                 // Discovery can race an open, a manual selection or a source loss.
-                if self.visible || self.record.is_some() || self.ended.is_some() {
+                if self.visible || self.record.is_some() {
                     return Ok(None);
+                }
+                // A window can stop delivering frames while its display is healthy.
+                // Keep the display running and back off before trying that ID again.
+                let mut selection = selection;
+                if self.failed_window.as_ref().is_some_and(|(id, since)| {
+                    since.elapsed() < Duration::from_secs(30)
+                        && selection.window.as_ref().is_some_and(|w| w.id == *id)
+                }) {
+                    selection.window = None;
+                    selection.stream = None;
                 }
                 if let Some(r) = &mut self.replay {
                     if r.selection.window.is_none()
@@ -220,6 +241,9 @@ impl Engine {
                         // Login often precedes the first application. Preserve the
                         // desktop history while attaching the first real window.
                         r.hold();
+                        r.timeline
+                            .parts
+                            .retain(|(track, _)| !matches!(track, Track::Window | Track::App));
                         r.selection = selection;
                         r.resume()?;
                     }
@@ -232,6 +256,18 @@ impl Engine {
                         ..Session::default()
                     };
                     r.resume()?;
+                    if let Some(previous) = self.ended.take() {
+                        let mut history = std::mem::take(&mut self.held);
+                        if previous.display == r.selection.display {
+                            // Never concatenate two different applications.
+                            if r.selection.window.is_some() {
+                                history.parts.retain(|(track, _)| {
+                                    !matches!(track, Track::Window | Track::App)
+                                });
+                            }
+                            r.timeline = history;
+                        }
+                    }
                     self.replay = Some(r);
                 }
             }
@@ -252,6 +288,7 @@ impl Engine {
                 self.held = Timeline::default();
             }
             Request::Lock => {
+                self.failed_window = None;
                 self.replay = None;
                 self.ended = None;
                 self.held = Timeline::default();

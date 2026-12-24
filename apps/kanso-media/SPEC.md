@@ -73,8 +73,11 @@ tabs at a stable size and restore the compact layout on Back. Expose
 shortcut editing there. Opening pauses capture to exclude the overlay.
 Keep the last 60 seconds until dismissal. Replay settings select 15, 30
 or 60 seconds, let users stop buffering to change sources and offer Trim
-and Save frame. A closed source retains its held footage until dismissal
-or lock. Never substitute a display for an unavailable window.
+and Save frame. A manually selected source retains its held footage until dismissal or lock.
+Automatic replay retries a lost source, preserving continuous display history
+on the same output. A first-frame display timeout retries only that stream,
+keeping the window timeline intact. Discard old window and app tracks before attaching
+a different window. Never substitute a display for an unavailable window.
 
 Window and display are separate Wayland image-copy sessions. Replay stores
 bounded one-second segments in the private session runtime directory. App

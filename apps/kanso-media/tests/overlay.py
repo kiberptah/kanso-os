@@ -46,6 +46,7 @@ def exercise(control, runtime, full, stack):
         child = subprocess.Popen(args, **kwargs)
         stack.callback(child.wait, timeout=3)
         stack.callback(child.terminate)
+        return child
 
     def geometry(app="kanso-media"):
         return next((v["geometry"] for v in call(control, "window-rules/list-views")
@@ -100,7 +101,7 @@ def exercise(control, runtime, full, stack):
         path, = saved
         check_clip(path, held, color)
 
-    start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
+    target_process = start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
     # Stall a real discovery step until the panel opens and dismisses.
     # A synchronous probe or a stale response will fail this sequence.
@@ -124,6 +125,24 @@ for _ in range(400):
 print('[]')
 """)
     probe.chmod(0o700)
+    # Simulate the first-frame watchdog on a sleeping output. The window
+    # producer must survive the retry and keep its original clock.
+    helper = gate / "kanso-media-capture"
+    helper.write_text("""#!/usr/bin/env python3
+import os, signal, sys
+from pathlib import Path
+gate = Path(__file__).parent
+if sys.argv[1] == "window":
+    with (gate / "windows").open("a") as log:
+        print(os.getpid(), file=log)
+if sys.argv[1] == "output":
+    if not (gate / "timeout").exists():
+        (gate / "timeout").touch()
+        os.kill(os.getpid(), signal.SIGALRM)
+    (gate / "retried").touch()
+os.execv(os.environ["NATIVE_CAPTURE"], sys.argv)
+""")
+    helper.chmod(0o700)
     volume = gate / "kanso-volume"
     volume.write_text("""#!/usr/bin/env python3
 import json, sys
@@ -143,7 +162,7 @@ else:
     sys.exit(1)
 """)
     volume.chmod(0o700)
-    start("kanso-media", "daemon", env=dict(os.environ, PATH=f"{gate}:{os.environ['PATH']}"))
+    start("kanso-media", "daemon", env=dict(os.environ, NATIVE_CAPTURE=str(APP / "capture/kanso-media-capture"), PATH=f"{gate}:{os.environ['PATH']}"))
     wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
     wait_for(lambda: cli("status")["running"], "awake service")
     assert not geometry() and not geometry("kanso-media-backdrop")
@@ -161,6 +180,16 @@ else:
     assert not geometry()
     print("PASS  Immediate open and dismissal during stalled discovery")
     wait_for(lambda: cli("status")["replay"], "automatic replay after login")
+    wait_for((gate / "retried").exists, "retry after first-frame timeout")
+    assert len((gate / "windows").read_text().splitlines()) == 1, "restarted healthy window"
+    print("PASS  Display watchdog preserves the window producer")
+    # Reset the deliberately staggered streams before testing equal durations.
+    subprocess.run(["kanso-media", "lock"], check=True, timeout=6)
+    assert not cli("status")["replay"]
+    shortcut("LEFTMETA", "G")
+    wait_for(geometry, "first invocation after lock")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry() and cli("status")["replay"], "rearm after lock")
     for i in range(3):
         shortcut("LEFTMETA", "G")
         check_backdrop()
@@ -226,6 +255,17 @@ else:
 
     buffer = runtime / "kanso-media"
     assert any(buffer.rglob("*.mkv"))
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "resume before source loss")
+    time.sleep(0.5)
+    target_process.terminate()
+    target_process.wait(timeout=3)
+    time.sleep(3)
+    wait_for(lambda: cli("status")["replay"], "automatic recovery after window loss")
+    shortcut("LEFTMETA", "G")
+    wait_for(geometry, "recovered replay")
+    wait_for(lambda: cli("status")["held_seconds"] >= held, "retained display history")
+    print("PASS  Automatic recovery after window loss")
     subprocess.run(["kanso-media", "lock"], check=True, timeout=6)
     wait_for(lambda: not any(buffer.rglob("*")), "discarded replay files")
     time.sleep(2.2)  # Wait through automatic discovery after lock.

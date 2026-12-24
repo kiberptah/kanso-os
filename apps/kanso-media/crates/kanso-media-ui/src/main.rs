@@ -253,7 +253,6 @@ impl Media {
                         && !a.backdrop.is_visible()
                         && !state.visible
                         && state.recording.is_none()
-                        && state.ended.is_none()
                         && state.fixed.as_ref().is_none_or(|s| s.window.is_none())
                     {
                         probe = Some(a.epoch.get());

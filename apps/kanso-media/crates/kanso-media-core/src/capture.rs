@@ -5,6 +5,7 @@ use crate::{export::videos, runtime, sources::Selection, Options, Sound};
 use anyhow::{ensure, Context, Result};
 use std::{
     fs,
+    os::unix::process::ExitStatusExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -121,6 +122,7 @@ pub fn source(mode: &str, id: &str, (w, h, fps): (u32, u32, u32), cursor: bool) 
     c
 }
 struct Pipe {
+    offset: f64,
     kind: Track,
     producer: Child,
     encoder: Child,
@@ -221,6 +223,7 @@ impl Pipe {
             }
         };
         Ok(Self {
+            offset: 0.,
             kind,
             producer,
             encoder,
@@ -245,6 +248,7 @@ impl Pipe {
             };
             let path = self.dir.path().join(name);
             if !name.contains('/') && end > start && path.is_file() {
+                let (start, end) = (start + self.offset, end + self.offset);
                 if self.kind.video() {
                     result.duration = result.duration.max(end);
                 }
@@ -335,6 +339,29 @@ impl Live {
             pipes,
             since: Instant::now(),
         })
+    }
+    // A sleeping display may never damage its first frame. The native
+    // helper disarms SIGALRM after that frame, so this particular exit
+    // cannot discard any display frames. Keep the other producers alive.
+    pub fn retry_idle_display(&mut self, selection: &Selection, options: &Options) {
+        let Some(display) = selection.display.as_deref() else {
+            return;
+        };
+        let Some(pipe) = self.pipes.iter_mut().find(|p| p.kind == Track::Display) else {
+            return;
+        };
+        if matches!(pipe.producer.try_wait(),Ok(Some(status)) if status.signal()==Some(libc::SIGALRM))
+        {
+            if let Ok(mut next) = Pipe::start(
+                Track::Display,
+                source("output", display, options.video(), options.pointer),
+                options,
+                true,
+            ) {
+                next.offset = self.since.elapsed().as_secs_f64();
+                *pipe = next;
+            }
+        }
     }
     pub fn lost_video(&mut self) -> bool {
         self.pipes.iter_mut().filter(|p| p.kind.video()).any(|p| {
