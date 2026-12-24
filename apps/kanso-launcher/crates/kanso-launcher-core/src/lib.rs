@@ -1,6 +1,7 @@
 pub mod activation;
 pub mod answers;
 pub mod category;
+pub mod clipboard;
 pub mod config;
 pub mod desktop;
 pub mod desktop_edit;

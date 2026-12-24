@@ -324,6 +324,31 @@ def exercise_search(client, runtime):
             time.sleep(0.3)
             feed(["SPACE" if char == " " else char for char in text])
 
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
+        pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 16, 8)
+        pixbuf.fill(0x1177CCFF)
+        _, png = pixbuf.save_to_bufferv("png", [], [])
+        subprocess.run(["wl-copy", "-t", "image/png"], input=png, check=True, timeout=3)
+        time.sleep(0.35)
+        for clip in ("first sample", "second sample"):
+            subprocess.run(["wl-copy"], input=clip.encode(), check=True, timeout=3)
+            time.sleep(0.35)
+        client("show", "--mode", "clipboard")
+        time.sleep(0.3)
+        feed("FIRST")
+        feed(["ENTER"])
+        wait_for(lambda: subprocess.check_output(["wl-paste", "-n"], timeout=2) == b"first sample")
+        wait_for(lambda: not json.loads(client("status", "--json"))["visible"])
+        client("show", "--mode", "clipboard")
+        time.sleep(0.3)
+        feed([*"PNG", "ENTER"])
+        wait_for(lambda: not json.loads(client("status", "--json"))["visible"])
+        assert subprocess.check_output(["wl-paste", "-n", "-t", "image/png"], timeout=2) == png
+        print("PASS clipboard search and exact text and PNG restore on Enter")
+
         settings.write_text(json.dumps({"translate": ["say", "tx"]}))
         client("reload")
         query("TX JP GOOD MORNING")

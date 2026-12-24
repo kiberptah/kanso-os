@@ -1,0 +1,1 @@
+- Open session-only clipboard history above Settings in the launcher or with Super+V. Search, pin, copy and remove text and PNG clips.

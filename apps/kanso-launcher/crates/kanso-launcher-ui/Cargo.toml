@@ -11,6 +11,9 @@ name = "kanso-launcher-daemon"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 kanso-ui = { path = "../../../kanso-ui" }
 kanso-ipc = { path = "../../../kanso-ipc" }
 kanso-wayfire-ipc = { path = "../../../kanso-wayfire-ipc" }

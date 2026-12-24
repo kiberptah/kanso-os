@@ -1,3 +1,5 @@
+mod capture;
+mod clipboard;
 mod editor;
 mod search;
 mod shortcuts;
@@ -265,6 +267,7 @@ struct LauncherDaemon {
     search_entry: SearchEntry,
     search: SearchPane,
     action_rail: GtkBox,
+    clips: clipboard::ClipboardPane,
     settings_btn: Button,
     power_btn: ToggleButton,
     suppress_power_toggle: Cell<bool>,
@@ -386,7 +389,7 @@ impl LauncherDaemon {
         if let Some(a) = search_entry.accessible() {
             a.set_name("Search apps, settings and more");
         }
-        search_bar.pack_start(&search_entry, true, true, 0);
+
         frame.pack_start(&search_bar, false, false, 0);
 
         let body = GtkBox::new(Orientation::Horizontal, 0);
@@ -545,9 +548,14 @@ impl LauncherDaemon {
         pinned_pane.pack_start(&pinned_scroll, true, true, 0);
 
         body.pack_start(&action_rail, false, true, 0);
-        body.pack_start(&apps_pane, false, true, 0);
+        let apps = GtkBox::new(Orientation::Horizontal, 0);
+        apps.pack_start(&apps_pane, false, true, 0);
         let search = SearchPane::new(&paths, &pinned_pane, apps_header);
-        body.pack_start(&search.stack, true, true, 0);
+        apps.pack_start(&search.stack, true, true, 0);
+        let clips = clipboard::ClipboardPane::new(&apps, &search_entry);
+        action_rail.pack_end(clips.button.widget(), false, false, 0);
+        search_bar.pack_start(&clips.fields, true, true, 0);
+        body.pack_start(&clips.pages, true, true, 0);
         frame.pack_start(&body, true, true, 0);
 
         let root_overlay = Overlay::new();
@@ -644,6 +652,7 @@ impl LauncherDaemon {
             search_entry,
             search,
             action_rail,
+            clips,
             settings_btn,
             power_btn,
             suppress_power_toggle: Cell::new(false),
@@ -1856,6 +1865,8 @@ impl LauncherDaemon {
 
         // Guard static button tooltips so GTK3/Wayland never replays a stale button
         // tooltip from a previous open until fresh pointer motion lands on that button.
+        d.wire_clips();
+        Self::wire_button_tooltip_guards(daemon, d.clips.button.button().upcast_ref::<Button>());
         Self::wire_button_tooltip_guards(daemon, &d.settings_btn);
         Self::wire_button_tooltip_guards(daemon, d.power_btn.upcast_ref::<Button>());
         for seg_btn in d.grouping_seg.buttons() {
@@ -2015,6 +2026,14 @@ impl LauncherDaemon {
             let daemon_ref = Rc::clone(daemon);
             d.window.connect_key_press_event(move |_, ev| {
                 let key = ev.keyval();
+                if let Ok(mut s) = daemon_ref.try_borrow_mut() {
+                    if s.clips.active()
+                        && !s.context_menu.is_visible()
+                        && !s.power_menu.is_visible()
+                    {
+                        return s.clip_key(key);
+                    }
+                }
                 if key == keys::Escape {
                     let had_search = daemon_ref
                         .try_borrow()
@@ -4585,6 +4604,7 @@ impl LauncherDaemon {
 
         self.dismiss_all_tooltips();
         self.visible = true;
+        self.clip_mode(mode == Some("clipboard"));
         self.load_search_sources();
         self.last_focus_auto_hide = None;
 
@@ -4623,10 +4643,13 @@ impl LauncherDaemon {
                 glib::idle_add_local_once(fire);
             }
         } else {
-            self.focus_search();
-
+            let entry = if self.clips.active() {
+                self.clips.entry.clone()
+            } else {
+                self.search_entry.clone()
+            };
+            entry.grab_focus();
             let win = self.window.clone();
-            let entry = self.search_entry.clone();
             glib::idle_add_local_once(move || {
                 if win.is_visible() {
                     entry.grab_focus();
@@ -5053,6 +5076,7 @@ impl LauncherDaemon {
                 stops.push(self.pinned_event_box.clone().upcast());
             }
         }
+        stops.push(self.clips.button.button().clone().upcast());
         stops.push(self.settings_btn.clone().upcast());
         stops.push(self.power_btn.clone().upcast());
         stops
@@ -5450,6 +5474,7 @@ pub fn run_daemon(paths: KansoLauncherPaths, show_on_start: bool) -> Result<(), 
         .join()
         .unwrap_or_else(|_| load_bootstrap(paths, false));
     let daemon = LauncherDaemon::from_bootstrap(bootstrap);
+    LauncherDaemon::watch_clips(&daemon);
     daemon.borrow().listen_for_shortcut_moves();
 
     if show_on_start {
@@ -6337,7 +6362,7 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
         st.focus_search();
         flush();
         let stops = st.keyboard_focus_stops();
-        assert_eq!(stops.len(), 7);
+        assert_eq!(stops.len(), 8);
         for expected in stops.iter().skip(1) {
             st.advance_keyboard_focus(false);
             flush();

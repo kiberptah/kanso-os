@@ -30,7 +30,7 @@
 
 * **Top Search Bar + Windows 10–Inspired Three-Band Start Layout:**
   * **Top Search Bar:** Always focused when the launcher opens so the user can type immediately; supports the [search behavior](#launcher-search) below. Use `Up`/`Down` to navigate and `Enter` to activate the highlighted match. Empty search results explain the mismatch inline and provide a **Clear search** recovery action.
-  * **Far-Left Utility Rail:** Transparent Windows 10–style vertical rail on the far-left edge with bottom-aligned shared `kanso_ui` icon buttons (`36×36 px`) for **Settings** (`kanso-settings`) and **Power**; activating Power opens a right-anchored Acrylic context menu with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Log out** (`kanso-session-fade -- pkill -TERM -x wayfire`), **Reboot** (`kanso-session-fade -- systemctl reboot`), and **Shut down** (`kanso-session-fade -- systemctl poweroff`).
+  * **Far-Left Utility Rail:** Transparent Windows 10–style vertical rail on the far-left edge with bottom-aligned shared `kanso_ui` icon buttons (`36×36 px`) for **Clipboard history**, **Settings** (`kanso-settings`) and **Power**; activating Power opens a right-anchored Acrylic context menu with **Lock screen** (`kanso-lock`), **Sleep** (`systemctl suspend`), **Log out** (`kanso-session-fade -- pkill -TERM -x wayfire`), **Reboot** (`kanso-session-fade -- systemctl reboot`), and **Shut down** (`kanso-session-fade -- systemctl poweroff`).
   * **Left Column — All Apps List (`A–Z` or Uncollapsed Categories):**
     * Compact header using the shared icon-only `kanso_ui::Segmented` control to switch between **A–Z** and **Categories**. A–Z opens by default with the three most recently added apps, then `#` and the alphabetical sections. Categories keeps every populated category expanded with a symbolic icon, bold name and count.
     * App rows use shared `.ku-choices` styling with `kanso_ui::focus::side_mark` keyboard focus cues and `.kanso-caption.ku-muted` descriptions. Category headers use `kanso_ui::category::heading` and muted pane titles / A–Z dividers use `kanso_ui::category::group`, staying outside app selection and wrapping long category names while preserving counts. The daemon embeds these helpers through `scripts/stage-launcher.sh`. The CLI stays GTK-free.
@@ -47,7 +47,7 @@
       * **Big *(default, 2×2 cells)*:** Twice the small tile size (plus inner gap), crisp larger app icon with left-aligned single-line truncated `.kanso-caption` label underneath.
       * **Small *(1×1 cell)*:** Compact rounded icon-only tile at the current app-list icon size with no label (tooltip shows full name).
 * **Fast Launch & Full Keyboard Navigation:**
-  * `Up`/`Down` navigate the All Apps list directly from search; `Tab`/`Shift+Tab` traverse all interactive regions with one stop per collection (`Search` → `Grouping` → `All apps` → `Grid` → `Pinned board` → `Settings` → `Power`), skipping the pinned board when empty; `Enter`/`Space` launch the focused app or pinned tile.
+  * `Up`/`Down` navigate the All Apps list directly from search; `Tab`/`Shift+Tab` traverse all interactive regions with one stop per collection (`Search` → `Grouping` → `All apps` → `Grid` → `Pinned board` → `Clipboard history` → `Settings` → `Power`), skipping the pinned board when empty; `Enter`/`Space` launch the focused app or pinned tile.
   * On the Pinned board, arrow keys / `Home` / `End` browse pinned tiles with a visible keyboard focus mark, `Alt+Arrows` move or swap the focused tile, `Delete` unpins it with automatic focus recovery, and `Menu`/`Shift+F10` opens the tile context menu.
   * `Escape` dismisses the innermost interaction first — closing open menus (restoring focus to their opener), cancelling an active drag, clearing an active search query, and finally hiding the launcher. Clicking outside or pressing `Super` / Start again dismisses cleanly (with focus-out debounce so clicking `#start_btn` never re-opens immediately).
   * All Apps, search, pinned tiles, **Open**, keyboard activation and ordinary launcher IPC use the same window policy. Match mapped, focusable Wayfire toplevels by desktop ID, `StartupWMClass`, application or process identity. Launch normally when no window exists. Restore and focus an existing single-window app (`SingleMainWindow=true`, `X-GNOME-SingleWindow=true`, or Kanso Settings) directly. Keep Settings page shortcuts working through their own command.
@@ -154,6 +154,26 @@ For moves missed while Launcher was stopped or copies made by other tools,
 use **More → Edit… → Locate…** to choose the executable again. Validate on
 Save. Cancelling the picker or editor preserves the saved path.
 
+## Clipboard history
+
+Use the rail button above Settings or **Super + V** to open the same launcher
+view. Search filters only local clips. Up/Down select rows. Click or Enter
+copies the selection and closes the launcher. Paste with Ctrl+V. Escape
+cancels confirmation, clears a filter, then returns to apps. Back also returns
+to apps. Pinning moves a clip above Recent. Removing a row or confirming
+Clear recent never clears the system clipboard. Clear recent preserves pins.
+
+The daemon observes the regular selection via wlr-data-control, independently
+of Wayfire persistence. Keep up to 100 clips and 32 MiB of payloads in memory
+until daemon exit, including pins. Accept UTF-8 text up to 1 MiB and PNG up
+to 8 MiB and 16 megapixels. Ignore consecutive duplicates, primary selection
+and password-marked offers. Unmarked sensitive text can still be captured.
+Evict oldest unpinned entries first.
+
+Verify in an isolated Wayfire session that two successive copies can be
+searched and restored with Enter and that opening apps resets the view.
+Headless tests cover secret markers, filtering, limits and clearing.
+
 ## Launcher Search
 
 Typing replaces Pinned with a preview and actions for the selected result.
@@ -255,6 +275,7 @@ lists keep their own URLs when defaults change.
 |---|---|
 | `kanso-launcher daemon [--show-on-start]` | Run the resident hidden GTK3/`gtk-layer-shell` daemon on `$XDG_RUNTIME_DIR/kanso-launcher.sock`. |
 | `kanso-launcher toggle [--output <name>] [--category <id>]` | Toggle launcher visibility (auto-starts daemon if not running). |
+| `kanso-launcher show --mode clipboard` | Open clipboard history. |
 | `kanso-launcher show [--output <name>] [--category <id>]` | Show launcher (optionally pre-selecting a category). |
 | `kanso-launcher --add-executable ABSOLUTE_PATH` | Ask the daemon to add an application. Confirm before saving. AppImages are copied without launching. |
 | `kanso-launcher hide` | Hide launcher if visible. |
@@ -278,16 +299,14 @@ Configuration lives at `~/.config/kanso/launcher.json` (`schema_version = 1`, op
 
 ### Planned Roadmap
 
-1. **Clipboard History Management (`provider::clipboard` / `mode = "clipboard"`):**
-   * Read-only `wlr-data-control` clipboard history provider (text and image thumbnails, pinned clips, one-click paste/copy, clear history, consecutive-hash deduplication) paired with Wayfire's compositor-level persistence buffer, accessible via a sidebar tab/view or `kanso-launcher show --mode clipboard` (`Super + V`), replacing the dropped `cliphist` + `rofi -dmenu` pipe.
-2. **Advanced Item Arrangement (`layout::Grid` & `layout::FreeCanvas`):**
+1. **Advanced Item Arrangement (`layout::Grid` & `layout::FreeCanvas`):**
    * Schema-ready `LayoutMode` supporting:
      * `List` *(MVP default)* — classic vertical list.
      * `Grid` — Windows 10-style resizable/reorderable pinned tile grid alongside the app list (drag-and-drop reordering, tile sizes, groups).
      * `FreeCanvas` — desktop-like 2D free-placement canvas inside the launcher area with persisted `(x, y)` coordinates, optional snap-to-grid, and drag-and-drop.
-3. **Custom Categories (`CategoryId::Custom`):**
+2. **Custom Categories (`CategoryId::Custom`):**
    * User-created custom categories persisted in `launcher.json` (custom name, icon, ordering, pinned/included desktop IDs, optional hide/rename of built-in categories) with UI editing and drag-to-categorize.
-4. **Modern Launcher Enhancements:**
+3. **Modern Launcher Enhancements:**
    * **Right-Click Context Menus:** Launch in new window, Pin/Unpin to Start, **Pin/Unpin to Taskbar** (syncing live with `~/.config/sfwbar/pinned.conf` via `sfwbar` file-watch hook), Open `.desktop` location / App properties.
    * **Thin `sfwbar` Integration Hooks:** Active `#start_btn.active` highlight while open, auto-hide suppression while open, and per-monitor / centered-bar button-offset anchor hints.
    * **Frecency & Recent Apps:** Optional "Pinned / Frequently Used" section and recently installed app badge.

@@ -144,7 +144,7 @@ This plan describes the platform and compositor constraints they work within.
 | `kanso-paint` | Custom Repo | Native image editor for drawing, annotation and basic photo editing. Opens editable `.kpaint` projects and PNG, JPEG and WebP images. |
 | `mpv` | Official | Lightweight media player with native NVIDIA VA-API/NVDEC hardware decoding. |
 | `grim`, `slurp` (patched), `satty` (patched), `kanso-screenshot-freeze` | Official + Custom Repo | Wayland screenshot pipeline (`kanso-screenshot`): zero-copy C11 screen-freeze/crop helper (`packages/kanso-screenshot-freeze/`), right-click-cancel `slurp` (`packages/slurp/`), and scroll-zoom/auto-maximize `satty` (`packages/satty/`, built without `libadwaita`). |
-| `wl-clipboard` | Official | Wayland clipboard utilities (`wl-copy` / `wl-paste`, used for screenshots; clipboard history is planned inside `kanso-launcher`). |
+| `wl-clipboard` | Official | Wayland clipboard utilities (`wl-copy` / `wl-paste`, used for screenshots; clipboard history runs inside `kanso-launcher`). |
 | `brightnessctl` | Official | Lightweight laptop/display backlight control bound to `XF86MonBrightness*` media keys. |
 
 ### Theming & Visual Consistency
@@ -352,7 +352,7 @@ Both **Dark** (default) and **Light** modes are first-class, maintained together
 | `Super + D` | Show / Toggle Desktop | `wm-actions` (`toggle_showdesktop`) |
 | `Super + E` | Open File Manager | `[command]` → `thunar` |
 | `Super + L` | Lock Screen | `[command]` → `kanso-lock` |
-| `Super + V` *(planned)* | Clipboard History Picker | Planned `kanso-launcher show --mode clipboard` milestone |
+| `Super + V` | Clipboard History Picker | `kanso-launcher show --mode clipboard` |
 | `Super + N` | Toggle Notification Center | `[command]` → `kanso-notifications toggle` |
 | `Super + T` / `Ctrl + Alt + T` | Open Terminal | `[command]` → `foot` |
 | `Super + Up` | Maximize / Restore Window | `wm-actions` (`toggle_maximize`) |
@@ -571,7 +571,7 @@ To keep autonomous agents reliable and prevent silent drift:
 * **Compositor-Level Persistence (Implemented in `wayfire` via `clipboard-persist.patch`):** Wayfire stays lazy while the source app is open and asynchronously caches curated canonical MIME types (`text/uri-list`, `x-special/gnome-copied-files`, `text/plain;charset=utf-8` + aliases, `text/html`, and at most one primary image format preferring `image/png`) with a default `64 MiB` cap (`core/clipboard_persist`, `core/clipboard_persist_max_size_mb`, `core/clipboard_persist_notify_on_loss`; disabled in the `greetd` greeter). Cached content has no expiry timer: it persists until replaced by a new selection or until `core/clipboard_persist` is disabled, and buffers are zero-scrubbed on replacement/teardown. On unexpected app close/crash, Wayfire installs an in-memory fallback `wlr_data_source` re-wrapped through the `portal-dnd` selection bridge (same source attribution as the original owner) so Flatpak file-paste survives file manager exit. `portal-dnd` exports copied/dragged files to Flatpak targets via `xdg-document-portal`: provisional read-only grants while a drag hovers a Flatpak window (revoked on leave/cancel, upgraded on drop), committed grants on drop or on paste into the requesting Flatpak client (identified via `wl_protocol_logger` on `wl_data_offer.receive` so `wlr-data-control`/`ext-data-control`/XWayland readers bypass rewriting); Flatpak sources may only re-export document-portal entries they can already read (host paths from sandboxed or unattributable XWayland/data-control sources are never exported), and a canonical sensitive-path denylist (`$HOME`, `~/.ssh`, `~/.gnupg`, `~/.config`, keyrings, `/etc`, `/proc`, `/sys`, `/run/user`, and their ancestors for directory exports) applies in every mode; password-manager secrets (`x-kde-passwordManagerHint`) and explicit clears (`set_selection(NULL)`) are respected silently. Oversized copies proactively emit a persistent (`transient = false`) desktop notification (`kanso-notifications`) warning the user to paste before closing the app, and lost/truncated/oversized content on exit updates/emits a persistent notice.
 * **Future Settings & Clipboard History Direction:**
   * Expose `core/clipboard_persist`, `core/clipboard_persist_max_size_mb`, and `core/clipboard_persist_notify_on_loss` in `kanso-settings` once an appropriate system/clipboard settings page is added (currently tunable in `wayfire.ini` / `wcm`).
-  * Build read-only clipboard history management in `kanso-launcher` (`apps/kanso-launcher/SPEC.md` roadmap #1)—watching `wlr-data-control` read-only with consecutive-hash deduplication for text/image previews, pinned clips, and `Super + V` (`kanso-launcher show --mode clipboard`), cleanly separated from Wayfire's app-exit ownership buffer.
+  * The launcher observes `wlr-data-control` with consecutive duplicate suppression for text/image previews, pinned clips, and `Super + V` (`kanso-launcher show --mode clipboard`), cleanly separated from Wayfire's app-exit ownership buffer.
 
 ---
 
@@ -662,7 +662,7 @@ To keep autonomous agents reliable and prevent silent drift:
     * *CJK Font Coverage (`noto-fonts-cjk`, ~189 MiB download / ~299 MiB installed):* Keep out of the default ISO to avoid ~190 MB bloat while evaluating on-demand installation via `kanso-settings` Region & Language (`kanso-locale-helper`) when a CJK locale or input layout is selected (or shipping on ISO if targeting global markets out of the box).
   * Add v2+ Calamares `packagechooserq` (QML) pages (optional shell presets, Acrylic intensity presets, Office/Gaming/Distrobox bundles, optional legacy NVIDIA).
   * Expand `kanso-settings` with remaining native v1.2+ pages (Power & Idle via `power-profiles-daemon` + `swayidle`, Users / Accounts & Password Management & Default Apps, Clipboard / System Behavior, About Kanso OS), and run live end-to-end `kanso-lock --sleep` suspend/resume lock verification once password management UI is in place.
-  * Expand `kanso-launcher` per `apps/kanso-launcher/SPEC.md` roadmap (read-only clipboard history watcher paired with Wayfire's compositor persistence buffer, custom category editing and layout controls).
+  * Expand `kanso-launcher` per `apps/kanso-launcher/SPEC.md` roadmap (custom category editing and layout controls).
   * Build a custom Wayland-native **Kanso terminal (`kanso-terminal`)** to replace `foot` across Wayfire keybindings, `/etc/xdg/xdg-terminals.list`, `TERMINAL`, `xfce4/helpers.rc`, and Thunar's "Open Terminal Here" action.
   * Complete **Phase B Light Theme Artistic Polish** (deferred from Stage 2 once Dark theme settles: final Light Acrylic shader/opacity/shadow tuning across wallpaper brightnesses, remaining `KansoAcrylicLight.svg` Qt widget artwork recoloring, and full Light-mode visual QA across all native/GTK/Qt apps).
   * Transition the bootloader on the existing 2 GB ESP to **Limine + `limine-snapper-sync` + `btrfs-overlayfs`** for boot-menu snapshot rollback.
