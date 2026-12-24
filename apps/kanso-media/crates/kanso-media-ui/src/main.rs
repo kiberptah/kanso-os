@@ -10,7 +10,7 @@ use anyhow::{ensure, Result};
 use gtk::{gdk, glib, prelude::*};
 use kanso_media_core::{
     engine::{self, Engine, Job, Request, State},
-    export::{self, Feedback},
+    export::Feedback,
     runtime,
     sources::{Selection, Sources},
     Options,
@@ -111,9 +111,28 @@ fn notify(feedback: Feedback) -> Result<()> {
     );
     if let Some(path) = feedback.file {
         if output.stdout.trim_ascii() == b"default" {
-            export::launch("thunar", Some("--select"), &path)?;
+            reveal_capture(&path)?;
         }
     }
+    Ok(())
+}
+
+// Called on a worker because activating Thunar can block.
+fn reveal_capture(path: &std::path::Path) -> Result<()> {
+    use gtk::gio;
+    let uri = gio::File::for_path(path).uri().to_string();
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+    bus.call_sync(
+        Some("org.freedesktop.FileManager1"),
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1",
+        "ShowItems",
+        Some(&(vec![uri], "").to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        5000,
+        gio::Cancellable::NONE,
+    )?;
     Ok(())
 }
 
@@ -681,4 +700,15 @@ fn only_saved_captures_offer_a_default_action() {
             .get_args()
             .any(|arg| arg == "-A"));
     }
+}
+
+#[test]
+#[ignore = "requires an isolated session with Thunar and a display"]
+fn reveal_saved_capture_in_thunar() {
+    ui::foundation::assert_isolated_session();
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Captures/Recording #1.mp4");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::File::create_new(&path).unwrap();
+    reveal_capture(&path).unwrap();
 }

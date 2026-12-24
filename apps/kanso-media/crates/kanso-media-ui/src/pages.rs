@@ -905,9 +905,11 @@ impl Media {
                 "Show in folder",
                 move |a| {
                     a.send(Request::Close);
-                    if let Err(e) = export::launch("thunar", Some("--select"), &path) {
-                        a.message(&e.to_string())
-                    }
+                    let path = path.clone();
+                    a.job(move || {
+                        super::reveal_capture(&path)?;
+                        Ok(None)
+                    });
                 },
             ));
             card.add(&meta);
