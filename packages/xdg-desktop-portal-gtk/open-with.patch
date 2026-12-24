@@ -1,6 +1,14 @@
+diff --git a/src/appchooserdialog.c b/src/appchooserdialog.c
+index 1bbe9c7..e69251f 100644
 --- a/src/appchooserdialog.c
 +++ b/src/appchooserdialog.c
-@@ -37,6 +37,7 @@
+@@ -31,17 +31,16 @@
+ #include "appchooserdialog.h"
+ #include "appchooserrow.h"
+ 
+-#define LOCATION_MAX_LENGTH 40
+ #define INITIAL_LIST_SIZE 3
+ 
  struct _AppChooserDialog {
    GtkWindow parent;
  
@@ -8,7 +16,12 @@
    GtkWidget *scrolled_window;
    GtkWidget *titlebar;
    GtkWidget *cancel_button;
-@@ -73,28 +74,57 @@
+   GtkWidget *open_button;
+-  GtkWidget *find_software_button;
+   GtkWidget *list;
+   GtkWidget *heading;
+   GtkWidget *stack;
+@@ -73,28 +72,57 @@ static guint signals[LAST_SIGNAL];
  
  G_DEFINE_TYPE (AppChooserDialog, app_chooser_dialog, GTK_TYPE_WINDOW)
  
@@ -78,7 +91,7 @@
  }
  
  static void
-@@ -102,6 +132,7 @@
+@@ -102,6 +130,7 @@ app_chooser_dialog_finalize (GObject *object)
  {
    AppChooserDialog *dialog = APP_CHOOSER_DIALOG (object);
  
@@ -86,7 +99,7 @@
    g_free (dialog->content_type);
    g_strfreev (dialog->choices);
  
-@@ -127,9 +158,6 @@
+@@ -127,9 +156,6 @@ show_more (AppChooserDialog *dialog)
  {
    int i;
  
@@ -96,7 +109,7 @@
    gtk_widget_hide (dialog->more_row);
  
    g_return_if_fail (g_strv_length ((char **)dialog->choices) > INITIAL_LIST_SIZE);
-@@ -141,8 +169,7 @@
+@@ -141,8 +167,7 @@ show_more (AppChooserDialog *dialog)
        GtkWidget *row;
  
        row = GTK_WIDGET (app_chooser_row_new (info));
@@ -106,7 +119,7 @@
     }
  }
  
-@@ -169,7 +196,11 @@
+@@ -169,7 +194,11 @@ row_selected (GtkListBox *list,
                GtkWidget *row,
                AppChooserDialog *dialog)
  {
@@ -119,7 +132,105 @@
    dialog->selected_row = row;
  }
  
-@@ -380,10 +411,8 @@
+@@ -191,51 +220,6 @@ open_clicked (GtkWidget *button,
+   close_dialog (dialog, info);
+ }
+ 
+-static void
+-show_error_dialog (const gchar *primary,
+-                   const gchar *secondary,
+-                   GtkWindow *parent)
+-{
+-  GtkWidget *message_dialog;
+-
+-  message_dialog = gtk_message_dialog_new (parent, 0,
+-                                           GTK_MESSAGE_ERROR,
+-                                           GTK_BUTTONS_OK,
+-                                           NULL);
+-  g_object_set (message_dialog,
+-                "text", primary,
+-                "secondary-text", secondary,
+-                NULL);
+-  gtk_dialog_set_default_response (GTK_DIALOG (message_dialog), GTK_RESPONSE_OK);
+-  gtk_widget_show (message_dialog);
+-  g_signal_connect (message_dialog, "response",
+-                    G_CALLBACK (gtk_widget_destroy), NULL);
+-}
+-
+-static void
+-launch_software (AppChooserDialog *dialog)
+-{
+-  g_autofree char *option = NULL;
+-  g_autoptr(GSubprocess) process = NULL;
+-  g_autoptr(GError) error = NULL;
+-
+-  if (dialog->content_type)
+-    option = g_strconcat ("--search=", dialog->content_type, NULL);
+-  else
+-    option = g_strdup ("--mode=overview");
+-
+-  process = g_subprocess_new (0, &error, "gnome-software", option, NULL);
+-  if (!process)
+-    show_error_dialog (_("Failed to start Software"), error->message, GTK_WINDOW (dialog));
+-}
+-
+-static void
+-find_in_software (GtkWidget *button,
+-                  AppChooserDialog *dialog)
+-{
+-  launch_software (dialog);
+-}
+-
+ static gboolean
+ app_chooser_delete_event (GtkWidget *dialog, GdkEventAny *event)
+ {
+@@ -279,7 +263,6 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, titlebar);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, cancel_button);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, open_button);
+-  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, find_software_button);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, list);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, heading);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, stack);
+@@ -290,29 +273,6 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
+   gtk_widget_class_bind_template_callback (widget_class, row_selected);
+   gtk_widget_class_bind_template_callback (widget_class, cancel_clicked);
+   gtk_widget_class_bind_template_callback (widget_class, open_clicked);
+-  gtk_widget_class_bind_template_callback (widget_class, find_in_software);
+-}
+-
+-/* Ellipsize the location, keeping the suffix which is likely
+- * to have more relevant information, such as filename and extension.
+- */
+-static char *
+-shorten_location (const char *location)
+-{
+-  int len;
+-
+-  if (location == NULL)
+-    return NULL;
+-
+-  len = g_utf8_strlen (location, -1);
+-
+-  if (len < LOCATION_MAX_LENGTH)
+-    return g_strdup (location);
+-
+-  for (; len >= LOCATION_MAX_LENGTH; len--)
+-    location = g_utf8_next_char (location);
+-
+-  return g_strconcat ("…", location, NULL);
+ }
+ 
+ static void
+@@ -372,7 +332,6 @@ app_chooser_dialog_new (const char **choices,
+   AppChooserDialog *dialog;
+   int n_choices;
+   int i;
+-  g_autofree char *short_location = shorten_location (location);
+ 
+   dialog = g_object_new (app_chooser_dialog_get_type (), NULL);
+ 
+@@ -380,10 +339,8 @@ app_chooser_dialog_new (const char **choices,
  
    if (location)
      {
@@ -132,15 +243,38 @@
      }
    else
      {
-@@ -397,6 +426,7 @@
+@@ -397,19 +354,25 @@ app_chooser_dialog_new (const char **choices,
    n_choices = g_strv_length ((char **)choices);
    if (n_choices == 0)
      {
-+      gtk_widget_hide (dialog->heading);
++      if (!location)
++        gtk_widget_hide (dialog->heading);
        gtk_widget_show (dialog->empty_box);
        gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "empty");
-       gtk_widget_grab_default (dialog->find_software_button);
-@@ -423,14 +453,11 @@
+-      gtk_widget_grab_default (dialog->find_software_button);
+-      if (location)
++      gtk_widget_grab_default (dialog->cancel_button);
++      if (content_type && *content_type)
+         {
++          g_autofree char *desc = g_content_type_get_description (content_type);
+           g_autofree char *label = NULL;
+ 
+-          label = g_strdup_printf (_("No apps installed that can open “%s”. You can find more applications in Software"), short_location);
+-          gtk_label_set_label (GTK_LABEL (dialog->empty_label), label);
++          if (desc && *desc)
++            label = g_strdup_printf (_("No installed application can open %s (%s)."), desc, content_type);
++          else
++            label = g_strdup_printf (_("No installed application can open %s."), content_type);
++          gtk_label_set_text (GTK_LABEL (dialog->empty_label), label);
+         }
+       else
+         {
+-          gtk_label_set_label (GTK_LABEL (dialog->empty_label), _("No suitable app installed. You can find more applications in Software."));
++          gtk_label_set_text (GTK_LABEL (dialog->empty_label), _("No installed application can open this file."));
+         }
+     }
+   else
+@@ -423,14 +386,11 @@ app_chooser_dialog_new (const char **choices,
            GtkWidget *row;
  
            row = GTK_WIDGET (app_chooser_row_new (info));
@@ -156,7 +290,7 @@
              }
          }
        if (n_choices > INITIAL_LIST_SIZE)
-@@ -449,17 +476,26 @@
+@@ -449,17 +409,26 @@ app_chooser_dialog_new (const char **choices,
            g_signal_connect (gesture, "pressed", G_CALLBACK (more_pressed), dialog);
  
            gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
@@ -189,7 +323,7 @@
    return dialog;
  }
  
-@@ -492,8 +528,7 @@
+@@ -492,8 +461,7 @@ app_chooser_dialog_update_choices (AppChooserDialog  *dialog,
            info = G_APP_INFO (g_desktop_app_info_new (desktop_id));
  
            row = GTK_WIDGET (app_chooser_row_new (info));
@@ -199,6 +333,8 @@
         }
      }
  
+diff --git a/src/appchooserdialog.ui b/src/appchooserdialog.ui
+index 1dbb1c4..6f6068d 100644
 --- a/src/appchooserdialog.ui
 +++ b/src/appchooserdialog.ui
 @@ -8,77 +8,48 @@
@@ -305,7 +441,103 @@
                    </object>
                  </child>
                </object>
-@@ -173,6 +144,40 @@
+@@ -91,77 +62,51 @@
+                 <property name="visible">0</property>
+                 <property name="orientation">vertical</property>
+                 <style>
+-                  <class name="view"/>
++                  <class name="ku-panel"/>
+                 </style>
+                 <child type="center">
+                   <object class="GtkBox">
+                     <property name="visible">1</property>
+                     <property name="orientation">vertical</property>
++                    <property name="spacing">8</property>
++                    <property name="halign">center</property>
++                    <property name="valign">center</property>
++                    <property name="margin-top">12</property>
++                    <property name="margin-bottom">12</property>
++                    <property name="margin-start">12</property>
++                    <property name="margin-end">12</property>
+                     <child>
+                       <object class="GtkImage" id="empty_image">
+-                        <property name="margin-top">40</property>
+                         <property name="visible">1</property>
+-                        <property name="icon-name">org.gnome.Software-symbolic</property>
+-                        <property name="pixel-size">128</property>
++                        <property name="margin-bottom">4</property>
++                        <property name="icon-name">action-unavailable-symbolic</property>
++                        <property name="pixel-size">48</property>
+                         <style>
+-                          <class name="dim-label"/>
++                          <class name="ku-muted"/>
+                         </style>
+                       </object>
+                     </child>
+                     <child>
+                       <object class="GtkLabel" id="empty_heading">
+-                        <property name="margin-top">40</property>
+                         <property name="visible">1</property>
+-                        <property name="label" translatable="yes">No Apps available</property>
++                        <property name="label" translatable="yes">No applications available</property>
+                         <attributes>
+                           <attribute name="weight" value="600"/>
+-                          <attribute name="scale" value="1.44"/>
++                          <attribute name="scale" value="1.15"/>
+                         </attributes>
+                       </object>
+                     </child>
+                     <child>
+                       <object class="GtkLabel" id="empty_label">
+-                        <property name="margin-top">20</property>
+-                        <property name="margin-start">40</property>
+-                        <property name="margin-end">40</property>
+                         <property name="visible">1</property>
+                         <property name="wrap">1</property>
+-                        <property name="max-width-chars">45</property>
++                        <property name="max-width-chars">42</property>
+                         <property name="wrap-mode">word</property>
+-                        <property name="label">No apps installed that are able to open file.extension. You can find more applications in Software.</property>
+-                      </object>
+-                    </child>
+-                    <child>
+-                      <object class="GtkButton" id="find_software_button">
+-                        <property name="visible">1</property>
+-                        <property name="halign">center</property>
+-                        <property name="margin">30</property>
+-                        <property name="can-default">1</property>
++                        <property name="justify">center</property>
++                        <property name="label" translatable="yes">No installed application can open this file.</property>
+                         <style>
+-                          <class name="suggested-action"/>
++                          <class name="ku-muted"/>
+                         </style>
+-                        <signal name="clicked" handler="find_in_software"/>
+-                        <child>
+-                          <object class="GtkBox">
+-                            <property name="visible">1</property>
+-                            <property name="spacing">6</property>
+-                            <property name="halign">center</property>
+-                            <property name="valign">center</property>
+-                            <child>
+-                              <object class="GtkImage">
+-                                <property name="visible">1</property>
+-                                <property name="icon-name">org.gnome.Software-symbolic</property>
+-                              </object>
+-                            </child>
+-                            <child>
+-                              <object class="GtkLabel">
+-                                <property name="visible">1</property>
+-                                <property name="label" translatable="yes">_Find More in Software</property>
+-                                <property name="use-underline">1</property>
+-                              </object>
+-                            </child>
+-                          </object>
+-                        </child>
+                       </object>
+                     </child>
+                   </object>
+@@ -173,6 +118,41 @@
              </child>
            </object>
          </child>
@@ -320,6 +552,7 @@
 +                <property name="visible">1</property>
 +                <property name="label" translatable="yes">_Cancel</property>
 +                <property name="use-underline">1</property>
++                <property name="can-default">1</property>
 +                <signal name="clicked" handler="cancel_clicked"/>
 +                <style>
 +                  <class name="ku-button"/>
@@ -346,6 +579,8 @@
        </object>
      </child>
    </template>
+diff --git a/src/appchooserrow.ui b/src/appchooserrow.ui
+index 8f076a3..4f008a0 100644
 --- a/src/appchooserrow.ui
 +++ b/src/appchooserrow.ui
 @@ -7,12 +7,11 @@

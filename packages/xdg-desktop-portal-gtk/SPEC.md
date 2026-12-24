@@ -7,7 +7,9 @@ returns a desktop ID or cancellation and never changes file associations.
 Show the filename or URI on a single line with its middle elided and full
 text on hover. Keep the actions visible while scrolling. Show a check on
 the selected row and reserve its space on every row. Expanding the list
-must keep the original size and selection.
+must keep the original size and selection. When no application can open the
+file, show a Kanso empty state without any GNOME Software fallback and make
+Cancel the default action.
 
 After makepkg, run this from the repository root with the absolute makepkg
 source directory in `srcdir` and the five test applications installed.

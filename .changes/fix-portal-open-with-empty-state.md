@@ -1,0 +1,1 @@
+Remove the upstream `gnome-software` fallback button and error dialog from the `xdg-desktop-portal-gtk` Open With empty state, replacing it with a Kanso empty panel that shows the file and content type and makes Cancel the default action.
