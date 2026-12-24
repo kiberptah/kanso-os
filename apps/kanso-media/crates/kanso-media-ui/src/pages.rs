@@ -8,7 +8,7 @@ use gtk::{
 use kanso_media_core::{
     capture::{Timeline, Track},
     export::{self, Clip},
-    Options, Sound,
+    Sound,
 };
 use kanso_ui::{self as ui, Action};
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
@@ -90,36 +90,11 @@ fn sound(s: Sound) -> &'static str {
     }
 }
 
-fn record_summary(opts: &Options) -> String {
-    let quality = match opts.quality {
-        1 => "1080p 30",
-        2 => "1080p 60",
-        _ => "720p 30",
-    };
-    let target = if opts.record_desktop {
-        "Full display"
-    } else {
-        "Window only"
-    };
-    format!("{target} · {quality}")
-}
-
-fn shot_summary(opts: &Options) -> String {
-    let target = match opts.shot {
-        1 => "Window",
-        2 => "Region",
-        3 => "All displays",
-        _ => "Display",
-    };
-    let after = match opts.after {
-        1 => "Clipboard only",
-        2 => "Open in Satty",
-        _ => "Save & copy",
-    };
-    if opts.delay > 0 {
-        format!("{target} · {}s delay · {after}", opts.delay)
-    } else {
-        format!("{target} · {after}")
+fn sound_short(s: Sound) -> &'static str {
+    match s {
+        Sound::App => "App audio",
+        Sound::System => "System audio",
+        Sound::Silent => "Silent",
     }
 }
 
@@ -361,67 +336,99 @@ impl Media {
         target_row.add(&source_btn);
         left.add(&target_row);
 
-        // 1. Record — THE single Primary CTA on Capture
+        // 1. Screen recording — THE single Primary CTA + inline quick options (no submenu)
+        let rec_block = ui::column(8);
         let rec_row = gtk::Box::new(Orientation::Horizontal, 12);
         rec_row.set_valign(gtk::Align::Center);
         let rec_info = ui::column(4);
         rec_info.add(&heading("Screen recording"));
-        let (rec_meta, rec_meta_cls) = if let Some((secs, paused)) = recording {
-            (
-                if paused {
-                    format!("Paused at {}", time(secs as f64))
-                } else {
-                    format!("Recording · {}", time(secs as f64))
-                },
+        if let Some((secs, paused)) = recording {
+            let status = if paused {
+                format!("Paused at {}", time(secs as f64))
+            } else {
+                format!("Recording · {}", time(secs as f64))
+            };
+            rec_info.add(&ui::label(
+                &status,
                 "kanso-caption kanso-monospace media-urgent-text",
-            )
-        } else {
-            (record_summary(&opts), "kanso-caption ku-muted")
-        };
-        rec_info.add(&ui::label(&rec_meta, rec_meta_cls));
+            ));
+        }
         rec_row.pack_start(&rec_info, true, true, 0);
 
         let is_rec = recording.is_some();
-        let rec_opts_label = match recording {
-            Some((_, true)) => "Resume",
-            Some((_, false)) => "Pause",
-            None => "Options",
-        };
-        rec_row.add(&button(rec_opts_label, "", Action::Quiet, move |a| {
-            if is_rec {
-                a.send(Request::Pause);
-            } else {
-                a.with_sources(Self::record_options);
-            }
-        }));
+        if let Some((_, paused)) = recording {
+            rec_row.add(&button(
+                if paused { "Resume" } else { "Pause" },
+                "",
+                Action::Secondary,
+                |a| a.send(Request::Pause),
+            ));
+        }
         let (rec_cta, rec_icon, rec_role) = if is_rec {
             ("Stop", "media-playback-stop-symbolic", Action::Destructive)
         } else {
             ("Record", "media-record-symbolic", Action::Primary)
         };
         let rec_btn = button(rec_cta, rec_icon, rec_role, Self::record);
-        rec_btn.set_width_request(128);
+        rec_btn.set_width_request(120);
         rec_row.add(&rec_btn);
-        left.add(&rec_row);
+        rec_block.add(&rec_row);
+
+        let rec_opts = gtk::Box::new(Orientation::Horizontal, 8);
+        rec_opts.set_valign(gtk::Align::Center);
+        let rec_target =
+            ui::Segmented::new(&["Window", "Display"], usize::from(opts.record_desktop)).compact();
+        rec_target.connect_changed(|idx| app(|a| a.persist(|o| o.record_desktop = idx == 1)));
+        rec_opts.add(rec_target.widget());
+
+        let rec_audio = dropdown(
+            &SOUNDS.map(sound_short),
+            SOUNDS
+                .iter()
+                .position(|s| *s == opts.record_sound)
+                .unwrap_or(0),
+            |a, i| a.persist(|o| o.record_sound = SOUNDS[i]),
+        );
+        rec_audio.set_width(132);
+        rec_opts.add(&rec_audio.button);
+
+        rec_opts.add(&check("Mic", opts.record_mic, |a, v| {
+            a.persist(|o| o.record_mic = v)
+        }));
+        rec_opts.set_sensitive(!is_rec);
+        rec_block.add(&rec_opts);
+        left.add(&rec_block);
 
         left.add(&separator());
 
-        // 2. Screenshot — Secondary action
+        // 2. Screenshot — Secondary action + inline quick options (no submenu)
+        let shot_block = ui::column(8);
         let shot_row = gtk::Box::new(Orientation::Horizontal, 12);
         shot_row.set_valign(gtk::Align::Center);
-        let shot_info = ui::column(4);
-        shot_info.add(&heading("Screenshot"));
-        shot_info.add(&ui::label(&shot_summary(&opts), "kanso-caption ku-muted"));
-        shot_row.pack_start(&shot_info, true, true, 0);
-        shot_row.add(&button("Options", "", Action::Quiet, |a| {
-            a.with_sources(Self::shot_options);
-        }));
+        shot_row.pack_start(&heading("Screenshot"), true, true, 0);
         let shot_btn = button("Capture", "camera-photo-symbolic", Action::Secondary, |a| {
             a.with_sources(Self::shoot)
         });
-        shot_btn.set_width_request(128);
+        shot_btn.set_width_request(120);
         shot_row.add(&shot_btn);
-        left.add(&shot_row);
+        shot_block.add(&shot_row);
+
+        let shot_opts = gtk::Box::new(Orientation::Horizontal, 8);
+        shot_opts.set_valign(gtk::Align::Center);
+        let shot_mode =
+            ui::Segmented::new(&["Display", "Window", "Region"], opts.shot.min(2)).compact();
+        shot_mode.connect_changed(|idx| app(|a| a.persist(|o| o.shot = idx)));
+        shot_opts.add(shot_mode.widget());
+
+        let shot_after = dropdown(
+            &["Save & copy", "Clipboard", "Satty"],
+            opts.after,
+            |a, i| a.persist(|o| o.after = i),
+        );
+        shot_after.set_width(132);
+        shot_opts.add(&shot_after.button);
+        shot_block.add(&shot_opts);
+        left.add(&shot_block);
 
         left.add(&separator());
 
@@ -441,7 +448,7 @@ impl Media {
         let mic_icon = ui::icon("microphone-sensitivity-high-symbolic");
         mic_btn.set_image(Some(&mic_icon));
         mic_btn.set_always_show_image(true);
-        mic_btn.set_width_request(128);
+        mic_btn.set_width_request(120);
         mic_btn.connect_clicked(|_| {
             app(|a| {
                 a.job(|| {
@@ -456,7 +463,7 @@ impl Media {
 
         split.pack_start(&left, true, true, 0);
 
-        // Right column: Instant replay status surface (subtle shift, no border)
+        // Right column: Instant replay status & 1-click enable (no submenu)
         let right = ui::styled(ui::column(12), "media-surface");
         right.set_width_request(288);
         let rep_head = ui::row();
@@ -478,7 +485,7 @@ impl Media {
             if replay {
                 "Buffering pauses while Media is open. Save the last minute or trim a clip on the Replay tab."
             } else {
-                "Continuously buffer the last 60 seconds of a window and your display, then save after it happens."
+                "Buffer the last 60 seconds of the selected window and display, then save after it happens."
             },
             "kanso-caption ku-muted",
         );
@@ -490,35 +497,40 @@ impl Media {
         right.pack_start(&spacer, true, true, 0);
 
         let rep_actions = ui::column(8);
-        if replay && available > 0. {
+        if replay {
+            if available > 0. {
+                rep_actions.add(&button(
+                    "Save clip",
+                    "document-save-symbolic",
+                    Action::Secondary,
+                    |a| a.send(Request::QuickSave),
+                ));
+            }
             rep_actions.add(&button(
-                "Save clip",
-                "document-save-symbolic",
+                "Open replay",
+                "",
+                if available > 0. {
+                    Action::Quiet
+                } else {
+                    Action::Secondary
+                },
+                |a| {
+                    a.category.set(1);
+                    a.home();
+                },
+            ));
+        } else {
+            let rep_mic = check("Buffer microphone", opts.mic, |a, v| {
+                a.persist(|o| o.mic = v)
+            });
+            rep_actions.add(&rep_mic);
+            rep_actions.add(&button(
+                "Enable replay",
+                "media-playlist-repeat-symbolic",
                 Action::Secondary,
-                |a| a.send(Request::QuickSave),
+                move |a| a.with_sources(Self::enable_replay),
             ));
         }
-        rep_actions.add(&button(
-            if replay {
-                "Open replay"
-            } else {
-                "Set up replay"
-            },
-            "",
-            if replay && available > 0. {
-                Action::Quiet
-            } else {
-                Action::Secondary
-            },
-            move |a| {
-                a.category.set(1);
-                if replay {
-                    a.home();
-                } else {
-                    a.with_sources(Self::enable);
-                }
-            },
-        ));
         right.add(&rep_actions);
 
         split.add(&right);
@@ -602,8 +614,8 @@ impl Media {
             hint.set_halign(gtk::Align::Center);
             center.add(&hint);
             if !active {
-                let turn = button("Set up replay", "", Action::Secondary, |a| {
-                    a.with_sources(Self::enable)
+                let turn = button("Enable replay", "", Action::Secondary, |a| {
+                    a.with_sources(Self::enable_replay)
                 });
                 turn.set_halign(gtk::Align::Center);
                 center.add(&turn);
@@ -631,7 +643,7 @@ impl Media {
         toggle.connect_state_set(|_, on| {
             app(|a| {
                 if on {
-                    a.with_sources(Self::enable)
+                    a.with_sources(Self::enable_replay)
                 } else {
                     a.send(Request::Disable)
                 }
@@ -802,21 +814,9 @@ impl Media {
         container.add(&group);
     }
 
-    fn enable(&self) {
-        let page = self.begin_subpage("Enable instant replay");
-        let form = form_column();
-        form.add(&ui::supporting("Buffer the selected display, window, system sound and chosen app audio for up to a minute. Opening Media holds the replay. Locking clears it."));
-        self.sources(&form);
-        let mic = ui::checkbox("Also buffer my microphone");
-        form.add(&mic);
-        page.add(&form);
-        let enable = button(
-            "Enable and close",
-            "media-record-symbolic",
-            Action::Primary,
-            move |a| a.send(Request::Enable(mic.is_active())),
-        );
-        self.finish_subpage(&[button("Cancel", "", Action::Secondary, Self::home), enable]);
+    fn enable_replay(&self) {
+        let mic = self.options.borrow().mic;
+        self.send(Request::Enable(mic));
     }
 
     fn settings(&self) {
@@ -826,7 +826,7 @@ impl Media {
         let s = self.state.borrow();
         let opts = self.options.borrow();
         let group = ui::column(12);
-        group.add(&section_label("Output"));
+        group.add(&section_label("Output & defaults"));
         let quality = choice(
             "Video quality",
             &["720p · 30 fps", "1080p · 30 fps", "1080p · 60 fps"],
@@ -835,76 +835,27 @@ impl Media {
         );
         quality.set_sensitive(!s.replay && s.recording.is_none());
         group.add(&quality);
+        let delays = [0, 3, 5, 10];
+        group.add(&choice(
+            "Screenshot delay",
+            &["None", "3 seconds", "5 seconds", "10 seconds"],
+            delays.iter().position(|&d| d == opts.delay).unwrap_or(0),
+            move |a, i| a.persist(|o| o.delay = delays[i]),
+        ));
         group.add(&check(
             "Include pointer on display captures",
             opts.pointer,
             |a, v| a.persist(|o| o.pointer = v),
         ));
-        form.add(&group);
-        form.add(&ui::supporting("Recordings pause while Media is open. The pinned widget hides during desktop capture. Videos go to Videos/Captures."));
-        page.add(&form);
-        self.finish_subpage(&[button("Done", "", Action::Primary, Self::home)]);
-    }
-
-    fn audio_choice(&self, container: &gtk::Box, record: bool) {
-        let opts = self.options.borrow();
-        let chosen = if record {
-            opts.record_sound
-        } else {
-            opts.sound
-        };
-        container.add(&choice(
-            "Playback",
-            &SOUNDS.map(sound),
-            SOUNDS.iter().position(|s| *s == chosen).unwrap(),
-            move |a, i| {
-                a.persist(|o| {
-                    if record {
-                        o.record_sound = SOUNDS[i]
-                    } else {
-                        o.sound = SOUNDS[i]
-                    }
-                })
-            },
-        ));
-        if record {
-            container.add(&ui::supporting("App audio records only the selected stream. With no stream selected, it stays silent."));
-        }
-    }
-
-    fn record_options(&self) {
-        let page = self.begin_subpage("Record video");
-        let form = form_column();
-        self.sources(&form);
-        let opts = self.options.borrow();
-        let group = ui::column(12);
-        group.add(&section_label("Recording"));
-        group.add(&choice(
-            "Capture",
-            &["Window only", "Full display"],
-            usize::from(opts.record_desktop),
-            |a, i| a.persist(|o| o.record_desktop = i == 1),
-        ));
-        self.audio_choice(&group, true);
-        group.add(&check("Record microphone", opts.record_mic, |a, v| {
-            a.persist(|o| o.record_mic = v)
-        }));
         group.add(&check(
             "Silence notifications while recording",
             opts.quiet,
             |a, v| a.persist(|o| o.quiet = v),
         ));
         form.add(&group);
+        form.add(&ui::supporting("Recordings pause while Media is open. The pinned widget hides during desktop capture. Videos go to Videos/Captures."));
         page.add(&form);
-        self.finish_subpage(&[
-            button("Cancel", "", Action::Secondary, Self::home),
-            button(
-                "Start recording",
-                "media-record-symbolic",
-                Action::Primary,
-                Self::record,
-            ),
-        ]);
+        self.finish_subpage(&[button("Done", "", Action::Primary, Self::home)]);
     }
 
     fn shoot(&self) {
@@ -921,50 +872,6 @@ impl Media {
                 .unwrap_or_else(|e| Some(e.to_string()));
             let _ = tx.send_blocking(super::Event::Screenshot(cancelled, result));
         });
-    }
-
-    fn shot_options(&self) {
-        let page = self.begin_subpage("Screenshot");
-        let form = form_column();
-        self.sources(&form);
-        let opts = self.options.borrow();
-        let group = ui::column(12);
-        group.add(&section_label("Screenshot"));
-        group.add(&choice(
-            "Capture",
-            &["Display", "Window", "Region", "All displays"],
-            opts.shot,
-            |a, i| a.persist(|o| o.shot = i),
-        ));
-        let delays = [0, 3, 5, 10];
-        group.add(&choice(
-            "Delay",
-            &["None", "3 seconds", "5 seconds", "10 seconds"],
-            delays.iter().position(|&d| d == opts.delay).unwrap_or(0),
-            move |a, i| a.persist(|o| o.delay = delays[i]),
-        ));
-        group.add(&choice(
-            "After capture",
-            &["Save and copy", "Clipboard only", "Open in Satty"],
-            opts.after,
-            |a, i| a.persist(|o| o.after = i),
-        ));
-        group.add(&check(
-            "Include pointer on display captures",
-            opts.pointer,
-            |a, v| a.persist(|o| o.pointer = v),
-        ));
-        form.add(&group);
-        page.add(&form);
-        self.finish_subpage(&[
-            button("Cancel", "", Action::Secondary, Self::home),
-            button(
-                "Take screenshot",
-                "camera-photo-symbolic",
-                Action::Primary,
-                |a| a.with_sources(Self::shoot),
-            ),
-        ]);
     }
 
     fn gallery(&self, content: &gtk::Box) {

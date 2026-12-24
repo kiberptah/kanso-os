@@ -167,7 +167,7 @@ else:
         click(x, panel["height"] - 42)
         time.sleep(0.22)
         assert geometry() == panel, "category switch changed panel geometry"
-    click(496, panel["height"] - 304)
+    click(496, panel["height"] - 372)
     wait_for((gate / "muted").exists, "microphone toggle on Capture")
     click(panel["width"] - 86, panel["height"] - 42)  # Settings
     time.sleep(0.22)
@@ -176,10 +176,7 @@ else:
     time.sleep(0.22)
     assert geometry() == panel, "home geometry changed after settings"
     print("PASS  Stable geometry across tabs and Settings")
-    click(panel["width"] - 160, 132)  # Set up instant replay
-    time.sleep(0.22)
-    assert geometry() == panel, "enable subpage changed panel geometry"
-    click(panel["width"] - 105, 42)  # Enable and close
+    click(panel["width"] - 160, 132)  # Enable replay (immediate, no submenu)
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
 
     # Cover the original window completely. Both saves use the same held interval.

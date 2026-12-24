@@ -1,0 +1,1 @@
+Remove the Record video, Screenshot options, and Enable instant replay submenus from `kanso-media` and surface recording target/audio/mic, screenshot mode/after-capture, and 1-click replay enable inline on the Capture tab for immediate open-and-use control.
