@@ -215,6 +215,9 @@ else:
     wait_for(lambda: cli("status")["voice"], "include voice")
     click(148, panel["height"] - 273)
     wait_for(lambda: not cli("status")["voice"], "exclude voice")
+    assert cli("--check")["sound"] == "System", "default full mix"
+    click(347, panel["height"] - 273)
+    wait_for(lambda: cli("--check")["sound"] == "App", "disable system sounds")
     click(347, panel["height"] - 273)
     wait_for(lambda: cli("--check")["sound"] == "System", "full mix")
     click(347, panel["height"] - 239)

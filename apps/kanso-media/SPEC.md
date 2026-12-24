@@ -56,9 +56,9 @@ shadow margin. Clicks outside the panel dismiss Media.
 
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
-with a 2:1 split, plus system microphone mute. Below, inset the Include
+with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, inset the Include
 desktop and Include voice switches and offer Include app and Include
-system sounds. Apply these choices to replay exports and new recordings.
+system sounds. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
@@ -83,7 +83,7 @@ Window and display are separate Wayland image-copy sessions. Replay stores
 bounded one-second segments in the private session runtime directory. App
 audio follows one selected playback stream. A unique matching application
 name is preselected when available. An absent or closed stream leaves a
-silent gap. The separate system mix requires explicit selection for export.
+silent gap. The default system mix includes app playback once.
 The microphone buffer starts off each time. Dismissing Media resumes a
 manual recording unless paused. Lock stops and finalizes manual recordings,
 cancels pending screenshots and drops replay. If a recording export fails,

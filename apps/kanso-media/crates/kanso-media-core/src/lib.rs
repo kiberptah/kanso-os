@@ -22,8 +22,8 @@ pub fn runtime() -> Result<PathBuf> {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub enum Sound {
     App,
-    System,
     #[default]
+    System,
     Silent,
 }
 
@@ -35,10 +35,6 @@ pub struct Options {
     pub sound: Sound,
     #[serde(skip)]
     pub mic: bool,
-    pub record_desktop: bool,
-    pub record_sound: Sound,
-    #[serde(skip)]
-    pub record_mic: bool,
     pub quality: usize,
     pub quiet: bool,
     pub pointer: bool,
@@ -51,11 +47,8 @@ impl Default for Options {
         Self {
             desktop: false,
             duration: 60,
-            sound: Sound::App,
+            sound: Sound::default(),
             mic: false,
-            record_desktop: false,
-            record_sound: Sound::App,
-            record_mic: false,
             quality: 0,
             quiet: false,
             pointer: false,
@@ -83,16 +76,10 @@ impl Options {
         if ![0, 3, 5, 10].contains(&s.delay) {
             s.delay = 0
         }
-        s.sync_recording();
         s.quality = s.quality.min(2);
         s.shot = s.shot.min(3);
         s.after = s.after.min(2);
         s
-    }
-    pub fn sync_recording(&mut self) {
-        self.record_desktop = self.desktop;
-        self.record_sound = self.sound;
-        self.record_mic = self.mic;
     }
     pub fn write(&self) -> Result<()> {
         let path = Self::file();
@@ -150,15 +137,31 @@ mod capture_preferences {
         assert_eq!(Sound::playback(true, true), Sound::System);
     }
     #[test]
+    fn replay_and_recording_share_audio_choices() {
+        let mut options: Options = serde_json::from_str(r#"{"record_sound":"Silent"}"#).unwrap();
+        assert_eq!(options.sound, Sound::System);
+        assert!(!options.mic);
+        for sound in [Sound::System, Sound::App, Sound::Silent] {
+            for mic in [false, true] {
+                options.sound = sound;
+                options.mic = mic;
+                for recording in [false, true] {
+                    let clip = export::Clip::new(&options, recording);
+                    assert_eq!((clip.sound, clip.mic), (sound, mic));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn voice_consent_is_session_only() {
-        let mut options = Options {
+        let options = Options {
             mic: true,
             ..Options::default()
         };
-        options.sync_recording();
-        assert!(options.record_mic);
+        assert!(export::Clip::new(&options, true).mic);
         let saved = serde_json::to_string(&options).unwrap();
         let next: Options = serde_json::from_str(&saved).unwrap();
-        assert!(!next.mic && !next.record_mic);
+        assert!(!next.mic && !export::Clip::new(&next, true).mic);
     }
 }

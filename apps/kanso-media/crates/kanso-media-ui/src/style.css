@@ -29,6 +29,7 @@ window.kanso-extruded-shell.media-tint {
 }
 
 .media-panel .media-split > button:last-child {
+    border-top: 1px solid @kanso_border_hi;
     border-top-left-radius: 0;
     border-top-right-radius: 0;
 }

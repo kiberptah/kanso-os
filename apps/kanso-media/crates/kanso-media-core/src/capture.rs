@@ -280,7 +280,7 @@ pub struct Live {
 impl Live {
     pub fn start(s: &Selection, o: &Options, replay: bool, buffer_mic: bool) -> Result<Self> {
         let mut pipes = vec![];
-        if replay || !o.record_desktop {
+        if replay || !o.desktop {
             if let Some(win) = &s.window {
                 pipes.push(Pipe::start(
                     Track::Window,
@@ -292,7 +292,7 @@ impl Live {
                 ensure!(replay, "Choose a window in capture settings first");
             }
         }
-        if replay || o.record_desktop {
+        if replay || o.desktop {
             let display = s.display.as_deref().context("Choose a display first")?;
             pipes.push(Pipe::start(
                 Track::Display,
@@ -324,15 +324,15 @@ impl Live {
             pipes.push(Pipe::start(kind, cmd, o, replay)?);
             Ok(())
         };
-        if replay || o.record_sound == Sound::System {
+        if replay || o.sound == Sound::System {
             audio(Track::System, "@DEFAULT_MONITOR@", None)?
         }
-        if replay || o.record_sound == Sound::App {
+        if replay || o.sound == Sound::App {
             if let Some(id) = s.stream {
                 audio(Track::App, "@DEFAULT_MONITOR@", Some(id))?
             }
         }
-        if if replay { buffer_mic } else { o.record_mic } {
+        if if replay { buffer_mic } else { o.mic } {
             audio(Track::Mic, "@DEFAULT_SOURCE@", None)?
         }
         Ok(Self {

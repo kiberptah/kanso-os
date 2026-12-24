@@ -111,10 +111,7 @@ impl Engine {
             visible: self.visible,
             replay: self.replay.is_some(),
             ended: self.ended.clone(),
-            recording_display: self
-                .record
-                .as_ref()
-                .is_some_and(|r| r.options.record_desktop),
+            recording_display: self.record.as_ref().is_some_and(|r| r.options.desktop),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
                 self.held.clone()
@@ -307,7 +304,7 @@ impl Engine {
                     Sources::load()?.selected
                 };
                 ensure!(
-                    if options.record_desktop {
+                    if options.desktop {
                         selection.display.is_some()
                     } else {
                         selection.window.is_some()

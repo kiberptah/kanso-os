@@ -128,7 +128,6 @@ impl Media {
     fn persist(&self, f: impl FnOnce(&mut Options)) {
         let mut options = self.options.borrow_mut();
         f(&mut options);
-        options.sync_recording();
         if let Err(e) = options.write() {
             self.message(&format!("Could not store preferences. {e}"))
         }
@@ -392,7 +391,6 @@ impl Media {
                     "lock" => {
                         self.locked.set(true);
                         self.options.borrow_mut().mic = false;
-                        self.options.borrow_mut().sync_recording();
                         self.epoch.set(self.epoch.get() + 1);
                         self.cancel_shot();
                         self.hide();

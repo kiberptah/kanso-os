@@ -259,24 +259,17 @@ pub struct Clip {
 }
 impl Clip {
     pub fn new(o: &Options, recording: bool) -> Self {
-        if recording {
-            Self {
-                desktop: o.record_desktop,
-                sound: o.record_sound,
-                mic: o.record_mic,
-                from: f64::MAX,
-                to: 0.,
-                recording,
-            }
-        } else {
-            Self {
-                desktop: o.desktop,
-                sound: o.sound,
-                mic: o.mic,
-                from: o.duration.into(),
-                to: 0.,
-                recording,
-            }
+        Self {
+            desktop: o.desktop,
+            sound: o.sound,
+            mic: o.mic,
+            from: if recording {
+                f64::MAX
+            } else {
+                o.duration.into()
+            },
+            to: 0.,
+            recording,
         }
     }
 }
@@ -480,6 +473,7 @@ mod tests {
         )?;
         assert!(data.still(false, 0., true)?.starts_with(b"\x89PNG"));
         let mut clip = Clip::new(&Options::default(), false);
+        clip.sound = Sound::App;
         clip.from = 0.8;
         clip.to = 0.3;
         let (file, missing) = data.movie(&clip)?;
