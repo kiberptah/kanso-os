@@ -259,7 +259,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.154
+pkgrel=1.155
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -361,6 +361,7 @@ source=(
   'tray-drag-feedback.patch'
   'workspace-taskbar.patch'
   'expo-taskbars.patch'
+  'taskbar-group-order.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -431,6 +432,7 @@ sha256sums=(
   'b050a44f8087a31f61b74221be24951ad5d9fed4989af71096e94bcb48ee9ed7'
   'e7033ce3ddac4d477d5b4e3c8ecb9e29704682f6a255c1ccdcc27d11ecb22d54'
   'bf7dffa5e4c44a5c8a75bb71235332f4cc9f8320de1d5de4d01e141671330373'
+  '1175178a88164c163248bafee0063dbc65c86306030cdefef218fb441ed966a9'
 )
 
 prepare() {
@@ -503,6 +505,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/tray-drag-feedback.patch"
   patch -Np1 -i "${srcdir}/workspace-taskbar.patch"
   patch -Np1 -i "${srcdir}/expo-taskbars.patch"
+  patch -Np1 -i "${srcdir}/taskbar-group-order.patch"
 }
 
 build() {
@@ -518,6 +521,8 @@ check() {
   ./preview-tree-test
   cc taskbar-drag-ws-test.c -o taskbar-drag-ws-test $(pkg-config --cflags --libs glib-2.0)
   ./taskbar-drag-ws-test
+  cc -Wall -Wextra -Werror taskbar-order-test.c -o taskbar-order-test $(pkg-config --cflags --libs glib-2.0)
+  ./taskbar-order-test
   cc -Wall -Werror taskbar-launch-test.c -o taskbar-launch-test $(pkg-config --cflags --libs gio-unix-2.0)
   ./taskbar-launch-test
   cc -Wall -Werror winpreview-click-test.c -o winpreview-click-test $(pkg-config --cflags --libs glib-2.0)
