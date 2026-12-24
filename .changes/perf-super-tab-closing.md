@@ -1,0 +1,1 @@
+Pace Super+Tab (`scale`) closing transitions from their first repaint on the shared transition clock, removing redundant fade resets on selection and eliminating micro-stutter as the selected window zooms into full view.

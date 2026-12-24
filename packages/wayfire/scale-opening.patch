@@ -7,7 +7,7 @@ index 8da4909f..25cf92f5 100644
  #include <librsvg/rsvg.h>
  #include <sys/stat.h>
 +#include <wayfire/util/log.hpp>
-
+ 
  #include <algorithm>
  #include <cctype>
 +#include <chrono>
@@ -21,7 +21,7 @@ index 8da4909f..25cf92f5 100644
 @@ -1441,11 +1444,6 @@ void draw_fallback_app_icon(cairo_t *cr, double x, double y, double size,
      cairo_restore(cr);
  }
-
+ 
 -scale_app_icon_cache_t::~scale_app_icon_cache_t()
 -{
 -    clear();
@@ -49,7 +49,7 @@ index 8da4909f..25cf92f5 100644
 -
 -    surfaces.clear();
  }
-
+ 
  void scale_app_icon_cache_t::clear()
  {
 -    clear_surfaces();
@@ -64,19 +64,19 @@ index 8da4909f..25cf92f5 100644
              initialized = true;
 -            ++cache_generation;
          }
-
+ 
          return;
 @@ -1534,25 +1516,12 @@ void scale_app_icon_cache_t::refresh_if_changed()
          desktop_index.build(app_dirs);
      }
-
+ 
 -    resolved_paths.clear();
 -    clear_surfaces();
 +    surfaces.clear();
      initialized = true;
 -    ++cache_generation;
  }
-
+ 
 -std::string scale_app_icon_cache_t::resolve_path_cached(const std::string& app_id, int phys_px)
 +std::string scale_app_icon_cache_t::resolve_path(const std::string& app_id, int phys_px)
  {
@@ -97,11 +97,11 @@ index 8da4909f..25cf92f5 100644
 @@ -1577,76 +1546,185 @@ std::string scale_app_icon_cache_t::resolve_path_cached(const std::string& app_i
          }
      }
-
+ 
 -    resolved_paths.emplace(key, found);
      return found;
  }
-
+ 
 -const scale_app_icon_cache_t::cached_surface_t *scale_app_icon_cache_t::get_surface_cached(
 -    const std::string& app_id, int phys_px)
 +scale_app_icon_cache_t::request_t scale_app_icon_cache_t::request(
@@ -117,7 +117,7 @@ index 8da4909f..25cf92f5 100644
      {
          refresh_if_changed();
      }
-
+ 
 -    const std::string key = to_lower_ascii(trim_ws(app_id)) + "|" + std::to_string(phys_px);
 -    if (auto it = surfaces.find(key); it != surfaces.end())
 +    if (surfaces.count(key))
@@ -138,7 +138,7 @@ index 8da4909f..25cf92f5 100644
 +        entry.is_symbolic = path_is_symbolic_icon(path);
      }
 +}
-
+ 
 -    if (surfaces.size() >= MAX_CACHED_SURFACES)
 +scale_app_icon_cache_t::icons_t scale_app_icon_cache_t::load_batch(const requests_t& requests)
 +{
@@ -153,7 +153,7 @@ index 8da4909f..25cf92f5 100644
 +            it = requests.count(it->first) ? std::next(it) : surfaces.erase(it);
 +        }
      }
-
+ 
 -    const std::string path = resolve_path_cached(app_id, phys_px);
 -    cached_surface_t entry;
 -    if (!path.empty())
@@ -163,12 +163,12 @@ index 8da4909f..25cf92f5 100644
 -        entry.is_symbolic = path_is_symbolic_icon(path);
 +        load(key);
      }
-
+ 
 -    auto [it, inserted] = surfaces.emplace(key, entry);
 -    return &it->second;
 +    return surfaces;
  }
-
+ 
  void scale_app_icon_cache_t::draw_app_icon(cairo_t *cr, const std::string& app_id,
 -    double x, double y, double size, float output_scale,
 -    const wf::color_t& text_color)
@@ -186,7 +186,7 @@ index 8da4909f..25cf92f5 100644
      {
          return;
      }
-
+ 
 -    const float clamped_scale = std::max(1.0f, output_scale);
 -    const int phys_px = std::max(8, static_cast<int>(std::lround(size * clamped_scale)));
 -    const auto *cached = get_surface_cached(app_id, phys_px);
@@ -196,13 +196,13 @@ index 8da4909f..25cf92f5 100644
          draw_fallback_app_icon(cr, x, y, size, text_color);
          return;
      }
-
+ 
 +    const int phys_px = cairo_image_surface_get_width(icon.surface.get());
      cairo_save(cr);
      cairo_translate(cr, x, y);
      const double draw_scale = size / static_cast<double>(phys_px);
      cairo_scale(cr, draw_scale, draw_scale);
-
+ 
 -    if (cached->is_symbolic)
 +    if (icon.is_symbolic)
      {
@@ -216,7 +216,7 @@ index 8da4909f..25cf92f5 100644
          cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
          cairo_paint(cr);
      }
-
+ 
      cairo_restore(cr);
  }
 +
@@ -325,13 +325,13 @@ index a4a6a963..19329592 100644
    public:
      scale_app_icon_cache_t() = default;
 -    ~scale_app_icon_cache_t();
-
+ 
      scale_app_icon_cache_t(const scale_app_icon_cache_t&) = delete;
      scale_app_icon_cache_t& operator =(const scale_app_icon_cache_t&) = delete;
 @@ -177,11 +180,6 @@ class scale_app_icon_cache_t
       */
      void refresh_if_changed();
-
+ 
 -    /**
 -     * Current cache generation (incremented whenever theme or desktop entries reload).
 -     */
@@ -341,9 +341,9 @@ index a4a6a963..19329592 100644
       * Draw the resolved app icon for @app_id into @cr at logical rect
       * (x, y, size, size) with HiDPI pixel precision @output_scale.
 @@ -192,13 +190,22 @@ class scale_app_icon_cache_t
-
+ 
      void clear();
-
+ 
 -  private:
 +    using request_t = std::pair<std::string, int>;
 +    static request_t request(const std::string& app_id, double size, float output_scale);
@@ -354,7 +354,7 @@ index a4a6a963..19329592 100644
 +        std::shared_ptr<cairo_surface_t> surface;
          bool is_symbolic = false;
      };
-
+ 
 +    using icons_t = std::map<request_t, cached_surface_t>;
 +    using requests_t = std::set<request_t>;
 +    icons_t load_batch(const requests_t& requests);
@@ -370,17 +370,17 @@ index a4a6a963..19329592 100644
      uint64_t settings_fingerprint = 0;
      uint64_t app_dirs_fingerprint = 0;
 -    uint64_t cache_generation = 1;
-
+ 
      std::vector<std::filesystem::path> app_dirs;
      std::vector<std::filesystem::path> icon_base_dirs;
      std::vector<std::filesystem::path> pixmap_dirs;
      desktop_icon_index_t desktop_index;
-
+ 
 -    std::unordered_map<std::string, std::string> resolved_paths;
 -    std::unordered_map<std::string, cached_surface_t> surfaces;
 +    icons_t surfaces;
 +    std::string resolve_path(const std::string& app_id, int phys_px);
-
+ 
 -    void clear_surfaces();
 -    std::string resolve_path_cached(const std::string& app_id, int phys_px);
 -    const cached_surface_t *get_surface_cached(const std::string& app_id, int phys_px);
@@ -412,27 +412,27 @@ index a4a6a963..19329592 100644
  } // namespace scale_ext
  } // namespace wf
 diff --git a/plugins/scale/scale-title-overlay.cpp b/plugins/scale/scale-title-overlay.cpp
-index 102a2484..4ee1cb07 100644
+index a03cc868..fcad23fd 100644
 --- a/plugins/scale/scale-title-overlay.cpp
 +++ b/plugins/scale/scale-title-overlay.cpp
-@@ -537,6 +537,8 @@ class title_overlay_node_t : public node_t
+@@ -593,6 +593,8 @@ class title_overlay_node_t : public node_t
          }
-
+ 
          const std::string app_id = top->get_app_id();
 +        parent.app_icons.request(app_id, metrics.icon_size, output_scale);
 +        parent.load_icons();
          const uint64_t icon_gen  = parent.app_icons.generation();
          const wf::color_t tc = parent.text_color;
          if (badge_texture.get_texture() &&
-@@ -609,7 +611,6 @@ class title_overlay_node_t : public node_t
+@@ -689,7 +691,6 @@ class title_overlay_node_t : public node_t
          }
-
+ 
          const std::string app_id    = top->get_app_id();
 -        const uint64_t icon_gen     = parent.app_icons.generation();
          const std::string font_name = parent.title_font;
          const int font_size = std::clamp((int)parent.title_font_size, 9, 28);
          const bool has_close = parent.show_close_button;
-@@ -630,6 +631,13 @@ class title_overlay_node_t : public node_t
+@@ -710,6 +711,13 @@ class title_overlay_node_t : public node_t
                  std::max(bbox_w, header_w), bbox_h, header_h, corner_r)
              : wf::scale_ext::icon_badge_metrics_t{};
          const bool has_icon = want_header_icon && icon_metrics.valid;
@@ -443,27 +443,27 @@ index 102a2484..4ee1cb07 100644
 +        }
 +
 +        const uint64_t icon_gen = parent.app_icons.generation();
-
+ 
          int base_btn_w = 46;
          if (auto bw = read_pixdecor_option<int>("button_width"))
-@@ -1285,6 +1293,7 @@ scale_show_title_t::scale_show_title_t() :
-
+@@ -1365,6 +1373,7 @@ scale_show_title_t::scale_show_title_t() :
+ 
      scale_end{[this] (auto)
      {
 +        icon_timer.disconnect();
          overview_active         = false;
          animations_running      = false;
          dragging                = false;
-@@ -1464,20 +1473,60 @@ void scale_show_title_t::fini()
+@@ -1544,20 +1553,60 @@ void scale_show_title_t::fini()
          overlay_root.reset();
      }
-
+ 
 -    app_icons.clear();
 +    icon_timer.disconnect();
      last_title_overlay.reset();
      active_box_view.reset();
  }
-
+ 
 -void scale_show_title_t::set_overview_active(bool active)
 +void scale_show_title_t::begin_overview(bool animate)
  {
@@ -520,9 +520,9 @@ index 102a2484..4ee1cb07 100644
 +        return !app_icons.collect();
 +    });
  }
-
+ 
  void scale_show_title_t::set_dragging(bool is_dragging)
-@@ -1605,6 +1654,7 @@ void scale_show_title_t::set_animating(bool animating)
+@@ -1685,6 +1734,7 @@ void scale_show_title_t::set_animating(bool animating)
          update_all_nodes();
      } else
      {
@@ -536,31 +536,31 @@ index aa4127b0..155f59e1 100644
 +++ b/plugins/scale/scale-title-overlay.hpp
 @@ -9,6 +9,7 @@
  #include <vector>
-
+ 
  #include <wayfire/plugin.hpp>
 +#include <wayfire/util.hpp>
  #include <wayfire/output.hpp>
  #include <wayfire/plugins/scale-signal.hpp>
-
+ 
 @@ -49,7 +50,9 @@ class scale_show_title_t
      void fini();
-
+ 
      /* Called by wayfire_scale when overview opens/closes */
 -    void set_overview_active(bool active);
 +    void begin_overview(bool animate);
 +    void prepare_icon(wayfire_toplevel_view view, double scale);
 +    void load_icons();
-
+ 
      /* Called by wayfire_scale when keyboard navigation or initial focus selects a view */
      void set_keyboard_highlight(wayfire_toplevel_view view);
 @@ -129,7 +132,8 @@ class scale_show_title_t
      std::vector<wf::scene::title_overlay_node_t*> overlay_nodes;
-
+ 
      /* Cached Freedesktop .desktop + icon-theme resolver/renderer */
 -    wf::scale_ext::scale_app_icon_cache_t app_icons;
 +    wf::scale_ext::scale_icon_loader_t app_icons;
 +    wf::wl_timer<true> icon_timer;
-
+ 
      static wayfire_toplevel_view lock_live_toplevel(
          const std::weak_ptr<wf::view_interface_t>& wp);
 diff --git a/plugins/scale/scale-workspace-logic.hpp b/plugins/scale/scale-workspace-logic.hpp
@@ -568,7 +568,7 @@ index 627704a1..d472201a 100644
 --- a/plugins/scale/scale-workspace-logic.hpp
 +++ b/plugins/scale/scale-workspace-logic.hpp
 @@ -2,6 +2,7 @@
-
+ 
  #include <algorithm>
  #include <cctype>
 +#include <chrono>
@@ -616,64 +616,86 @@ index 627704a1..d472201a 100644
  /**
   * Map a Linux input keycode (top-row 1..0 or numpad KP1..KP0) to a 0-based
   * linear workspace index (0..9). Returns std::nullopt for non-digit keys.
+diff --git a/plugins/scale/scale-workspace-selector.hpp b/plugins/scale/scale-workspace-selector.hpp
+index c9297871..e7b29225 100644
+--- a/plugins/scale/scale-workspace-selector.hpp
++++ b/plugins/scale/scale-workspace-selector.hpp
+@@ -38,6 +38,7 @@ class scale_workspace_selector_t
+     void show(wayfire_toplevel_view excluded_drag_view = nullptr);
+     void hide();
+     void set_alpha(float alpha);
++    float get_alpha() const { return current_alpha; }
+ 
+     /**
+      * Recompute dock/cell layout against current workarea, output size, and
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index 3b0f0aab..9280f727 100644
+index 3b0f0aab..889b39ee 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -178,6 +178,8 @@ struct view_scale_data
      };
-
+ 
      view_visibility_t visibility = view_visibility_t::VISIBLE;
-+    bool opening_motion = false;
-+    bool opening_fade = false;
++    bool paced_motion = false;
++    bool paced_fade = false;
      bool was_minimized = false; /* flag to indicate if this view was originally minimized */
  };
-
-@@ -253,6 +255,16 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+@@ -253,6 +255,17 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"}};
      wf::animation::simple_animation_t selector_anim{
          wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"}};
 +    wf::option_wrapper_t<wf::animation_description_t> duration{"scale/duration"};
-+    std::optional<wf::scale_ext::opening_clock_t> opening;
++    std::optional<wf::scale_ext::opening_clock_t> transition;
 +
 +    // Retargeted views and focus fades start from their last displayed state.
-+    // Only transitions planned before the first frame share the opening clock.
-+    bool starting_overview() const
++    // Only transitions planned before the first repaint of an open or close
++    // share the repaint-paced transition clock.
++    bool starting_transition() const
 +    {
-+        return opening && !opening->previous;
++        return transition && !transition->previous;
 +    }
 +
      std::map<wayfire_toplevel_view, view_scale_data> scale_data;
      wf::option_wrapper_t<int> spacing{"scale/spacing"};
      wf::option_wrapper_t<int> outer_margin{"scale/outer_margin"};
-@@ -682,6 +694,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -369,8 +382,6 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     {
+         user_selected_view = true;
+         current_focus_view = top;
+-        fade_out_all_except(top);
+-        fade_in(top);
+         initial_focus_view.reset();
+         deactivate();
+     }
+@@ -682,6 +693,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (std::fabs(alpha - 1.0) > 1e-4)
          {
              set_hook();
-+            scale_data[view].opening_fade = starting_overview();
++            scale_data[view].paced_fade = starting_transition();
              scale_data[view].fade_animation.animate(alpha, 1);
          }
-
-@@ -712,6 +725,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+@@ -712,6 +724,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
              if (std::fabs(alpha - target_alpha) > 1e-4)
              {
                  set_hook();
-+                scale_data[v].opening_fade = starting_overview();
++                scale_data[v].paced_fade = starting_transition();
                  scale_data[v].fade_animation.animate(alpha, target_alpha);
              }
          }
-@@ -1793,10 +1807,28 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1793,18 +1806,37 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Assign the transformer values to the view transformers */
      void transform_views()
      {
-+        // Sample once for all windows, including minimized windows fading in,
-+        // the dimming layer and the workspace selector.
++        // Sample once for all windows, including minimized windows fading in or
++        // out, the dimming layer and the workspace selector.
 +        double progress = 1.0;
 +        bool finished = false;
-+        if (opening)
++        if (transition)
 +        {
 +            const wf::animation_description_t desc = duration;
-+            const auto t = opening->advance(wf::scale_ext::opening_clock_t::clock::now(),
++            const auto t = transition->advance(wf::scale_ext::opening_clock_t::clock::now(),
 +                desc.length_ms, output->handle->refresh);
 +            finished = t >= 1.0;
 +            progress = finished ? 1.0 : desc.easing(t);
@@ -688,28 +710,29 @@ index 3b0f0aab..9280f727 100644
          {
              wf::color_t bc = backdrop_color;
 -            const double target_a = (double)backdrop_anim;
-+            const double target_a = opening ? interpolate(backdrop_anim, progress) : (double)backdrop_anim;
-             if (backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
+-            if (backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
++            const double target_a = transition ? interpolate(backdrop_anim, progress) : (double)backdrop_anim;
++            if (transition || backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
              {
                  bc.a = target_a;
-@@ -1804,7 +1836,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 backdrop_node->set_color(bc);
              }
          }
-
+ 
 -        workspace_selector.set_alpha(static_cast<float>((double)selector_anim));
 +        workspace_selector.set_alpha(static_cast<float>(
-+            opening ? interpolate(selector_anim, progress) : (double)selector_anim));
-
++            transition ? interpolate(selector_anim, progress) : (double)selector_anim));
+ 
          for (auto& e : scale_data)
          {
-@@ -1820,27 +1853,34 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1820,27 +1852,34 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  continue;
              }
-
+ 
 -            if (view_data.fade_animation.running() ||
-+            const bool opening_motion = opening && view_data.opening_motion;
-+            const bool opening_fade = opening && view_data.opening_fade;
-+            if (opening_motion || opening_fade || view_data.fade_animation.running() ||
++            const bool paced_motion = transition && view_data.paced_motion;
++            const bool paced_fade = transition && view_data.paced_fade;
++            if (paced_motion || paced_fade || view_data.fade_animation.running() ||
                  view_data.animation.scale_animation.running())
              {
                  view->get_transformed_node()->begin_transform_update();
@@ -718,64 +741,97 @@ index 3b0f0aab..9280f727 100644
                  const auto& motion = view_data.animation.scale_animation;
 -                const auto sample = [progress = motion.progress()] (const transition_t& axis)
 +                double view_progress = progress;
-+                if (!opening_motion)
-                 {
--                    return (1.0 - progress) * axis.start + progress * axis.end;
++                if (!paced_motion)
++                {
 +                    view_progress = motion.progress();
 +                }
 +
 +                const auto sample = [&] (const transition_t& axis)
-+                {
+                 {
+-                    return (1.0 - progress) * axis.start + progress * axis.end;
 +                    return interpolate(axis, view_progress);
                  };
-
+ 
                  view_data.transformer->scale_x = sample(motion.scale_x);
                  view_data.transformer->scale_y = sample(motion.scale_y);
                  view_data.transformer->translation_x = sample(motion.translation_x);
                  view_data.transformer->translation_y = sample(motion.translation_y);
 -                view_data.transformer->alpha = view_data.fade_animation;
-+                view_data.transformer->alpha = opening_fade ?
++                view_data.transformer->alpha = paced_fade ?
 +                    interpolate(view_data.fade_animation, progress) : (double)view_data.fade_animation;
-
+ 
                  if ((view_data.visibility ==
                       view_scale_data::view_visibility_t::HIDING) &&
 -                    !view_data.fade_animation.running())
-+                    (opening_fade ? finished : !view_data.fade_animation.running()))
++                    (paced_fade ? finished : !view_data.fade_animation.running()))
                  {
                      view_data.visibility =
                          view_scale_data::view_visibility_t::HIDDEN;
-@@ -1850,6 +1890,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1849,6 +1888,44 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
                  view->get_transformed_node()->end_transform_update();
              }
-         }
++
++            if (finished)
++            {
++                if (view_data.paced_motion)
++                {
++                    view_data.paced_motion = false;
++                    const double end_sx = view_data.animation.scale_animation.scale_x.end;
++                    const double end_sy = view_data.animation.scale_animation.scale_y.end;
++                    const double end_tx = view_data.animation.scale_animation.translation_x.end;
++                    const double end_ty = view_data.animation.scale_animation.translation_y.end;
++                    view_data.animation.scale_animation = scale_animation_t{view_data.animation.duration};
++                    view_data.animation.scale_animation.scale_x.set(end_sx, end_sx);
++                    view_data.animation.scale_animation.scale_y.set(end_sy, end_sy);
++                    view_data.animation.scale_animation.translation_x.set(end_tx, end_tx);
++                    view_data.animation.scale_animation.translation_y.set(end_ty, end_ty);
++                }
++
++                if (view_data.paced_fade)
++                {
++                    view_data.paced_fade = false;
++                    const double end_a = view_data.fade_animation.end;
++                    view_data.fade_animation = wf::animation::simple_animation_t(duration);
++                    view_data.fade_animation.set(end_a, end_a);
++                }
++            }
++        }
 +
 +        if (finished)
 +        {
-+            opening.reset();
-+        }
++            const double end_backdrop = backdrop_anim.end;
++            backdrop_anim = wf::animation::simple_animation_t(duration);
++            backdrop_anim.set(end_backdrop, end_backdrop);
++
++            const double end_selector = selector_anim.end;
++            selector_anim = wf::animation::simple_animation_t(duration);
++            selector_anim.set(end_selector, end_selector);
++
++            transition.reset();
+         }
      }
-
-     /* Returns a list of views for all workspaces */
-@@ -1967,6 +2012,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+@@ -1967,6 +2044,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          double translation_y,
          double target_alpha)
      {
-+        view_data.opening_motion = view_data.opening_fade = false;
++        view_data.paced_motion = view_data.paced_fade = false;
          view_data.animation.scale_animation = scale_animation_t{view_data.animation.duration};
          view_data.animation.scale_animation.scale_x.set(scale_x, scale_x);
          view_data.animation.scale_animation.scale_y.set(scale_y, scale_y);
-@@ -2017,6 +2063,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2017,6 +2095,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          double translation_y,
          double target_alpha)
      {
-+        view_data.opening_motion = view_data.opening_fade = starting_overview();
++        view_data.paced_motion = view_data.paced_fade = starting_transition();
          view_data.animation.scale_animation.scale_x.set(
              view_data.transformer->scale_x, scale_x);
          view_data.animation.scale_animation.scale_y.set(
-@@ -2539,6 +2586,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2539,6 +2618,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  continue;
              }
-
+ 
 +            if (is_current_ws)
 +            {
 +                show_title.prepare_icon(view, slot.view_scale);
@@ -784,63 +840,91 @@ index 3b0f0aab..9280f727 100644
              // Calculate current transformation of the view, in order to
              // ensure that new views in the view tree start directly at the
              // correct position
-@@ -2638,6 +2690,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2638,6 +2722,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (active && animate && is_current_ws && !planned_slots.empty())
          {
              show_title.set_animating(true);
 +            show_title.load_icons();
          }
-
+ 
          // Snapped views are already in place. Sample animated views in pre_hook
-@@ -3089,7 +3142,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3089,7 +3174,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      {
          for (auto& e : scale_data)
          {
 -            if (!e.second.animation.scale_animation.running())
-+            if (!(opening && e.second.opening_motion) && !e.second.animation.scale_animation.running())
++            if (!(transition && e.second.paced_motion) && !e.second.animation.scale_animation.running())
              {
                  continue;
              }
-@@ -3106,7 +3159,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3106,7 +3191,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Returns true if any scale animation is running */
      bool animation_running()
      {
 -        if (backdrop_anim.running() || selector_anim.running())
-+        if (opening || backdrop_anim.running() || selector_anim.running())
++        if (transition || backdrop_anim.running() || selector_anim.running())
          {
              return true;
          }
-@@ -3474,7 +3527,8 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3472,9 +3557,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+         workspace_selector.show(nullptr);
+         selector_anim = wf::animation::simple_animation_t(
              wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
-         selector_anim.animate(0.0, 1.0);
-
+-        selector_anim.animate(0.0, 1.0);
++        selector_anim.animate(workspace_selector.get_alpha(), 1.0);
+ 
 -        show_title.set_overview_active(true);
-+        opening.emplace();
++        transition.emplace();
 +        show_title.begin_overview(duration.value().length_ms > 0);
-
+ 
          if (all_workspaces)
          {
-@@ -3554,6 +3608,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3554,6 +3640,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Deactivate and start unscale animation */
      void deactivate()
      {
-+        opening.reset();
++        transition.emplace();
          active = false;
          pending_close_view    = nullptr;
          pending_empty_click   = false;
-@@ -3652,6 +3707,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3595,7 +3682,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         selector_anim = wf::animation::simple_animation_t(
+             wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
+-        selector_anim.animate((double)selector_anim, 0.0);
++        selector_anim.animate(workspace_selector.get_alpha(), 0.0);
+ 
+         const auto cur_ws = output->wset()->get_current_workspace();
+         for (auto& e : scale_data)
+@@ -3625,7 +3712,6 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+                 e.second.visibility = view_scale_data::view_visibility_t::VISIBLE;
+                 if (on_cur_ws)
+                 {
+-                    fade_in(e.first);
+                     setup_view_transform(e.second, 1, 1, 0, 0, 1);
+                 } else
+                 {
+@@ -3644,6 +3730,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+ 
+         scale_end_signal signal;
+         output->emit(&signal);
++        output->render->schedule_redraw();
+     }
+ 
+     /* Completely end scale, including animation */
+@@ -3652,6 +3739,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          on_dnd_destroy.disconnect();
          stop_drag_timers();
-
-+        opening.reset();
+ 
++        transition.reset();
          const bool was_active = active;
          active = false;
-
+ 
 diff --git a/test/plugins/scale/scale-app-icon-test.cpp b/test/plugins/scale/scale-app-icon-test.cpp
-index 82ea325b..1e40dc62 100644
+index d98bfc27..d1958e41 100644
 --- a/test/plugins/scale/scale-app-icon-test.cpp
 +++ b/test/plugins/scale/scale-app-icon-test.cpp
-@@ -635,4 +635,67 @@ TEST_CASE("Scale overview draws top-left app icons on unhovered windows and keep
+@@ -649,4 +649,88 @@ TEST_CASE("Scale overview draws top-left app icons on unhovered windows and keep
      auto exit_resp = wf::test::call_method(harness, ipc, "scale/toggle", toggle_req);
      REQUIRE(exit_resp.has_member("result"));
      REQUIRE_FALSE(output->is_plugin_active("scale"));
@@ -865,8 +949,29 @@ index 82ea325b..1e40dc62 100644
 +        auto box = get_scaled_view_bbox(view_a);
 +        return count_matching_pixels(pixels, out_w, out_h, (int)box.x, (int)box.y, 46, 40, is_green) >= 120;
 +    }));
++
++    // Closing must also pace from the first closing repaint rather than jumping
++    // forward if deactivation or client activation delays that frame.
++    duration->set_value_str("120ms");
++    const auto orig_box = view_a->get_geometry();
++    const auto thumb_box = get_scaled_view_bbox(view_a);
++    REQUIRE(std::abs(thumb_box.x - orig_box.x) + std::abs(thumb_box.y - orig_box.y) +
++        std::abs(thumb_box.width - orig_box.width) > 20);
 +    REQUIRE(wf::test::call_method(harness, ipc, "scale/toggle", toggle_req).has_member("result"));
 +    REQUIRE_FALSE(output->is_plugin_active("scale"));
++    usleep(60000);
++    (void)harness.capture_output_pixels();
++    const auto first_close_box = get_scaled_view_bbox(view_a);
++    CHECK(std::abs(first_close_box.x - thumb_box.x) <= 2);
++    CHECK(std::abs(first_close_box.y - thumb_box.y) <= 2);
++    CHECK(std::abs(first_close_box.width - thumb_box.width) <= 2);
++    CHECK(view_a->get_transformed_node()->get_transformer("scale") != nullptr);
++
++    REQUIRE(harness.run_until([&]
++    {
++        (void)harness.capture_output_pixels();
++        return view_a->get_transformed_node()->get_transformer("scale") == nullptr;
++    }));
 +}
 +
 +TEST_CASE("Animated scale coalesces late icon requests across rapid reopenings")

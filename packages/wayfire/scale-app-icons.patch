@@ -2718,7 +2718,7 @@ new file mode 100644
 index 00000000..82ea325b
 --- /dev/null
 +++ b/test/plugins/scale/scale-app-icon-test.cpp
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,652 @@
 +#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 +#include <doctest/doctest.h>
 +

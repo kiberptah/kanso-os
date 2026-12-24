@@ -3,7 +3,7 @@
 
 pkgname=wayfire
 pkgver=0.11.0
-pkgrel=1.94
+pkgrel=1.95
 pkgdesc='3D Wayland compositor with Kanso OS Acrylic Kawase blur shader and ext-toplevel capture support'
 arch=('x86_64')
 url='https://wayfire.org/'
@@ -129,11 +129,11 @@ b2sums=(
   'a0c9fbaad8a5d7022c9d9c810af351b5fcc62abd830b778a56eb9f8b2fa4ba3d56b93fb189c2430f5092635141052eedddab87495364917e02167feb36fe9adf'
   'c08e1779e63225123ef91210d39828880109cb2fea9e27e264ba0be04bc48d6d03cd46b97cac32baf94570e758dc7eb18c799f9bbeb163de63b06c68752dd348'
   '21ea782e22a152692d84de33530fb3b46a2f0f7b4e999e5a6ce5838b48716eb7f51ca2f954bbc8f56ec406d2e31f0cb937b28ec65a4714819599043ca08dc125'
-  '545bd6940ade2440cc91f07910a40a5c1be5584284f32e7e5205460a66f81c715e2f89171daec06d1112a61794696e75006ac200f9b6f4519fefc25dbab2e27f'
+  '90f3d3cbb4495a042800f9234d7827d1c340b53711e4165bc5cd323ac6fbc4950c849da2fe3064a5fb2ae02102692cebf5c3398bdc750180566acf960f8b8249'
   '07083220b201f90c4ab040a4390f45660538eee08d0430acfeb1a454c7168ef152b386100ff8ada3b2c075f8342f4f8e97ba94936369f29ac0636c3cc5c6e21b'
   '5d58f9f50dcf16bda91e496520a875d41c46cdfea2e01d77e3f3a3ae29e07fde25bf4f4c8c5afa90d3a5902705ff51728377d8bde22c9dfed58bc84e23cf22e7'
   '4df2cfef31d9eeacf0b786856351de88e038cf89ba17a837bc26c6f50d5ee736a28ec501e9c1fc0fda4a1a678883233ad0103cb1ab42ef010f5f53e4e5008cfa'
-  '1729b8687413feb35b18d4dd3f1623117e56d0e474ac9e9880b9a3b34b7a8b3562f930b6c235d740146fce24b3d221eb0bf81d341d7872deaf78f9ae526c68ba'
+  '2680064dda30df8d93d4dca331419336c895320aa8b4091bf33aec11f2ed7651384002c80e392c46d066c0ea0dfe47c6bd8ae3a6c23e89e63246432fc13b97ee'
   '41d20b3cf5e02a354c8d0b2963d6ac4db30fabf677fd8ec46e80b6486b7cf7f42f365d00d3c82b372ed7860a60448077a1b8712364d72ca40544c07db7da154c'
   '76f726fda8916a850ded4c168cd13a62875d315c972ef4ad8e45d3ef066540cffafe0a8696f25e3f8856edd8101f6fb6c03d4a56766ccbf5b26364036484f1b6'
   '2833ee1b2ea571da322d043c28f0bc0e154b4a15ae0397745abf2cd1edf120900547f17e7be13545e9d1e6aff675eda55d9fb2b0c7c8d3eb3387e81d92c837e9'
@@ -253,7 +253,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/xwayland-pointer-frame.patch"
   patch -Np1 -i "${srcdir}/scale-taskbar.patch"
 
-  # Pace the initial overview from its first repaint and load app icons off the render thread.
+  # Pace overview opening and closing transitions from their first repaint and load app icons off the render thread.
   patch -Np1 -i "${srcdir}/scale-opening.patch"
 
   # OS-level per-application UI scaling ([core] app_scales) for Wayland and XWayland windows and popups.
