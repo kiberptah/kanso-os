@@ -1,8 +1,8 @@
 diff --git a/src/open-uri.c b/src/open-uri.c
-index 818fd35..65c6ba2 100644
+index 818fd35..421e296 100644
 --- a/src/open-uri.c
 +++ b/src/open-uri.c
-@@ -60,6 +60,51 @@ typedef struct _OpenURI OpenURI;
+@@ -60,6 +60,59 @@ typedef struct _OpenURI OpenURI;
  
  typedef struct _OpenURIClass OpenURIClass;
  
@@ -11,18 +11,24 @@ index 818fd35..65c6ba2 100644
 +  gatomicrefcount ref_count;
 +  XdpRequest *request;
 +  XdpDbusImplRequest *impl_request;
++  char *app_id;
++  char *uri;
 +  gint completed;
 +} ActiveChooser;
 +
 +static ActiveChooser *
 +active_chooser_new (XdpRequest         *request,
-+                    XdpDbusImplRequest *impl_request)
++                    XdpDbusImplRequest *impl_request,
++                    const char         *app_id,
++                    const char         *uri)
 +{
 +  ActiveChooser *chooser = g_new0 (ActiveChooser, 1);
 +
 +  g_atomic_ref_count_init (&chooser->ref_count);
 +  chooser->request = g_object_ref (request);
 +  chooser->impl_request = g_object_ref (impl_request);
++  chooser->app_id = g_strdup (app_id);
++  chooser->uri = g_strdup (uri);
 +  chooser->completed = 0;
 +
 +  return chooser;
@@ -45,6 +51,8 @@ index 818fd35..65c6ba2 100644
 +    {
 +      g_clear_object (&chooser->request);
 +      g_clear_object (&chooser->impl_request);
++      g_clear_pointer (&chooser->app_id, g_free);
++      g_clear_pointer (&chooser->uri, g_free);
 +      g_free (chooser);
 +    }
 +}
@@ -54,7 +62,7 @@ index 818fd35..65c6ba2 100644
  struct _OpenURI
  {
    XdpDbusOpenURISkeleton parent_instance;
-@@ -67,6 +112,10 @@ struct _OpenURI
+@@ -67,6 +120,10 @@ struct _OpenURI
    XdpDbusImplAppChooser *impl;
    XdpDbusImplLockdown *lockdown_impl;
    GAppInfoMonitor *monitor;
@@ -65,7 +73,7 @@ index 818fd35..65c6ba2 100644
  };
  
  struct _OpenURIClass
-@@ -513,17 +562,74 @@ out:
+@@ -513,17 +570,74 @@ out:
      }
  }
  
@@ -141,7 +149,7 @@ index 818fd35..65c6ba2 100644
    if (!xdp_dbus_impl_app_chooser_call_choose_application_finish (XDP_DBUS_IMPL_APP_CHOOSER (source),
                                                                   &response,
                                                                   &options,
-@@ -1014,6 +1120,9 @@ handle_open_in_thread_func (GTask *task,
+@@ -1014,6 +1128,9 @@ handle_open_in_thread_func (GTask *task,
    if (activation_token)
      g_variant_builder_add (&opts_builder, "{sv}", "activation_token", g_variant_new_string (activation_token));
  
@@ -151,7 +159,7 @@ index 818fd35..65c6ba2 100644
    impl_request =
      xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (open_uri->impl)),
                                            G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES,
-@@ -1029,15 +1138,40 @@ handle_open_in_thread_func (GTask *task,
+@@ -1029,15 +1146,70 @@ handle_open_in_thread_func (GTask *task,
  
    g_debug ("Opening app chooser");
  
@@ -166,13 +174,41 @@ index 818fd35..65c6ba2 100644
 -                                                     g_object_ref (request));
 +  {
 +    g_autoptr(ActiveChooser) prev_chooser = NULL;
-+    g_autoptr(ActiveChooser) next_chooser = active_chooser_new (request, impl_request);
++    g_autoptr(ActiveChooser) next_chooser = NULL;
++    gboolean duplicate_active = FALSE;
 +
 +    g_mutex_lock (&open_uri->chooser_serial_mutex);
 +
 +    g_mutex_lock (&open_uri->active_chooser_mutex);
-+    prev_chooser = g_steal_pointer (&open_uri->active_chooser);
++    if (open_uri->active_chooser != NULL &&
++        !g_atomic_int_get (&open_uri->active_chooser->completed) &&
++        g_strcmp0 (open_uri->active_chooser->app_id, app_id) == 0 &&
++        g_strcmp0 (open_uri->active_chooser->uri, uri) == 0)
++      {
++        duplicate_active = TRUE;
++      }
++    else
++      {
++        prev_chooser = g_steal_pointer (&open_uri->active_chooser);
++      }
 +    g_mutex_unlock (&open_uri->active_chooser_mutex);
++
++    if (duplicate_active)
++      {
++        g_mutex_unlock (&open_uri->chooser_serial_mutex);
++        g_debug ("Ignoring duplicate app chooser request %s for already-open URI %s",
++                 request->id, uri ? uri : "(null)");
++        if (request->exported)
++          {
++            g_auto(GVariantBuilder) empty_opts =
++              G_VARIANT_BUILDER_INIT (G_VARIANT_TYPE_VARDICT);
++            xdp_dbus_request_emit_response (XDP_DBUS_REQUEST (request),
++                                            XDG_DESKTOP_PORTAL_RESPONSE_CANCELLED,
++                                            g_variant_builder_end (&empty_opts));
++            xdp_request_unexport (request);
++          }
++        return;
++      }
 +
 +    if (prev_chooser != NULL)
 +      {
@@ -181,6 +217,8 @@ index 818fd35..65c6ba2 100644
 +                 request->id);
 +        close_previous_app_chooser (prev_chooser);
 +      }
++
++    next_chooser = active_chooser_new (request, impl_request, app_id, uri);
 +
 +    g_mutex_lock (&open_uri->active_chooser_mutex);
 +    open_uri->active_chooser = active_chooser_ref (next_chooser);
@@ -201,7 +239,7 @@ index 818fd35..65c6ba2 100644
  }
  
  static gboolean
-@@ -1245,6 +1379,11 @@ static void
+@@ -1245,6 +1417,11 @@ static void
  open_uri_dispose (GObject *object)
  {
    OpenURI *openuri = (OpenURI *) object;
@@ -213,7 +251,7 @@ index 818fd35..65c6ba2 100644
  
    g_clear_object (&openuri->impl);
    g_clear_object (&openuri->lockdown_impl);
-@@ -1253,9 +1392,22 @@ open_uri_dispose (GObject *object)
+@@ -1253,9 +1430,22 @@ open_uri_dispose (GObject *object)
    G_OBJECT_CLASS (open_uri_parent_class)->dispose (object);
  }
  
@@ -236,7 +274,7 @@ index 818fd35..65c6ba2 100644
  }
  
  static void
-@@ -1264,6 +1416,7 @@ open_uri_class_init (OpenURIClass *klass)
+@@ -1264,6 +1454,7 @@ open_uri_class_init (OpenURIClass *klass)
    GObjectClass *object_class = G_OBJECT_CLASS (klass);
  
    object_class->dispose = open_uri_dispose;

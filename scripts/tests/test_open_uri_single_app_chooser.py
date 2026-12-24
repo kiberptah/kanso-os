@@ -294,11 +294,20 @@ def exercise(xdp_binary: Path) -> None:
                 timeout=6.0,
             )
 
-            # 1. Second OpenFile closes the first AppChooser instead of stacking two windows.
+            # 1. Duplicate click on the same file keeps the existing chooser open
+            #    without closing/reopening (prevents flicker and parent-window jumps).
             h1 = call_open_file(conn, sample_a, "req1")
             pump_until(lambda: h1 in backend.active)
             assert len(backend.active) == 1, backend.active
 
+            h1_dup = call_open_file(conn, sample_a, "req1dup")
+            pump_until(lambda: h1_dup in responses)
+            assert responses[h1_dup] == 1, responses
+            assert h1 not in backend.closed_handles, backend.closed_handles
+            assert list(backend.active.keys()) == [h1], backend.active
+            assert len(backend.opened_handles) == 1, backend.opened_handles
+
+            # 2. Clicking a different file closes the first AppChooser instead of stacking.
             h2 = call_open_file(conn, sample_b, "req2")
             pump_until(lambda: h2 in backend.active and h1 in responses)
             assert h1 in backend.closed_handles, backend.closed_handles
@@ -306,17 +315,22 @@ def exercise(xdp_binary: Path) -> None:
             assert list(backend.active.keys()) == [h2], backend.active
             assert backend.max_concurrent == 1, f"max_concurrent={backend.max_concurrent}"
 
-            # 2. Rapid burst of 4 clicks still leaves only one chooser active.
+            # 3. Rapid burst of 4 clicks on distinct files still leaves only one chooser active.
+            burst_files = []
+            for i in range(4):
+                p = runtime.parent / f"burst-{i}.pdf"
+                p.write_bytes(f"%PDF-1.4\n%burst-{i}\n".encode())
+                burst_files.append(p)
             burst_handles = [
-                call_open_file(conn, sample_a if i % 2 == 0 else sample_b, f"burst{i}")
-                for i in range(4)
+                call_open_file(conn, p, f"burst{i}")
+                for i, p in enumerate(burst_files)
             ]
-            all_handles = [h1, h2] + burst_handles
+            all_opened_handles = [h1, h2] + burst_handles
             try:
                 pump_until(
                     lambda: len(backend.opened_handles) == 6
                     and len(backend.active) == 1
-                    and len(responses) == 5,
+                    and len(responses) == 6,
                     timeout=6.0,
                 )
             except AssertionError:
@@ -327,12 +341,12 @@ def exercise(xdp_binary: Path) -> None:
                 )
             last_active = next(iter(backend.active))
             assert last_active in burst_handles, (last_active, burst_handles)
-            superseded = [h for h in all_handles if h != last_active]
+            superseded = [h for h in all_opened_handles if h != last_active]
             assert all(h in backend.closed_handles for h in superseded), backend.closed_handles
             assert all(responses.get(h) == 2 for h in superseded), responses
             assert backend.max_concurrent == 1, f"max_concurrent={backend.max_concurrent}"
 
-            # 3. User cancelling the remaining chooser clears state; a subsequent open succeeds.
+            # 4. User cancelling the remaining chooser clears state; reopening the same file succeeds.
             backend._complete(last_active, 1)
             pump_until(lambda: last_active in responses and len(backend.active) == 0)
             assert responses[last_active] == 1, responses

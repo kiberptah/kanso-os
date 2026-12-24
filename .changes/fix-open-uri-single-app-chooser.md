@@ -1,1 +1,1 @@
-- Limit `xdg-desktop-portal` OpenURI AppChooser ("Open With...") to a single active dialog by closing any previous in-flight chooser request before opening a new one.
+- Limit `xdg-desktop-portal` OpenURI AppChooser ("Open With...") to a single active dialog: ignore duplicate clicks for the already-open file (preventing close/reopen flicker and parent-window position jumps) and close the previous chooser before opening one for a different file.
