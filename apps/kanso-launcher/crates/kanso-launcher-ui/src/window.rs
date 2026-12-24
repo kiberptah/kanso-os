@@ -553,7 +553,7 @@ impl LauncherDaemon {
         let search = SearchPane::new(&paths, &pinned_pane, apps_header);
         apps.pack_start(&search.stack, true, true, 0);
         let clips = clipboard::ClipboardPane::new(&apps, &search_entry);
-        action_rail.pack_end(clips.button.widget(), false, false, 0);
+        action_rail.pack_end(&clips.rail_control(), false, false, 0);
         search_bar.pack_start(&clips.fields, true, true, 0);
         body.pack_start(&clips.pages, true, true, 0);
         frame.pack_start(&body, true, true, 0);
@@ -6375,6 +6375,25 @@ fn launcher_shared_controls_keyboard_escape_and_pinned_navigation() {
             st.window.focused_widget().as_ref(),
             Some(st.search_entry.upcast_ref::<Widget>())
         );
+    }
+
+    // Clipboard uses the grouping switch's face but can toggle back to apps.
+    {
+        let toggle = daemon.borrow().clips.button.clone();
+        let strip = toggle.widget();
+        let well = strip.parent().unwrap();
+        for class in ["ku-segmented", "ku-compact", "ku-icon-only"] {
+            assert!(well.style_context().has_class(class));
+        }
+        assert!(strip.style_context().has_class("ku-segmented-strip"));
+        assert_eq!(well.preferred_width().0, 36);
+        assert_eq!(well.preferred_height().0, 36);
+        for active in [true, false] {
+            toggle.button().emit_clicked();
+            flush();
+            assert_eq!(daemon.borrow().clips.active(), active);
+            assert_eq!(strip.style_context().has_class("ku-segment-face"), active);
+        }
     }
 
     // Empty search renders wrapped explanation and Clear search recovery button.

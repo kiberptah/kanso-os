@@ -157,7 +157,8 @@ Save. Cancelling the picker or editor preserves the saved path.
 ## Clipboard history
 
 Use the rail button above Settings or **Super + V** to open the same launcher
-view. Search filters only local clips. Up/Down select rows. Click or Enter
+view. The 36 px clipboard toggle uses the A–Z/Categories segmented well and
+selected face. Click it again to return to apps. Search filters only local clips. Up/Down select rows. Click or Enter
 copies the selection and closes the launcher. Paste with Ctrl+V. Escape
 cancels confirmation, clears a filter, then returns to apps. Back also returns
 to apps. Pinning moves a clip above Recent. Removing a row or confirming

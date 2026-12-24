@@ -22,8 +22,8 @@ pub(super) struct ClipboardPane {
 
 impl ClipboardPane {
     pub fn new(apps: &GtkBox, search: &SearchEntry) -> Self {
-        let button = Toggle::icon_only("edit-paste-symbolic", "Clipboard history (Super+V)", false);
-        button.widget().set_halign(Align::Center);
+        let button = Toggle::icon_only("edit-paste-symbolic", "Clipboard history (Super+V)", false)
+            .compact();
         let fields = gtk::Stack::new();
         fields.set_hexpand(true);
         let entry = ui::styled(SearchEntry::new(), "ku-entry kanso-body kanso-search-entry");
@@ -108,6 +108,29 @@ impl ClipboardPane {
             thumbnails: Default::default(),
         }
     }
+    /// Keep independent toggle semantics but paint the same well and face as A–Z/Categories.
+    pub(super) fn rail_control(&self) -> GtkBox {
+        let well = ui::styled(
+            GtkBox::new(Orientation::Horizontal, 0),
+            "ku-segmented ku-compact ku-icon-only",
+        );
+        well.set_halign(Align::Center);
+        well.set_valign(Align::Center);
+        let strip = self.button.widget();
+        strip.style_context().remove_class("ku-toggle");
+        strip.style_context().add_class("ku-segmented-strip");
+        // The compact segmented well adds 2 px on each side of the 36 px rail control.
+        self.button.button().set_size_request(32, 32);
+        let weak = strip.downgrade();
+        self.button.connect_toggled(move |active| {
+            if let Some(strip) = weak.upgrade() {
+                set_css_class(&strip, "ku-segment-face", active);
+            }
+        });
+        well.add(strip);
+        well
+    }
+
     pub fn active(&self) -> bool {
         self.pages.visible_child_name().as_deref() == Some("clips")
     }

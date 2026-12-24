@@ -1,0 +1,1 @@
+- Match the launcher clipboard button to the A–Z/Categories switch in both themes.
