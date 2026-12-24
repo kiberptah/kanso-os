@@ -115,17 +115,37 @@ def exercise(binary, runtime, control, trace):
         wait_for(lambda: not status()["visible"], f"{layout} panel click activate")
         print(f"PASS {layout} reverse, backdrop cancel and panel click")
 
+    # Wayfire sends per-view geometry before the workspace notification.
+    # Compare the actual panel with a fresh query after leaving and returning.
+    output = call(control, "window-rules/list-outputs")[0]
+    for y in (1, 0, 1, 0):
+        call(control, "vswitch/set-workspace", **{"output-id": output["id"], "x": 0, "y": y})
+        wait_for(lambda: call(control, "window-rules/list-outputs")[0]["workspace"]["y"] == y,
+                 f"workspace {y}")
+        expected = 6 if y == 0 else 0
+        wait_for(lambda: json.loads(subprocess.check_output([binary, "list", "--json"]))["count"]
+                 == expected, f"{expected} current workspace windows")
+        for flag, count in ((None, expected), ("--all-workspaces", 6), (None, expected)):
+            subprocess.run([binary, "show"] + ([flag] if flag else []), check=True)
+            panel = status()
+            assert (panel["window_count"] or 0) == count, panel
+            assert panel["visible"] == bool(count), panel
+            subprocess.run([binary, "hide"], check=True)
+    print("PASS workspace round trip preserves all six windows")
+
 
 def main():
     directory = Path(sys.argv[1]).resolve()
     binary = directory / "kanso-switcher"
-    config = f"""[command]
+    config = f"""[core]
+vheight = 2
+[command]
 binding_switcher_next = <alt> KEY_TAB
 binding_switcher_prev = <alt> <shift> KEY_TAB
 command_switcher_next = "{binary}" next
 command_switcher_prev = "{binary}" prev
 """
-    with wayfire_session(extra_plugins="command ext-toplevel shortcuts-inhibit", extra_config=config) as session:
+    with wayfire_session(extra_plugins="command ext-toplevel shortcuts-inhibit vswitch", extra_config=config) as session:
         runtime, display, control, path = session
         os.environ.update(WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(path))
         trace = runtime / "preview.log"

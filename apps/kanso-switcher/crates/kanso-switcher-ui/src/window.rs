@@ -980,6 +980,15 @@ impl DaemonHost {
             .and_then(|c| c.query(filter, include_minimized));
         let (focused_output, windows) = match cached {
             Some(pair) => pair,
+            None if self.window_cache.borrow().is_some() => {
+                let fresh = match self.wf_ipc.borrow_mut().refresh_window_cache(&self.paths) {
+                    Ok(cache) => cache,
+                    Err(err) => return IpcResponse::err(err),
+                };
+                let pair = fresh.query(filter, include_minimized).expect("fresh cache");
+                *self.window_cache.borrow_mut() = Some(fresh);
+                pair
+            }
             None => {
                 let query_res =
                     self.wf_ipc

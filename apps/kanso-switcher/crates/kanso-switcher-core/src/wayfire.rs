@@ -130,9 +130,23 @@ impl WayfireIpc {
         filter: WorkspaceFilter,
         include_minimized: bool,
     ) -> io::Result<(Option<OutputInfo>, Vec<WindowEntry>)> {
+        let (focused, outputs, views_val) =
+            self.window_snapshot(filter == WorkspaceFilter::Current)?;
+        let focused = parse_focused_output(&focused);
+        let outputs = parse_outputs(&outputs);
+        let windows = filter_and_sort_views(
+            &views_val,
+            focused.as_ref(),
+            &outputs,
+            filter,
+            include_minimized,
+        );
+        Ok((focused, windows))
+    }
+
+    fn window_snapshot(&mut self, current: bool) -> io::Result<(Value, Value, Value)> {
         // These independent lookups share a command-only connection. Send all
         // three before waiting so a busy compositor can answer in one pass.
-        let current = filter == WorkspaceFilter::Current;
         let mut send = |method: &str| {
             wayfire::write_frame(&mut self.stream, &json!({"method":method, "data":{}}))
         };
@@ -142,21 +156,14 @@ impl WayfireIpc {
         }
         send("window-rules/list-views")?;
 
-        let focused = parse_focused_output(&wayfire::read_frame(&mut self.stream)?);
+        let focused = wayfire::read_frame(&mut self.stream)?;
         let outputs = if current {
-            parse_outputs(&wayfire::read_frame(&mut self.stream)?)
+            wayfire::read_frame(&mut self.stream)?
         } else {
-            Vec::new()
+            Value::Null
         };
         let views_val = wayfire::read_frame(&mut self.stream)?;
-        let windows = filter_and_sort_views(
-            &views_val,
-            focused.as_ref(),
-            &outputs,
-            filter,
-            include_minimized,
-        );
-        Ok((focused, windows))
+        Ok((focused, outputs, views_val))
     }
 
     fn request_focus(&mut self, view_id: i64, was_minimized: bool) -> io::Result<Value> {
@@ -254,6 +261,19 @@ impl WayfireIpcClient {
         include_minimized: bool,
     ) -> Result<(Option<OutputInfo>, Vec<WindowEntry>), String> {
         self.idempotent(paths, |ipc| ipc.query_windows(filter, include_minimized))
+    }
+
+    pub fn refresh_window_cache(
+        &mut self,
+        paths: &KansoSwitcherPaths,
+    ) -> Result<WayfireWindowCache, String> {
+        let (focused, outputs, views) = self.idempotent(paths, |ipc| ipc.window_snapshot(true))?;
+        if !outputs.is_array() || !views.is_array() {
+            return Err("Invalid Wayfire window snapshot".into());
+        }
+        Ok(WayfireWindowCache::from_snapshot(
+            &focused, &outputs, &views,
+        ))
     }
 
     pub fn activate_window(
@@ -675,59 +695,10 @@ impl WayfireWindowCache {
                 }
                 true
             }
-            "wset-workspace-changed" => {
-                let prev_x = ev
-                    .get("previous-workspace")
-                    .and_then(|w| w.get("x"))
-                    .and_then(Value::as_i64);
-                let prev_y = ev
-                    .get("previous-workspace")
-                    .and_then(|w| w.get("y"))
-                    .and_then(Value::as_i64);
-                let new_x = ev
-                    .get("new-workspace")
-                    .and_then(|w| w.get("x"))
-                    .and_then(Value::as_i64);
-                let new_y = ev
-                    .get("new-workspace")
-                    .and_then(|w| w.get("y"))
-                    .and_then(Value::as_i64);
-                let out_info = ev
-                    .get("output-data")
-                    .and_then(parse_single_output)
-                    .or_else(|| {
-                        ev.get("output")
-                            .and_then(Value::as_i64)
-                            .and_then(|id| self.outputs.get(&id).cloned())
-                    });
-                if let (Some(px), Some(py), Some(nx), Some(ny), Some(out)) =
-                    (prev_x, prev_y, new_x, new_y, out_info)
-                {
-                    let dx = (px - nx) as f64 * out.width;
-                    let dy = (py - ny) as f64 * out.height;
-                    let wset = ev
-                        .get("wset")
-                        .and_then(Value::as_i64)
-                        .filter(|&w| w >= 0)
-                        .unwrap_or(out.wset_index);
-                    self.outputs.insert(out.id, out.clone());
-                    for cv in self.views.values_mut() {
-                        if cv.entry.sticky {
-                            continue;
-                        }
-                        let same_wset = (wset >= 0 && cv.entry.wset_index == wset)
-                            || (cv.entry.output_id == out.id);
-                        if same_wset {
-                            cv.entry.geometry.x += dx;
-                            cv.entry.geometry.y += dy;
-                        }
-                    }
-                } else {
-                    self.dirty = true;
-                }
-                true
-            }
-            "output-layout-changed" => {
+            // Wayfire sends absolute per-view geometry before the workspace
+            // notification. Applying another offset would move views twice.
+            // Refresh once on the next open, even if some views sent no event.
+            "wset-workspace-changed" | "output-layout-changed" => {
                 self.dirty = true;
                 true
             }
@@ -1371,13 +1342,28 @@ mod tests {
         let (_, cur) = cache.query(WorkspaceFilter::Current, true).unwrap();
         assert_eq!(cur.iter().map(|w| w.id).collect::<Vec<_>>(), [20, 10]);
 
-        // Workspace switch from (0,0) -> (1,0) shifts views by -1920px so view 30 enters current ws.
+        // Wayfire reports the destination geometry before the workspace event.
+        let moved = json!([
+            mk_view(10, "foot", "Term", -1820.0, 200, false),
+            mk_view(20, "firefox", "Web", -1820.0, 300, true),
+            mk_view(30, "thunar", "OtherWS", 100.0, 50, false),
+        ]);
+        for view in moved.as_array().unwrap() {
+            assert!(cache.apply_event(&json!({"event":"view-geometry-changed","view":view})));
+        }
+        assert_eq!(
+            cache.query(WorkspaceFilter::Current, true).unwrap().1[0].id,
+            30
+        );
         assert!(cache.apply_event(&json!({
             "event": "wset-workspace-changed",
             "output": 1, "wset": 1, "output-data": output,
             "previous-workspace": {"x": 0, "y": 0},
             "new-workspace": {"x": 1, "y": 0}
         })));
+        assert!(cache.query(WorkspaceFilter::Current, true).is_none());
+        cache =
+            WayfireWindowCache::from_snapshot(&json!({"info": output}), &json!([output]), &moved);
         let (_, cur) = cache.query(WorkspaceFilter::Current, true).unwrap();
         assert_eq!(cur.iter().map(|w| w.id).collect::<Vec<_>>(), [30]);
         let (_, all) = cache.query(WorkspaceFilter::All, true).unwrap();
