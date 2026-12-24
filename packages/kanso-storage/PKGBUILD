@@ -1,7 +1,7 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-storage
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Native Kanso disk usage analyzer with a synchronized tree and treemap'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -9,7 +9,7 @@ license=('MIT')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango' 'polkit')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-storage-src.tar.gz')
-sha256sums=('c4f580375ff226f1c9154320fdf17756d3abc8f0fe965dccca589ff981f6c3d2')
+sha256sums=('36a89e49fa163e64341565fe3bd4b75188a10cc42bfc98a55d6858488763009b')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"

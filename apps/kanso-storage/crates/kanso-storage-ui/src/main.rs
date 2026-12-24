@@ -499,6 +499,8 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
     top.add(&refresh);
     top.add(&stop);
     let mode = segmented(&["Folders", "File types"], 0);
+    // Keep the recessed track at its natural height beside the taller drive picker.
+    mode.widget().set_valign(gtk::Align::Center);
     top.pack_end(mode.widget(), false, false, 0);
     page.add(&top);
     let usage = row();
@@ -855,6 +857,21 @@ fn linked_tree_and_map() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!s.spinner.is_active() && !s.spinner.is_visible());
+    let toolbar = content.children()[0]
+        .clone()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let well = toolbar
+        .children()
+        .into_iter()
+        .find(|w| w.style_context().has_class("ku-segmented"))
+        .unwrap()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let strip = well.children()[0].clone();
+    let (_, top) = strip.translate_coordinates(&well, 0, 0).unwrap();
+    let bottom = well.allocated_height() - strip.allocated_height() - top;
+    assert_eq!(top, bottom, "uneven Storage switch insets");
     assert_eq!(initial.iter_n_children(initial.iter_first().as_ref()), 1);
     assert_eq!(s.data.borrow().path(s.selected.get()), root.join("sub"));
     for mode in [false, true] {
