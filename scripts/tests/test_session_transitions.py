@@ -316,6 +316,11 @@ class TestSilentTtyAndTransitionConfigs(unittest.TestCase):
         self.assertIn("CPUWeight=500", scope_dropin)
         self.assertIn("IOWeight=500", scope_dropin)
         self.assertIn("MemoryLow=256M", scope_dropin)
+        for unit in ("user.slice", "user-.slice"):
+            path = f"systemd/system/{unit}.d/50-kanso-compositor.conf"
+            self.assertIn(f"usr/lib/{path}", desktop_pkg)
+            dropin = (REPO_ROOT / "configs/etc" / path).read_text(encoding="utf-8")
+            self.assertIn("[Slice]\nMemoryLow=256M", dropin)
 
         wf_pkg = WAYFIRE_PKGBUILD.read_text(encoding="utf-8")
         self.assertIn("Exec=/usr/bin/kanso-session", wf_pkg)
@@ -392,8 +397,20 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
         write_exec(self.lib_dir / "kanso-sync-desktop-activation.py", _SESSION_STUB_LOGGER)
         write_exec(self.lib_dir / "kanso-migrate-user-config.py", _SESSION_STUB_LOGGER)
 
+        for tool in ("chrt", "renice"):
+            write_exec(
+                self.stub_bin / tool,
+                '#!/usr/bin/env bash\n'
+                'echo "${0##*/} $*" >> "${STUB_DIR}/calls.log"\n'
+                f'exit "${{STUB_{tool.upper()}_EXIT:-0}}"\n',
+            )
+        self.card = self.tmp / "card0"
+        self.card.touch()
+        (self.tmp / "cmdline").touch()
         text = SESSION_CLI.read_text(encoding="utf-8")
         replacements = {
+            "/proc/cmdline": str(self.tmp / "cmdline"),
+            "/dev/dri/card*": str(self.tmp / "card*"),
             "/etc/environment.d/50-kanso.conf": str(self.tmp / "missing-50-kanso.conf"),
             "/usr/lib/kanso/kanso-sync-desktop-activation.py": str(self.lib_dir / "kanso-sync-desktop-activation.py"),
             "/usr/lib/kanso/kanso-migrate-user-config.py": str(self.lib_dir / "kanso-migrate-user-config.py"),
@@ -521,48 +538,29 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
         )
 
     def test_interactive_session_elevates_wayfire_with_reset_on_fork(self) -> None:
-        chrt_stub = self.stub_bin / "chrt"
-        chrt_stub.write_text(
-            "#!/usr/bin/env bash\n"
-            "printf 'chrt %s\\n' \"$*\" >> \"${STUB_DIR}/calls.log\"\n"
-            "if [[ \"$*\" == *\" true\" ]]; then\n"
-            "    exit 0\n"
-            "fi\n"
-            "while (($# > 0)); do\n"
-            "    case \"$1\" in\n"
-            "        --rr|--other|--reset-on-fork|[0-9]*) shift ;;\n"
-            "        *) break ;;\n"
-            "    esac\n"
-            "done\n"
-            "exec \"$@\"\n",
-            encoding="utf-8",
-        )
-        chrt_stub.chmod(0o755)
-
-        proc = subprocess.run(
-            ["bash", str(self.script)],
-            env=self._env(STUB_WAYFIRE_EXIT="0"),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        calls = self._calls()
-        self.assertIn(
-            "chrt --rr --reset-on-fork 1 systemd-cat -t kanso-session -- " + str(self.stub_bin / "wayfire"),
-            calls,
-        )
+        calls = self._run_scheduled_session()
+        sched = next(c for c in calls if c.startswith("chrt "))
+        self.assertRegex(sched, r"^chrt --other --reset-on-fork --pid 0 [0-9]+$")
+        self.assertIn("renice --priority -10 --pid " + sched.split()[-1], calls)
 
     def test_interactive_session_falls_back_when_chrt_denied(self) -> None:
-        chrt_stub = self.stub_bin / "chrt"
-        chrt_stub.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-        chrt_stub.chmod(0o755)
+        calls = self._run_scheduled_session(STUB_CHRT_EXIT="1")
+        self.assertTrue(any(c.startswith("chrt ") for c in calls))
+        self.assertFalse(any(c.startswith("renice ") for c in calls))
 
+    def test_renice_denial_does_not_block_login(self) -> None:
+        calls = self._run_scheduled_session(STUB_RENICE_EXIT="1")
+        self.assertTrue(any(c.startswith("renice ") for c in calls))
+
+    def test_software_renderer_skips_priority_changes(self) -> None:
+        self.card.unlink()
+        calls = self._run_scheduled_session()
+        self.assertFalse(any(c.startswith(("chrt ", "renice ")) for c in calls))
+
+    def _run_scheduled_session(self, **extra: str) -> list[str]:
         proc = subprocess.run(
             ["bash", str(self.script)],
-            env=self._env(STUB_WAYFIRE_EXIT="0"),
+            env=self._env(STUB_WAYFIRE_EXIT="0", **extra),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -572,6 +570,7 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         calls = self._calls()
         self.assertIn("systemd-cat -t kanso-session -- " + str(self.stub_bin / "wayfire"), calls)
+        return calls
 
 
 if __name__ == "__main__":

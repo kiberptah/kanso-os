@@ -1,0 +1,1 @@
+- Give Wayfire a normal scheduling boost with reset on fork, allow login when priority changes fail, and share 256 MiB of best-effort memory protection across login sessions.

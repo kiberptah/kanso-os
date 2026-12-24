@@ -149,26 +149,19 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user reset-failed >/dev/null 2>&1 || true
 fi
 
-# On hardware-accelerated interactive sessions, run Wayfire at real-time SCHED_RR
-# priority 1 with SCHED_RESET_ON_FORK (falling back to nice -10 + reset-on-fork)
-# so libinput pointer events and DRM cursor plane updates preempt heavy CPU load
-# without letting child applications inherit elevated scheduling priority.
-_wf_sched=()
-if [[ "${_use_sw_render}" -eq 0 ]] && command -v chrt >/dev/null 2>&1; then
-    if chrt --rr --reset-on-fork 1 true 2>/dev/null; then
-        _wf_sched=(chrt --rr --reset-on-fork 1)
-    elif command -v nice >/dev/null 2>&1 && nice -n -10 chrt --other --reset-on-fork 0 true 2>/dev/null; then
-        _wf_sched=(nice -n -10 chrt --other --reset-on-fork 0)
-    fi
-fi
-unset _use_sw_render
-
 _rc=0
-if command -v systemd-cat >/dev/null 2>&1; then
-    "${_wf_sched[@]}" systemd-cat -t kanso-session -- /usr/bin/wayfire "$@" &
-else
-    "${_wf_sched[@]}" /usr/bin/wayfire "$@" >/dev/null 2>&1 &
-fi
+(
+    # Adjust only the process about to exec Wayfire. Never boost it unless
+    # children will drop the boost. Permission failures must not block login.
+    if [[ "${_use_sw_render}" -eq 0 ]] &&
+        chrt --other --reset-on-fork --pid 0 "${BASHPID}" 2>/dev/null; then
+        renice --priority -10 --pid "${BASHPID}" >/dev/null 2>&1 || true
+    fi
+    if command -v systemd-cat >/dev/null 2>&1; then
+        exec systemd-cat -t kanso-session -- /usr/bin/wayfire "$@"
+    fi
+    exec /usr/bin/wayfire "$@" >/dev/null 2>&1
+) &
 _wf_pid=$!
 wait "${_wf_pid}" || _rc=$?
 
