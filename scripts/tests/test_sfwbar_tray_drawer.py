@@ -66,6 +66,7 @@ def tray_items():
       <method name="Activate"><arg type="i"/><arg type="i"/></method>
       <method name="ContextMenu"><arg type="i"/><arg type="i"/></method>
       <method name="SecondaryActivate"><arg type="i"/><arg type="i"/></method>
+      <property name="XAyatanaLabel" type="s" access="read"/>
       <property name="Id" type="s" access="read"/>
       <property name="ItemIsMenu" type="b" access="read"/>
       <property name="IconPixmap" type="a(iiay)" access="read"/>
@@ -85,9 +86,11 @@ def tray_items():
 
     for path, name, rgb in [("/App", "Probe", (0, 32, 255)), ("/Network", "nm-applet", (0, 255, 32)),
                             ("/Second", "Second", (255, 210, 0)), ("/Third", "Third", (130, 130, 130)),
+                            ("/Media", "kanso-media", (255, 210, 0)),
                             ("/Fourth", "Fourth", (112, 112, 112))]:
         pixmap = GLib.Variant("a(iiay)", [(24, 24, bytes((255, *rgb)) * 24**2)])
-        items[path] = {"Id": GLib.Variant("s", name), "ItemIsMenu": GLib.Variant("b", False),
+        items[path] = {"XAyatanaLabel": GLib.Variant("s", "00:01" if name == "kanso-media" else ""),
+                       "Id": GLib.Variant("s", name), "ItemIsMenu": GLib.Variant("b", False),
                        "IconPixmap": pixmap,
                        "Status": GLib.Variant("s", "Active")}
         bus.register_object(path, info, invoke, get_property, None)
@@ -100,11 +103,15 @@ def tray_items():
             bus.call_sync(watcher, "/StatusNotifierWatcher", watcher, "RegisterStatusNotifierItem",
                           GLib.Variant("(s)", (path,)), None, 0, 1000, None)
 
-    def status(value):
-        items["/App"]["Status"] = GLib.Variant("s", value)
-        bus.emit_signal(None, "/App", iface, "NewStatus", GLib.Variant("(s)", (value,)))
+    def status(value, path="/App"):
+        items[path]["Status"] = GLib.Variant("s", value)
+        bus.emit_signal(None, path, iface, "NewStatus", GLib.Variant("(s)", (value,)))
 
-    return register, status, calls
+    def timer(label):
+        items["/Media"]["XAyatanaLabel"] = GLib.Variant("s", label)
+        bus.emit_signal(None, "/Media", iface, "XAyatanaNewLabel", GLib.Variant("(ss)", (label, "")))
+
+    return register, status, calls, timer
 
 
 def center(points):
@@ -152,7 +159,7 @@ def exercise(binary, runtime, display, control, path):
     env = dict(os.environ, WAYLAND_DISPLAY=display, LD_LIBRARY_PATH=str(libdir), GIO_USE_VFS="local",
                PATH=f"{runtime}:{os.environ['PATH']}")
     (runtime / f"wayfire-{display}-.socket").symlink_to(path)
-    register, status, calls = tray_items()
+    register, status, calls, timer = tray_items()
     loop = GLib.MainLoop()
     thread = threading.Thread(target=loop.run)
     thread.start()
@@ -310,7 +317,24 @@ def exercise(binary, runtime, display, control, path):
                     continue
                 wait_for(lambda: capture(rect)["network"], "automatic network icon")
                 time.sleep(0.25)
+                anchor = center(capture(rect)["network"])
+                status("Passive", "/Media")
+                register("/Media")
+                wait_for(lambda: "sni:kanso-media" in order.read_text(), "recorder registered")
+                status("Active", "/Media")
+                wait_for(lambda: capture(rect)["second"], "recording indicator")
+                for label in ("00:01", "11:11", "100:00"):
+                    timer(label)
+                    time.sleep(0.3)
+                    frame = capture(rect)
+                    assert frame["second"] and center(frame["network"]) == anchor, (edge, label)
+                    assert view("sfwbar") == rect
+                status("Passive", "/Media")
+                wait_for(lambda: not capture(rect)["second"], "recorder stopped")
+                time.sleep(0.25)
                 initial = capture(rect)
+                assert center(initial["network"]) == anchor, edge
+                print(f"PASS {edge} stable tray during recording")
                 assert initial["arrow"] and not initial["app"] and not view(), edge
                 check_chevron(initial["arrow"], edge, False)
                 trigger = center(initial["arrow"])

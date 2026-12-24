@@ -1,0 +1,28 @@
+--- a/src/gui/tray.c
++++ b/src/gui/tray.c
+@@ -129,7 +129,10 @@
+       entry.config_index = tray_widget_item_get_config_index(child);
+     }
+
+-    if(saved_idx >= 0)
++    /* Grow into the spacer when capture starts, keeping existing icons anchored. */
++    if(entry.is_sni && tray_icons_fixed(base_key))
++      entry.rank_major = G_MININT;
++    else if(saved_idx >= 0)
+       entry.rank_major = saved_idx * 2;
+     else if(entry.is_sni)
+     {
+--- a/src/gui/trayitem.c
++++ b/src/gui/trayitem.c
+@@ -21,7 +21,10 @@
+   scale_image_set_image(priv->icon, sni_item_icon(priv->sni),
+       priv->sni->string[SNI_PROP_THEME]);
+
+-  if(priv->sni->string[SNI_PROP_LABEL] && *(priv->sni->string[SNI_PROP_LABEL]))
++  /* The recording tooltip already carries elapsed time. Proportional
++   * timer digits must not resize the tray on each tick. */
++  if(g_strcmp0(priv->sni->string[SNI_PROP_ID], "kanso-media") &&
++      priv->sni->string[SNI_PROP_LABEL] && *(priv->sni->string[SNI_PROP_LABEL]))
+   {
+     gtk_label_set_markup(GTK_LABEL(priv->label),
+         priv->sni->string[SNI_PROP_LABEL]);
