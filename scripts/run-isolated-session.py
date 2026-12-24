@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Run a Linux desktop test in a disposable home and private D-Bus session.
 
-Usage: scripts/run-isolated-session.py -- COMMAND [ARG ...]
+Usage: scripts/run-isolated-session.py [--timeout SECONDS] -- COMMAND [ARG ...]
 Extra environment settings belong after --, e.g. -- env GDK_BACKEND=x11 ...
+A default timeout may also be set via KANSO_ISOLATED_SESSION_TIMEOUT (seconds).
 This isolates normal desktop clients. It is not a sandbox for untrusted code.
 """
 
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 from pathlib import Path
 import re
@@ -95,7 +97,10 @@ def reap_descendants() -> None:
             sig = signal.SIGTERM if elapsed < 1 else signal.SIGKILL
             for pid in Path("/proc/thread-self/children").read_text().split():
                 if (pid, sig) not in signalled:
-                    os.kill(int(pid), sig)
+                    try:
+                        os.kill(int(pid), sig)
+                    except ProcessLookupError:
+                        pass
                     signalled.add((pid, sig))
         time.sleep(0.02)
 
@@ -112,11 +117,76 @@ def cleanup(root: Path) -> None:
     shutil.rmtree(root)
 
 
+class _SessionTimeout(BaseException):
+    pass
+
+
 def interrupted(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
-def run(command: list[str]) -> int:
+def timed_out_handler(_signum: int, _frame: object) -> None:
+    raise _SessionTimeout()
+
+
+def parse_timeout(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid timeout {raw!r}: expected positive seconds") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"invalid timeout {raw!r}: expected positive seconds")
+    return value
+
+
+def parse_args(argv: list[str]) -> tuple[float | None, list[str]]:
+    timeout: float | None = None
+    env_timeout = os.environ.get("KANSO_ISOLATED_SESSION_TIMEOUT", "").strip()
+    if env_timeout:
+        timeout = parse_timeout(env_timeout)
+
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--":
+            cmd = argv[idx + 1:]
+            if not cmd:
+                raise ValueError("missing command after --")
+            return timeout, cmd
+        if arg == "--timeout":
+            if idx + 1 >= len(argv):
+                raise ValueError("--timeout requires a value in seconds")
+            timeout = parse_timeout(argv[idx + 1])
+            idx += 2
+        elif arg.startswith("--timeout="):
+            timeout = parse_timeout(arg.split("=", 1)[1])
+            idx += 1
+        else:
+            raise ValueError(f"unexpected argument before --: {arg!r}")
+    raise ValueError("missing -- separator")
+
+
+def _child_preexec(parent_pid: int) -> None:
+    # Start a fresh session and bind child lifetime to the supervisor so even
+    # SIGKILL of run-isolated-session.py tears down dbus-run-session.
+    os.setsid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    # PR_SET_PDEATHSIG = 1
+    libc.prctl(1, signal.SIGTERM, 0, 0, 0)
+    if os.getppid() != parent_pid:
+        os._exit(128 + signal.SIGTERM)
+
+
+def _exec_with_pdeathsig(command: list[str]) -> None:
+    # PR_SET_PDEATHSIG survives execvp() for non-setuid binaries, so if
+    # dbus-run-session dies (e.g. after SIGKILL of run-isolated-session.py),
+    # the test command receives SIGTERM instead of outliving its session.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(1, signal.SIGTERM, 0, 0, 0)
+    os.execvp(command[0], command)
+
+
+def run(command: list[str], timeout: float | None = None) -> int:
     # PR_SET_CHILD_SUBREAPER is Linux-specific, like the mount checks below.
     if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "cannot supervise test descendants")
@@ -124,13 +194,18 @@ def run(command: list[str]) -> int:
     before = session_state(runtime)
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     root = Path(tempfile.mkdtemp(prefix="kanso-test-", dir="/tmp"))
+    parent_pid = os.getpid()
+    timed_out = False
     try:
         for sig in signals:
             signal.signal(sig, interrupted)
+        if timeout is not None:
+            signal.signal(signal.SIGALRM, timed_out_handler)
+            signal.setitimer(signal.ITIMER_REAL, timeout)
         with subprocess.Popen(
-            ["dbus-run-session", "--", *command],
+            ["dbus-run-session", "--", sys.executable, __file__, "--_exec", "--", *command],
             env=private_environment(root),
-            start_new_session=True,
+            preexec_fn=lambda: _child_preexec(parent_pid),
         ) as proc:
             try:
                 # Reap adopted helpers throughout the test. Deferring this
@@ -141,11 +216,28 @@ def run(command: list[str]) -> int:
                     if child.si_pid == proc.pid:
                         break
                     os.waitpid(child.si_pid, 0)
+            except _SessionTimeout:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                proc.kill()
             except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
                 proc.kill()
                 raise
+        if timed_out:
+            print(f"run-isolated-session: timed out after {timeout:g}s", file=sys.stderr)
+            return 124
         return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
     finally:
+        if timeout is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_IGN)
         for sig in signals:
             signal.signal(sig, signal.SIG_IGN)
         try:
@@ -158,11 +250,22 @@ def run(command: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] != ["--"] or len(sys.argv) < 3:
+    if sys.argv[1:3] == ["--_exec", "--"] and len(sys.argv) >= 4:
+        try:
+            _exec_with_pdeathsig(sys.argv[3:])
+        except OSError as exc:
+            print(f"run-isolated-session: {exc}", file=sys.stderr)
+            raise SystemExit(127)
+    if sys.argv[1:] == ["--help"]:
         print(__doc__, file=sys.stderr)
-        raise SystemExit(0 if sys.argv[1:] == ["--help"] else 2)
+        raise SystemExit(0)
     try:
-        raise SystemExit(run(sys.argv[2:]))
+        timeout_sec, cmd = parse_args(sys.argv[1:])
+    except ValueError as exc:
+        print(f"run-isolated-session: {exc}\n\n{__doc__}", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        raise SystemExit(run(cmd, timeout=timeout_sec))
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"run-isolated-session: {exc}", file=sys.stderr)
         raise SystemExit(125)

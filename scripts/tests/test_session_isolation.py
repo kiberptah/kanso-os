@@ -118,6 +118,41 @@ time.sleep(10)
         self.assertFalse(Path(f"/proc/{pid}").exists())
         self.assertFalse(Path(runtime).parent.exists())
 
+    def test_timeout_reaps_detached_helpers_and_returns_124(self) -> None:
+        probe = """
+import os, subprocess, time
+helper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+print(os.environ["XDG_RUNTIME_DIR"], helper.pid, flush=True)
+time.sleep(30)
+"""
+        result = subprocess.run([RUNNER, "--timeout", "0.5", "--", sys.executable, "-c", probe],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn("timed out", result.stderr)
+        runtime, pid = result.stdout.strip().split()
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+        self.assertFalse(Path(runtime).parent.exists())
+
+    def test_sigkill_runner_signals_child_session(self) -> None:
+        probe = """
+import os, time
+print(os.getpid(), os.getppid(), flush=True)
+time.sleep(30)
+"""
+        with subprocess.Popen([RUNNER, "--", sys.executable, "-c", probe], env=self.env,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runner:
+            self.assertTrue(select.select([runner.stdout], [], [], 5)[0])
+            child_pid, dbus_pid = runner.stdout.readline().split()
+            runner.kill()
+            runner.wait(timeout=5)
+        # PR_SET_PDEATHSIG delivers SIGTERM to dbus-run-session, which terminates the child.
+        import time
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and (Path(f"/proc/{dbus_pid}").exists() or Path(f"/proc/{child_pid}").exists()):
+            time.sleep(0.05)
+        self.assertFalse(Path(f"/proc/{dbus_pid}").exists())
+        self.assertFalse(Path(f"/proc/{child_pid}").exists())
+
     def test_reports_lost_caller_socket(self) -> None:
         path = self.parent / "kanso-fixture.sock"
         with socket.socket(socket.AF_UNIX) as sock:

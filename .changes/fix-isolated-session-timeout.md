@@ -1,0 +1,1 @@
+- **scripts:** Add `--timeout` / `KANSO_ISOLATED_SESSION_TIMEOUT` support (exit `124` with full descendant reaping) and `PR_SET_PDEATHSIG` child-session teardown to `scripts/run-isolated-session.py` so wedged desktop tests cannot stall indefinitely or leave orphaned `dbus-run-session` trees behind.
