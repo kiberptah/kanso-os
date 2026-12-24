@@ -1,0 +1,1 @@
+Add a floating top-right blinking red recording widget (`kanso-media-recording`) to Kanso Media that appears while recording with elapsed time and pause/stop controls, hides while the main Super+G overlay is open, and disappears when recording stops.

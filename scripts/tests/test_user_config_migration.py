@@ -156,7 +156,8 @@ class TestUserConfigMigration(unittest.TestCase):
         migrate = _load_migrate_module().migrate_media_overlay
         skel = SKEL_WAYFIRE.read_bytes()
         old = skel.replace(b"  kanso-media-performance \\\n", b"")
-        for name in (b"kanso-media", b"kanso-media-performance", b"kanso-media-backdrop", b"kanso-media-shade"):
+        for name in (b"kanso-media", b"kanso-media-performance", b"kanso-media-backdrop",
+                     b"kanso-media-shade", b"kanso-media-recording"):
             old = old.replace(b' & !(app_id is "' + name + b'")', b"")
             old = old.replace(b' | app_id is "' + name + b'"', b"")
         self.assertNotEqual(old, skel)
@@ -177,6 +178,17 @@ class TestUserConfigMigration(unittest.TestCase):
         stock = SKEL_WAYFIRE.read_bytes()
         old = stock.replace(b' & !(app_id is "kanso-media-shade")', b'')
         old = old.replace(b' | app_id is "kanso-media-shade"', b'')
+        self.assertNotEqual(old, stock)
+        self.assertEqual(migrate(old)[0], stock)
+        self.assertEqual(migrate(stock), (stock, []))
+        custom = b"[animate]\nfade_enabled_for = none\n"
+        self.assertEqual(migrate(custom), (custom, []))
+
+    def test_media_recording_migrates_previous_filters_only_once(self) -> None:
+        migrate = _load_migrate_module().migrate_media_recording
+        stock = SKEL_WAYFIRE.read_bytes()
+        old = stock.replace(b' & !(app_id is "kanso-media-recording")', b'')
+        old = old.replace(b' | app_id is "kanso-media-recording"', b'')
         self.assertNotEqual(old, stock)
         self.assertEqual(migrate(old)[0], stock)
         self.assertEqual(migrate(stock), (stock, []))

@@ -1,6 +1,7 @@
 mod layer_shell;
 mod pages;
 mod performance;
+mod recording;
 mod shortcuts;
 mod sound;
 mod tray;
@@ -104,6 +105,7 @@ struct Media {
     sources: RefCell<Sources>,
     source_label: glib::WeakRef<gtk::Label>,
     tray: tray::Tray,
+    indicator: recording::Indicator,
     performance: gtk::Box,
     sound: gtk::Box,
     main_page: Cell<bool>,
@@ -335,6 +337,7 @@ impl Media {
                         self.cancel_shot();
                         self.hide();
                         self.state.replace(State::default());
+                        self.indicator.update(None, false);
                         self.notice.set_text("");
                         let _ = self.worker.send((
                             self.epoch.get(),
@@ -351,10 +354,13 @@ impl Media {
             }
             Event::Timer(recording, replay) => {
                 self.tray.update(recording, replay);
+                let visible = self.state.borrow().visible;
+                self.indicator.update(recording, visible);
                 self.state.borrow_mut().recording = recording;
             }
             Event::Opening(id) => {
                 if self.epoch.get() == id && self.opening.get() {
+                    self.indicator.update(self.state.borrow().recording, true);
                     if self.body.children().is_empty() {
                         self.prepare();
                     }
@@ -367,6 +373,7 @@ impl Media {
                 }
                 self.tray.update(next.recording, next.replay);
                 let visible = next.visible;
+                self.indicator.update(next.recording, visible);
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );
@@ -524,6 +531,8 @@ fn main() -> Result<()> {
         glib::Propagation::Stop
     });
     let tray = tray::install(|| app(Media::toggle));
+    let indicator =
+        recording::Indicator::new(|| app(|a| a.send(Request::Pause)), || app(Media::record));
     MEDIA.with(|m| {
         let _ = m.set(Media {
             window,
@@ -540,6 +549,7 @@ fn main() -> Result<()> {
             sources: RefCell::default(),
             source_label: glib::WeakRef::new(),
             tray,
+            indicator,
             performance: performance::panel(),
             sound: sound::panel(),
             main_page: Cell::new(true),

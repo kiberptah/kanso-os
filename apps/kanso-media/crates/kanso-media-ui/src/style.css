@@ -68,3 +68,11 @@ window.kanso-extruded-shell.media-tint {
 .media-hud {
     padding: 8px 12px;
 }
+
+/* Floating blinking red recording indicator */
+.kanso-extruded.floating.media-rec-hud {
+    background-color: @kanso_bg_menu;
+    border-color: @kanso_urgent_edge;
+    box-shadow: inset 0 1px @kanso_top_bevel;
+    padding: 6px 8px 6px 12px;
+}

@@ -15,7 +15,9 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   Microphone capture needs separate consent from system mute. Clear replay
   on lock, disable or session end. Never auto-enable capture at login.
 * Record forward, pause, resume and stop. Show capture activity even when
-  the panel is closed. Allow trimming and saving a frame. Keep Print
+  the panel is closed, including a floating top-right blinking red recording
+  widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
+  Allow trimming and saving a frame. Keep Print
   and Ctrl+Print, and offer extra screenshot modes, delay and cursor.
   Put video under Videos/Captures and images under Pictures/Screenshots.
   Keep recent captures available for opening, copying and annotation.

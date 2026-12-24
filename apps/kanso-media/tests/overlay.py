@@ -204,6 +204,45 @@ else:
     assert cli("--check")["desktop"], "lock reset the Include desktop preference"
     print("PASS  Both replay sources, saved desktop choice and lock cleanup")
 
+    # Verify floating red blinking recording widget appears on record and hides on stop.
+    assert not geometry("kanso-media-recording")
+    subprocess.run(["kanso-media", "record"], check=True, timeout=6)
+    rec = wait_for(lambda: geometry("kanso-media-recording"), "recording indicator")
+    assert rec["width"] > 0 and rec["height"] > 0, rec
+
+    def sample_dot_red():
+        ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
+        _, size, _, rgb = ppm.split(b"\n", 3)
+        width, _ = map(int, size.split())
+        # Sample the red dot area on the left side of the floating recording pill.
+        best = 0
+        for dy in range(max(0, int(rec["height"] // 2 - 7)), min(int(rec["height"]), int(rec["height"] // 2 + 8))):
+            for dx in range(8, min(int(rec["width"]), 34)):
+                idx = ((int(rec["y"]) + dy) * width + (int(rec["x"]) + dx)) * 3
+                r, g, b = rgb[idx], rgb[idx + 1], rgb[idx + 2]
+                best = max(best, r - max(g, b))
+        return best
+
+    samples = []
+    for _ in range(4):
+        samples.append(sample_dot_red())
+        time.sleep(0.32)
+    assert max(samples) > 40, ("recording dot not red", samples)
+    assert max(samples) - min(samples) > 20, ("recording dot did not blink", samples)
+
+    # Opening Super+G hides the floating indicator; closing restores it.
+    shortcut("LEFTMETA", "G")
+    wait_for(geometry, "Super+G during recording")
+    wait_for(lambda: not geometry("kanso-media-recording"), "indicator hidden while panel open")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "dismiss during recording")
+    wait_for(lambda: geometry("kanso-media-recording"), "indicator restored after panel close")
+
+    # Stopping via lock hides the indicator cleanly.
+    subprocess.run(["kanso-media", "lock"], check=True, timeout=6)
+    wait_for(lambda: not geometry("kanso-media-recording"), "indicator hidden on stop")
+    print("PASS  Floating red blinking recording widget lifecycle")
+
 
 def main():
     parser = argparse.ArgumentParser()

@@ -1,0 +1,232 @@
+//! Floating blinking red recording indicator on the Wayland overlay layer.
+//! Appears while a manual recording is active and the main Media panel is closed.
+use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
+use gtk::{glib, prelude::*, Orientation};
+use kanso_ui::{self as ui, Action};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+const BLINK_INTERVAL: Duration = Duration::from_millis(550);
+const EDGE_MARGIN: i32 = 16;
+
+struct Inner {
+    window: gtk::Window,
+    dot: gtk::DrawingArea,
+    status: gtk::Label,
+    timer_label: gtk::Label,
+    pause_btn: gtk::Button,
+    pause_icon: gtk::Image,
+    lit: Cell<bool>,
+    paused: Cell<bool>,
+    blink_timer: RefCell<Option<glib::SourceId>>,
+}
+
+pub struct Indicator {
+    inner: Rc<Inner>,
+}
+
+fn format_elapsed(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let mins = (seconds % 3600) / 60;
+    let secs = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+impl Inner {
+    fn stop_blink(&self) {
+        if let Some(id) = self.blink_timer.take() {
+            id.remove();
+        }
+    }
+
+    fn start_blink(self: &Rc<Self>) {
+        if self.blink_timer.borrow().is_some() {
+            return;
+        }
+        self.lit.set(true);
+        self.dot.queue_draw();
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(BLINK_INTERVAL, move || {
+            let Some(inner) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !inner.window.is_visible() || inner.paused.get() {
+                inner.blink_timer.take();
+                return glib::ControlFlow::Break;
+            }
+            inner.lit.set(!inner.lit.get());
+            inner.dot.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        self.blink_timer.replace(Some(id));
+    }
+
+    fn update(self: &Rc<Self>, recording: Option<(u64, bool)>, panel_visible: bool) {
+        let Some((secs, paused)) = recording.filter(|_| !panel_visible) else {
+            self.stop_blink();
+            if self.window.is_visible() {
+                self.window.hide();
+            }
+            return;
+        };
+
+        self.paused.set(paused);
+        self.status.set_text(if paused { "PAUSED" } else { "REC" });
+        self.timer_label.set_text(&format_elapsed(secs));
+
+        let (icon_name, hint) = if paused {
+            ("media-playback-start-symbolic", "Resume recording")
+        } else {
+            ("media-playback-pause-symbolic", "Pause recording")
+        };
+        self.pause_icon
+            .set_from_icon_name(Some(icon_name), gtk::IconSize::Button);
+        self.pause_btn.set_tooltip_text(Some(hint));
+        if let Some(accessible) = self.pause_btn.accessible() {
+            accessible.set_name(hint);
+        }
+
+        if layer_shell::is_supported() && !self.window.is_visible() {
+            self.window.show_all();
+        }
+
+        if paused {
+            self.stop_blink();
+            self.lit.set(false);
+            self.dot.queue_draw();
+        } else {
+            self.start_blink();
+        }
+    }
+}
+
+impl Indicator {
+    pub fn new(on_pause: impl Fn() + 'static, on_stop: impl Fn() + 'static) -> Self {
+        let window = ui::styled(
+            gtk::Window::new(gtk::WindowType::Toplevel),
+            "kanso-extruded-shell",
+        );
+        window.set_title("Kanso Media Recording");
+        window.set_decorated(false);
+        window.set_resizable(false);
+        window.set_skip_taskbar_hint(true);
+        window.set_skip_pager_hint(true);
+        window.set_accept_focus(false);
+        if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
+            window.set_visual(Some(&visual));
+        }
+        if layer_shell::is_supported() {
+            layer_shell::init_for_window(&window);
+            layer_shell::set_namespace(&window, "kanso-media-recording");
+            layer_shell::set_layer(&window, Layer::Overlay);
+            layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
+            layer_shell::set_exclusive_zone(&window, 0);
+            layer_shell::set_anchor(&window, Edge::Top, true);
+            layer_shell::set_anchor(&window, Edge::Right, true);
+            layer_shell::set_margin(&window, Edge::Top, EDGE_MARGIN);
+            layer_shell::set_margin(&window, Edge::Right, EDGE_MARGIN);
+        }
+
+        let dot = gtk::DrawingArea::new();
+        dot.set_size_request(14, 14);
+        dot.set_valign(gtk::Align::Center);
+
+        let status = ui::label("REC", "kanso-caption media-urgent-text");
+        status.set_width_chars(6);
+        status.set_xalign(0.0);
+
+        let timer_label = ui::label("00:00", "kanso-caption kanso-monospace media-urgent-text");
+        timer_label.set_width_chars(5);
+        timer_label.set_xalign(0.0);
+
+        let (pause_btn, pause_icon) =
+            ui::icon_button_with_image("media-playback-pause-symbolic", "Pause recording");
+        pause_btn.style_context().add_class("ku-compact");
+        pause_btn.connect_clicked(move |_| on_pause());
+
+        let stop_btn = ui::icon_button("media-playback-stop-symbolic", "Stop recording");
+        ui::set_action(&stop_btn, Action::Destructive);
+        stop_btn.style_context().add_class("ku-compact");
+        stop_btn.connect_clicked(move |_| on_stop());
+
+        let row = gtk::Box::new(Orientation::Horizontal, 8);
+        row.set_valign(gtk::Align::Center);
+        row.add(&dot);
+        row.add(&status);
+        row.add(&timer_label);
+        row.add(&pause_btn);
+        row.add(&stop_btn);
+
+        let frame = ui::styled(ui::column(0), "kanso-extruded floating media-rec-hud");
+        frame.add(&row);
+        window.add(&frame);
+
+        let inner = Rc::new(Inner {
+            window,
+            dot,
+            status,
+            timer_label,
+            pause_btn,
+            pause_icon,
+            lit: Cell::new(true),
+            paused: Cell::new(false),
+            blink_timer: RefCell::new(None),
+        });
+
+        let weak = Rc::downgrade(&inner);
+        inner.dot.connect_draw(move |widget, cr| {
+            let Some(state) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let alloc = widget.allocation();
+            let cx = f64::from(alloc.width()) / 2.0;
+            let cy = f64::from(alloc.height()) / 2.0;
+            let style = widget.style_context();
+            let red = style
+                .lookup_color("kanso_urgent")
+                .unwrap_or_else(|| gtk::gdk::RGBA::new(0.95, 0.25, 0.25, 1.0));
+            let (core_alpha, glow_alpha) = if state.paused.get() {
+                (0.45, 0.0)
+            } else if state.lit.get() {
+                (1.0, 0.28)
+            } else {
+                (0.18, 0.0)
+            };
+            if glow_alpha > 0.0 {
+                cr.arc(cx, cy, 6.5, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(red.red(), red.green(), red.blue(), glow_alpha);
+                let _ = cr.fill();
+            }
+            cr.arc(cx, cy, 4.2, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(red.red(), red.green(), red.blue(), core_alpha);
+            let _ = cr.fill();
+            glib::Propagation::Proceed
+        });
+
+        Self { inner }
+    }
+
+    pub fn update(&self, recording: Option<(u64, bool)>, panel_visible: bool) {
+        self.inner.update(recording, panel_visible);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_formats_minutes_and_hours() {
+        assert_eq!(format_elapsed(0), "00:00");
+        assert_eq!(format_elapsed(9), "00:09");
+        assert_eq!(format_elapsed(65), "01:05");
+        assert_eq!(format_elapsed(3661), "1:01:01");
+    }
+}

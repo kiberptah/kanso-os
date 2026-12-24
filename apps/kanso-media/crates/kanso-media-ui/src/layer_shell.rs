@@ -40,6 +40,7 @@ extern "C" {
     fn gtk_layer_set_namespace(window: *mut gtk::ffi::GtkWindow, name_space: *const c_char);
     fn gtk_layer_set_layer(window: *mut gtk::ffi::GtkWindow, layer: Layer);
     fn gtk_layer_set_anchor(window: *mut gtk::ffi::GtkWindow, edge: Edge, anchor: c_int);
+    fn gtk_layer_set_margin(window: *mut gtk::ffi::GtkWindow, edge: Edge, margin_size: c_int);
     fn gtk_layer_set_exclusive_zone(window: *mut gtk::ffi::GtkWindow, exclusive_zone: c_int);
     fn gtk_layer_set_keyboard_mode(window: *mut gtk::ffi::GtkWindow, mode: KeyboardMode);
 }
@@ -76,6 +77,13 @@ pub fn set_anchor(window: &Window, edge: Edge, anchored: bool) {
     let ptr: *mut gtk::ffi::GtkWindow = window.to_glib_none().0;
     unsafe {
         gtk_layer_set_anchor(ptr, edge, i32::from(anchored));
+    }
+}
+
+pub fn set_margin(window: &Window, edge: Edge, margin: i32) {
+    let ptr: *mut gtk::ffi::GtkWindow = window.to_glib_none().0;
+    unsafe {
+        gtk_layer_set_margin(ptr, edge, margin);
     }
 }
 
