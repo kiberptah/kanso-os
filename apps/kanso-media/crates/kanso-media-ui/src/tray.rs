@@ -5,10 +5,14 @@ use gtk::{
     glib::{self, variant::ToVariant, Variant},
 };
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
+
+const BLINK_INTERVAL: Duration = Duration::from_millis(550);
+const ICON_SIZE: i32 = 32;
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const PATH: &str = "/StatusNotifierItem";
@@ -24,6 +28,7 @@ const XML: &str = r#"<node><interface name="org.kde.StatusNotifierItem">
   <property name="Title" type="s" access="read"/>
   <property name="Status" type="s" access="read"/>
   <property name="IconName" type="s" access="read"/>
+  <property name="IconPixmap" type="a(iiay)" access="read"/>
   <property name="ItemIsMenu" type="b" access="read"/>
   <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
   <property name="XAyatanaLabel" type="s" access="read"/>
@@ -33,13 +38,56 @@ const XML: &str = r#"<node><interface name="org.kde.StatusNotifierItem">
   <signal name="XAyatanaNewLabel"><arg type="s"/><arg type="s"/></signal>
 </interface></node>"#;
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Activity {
     recording: Option<(u64, bool)>,
     replay: bool,
+    lit: bool,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            recording: None,
+            replay: false,
+            lit: true,
+        }
+    }
+}
+
+/// Network-order straight ARGB32 circle for SNI `IconPixmap` (32x32).
+fn red_dot_argb(lit: bool) -> &'static Vec<u8> {
+    static LIT: OnceLock<Vec<u8>> = OnceLock::new();
+    static DIM: OnceLock<Vec<u8>> = OnceLock::new();
+    let slot = if lit { &LIT } else { &DIM };
+    slot.get_or_init(|| {
+        let size = ICON_SIZE as usize;
+        let center = (size as f64 - 1.0) / 2.0;
+        let core_r = 8.5;
+        let halo_r = 12.5;
+        let (r, g, b): (u8, u8, u8) = (0xef, 0x44, 0x44);
+        let core_max_a = if lit { 255.0 } else { 64.0 };
+        let halo_max_a = if lit { 76.0 } else { 0.0 };
+        let mut bytes = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            for x in 0..size {
+                let d = ((x as f64 - center).powi(2) + (y as f64 - center).powi(2)).sqrt();
+                let core_cov = (core_r + 0.5 - d).clamp(0.0, 1.0);
+                let halo_cov = (halo_r + 0.5 - d).clamp(0.0, 1.0);
+                let alpha = (core_cov * core_max_a).max(halo_cov * halo_max_a);
+                let a = alpha.round().clamp(0.0, 255.0) as u8;
+                bytes.extend_from_slice(&[a, r, g, b]);
+            }
+        }
+        bytes
+    })
 }
 
 impl Activity {
+    fn is_actively_recording(self) -> bool {
+        matches!(self.recording, Some((_, false)))
+    }
+
     fn status(self) -> &'static str {
         if self.recording.is_some() || self.replay {
             "Active"
@@ -51,8 +99,25 @@ impl Activity {
     fn icon(self) -> &'static str {
         match self.recording {
             Some((_, true)) => "media-playback-pause-symbolic",
+            // Empty IconName lets sfwbar render the red blinking IconPixmap.
+            Some((_, false)) => "",
+            None => "media-playlist-repeat-symbolic",
+        }
+    }
+
+    fn tooltip_icon(self) -> &'static str {
+        match self.recording {
+            Some((_, true)) => "media-playback-pause-symbolic",
             Some((_, false)) => "media-record-symbolic",
             None => "media-playlist-repeat-symbolic",
+        }
+    }
+
+    fn icon_pixmap(self) -> Vec<(i32, i32, Vec<u8>)> {
+        if self.is_actively_recording() {
+            vec![(ICON_SIZE, ICON_SIZE, red_dot_argb(self.lit).clone())]
+        } else {
+            Vec::new()
         }
     }
 
@@ -83,10 +148,17 @@ impl Activity {
             "ItemIsMenu" => false.to_variant(),
             "Status" => self.status().to_variant(),
             "IconName" => self.icon().to_variant(),
+            "IconPixmap" => self.icon_pixmap().to_variant(),
             "XAyatanaLabel" => self.label().to_variant(),
             "ToolTip" => {
                 let pixmaps = Vec::<(i32, i32, Vec<u8>)>::new();
-                (self.icon(), pixmaps, "Kanso Media", self.description()).to_variant()
+                (
+                    self.tooltip_icon(),
+                    pixmaps,
+                    "Kanso Media",
+                    self.description(),
+                )
+                    .to_variant()
             }
             _ => "".to_variant(),
         }
@@ -109,12 +181,77 @@ impl Drop for Export {
 pub struct Tray {
     activity: Arc<Mutex<Activity>>,
     export: Rc<OnceCell<Export>>,
+    blink_timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl Tray {
+    fn stop_blink(&self) {
+        if let Some(id) = self.blink_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    fn start_blink(&self) {
+        if self.blink_timer.borrow().is_some() {
+            return;
+        }
+        let activity = self.activity.clone();
+        let export = Rc::downgrade(&self.export);
+        let timer = Rc::downgrade(&self.blink_timer);
+        let id = glib::timeout_add_local(BLINK_INTERVAL, move || {
+            let Some(export_cell) = export.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let active = {
+                let mut guard = activity.lock().unwrap();
+                if !guard.is_actively_recording() {
+                    false
+                } else {
+                    guard.lit = !guard.lit;
+                    true
+                }
+            };
+            if !active {
+                if let Some(slot) = timer.upgrade() {
+                    slot.borrow_mut().take();
+                }
+                return glib::ControlFlow::Break;
+            }
+            if let Some(exported) = export_cell.get() {
+                let _ = exported.bus.emit_signal(None, PATH, ITEM, "NewIcon", None);
+            }
+            glib::ControlFlow::Continue
+        });
+        self.blink_timer.borrow_mut().replace(id);
+    }
+
     pub fn update(&self, recording: Option<(u64, bool)>, replay: bool) {
-        let next = Activity { recording, replay };
-        let old = std::mem::replace(&mut *self.activity.lock().unwrap(), next);
+        let actively_recording = matches!(recording, Some((_, false)));
+        let (old, next) = {
+            let mut guard = self.activity.lock().unwrap();
+            let old = *guard;
+            let lit = if actively_recording {
+                if old.is_actively_recording() {
+                    old.lit
+                } else {
+                    true
+                }
+            } else {
+                true
+            };
+            let next = Activity {
+                recording,
+                replay,
+                lit,
+            };
+            *guard = next;
+            (old, next)
+        };
+        if actively_recording {
+            self.start_blink();
+        } else {
+            self.stop_blink();
+        }
         let Some(export) = self.export.get() else {
             return;
         };
@@ -127,7 +264,10 @@ impl Tray {
         if old.status() != next.status() {
             emit("NewStatus", Some(&(next.status(),).to_variant()));
         }
-        if old.icon() != next.icon() {
+        if old.icon() != next.icon()
+            || old.is_actively_recording() != next.is_actively_recording()
+            || (next.is_actively_recording() && old.lit != next.lit)
+        {
             emit("NewIcon", None);
         }
         if old.label() != next.label() {
@@ -197,6 +337,7 @@ pub fn install(on_open: impl Fn() + 'static) -> Tray {
     let tray = Tray {
         activity: Arc::default(),
         export: Rc::default(),
+        blink_timer: Rc::default(),
     };
     let slot = Rc::downgrade(&tray.export);
     let state = tray.activity.clone();
@@ -234,9 +375,15 @@ mod tests {
         assert_eq!(state.status(), "Active");
         assert_eq!(state.label(), "");
         state.recording = Some((65, false));
+        assert_eq!(state.icon(), "");
+        assert_eq!(state.icon_pixmap().len(), 1);
+        assert_eq!(state.property("IconPixmap").type_().as_str(), "a(iiay)");
+        assert_ne!(red_dot_argb(true), red_dot_argb(false));
         assert_eq!(state.description(), "Recording 01:05 · Instant replay on");
         state.replay = false;
         state.recording = Some((65, true));
+        assert_eq!(state.icon(), "media-playback-pause-symbolic");
+        assert!(state.icon_pixmap().is_empty());
         assert_eq!(state.status(), "Active");
         assert_eq!(state.description(), "Paused 01:05");
         assert_eq!(state.property("ToolTip").type_().as_str(), "(sa(iiay)ss)");
