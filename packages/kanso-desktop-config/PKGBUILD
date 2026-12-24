@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=264
+pkgrel=266
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -193,6 +193,10 @@ EOF
     "${pkgdir}/etc/profile.d/50-kanso-session.sh"
   install -Dm644 "${src}/etc/profile.d/z90-kanso-activation.sh" \
     "${pkgdir}/etc/profile.d/z90-kanso-activation.sh"
+
+  install -Dm755 "${src}/lib/kanso-greeter-input.py" -t "${pkgdir}/usr/lib/kanso"
+  install -Dm644 "${src}/etc/systemd/system/kanso-greeter-input"{.socket,@.service} -t "${pkgdir}/usr/lib/systemd/system"
+  install -Dm644 "${src}/etc/systemd/user/kanso-greeter-input"{.path,.service} -t "${pkgdir}/usr/lib/systemd/user"
 
   # 6. oo7 Secret Service PAM helper, locale helper, portal override unit, daemon/greetd drop-ins, and systemd user preset
   install -Dm755 "${src}/lib/sync-oo7-pam.py" \

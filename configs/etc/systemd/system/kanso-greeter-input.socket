@@ -1,0 +1,9 @@
+[Unit]
+Description=Receive Kanso pointer preferences for the login screen
+
+[Socket]
+ListenStream=/run/kanso-greeter-input.sock
+Accept=yes
+SocketMode=0666
+MaxConnections=8
+MaxConnectionsPerSource=2

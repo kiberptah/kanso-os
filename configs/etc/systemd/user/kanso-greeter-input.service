@@ -1,0 +1,11 @@
+[Unit]
+Description=Publish Wayfire pointer preferences to the login screen
+PartOf=graphical-session.target
+ConditionUser=!@system
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 0.25
+ExecStart=/usr/lib/kanso/kanso-greeter-input.py publish
+TimeoutStartSec=6

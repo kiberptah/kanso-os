@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch Wayfire pointer preferences for the login screen
+PartOf=graphical-session.target
+Wants=kanso-greeter-input.service
+ConditionUser=!@system
+
+[Path]
+PathChanged=%E/wayfire.ini

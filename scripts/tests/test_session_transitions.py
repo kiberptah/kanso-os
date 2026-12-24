@@ -414,6 +414,7 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
             "/etc/environment.d/50-kanso.conf": str(self.tmp / "missing-50-kanso.conf"),
             "/usr/lib/kanso/kanso-sync-desktop-activation.py": str(self.lib_dir / "kanso-sync-desktop-activation.py"),
             "/usr/lib/kanso/kanso-migrate-user-config.py": str(self.lib_dir / "kanso-migrate-user-config.py"),
+            "/usr/lib/kanso/kanso-greeter-input.py": str(self.lib_dir / "kanso-greeter-input.py"),
             "/usr/bin/wayfire": str(self.stub_bin / "wayfire"),
         }
         for old, new in replacements.items():
@@ -536,6 +537,20 @@ class TestKansoSessionSupervisorBehavior(unittest.TestCase):
             (self.stub_dir / "wayfire.args").read_text(encoding="utf-8").strip(),
             "-c /etc/greetd/kanso-wayfire-greeter.ini",
         )
+
+    def test_greeter_session_uses_rendered_config(self) -> None:
+        config = self.tmp / "runtime greeter.ini"
+        config.touch()
+        helper = self.lib_dir / "kanso-greeter-input.py"
+        helper.write_text(f'#!/bin/sh\n[ "$1" = render ] && echo "{config}"\n')
+        helper.chmod(0o755)
+        proc = subprocess.run(
+            ["bash", str(self.script), "-c", "/etc/greetd/kanso-wayfire-greeter.ini"],
+            env=self._env(STUB_WAYFIRE_EXIT="0"),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertEqual((self.stub_dir / "wayfire.args").read_text().strip(), f"-c {config}")
 
     def test_interactive_session_elevates_wayfire_with_reset_on_fork(self) -> None:
         calls = self._run_scheduled_session()

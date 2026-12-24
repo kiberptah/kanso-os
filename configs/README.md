@@ -10,3 +10,15 @@ Human-editable source files packaged into `kanso-desktop-config`:
 * `lib/` — Internal helpers installed under `/usr/lib/kanso/`: `kanso-apply-wallpaper`, `kanso-automount`, `kanso-locale-helper`, `kanso-migrate-user-config.py`, `kanso-storage-helper`, `kanso-sync-desktop-activation.py`, and `sync-oo7-pam.py`.
 * `templates/` — Default Thunar "Create Document" templates installed under `/usr/share/kanso/templates/` and seeded once per user into `XDG_TEMPLATES_DIR` (`~/Templates`).
 * `wallpapers/` — Default Dark and Light wallpapers.
+
+### Login screen pointer preferences
+
+At session start and after Wayfire configuration saves, the user service
+sends mouse speed, acceleration profile, handedness, mouse and touchpad
+natural scrolling, touchpad speed and tap-to-click over a local socket.
+The greeter checks the sender UID against the active seat0 greetd user and
+stores only normalized values in `/var/lib/kanso-greeter-input/input.ini`.
+These preferences are shared across accounts until the next active session
+publishes its own values. The greeter merges them into a private runtime
+copy, preserving the packaged configuration and system keyboard layout.
+Missing state or a failed merge leaves the original greeter usable.

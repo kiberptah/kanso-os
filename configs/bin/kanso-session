@@ -100,6 +100,11 @@ fi
 # Route Wayfire and autostarted session stdout/stderr to journald instead of the VT
 # so wlroots/Wayfire/regreet logs never flash on tty1 during login or logout.
 if [[ "${_is_greeter}" -eq 1 ]]; then
+    if [[ $# -eq 2 && "$1" == -c && "$2" == /etc/greetd/kanso-wayfire-greeter.ini ]]; then
+        if _config=$(/usr/lib/kanso/kanso-greeter-input.py render) && [[ -r "$_config" ]]; then
+            set -- -c "$_config"
+        fi
+    fi
     if command -v systemd-cat >/dev/null 2>&1; then
         exec systemd-cat -t kanso-session -- /usr/bin/wayfire "$@"
     fi

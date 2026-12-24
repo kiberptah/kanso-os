@@ -1,0 +1,16 @@
+[Unit]
+Description=Save local pointer preferences for the Kanso greeter
+
+[Service]
+User=greeter
+StandardInput=socket
+StandardOutput=journal
+ExecStart=/usr/lib/kanso/kanso-greeter-input.py receive
+StateDirectory=kanso-greeter-input
+StateDirectoryMode=0700
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+RuntimeMaxSec=8

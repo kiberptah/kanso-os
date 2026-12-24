@@ -6,6 +6,7 @@ Wants=graphical-session-pre.target
 After=graphical-session.target
 ConditionUser=!@system
 Wants=xdg-user-dirs.service
+Wants=kanso-greeter-input.path
 Wants=kanso-polkit.service
 Wants=kanso-automount.service
 Wants=kanso-wallpaper.service
