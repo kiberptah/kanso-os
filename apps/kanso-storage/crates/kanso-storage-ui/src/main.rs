@@ -450,10 +450,12 @@ impl Explorer {
                 .kind
                 .map(|k| INKS[k])
                 .unwrap_or((0.42, 0.44, 0.48));
-            let alpha = if ancestor.is_some() { 0.94 } else { 0.36 };
+            // Dim unrelated blocks by changing brightness, keeping every fill opaque.
+            let brightness = if ancestor.is_some() { 1.0 } else { 0.46 };
             let fill = gtk::cairo::LinearGradient::new(r.x, r.y, r.x + r.w, r.y + r.h);
-            fill.add_color_stop_rgba(0., red, green, blue, alpha);
-            fill.add_color_stop_rgba(1., red, green, blue, alpha * 0.58);
+            for (offset, shade) in [(0., brightness), (1., brightness * 0.76)] {
+                fill.add_color_stop_rgb(offset, red * shade, green * shade, blue * shade);
+            }
             let _ = cr.set_source(&fill);
             cr.rectangle(
                 r.x + 0.5,
@@ -880,7 +882,19 @@ fn linked_tree_and_map() {
         tree.collapse_all();
         let tiles = s.tiles.borrow().clone();
         assert_eq!(tiles.len(), 2);
+        s.select(tiles[0].0);
+        let mut surface = gtk::cairo::ImageSurface::create(
+            gtk::cairo::Format::ARgb32,
+            s.map.allocated_width(),
+            s.map.allocated_height(),
+        )
+        .unwrap();
+        s.draw(&gtk::cairo::Context::new(&surface).unwrap());
+        let stride = surface.stride() as usize;
+        let pixels = surface.data().unwrap();
         for (id, r) in tiles {
+            let pixel = (r.y + r.h / 2.) as usize * stride + (r.x + r.w / 2.) as usize * 4;
+            assert_eq!(pixels[pixel + 3], 255, "transparent treemap block");
             assert_eq!(s.hit(r.x + r.w * 0.5, r.y + r.h * 0.5), Some(id));
             s.select(id);
             assert_eq!(s.selected.get(), id);
