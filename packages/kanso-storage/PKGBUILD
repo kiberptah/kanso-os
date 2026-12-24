@@ -1,0 +1,40 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+pkgname=kanso-storage
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native Kanso disk usage analyzer with a synchronized tree and treemap'
+arch=('x86_64')
+url='https://github.com/kiberptah/kanso-os'
+license=('MIT')
+depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'kanso-desktop-config' 'libgcc' 'pango' 'polkit')
+makedepends=('cargo' 'pkgconf')
+source=('kanso-storage-src.tar.gz')
+sha256sums=('1f4f0d4882a342cc765386d46b5bc3759b135e2c81984fd92d28daf8f74583a1')
+
+prepare() {
+  cd "$srcdir/apps/$pkgname"
+  find crates ../kanso-ui/src ../kanso-drives/src ../../configs -type f -exec touch {} +
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/apps/$pkgname"
+  CARGO_TARGET_DIR=target cargo build --release --workspace --frozen
+}
+
+check() {
+  cd "$srcdir/apps/$pkgname"
+  CARGO_TARGET_DIR=target cargo test --workspace --frozen
+  env -u DISPLAY -u WAYLAND_DISPLAY target/release/kanso-storage --check
+  env -u DISPLAY -u WAYLAND_DISPLAY target/release/kanso-storage --summary crates
+}
+
+package() {
+  cd "$srcdir/apps/$pkgname"
+  install -Dm755 target/release/kanso-storage "$pkgdir/usr/bin/kanso-storage"
+  install -Dm755 target/release/kanso-storage-scan "$pkgdir/usr/lib/kanso/kanso-storage-scan"
+  install -Dm644 kanso-storage.desktop "$pkgdir/usr/share/applications/kanso-storage.desktop"
+  install -Dm644 kanso-storage.desktop "$pkgdir/usr/share/Thunar/sendto/kanso-storage.desktop"
+  echo 'MimeType=inode/directory;' >> "$pkgdir/usr/share/Thunar/sendto/kanso-storage.desktop"
+  install -Dm644 SPEC.md "$pkgdir/usr/share/doc/$pkgname/SPEC.md"
+}

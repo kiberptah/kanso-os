@@ -208,3 +208,10 @@ allow = [
     "paint.css literal .paint-color-tools .paint-objects image",
     "widgets.rs control SpinButton.field",
 ]
+
+[kanso-storage]
+reason = "The native GTK tree and draggable divider need a keyboard focus cue across the selected row and resize handle."
+allow = [
+    "storage.css override paned.storage-split.ku-key-target:focus > separator",
+    "storage.css override treeview.storage-tree.ku-key-target:focus",
+]

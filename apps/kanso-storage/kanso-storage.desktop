@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kanso Storage
+GenericName=Disk Usage Analyzer
+Comment=Find large files and folders on mounted drives
+Exec=kanso-storage %f
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Filesystem;
+Keywords=disk;space;storage;folders;usage;treemap;drives;
+StartupNotify=true
+StartupWMClass=kanso-storage

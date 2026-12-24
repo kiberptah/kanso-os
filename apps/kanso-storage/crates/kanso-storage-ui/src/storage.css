@@ -1,0 +1,18 @@
+paned.storage-split { outline: none; }
+paned.storage-split > separator {
+    min-width: 13px;
+    border: 0;
+    background: linear-gradient(@kanso_border_hi, @kanso_border_hi) center / 3px 36px no-repeat,
+        linear-gradient(@kanso_border, @kanso_border) center / 1px 100% no-repeat;
+}
+paned.storage-split > separator:hover, paned.storage-split > separator:active,
+paned.storage-split.ku-key-target:focus > separator,
+window.keyboard-focus paned.storage-split:focus > separator {
+    background: linear-gradient(@kanso_accent, @kanso_accent) center / 3px 36px no-repeat,
+        radial-gradient(ellipse closest-side, @kanso_accent_hover, transparent) center / 13px 70px no-repeat,
+        linear-gradient(@kanso_accent_edge, @kanso_accent_edge) center / 1px 100% no-repeat;
+}
+treeview.storage-tree { color: @kanso_fg; background: transparent; }
+treeview.storage-tree:selected { color: @kanso_fg; background: @kanso_active; }
+window.keyboard-focus treeview.storage-tree:focus,
+treeview.storage-tree.ku-key-target:focus { outline: 2px solid @kanso_focus_ring; outline-offset: -2px; }

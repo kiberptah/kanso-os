@@ -1,0 +1,10 @@
+[package]
+name="kanso-storage-core"
+version.workspace=true
+edition.workspace=true
+license.workspace=true
+[dependencies]
+kanso-drives={path="../../../kanso-drives"}
+rustix={version="1",features=["fs"]}
+[dev-dependencies]
+tempfile="3"

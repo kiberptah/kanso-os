@@ -27,6 +27,7 @@ struct StorageUiRefs {
     drives: Rc<RefCell<Vec<StorageDrive>>>,
     footer: UndoFooter,
     service_badge: Label,
+    usage_box: GtkBox,
     remount_banner: GtkBox,
     remount_btn: Button,
     remount_msg: Label,
@@ -38,6 +39,7 @@ struct StorageUiRefs {
 }
 
 struct ProbeResult {
+    usage: std::io::Result<Vec<kanso_drives::Volume>>,
     drives: Result<Vec<StorageDrive>, String>,
     service_active: bool,
 }
@@ -106,6 +108,45 @@ fn policy_sync_targets(drives: &[StorageDrive]) -> (bool, bool) {
     (has_mounted, has_pinned)
 }
 
+fn refresh_usage(refs: &StorageUiRefs, result: std::io::Result<Vec<kanso_drives::Volume>>) {
+    for child in refs.usage_box.children() {
+        refs.usage_box.remove(&child);
+    }
+    let volumes = result.unwrap_or_default();
+    if volumes.is_empty() {
+        refs.usage_box.add(&kanso_ui::supporting(
+            "Drive usage unavailable. Refresh drives to try again.",
+        ));
+    }
+    for drive in volumes {
+        let summary = format!(
+            "{} used of {} · {} available",
+            format_bytes_human(drive.used),
+            format_bytes_human(drive.capacity),
+            format_bytes_human(drive.available)
+        );
+        let (row, controls) = make_setting_row(&drive.name(), &summary);
+        let analyze = kanso_ui::button("Analyze", kanso_ui::Action::Secondary);
+        let footer = refs.footer.clone();
+        analyze.connect_clicked(move |_| {
+            use gtk::gio;
+            let Some(app) = gio::DesktopAppInfo::new("kanso-storage.desktop") else {
+                footer.set_status_warn("Install Kanso Storage to analyze this drive.");
+                return;
+            };
+            if let Err(err) = app.launch(
+                &[gio::File::for_path(&drive.path)],
+                None::<&gio::AppLaunchContext>,
+            ) {
+                footer.set_status_warn(&format!("Cannot open Kanso Storage: {err}"));
+            }
+        });
+        controls.add(&analyze);
+        refs.usage_box.add(&row);
+    }
+    refs.usage_box.show_all();
+}
+
 fn refresh_drives_async(refs: Rc<StorageUiRefs>) {
     if refs.busy.get() {
         return;
@@ -115,6 +156,7 @@ fn refresh_drives_async(refs: Rc<StorageUiRefs>) {
     let paths = refs.paths.clone();
     spawn_async(
         move || ProbeResult {
+            usage: kanso_drives::volumes(),
             drives: discover_drives(&paths),
             service_active: query_automount_service_active(),
         },
@@ -122,6 +164,7 @@ fn refresh_drives_async(refs: Rc<StorageUiRefs>) {
             refs.busy.set(false);
             refs.refresh_btn.set_sensitive(true);
 
+            refresh_usage(&refs, res.usage);
             let ctx = refs.service_badge.style_context();
             ctx.remove_class("kanso-badge-accent");
             ctx.remove_class("kanso-badge-neutral");
@@ -636,6 +679,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     let (container, scrolled, body, footer) = make_page_scaffold_with_undo(
         "Storage & Drives",
         &[
+            ("Disk usage", "storage#usage"),
             ("External drives", "storage#behavior"),
             ("Connected and pinned drives", "storage#drives"),
         ],
@@ -662,6 +706,11 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
     };
 
     // ── External Drive Behavior ─────────────────────────────────────
+    let usage_card = make_section("Disk usage", None);
+    let usage_box = GtkBox::new(Orientation::Vertical, 8);
+    usage_box.add(&kanso_ui::supporting("Checking drive space…"));
+    usage_card.add(&usage_box);
+    body.add(&usage_card);
     let behavior_card = make_section(
         "External drives",
         Some("Internal and encrypted drives are excluded from automatic mounting."),
@@ -783,6 +832,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         state: state.clone(),
         drives: drives_state,
         footer: footer.clone(),
+        usage_box,
         service_badge,
         remount_banner: remount_banner.clone(),
         remount_btn: remount_btn.clone(),
@@ -1069,6 +1119,7 @@ pub fn build_storage_page(paths: KansoPaths) -> BuiltPage {
         reload: Some(do_reload),
         anchors: Default::default(),
     }
+    .with_anchor("usage", &usage_card)
     .with_anchor("behavior", &behavior_card)
     .with_anchor("drives", &drives_card)
 }

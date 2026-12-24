@@ -1,0 +1,17 @@
+[package]
+name = "kanso-storage-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kanso-drives = { path = "../../../kanso-drives" }
+kanso-ui = { path = "../../../kanso-ui" }
+gtk = "0.18"
+clap = { version = "4", features = ["derive"] }
+kanso-storage-core = { path = "../kanso-storage-core" }
+
+[[bin]]
+name = "kanso-storage"
+path = "src/main.rs"

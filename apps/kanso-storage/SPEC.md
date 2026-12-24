@@ -1,0 +1,26 @@
+# Kanso Storage
+
+Native read-only disk analyzer. Launch with an optional folder, or open a
+mounted volume from Settings. No deletion, drive mounting or system changes.
+Use --check and --dry-run headlessly, or --summary PATH for a real scan.
+Verify the tree, file groups, linked treemap, drive switching, cancellation,
+folder zoom and unreadable entries in dark and light themes. Test sparse files,
+hard links, symlinks and mount boundaries. The privileged scanner only returns
+file metadata after system authorization. Never elevate the GTK process.
+
+## Integration and accounting
+
+- Settings → Storage & Drives passes a mount path to the desktop entry. Also
+  test a directory with spaces through Thunar → Send To → Kanso Storage.
+- Scan regular files and sum allocated blocks once per inode. Skip links,
+  nested mounts and snapshots. Include Kanso's home, log and package-cache
+  subvolumes when on the same Btrfs device. The drive summary uses filesystem
+  counters. Metadata, shared extents, snapshots and unreadable directories
+  can make it differ from the scan. Totals do not predict reclaimable space.
+- Change drives during a scan and verify that old results never reappear.
+  Open a folder or dense map group by double-clicking. The parent button goes
+  back up. Zoom to resolve files below the pixel limit. Empty files remain
+  in the tree. Large folders are split into numbered ranges.
+- Include protected files is offered for incomplete volume scans. It runs
+  the installed scan helper via pkexec. Declining preserves existing results.
+  The helper accepts only local volume roots. It never reads file contents.
