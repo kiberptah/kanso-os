@@ -48,19 +48,13 @@ def exercise(control, runtime, full, stack):
         stack.callback(child.terminate)
 
     def geometry(app="kanso-media"):
-        rect = next((v["geometry"] for v in call(control, "window-rules/list-views")
+        return next((v["geometry"] for v in call(control, "window-rules/list-views")
                      if v["mapped"] and v["app-id"] == app), None)
-        if rect and app == "kanso-media":
-            # Controls are relative to the raised panel, excluding its shadow.
-            margin = 36
-            rect = dict(x=rect["x"] + margin, y=rect["y"] + margin,
-                        width=rect["width"] - 2 * margin, height=rect["height"] - 2 * margin)
-        return rect
 
-    def check_acrylic(tint=True, blur=True):
-        # Check the composited pixels. An input hole in a misordered
-        # backdrop would let every click test pass through a blurred panel.
-        panel = wait_for(geometry, "panel above acrylic")
+    def check_backdrop():
+        # Check the composited pixels: always-on tint without blur on the
+        # backdrop, zero outer glow around the panel, and legible panel text.
+        panel = wait_for(geometry, "panel above backdrop")
         target = geometry("foot")
         ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
         _, size, _, rgb = ppm.split(b"\n", 3)
@@ -70,17 +64,16 @@ def exercise(control, runtime, full, stack):
             start = (int(y) * width + int(x)) * 3
             return rgb[start:start + count * 3:3]
 
-        # Tint reduces the contrast of the red window against the desktop.
-        # Blur smooths the transition even on a fully transparent surface.
+        # Tint reduces the contrast of the red window against the desktop while
+        # keeping the edge sharp (no fullscreen backdrop blur).
         edge = row(target["x"] - 64, target["y"] + 100, 128)
         span = max(edge) - min(edge)
         step = max(abs(a - b) for a, b in zip(edge, edge[1:]))
-        assert span > 50 and (span < 105 if tint else span > 180), (tint, span)
-        assert (step < span / 4 if blur else step > span / 2), (blur, span, step)
-        if not tint and not blur:
-            # The desktop must stay untouched right up to the flat panel.
-            y = panel["y"] + 150
-            assert row(panel["x"] - 32, y, 32) == row(panel["x"] - 64, y, 32), "shadow or halo"
+        assert 50 < span < 105, span
+        assert step > span / 2, (span, step)
+        # No outer glow/shadow halo immediately outside the panel border.
+        y = panel["y"] + 150
+        assert row(panel["x"] - 32, y, 32) == row(panel["x"] - 64, y, 32), "glow or halo"
         title = b"".join(row(panel["x"] + 20, panel["y"] + y, 240) for y in range(18, 62))
         assert max(title) - min(title) > 125, "panel behind backdrop"
 
@@ -143,12 +136,12 @@ else:
     start("kanso-media", "daemon", env=dict(os.environ, PATH=f"{gate}:{os.environ['PATH']}"))
     wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
     wait_for(lambda: cli("status")["running"], "awake service")
-    assert not geometry() and not geometry("kanso-media-shade")
+    assert not geometry() and not geometry("kanso-media-backdrop")
     shortcut("LEFTMETA", "G")
     wait_for(geometry, "Super+G while discovering")
     wait_for((gate / "started").exists, "slow source probe")
-    wait_for(lambda: geometry("kanso-media-shade"), "default shaded backdrop")
-    check_acrylic()
+    wait_for(lambda: geometry("kanso-media-backdrop"), "tinted backdrop")
+    check_backdrop()
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss during discovery")
     assert not (gate / "finished").exists()
@@ -159,14 +152,14 @@ else:
     print("PASS  Immediate open and dismissal during stalled discovery")
     for i in range(3):
         shortcut("LEFTMETA", "G")
-        check_acrylic()
+        check_backdrop()
         panel = geometry()
         x = int(panel["x"]) - 10 if i else 30
         call(control, "stipc/move_cursor", x=x, y=int(panel["y"]) + 50)
         time.sleep(0.06)
         call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
-        wait_for(lambda: not geometry() and not geometry("kanso-media-shade"), "outside click")
-    print("PASS  Acrylic edge blur and panel contrast from first paint through repeated opens")
+        wait_for(lambda: not geometry() and not geometry("kanso-media-backdrop"), "outside click")
+    print("PASS  Always-on tinted backdrop, zero glow, and panel contrast across opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
     assert not cli("status")["replay"] and not cli("--check")["desktop"]
@@ -176,22 +169,13 @@ else:
         assert geometry() == panel, "category switch changed panel geometry"
     click(panel["width"] - 160, panel["height"] - 240)
     wait_for((gate / "muted").exists, "microphone tile on Capture")
-    # Toggle each effect with the other one both on and off.
     click(panel["width"] - 86, panel["height"] - 42)  # Settings
     time.sleep(0.22)
     assert geometry() == panel, "settings subpage changed panel geometry"
-    for offset, tint, blur in ((178, False, True), (64, False, False),
-                               (178, True, False), (64, True, True)):
-        click(panel["width"] - offset, panel["height"] - 284)
-        expected = {"tint": tint, "blur": blur}
-        wait_for(lambda: cli("--check")["background"] == expected, str(expected))
-        surface = "kanso-media-shade" if blur else "kanso-media-backdrop"
-        wait_for(lambda: geometry(surface), surface)
-        check_acrylic(tint, blur)
     click(panel["width"] - 56, 42)  # Done
     time.sleep(0.22)
-    assert geometry() == panel, "home geometry changed after effects"
-    print("PASS  Background choices, immediate remapping and persistence")
+    assert geometry() == panel, "home geometry changed after settings"
+    print("PASS  Stable geometry across tabs and Settings")
     click(panel["width"] - 95, 122)  # Set up instant replay
     time.sleep(0.22)
     assert geometry() == panel, "enable subpage changed panel geometry"

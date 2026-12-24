@@ -11,7 +11,7 @@ use kanso_media_core::{
     engine::{self, Engine, Job, Request, State},
     runtime,
     sources::{Selection, Sources},
-    Background, Options,
+    Options,
 };
 use kanso_ui as ui;
 use std::{
@@ -125,42 +125,6 @@ impl Media {
         f(&mut options);
         if let Err(e) = options.write() {
             self.message(&format!("Could not store preferences. {e}"))
-        }
-    }
-    fn set_background(&self, background: Background) {
-        let style = self.backdrop.style_context();
-        let Background { tint, blur } = background;
-        let panel = self.window.style_context();
-        if tint || blur {
-            panel.remove_class("media-clear");
-        } else {
-            panel.add_class("media-clear");
-        }
-        let change_layer = style.has_class("media-blur") != blur;
-        let remap = self.backdrop.is_visible() && change_layer;
-        if remap {
-            self.window.hide();
-            self.backdrop.hide();
-        }
-        for (class, enabled) in [("media-blur", blur), ("media-tint", tint)] {
-            if enabled {
-                style.add_class(class);
-            } else {
-                style.remove_class(class);
-            }
-        }
-        if change_layer {
-            layer_shell::set_namespace(
-                &self.backdrop,
-                if blur {
-                    "kanso-media-shade"
-                } else {
-                    "kanso-media-backdrop"
-                },
-            );
-        }
-        if remap {
-            self.backdrop.show();
         }
     }
     fn prepare(&self) {
@@ -498,6 +462,7 @@ fn main() -> Result<()> {
     let window = layer("kanso-media", false);
     let _style = ui::foundation::initialize(&window, include_str!("style.css"));
     let backdrop = layer("kanso-media-backdrop", true);
+    backdrop.style_context().add_class("media-tint");
     backdrop.set_accept_focus(false);
     backdrop.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
     backdrop.connect_button_press_event(|_, _| {
@@ -524,18 +489,6 @@ fn main() -> Result<()> {
         glib::Propagation::Proceed
     });
     let frame = ui::styled(ui::column(0), "kanso-extruded floating media-panel");
-    // Leave the transparent shadow margins to the dismiss backdrop.
-    const SHADOW: i32 = 36;
-    frame.set_margin(SHADOW);
-    window.connect_size_allocate(|window, area| {
-        let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
-            SHADOW,
-            SHADOW,
-            (area.width() - 2 * SHADOW).max(0),
-            (area.height() - 2 * SHADOW).max(0),
-        ));
-        window.input_shape_combine_region(Some(&region));
-    });
     let content = ui::column(10);
     content.set_margin(24);
     let body = ui::column(12);
@@ -600,7 +553,6 @@ fn main() -> Result<()> {
         });
     });
     app(|a| {
-        a.set_background(a.options.borrow().background);
         a.prepare();
         a.warm_first_frame();
     });

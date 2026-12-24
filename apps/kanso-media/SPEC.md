@@ -43,19 +43,14 @@ finish and enumerate sources in the background. Defer early capture actions
 until fresh sources are ready. Discard pending actions on dismissal and
 ignore obsolete discovery results.
 
-In Capture settings, independent Tint and Blur switches default to on.
-Read the previous Blur preset as both on, Tint as tint alone and Clear as
-both off. Apply each change immediately and save both flags. Tint strengthens
-the active window material toward its opaque color. Wayfire applies its
-acrylic pass across the entire `kanso-media-shade` layer even at zero tint.
-With blur off, use the excluded `kanso-media-backdrop` layer. When both
-effects are off use an opaque popover with no outer shadow. Keep the
-global blur configuration unchanged.
+Use an always-on tinted, non-blurred backdrop on the excluded
+`kanso-media-backdrop` layer so the desktop dims cleanly behind the panel
+without blurring or casting an outer glow/halo. Keep the global blur
+configuration unchanged.
 
-Map the raised panel after the backdrop submits its first buffer, including
-on namespace changes. Give the floating frame an elevated fill, a bright
-edge and, when effects are enabled, an outer shadow. Clicks over the shadow or outside the panel
-dismiss Media even when both effects are off.
+Map the raised panel after the backdrop submits its first buffer. Give the
+floating frame an elevated fill, a crisp edge and top bevel with no outer
+shadow margin. Clicks outside the panel dismiss Media.
 
 Use the shared segmented switcher for Capture, Replay, Sound, Performance
 and Library. Keep the switcher and shortcut footer in place across tabs.
@@ -114,9 +109,9 @@ scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --f
 ```
 
 The test stalls discovery and checks opening and dismissal before the probe
-finishes. With the shipped Wayfire blur configuration, check the composited
-desktop edge and panel text on first and repeated opens. Verify all four
-effect combinations, independent persistence and shadow dismissal.
+finishes. With the shipped Wayfire blur configuration, check the tinted
+non-blurred desktop edge, zero outer glow around the panel and panel text
+contrast on first and repeated opens.
 The full replay test covers a red window with a blue fullscreen client, uses
 the shipped shortcuts, checks the duration and decoded pixels of both
 exports, then verifies the saved desktop preference and lock cleanup.

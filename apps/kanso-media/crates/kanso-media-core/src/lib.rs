@@ -27,50 +27,9 @@ pub enum Sound {
     Silent,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Background {
-    pub tint: bool,
-    pub blur: bool,
-}
-impl Default for Background {
-    fn default() -> Self {
-        Self {
-            tint: true,
-            blur: true,
-        }
-    }
-}
-
-fn read_background<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Background, D::Error> {
-    // The old "Blur" preset included tint. Preserve it on upgrade.
-    #[derive(Deserialize)]
-    enum Preset {
-        Blur,
-        Tint,
-        Clear,
-    }
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        Flags(Background),
-        Legacy(Preset),
-    }
-    Ok(match Stored::deserialize(deserializer)? {
-        Stored::Flags(flags) => flags,
-        Stored::Legacy(preset) => Background {
-            tint: !matches!(preset, Preset::Clear),
-            blur: matches!(preset, Preset::Blur),
-        },
-    })
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
-    #[serde(deserialize_with = "read_background")]
-    pub background: Background,
     pub desktop: bool,
     pub duration: u32,
     pub sound: Sound,
@@ -88,7 +47,6 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            background: Background::default(),
             desktop: false,
             duration: 60,
             sound: Sound::App,
@@ -152,38 +110,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn background_defaults_and_previous_presets() {
-        let defaults: Options = serde_json::from_value(json!({})).unwrap();
-        assert!(defaults.background.tint && defaults.background.blur);
-        for (preset, tint, blur) in [
-            ("Blur", true, true),
-            ("Tint", true, false),
-            ("Clear", false, false),
-        ] {
-            let options: Options =
-                serde_json::from_value(json!({"background": preset, "duration": 15})).unwrap();
-            assert_eq!(options.background, Background { tint, blur });
-            assert_eq!(options.duration, 15);
-        }
-    }
-
-    #[test]
-    fn background_effects_round_trip_independently() {
-        for tint in [false, true] {
-            for blur in [false, true] {
-                let background = Background { tint, blur };
-                let options = Options {
-                    background,
-                    ..Options::default()
-                };
-                let saved = serde_json::to_vec(&options).unwrap();
-                assert_eq!(
-                    serde_json::from_slice::<Options>(&saved)
-                        .unwrap()
-                        .background,
-                    background
-                );
-            }
-        }
+    fn legacy_background_field_is_ignored_on_upgrade() {
+        let options: Options = serde_json::from_value(json!({
+            "background": {"tint": false, "blur": true},
+            "duration": 15
+        }))
+        .unwrap();
+        assert_eq!(options.duration, 15);
     }
 }

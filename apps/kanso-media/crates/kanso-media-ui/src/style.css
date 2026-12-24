@@ -7,15 +7,7 @@ window.kanso-extruded-shell.media-tint {
 .kanso-extruded.floating.media-panel {
     background-color: @kanso_bg_menu;
     border-color: @kanso_border_hi;
-    box-shadow: inset 0 1px @kanso_top_bevel,
-                0 4px 12px @kanso_shadow,
-                0 14px 32px @kanso_shadow;
-}
-
-window.media-clear .kanso-extruded.floating.media-panel {
-    background-color: @popover_bg_color;
-    border-color: @kanso_border;
-    box-shadow: none;
+    box-shadow: inset 0 1px @kanso_top_bevel;
 }
 
 /* Elevated content cards & stat tiles */
