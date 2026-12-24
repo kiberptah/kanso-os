@@ -101,7 +101,7 @@ This plan describes the platform and compositor constraints they work within.
 | Package | Source | Purpose & Notes |
 | :--- | :--- | :--- |
 | `xdg-desktop-portal` (patched) | Custom Repo | Core portal broker for sandboxed apps and Flatpaks (`packages/xdg-desktop-portal/` with `open-uri-activation-token.patch`). |
-| `xdg-desktop-portal-wlr` + `kanso-share-picker` | Official + Custom Repo | Screen sharing and screenshot backend for wlroots-based compositors, paired with Kanso's native Acrylic GTK3/Rust screen & window share picker (`apps/kanso-share-picker/`). |
+| `xdg-desktop-portal-wlr` + `kanso-share-picker` | Custom Repo | Screen sharing and screenshot backend for wlroots-based compositors, paired with Kanso's native Acrylic GTK3/Rust screen & window share picker (`apps/kanso-share-picker/`). |
 | `thunar` (patched) | Custom Repo | [Kanso FileChooser backend](../packages/thunar/SPEC.md) for portal Open and Save dialogs, including Firefox by default. Shares the file manager's Places, view preferences and folder colors. |
 | `xdg-desktop-portal-gtk` | Custom Repo | Kanso Open With dialog. Theme and dark-mode hints, other GTK portals and the alternate file chooser. |
 | `xdg-user-dirs` | Official | Creates and maintains `~/.config/user-dirs.dirs` (`xdg-user-dirs.service` + early `kanso-session` initialization) so GLib and Flatpak `xdg-download`/`xdg-*` bind-mounts resolve on first login. |

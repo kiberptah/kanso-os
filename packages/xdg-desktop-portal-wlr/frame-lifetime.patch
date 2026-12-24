@@ -1,0 +1,121 @@
+Backport of 5724a432fc95690aef19e55e62178d71b60d0cbb
+Author: Jihyeon Gim <potatogim@gluesys.com>
+screencast: tie frame lifetime to the buffer
+
+diff --git a/include/ext_image_copy.h b/include/ext_image_copy.h
+index f90cfcd..02d24ab 100644
+--- a/include/ext_image_copy.h
++++ b/include/ext_image_copy.h
+@@ -4,6 +4,7 @@
+ #include "screencast_common.h"
+ 
+ void xdpw_ext_ic_frame_capture(struct xdpw_screencast_instance *cast);
++void xdpw_ext_ic_frame_cancel(struct xdpw_screencast_instance *cast);
+ int xdpw_ext_ic_session_init(struct xdpw_screencast_instance *cast);
+ void xdpw_ext_ic_session_close(struct xdpw_screencast_instance *cast);
+ 
+diff --git a/include/wlr_screencast.h b/include/wlr_screencast.h
+index 4ec56dc..24f7ca1 100644
+--- a/include/wlr_screencast.h
++++ b/include/wlr_screencast.h
+@@ -25,6 +25,7 @@ bool xdpw_wlr_target_from_data(struct xdpw_screencast_context *ctx, struct xdpw_
+ 		struct xdpw_screencast_restore_data *data);
+ 
+ void xdpw_wlr_frame_capture(struct xdpw_screencast_instance *cast);
++void xdpw_wlr_frame_cancel(struct xdpw_screencast_instance *cast);
+ int xdpw_wlr_session_init(struct xdpw_screencast_instance *cast);
+ void xdpw_wlr_session_close(struct xdpw_screencast_instance *cast);
+ 
+diff --git a/include/wlr_screencopy.h b/include/wlr_screencopy.h
+index c2bb320..08779f2 100644
+--- a/include/wlr_screencopy.h
++++ b/include/wlr_screencopy.h
+@@ -7,6 +7,7 @@
+ #define SC_MANAGER_VERSION_MIN 2
+ 
+ void xdpw_wlr_sc_frame_capture(struct xdpw_screencast_instance *cast);
++void xdpw_wlr_sc_frame_cancel(struct xdpw_screencast_instance *cast);
+ int xdpw_wlr_sc_session_init(struct xdpw_screencast_instance *cast);
+ void xdpw_wlr_sc_session_close(struct xdpw_screencast_instance *cast);
+ 
+diff --git a/src/screencast/ext_image_copy.c b/src/screencast/ext_image_copy.c
+index afdfcd9..8b2c256 100644
+--- a/src/screencast/ext_image_copy.c
++++ b/src/screencast/ext_image_copy.c
+@@ -321,11 +321,15 @@ void xdpw_ext_ic_frame_capture(struct xdpw_screencast_instance *cast) {
+ 	ext_register_frame_cb(cast);
+ }
+ 
+-void xdpw_ext_ic_session_close(struct xdpw_screencast_instance *cast) {
++void xdpw_ext_ic_frame_cancel(struct xdpw_screencast_instance *cast) {
+ 	if (cast->ext_session.frame) {
+ 		ext_image_copy_capture_frame_v1_destroy(cast->ext_session.frame);
+ 		cast->ext_session.frame = NULL;
+ 	}
++}
++
++void xdpw_ext_ic_session_close(struct xdpw_screencast_instance *cast) {
++	xdpw_ext_ic_frame_cancel(cast);
+ 	if (cast->ext_session.capture_session) {
+ 		ext_image_copy_capture_session_v1_destroy(cast->ext_session.capture_session);
+ 		cast->ext_session.capture_session = NULL;
+diff --git a/src/screencast/pipewire_screencast.c b/src/screencast/pipewire_screencast.c
+index 1f24760..91933ee 100644
+--- a/src/screencast/pipewire_screencast.c
++++ b/src/screencast/pipewire_screencast.c
+@@ -327,6 +327,7 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
+ done:
+ 	cast->current_frame.xdpw_buffer = NULL;
+ 	cast->current_frame.pw_buffer = NULL;
++	xdpw_wlr_frame_cancel(cast);
+ }
+ 
+ void pwr_update_stream_param(struct xdpw_screencast_instance *cast) {
+@@ -588,6 +589,7 @@ static void pwr_handle_stream_remove_buffer(void *data, struct pw_buffer *buffer
+ 	if (cast->current_frame.pw_buffer == buffer) {
+ 		cast->current_frame.pw_buffer = NULL;
+ 		cast->current_frame.xdpw_buffer = NULL;
++		xdpw_wlr_frame_cancel(cast);
+ 	}
+ 	for (uint32_t plane = 0; plane < buffer->buffer->n_datas; plane++) {
+ 		buffer->buffer->datas[plane].fd = -1;
+diff --git a/src/screencast/wlr_screencast.c b/src/screencast/wlr_screencast.c
+index 0c8aad7..8fabe42 100644
+--- a/src/screencast/wlr_screencast.c
++++ b/src/screencast/wlr_screencast.c
+@@ -49,6 +49,15 @@ void xdpw_wlr_frame_capture(struct xdpw_screencast_instance *cast) {
+ 	}
+ }
+ 
++void xdpw_wlr_frame_cancel(struct xdpw_screencast_instance *cast) {
++	if (cast->ctx->ext_image_copy_capture_manager
++			&& cast->ctx->ext_output_image_capture_source_manager) {
++		xdpw_ext_ic_frame_cancel(cast);
++	} else if (cast->ctx->screencopy_manager) {
++		xdpw_wlr_sc_frame_cancel(cast);
++	}
++}
++
+ void xdpw_wlr_session_close(struct xdpw_screencast_instance *cast) {
+ 	if (cast->ctx->ext_image_copy_capture_manager
+ 			&& cast->ctx->ext_output_image_capture_source_manager) {
+diff --git a/src/screencast/wlr_screencopy.c b/src/screencast/wlr_screencopy.c
+index 81beb9e..6185717 100644
+--- a/src/screencast/wlr_screencopy.c
++++ b/src/screencast/wlr_screencopy.c
+@@ -244,10 +244,14 @@ void xdpw_wlr_sc_frame_capture(struct xdpw_screencast_instance *cast) {
+ 	wlr_register_cb(cast);
+ }
+ 
+-void xdpw_wlr_sc_session_close(struct xdpw_screencast_instance *cast) {
++void xdpw_wlr_sc_frame_cancel(struct xdpw_screencast_instance *cast) {
+ 	wlr_frame_finish(cast);
+ }
+ 
++void xdpw_wlr_sc_session_close(struct xdpw_screencast_instance *cast) {
++	xdpw_wlr_sc_frame_cancel(cast);
++}
++
+ int xdpw_wlr_sc_session_init(struct xdpw_screencast_instance *cast) {
+ 	wlr_register_cb(cast);
+ 

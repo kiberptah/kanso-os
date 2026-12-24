@@ -42,6 +42,21 @@ class TestSharePickerIntegration(unittest.TestCase):
             self.assertEqual(cfg["screencast"].get("chooser_type"), "dmenu")
             self.assertEqual(cfg["screencast"].get("chooser_cmd"), "kanso-share-picker")
 
+            hooks = cfg["screencast"]
+            self.assertEqual(hooks["exec_before"], 'kanso-notifications inhibit --id screen-share --reason "Screen sharing"')
+            self.assertEqual(hooks["exec_after"], "kanso-notifications uninhibit --id screen-share")
+
+    def test_portal_exit_releases_only_screen_share_references(self) -> None:
+        dropin = "systemd/user/xdg-desktop-portal-wlr.service.d/kanso-notifications.conf"
+        cfg = configparser.ConfigParser(interpolation=None)
+        cfg.read(REPO_ROOT / "configs/etc" / dropin, encoding="utf-8")
+        self.assertEqual(
+            cfg["Service"]["ExecStopPost"],
+            "-/usr/bin/kanso-notifications uninhibit --id screen-share --all",
+        )
+        recipe = (REPO_ROOT / "packages/kanso-desktop-config/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn(f"usr/lib/{dropin}", recipe)
+
     def test_kanso_desktop_config_installs_system_portal_chooser_and_depends_on_picker(self) -> None:
         pkgbuild = (REPO_ROOT / "packages" / "kanso-desktop-config" / "PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("'kanso-share-picker'", pkgbuild)

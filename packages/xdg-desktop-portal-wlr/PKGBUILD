@@ -1,0 +1,41 @@
+# Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
+pkgname=xdg-desktop-portal-wlr
+pkgver=0.8.4
+pkgrel=1.1
+pkgdesc='wlroots portal backend with capture frame lifetime fixes'
+arch=('x86_64')
+url='https://github.com/emersion/xdg-desktop-portal-wlr'
+license=('MIT')
+depends=(glibc grim libdrm libinih libpipewire mesa pipewire pipewire-session-manager
+         slurp systemd-libs wayland xdg-desktop-portal)
+makedepends=(meson scdoc systemd wayland-protocols)
+provides=(xdg-desktop-portal-impl)
+source=("${pkgname}-${pkgver}.tar.gz::https://codeload.github.com/emersion/${pkgname}/tar.gz/refs/tags/v${pkgver}"
+        'frame-lifetime.patch' 'frame-lifetime.c')
+sha256sums=('3122966d46ab108f505525bcb2498f9121b446ee8438fbfceb73a7a1fa1ad400'
+            '3bbc8bd7bd83cd6da70ca8f5911aea6c4c118e2a6f5602f3e198b552486bdeef'
+            '176727efeed59df468fcc78dccf654726be116275fa27cade365d3ba81ba46d2')
+
+prepare() {
+  patch -d "${pkgname}-${pkgver}" -Np1 --fuzz=0 -i "${srcdir}/frame-lifetime.patch"
+}
+
+build() {
+  arch-meson "${pkgname}-${pkgver}" build -Dsd-bus-provider=libsystemd -Dsystemd=enabled -Dman-pages=enabled
+  meson compile -C build
+}
+
+check() {
+  local src="${pkgname}-${pkgver}"
+  cc -std=c11 -D_POSIX_C_SOURCE=200809L -DHAVE_LIBSYSTEMD=1 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$src/include" -I"$src" -Ibuild/protocols \
+    $(pkg-config --cflags libpipewire-0.3 libdrm wayland-client libsystemd) \
+    frame-lifetime.c "$src"/src/screencast/{wlr_screencast,ext_image_copy,wlr_screencopy}.c \
+    -lwayland-client -o frame-lifetime
+  ./frame-lifetime
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 "${pkgname}-${pkgver}/LICENSE" -t "${pkgdir}/usr/share/licenses/${pkgname}"
+  printf '[preferred]\ndefault=wlr\n' > "${pkgdir}/usr/share/xdg-desktop-portal/wlr-portals.conf"
+}

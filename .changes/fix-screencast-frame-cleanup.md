@@ -1,0 +1,1 @@
+Prevent screen sharing from crashing when PipeWire pauses or replaces a capture buffer. Restore notification popups if the sharing portal exits unexpectedly, preserving other pauses and Do Not Disturb.
