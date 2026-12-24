@@ -1,4 +1,4 @@
-//! Shared `kanso_ui::Segmented` (A · Soft satin) compared with flatter, tighter and legacy references.
+//! Shared `kanso_ui::Segmented` (A · Soft satin) compared with slightly glossy in-between steps and the legacy keycap.
 use gtk::prelude::*;
 use kanso_ui::{Action::*, *};
 
@@ -8,37 +8,37 @@ const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
         "A · Soft satin · Current",
-        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no lip (shared)",
+        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no gloss or lip (shared)",
         "seg-current",
     ),
     (
         "B",
-        "B · Button matched",
-        "9 px / 6 px · quiet tray, Cancel-style top-lit face, no drop shadow",
-        "seg-button",
+        "B · Satin sheen",
+        "10 px / 7 px · shallow trough, subtle top-to-bottom sheen, soft shadow, no lip",
+        "seg-sheen",
     ),
     (
         "C",
-        "C · Crisp outline",
-        "9 px / 7 px · 2 px slim tray, Dropdown-style bordered face, 1 px shadow",
-        "seg-outline",
+        "C · Subtle dome",
+        "10 px / 7 px · slightly deeper trough, gentle gloss gradient, soft bottom edge",
+        "seg-dome",
     ),
     (
         "D",
-        "D · Flat surface",
-        "9 px / 6 px · borderless flat tray and tonal fill, zero bevel or shadow",
-        "seg-flat",
+        "D · Soft keycap",
+        "10 px / 7 px · medium inset well, toned-down gloss, soft 1 px key lip",
+        "seg-soft-keycap",
     ),
     (
         "E",
-        "E · Accent tint",
-        "9 px / 6 px · flat @kanso_active selection with subtle accent hairline",
-        "seg-accent",
+        "E · Sculpted pillow",
+        "11 px / 8 px · medium-deep well, balanced gloss, crisp top highlight and 1 px lip",
+        "seg-pillow",
     ),
     (
         "F",
         "F · Legacy keycap",
-        "13 px / 9 px · earlier deep inset well, gloss gradient, 1 px lip, dark shadow",
+        "13 px / 9 px · earlier deep inset well, full gloss gradient, 1 px lip, dark shadow",
         "seg-legacy",
     ),
 ];
@@ -53,7 +53,7 @@ fn styled_segment(seg: Segmented, variant: &str) -> Segmented {
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Shared kanso_ui::Segmented uses A · Soft satin (10 px / 7 px, 36 px tall). Compare it with flatter references (B–E) and the legacy keycap (F).",
+        "Shared kanso_ui::Segmented uses A · Soft satin (10 px / 7 px, 36 px tall). Compare it with slightly glossy in-between steps (B–E) and the legacy keycap (F).",
     ));
 
     let matrix = gtk::Grid::new();

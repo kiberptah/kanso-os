@@ -168,7 +168,7 @@ impl Segmented {
                     current.get(),
                     strip.direction() == gtk::TextDirection::Rtl,
                 );
-                let height = f64::from(strip.allocated_height()) - 1.;
+                let height = f64::from(strip.allocated_height());
                 if width > 0. && height > 0. {
                     let style = strip.style_context();
                     style.save();

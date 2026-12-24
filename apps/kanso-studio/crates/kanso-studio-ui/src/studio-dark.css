@@ -7,8 +7,3 @@
 .intruded .ku-indicator check, .intruded .ku-indicator radio {
     background-image: linear-gradient(155deg, alpha(white, 0.15), alpha(white, 0.23) 50%, alpha(white, 0.48));
 }
-
-/* Segmented control comparison faces in Dark mode */
-@define-color studio_seg_button_face mix(@kanso_hover, @kanso_pressed, 0.45);
-@define-color studio_seg_outline_face @ku_dropdown_face;
-@define-color studio_seg_flat_face alpha(@kanso_fg, 0.13);

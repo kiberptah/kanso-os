@@ -146,15 +146,32 @@ fn segmented_keyboard_rtl_rapid_switching_and_reduced_motion() {
         let icon = button.child().unwrap();
         assert_eq!(button.style_context().color(button.state_flags()), fg);
         assert_eq!(icon.style_context().color(icon.state_flags()), fg);
-        // Sample the face clear of the central icon, top bevel and rounded corners.
+        // Sample the face clear of the central icon, top bevel and rounded corners,
+        // and verify it extends cleanly to the bottom row with no 1 px gap underneath.
         let pixels = render_strip(strip);
         let w = strip.allocated_width() as usize;
+        let h = strip.allocated_height() as usize;
         let x = index * w / 2 + 4;
-        let y = strip.allocated_height() as usize / 2;
+        let y = h / 2;
         let start = (y * w + x) * 4;
         let expected =
             [fill.blue(), fill.green(), fill.red()].map(|channel| (channel * 255.).round() as u8);
         assert_eq!(&pixels[start..start + 3], &expected);
+        let bottom_x = index * w / 2 + w / 4;
+        let bottom = ((h - 1) * w + bottom_x) * 4;
+        assert_eq!(
+            pixels[bottom + 3],
+            255,
+            "sliding face must fill the bottom row of the strip without a 1 px gap"
+        );
+        for (actual, want) in pixels[bottom..bottom + 3].iter().zip(expected) {
+            assert!(
+                actual.abs_diff(want) <= 8,
+                "bottom row pixel {:?} drifted from face fill {:?}",
+                &pixels[bottom..bottom + 3],
+                expected
+            );
+        }
     };
     check_accent(0);
 

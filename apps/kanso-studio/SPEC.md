@@ -514,15 +514,14 @@ Open `kanso-studio --page segments` in Dark and Light at 1280 × 720, 850 × 720
 and 150% text size. `A · Soft satin · Current` renders the approved shared
 `kanso_ui::Segmented` default (`10 px / 7 px` shallow recessed trough, `3 px`
 padding, flat satin top-lit face with soft `@kanso_shadow` and no lip or gloss,
-sized to `36 px` standard and `30 px` compact), while `B`–`E` keep the other
-flatter references (Cancel-matched `B`, Dropdown-bordered outline `C`,
-borderless flat surface `D`, flat `@kanso_active` accent tint `E`) and `F`
-retains the earlier `13 px / 9 px` volumetric keycap for comparison. Switch the
-`A`–`F` selector in the **In context** panel. Its selected letter uses the
-system accent and contrasting text via `.accented()`. Start on `A` and inspect
-each treatment directly beside real `Cancel` (`Secondary`) and `Apply`
-(`Primary`) buttons, a compact two-way switcher, a disabled segment and an
-icon-only header switcher.
+sized to `36 px` standard and `30 px` compact), `B`–`E` step gradually toward a
+lightly shaped gloss (`B · Satin sheen`, `C · Subtle dome`, `D · Soft keycap`,
+`E · Sculpted pillow`), and `F` retains the earlier `13 px / 9 px` volumetric
+keycap for comparison. Switch the `A`–`F` selector in the **In context** panel.
+Its selected letter uses the system accent and contrasting text via `.accented()`.
+Start on `A` and inspect each treatment directly beside real `Cancel` (`Secondary`)
+and `Apply` (`Primary`) buttons, a compact two-way switcher, a disabled segment
+and an icon-only header switcher.
 
 ## Production menus
 

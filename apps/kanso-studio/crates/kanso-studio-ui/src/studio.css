@@ -614,11 +614,7 @@ scale.ku-scale.horizontal.slider-slim-8 slider {
     margin: -5px -1px;
 }
 
-/* Segmented control references (A: shared Soft satin default, B–E: flatter references, F: legacy keycap) */
-@define-color studio_seg_button_face mix(@kanso_tab_selected, white, 0.35);
-@define-color studio_seg_outline_face @popover_bg_color;
-@define-color studio_seg_flat_face alpha(@kanso_fg, 0.10);
-
+/* Segmented control comparison (A: shared Soft satin default, B–E: slightly glossy in-between steps, F: legacy keycap) */
 .ku-panel.segments-preview { padding: 12px 16px; }
 .ku-segmented.ku-compact.segments-picker .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 32px;
@@ -631,137 +627,71 @@ scale.ku-scale.horizontal.slider-slim-8 slider {
     box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
 }
 
-/* Shared 9 px / 6 px geometry for flat-tray references (B, D, E) matching 36 px / 30 px buttons */
-.ku-segmented.seg-button,
-.ku-segmented.seg-flat,
-.ku-segmented.seg-accent {
-    padding: 3px 3px 2px 3px;
-    border-radius: 9px;
-}
-.ku-segmented.ku-compact.seg-button,
-.ku-segmented.ku-compact.seg-flat,
-.ku-segmented.ku-compact.seg-accent {
-    border-radius: 8px;
-}
-.ku-segmented.ku-compact.ku-icon-only.seg-button,
-.ku-segmented.ku-compact.ku-icon-only.seg-flat,
-.ku-segmented.ku-compact.ku-icon-only.seg-accent {
-    padding: 2px 2px 1px 2px;
-    border-radius: 8px;
-}
-.ku-segmented.seg-button .ku-segmented-strip.ku-segment-face,
-.ku-segmented.seg-flat .ku-segmented-strip.ku-segment-face,
-.ku-segmented.seg-accent .ku-segmented-strip.ku-segment-face {
-    border-radius: 6px;
-    background-image: none;
-}
-.ku-segmented.ku-compact.seg-button .ku-segmented-strip.ku-segment-face,
-.ku-segmented.ku-compact.seg-flat .ku-segmented-strip.ku-segment-face,
-.ku-segmented.ku-compact.seg-accent .ku-segmented-strip.ku-segment-face {
-    border-radius: 5px;
-}
-.ku-segmented.ku-compact.ku-icon-only.seg-button .ku-segmented-strip.ku-segment-face,
-.ku-segmented.ku-compact.ku-icon-only.seg-flat .ku-segmented-strip.ku-segment-face,
-.ku-segmented.ku-compact.ku-icon-only.seg-accent .ku-segmented-strip.ku-segment-face {
-    border-radius: 6px;
-}
-.ku-segmented.seg-button .ku-segmented-strip button.ku-button,
-.ku-segmented.seg-flat .ku-segmented-strip button.ku-button,
-.ku-segmented.seg-accent .ku-segmented-strip button.ku-button {
-    min-height: 27px;
-    padding: 2px 12px;
-    border-radius: 6px;
-}
-.ku-segmented.ku-compact.seg-button .ku-segmented-strip button.ku-button.ku-compact,
-.ku-segmented.ku-compact.seg-flat .ku-segmented-strip button.ku-button.ku-compact,
-.ku-segmented.ku-compact.seg-accent .ku-segmented-strip button.ku-button.ku-compact {
-    min-height: 23px;
-    padding: 1px 10px;
-    border-radius: 5px;
-}
-.ku-segmented.ku-compact.ku-icon-only.seg-button .ku-segmented-strip button.ku-button.ku-compact,
-.ku-segmented.ku-compact.ku-icon-only.seg-flat .ku-segmented-strip button.ku-button.ku-compact,
-.ku-segmented.ku-compact.ku-icon-only.seg-accent .ku-segmented-strip button.ku-button.ku-compact {
-    min-width: 28px;
-    min-height: 27px;
-    padding: 0;
-    border-radius: 6px;
+/* B · Satin sheen: shared 10 px / 7 px trough with a subtle top-to-bottom gloss gradient */
+.ku-segmented.seg-sheen .ku-segmented-strip.ku-segment-face {
+    background-color: @ku_segment_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.08), transparent 52%, alpha(black, 0.05));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px alpha(@kanso_shadow, 0.50);
 }
 
-/* B · Button matched: subtle tray, Cancel-style top-lit neutral face, zero drop shadow */
-.ku-segmented.seg-button {
-    background-color: @kanso_control_bg;
-    box-shadow: inset 0 0 0 1px @kanso_subtle_border;
+/* C · Subtle dome: slightly deeper trough, gentle gloss gradient, soft bottom edge */
+.ku-segmented.seg-dome {
+    box-shadow: inset 0 0 0 1px @kanso_subtle_border,
+                inset 0 1px 3px alpha(@kanso_shadow, 0.65);
 }
-.ku-segmented.seg-button .ku-segmented-strip.ku-segment-face {
-    background-color: @studio_seg_button_face;
-    box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_subtle_border;
+.ku-segmented.seg-dome .ku-segmented-strip.ku-segment-face {
+    background-color: @ku_segment_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.11), transparent 50%, alpha(black, 0.07));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 0 alpha(black, 0.16),
+                0 1px 2px alpha(@kanso_shadow, 0.55);
 }
 
-/* C · Crisp outline: 9 px / 7 px, slim 2 px tray, Dropdown-style bordered face, tight 1 px shadow */
-.ku-segmented.seg-outline {
-    padding: 2px;
-    border-radius: 9px;
+/* D · Soft keycap: 10 px / 7 px medium inset well, toned-down gloss, soft 1 px key lip */
+.ku-segmented.seg-soft-keycap {
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.24);
+}
+.ku-segmented.seg-soft-keycap .ku-segmented-strip.ku-segment-face {
+    background-color: @ku_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.12), transparent 50%, alpha(black, 0.07));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px alpha(@ku_key_lip, 0.70),
+                0 1px 2px alpha(black, 0.24);
+}
+
+/* E · Sculpted pillow: 11 px / 8 px medium-deep well, balanced gloss, crisp top highlight and 1 px lip */
+.ku-segmented.seg-pillow {
+    padding: 3px;
+    border-radius: 11px;
     background-color: @kanso_bg_recessed;
-    box-shadow: inset 0 0 0 1px @kanso_border;
+    box-shadow: inset 0 0 3px 1px alpha(black, 0.30);
 }
-.ku-segmented.ku-compact.seg-outline {
-    border-radius: 8px;
+.ku-segmented.ku-compact.seg-pillow {
+    border-radius: 10px;
 }
-.ku-segmented.ku-compact.ku-icon-only.seg-outline {
+.ku-segmented.ku-compact.ku-icon-only.seg-pillow {
     padding: 2px;
+    border-radius: 10px;
+}
+.ku-segmented.seg-pillow .ku-segmented-strip.ku-segment-face {
+    border-radius: 8px;
+    background-color: @ku_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.14), transparent 50%, alpha(black, 0.08));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px @ku_key_lip,
+                0 2px 3px alpha(black, 0.26);
+}
+.ku-segmented.ku-compact.seg-pillow .ku-segmented-strip.ku-segment-face {
+    border-radius: 7px;
+}
+.ku-segmented.ku-compact.ku-icon-only.seg-pillow .ku-segmented-strip.ku-segment-face {
     border-radius: 8px;
 }
-.ku-segmented.seg-outline .ku-segmented-strip.ku-segment-face {
-    border-radius: 7px;
-    background-color: @studio_seg_outline_face;
-    background-image: none;
-    box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border_hi,
-                0 1px 1px alpha(@kanso_shadow, 0.32);
+.ku-segmented.seg-pillow .ku-segmented-strip button.ku-button {
+    border-radius: 8px;
 }
-.ku-segmented.ku-compact.seg-outline .ku-segmented-strip.ku-segment-face,
-.ku-segmented.ku-compact.ku-icon-only.seg-outline .ku-segmented-strip.ku-segment-face {
-    border-radius: 6px;
-}
-.ku-segmented.seg-outline .ku-segmented-strip button.ku-button {
-    min-height: 28px;
-    padding: 2px 12px;
+.ku-segmented.ku-compact.seg-pillow .ku-segmented-strip button.ku-button.ku-compact {
     border-radius: 7px;
 }
-.ku-segmented.ku-compact.seg-outline .ku-segmented-strip button.ku-button.ku-compact {
-    min-height: 24px;
-    padding: 1px 10px;
-    border-radius: 6px;
-}
-.ku-segmented.ku-compact.ku-icon-only.seg-outline .ku-segmented-strip button.ku-button.ku-compact {
-    min-width: 28px;
-    min-height: 26px;
-    padding: 0;
-    border-radius: 6px;
-}
-
-/* D · Flat surface: borderless flat tray and tonal neutral fill, zero bevel or shadow */
-.ku-segmented.seg-flat {
-    background-color: @kanso_control_bg;
-    box-shadow: none;
-}
-.ku-segmented.seg-flat .ku-segmented-strip.ku-segment-face {
-    background-color: @studio_seg_flat_face;
-    box-shadow: none;
-}
-
-/* E · Accent tint: flat @kanso_active selection with subtle accent hairline */
-.ku-segmented.seg-accent {
-    background-color: @kanso_control_bg;
-    box-shadow: inset 0 0 0 1px @kanso_border;
-}
-.ku-segmented.seg-accent .ku-segmented-strip.ku-segment-face {
-    background-color: @kanso_active;
-    box-shadow: inset 0 0 0 1px alpha(@kanso_accent, 0.32);
-}
-.ku-segmented.seg-accent .ku-segmented-strip button.ku-button:checked image,
-.ku-segmented.seg-accent .ku-segmented-strip button.ku-button:checked:hover image {
-    color: @kanso_accent_text;
+.ku-segmented.ku-compact.ku-icon-only.seg-pillow .ku-segmented-strip button.ku-button.ku-compact {
+    border-radius: 8px;
 }
 
 /* F · Legacy keycap: earlier 13 px / 9 px deep inset well with gloss gradient and 1 px lip */
