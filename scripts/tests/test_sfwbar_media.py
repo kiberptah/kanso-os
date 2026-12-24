@@ -263,6 +263,43 @@ def exercise(binary, runtime, display, control, path):
             while extras:
                 remove()
 
+    def closed_firefox_tab():
+        import gi
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+
+        Gst.init(None)
+        firefox_stream.terminate()
+        firefox_stream.wait(timeout=3)
+        wait_for(lambda: "Firefox" not in levels(), "remove running Firefox stream")
+        pipeline = Gst.parse_launch(
+            'audiotestsrc wave=silence ! audioconvert ! pulsesink client-name=Firefox '
+            'stream-properties="props,media.title=(string)OpenTab"')
+        try:
+            pipeline.set_state(Gst.State.PAUSED)
+            def paused_tab():
+                streams = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"]))
+                return any(i["corked"] and i["properties"].get("media.title") == "OpenTab" for i in streams)
+
+            wait_for(paused_tab, "paused Firefox tab")
+            subprocess.run(["playerctl", "-p", "firefox.instance_1", "play"], check=True)
+            called = runtime / "called-firefox.instance_1"
+            called.unlink()
+            time.sleep(0.4)
+            rect = card()
+            click(rect["x"] + rect["width"] - 30, rect["y"] + 32)
+            time.sleep(0.4)
+            assert not called.exists(), "widget controlled the closed tab"
+            pipeline.set_state(Gst.State.PLAYING)
+            wait_for(lambda: not paused_tab(), "resume in browser")
+            time.sleep(0.4)
+            click(rect["x"] + rect["width"] - 30, rect["y"] + 32)
+            wait_for(called.exists, "reconnected Firefox control")
+            assert called.read_text() == "Pause"
+            print("PASS closed Firefox tab and playback recovery")
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+
     def stale_player(single):
         # A non-browser player has kept the paused controller for an old track.
         # Clicking its row must send Pause, since PlayPause would start that track.
@@ -297,7 +334,9 @@ def exercise(binary, runtime, display, control, path):
     wait_for((runtime / "pulse/native").is_socket, "private PulseAudio")
     subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=test"], check=True)
     for name in ("Firefox", "Other"):
-        subprocess.Popen(["pacat", "--playback", f"--client-name={name}", "/dev/zero"])
+        stream = subprocess.Popen(["pacat", "--playback", f"--client-name={name}", "/dev/zero"])
+        if name == "Firefox":
+            firefox_stream = stream
     wait_for(lambda: len(levels()) == 2, "private test streams")
     player = subprocess.Popen([sys.executable, __file__, "--player", "firefox.instance_1"])
     try:
@@ -392,6 +431,7 @@ def exercise(binary, runtime, display, control, path):
                         wait_for(lambda: card() == rect, "manual reopen with app volume")
                         multiple_players(rect)
                         stale_player(wait_for(card, "single player"))
+                        closed_firefox_tab()
                         player.terminate()
                         player.wait(timeout=3)
                         wait_for(lambda: not card(), "player exit")

@@ -50,7 +50,7 @@
      return;
 --- /dev/null
 +++ b/src/gui/barmedia.c
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,626 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Kanso Now Playing. One session-bus subscription serves all tray mirrors.
 + */
@@ -76,7 +76,7 @@
 +  GDBusProxy *proxy;
 +  gboolean playing;
 +  gchar *app, *stream_title;
-+  gboolean stale;
++  gboolean stale, idle_stream, disconnected;
 +  GtkWidget *box, *title, *subtitle, *transport;
 +} Player;
 +
@@ -106,7 +106,7 @@
 +
 +static gboolean is_playing ( const Player *player )
 +{
-+  return player->playing || player->stale;
++  return !player->disconnected && (player->playing || player->stale);
 +}
 +
 +static gboolean animate ( GtkWidget *widget, GdkFrameClock *clock, gpointer data )
@@ -252,9 +252,11 @@
 +  const gchar *app = player->app;
 +  if(!player->box)
 +    add_row(player, app);
-+  player->stale = player->stream_title && unique_player(player) &&
++  gboolean mismatch = player->stream_title && unique_player(player) &&
 +      !same_track(name, player->stream_title);
-+  if(player->stale)
++  player->stale = mismatch && !player->idle_stream;
++  player->disconnected = mismatch && player->idle_stream && name && *name;
++  if(player->stale || player->disconnected)
 +  {
 +    name = player->stream_title;
 +    artist = NULL;
@@ -262,28 +264,34 @@
 +  g_autofree gchar *detail = artist && *artist ?
 +      g_strdup_printf("%s · %s", app, artist) : g_strdup(app);
 +  gtk_label_set_text(GTK_LABEL(player->title), name && *name ? name : "Now Playing");
-+  gtk_label_set_text(GTK_LABEL(player->subtitle), detail);
++  gtk_label_set_text(GTK_LABEL(player->subtitle),
++      player->disconnected ? "Resume in Firefox" : detail);
 +  gtk_widget_set_tooltip_text(player->title, name);
 +  GtkWidget *button = player->transport;
++  gtk_widget_set_sensitive(button, !player->disconnected);
 +  css_set_class(button, "playing", is_playing(player));
 +  gtk_image_set_from_icon_name(GTK_IMAGE(gtk_button_get_image(GTK_BUTTON(button))),
 +      is_playing(player) ? "media-playback-pause-symbolic" : "media-playback-start-symbolic",
 +      GTK_ICON_SIZE_BUTTON);
 +  g_autofree gchar *action = g_strdup_printf("%s %s", is_playing(player) ? "Pause" : "Play",
 +      name && *name ? name : app);
-+  gtk_widget_set_tooltip_text(button, action);
-+  atk_object_set_name(gtk_widget_get_accessible(button), action);
++  const gchar *label = player->disconnected ? "Resume in Firefox" : action;
++  gtk_widget_set_tooltip_text(button, label);
++  atk_object_set_name(gtk_widget_get_accessible(button), label);
 +}
 +
-+static void stream_title_changed ( gpointer data, const gchar *title )
++static void refresh ( void );
++
++static void stream_title_changed ( gpointer data, const gchar *title, gboolean idle )
 +{
 +  Player *player = data;
-+  if(!g_strcmp0(player->stream_title, title))
++  if(player->idle_stream == idle && !g_strcmp0(player->stream_title, title))
 +    return;
 +  g_free(player->stream_title);
 +  player->stream_title = g_strdup(title);
++  player->idle_stream = idle;
 +  if(player->box)
-+    refresh_row(player);
++    refresh();
 +}
 +
 +static gint compare_players ( gconstpointer a, gconstpointer b )
@@ -365,10 +373,10 @@
 +      g_clear_pointer(&player->stream_title, g_free);
 +      continue;
 +    }
-+    any_playing |= player->playing;
 +    count++;
 +    if(list)
 +      refresh_row(player);
++    any_playing |= is_playing(player);
 +  }
 +  available = count > 0;
 +  for(GList *it=items; it; it=it->next)
@@ -779,7 +787,7 @@
      GdkEvent *event, gint x, gint y );
 --- /dev/null
 +++ b/src/gui/playervolume.c
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,326 @@
 +/* SPDX-License-Identifier: GPL-3.0-only
 + * Share one Pulse subscription across rows. Never target a sink.
 + * Keep Pulse callbacks on the GTK main context while the panel is mapped.
@@ -797,7 +805,7 @@
 +typedef struct {
 +  gchar *player;
 +  GtkWidget *row, *slider, *percent;
-+  GHashTable *inputs, *titles;
++  GHashTable *inputs, *titles, *idle;
 +  PlayerTitleChanged title_changed;
 +  gpointer title_data;
 +  gboolean updating;
@@ -812,12 +820,14 @@
 +{
 +  GHashTableIter iter;
 +  gpointer title = NULL;
-+  if(g_hash_table_size(v->titles) == 1)
++  gboolean idle = !g_hash_table_size(v->titles);
++  GHashTable *sources = idle ? v->idle : v->titles;
++  if(g_hash_table_size(sources) == 1)
 +  {
-+    g_hash_table_iter_init(&iter, v->titles);
++    g_hash_table_iter_init(&iter, sources);
 +    g_hash_table_iter_next(&iter, NULL, &title);
 +  }
-+  v->title_changed(v->title_data, title);
++  v->title_changed(v->title_data, title, idle && title);
 +}
 +
 +static void render ( Volume *v )
@@ -893,14 +903,18 @@
 +    Volume *v = it->data;
 +    gboolean match = matches(v->player, name) || matches(v->player, binary);
 +    const gchar *role = pa_proplist_gets(info->proplist, PA_PROP_MEDIA_ROLE);
-+    if(match && !info->corked && !info->mute && pa_cvolume_max(&info->volume) &&
-+        (!role || !*role || !strcmp(role, "music") || !strcmp(role, "video")))
-+    {
++    gboolean media = match && (!role || !*role || !strcmp(role, "music") || !strcmp(role, "video"));
++    gboolean audible = media && !info->corked && !info->mute && pa_cvolume_max(&info->volume);
++    if(audible)
 +      g_hash_table_replace(v->titles, key, stream_title(info->proplist, v->player));
-+      update_title(v);
-+    }
-+    else if(g_hash_table_remove(v->titles, key))
-+      update_title(v);
++    else
++      g_hash_table_remove(v->titles, key);
++    /* A muted running stream blocks inference from a different paused tab. */
++    if(media && !audible && !g_ascii_strcasecmp(v->player, "Firefox"))
++      g_hash_table_replace(v->idle, key, info->corked ? stream_title(info->proplist, v->player) : NULL);
++    else
++      g_hash_table_remove(v->idle, key);
++    update_title(v);
 +    if(match && info->has_volume && info->volume_writable)
 +      g_hash_table_replace(v->inputs, key, g_memdup2(&info->volume, sizeof(info->volume)));
 +    else if(!g_hash_table_remove(v->inputs, key))
@@ -926,8 +940,9 @@
 +    for(GList *it=volumes; it; it=it->next)
 +    {
 +      Volume *v = it->data;
-+      if(g_hash_table_remove(v->titles, GUINT_TO_POINTER(idx)))
-+        update_title(v);
++      g_hash_table_remove(v->titles, GUINT_TO_POINTER(idx));
++      g_hash_table_remove(v->idle, GUINT_TO_POINTER(idx));
++      update_title(v);
 +      if(g_hash_table_remove(v->inputs, GUINT_TO_POINTER(idx)))
 +        render(v);
 +    }
@@ -943,6 +958,7 @@
 +    Volume *v = it->data;
 +    g_clear_handle_id(&v->settle, g_source_remove);
 +    g_hash_table_remove_all(v->titles);
++    g_hash_table_remove_all(v->idle);
 +    update_title(v);
 +    g_hash_table_remove_all(v->inputs);
 +    render(v);
@@ -1017,6 +1033,7 @@
 +  volumes = g_list_remove(volumes, v);
 +  g_clear_handle_id(&v->settle, g_source_remove);
 +  g_clear_pointer(&v->titles, g_hash_table_unref);
++  g_clear_pointer(&v->idle, g_hash_table_unref);
 +  g_hash_table_unref(v->inputs);
 +  g_free(v->player);
 +  g_free(v);
@@ -1072,6 +1089,7 @@
 +  v->title_changed = changed;
 +  v->title_data = data;
 +  v->titles = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
++  v->idle = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 +  v->inputs = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
 +  volumes = g_list_prepend(volumes, v);
 +  v->slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
@@ -1104,7 +1122,7 @@
 +#include <gtk/gtk.h>
 +
 +void player_volume_bind ( GtkWidget *panel );
-+typedef void (*PlayerTitleChanged) ( gpointer data, const gchar *title );
++typedef void (*PlayerTitleChanged) ( gpointer data, const gchar *title, gboolean idle );
 +GtkWidget *player_volume_new ( const gchar *name, PlayerTitleChanged changed, gpointer data );
 --- a/src/gui/tray.c
 +++ b/src/gui/tray.c

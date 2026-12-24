@@ -84,6 +84,10 @@ def audio_streams():
             elif not stream["mute"] and any(c["value"] > 0 for c in stream["volume"].values()):
                 target = active
             else:
+                # A muted running tab makes an idle Firefox title ambiguous.
+                if "firefox" in (audio_app(props.get("application.name", "")),
+                                 audio_app(props.get("application.process.binary", ""))):
+                    idle.setdefault("firefox", []).append("")
                 continue
             # The application and binary often name the very same stream.
             apps = {audio_app(props.get(field, ""))
@@ -209,12 +213,28 @@ def pause_failed(player):
     feedback(player, "{app} did not pause the active track. Pause it directly in the app.")
 
 
+def stale_firefox(player, active, idle):
+    """Only call for a unique controller. Silence alone proves nothing."""
+    title = single_title(idle, "firefox")
+    if app_name(player) != "firefox" or "firefox" in active or not title:
+        return False
+    current = clean_title(metadata(player))
+    return bool(current and not same_track(current, title))
+
+
+def resume_in_browser(player):
+    feedback(player, "Resume playback in the open {app} tab to reconnect media controls.")
+
+
 def row_command(action, player):
     """Recheck the widget's target after spawning. Never redirect a row click."""
     if not unique_target(player):
         return
     app = app_name(player)
     active, idle = audio_streams()
+    if stale_firefox(player, active, idle):
+        resume_in_browser(player)
+        return
     title = single_title(active, app)
     if action == "row-pause":
         if title and not pause_stream(player, title, status(player)):
@@ -243,15 +263,23 @@ def dispatch(action, last, pending=""):
     # A stuck player must not delay every other status query in turn.
     with ThreadPoolExecutor(max_workers=8) as pool:
         states = dict(zip(players, pool.map(status, players)))
+    counts = Counter(map(app_name, players))
+    streams, idle = {}, {}
+    if action in ("pause", "play-pause") or counts["firefox"] == 1 or list(states.values()).count("Playing") > 1:
+        streams, idle = audio_streams()
+    # Firefox exposes a browser-wide controller. Never send it a command
+    # for a different paused tab, even when no other player is available.
+    stale = next((p for p in players if counts["firefox"] == 1
+                  and stale_firefox(p, streams, idle)), None)
+    if stale:
+        players.remove(stale)
     playing = [p for p in players if states[p] == "Playing"]
     paused = [p for p in players if states[p] == "Paused"]
     stopped = [p for p in players if states[p] == "Stopped"]
 
     # Decide once per key press. A failed pause must never turn into a play.
-    streams, titles = {}, {}
+    titles = {}
     if action in ("pause", "play-pause"):
-        streams, _ = audio_streams()
-        counts = Counter(map(app_name, players))
         for player in playing + paused:
             app = app_name(player)
             title = single_title(streams, app)
@@ -259,8 +287,6 @@ def dispatch(action, last, pending=""):
                 titles[player] = title
                 if states[player] == "Paused" and not same_track(metadata(player), title):
                     playing.append(player)
-    elif len(playing) > 1:
-        streams, _ = audio_streams()
     if action == "play-pause":
         action = "pause" if playing else "play"
     if action == "play":
@@ -278,6 +304,8 @@ def dispatch(action, last, pending=""):
         # Transport keys such as seek still follow the last target after Stop.
         candidates = sorted(paused + stopped, key=lambda p: p != last)
 
+    if not candidates and stale:
+        resume_in_browser(stale)
     command = COMMANDS.get(action, (action,))
     for player in candidates:
         title = titles.get(player)

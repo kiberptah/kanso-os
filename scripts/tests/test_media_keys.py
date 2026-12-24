@@ -318,6 +318,29 @@ fi
                 self.assertIn("Firefox did not pause", calls[-1])
                 self.log_file.unlink()
 
+    def test_closed_firefox_tab_with_only_a_different_paused_stream(self):
+        folder = self._players(firefox="Playing")
+        (folder / "firefox.title").write_text("Closed")
+        self._streams(dict(self._stream("Firefox", "Open - YouTube"), corked=True))
+        self._run("play-pause")
+        self.assertEqual(len(self._calls()), 1)
+        self.assertIn("open Firefox tab", self._calls()[0])
+        self.assertFalse((self.runtime / "kanso-media-last-player").exists())
+        self._players(firefox="Playing", mpv="Paused")
+        self._run("play-pause")
+        self.assertEqual(self._calls()[1:], ["playerctl:-p mpv play"])
+
+    def test_matching_or_muted_firefox_stream_keeps_controls(self):
+        folder = self._players(firefox="Playing")
+        (folder / "firefox.title").write_text("Open")
+        self._streams(dict(self._stream("Firefox", "Open - YouTube"), corked=True))
+        self._run("play-pause")
+        self._players(firefox="Playing")
+        self._streams(dict(self._stream("Firefox", "Other"), corked=True),
+                      dict(self._stream("Firefox", "Open"), mute=True))
+        self._run("play-pause")
+        self.assertEqual(self._calls(), ["playerctl:-p firefox pause"] * 2)
+
     def test_closed_tab_never_stops_or_resumes_a_different_source(self):
         directory = self._players(firefox="Paused", telegram="Paused")
         (directory / "firefox.title").write_text("Old")
