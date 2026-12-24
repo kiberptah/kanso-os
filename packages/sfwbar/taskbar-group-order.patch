@@ -53,7 +53,7 @@ diff -ruN a/src/gui/taskbar-session.h b/src/gui/taskbar-session.h
 +}
 +
 +static guint taskbar_session_rank ( TaskbarSession *state, gpointer ws,
-+    const gchar *appid, gboolean commit, gboolean preview )
++    const gchar *appid, guint replacement, gboolean preview )
 +{
 +  if(!appid || !*appid)
 +    return G_MAXUINT;
@@ -63,9 +63,9 @@ diff -ruN a/src/gui/taskbar-session.h b/src/gui/taskbar-session.h
 +  guint rank = g_key_file_get_uint64(state->ranks, group, key, NULL);
 +  if(preview)
 +    return rank ? rank : G_MAXUINT;
-+  if(commit || !rank)
++  if(!rank || (replacement && rank != replacement))
 +  {
-+    rank = ++state->serial;
++    rank = replacement ? replacement : ++state->serial;
 +    g_key_file_set_uint64(state->ranks, group, key, rank);
 +    state->dirty = TRUE;
 +  }
@@ -86,7 +86,7 @@ diff -ruN a/src/gui/taskbar-session.h b/src/gui/taskbar-session.h
 diff -ruN a/src/gui/taskbar-order.h b/src/gui/taskbar-order.h
 --- /dev/null
 +++ b/src/gui/taskbar-order.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,56 @@
 +#ifndef TASKBAR_ORDER_H
 +#define TASKBAR_ORDER_H
 +#include "taskbar-session.h"
@@ -113,9 +113,27 @@ diff -ruN a/src/gui/taskbar-order.h b/src/gui/taskbar-order.h
 +
 +  for(guint i = 0; i < n; i++)
 +  {
-+    slots[i].rank = taskbar_session_rank(state, ws, slots[i].appid, commit, preview);
-+    if(slots[i].pinned)
++    slots[i].rank = taskbar_session_rank(state, ws, slots[i].appid, 0, preview);
++    if(!commit && slots[i].pinned)
 +      g_queue_push_tail(&pins, slots[i].child);
++  }
++  if(commit)
++  {
++    /* Only permute the visible ranks. Giving all visible apps new ranks
++     * would put temporarily filtered apps ahead of them on return. */
++    g_autofree TaskbarSlot *sorted = g_memdup2(slots, n * sizeof(*slots));
++    g_sort_array(sorted, n, sizeof(*slots), taskbar_slot_compare, ws);
++    guint next = 0;
++    for(guint i = 0; i < n; i++)
++    {
++      if(slots[i].rank == G_MAXUINT) /* No app ID yet. */
++        continue;
++      guint rank = sorted[next++].rank;
++      if(rank != slots[i].rank)
++        slots[i].rank = taskbar_session_rank(state, ws, slots[i].appid,
++            rank, preview);
++    }
++    return;
 +  }
 +  g_sort_array(slots, n, sizeof(*slots), taskbar_slot_compare, ws);
 +  /* Pin order is global. Keep the workspace's pin slots but fill them
@@ -206,7 +224,7 @@ diff -ruN a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
 diff -ruN a/taskbar-order-test.c b/taskbar-order-test.c
 --- /dev/null
 +++ b/taskbar-order-test.c
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,69 @@
 +#include <glib/gstdio.h>
 +#include "src/gui/taskbar-order.h"
 +
@@ -242,9 +260,21 @@ diff -ruN a/taskbar-order-test.c b/taskbar-order-test.c
 +  TaskbarSlot again[] = { apps[1], apps[0], apps[2], apps[3] };
 +  taskbar_order(again, 4, b, &state, FALSE, FALSE);
 +  for(guint i = 0; i < 4; i++)
-+  {
 +    g_assert_true(again[i].child == drag[i].child);
-+
++  /* A workspace refresh can temporarily hide the middle app. A drag
++   * should exchange visible slots without moving that app to the front. */
++  gpointer c = GINT_TO_POINTER(3);
++  TaskbarSlot original[] = { apps[0], apps[2], apps[3] };
++  taskbar_order(original, 3, c, &state, FALSE, FALSE);
++  TaskbarSlot partial[] = { apps[3], apps[0] };
++  taskbar_order(partial, 2, c, &state, TRUE, FALSE);
++  for(guint i = 0; i < 100; i++)
++  {
++    taskbar_order(original, 3, a, &state, FALSE, FALSE);
++    taskbar_order(original, 3, c, &state, FALSE, FALSE);
++    g_assert_true(original[0].child == apps[3].child);
++    g_assert_true(original[1].child == apps[2].child);
++    g_assert_true(original[2].child == apps[0].child);
 +  }
 +  taskbar_session_save(&state);
 +  g_key_file_unref(state.ranks);
@@ -257,8 +287,8 @@ diff -ruN a/taskbar-order-test.c b/taskbar-order-test.c
 +  taskbar_order(restart, 2, b, &state, FALSE, TRUE);
 +  g_assert_true(restart[0].child == apps[3].child);
 +  g_assert_false(state.dirty);
-+  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", FALSE, TRUE), ==, G_MAXUINT);
-+  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", FALSE, FALSE), >, restart[1].rank);
++  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", 0, TRUE), ==, G_MAXUINT);
++  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", 0, FALSE), >, restart[1].rank);
 +  g_key_file_unref(state.ranks);
 +  g_remove(state.path);
 +  g_rmdir(dir);
