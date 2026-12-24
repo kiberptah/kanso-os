@@ -1,5 +1,6 @@
 // Discover outputs and exact compositor-issued window ids. Titles are labels only.
 #include "capture.h"
+#include "linux-dmabuf-v1.h"
 
 #include <err.h>
 #include <json-c/json.h>
@@ -98,6 +99,8 @@ static const struct wl_output_listener output_listener = {
 static void global(void *data, struct wl_registry *registry, uint32_t name,
                    const char *interface, uint32_t version) {
     if (selected) return; // Never switch to a replacement output or newly mapped window.
+    if (!strcmp(interface, "zwp_linux_dmabuf_v1") && version >= 4)
+        server->dmabuf = wl_registry_bind(registry, name, &zwp_linux_dmabuf_v1_interface, 4);
     if (!strcmp(interface, "wl_shm")) {
         server->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     } else if (!strcmp(interface, "ext_image_copy_capture_manager_v1")) {
@@ -192,6 +195,7 @@ void release_targets(void) {
     if (outputs) ext_output_image_capture_source_manager_v1_destroy(outputs);
     if (windows) ext_foreign_toplevel_image_capture_source_manager_v1_destroy(windows);
     ext_image_copy_capture_manager_v1_destroy(server->manager);
+    if (server->dmabuf) zwp_linux_dmabuf_v1_destroy(server->dmabuf);
     wl_shm_destroy(server->shm);
     wl_registry_destroy(server->registry);
     wl_display_disconnect(server->display);

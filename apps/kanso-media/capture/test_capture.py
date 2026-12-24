@@ -8,6 +8,7 @@ import select
 import struct
 import subprocess
 import time
+import tempfile
 
 from scripts.tests.test_sfwbar_wayfire_session import call, wait_for, wayfire_session
 
@@ -55,11 +56,38 @@ def red_center(data):
     return data[i + 2] > 190 and data[i] < 60
 
 
+def encoded_capture(source, software):
+    # A still terminal should cost just a keyframe and a closing timestamp.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, KANSO_MEDIA_ENCODE="replay")
+        if software:
+            env["KANSO_MEDIA_SOFTWARE"] = "1"
+        with child(CAPTURE, "window", source, "1280", "720", "30", cwd=tmp, env=env) as proc:
+            listing = Path(tmp) / "segments.csv"
+            wait_for(lambda: listing.exists() and listing.stat().st_size, "first encoded segment")
+            time.sleep(0.35)
+        assert proc.returncode == 0
+        rows = listing.read_text().splitlines()
+        assert len(rows) >= 2, rows
+        path = Path(tmp) / rows[0].split(",")[0]
+        packets = json.loads(subprocess.check_output([
+            "ffprobe", "-loglevel", "error", "-show_entries", "packet=pts_time,flags",
+            "-of", "json", path]))["packets"]
+        assert "K" in packets[0]["flags"] and 2 <= len(packets) < 10, packets
+        assert 0.95 < float(packets[-1]["pts_time"]) < 1, packets
+        assert float(rows[-1].split(",")[2]) >= 1.25, rows
+        rgb = subprocess.check_output(["ffmpeg", "-v", "error", "-i", path, "-frames:v", "1",
+                                       "-vf", "crop=2:2", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        assert rgb[0] > 220 and max(rgb[1:3]) < 12, rgb
+
+
 def exercise(control):
     output = wait_for(lambda: sources()["outputs"], "display")[0]
     assert output["width"] and output["height"]
-    with child("foot", "-o", "colors-dark.background=ee0000", "-T", TITLE, "sleep", "20") as first:
+    with child("foot", "-o", "colors-dark.background=ee0000", "-T", TITLE, "sleep", "40") as first:
         first_id = wait_for(window_ids, "terminal").pop()
+        for software in (False, True):
+            encoded_capture(first_id, software)
         png = subprocess.check_output([CAPTURE, "still", first_id], timeout=3)
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         w, h = struct.unpack(">II", png[16:24])
@@ -86,7 +114,7 @@ def exercise(control):
                     return side > 190 and top == 0 if width > height else side == 0 and top > 190
 
                 wait_for(resized, "new letterbox after resize")
-            with child("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", TITLE, "sleep", "20"):
+            with child("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", TITLE, "sleep", "40"):
                 wait_for(lambda: len(window_ids()) == 2, "matching titles")
                 with child(CAPTURE, "output", output["name"], "320", "180", "20", "cursor",
                            stdout=subprocess.PIPE) as desktop:

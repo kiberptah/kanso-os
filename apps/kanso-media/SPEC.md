@@ -123,6 +123,26 @@ Show a dash when the app is idle, a sensor is unavailable or the plugin
 is disabled. CPU and memory are system-wide. Use load and temperature
 from the same GPU.
 
+## Video encoder and frame pacing
+
+The native helper writes one-second Matroska segments directly in its private
+working directory. Media sets KANSO_MEDIA_ENCODE to replay (64 slots with a
+63-entry CSV) or record (unbounded). Without that variable, retain the raw
+BGRA diagnostic stream and PNG screenshot interface. KANSO_MEDIA_SOFTWARE=1
+forces CPU encoding for diagnostics.
+
+Use the source device and advertised DMA-BUF modifiers. On NVIDIA, scale the
+imported image into an OpenGL texture for NVENC. On VA-API devices, use the
+video processor to scale and convert into an encoder surface. Both paths
+avoid a raw CPU readback. Fall back to shared memory on unsupported imports
+and transforms. Probe hardware encoders at runtime and retain libx264 when
+hardware is unavailable. Never substitute a different capture source.
+
+Use damage and the frame clock to avoid rescaling and encoding identical
+frames while idle. Preserve the first and last ticks of each second and
+flush the final partial second on stop. Test static packet counts, keyframes,
+decoded colors and duration on both automatic and forced software paths.
+
 ## Verification
 
 From the repository root, build the Rust workspace and both native helpers.
@@ -135,6 +155,19 @@ make -C apps/kanso-media/performance check
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/audio.py
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --full
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --stress
+```
+
+The optional NVIDIA benchmark uses SDL2, OpenGL and nvidia-smi. Run it
+from the repository root with the target GPU render node and the binaries
+under test first on PATH. Confirm that the renderer matches GPU 0. It runs
+nine uncapped and six 90 FPS passes, reporting frame time, sampled Media
+process CPU time and device-wide GPU and encoder utilization. Keep other
+workloads stable. This synthetic test does not predict a particular game.
+
+```sh
+scripts/run-isolated-session.py -- env WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129 \
+    PATH="$PWD/apps/kanso-media/target/debug:$PWD/apps/kanso-media/capture:$PATH" \
+    python3 apps/kanso-media/tests/benchmark.py
 ```
 
 The test stalls discovery and checks opening and dismissal before the probe

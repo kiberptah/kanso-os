@@ -1,6 +1,7 @@
 // One private Wayland connection and one source per encoder process.
 #define _GNU_SOURCE
-#include "capture.h"
+#include "video.h"
+#include <drm_fourcc.h>
 
 #include <err.h>
 #include <errno.h>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 struct constraints {
+    struct dma_caps dma;
     int width, height, stride;
     uint32_t format;
     enum AVPixelFormat pixels;
@@ -29,7 +31,7 @@ static Frame *in_flight;
 static int width, height, fps;
 static uint32_t transform;
 static uint32_t *canvas, *scratch;
-static bool have_image, still;
+static bool have_image, still, encoded, changed, damaged, fresh, disable_dma;
 static SwsContext *scaler;
 static volatile sig_atomic_t stopping;
 
@@ -82,8 +84,16 @@ static void shm_format(void *data, Session *session, uint32_t format) {
     pending.format = format;
 }
 
-static void dmabuf_device(void *data, Session *session, struct wl_array *device) {}
-static void dmabuf_format(void *data, Session *session, uint32_t format, struct wl_array *modifiers) {}
+static void dmabuf_device(void *data, Session *session, struct wl_array *device) {
+    if (device->size == sizeof(dev_t)) memcpy(&pending.dma.device, device->data, sizeof(dev_t));
+}
+static void dmabuf_format(void *data, Session *session, uint32_t format, struct wl_array *modifiers) {
+    if (format != DRM_FORMAT_XRGB8888 && format != DRM_FORMAT_ARGB8888) return;
+    if (pending.dma.count || modifiers->size > sizeof(pending.dma.modifiers)) return;
+    pending.dma.format = format;
+    pending.dma.count = modifiers->size / sizeof(uint64_t);
+    if (modifiers->size) memcpy(pending.dma.modifiers, modifiers->data, modifiers->size);
+}
 
 static void constraints_done(void *data, Session *session) {
     if (pending.pixels == AV_PIX_FMT_NONE || !pending.width || !pending.height)
@@ -108,14 +118,25 @@ static size_t allocation(struct constraints c) {
 
 // A resize can be announced while a frame is still using the previous size.
 // Replace the buffer only when requesting the next frame.
+static void drop_buffer(void) {
+    wl_buffer_destroy(buffer);
+    buffer = NULL;
+    if (mapping) munmap(mapping, allocation(active));
+    else video_release_buffer();
+    mapping = NULL;
+}
 static void ensure_buffer(void) {
     if (buffer) {
         if (active.width == current.width && active.height == current.height &&
-            active.format == current.format) return;
-        wl_buffer_destroy(buffer);
-        munmap(mapping, allocation(active));
+            active.format == current.format && !memcmp(&active.dma, &current.dma, sizeof(active.dma))) return;
+        drop_buffer();
     }
     active = current;
+    fresh = true;
+    if (encoded && !disable_dma) {
+        buffer = video_buffer(&server, &active.dma, active.width, active.height);
+        if (buffer) return;
+    }
     size_t bytes = allocation(active);
     int fd = memfd_create("kanso-media-frame", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, bytes) < 0) err(1, "allocate frame buffer");
@@ -130,10 +151,11 @@ static void ensure_buffer(void) {
 
 static void frame_transform(void *data, Frame *frame, uint32_t value) {
     if (value > WL_OUTPUT_TRANSFORM_FLIPPED_270) errx(1, "unsupported display transform");
+    if (value != transform) damaged = true;
     transform = value;
 }
 
-static void damage(void *d, Frame *frame, int x, int y, int w, int h) {}
+static void damage(void *d, Frame *frame, int x, int y, int w, int h) { damaged = true; }
 static void presented(void *d, Frame *frame, uint32_t hi, uint32_t lo, uint32_t ns) {}
 
 static void compose(void) {
@@ -191,13 +213,27 @@ static void ready(void *data, Frame *frame) {
         canvas = malloc(allocation(active));
         if (!canvas) err(1, "allocate screenshot");
     }
-    compose();
+    if (fresh || damaged || !encoded) {
+        if (mapping) compose();
+        else if (transform || !video_import()) {
+            disable_dma = true;
+            drop_buffer();
+            return;
+        }
+        changed = true;
+    }
+    fresh = false;
     have_image = true;
 }
 
 static void failed(void *data, Frame *frame, uint32_t reason) {
     ext_image_copy_capture_frame_v1_destroy(frame);
     in_flight = NULL;
+    if (!mapping) {
+        disable_dma = true;
+        drop_buffer();
+        return;
+    }
     if (reason != EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS)
         errx(1, "capture failed (reason %u)", reason);
 }
@@ -213,7 +249,9 @@ static void request_frame(Session *session) {
     in_flight = ext_image_copy_capture_session_v1_create_frame(session);
     ext_image_copy_capture_frame_v1_add_listener(in_flight, &frame_events, NULL);
     ext_image_copy_capture_frame_v1_attach_buffer(in_flight, buffer);
-    ext_image_copy_capture_frame_v1_damage_buffer(in_flight, 0, 0, active.width, active.height);
+    damaged = false;
+    if (fresh)
+        ext_image_copy_capture_frame_v1_damage_buffer(in_flight, 0, 0, active.width, active.height);
     ext_image_copy_capture_frame_v1_capture(in_flight);
 }
 
@@ -225,7 +263,7 @@ static int64_t now_ns(void) {
 
 static void stream(Session *session) {
     const int64_t period = still ? 0 : 1000000000 / fps;
-    int64_t deadline = 0;
+    int64_t deadline = 0, tick = 0, last = -1;
     struct pollfd fd = {.fd = wl_display_get_fd(server.display)};
     ext_image_copy_capture_session_v1_add_listener(session, &session_events, NULL);
     while (!stopping) {
@@ -243,9 +281,18 @@ static void stream(Session *session) {
             deadline = now_ns();
         }
         if (deadline && now_ns() >= deadline) {
-            if (fwrite(canvas, 4, width * height, stdout) != (size_t)width * height)
+            if (encoded) {
+                // Keep a keyframe and the last tick of each second. Interior
+                // duplicates need only their timestamps, not another encode.
+                if (changed || tick % fps == 0 || tick % fps == fps - 1) {
+                    video_submit(canvas, tick, changed);
+                    last = tick;
+                    changed = false;
+                }
+                tick++;
+            } else if (fwrite(canvas, 4, width * height, stdout) != (size_t)width * height)
                 err(1, "write video frame");
-            if (stopping) return;
+            if (stopping) break;
             deadline += period;
             request_frame(session);
         } else if (!have_image) {
@@ -260,12 +307,13 @@ static void stream(Session *session) {
         int64_t wait = deadline ? deadline - now_ns() : 0;
         struct timespec timeout = {0, wait > 0 ? wait : 0};
         int rc = ppoll(&fd, 1, deadline ? &timeout : NULL, NULL);
-        if (stopping) return;
+        if (stopping) break;
         if (rc < 0) err(1, "poll compositor");
         if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) errx(1, "Wayland connection closed");
         if ((fd.revents & POLLIN) && wl_display_dispatch(server.display) < 0)
             err(1, "dispatch Wayland events");
     }
+    if (encoded && last >= 0 && last < tick - 1) video_submit(canvas, tick - 1, false);
 }
 
 int main(int argc, char **argv) {
@@ -296,14 +344,15 @@ int main(int argc, char **argv) {
         if (!canvas) err(1, "allocate video frame");
         setvbuf(stdout, NULL, _IONBF, 0);
     }
+    const char *mode = getenv("KANSO_MEDIA_ENCODE");
+    encoded = !still && mode && (!strcmp(mode, "replay") || !strcmp(mode, "record"));
+    if (encoded) video_init(width, height, fps);
     Session *session = start_session(still || !strcmp(argv[1], "window"), argv[2], argc == 7);
     stream(session);
     if (in_flight) ext_image_copy_capture_frame_v1_destroy(in_flight);
     ext_image_copy_capture_session_v1_destroy(session);
-    if (buffer) {
-        wl_buffer_destroy(buffer);
-        munmap(mapping, allocation(active));
-    }
+    if (buffer) drop_buffer();
+    if (encoded) video_close();
     sws_free_context(&scaler);
     free(scratch);
     free(canvas);

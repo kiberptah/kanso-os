@@ -400,7 +400,7 @@ def stress(control, runtime, stack):
         for pid in pids:
             try:
                 args = Path(f"/proc/{pid}/cmdline").read_bytes()
-                video += b"rawvideo" in args
+                video += b"kanso-media-capture\0window\0" in args or b"kanso-media-capture\0output\0" in args
                 audio += b"--monitor-stream=" in args
             except OSError:
                 pass
@@ -411,6 +411,7 @@ def stress(control, runtime, stack):
     focus(0)
     time.sleep(1.5)
     command("toggle")
+    wait_for(lambda: cli("status")["held_seconds"], "flushed recording and current window")
     box = wait_for(panel, "recording controls")
     call(control, "stipc/move_cursor", x=int(box["x"] + 155), y=int(box["y"] + 239))
     time.sleep(0.15)

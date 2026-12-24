@@ -1,0 +1,599 @@
+// GPU capture, low-latency H.264 and one-second segments. The raw-video
+// diagnostic mode in capture.c remains independent of this path.
+#define _GNU_SOURCE
+#include "video.h"
+#include "linux-dmabuf-v1.h"
+#include <dirent.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <epoxy/egl.h>
+#include <epoxy/gl.h>
+#include <err.h>
+#include <fcntl.h>
+#include <ffnvcodec/nvEncodeAPI.h>
+#include <gbm.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/opt.h>
+#include <libswscale/swscale.h>
+#include <string.h>
+#include <unistd.h>
+#include <xf86drm.h>
+#include <drm_fourcc.h>
+#include <libavutil/hwcontext_vaapi.h>
+#include <va/va_drmcommon.h>
+#include <va/va_vpp.h>
+
+static int width, height, rate, fd = -1;
+static struct gbm_device *gbm;
+static struct gbm_bo *bo;
+static EGLDisplay display;
+static EGLContext context;
+static EGLImageKHR image;
+static GLuint input, output, source_fb, target_fb;
+static dev_t device;
+static NV_ENCODE_API_FUNCTION_LIST api;
+static void *encoder;
+static NV_ENC_REGISTERED_PTR registered;
+static NV_ENC_OUTPUT_PTR bitstream;
+static AVFormatContext *mux;
+static AVCodecContext *codec;
+static AVFrame *frame;
+static SwsContext *scale;
+static AVBufferRef *va;
+static bool attempted;
+
+static bool nv_init(void) {
+    void *lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return false;
+    NVENCSTATUS (*init)(NV_ENCODE_API_FUNCTION_LIST *) = dlsym(lib, "NvEncodeAPICreateInstance");
+    api.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    if (!init || init(&api)) return false;
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open = {.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
+                                                 .deviceType = NV_ENC_DEVICE_TYPE_OPENGL,
+                                                 .apiVersion = NVENCAPI_VERSION};
+    if (api.nvEncOpenEncodeSessionEx(&open, &encoder)) return false;
+    NV_ENC_PRESET_CONFIG preset = {.version = NV_ENC_PRESET_CONFIG_VER};
+    preset.presetCfg.version = NV_ENC_CONFIG_VER;
+    if (api.nvEncGetEncodePresetConfigEx(encoder, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P1_GUID,
+                                         NV_ENC_TUNING_INFO_LOW_LATENCY, &preset))
+        return false;
+    NV_ENC_CONFIG *cfg = &preset.presetCfg;
+    cfg->gopLength = NVENC_INFINITE_GOPLENGTH;
+    cfg->frameIntervalP = 1;
+    cfg->rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+    cfg->rcParams.averageBitRate = width >= 1920 ? 12000000 : 6000000;
+    cfg->rcParams.maxBitRate = 18000000;
+    cfg->rcParams.vbvBufferSize = 24000000;
+    cfg->rcParams.targetQuality = 21;
+    cfg->rcParams.enableLookahead = 0;
+    cfg->rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
+    cfg->rcParams.enableAQ = cfg->rcParams.enableTemporalAQ = 0;
+    cfg->encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+    NV_ENC_CONFIG_H264_VUI_PARAMETERS *vui = &cfg->encodeCodecConfig.h264Config.h264VUIParameters;
+    vui->videoSignalTypePresentFlag = vui->colourDescriptionPresentFlag = 1;
+    vui->colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+    vui->transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
+    vui->colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+    NV_ENC_INITIALIZE_PARAMS params = {.version = NV_ENC_INITIALIZE_PARAMS_VER,
+                                       .encodeGUID = NV_ENC_CODEC_H264_GUID,
+                                       .presetGUID = NV_ENC_PRESET_P1_GUID,
+                                       .tuningInfo = NV_ENC_TUNING_INFO_LOW_LATENCY,
+                                       .encodeWidth = width,
+                                       .encodeHeight = height,
+                                       .darWidth = width,
+                                       .darHeight = height,
+                                       .frameRateNum = rate,
+                                       .frameRateDen = 1,
+                                       .enablePTD = 1,
+                                       .encodeConfig = cfg};
+    if (api.nvEncInitializeEncoder(encoder, &params)) return false;
+    NV_ENC_INPUT_RESOURCE_OPENGL_TEX tex = {output, GL_TEXTURE_2D};
+    NV_ENC_REGISTER_RESOURCE reg = {.version = NV_ENC_REGISTER_RESOURCE_VER,
+                                    .resourceType = NV_ENC_INPUT_RESOURCE_TYPE_OPENGL_TEX,
+                                    .width = width,
+                                    .height = height,
+                                    .pitch = width * 4,
+                                    .resourceToRegister = &tex,
+                                    .bufferFormat = NV_ENC_BUFFER_FORMAT_ABGR};
+    if (api.nvEncRegisterResource(encoder, &reg)) return false;
+    registered = reg.registeredResource;
+    NV_ENC_CREATE_BITSTREAM_BUFFER buf = {.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER};
+    if (api.nvEncCreateBitstreamBuffer(encoder, &buf)) return false;
+    bitstream = buf.bitstreamBuffer;
+    return true;
+}
+
+static bool start_codec(const char *name, const char *node);
+static VADisplay va_display;
+static VAConfigID config = VA_INVALID_ID;
+static VAContextID vpp = VA_INVALID_ID;
+static VASurfaceID source = VA_INVALID_SURFACE;
+static AVFrame *converted;
+
+static bool va_init(const char *node) {
+    if (!start_codec("h264_vaapi", node)) return false;
+    AVHWDeviceContext *hw = (AVHWDeviceContext *)va->data;
+    va_display = ((AVVAAPIDeviceContext *)hw->hwctx)->display;
+    return !vaCreateConfig(va_display, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &config) &&
+           !vaCreateContext(va_display, config, width, height, VA_PROGRESSIVE, NULL, 0, &vpp);
+}
+
+static bool va_import(int dma, int w, int h, uint32_t format, uint64_t modifier, int offset,
+                      int stride) {
+    off_t size = lseek(dma, 0, SEEK_END);
+    if (size <= 0 || size > UINT32_MAX) return false;
+    VADRMPRIMESurfaceDescriptor desc = {
+        .fourcc = format == DRM_FORMAT_ARGB8888 ? VA_FOURCC_BGRA : VA_FOURCC_BGRX,
+        .width = w,
+        .height = h,
+        .num_objects = 1,
+        .num_layers = 1,
+        .objects = {{.fd = dma, .size = size, .drm_format_modifier = modifier}},
+        .layers = {{.drm_format = format, .num_planes = 1, .offset = {offset}, .pitch = {stride}}}};
+    VASurfaceAttrib attrs[] = {{.type = VASurfaceAttribMemoryType,
+                                .flags = VA_SURFACE_ATTRIB_SETTABLE,
+                                .value = {.type = VAGenericValueTypeInteger,
+                                          .value.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2}},
+                               {.type = VASurfaceAttribExternalBufferDescriptor,
+                                .flags = VA_SURFACE_ATTRIB_SETTABLE,
+                                .value = {.type = VAGenericValueTypePointer, .value.p = &desc}}};
+    return !vaCreateSurfaces(va_display, VA_RT_FORMAT_RGB32, w, h, &source, 1, attrs, 2);
+}
+
+static bool va_convert(int x, int y, int w, int h) {
+    AVFrame *out = av_frame_alloc();
+    if (!out || av_hwframe_get_buffer(codec->hw_frames_ctx, out, 0) < 0) {
+        av_frame_free(&out);
+        return false;
+    }
+    VASurfaceID dst = (uintptr_t)out->data[3];
+    VARectangle rect = {x, y, w, h};
+    VAProcPipelineParameterBuffer params = {.surface = source,
+                                            .output_region = &rect,
+                                            .output_background_color = 0xff000000,
+                                            .output_color_standard = VAProcColorStandardBT709};
+    VABufferID buf = VA_INVALID_ID;
+    bool ok = false;
+    if (!vaCreateBuffer(va_display, vpp, VAProcPipelineParameterBufferType, sizeof(params), 1, &params,
+                        &buf) &&
+        !vaBeginPicture(va_display, vpp, dst)) {
+        VAStatus rc = vaRenderPicture(va_display, vpp, &buf, 1);
+        ok = !vaEndPicture(va_display, vpp) && !rc && !vaSyncSurface(va_display, dst);
+    }
+    if (buf != VA_INVALID_ID) vaDestroyBuffer(va_display, buf);
+    if (!ok) {
+        warnx("VAAPI processing unsupported");
+        av_frame_free(&out);
+        return false;
+    }
+    av_frame_free(&converted);
+    converted = out;
+    return true;
+}
+
+static bool gpu_init(dev_t dev) {
+    drmDevicePtr drm = NULL;
+    if (drmGetDeviceFromDevId(dev, 0, &drm)) return false;
+    if (drm->available_nodes & (1 << DRM_NODE_RENDER))
+        fd = open(drm->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
+    bool nvidia =
+        drm->bustype == DRM_BUS_PCI && drm->deviceinfo.pci && drm->deviceinfo.pci->vendor_id == 0x10de;
+    bool use_va = fd >= 0 && !nvidia && va_init(drm->nodes[DRM_NODE_RENDER]);
+    drmFreeDevice(&drm);
+    if (fd < 0 || !(gbm = gbm_create_device(fd))) return false;
+    if (!nvidia) {
+        if (!use_va) warnx("no VA VPP support");
+        return use_va;
+    }
+    display = eglGetPlatformDisplayEXT(EGL_PLATFORM_GBM_KHR, gbm, NULL);
+    if (!display || !eglInitialize(display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_API) ||
+        !epoxy_has_egl_extension(display, "EGL_EXT_image_dma_buf_import_modifiers"))
+        return false;
+    context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, NULL);
+    if (!context || !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) return false;
+    glGenTextures(1, &output);
+    glBindTexture(GL_TEXTURE_2D, output);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
+    glGenFramebuffers(1, &target_fb);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, output, 0);
+    glGenFramebuffers(1, &source_fb);
+    if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError())
+        return false;
+    return nv_init();
+}
+
+void video_release_buffer(void) {
+    if (source != VA_INVALID_SURFACE) {
+        vaDestroySurfaces(va_display, &source, 1);
+        source = VA_INVALID_SURFACE;
+    }
+    if (input) glDeleteTextures(1, &input);
+    if (image) eglDestroyImageKHR(display, image);
+    if (bo) gbm_bo_destroy(bo);
+    input = 0;
+    image = EGL_NO_IMAGE_KHR;
+    bo = NULL;
+}
+
+struct buffer_result {
+    struct wl_buffer *buffer;
+};
+static void created(void *data, struct zwp_linux_buffer_params_v1 *p, struct wl_buffer *buffer) {
+    ((struct buffer_result *)data)->buffer = buffer;
+}
+static void rejected(void *data, struct zwp_linux_buffer_params_v1 *p) {}
+static const struct zwp_linux_buffer_params_v1_listener listener = {created, rejected};
+
+struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps, int w, int h) {
+    if (!s->dmabuf || !caps->count || !caps->device || (codec && !device) ||
+        getenv("KANSO_MEDIA_SOFTWARE"))
+        return NULL;
+    if (!attempted) {
+        attempted = true;
+        if (!gpu_init(caps->device)) return NULL;
+        device = caps->device;
+    }
+    if (device != caps->device) return NULL;
+    const uint64_t *mods = caps->modifiers;
+    unsigned count = caps->count;
+    // Prefer a portable layout over vendor compression metadata planes.
+    if (va)
+        for (unsigned i = 0; i < count; i++) {
+            if (mods[i] == DRM_FORMAT_MOD_LINEAR) {
+                mods += i;
+                count = 1;
+                break;
+            }
+        }
+    bo = gbm_bo_create_with_modifiers2(gbm, w, h, caps->format, mods, count, GBM_BO_USE_RENDERING);
+    if (!bo || gbm_bo_get_plane_count(bo) != 1) {
+        warnx("no single plane modifier");
+        goto fail;
+    }
+    int dma = gbm_bo_get_fd(bo);
+    if (dma < 0) goto fail;
+    uint64_t mod = gbm_bo_get_modifier(bo);
+    int stride = gbm_bo_get_stride(bo), offset = gbm_bo_get_offset(bo, 0);
+    if (va) {
+        if (!va_import(dma, w, h, caps->format, mod, offset, stride)) {
+            warnx("VAAPI import unsupported");
+            close(dma);
+            goto fail;
+        }
+    } else {
+        EGLint attrs[] = {EGL_WIDTH,
+                          w,
+                          EGL_HEIGHT,
+                          h,
+                          EGL_LINUX_DRM_FOURCC_EXT,
+                          caps->format,
+                          EGL_DMA_BUF_PLANE0_FD_EXT,
+                          dma,
+                          EGL_DMA_BUF_PLANE0_OFFSET_EXT,
+                          offset,
+                          EGL_DMA_BUF_PLANE0_PITCH_EXT,
+                          stride,
+                          EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
+                          (uint32_t)mod,
+                          EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
+                          mod >> 32,
+                          EGL_NONE};
+        image = eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+        if (!image) {
+            close(dma);
+            goto fail;
+        }
+        glGenTextures(1, &input);
+        glBindTexture(GL_TEXTURE_2D, input);
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, input, 0);
+        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError()) {
+            close(dma);
+            goto fail;
+        }
+    }
+    // Async create lets the compositor reject a modifier without a protocol error.
+    struct zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(s->dmabuf);
+    struct buffer_result result = {0};
+    zwp_linux_buffer_params_v1_add_listener(params, &listener, &result);
+    zwp_linux_buffer_params_v1_add(params, dma, 0, offset, stride, mod >> 32, (uint32_t)mod);
+    close(dma);
+    zwp_linux_buffer_params_v1_create(params, w, h, caps->format, 0);
+    if (wl_display_roundtrip(s->display) < 0) errx(1, "import capture buffer");
+    zwp_linux_buffer_params_v1_destroy(params);
+    if (result.buffer) return result.buffer;
+fail:
+    video_release_buffer();
+    return NULL;
+}
+
+bool video_import(void) {
+    int w = gbm_bo_get_width(bo), h = gbm_bo_get_height(bo);
+    int dw = width, dh = height;
+    if (width * h > height * w)
+        dw = (height * w + h / 2) / h;
+    else
+        dh = (width * h + w / 2) / w;
+    int x = (width - dw) / 2, y = (height - dh) / 2;
+    if (va) return va_convert(x, y, dw, dh);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
+    if (dw != width || dh != height) {
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glBlitFramebuffer(0, 0, w, h, x, y, x + dw, y + dh, GL_COLOR_BUFFER_BIT,
+                      w == dw && h == dh ? GL_NEAREST : GL_LINEAR);
+    // The texture is mapped and the bitstream locked synchronously before
+    // requesting another Wayland frame. Avoid a CPU stall on the blit.
+    glFlush();
+    return !glGetError();
+}
+
+static void finish_segments(void);
+static void start_segments(const uint8_t *bytes, int len) {
+    int fps = rate;
+    if (avformat_alloc_output_context2(&mux, NULL, "segment", "%09d.mkv") < 0)
+        errx(1, "create capture muxer");
+    AVStream *stream = avformat_new_stream(mux, NULL);
+    if (!stream) errx(1, "create video stream");
+    stream->time_base = (AVRational){1, fps};
+    stream->avg_frame_rate = (AVRational){fps, 1};
+    stream->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    stream->codecpar->codec_id = AV_CODEC_ID_H264;
+    stream->codecpar->width = width;
+    stream->codecpar->height = height;
+    // All encoders emit Annex B with SPS and PPS on the initial IDR.
+    // Matroska needs the parameter sets before opening its first cluster.
+    int header = 0;
+    for (int i = 0; i + 3 < len; i++) {
+        if (!bytes[i] && !bytes[i + 1] && bytes[i + 2] == 1 && (bytes[i + 3] & 31) == 5) {
+            header = i;
+            break;
+        }
+    }
+    if (header > 0 && !bytes[header-1]) header--;
+    if (!header) errx(1, "missing H.264 keyframe header");
+    stream->codecpar->extradata = av_mallocz(header + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!stream->codecpar->extradata) errx(1, "allocate H.264 header");
+    memcpy(stream->codecpar->extradata, bytes, header);
+    stream->codecpar->extradata_size = header;
+    AVDictionary *opts = NULL;
+    av_dict_set(&opts, "segment_time", "1", 0);
+    av_dict_set(&opts, "reset_timestamps", "1", 0);
+    av_dict_set(&opts, "segment_list", "segments.csv", 0);
+    if (!strcmp(getenv("KANSO_MEDIA_ENCODE"), "replay")) {
+        av_dict_set(&opts, "segment_wrap", "64", 0);
+        av_dict_set(&opts, "segment_list_size", "63", 0);
+    }
+    if (avformat_write_header(mux, &opts) < 0) errx(1, "initialize capture segments");
+    av_dict_free(&opts);
+    atexit(finish_segments);
+}
+
+static void packet(uint8_t *bytes, int len, int64_t tick, bool key) {
+    if (!mux) start_segments(bytes, len);
+    AVPacket *pkt = av_packet_alloc();
+    if (!pkt) errx(1, "allocate packet");
+    pkt->data = bytes;
+    pkt->size = len;
+    pkt->pts = pkt->dts = tick;
+    pkt->duration = 1;
+    pkt->flags = key ? AV_PKT_FLAG_KEY : 0;
+    av_packet_rescale_ts(pkt, (AVRational){1, rate}, mux->streams[0]->time_base);
+    if (av_write_frame(mux, pkt) < 0) errx(1, "write encoded frame");
+    av_packet_free(&pkt);
+}
+
+static bool nv_submit(int64_t tick) {
+    NV_ENC_MAP_INPUT_RESOURCE map = {.version = NV_ENC_MAP_INPUT_RESOURCE_VER,
+                                     .registeredResource = registered};
+    if (api.nvEncMapInputResource(encoder, &map)) return false;
+    bool key = tick % rate == 0;
+    NV_ENC_PIC_PARAMS pic = {.version = NV_ENC_PIC_PARAMS_VER,
+                             .inputWidth = width,
+                             .inputHeight = height,
+                             .inputPitch = width * 4,
+                             .inputBuffer = map.mappedResource,
+                             .outputBitstream = bitstream,
+                             .bufferFmt = map.mappedBufferFmt,
+                             .pictureStruct = NV_ENC_PIC_STRUCT_FRAME,
+                             .inputTimeStamp = tick,
+                             .encodePicFlags = key ? NV_ENC_PIC_FLAG_FORCEIDR : 0};
+    NV_ENC_LOCK_BITSTREAM lock = {.version = NV_ENC_LOCK_BITSTREAM_VER, .outputBitstream = bitstream};
+    bool ok = !api.nvEncEncodePicture(encoder, &pic) && !api.nvEncLockBitstream(encoder, &lock);
+    if (ok) {
+        packet(lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes, tick, key);
+        api.nvEncUnlockBitstream(encoder, bitstream);
+    }
+    api.nvEncUnmapInputResource(encoder, map.mappedResource);
+    return ok;
+}
+
+static bool start_codec(const char *name, const char *node) {
+    const AVCodec *enc = avcodec_find_encoder_by_name(name);
+    if (!enc) return false;
+    codec = avcodec_alloc_context3(enc);
+    if (!codec) errx(1, "allocate encoder");
+    codec->width = width;
+    codec->height = height;
+    codec->time_base = (AVRational){1, rate};
+    codec->framerate = (AVRational){rate, 1};
+    codec->max_b_frames = 0;
+    codec->gop_size = rate;
+    codec->thread_count = 4;
+    codec->rc_max_rate = 18000000;
+    codec->rc_buffer_size = 24000000;
+    codec->pix_fmt = AV_PIX_FMT_YUV420P;
+    if (node) {
+        if (av_hwdevice_ctx_create(&va, AV_HWDEVICE_TYPE_VAAPI, node, NULL, 0) < 0) goto fail;
+        codec->pix_fmt = AV_PIX_FMT_VAAPI;
+        codec->colorspace = AVCOL_SPC_BT709;
+        codec->color_primaries = AVCOL_PRI_BT709;
+        codec->color_trc = AVCOL_TRC_BT709;
+        codec->hw_frames_ctx = av_hwframe_ctx_alloc(va);
+        if (!codec->hw_frames_ctx) goto fail;
+        AVHWFramesContext *frames = (AVHWFramesContext *)codec->hw_frames_ctx->data;
+        frames->format = AV_PIX_FMT_VAAPI;
+        frames->sw_format = AV_PIX_FMT_NV12;
+        frames->width = width;
+        frames->height = height;
+        frames->initial_pool_size = 6;
+        if (av_hwframe_ctx_init(codec->hw_frames_ctx) < 0) goto fail;
+        codec->bit_rate = width >= 1920 ? 12000000 : 6000000;
+        av_opt_set(codec->priv_data, "async_depth", "1", 0);
+    } else if (!strcmp(name, "h264_nvenc")) {
+        codec->pix_fmt = AV_PIX_FMT_BGRA;
+        codec->bit_rate = width >= 1920 ? 12000000 : 6000000;
+        av_opt_set(codec->priv_data, "preset", "p3", 0);
+        av_opt_set(codec->priv_data, "tune", "ll", 0);
+        av_opt_set(codec->priv_data, "delay", "0", 0);
+        av_opt_set(codec->priv_data, "forced-idr", "1", 0);
+    } else {
+        av_opt_set(codec->priv_data, "preset", "ultrafast", 0);
+        av_opt_set(codec->priv_data, "tune", "zerolatency", 0);
+        av_opt_set(codec->priv_data, "crf", "21", 0);
+        av_opt_set(codec->priv_data, "x264-params", "scenecut=0", 0);
+    }
+    if (avcodec_open2(codec, enc, NULL) < 0) goto fail;
+    frame = av_frame_alloc();
+    if (!frame) errx(1, "allocate encoder frame");
+    frame->width = width;
+    frame->height = height;
+    frame->format = node ? AV_PIX_FMT_NV12 : codec->pix_fmt;
+    if (av_frame_get_buffer(frame, 32) < 0) errx(1, "allocate encoder pixels");
+
+    return true;
+fail:
+    avcodec_free_context(&codec);
+    av_buffer_unref(&va);
+    return false;
+}
+
+static void host_encoder(void) {
+    if (!getenv("KANSO_MEDIA_SOFTWARE")) {
+        if (!access("/dev/nvidiactl", F_OK) && start_codec("h264_nvenc", NULL)) return;
+        for (int i = 128; i < 144; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "/dev/dri/renderD%d", i);
+            if (!access(name, R_OK | W_OK) && start_codec("h264_vaapi", name)) return;
+        }
+    }
+    if (!start_codec("libx264", NULL)) errx(1, "no usable H.264 encoder");
+}
+
+static void drain(void) {
+    AVPacket *pkt = av_packet_alloc();
+    if (!pkt) errx(1, "allocate packet");
+    int rc;
+    while ((rc = avcodec_receive_packet(codec, pkt)) >= 0) {
+        packet(pkt->data, pkt->size, pkt->pts, pkt->flags & AV_PKT_FLAG_KEY);
+        av_packet_unref(pkt);
+    }
+    if (rc != AVERROR(EAGAIN) && rc != AVERROR_EOF) errx(1, "receive H.264 packet");
+    av_packet_free(&pkt);
+}
+
+void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
+    if (device && !codec) {
+        if (!tick) fprintf(stderr, "Kanso Media: %s / OpenGL NVENC\n", bo ? "DMA-BUF" : "shared memory");
+        if (changed && !bo) {
+            glBindTexture(GL_TEXTURE_2D, output);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+        }
+        if (nv_submit(tick)) return;
+        errx(1, "NVENC frame submission failed");
+    }
+    if (!codec) host_encoder();
+    if (!tick && !converted) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
+    if (changed && !bo) {
+        av_frame_free(&converted);
+        if (av_frame_make_writable(frame) < 0) errx(1, "prepare frame");
+        const uint8_t *in[4] = {(uint8_t *)pixels};
+        int stride[4] = {width * 4};
+        scale = sws_getCachedContext(scale, width, height, AV_PIX_FMT_BGRA, width, height, frame->format,
+                                     SWS_FAST_BILINEAR, NULL, NULL, NULL);
+        if (va && scale) {
+            const int *matrix = sws_getCoefficients(SWS_CS_ITU709);
+            sws_setColorspaceDetails(scale, matrix, 1, matrix, 0, 0, 1<<16, 1<<16);
+        }
+        if (!scale || sws_scale(scale, in, stride, 0, height, frame->data, frame->linesize) != height)
+            errx(1, "convert capture pixels");
+    }
+    AVFrame *src = frame;
+    if (converted) {
+        if (!tick) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
+        src = converted;
+    } else if (va) {
+        src = av_frame_alloc();
+        if (!src || av_hwframe_get_buffer(codec->hw_frames_ctx, src, 0) < 0 ||
+            av_hwframe_transfer_data(src, frame, 0) < 0)
+            errx(1, "upload VAAPI frame");
+    }
+    src->pts = tick;
+    src->pict_type = tick % rate ? AV_PICTURE_TYPE_NONE : AV_PICTURE_TYPE_I;
+    if (avcodec_send_frame(codec, src) < 0) errx(1, "submit H.264 frame");
+    if (src != frame && src != converted) av_frame_free(&src);
+    drain();
+}
+
+// Preserve the current segment even if a Wayland source closes between ticks.
+static void finish_segments(void) {
+    if (mux) {
+        av_write_trailer(mux);
+        avformat_free_context(mux);
+        mux = NULL;
+    }
+}
+
+void video_init(int w, int h, int fps) {
+    // The segment muxer reuses numbered names. Accept only a fresh private
+    // working directory from Pipe::start, never an existing media folder.
+    struct stat st;
+    DIR *dir = opendir(".");
+    if (!dir || fstat(dirfd(dir), &st) || st.st_uid != geteuid() || (st.st_mode & 077))
+        errx(1, "expected a private segment directory");
+    errno = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))
+            errx(1, "segment directory is not empty");
+    }
+    if (errno) err(1, "enumerate segment directory");
+    closedir(dir);
+    width = w;
+    height = h;
+    rate = fps;
+    av_log_set_level(AV_LOG_ERROR);
+}
+
+void video_close(void) {
+    video_release_buffer();
+    av_frame_free(&converted);
+    if (vpp != VA_INVALID_ID) vaDestroyContext(va_display, vpp);
+    if (config != VA_INVALID_ID) vaDestroyConfig(va_display, config);
+    if (codec) {
+        avcodec_send_frame(codec, NULL);
+        drain();
+        avcodec_free_context(&codec);
+        av_frame_free(&frame);
+        av_buffer_unref(&va);
+        sws_freeContext(scale);
+    }
+    finish_segments();
+    if (encoder) {
+        if (registered) api.nvEncUnregisterResource(encoder, registered);
+        if (bitstream) api.nvEncDestroyBitstreamBuffer(encoder, bitstream);
+        api.nvEncDestroyEncoder(encoder);
+    }
+    if (context) {
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(display, context);
+    }
+    if (display) eglTerminate(display);
+    if (gbm) gbm_device_destroy(gbm);
+    if (fd >= 0) close(fd);
+}

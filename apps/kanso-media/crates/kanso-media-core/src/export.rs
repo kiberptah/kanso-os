@@ -95,10 +95,16 @@ impl Timeline {
             .context("No frame for this source")?;
         let offset = (at - part.start).min(part.end - part.start - 0.08).max(0.);
         let mut cmd = ffmpeg();
-        cmd.args(["-ss", &offset.to_string(), "-i"]).arg(&part.path);
-        if small {
-            cmd.args(["-vf", "scale=480:270"]);
-        }
+        // Seek after expanding timestamps. An input seek in a sparse
+        // segment could otherwise pick a frame from after the requested time.
+        let filter = if small {
+            "fps=source_fps:round=up,scale=480:270"
+        } else {
+            "fps=source_fps:round=up"
+        };
+        cmd.arg("-i")
+            .arg(&part.path)
+            .args(["-vf", filter, "-ss", &offset.to_string()]);
         let bytes = success(cmd.args([
             "-frames:v",
             "1",
@@ -239,6 +245,8 @@ impl Timeline {
             let black = first_frame - first;
             let tail = (end - parts.last().unwrap().end).max(0.) + 0.1;
             cmd.args(["-vf",&format!("tpad=start_mode=add:start_duration={black}:stop_mode=clone:stop_duration={tail},fps=fps=source_fps:round=up")]);
+        } else if !req.recording {
+            cmd.args(["-vf", "fps=source_fps:round=up"]);
         }
         match tracks.len() {
             2 => {

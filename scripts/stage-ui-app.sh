@@ -27,7 +27,7 @@ case "$name" in
     kanso-appimage) sources+=(apps/kanso-appimage/{kanso-appimage.desktop,kanso-appimage.thumbnailer,systemd}) ;;
     kanso-flatpak) sources+=(apps/kanso-flatpak/kanso-flatpak.{desktop,thumbnailer}) ;;
     kanso-prompter) sources+=(apps/kanso-prompter/org.gnome.keyring.SystemPrompter.service) ;;
-    kanso-media) sources+=(apps/kanso-media/{kanso-media.desktop,kanso-media.service,capture/{Makefile,capture.c,capture.h,sources.c},performance/{Makefile,performance.cpp,kanso-media-performance.xml}}) ;;
+    kanso-media) sources+=(apps/kanso-media/{kanso-media.desktop,kanso-media.service,capture/{Makefile,capture.c,capture.h,sources.c,video.c,video.h},performance/{Makefile,performance.cpp,kanso-media-performance.xml}}) ;;
     kanso-share-picker) sources+=(apps/kanso-share-picker/kanso-share-picker.desktop) ;;
 esac
 tar -C "$root" --sort=name --mtime=@0 --owner=0 --group=0 \

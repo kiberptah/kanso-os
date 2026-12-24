@@ -13,6 +13,7 @@ struct connection {
     struct wl_display *display;
     struct wl_registry *registry;
     struct wl_shm *shm;
+    struct zwp_linux_dmabuf_v1 *dmabuf;
     struct ext_image_copy_capture_manager_v1 *manager;
 };
 

@@ -5,7 +5,7 @@ use crate::{export::videos, runtime, sources::Selection, Options, Sound};
 use anyhow::{ensure, Context, Result};
 use std::{
     fs,
-    os::unix::process::ExitStatusExt,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -152,11 +152,11 @@ struct Pipe {
     offset: f64,
     kind: Track,
     producer: Child,
-    encoder: Child,
+    encoder: Option<Child>,
     dir: Option<TempDir>,
 }
 impl Pipe {
-    fn start(kind: Track, mut command: Command, o: &Options, rolling: bool) -> Result<Self> {
+    fn start(kind: Track, mut command: Command, rolling: bool) -> Result<Self> {
         let base = if rolling {
             let path = runtime()?.join("kanso-media");
             fs::create_dir_all(&path)?;
@@ -166,57 +166,47 @@ impl Pipe {
         };
         let dir = tempfile::Builder::new()
             .prefix(".kanso-media-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(base)?;
-        let (w, h, fps) = o.video();
+
+        // Video is encoded and segmented in the capture helper so no
+        // uncompressed frame crosses a process boundary.
+        if kind.video() {
+            let producer = command
+                .current_dir(dir.path())
+                .env(
+                    "KANSO_MEDIA_ENCODE",
+                    if rolling { "replay" } else { "record" },
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()?;
+            return Ok(Self {
+                owner: None,
+                stream: None,
+                offset: 0.,
+                kind,
+                producer,
+                encoder: None,
+                dir: Some(dir),
+            });
+        }
         let mut encoder = Command::new("ffmpeg");
         encoder.current_dir(dir.path()).args([
             "-nostdin",
             "-hide_banner",
             "-loglevel",
             "error",
-            "-filter_threads",
+            "-f",
+            "s16le",
+            "-ac",
             "2",
-        ]);
-        if kind.video() {
-            encoder.args([
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "bgra",
-                "-video_size",
-                &format!("{w}x{h}"),
-                "-framerate",
-                &fps.to_string(),
-                "-i",
-                "pipe:0",
-                "-an",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "ultrafast",
-                "-tune",
-                "zerolatency",
-                "-threads",
-                "4",
-                "-crf",
-                "21",
-                "-g",
-                &fps.to_string(),
-                "-sc_threshold",
-                "0",
-                "-maxrate",
-                "18M",
-                "-bufsize",
-                "24M",
-            ]);
-        } else {
-            encoder.args([
-                "-f", "s16le", "-ac", "2", "-ar", "48000", "-i", "pipe:0", "-c:a", "copy",
-            ]);
-        }
-        encoder.args([
+            "-ar",
+            "48000",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "copy",
             "-f",
             "segment",
             "-segment_time",
@@ -229,11 +219,7 @@ impl Pipe {
         if rolling {
             encoder.args(["-segment_wrap", "64", "-segment_list_size", "63"]);
         }
-        if kind.video() {
-            encoder.arg("%09d.mkv");
-        } else {
-            encoder.args(["-segment_format", "s16le", "%09d.pcm"]);
-        }
+        encoder.args(["-segment_format", "s16le", "%09d.pcm"]);
         let mut producer = command
             .stdout(Stdio::piped())
             .stdin(Stdio::null())
@@ -253,14 +239,19 @@ impl Pipe {
             offset: 0.,
             kind,
             producer,
-            encoder,
+            encoder: Some(encoder),
             dir: Some(dir),
         })
     }
     fn finish(&mut self, result: &mut Timeline) {
         let _ = self.producer.wait();
         let deadline = Instant::now() + Duration::from_secs(4);
-        while matches!(self.encoder.try_wait(), Ok(None)) && Instant::now() < deadline {
+        while self
+            .encoder
+            .as_mut()
+            .is_some_and(|e| matches!(e.try_wait(), Ok(None)))
+            && Instant::now() < deadline
+        {
             thread::sleep(Duration::from_millis(8))
         }
         let dir = Arc::new(Mutex::new(self.dir.take()));
@@ -297,7 +288,7 @@ impl Pipe {
 }
 impl Drop for Pipe {
     fn drop(&mut self) {
-        for p in [&mut self.producer, &mut self.encoder] {
+        for p in std::iter::once(&mut self.producer).chain(self.encoder.iter_mut()) {
             let _ = p.kill();
             let _ = p.wait();
         }
@@ -320,7 +311,6 @@ impl Live {
             pipes.push(Pipe::start(
                 Track::Display,
                 source("output", display, o.video(), o.pointer),
-                o,
                 replay,
             )?);
         }
@@ -329,18 +319,11 @@ impl Live {
                 Track::System,
                 "@DEFAULT_MONITOR@",
                 None,
-                o,
                 replay,
             )?);
         }
         if if replay { buffer_mic } else { o.mic } {
-            pipes.push(Self::audio(
-                Track::Mic,
-                "@DEFAULT_SOURCE@",
-                None,
-                o,
-                replay,
-            )?);
+            pipes.push(Self::audio(Track::Mic, "@DEFAULT_SOURCE@", None, replay)?);
         }
         let mut live = Self {
             pipes,
@@ -355,13 +338,7 @@ impl Live {
         }
         Ok(live)
     }
-    fn audio(
-        kind: Track,
-        device: &str,
-        monitor: Option<u32>,
-        o: &Options,
-        replay: bool,
-    ) -> Result<Pipe> {
+    fn audio(kind: Track, device: &str, monitor: Option<u32>, replay: bool) -> Result<Pipe> {
         let mut cmd = Command::new("parec");
         cmd.args([
             "--raw",
@@ -382,7 +359,7 @@ impl Live {
             cmd.arg(format!("--monitor-stream={id}"));
         }
 
-        Pipe::start(kind, cmd, o, replay)
+        Pipe::start(kind, cmd, replay)
     }
     // Rotate only the changed inputs. The display and unaffected audio clocks
     // continue running across focus changes.
@@ -410,8 +387,7 @@ impl Live {
             let keep = match p.kind {
                 Track::Window
                     if p.owner.as_deref() == window
-                        && matches!(p.producer.try_wait(), Ok(None))
-                        && matches!(p.encoder.try_wait(), Ok(None)) =>
+                        && matches!(p.producer.try_wait(), Ok(None)) =>
                 {
                     need_window = None;
                     true
@@ -447,7 +423,6 @@ impl Live {
             let mut p = Pipe::start(
                 Track::Window,
                 source("window", id, o.video(), false),
-                o,
                 replay,
             )?;
             p.owner = Some(id.to_owned());
@@ -455,7 +430,7 @@ impl Live {
             self.pipes.push(p);
         }
         for (owner, id) in monitors {
-            let mut p = Self::audio(Track::App, "@DEFAULT_MONITOR@", Some(id), o, replay)?;
+            let mut p = Self::audio(Track::App, "@DEFAULT_MONITOR@", Some(id), replay)?;
             p.owner = Some(owner);
             p.stream = Some(id);
             p.offset = self.since.elapsed().as_secs_f64();
@@ -481,7 +456,6 @@ impl Live {
             if let Ok(mut next) = Pipe::start(
                 Track::Display,
                 source("output", display, options.video(), options.pointer),
-                options,
                 true,
             ) {
                 next.offset = self.since.elapsed().as_secs_f64();
@@ -493,10 +467,7 @@ impl Live {
         self.pipes
             .iter_mut()
             .filter(|p| p.kind.video() && (!following || p.kind != Track::Window))
-            .any(|p| {
-                !matches!(p.producer.try_wait(), Ok(None))
-                    || !matches!(p.encoder.try_wait(), Ok(None))
-            })
+            .any(|p| !matches!(p.producer.try_wait(), Ok(None)))
     }
     pub fn stop_producers(&mut self) {
         for p in &mut self.pipes {
