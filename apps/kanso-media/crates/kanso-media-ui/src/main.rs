@@ -10,6 +10,7 @@ use anyhow::{ensure, Result};
 use gtk::{gdk, glib, prelude::*};
 use kanso_media_core::{
     engine::{self, Engine, Job, Request, State},
+    export::{self, Feedback},
     runtime,
     sources::{Selection, Sources},
     Options,
@@ -33,8 +34,8 @@ enum Event {
     Opening(u64),
     Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool),
-    Screenshot(Arc<AtomicBool>, Option<String>),
-    Message(String),
+    Screenshot(Arc<AtomicBool>, Option<Feedback>),
+    Message(Feedback),
 }
 type Task = (u64, Request, Options, Selection, Option<UnixStream>);
 fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) {
@@ -86,10 +87,36 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
 }
 fn render(job: Job, tx: async_channel::Sender<Event>) {
     thread::spawn(move || {
-        let result = engine::render(job).unwrap_or_else(|e| format!("Could not save video. {e}"));
+        let result = engine::render(job)
+            .unwrap_or_else(|e| Feedback::message(format!("Could not save video. {e}")));
         let _ = tx.send_blocking(Event::Message(result));
     });
 }
+fn notification_command(feedback: &Feedback) -> Command {
+    let mut command = Command::new("notify-send");
+    command.args(["-a", "Kanso Media", "-i", "media-record"]);
+    if feedback.file.is_some() {
+        command.args(["-A", "default=Show in folder"]);
+    }
+    command.args(["Kanso Media", &feedback.text]);
+    command
+}
+
+fn notify(feedback: Feedback) -> Result<()> {
+    let output = notification_command(&feedback).output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if let Some(path) = feedback.file {
+        if output.stdout.trim_ascii() == b"default" {
+            export::launch("thunar", Some("--select"), &path)?;
+        }
+    }
+    Ok(())
+}
+
 struct Media {
     window: gtk::Window,
     backdrop: gtk::Window,
@@ -327,6 +354,10 @@ impl Media {
         })
     }
     fn message(&self, text: &str) {
+        self.feedback(Feedback::message(text))
+    }
+    fn feedback(&self, feedback: Feedback) {
+        let text = feedback.text.as_str();
         if self.backdrop.is_visible() {
             if self.main_page.get() {
                 let generation = self.generation.get() + 1;
@@ -348,28 +379,20 @@ impl Media {
             self.notice.set_text(text);
             self.notice.show();
         } else {
-            let text = text.to_string();
             thread::spawn(move || {
-                let _ = Command::new("notify-send")
-                    .args([
-                        "-a",
-                        "Kanso Media",
-                        "-i",
-                        "media-record",
-                        "Kanso Media",
-                        &text,
-                    ])
-                    .status();
+                if let Err(error) = notify(feedback) {
+                    eprintln!("Kanso Media notification failed. {error}");
+                }
             });
         }
     }
-    fn job(&self, op: impl FnOnce() -> Result<Option<String>> + Send + 'static) {
+    fn job(&self, op: impl FnOnce() -> Result<Option<Feedback>> + Send + 'static) {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let msg = match op() {
                 Ok(Some(m)) => m,
                 Ok(None) => return,
-                Err(e) => e.to_string(),
+                Err(e) => Feedback::message(e.to_string()),
             };
             let _ = tx.send_blocking(Event::Message(msg));
         });
@@ -464,11 +487,11 @@ impl Media {
                     let state = self.state.borrow();
                     performance::suppress(state.replay || state.recording_display);
                     if let Some(text) = message {
-                        self.message(&text);
+                        self.feedback(text);
                     }
                 }
             }
-            Event::Message(text) => self.message(&text),
+            Event::Message(text) => self.feedback(text),
         }
     }
 }
@@ -636,4 +659,26 @@ fn main() -> Result<()> {
     });
     gtk::main();
     Ok(())
+}
+
+#[test]
+fn only_saved_captures_offer_a_default_action() {
+    let saved = Feedback::saved(
+        "/home/user/Videos/Captures/Recording 1.mp4".into(),
+        "Saved Recording 1.mp4 · An audio source was unavailable".into(),
+    );
+    let command = notification_command(&saved);
+    let args = command.get_args().collect::<Vec<_>>();
+    assert!(args
+        .windows(2)
+        .any(|pair| pair[0] == "-A" && pair[1] == "default=Show in folder"));
+    for text in [
+        "Screenshot copied",
+        "Could not save video",
+        "Saved example.png",
+    ] {
+        assert!(!notification_command(&Feedback::message(text))
+            .get_args()
+            .any(|arg| arg == "-A"));
+    }
 }

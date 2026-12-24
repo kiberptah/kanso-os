@@ -361,7 +361,7 @@ impl Engine {
         Ok(None)
     }
 }
-pub fn render((timeline, mut clip): Job) -> Result<String> {
+pub fn render((timeline, mut clip): Job) -> Result<export::Feedback> {
     if !clip.recording {
         clip.from = clip
             .from
@@ -381,8 +381,9 @@ pub fn render((timeline, mut clip): Job) -> Result<String> {
     } else {
         ""
     };
-    Ok(format!(
+    let text = format!(
         "Saved {}{warning}",
         path.file_name().unwrap().to_string_lossy()
-    ))
+    );
+    Ok(export::Feedback::saved(path, text))
 }

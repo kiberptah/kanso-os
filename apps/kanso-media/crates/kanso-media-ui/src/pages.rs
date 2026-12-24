@@ -786,7 +786,7 @@ impl Media {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = export::screenshot(&opts, &target, &cancelled)
-                .unwrap_or_else(|e| Some(e.to_string()));
+                .unwrap_or_else(|e| Some(export::Feedback::message(e.to_string())));
             let _ = tx.send_blocking(super::Event::Screenshot(cancelled, result));
         });
     }
@@ -897,7 +897,7 @@ impl Media {
                         let uri = gtk::gio::File::for_path(file).uri();
                         export::clipboard("text/uri-list", format!("{uri}\r\n").as_bytes())?
                     }
-                    Ok(Some("Copied capture".into()))
+                    Ok(Some(export::Feedback::message("Copied capture")))
                 })
             }));
             meta.add(&compact_icon(

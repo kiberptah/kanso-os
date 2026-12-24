@@ -273,11 +273,33 @@ impl Clip {
         }
     }
 }
+#[derive(Debug)]
+pub struct Feedback {
+    pub text: String,
+    pub file: Option<PathBuf>,
+}
+
+impl Feedback {
+    pub fn message(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            file: None,
+        }
+    }
+
+    pub fn saved(path: PathBuf, text: String) -> Self {
+        Self {
+            text,
+            file: Some(path),
+        }
+    }
+}
+
 pub fn screenshot(
     opts: &Options,
     selection: &Selection,
     cancelled: &AtomicBool,
-) -> Result<Option<String>> {
+) -> Result<Option<Feedback>> {
     let stopped = || cancelled.load(Ordering::Acquire);
     // Allow the layer to unmap even for immediate screenshots. Closing the
     // session or opening Media again cancels the entire delayed operation.
@@ -344,26 +366,27 @@ pub fn clipboard(kind: &str, bytes: &[u8]) -> Result<()> {
     ensure!(proc.wait()?.success(), "Clipboard unavailable");
     Ok(())
 }
-pub fn image(data: &[u8], after: usize) -> Result<String> {
+pub fn image(data: &[u8], after: usize) -> Result<Feedback> {
     ensure!(
         data.starts_with(b"\x89PNG\r\n\x1a\n"),
         "Screenshot did not produce a PNG"
     );
     if after == 1 {
         clipboard("image/png", data)?;
-        return Ok("Screenshot copied".into());
+        return Ok(Feedback::message("Screenshot copied"));
     }
     let folder = pictures();
     fs::create_dir_all(&folder)?;
     let mut f = NamedTempFile::new_in(folder)?;
     f.write_all(data)?;
     let path = publish(f, "Screenshot", "png")?;
+    let mut text = format!("Saved {}", path.display());
     if after == 2 {
         launch("satty", Some("--filename"), &path)?;
     } else if clipboard("image/png", data).is_err() {
-        return Ok(format!("Saved {}. Clipboard unavailable", path.display()));
+        text.push_str(". Clipboard unavailable");
     }
-    Ok(format!("Saved {}", path.display()))
+    Ok(Feedback::saved(path, text))
 }
 pub fn launch(program: &str, arg: Option<&str>, path: &Path) -> Result<()> {
     let mut child = Command::new(program).args(arg).arg(path).spawn()?;

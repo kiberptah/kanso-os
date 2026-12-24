@@ -21,6 +21,9 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   and Ctrl+Print, and offer extra screenshot modes, delay and cursor.
   Put video under Videos/Captures and images under Pictures/Screenshots.
   Keep recent captures available for opening, copying and annotation.
+  Clicking a saved screenshot or video notification selects that file in Thunar,
+  even with a clipboard or audio warning. Dismissal and clipboard-only
+  screenshots must never open a file manager.
 * Provide output, mixer, microphone, playback, optional pinned performance
   metrics, shortcut hints and a Wayfire-backed key editor. Keep unavailable
   metrics explicit. Use Kanso UI controls and live light and dark palettes.
