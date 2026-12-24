@@ -27,39 +27,93 @@ diff -ruN a/src/gui/flowgrid.c b/src/gui/flowgrid.c
 
    flow_item_invalidate(child);
    flow_item_invalidate(ref);
+diff -ruN a/src/gui/taskbar-session.h b/src/gui/taskbar-session.h
+--- /dev/null
++++ b/src/gui/taskbar-session.h
+@@ -0,0 +1,52 @@
++#ifndef TASKBAR_SESSION_H
++#define TASKBAR_SESSION_H
++#include <glib.h>
++
++/* Wayfire workspace IDs survive bar reloads. Keep only app IDs and ranks
++ * in the user's runtime directory, never window titles or handles. */
++typedef struct {
++  GKeyFile *ranks;
++  gchar *path;
++  guint serial;
++  gboolean dirty;
++} TaskbarSession;
++
++static void taskbar_session_load ( TaskbarSession *state, const gchar *dir )
++{
++  state->path = g_build_filename(dir, "kanso-taskbar-order.ini", NULL);
++  state->ranks = g_key_file_new();
++  if(g_key_file_load_from_file(state->ranks, state->path, G_KEY_FILE_NONE, NULL))
++    state->serial = g_key_file_get_uint64(state->ranks, "order", "serial", NULL);
++}
++
++static guint taskbar_session_rank ( TaskbarSession *state, gpointer ws,
++    const gchar *appid, gboolean commit, gboolean preview )
++{
++  if(!appid || !*appid)
++    return G_MAXUINT;
++  g_autofree gchar *key = g_uri_escape_string(appid, NULL, FALSE);
++  gchar group[32];
++  g_snprintf(group, sizeof(group), "ws-%u", GPOINTER_TO_UINT(ws));
++  guint rank = g_key_file_get_uint64(state->ranks, group, key, NULL);
++  if(preview)
++    return rank ? rank : G_MAXUINT;
++  if(commit || !rank)
++  {
++    rank = ++state->serial;
++    g_key_file_set_uint64(state->ranks, group, key, rank);
++    state->dirty = TRUE;
++  }
++  return rank;
++}
++
++static void taskbar_session_save ( TaskbarSession *state )
++{
++  if(!state->dirty)
++    return;
++  g_key_file_set_uint64(state->ranks, "order", "serial", state->serial);
++  g_autoptr(GError) error = NULL;
++  if(!g_key_file_save_to_file(state->ranks, state->path, &error))
++    g_warning("Cannot save taskbar order: %s", error->message);
++  state->dirty = FALSE;
++}
++#endif
 diff -ruN a/src/gui/taskbar-order.h b/src/gui/taskbar-order.h
---- a/src/gui/taskbar-order.h	1970-01-01 03:00:00.000000000 +0300
-+++ b/src/gui/taskbar-order.h	2026-12-24 15:58:51.575988783 +0300
-@@ -0,0 +1,40 @@
+--- /dev/null
++++ b/src/gui/taskbar-order.h
+@@ -0,0 +1,38 @@
 +#ifndef TASKBAR_ORDER_H
 +#define TASKBAR_ORDER_H
-+#include <glib.h>
++#include "taskbar-session.h"
 +
 +typedef struct {
 +  gpointer child;
-+  GHashTable *positions;
++  const gchar *appid;
++  guint rank;
 +  gboolean pinned;
 +} TaskbarSlot;
 +
 +static gint taskbar_slot_compare ( gconstpointer a, gconstpointer b, gpointer ws )
 +{
 +  const TaskbarSlot *left = a, *right = b;
-+  guint x = GPOINTER_TO_UINT(g_hash_table_lookup(left->positions, ws));
-+  guint y = GPOINTER_TO_UINT(g_hash_table_lookup(right->positions, ws));
-+  return (x > y) - (x < y);
++  (void)ws;
++  return (left->rank > right->rank) - (left->rank < right->rank);
 +}
 +
-+/* Positions belong to live groups, so closing the last window releases
-+ * its history. Never renumber hidden groups during a filter transition. */
++/* Never renumber hidden groups during a filter transition. */
 +static void taskbar_order ( TaskbarSlot *slots, guint n, gpointer ws,
-+    guint *serial, gboolean commit )
++    TaskbarSession *state, gboolean commit, gboolean preview )
 +{
 +  GQueue pins = G_QUEUE_INIT;
 +
 +  for(guint i = 0; i < n; i++)
 +  {
-+    if(commit || !g_hash_table_contains(slots[i].positions, ws))
-+      g_hash_table_insert(slots[i].positions, ws, GUINT_TO_POINTER(++*serial));
++    slots[i].rank = taskbar_session_rank(state, ws, slots[i].appid, commit, preview);
 +    if(slots[i].pinned)
 +      g_queue_push_tail(&pins, slots[i].child);
 +  }
@@ -82,7 +136,7 @@ diff -ruN a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
  #include "gui/taskbar-drag-ws.h"
  #include "gui/filter.h"
  #include "gui/winpreview.h"
-@@ -443,6 +444,72 @@
+@@ -443,6 +444,55 @@
    g_list_free(children);
  }
 
@@ -101,44 +155,27 @@ diff -ruN a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
 +      !(ws = workspace_get_active(self)))
 +    return;
 +
-+  if(preview)
-+  {
-+    TaskbarShellPrivate *live = taskbar_shell_get_instance_private(TASKBAR_SHELL(source));
-+    priv->order_serial = MAX(priv->order_serial, live->order_serial);
-+    if(commit)
-+      return;
-+  }
++  static TaskbarSession state;
++  if(preview && commit)
++    return;
++  if(!state.ranks)
++    taskbar_session_load(&state, g_get_user_runtime_dir());
 +  slots = g_new(TaskbarSlot, g_list_length(children));
 +  for(GList *it = children; it; it = it->next)
 +  {
-+    GtkWidget *child = it->data, *owner = child;
++    GtkWidget *child = it->data;
 +    if(!flow_item_get_active(child))
 +      continue;
 +    if(!IS_TASKBAR_POPUP(child))
 +      return;
-+    /* Expo builds fresh widgets. Read the original group's positions
-+     * without letting a preview change the live bar's order. */
-+    if(preview)
-+    {
-+      const gchar *id = taskbar_popup_get_appid_str(child);
-+      GtkWidget *original = id ? flow_grid_find_child(source, id) : NULL;
-+      GHashTable *saved = original ?
-+          g_object_get_data(G_OBJECT(original), "taskbar-positions") : NULL;
-+      if(saved && g_hash_table_contains(saved, ws))
-+        owner = original;
-+    }
-+    GHashTable *positions = g_object_get_data(G_OBJECT(owner), "taskbar-positions");
-+    if(!positions)
-+    {
-+      positions = g_hash_table_new(NULL, NULL);
-+      g_object_set_data_full(G_OBJECT(owner), "taskbar-positions", positions,
-+          (GDestroyNotify)g_hash_table_unref);
-+    }
-+    slots[n++] = (TaskbarSlot){ child, positions, taskbar_popup_is_pinned(child) };
++    slots[n++] = (TaskbarSlot){ child, taskbar_popup_get_appid_str(child),
++        0, taskbar_popup_is_pinned(child) };
 +  }
 +  if(!n)
 +    return;
-+  taskbar_order(slots, n, ws, &priv->order_serial, commit);
++  taskbar_order(slots, n, ws, &state, commit, preview);
++  if(!preview)
++    taskbar_session_save(&state);
 +  if(commit)
 +    return;
 +
@@ -158,15 +195,7 @@ diff -ruN a/src/gui/taskbarshell.c b/src/gui/taskbarshell.c
 diff -ruN a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
 --- a/src/gui/taskbarshell.h	2026-12-24 15:58:51.573905751 +0300
 +++ b/src/gui/taskbarshell.h	2026-12-24 15:59:11.546487180 +0300
-@@ -40,6 +40,7 @@
-   GBytes *style;
-   gchar *css;
-   gpointer last_active_ws;
-+  guint order_serial;
-   GtkWidget *drag_child;
-   GList *drag_window_uids;
- };
-@@ -48,6 +49,7 @@
+@@ -48,6 +48,7 @@
 
  void taskbar_shell_init_child ( GtkWidget *self, GtkWidget *child );
  void taskbar_shell_invalidate ( GtkWidget *self );
@@ -175,41 +204,63 @@ diff -ruN a/src/gui/taskbarshell.h b/src/gui/taskbarshell.h
  void taskbar_shell_sync_minimize_rects_now ( GtkWidget *self );
  gboolean taskbar_shell_is_pager ( GtkWidget *self );
 diff -ruN a/taskbar-order-test.c b/taskbar-order-test.c
---- a/taskbar-order-test.c	1970-01-01 03:00:00.000000000 +0300
-+++ b/taskbar-order-test.c	2026-12-24 15:58:51.576631503 +0300
-@@ -0,0 +1,35 @@
+--- /dev/null
++++ b/taskbar-order-test.c
+@@ -0,0 +1,57 @@
++#include <glib/gstdio.h>
 +#include "src/gui/taskbar-order.h"
 +
 +int main ( void )
 +{
 +  gpointer a = GINT_TO_POINTER(1), b = GINT_TO_POINTER(2);
-+  guint serial = 0;
++  g_autofree gchar *dir = g_dir_make_tmp("taskbar-order-XXXXXX", NULL);
++  g_assert_nonnull(dir);
++  TaskbarSession state = {0};
++  taskbar_session_load(&state, dir);
++  const gchar *ids[] = { "pin1", "pin2", "app[]=x", "other" };
 +  TaskbarSlot apps[4];
 +  for(guint i = 0; i < 4; i++)
 +    apps[i] = (TaskbarSlot){ GUINT_TO_POINTER(i+1),
-+        g_hash_table_new(NULL, NULL), i < 2 };
++        ids[i], 0, i < 2 };
 +
 +  TaskbarSlot first[] = { apps[0], apps[1], apps[2], apps[3] };
-+  taskbar_order(first, 4, a, &serial, FALSE);
++  taskbar_order(first, 4, a, &state, FALSE, FALSE);
 +  TaskbarSlot second[] = { apps[0], apps[1], apps[3] };
-+  taskbar_order(second, 3, b, &serial, FALSE);
++  taskbar_order(second, 3, b, &state, FALSE, FALSE);
 +  TaskbarSlot shared[] = { apps[0], apps[1], apps[2], apps[3] };
-+  taskbar_order(shared, 4, b, &serial, FALSE);
++  taskbar_order(shared, 4, b, &state, FALSE, FALSE);
 +  g_assert_true(shared[3].child == apps[2].child);
 +
 +  TaskbarSlot drag[] = { apps[1], apps[3], apps[0], apps[2] };
-+  taskbar_order(drag, 4, b, &serial, TRUE);
++  taskbar_order(drag, 4, b, &state, TRUE, FALSE);
 +  TaskbarSlot back[] = { apps[1], apps[3], apps[0], apps[2] };
-+  taskbar_order(back, 4, a, &serial, FALSE);
++  taskbar_order(back, 4, a, &state, FALSE, FALSE);
 +  g_assert_true(back[0].child == apps[1].child);
 +  g_assert_true(back[1].child == apps[0].child);
 +  g_assert_true(back[2].child == apps[2].child);
 +  g_assert_true(back[3].child == apps[3].child);
 +  TaskbarSlot again[] = { apps[1], apps[0], apps[2], apps[3] };
-+  taskbar_order(again, 4, b, &serial, FALSE);
++  taskbar_order(again, 4, b, &state, FALSE, FALSE);
 +  for(guint i = 0; i < 4; i++)
 +  {
 +    g_assert_true(again[i].child == drag[i].child);
-+    g_hash_table_unref(apps[i].positions);
++
 +  }
++  taskbar_session_save(&state);
++  g_key_file_unref(state.ranks);
++  g_free(state.path);
++  state = (TaskbarSession){0};
++  taskbar_session_load(&state, dir);
++  TaskbarSlot restart[] = { apps[3], apps[2] };
++  taskbar_order(restart, 2, a, &state, FALSE, FALSE);
++  g_assert_true(restart[0].child == apps[2].child);
++  taskbar_order(restart, 2, b, &state, FALSE, TRUE);
++  g_assert_true(restart[0].child == apps[3].child);
++  g_assert_false(state.dirty);
++  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", FALSE, TRUE), ==, G_MAXUINT);
++  g_assert_cmpuint(taskbar_session_rank(&state, a, "new", FALSE, FALSE), >, restart[1].rank);
++  g_key_file_unref(state.ranks);
++  g_remove(state.path);
++  g_rmdir(dir);
++  g_free(state.path);
 +}
