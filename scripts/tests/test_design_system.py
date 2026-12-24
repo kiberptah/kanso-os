@@ -239,7 +239,8 @@ class TestDesignSystem(unittest.TestCase):
                 self.assertIn(f"@define-color {token} alpha(@kanso_accent_fg, {opacity});", palette)
         self.assertNotIn("background-color", overlay[".thunar .kanso-pane-tab.active.dragging"])
 
-    def test_shared_segmented_geometry_and_soft_satin_defaults(self):
+    def test_shared_segmented_geometry_and_subtle_dome_defaults(self):
+        dome_gradient = "linear-gradient(to bottom, alpha(white, 0.11), transparent 50%, alpha(black, 0.07))"
         shared = lint.parse_css_rules((UI / "components.css").read_text(encoding="utf-8"))
         self.assertEqual(shared[".ku-segmented"]["padding"], "3px")
         self.assertEqual(shared[".ku-segmented"]["border-radius"], "10px")
@@ -249,7 +250,7 @@ class TestDesignSystem(unittest.TestCase):
         face = shared[".ku-segmented-strip.ku-segment-face"]
         self.assertEqual(face["border-radius"], "7px")
         self.assertEqual(face["background-color"], "@ku_segment_face")
-        self.assertEqual(face["background-image"], "none")
+        self.assertEqual(face["background-image"], dome_gradient)
         self.assertEqual(
             shared[".ku-segmented.ku-compact .ku-segmented-strip.ku-segment-face"]["border-radius"],
             "6px",
@@ -267,13 +268,13 @@ class TestDesignSystem(unittest.TestCase):
         )
         self.assertEqual(
             overlay[".thunar .path-bar.linked > button.location-button:checked"]["background-image"],
-            "none",
+            dome_gradient,
         )
         self.assertEqual(overlay[".thunar .kanso-pane-tab-bar"]["box-shadow"], "none")
         self.assertEqual(overlay[".thunar notebook > header.top"]["box-shadow"], "none")
         self.assertEqual(overlay[".thunar scrolledwindow.kanso-pane-tab-scroll"]["border-radius"], "9px")
         self.assertEqual(overlay[".thunar .kanso-pane-tab"]["border-radius"], "6px")
-        self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], "none")
+        self.assertEqual(overlay[".thunar .kanso-pane-tab.active"]["background-image"], dome_gradient)
         self.assertEqual(overlay[".thunar .standard-view:not(:drop(active))"]["border-top-width"], "0")
         self.assertEqual(overlay[".thunar .standard-view:not(:drop(active))"]["border-top-color"], "transparent")
         self.assertEqual(

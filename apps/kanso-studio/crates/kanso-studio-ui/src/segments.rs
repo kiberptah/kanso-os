@@ -1,15 +1,15 @@
-//! Shared `kanso_ui::Segmented` (A · Soft satin) compared with slightly glossy in-between steps and the legacy keycap.
+//! Shared `kanso_ui::Segmented` (C · Subtle dome) compared with flatter satin and glossier keycap references.
 use gtk::prelude::*;
 use kanso_ui::{Action::*, *};
 
-const DEFAULT_VARIANT: usize = 0;
+const DEFAULT_VARIANT: usize = 2;
 
 const VARIANTS: [(&str, &str, &str, &str); 6] = [
     (
         "A",
-        "A · Soft satin · Current",
-        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no gloss or lip (shared)",
-        "seg-current",
+        "A · Soft satin",
+        "10 px / 7 px · shallow trough, flat satin face, soft shadow, no gloss or lip",
+        "seg-satin",
     ),
     (
         "B",
@@ -19,9 +19,9 @@ const VARIANTS: [(&str, &str, &str, &str); 6] = [
     ),
     (
         "C",
-        "C · Subtle dome",
-        "10 px / 7 px · slightly deeper trough, gentle gloss gradient, soft bottom edge",
-        "seg-dome",
+        "C · Subtle dome · Current",
+        "10 px / 7 px · recessed trough, gentle gloss gradient, soft bottom edge (shared)",
+        "seg-current",
     ),
     (
         "D",
@@ -53,7 +53,7 @@ fn styled_segment(seg: Segmented, variant: &str) -> Segmented {
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Shared kanso_ui::Segmented uses A · Soft satin (10 px / 7 px, 36 px tall). Compare it with slightly glossy in-between steps (B–E) and the legacy keycap (F).",
+        "Shared kanso_ui::Segmented uses C · Subtle dome (10 px / 7 px, 36 px tall). Compare it with flatter satin (A–B) and glossier keycap references (D–F).",
     ));
 
     let matrix = gtk::Grid::new();

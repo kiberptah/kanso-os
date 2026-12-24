@@ -201,19 +201,19 @@ and counts visible. Selection and focus leave the type unchanged.
 - In tabbed content, show the active tab with a flat tint and underline.
   Keep the view choice when switching collections. Use `kanso_ui::Segmented`
   (`segmented`, `with_icons`, or `icon_only` with tooltips and accessible names
-  for narrow headers) for mutually exclusive mode and view switches: a soft
-  satin top-lit sliding face (`7 px` corners, `6 px` compact, `7 px` compact
-  icon-only; `@ku_segment_face` with a soft `@kanso_shadow` lift and no bottom
-  lip or gloss gradient) inside a shallow recessed `10 px` track (`9 px`
-  compact, `3 px` padding, `2 px` compact icon-only) sized to match `36 px`
-  standard and `30 px` compact actions (`.ku-segmented`), supporting Left/Right
-  arrows (mirrored in RTL), Home/End, disabled-item skipping, rapid switching
-  and immediate snapping when GTK animations are off.
+  for narrow headers) for mutually exclusive mode and view switches: a subtle
+  dome top-lit sliding face (`7 px` corners, `6 px` compact, `7 px` compact
+  icon-only; `@ku_segment_face` with a gentle gloss gradient, soft bottom edge
+  and `@kanso_shadow` lift) inside a recessed `10 px` track (`9 px` compact,
+  `3 px` padding, `2 px` compact icon-only) sized to match `36 px` standard and
+  `30 px` compact actions (`.ku-segmented`), supporting Left/Right arrows
+  (mirrored in RTL), Home/End, disabled-item skipping, rapid switching and
+  immediate snapping when GTK animations are off.
   Use `Segmented::accented()` for a higher-emphasis current choice. Keep
   the same geometry and motion, with `@kanso_accent` on the sliding face
   and `@kanso_accent_fg` for its label, icon and keyboard cue. Thunar uses
   this treatment for the current folder tab in each pane. Breadcrumbs and
-  ordinary segmented controls keep the neutral satin face.
+  ordinary segmented controls keep the neutral subtle dome face.
 - Use `kanso_ui::Toggle` (`Toggle::new`, `Toggle::with_icon`, or
   `Toggle::icon_only`, with `.compact()` for toolbar and pane headers) for
   latched toolbar toggles: a raised top-lit keycap seated inside an intruded
@@ -568,7 +568,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `menu-reference` | Production | [Taskbar A, GTK Snug C and Thunar Quick bar F](#command-menu-spacing), Settings actions and dropdowns |
 | `selection` | Production | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
 | `progress` | Production | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
-| `navigation` | Production | Flat active tabs, persistent view choice and [soft satin sliding segmented control](#actions-and-choices) |
+| `navigation` | Production | Flat active tabs, persistent view choice and [subtle dome sliding segmented control](#actions-and-choices) |
 | `scrolling` | Production | [Minimal thumb, hit area and drag](#scrolling) |
 | `floating` | Production | [Popup placement](#menus-and-dialogs) and an elevation comparison. See [Menus](#floating-command-menus) for production styling. |
 | `dialogs` | Production | [Floating modal, safe default and focus restoration](#menus-and-dialogs) |
@@ -585,7 +585,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `switches` | Experiments | Shared accent thumb (D, default) compared with the previous filled track (A), pilot light (B) and rail (C). |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
-| `segments` | Experiments | Shared `kanso_ui::Segmented` (A · Soft satin: 10 px / 7 px shallow trough and flat satin face) is the default; slightly glossy in-between steps (B–E) and the legacy keycap (F) stay here. |
+| `segments` | Experiments | Shared `kanso_ui::Segmented` (C · Subtle dome: 10 px / 7 px recessed trough and gentle gloss face) is the default; flatter satin (A–B) and glossier keycap references (D–F) stay here. |
 | `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |
 | `storage` | Experiments | Explore three sample drives with a resizable folder tree and linked file treemap. |
 | `lab` | Experiments | Process-local CSS. Invalid edits keep the previous provider active. |

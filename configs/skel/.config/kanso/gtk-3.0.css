@@ -794,8 +794,8 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 .thunar .path-bar.linked > button.location-button:checked:hover,
 .thunar .path-bar.linked > button.location-button:checked:active {
     background-color: @kanso_tab_satin_face;
-    background-image: none;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px @kanso_tab_shadow;
+    background-image: linear-gradient(to bottom, alpha(white, 0.11), transparent 50%, alpha(black, 0.07));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 0 alpha(black, 0.16), 0 1px 2px @kanso_tab_shadow;
     color: @kanso_fg;
 }
 
@@ -979,8 +979,8 @@ notebook > header.top > tabs > tab.reorderable-page:checked:backdrop {
 
 .thunar .kanso-pane-tab.active {
     background-color: @kanso_accent;
-    background-image: none;
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px @kanso_tab_shadow;
+    background-image: linear-gradient(to bottom, alpha(white, 0.11), transparent 50%, alpha(black, 0.07));
+    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 0 alpha(black, 0.16), 0 1px 2px @kanso_tab_shadow;
     color: @kanso_accent_fg;
     font-weight: 500;
 }

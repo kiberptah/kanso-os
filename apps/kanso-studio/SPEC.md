@@ -511,17 +511,17 @@ center-marked Balance slider, and an unavailable disabled slider.
 ## Segmented controls experiment
 
 Open `kanso-studio --page segments` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. `A · Soft satin · Current` renders the approved shared
-`kanso_ui::Segmented` default (`10 px / 7 px` shallow recessed trough, `3 px`
-padding, flat satin top-lit face with soft `@kanso_shadow` and no lip or gloss,
-sized to `36 px` standard and `30 px` compact), `B`–`E` step gradually toward a
-lightly shaped gloss (`B · Satin sheen`, `C · Subtle dome`, `D · Soft keycap`,
-`E · Sculpted pillow`), and `F` retains the earlier `13 px / 9 px` volumetric
-keycap for comparison. Switch the `A`–`F` selector in the **In context** panel.
-Its selected letter uses the system accent and contrasting text via `.accented()`.
-Start on `A` and inspect each treatment directly beside real `Cancel` (`Secondary`)
-and `Apply` (`Primary`) buttons, a compact two-way switcher, a disabled segment
-and an icon-only header switcher.
+and 150% text size. `C · Subtle dome · Current` renders the approved shared
+`kanso_ui::Segmented` default (`10 px / 7 px` recessed trough, `3 px` padding,
+top-lit `@ku_segment_face` with a gentle gloss gradient, soft bottom edge and
+`@kanso_shadow` lift, sized to `36 px` standard and `30 px` compact), `A`–`B`
+keep flatter satin references (`A · Soft satin`, `B · Satin sheen`), and `D`–`F`
+step up through glossier keycap treatments (`D · Soft keycap`,
+`E · Sculpted pillow`, `F · Legacy keycap`). Switch the `A`–`F` selector in the
+**In context** panel. Its selected letter uses the system accent and contrasting
+text via `.accented()`. Start on `C` and inspect each treatment directly beside
+real `Cancel` (`Secondary`) and `Apply` (`Primary`) buttons, a compact two-way
+switcher, a disabled segment and an icon-only header switcher.
 
 ## Production menus
 
