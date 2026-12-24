@@ -167,8 +167,8 @@ else:
         click(x, panel["height"] - 42)
         time.sleep(0.22)
         assert geometry() == panel, "category switch changed panel geometry"
-    click(panel["width"] - 160, panel["height"] - 240)
-    wait_for((gate / "muted").exists, "microphone tile on Capture")
+    click(496, panel["height"] - 304)
+    wait_for((gate / "muted").exists, "microphone toggle on Capture")
     click(panel["width"] - 86, panel["height"] - 42)  # Settings
     time.sleep(0.22)
     assert geometry() == panel, "settings subpage changed panel geometry"
@@ -176,7 +176,7 @@ else:
     time.sleep(0.22)
     assert geometry() == panel, "home geometry changed after settings"
     print("PASS  Stable geometry across tabs and Settings")
-    click(panel["width"] - 95, 122)  # Set up instant replay
+    click(panel["width"] - 160, 132)  # Set up instant replay
     time.sleep(0.22)
     assert geometry() == panel, "enable subpage changed panel geometry"
     click(panel["width"] - 105, 42)  # Enable and close
@@ -193,7 +193,7 @@ else:
     export("ee0000")
     click(320, panel["height"] - 42)  # Replay
     time.sleep(0.25)
-    click(panel["width"] - 250, panel["height"] - 322)  # Include desktop
+    click(panel["width"] - 220, panel["height"] - 300)  # Include desktop
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"

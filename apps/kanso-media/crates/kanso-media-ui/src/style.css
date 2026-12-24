@@ -1,4 +1,4 @@
-/* Kanso Media — Overlay & card surfaces using shared Kanso palette tokens. */
+/* Kanso Media — Quiet, token-driven surfaces on a strict 4/8px spacing scale. */
 
 window.kanso-extruded-shell.media-tint {
     background-color: mix(@kanso_bg, alpha(@kanso_bg, 2), 0.36);
@@ -10,194 +10,61 @@ window.kanso-extruded-shell.media-tint {
     box-shadow: inset 0 1px @kanso_top_bevel;
 }
 
-/* Elevated content cards & stat tiles */
-.media-card {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 14px;
-    box-shadow: inset 0 1px @kanso_top_bevel;
+/* Subtle surface shift for media preview well and secondary replay column */
+.media-surface {
+    background-color: @kanso_bg_recessed;
+    border-radius: 12px;
     padding: 16px;
 }
 
-.media-strip {
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_subtle_border;
-    border-radius: 12px;
-    padding: 12px 16px;
-}
-
-/* Hero capture cards */
-.media-hero-card {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 14px;
-    box-shadow: inset 0 1px @kanso_top_bevel;
-    transition: border-color 120ms ease-out, background-color 120ms ease-out;
-}
-
-.media-hero-card.media-hero-urgent {
-    background-color: mix(@kanso_bg_elevated, @kanso_urgent_subtle, 0.75);
-    border-color: @kanso_urgent_edge;
-}
-
-.media-panel .media-hero-btn {
-    border-radius: 13px 13px 0 0;
-    padding: 20px 14px 16px 14px;
-    background-color: transparent;
-}
-
-.media-panel .media-hero-btn:hover {
-    background-color: @kanso_hover;
-}
-
-.media-panel .media-hero-btn:active {
-    background-color: @kanso_pressed;
-}
-
-.media-panel .media-hero-footer {
-    border-top: 1px solid @kanso_subtle_border;
-    border-radius: 0 0 13px 13px;
-    padding: 4px 10px;
-    color: @kanso_fg_muted;
-}
-
-.media-panel .media-hero-footer:hover {
-    color: @kanso_fg;
-}
-
-.media-icon-well {
-    min-width: 48px;
-    min-height: 48px;
-    border-radius: 12px;
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_subtle_border;
-    box-shadow: inset 0 1px @kanso_top_bevel_inactive;
-}
-
-.media-icon-well image {
-    color: @kanso_fg;
-}
-
-.media-hero-urgent .media-icon-well {
-    background-color: @kanso_urgent_subtle;
-    border-color: @kanso_urgent_edge;
-}
-
-.media-hero-urgent .media-icon-well image {
-    color: @kanso_urgent;
-}
-
-.media-icon-well-sm {
-    min-width: 36px;
-    min-height: 36px;
-    border-radius: 10px;
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_subtle_border;
-}
-
-.media-icon-well-sm image {
-    color: @kanso_fg;
-}
-
-/* Interactive source pill & status badges */
-.media-panel .media-source-pill {
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_subtle_border;
-    border-radius: 999px;
-    padding: 4px 12px;
-    min-height: 28px;
-}
-
-.media-panel .media-source-pill:hover {
-    background-color: @kanso_hover;
-    border-color: @kanso_border;
-}
-
-.media-badge {
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_subtle_border;
-    border-radius: 999px;
-    padding: 3px 10px;
-    color: @kanso_fg_muted;
-}
-
-.media-badge.media-badge-accent {
-    background-color: @kanso_accent_subtle;
-    border-color: @kanso_accent_edge;
-    color: @kanso_accent_text;
-}
-
-.media-badge.media-badge-urgent {
-    background-color: @kanso_urgent_subtle;
-    border-color: @kanso_urgent_edge;
-    color: @kanso_urgent;
-}
-
-/* Replay preview well */
-.media-preview-frame {
-    background-color: @kanso_bg_recessed;
-    border: 1px solid @kanso_border;
-    border-radius: 14px;
-    padding: 12px;
-}
-
 .media-panel .media-preview-btn {
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 0;
 }
 
-/* Performance stat cards */
-.media-stat-card {
-    background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
-    border-radius: 12px;
-    box-shadow: inset 0 1px @kanso_top_bevel;
-    padding: 14px 16px;
+/* Inline clickable target selector */
+.media-panel .media-source-btn {
+    padding: 4px 8px;
+    border-radius: 8px;
 }
 
-/* Library thumbnail cards */
+/* State text emphasis (urgent only when recording or mic muted) */
+.media-urgent-text {
+    color: @kanso_urgent;
+}
+
+/* Library thumbnail items (distinct self-contained media previews) */
 .media-thumb-card {
     background-color: @kanso_bg_elevated;
-    border: 1px solid @kanso_border;
+    border: 1px solid @kanso_subtle_border;
     border-radius: 12px;
-    box-shadow: inset 0 1px @kanso_top_bevel;
 }
 
 .media-thumb-well {
     background-color: @kanso_bg_recessed;
-    border-radius: 11px 11px 0 0;
-    min-height: 124px;
+    border-radius: 12px 12px 0 0;
+    min-height: 120px;
 }
 
 .media-panel .media-thumb-open {
-    border-radius: 11px 11px 0 0;
+    border-radius: 12px 12px 0 0;
     padding: 0;
 }
 
 .media-thumb-meta {
-    padding: 8px 10px;
-    border-top: 1px solid @kanso_subtle_border;
+    padding: 8px 12px;
 }
 
-/* Footer shortcut keycaps & inline toast */
+/* Footer shortcut keycaps & inline status message */
 .media-keycap {
     background-color: @kanso_bg_recessed;
     border: 1px solid @kanso_border;
-    border-radius: 6px;
-    box-shadow: inset 0 1px @kanso_top_bevel_inactive;
-    padding: 2px 7px;
-    color: @kanso_fg;
-}
-
-.media-toast {
-    background-color: @kanso_accent_subtle;
-    border: 1px solid @kanso_accent_edge;
-    border-radius: 8px;
-    padding: 3px 10px;
+    border-radius: 4px;
+    padding: 2px 8px;
     color: @kanso_fg;
 }
 
 /* Pinned performance HUD */
 .media-hud {
-    padding: 8px 14px;
+    padding: 8px 12px;
 }

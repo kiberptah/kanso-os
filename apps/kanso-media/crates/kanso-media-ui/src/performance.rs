@@ -176,7 +176,7 @@ fn overlay(label: &gtk::Label) -> gtk::Window {
 fn meter() -> (Rc<Cell<Option<u8>>>, gtk::DrawingArea) {
     let pct = Rc::new(Cell::new(None::<u8>));
     let area = gtk::DrawingArea::new();
-    area.set_size_request(-1, 6);
+    area.set_size_request(-1, 4);
     let value = pct.clone();
     area.connect_draw(move |widget, cr| {
         let alloc = widget.allocation();
@@ -235,7 +235,7 @@ fn meter() -> (Rc<Cell<Option<u8>>>, gtk::DrawingArea) {
 }
 
 pub fn panel() -> gtk::Box {
-    let container = ui::column(16);
+    let container = ui::column(24);
     let row = ui::row();
     row.pack_start(&ui::label("Live telemetry", "kanso-heading"), true, true, 0);
     let pin = ui::Toggle::new("Pin widget", false).compact();
@@ -249,8 +249,8 @@ pub fn panel() -> gtk::Box {
     let grid = gtk::Grid::new();
     grid.set_column_homogeneous(true);
     grid.set_row_homogeneous(true);
-    grid.set_column_spacing(12);
-    grid.set_row_spacing(12);
+    grid.set_column_spacing(32);
+    grid.set_row_spacing(24);
     let names = [
         "Frame rate",
         "Frame time",
@@ -261,7 +261,7 @@ pub fn panel() -> gtk::Box {
     ];
     let bars = [meter(), meter(), meter()];
     let values = std::array::from_fn(|i| {
-        let cell = ui::styled(ui::column(8), "media-stat-card");
+        let cell = ui::column(4);
         cell.add(&ui::label(names[i], "kanso-caption ku-muted"));
         let label = ui::label(&initial[i], "kanso-title-2 kanso-monospace");
         cell.add(&label);
@@ -272,8 +272,7 @@ pub fn panel() -> gtk::Box {
             _ => None,
         };
         if let Some(idx) = bar_idx {
-            let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            cell.pack_start(&spacer, true, true, 0);
+            bars[idx].1.set_margin_top(4);
             cell.add(&bars[idx].1);
         }
         grid.attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);

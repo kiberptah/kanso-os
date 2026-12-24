@@ -489,11 +489,11 @@ fn main() -> Result<()> {
         glib::Propagation::Proceed
     });
     let frame = ui::styled(ui::column(0), "kanso-extruded floating media-panel");
-    let content = ui::column(10);
+    let content = ui::column(12);
     content.set_margin(24);
-    let body = ui::column(12);
+    let body = ui::column(16);
     let hint = shortcuts::hint_strip();
-    let toast = ui::label("", "kanso-caption media-toast");
+    let toast = ui::label("", "kanso-caption");
     toast.set_ellipsize(gtk::pango::EllipsizeMode::End);
     toast.set_max_width_chars(46);
     toast.set_no_show_all(true);

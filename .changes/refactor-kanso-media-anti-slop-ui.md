@@ -1,0 +1,1 @@
+Simplify `kanso-media` overlay layouts to eliminate card soup and repetitive 3-column templates: replace Capture with a left-aligned asymmetric split and a single primary Record CTA, remove nested borders across Replay, Sound, Performance, and constrained-width form subpages, remove decorative icon wells and pill badges, and align all spacing to a strict 4/8px scale.
