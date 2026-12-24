@@ -259,7 +259,7 @@
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.152
+pkgrel=1.153
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -359,6 +359,7 @@ source=(
   'taskbar-activity.patch'
   'tray-drawer.patch'
   'tray-drag-feedback.patch'
+  'workspace-taskbar.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -427,6 +428,7 @@ sha256sums=(
   '22908a082a97bc04f82901349134a6615ba385e93eb25c0d59edbb1d3b0746fd'
   '26c8c1bd96ab9b6359d802d8def59b592ad082ee3fc63d9d38d3bcee43878880'
   'b050a44f8087a31f61b74221be24951ad5d9fed4989af71096e94bcb48ee9ed7'
+  'e7033ce3ddac4d477d5b4e3c8ecb9e29704682f6a255c1ccdcc27d11ecb22d54'
 )
 
 prepare() {
@@ -497,6 +499,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/taskbar-activity.patch"
   patch -Np1 -i "${srcdir}/tray-drawer.patch"
   patch -Np1 -i "${srcdir}/tray-drag-feedback.patch"
+  patch -Np1 -i "${srcdir}/workspace-taskbar.patch"
 }
 
 build() {

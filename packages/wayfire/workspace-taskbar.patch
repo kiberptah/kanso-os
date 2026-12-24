@@ -1,0 +1,12 @@
+--- a/src/output/workspace-stream.cpp
++++ b/src/output/workspace-stream.cpp
+@@ -56,2 +56,9 @@
+                     const bool is_de     = (view && (view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT));
++                    // sfwbar represents the active workspace only. Keep it on the
++                    // real output, out of the tiles used by Expo and vswitch.
++                    if (is_de && (view->get_app_id() == "sfwbar"))
++                    {
++                        continue;
++                    }
++
+                     size_t num_generated = this->instances.size();

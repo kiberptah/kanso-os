@@ -14,6 +14,21 @@ class TaskbarWorkspaceOrderTests(unittest.TestCase):
             'patch -Np1 -i "${srcdir}/taskbar-workspace-order.patch"', pkgbuild
         )
 
+    def test_workspace_taskbar_patches(self) -> None:
+        for package in ("wayfire", "sfwbar"):
+            root = REPO_ROOT / "packages" / package
+            pkgbuild = (root / "PKGBUILD").read_text(encoding="utf-8")
+            self.assertIn("'workspace-taskbar.patch'", pkgbuild)
+            self.assertIn('patch -Np1 -i "${srcdir}/workspace-taskbar.patch"', pkgbuild)
+
+        stream = (REPO_ROOT / "packages/wayfire/workspace-taskbar.patch").read_text()
+        self.assertIn('if (is_de && (view->get_app_id() == "sfwbar"))', stream)
+        self.assertLess(stream.index("continue;"), stream.index("instances.size()"))
+
+        bar = (REPO_ROOT / "packages/sfwbar/workspace-taskbar.patch").read_text()
+        self.assertLess(bar.index("if(!syncing)"), bar.index("wf_ws_ensure_grid(wset)"))
+        self.assertLess(bar.index("wf_ws_ensure_grid(wset)"), bar.index("need_views_refresh = TRUE"))
+
     def test_wintree_workspace_updates_preserve_non_pager_order(self) -> None:
         patch = (
             REPO_ROOT / "packages/sfwbar/taskbar-workspace-order.patch"

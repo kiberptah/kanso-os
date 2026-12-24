@@ -1,0 +1,14 @@
+--- a/src/ipc/wayfire-workspaces.c
++++ b/src/ipc/wayfire-workspaces.c
+@@ -1361,7 +1361,9 @@
+   /* Wayfire emits view-geometry-changed synchronously before
+    * wset-workspace-changed while shifting views by (dx, dy). Cancel any
+-   * pending debounced geometry sync and defer workspace commit + authoritative
+-   * wset/view refresh to a single idle pass once the burst is drained. */
++   * pending geometry sync. Switch the filter using known window membership
++   * immediately, then reconcile moved windows after the event burst. */
+   wf_ws_cancel_geom_sync();
++  if(!syncing)
++    wf_ws_ensure_grid(wset);
+   need_views_refresh = TRUE;
+   need_ws_commit = TRUE;
