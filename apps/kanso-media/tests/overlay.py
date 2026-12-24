@@ -202,7 +202,7 @@ else:
     print("PASS  Always-on tinted backdrop, zero glow, and panel contrast across opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
-    assert cli("status")["replay"] and not cli("--check")["desktop"]
+    assert cli("status")["replay"] and cli("--check")["desktop"]
     assert panel["width"] < 890 and panel["height"] < 420, panel
     click(416, panel["height"] - 138)
     wait_for((gate / "muted").exists, "microphone toggle on Capture")
@@ -242,18 +242,33 @@ else:
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
 
     # Cover the original window completely. Both saves use the same held interval.
-    start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Cover", "sleep", "160")
-    time.sleep(65 if full else 3)
+    cover = start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Cover", "sleep", "160")
+    if full:
+        wait_for(lambda: len([v for v in call(control, "window-rules/list-views")
+                              if v["app-id"] == "foot"]) == 2, "two sources")
+        ids = {v["title"]: v["id"] for v in call(control, "window-rules/list-views")}
+        # The middle of the display export is red. A window export must
+        # freeze blue across that same interval, even after rolling over.
+        time.sleep(17)
+        call(control, "window-rules/focus-view", id=ids["Target"])
+        time.sleep(35)
+        call(control, "window-rules/focus-view", id=ids["Cover"])
+        time.sleep(13)
+    else:
+        time.sleep(3)
     shortcut("LEFTMETA", "G")
     wait_for(geometry, "held replay")
     held = wait_for(lambda: cli("status")["held_seconds"], "flushed replay")
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
-    export("ee0000")
-    assert geometry() == panel, "save message moved the capture controls"
-    click(140, panel["height"] - 239)  # Include desktop below Record
-    wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
+    export("ee0000" if full else "0000ee")
+    click(155, panel["height"] - 239)
+    wait_for(lambda: not cli("--check")["desktop"], "current window only")
     export("0000ee")
+    assert geometry() == panel, "save message moved the capture controls"
+    click(155, panel["height"] - 239)  # Restore desktop for the next save
+    wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
+    export("ee0000" if full else "0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"
 
     buffer = runtime / "kanso-media"
@@ -261,6 +276,8 @@ else:
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "resume before source loss")
     time.sleep(0.5)
+    cover.terminate()
+    cover.wait(timeout=3)
     target_process.terminate()
     target_process.wait(timeout=3)
     time.sleep(3)
@@ -317,9 +334,113 @@ else:
     print("PASS  Floating red blinking recording widget lifecycle")
 
 
+def stress(control, runtime, stack):
+    """Rotate 20 real toplevels at 1080p60, then redact the recording."""
+    def launch(*args):
+        proc = subprocess.Popen(args, stderr=subprocess.DEVNULL)
+        stack.callback(proc.wait, timeout=4)
+        stack.callback(proc.terminate)
+        return proc
+
+    def views():
+        return call(control, "window-rules/list-views")
+
+    def panel():
+        return next((v["geometry"] for v in views() if v["app-id"] == "kanso-media" and v["mapped"]), None)
+
+    def command(action):
+        subprocess.run(["kanso-media", action], check=True, timeout=5)
+
+    def focus(index):
+        call(control, "window-rules/focus-view", id=ids[f"W{index}"])
+
+    def memory(pid):
+        status = Path(f"/proc/{pid}/status")
+        try:
+            return int(status.read_text().split("VmRSS:")[1].split()[0])
+        except (OSError, IndexError):
+            return 0
+
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
+    config.write_text(json.dumps(dict(quality=2, desktop=True)))
+    launch("pipewire")
+    wait_for((runtime / "pipewire-0").is_socket, "private graph")
+    launch("pipewire-pulse")
+    launch("wireplumber", "-p", "policy")
+    wait_for((runtime / "pulse/native").is_socket, "private pulse server")
+    subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=stress"], check=True)
+    wait_for(lambda: subprocess.check_output(["pactl", "get-default-sink"]).strip() == b"stress", "null sink")
+    for i in range(20):
+        color = "ee0000" if not i else "0000ee"
+        launch("pacat", "--playback", "--raw", f"--client-name=stress{i}", "/dev/zero")
+        launch("foot", "-a", f"stress{i}", "-T", f"W{i}", "-o", f"colors-dark.background={color}", "sleep", "120")
+    wait_for(lambda: len([v for v in views() if v["app-id"].startswith("stress")]) == 20, "20 windows")
+    ids = {v["title"]: v["id"] for v in views() if v["app-id"].startswith("stress")}
+    focus(0)
+    daemon = launch("kanso-media-daemon")
+    wait_for((runtime / "kanso-media.sock").is_socket, "daemon")
+    wait_for(lambda: cli("status")["replay"], "replay")
+    command("record")
+    wait_for(lambda: cli("status")["recording"], "recording")
+    time.sleep(1.5)
+    peak = encoders = monitors = 0
+    start = time.monotonic()
+    for n in range(100):
+        focus(1 + n % 19)
+        time.sleep(0.09)
+        children = Path(f"/proc/{daemon.pid}/task")
+        pids = set()
+        for listing in children.glob("*/children"):
+            try:
+                pids.update(listing.read_text().split())
+            except OSError:
+                pass
+        peak = max(peak, memory(daemon.pid) + sum(map(memory, pids)))
+        video = audio = 0
+        for pid in pids:
+            try:
+                args = Path(f"/proc/{pid}/cmdline").read_bytes()
+                video += b"rawvideo" in args
+                audio += b"--monitor-stream=" in args
+            except OSError:
+                pass
+        encoders = max(encoders, video)
+        monitors = max(monitors, audio)
+    print(f"100 switches in {time.monotonic()-start:.2f}s, peak sampled RSS {peak/1024:.1f} MiB, {encoders} video encoders, {monitors} isolated audio streams")
+    assert encoders == 2 and monitors == 4 and peak < 1024 * 1024
+    focus(0)
+    time.sleep(1.5)
+    command("toggle")
+    box = wait_for(panel, "recording controls")
+    call(control, "stipc/move_cursor", x=int(box["x"] + 155), y=int(box["y"] + 239))
+    time.sleep(0.15)
+    call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+    wait_for(lambda: not cli("--check")["desktop"], "retroactive restriction")
+    command("toggle")
+    wait_for(lambda: not panel(), "resume")
+    focus(1)
+    time.sleep(1.5)
+    then = time.monotonic()
+    command("record")
+    folder = Path.home() / "Videos/Captures"
+    while not (files := list(folder.glob("*.mp4"))):
+        time.sleep(0.1)
+        assert time.monotonic()-then < 60, cli("status")
+    print(f"Export took {time.monotonic()-then:.2f}s")
+    path, = files
+    pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-i", path, "-vf",
+                                      "crop=2:2", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], timeout=30)
+    frames = list(zip(pixels[::12], pixels[1::12], pixels[2::12]))
+    assert len(frames) >= 60 * 12, len(frames)
+    assert all(r > 180 and b < 32 for r, g, b in frames), (frames[:3], frames[-3:])
+    print(f"PASS  All {len(frames)} decoded frames safe at 1080p60")
+    command("lock")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true", help="buffer 65 seconds and verify the last minute")
+    parser.add_argument("--stress", action="store_true")
     args = parser.parse_args()
     if not os.environ.get("KANSO_ISOLATED_SESSION"):
         raise SystemExit("Run with scripts/run-isolated-session.py")
@@ -342,7 +463,10 @@ def main():
         (config / "wayfire.ini").write_text(commands)
         (Path.home() / ".config").symlink_to(config)
         with ExitStack() as stack:
-            exercise(control, runtime, args.full, stack)
+            if args.stress:
+                stress(control, runtime, stack)
+            else:
+                exercise(control, runtime, args.full, stack)
 
 
 if __name__ == "__main__":

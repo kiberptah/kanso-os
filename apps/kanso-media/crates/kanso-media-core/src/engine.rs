@@ -18,12 +18,31 @@ struct Session {
     options: Options,
     buffer_mic: bool,
     replay: bool,
+    automatic: bool,
+    origin: f64,
     live: Option<Live>,
     timeline: Timeline,
     paused: bool,
     _inhibitor: Inhibitor,
 }
 impl Session {
+    fn following(&self) -> bool {
+        if self.replay {
+            self.automatic
+        } else {
+            self.options.desktop
+        }
+    }
+    fn snapshot(&self, previous: Option<&Session>) -> Timeline {
+        let mut data = self.timeline.clone();
+        if let Some(previous) = previous {
+            data.parts
+                .splice(..0, previous.timeline.parts.iter().cloned());
+        }
+        data.select(self.selection.window.as_ref().map(|w| w.id.as_str()));
+        data.expire(0.);
+        data
+    }
     fn hold(&mut self) {
         if let Some(live) = self.live.take() {
             self.timeline.append(live.finish(), self.replay)
@@ -42,13 +61,15 @@ impl Session {
     }
     fn lost(&mut self) -> bool {
         if let Some(live) = self.live.as_mut().filter(|_| self.replay) {
+            live.expire();
             live.retry_idle_display(&self.selection, &self.options);
             self.timeline.expire(live.since.elapsed().as_secs_f64());
         }
-        self.live.as_mut().is_some_and(Live::lost_video)
+        let following = self.following();
+        self.live.as_mut().is_some_and(|l| l.lost_video(following))
     }
     fn recording_state(&self) -> (u64, bool) {
-        let secs = self.timeline.duration
+        let secs = self.timeline.duration - self.origin
             + self
                 .live
                 .as_ref()
@@ -72,6 +93,8 @@ pub enum Request {
     Open,
     Close,
     AutoReplay,
+    Focus,
+    Restrict,
     Enable(bool),
     Disable,
     Record,
@@ -119,9 +142,9 @@ impl Engine {
                 Timeline::default()
             },
             fixed: self
-                .replay
+                .record
                 .as_ref()
-                .or(self.record.as_ref())
+                .or(self.replay.as_ref())
                 .map(|s| s.selection.clone()),
         }
     }
@@ -137,10 +160,16 @@ impl Engine {
     fn show(&mut self) {
         if let Some(r) = &mut self.replay {
             r.hold();
-            self.held = r.timeline.clone();
+            self.held = r.snapshot(None);
         }
         if let Some(r) = &mut self.record {
             r.hold();
+            if self.replay.is_some() {
+                self.held = r.snapshot(self.replay.as_ref());
+            }
+        }
+        if let Some(s) = &self.ended {
+            self.held.select(s.window.as_ref().map(|w| w.id.as_str()));
         }
         self.visible = true;
     }
@@ -159,7 +188,7 @@ impl Engine {
                 result = Err(e);
             }
         }
-        if let Some(r) = &mut self.replay {
+        if let Some(r) = self.replay.as_mut().filter(|_| self.record.is_none()) {
             if let Err(e) = r.resume() {
                 self.end_replay();
                 return Err(e);
@@ -182,15 +211,88 @@ impl Engine {
     fn stop_record(&mut self) -> Option<Job> {
         let mut r = self.record.take()?;
         r.hold();
-        Some((std::mem::take(&mut r.timeline), Clip::new(&r.options, true)))
+        if let Some(replay) = &mut self.replay {
+            replay.timeline.duration = r.timeline.duration;
+            replay.timeline.parts.extend(
+                r.timeline
+                    .parts
+                    .iter()
+                    .filter(|(_, p)| p.end > r.timeline.duration - 60.)
+                    .cloned(),
+            );
+            replay.timeline.expire(0.);
+            self.held = Timeline::default();
+            if !self.visible {
+                let _ = replay.resume();
+            }
+        }
+        r.timeline
+            .select(r.selection.window.as_ref().map(|w| w.id.as_str()));
+        if !r.options.desktop {
+            r.timeline
+                .parts
+                .retain(|(t, _)| !matches!(t, Track::System | Track::Display));
+        }
+        let mut clip = Clip::new(&r.options, true);
+        clip.from = r.timeline.duration - r.origin;
+        Some((std::mem::take(&mut r.timeline), clip))
+    }
+    // Focus probes run off the UI thread. Never rotate a manually pinned
+    // window or change the display selected at the start of the session.
+    pub fn focus(&mut self, mut next: Selection) -> Result<()> {
+        if self.visible {
+            return Ok(());
+        }
+        if let Some(r) = self.record.as_mut().or(self.replay.as_mut()) {
+            if !r.following() {
+                if r.replay {
+                    return Ok(());
+                }
+                // A pinned game may start or stop playback after recording
+                // starts. Refresh its audio without switching its video.
+                next.window.clone_from(&r.selection.window);
+                next.stream = next.window.as_ref().and_then(|w| {
+                    next.monitors
+                        .iter()
+                        .find(|(id, _)| id == &w.id)
+                        .map(|(_, i)| *i)
+                });
+            }
+            next.display.clone_from(&r.selection.display);
+            if let Some(live) = &mut r.live {
+                live.follow(&next, &r.options, r.replay)?;
+            }
+            r.selection = next;
+        }
+        Ok(())
+    }
+    fn refresh_target(&mut self) {
+        if let Some(r) = self
+            .record
+            .as_mut()
+            .or(self.replay.as_mut())
+            .filter(|r| r.following())
+        {
+            let mut next = Sources::foreground().unwrap_or_default();
+            next.display.clone_from(&r.selection.display);
+            next.monitors.clone_from(&r.selection.monitors);
+            next.stream = next.window.as_ref().and_then(|w| {
+                next.monitors
+                    .iter()
+                    .find(|(id, _)| id == &w.id)
+                    .map(|(_, i)| *i)
+            });
+            r.selection = next;
+        }
     }
     pub fn check_sources(&mut self) -> (bool, Option<Job>) {
         let mut lost = false;
-        if self
-            .replay
-            .as_mut()
-            .is_some_and(|r| !self.visible && (r.live.is_none() || r.lost()))
-        {
+        if let (Some(replay), Some(record)) = (&mut self.replay, &self.record) {
+            replay.timeline.expire(record.recording_state().0 as f64);
+        }
+        if self.replay.as_mut().is_some_and(|r| {
+            self.record.is_none() && !self.visible && (r.live.is_none() || r.lost())
+        }) {
             self.end_replay();
             lost = true;
         }
@@ -213,7 +315,35 @@ impl Engine {
             }
         }
         match cmd {
-            Request::Open => self.show(),
+            Request::Open => {
+                self.refresh_target();
+                self.show();
+            }
+            Request::Focus => self.focus(selection)?,
+            Request::Restrict => {
+                if let Some(r) = &mut self.record {
+                    ensure!(
+                        self.visible && r.live.is_none(),
+                        "Open Media to restrict a recording"
+                    );
+                    let id = r.selection.window.as_ref().map(|w| w.id.as_str());
+                    ensure!(
+                        id.is_some(),
+                        "No unique window. Choose a window before restricting the recording."
+                    );
+                    r.options.desktop = false;
+                    r.timeline.select(id);
+                    r.timeline
+                        .parts
+                        .retain(|(t, _)| !matches!(t, Track::System | Track::Display));
+                    r.selection.monitors.clear();
+                    self.held = if self.replay.is_some() {
+                        r.snapshot(self.replay.as_ref())
+                    } else {
+                        Timeline::default()
+                    };
+                }
+            }
             Request::Close => self.close()?,
             Request::AutoReplay => {
                 // Discovery can race an open, a manual selection or a source loss.
@@ -230,22 +360,9 @@ impl Engine {
                     selection.window = None;
                     selection.stream = None;
                 }
-                if let Some(r) = &mut self.replay {
-                    if r.selection.window.is_none()
-                        && selection.window.is_some()
-                        && r.selection.display == selection.display
-                    {
-                        // Login often precedes the first application. Preserve the
-                        // desktop history while attaching the first real window.
-                        r.hold();
-                        r.timeline
-                            .parts
-                            .retain(|(track, _)| !matches!(track, Track::Window | Track::App));
-                        r.selection = selection;
-                        r.resume()?;
-                    }
-                } else if selection.display.is_some() {
+                if self.replay.is_none() && selection.display.is_some() {
                     let mut r = Session {
+                        automatic: true,
                         buffer_mic: options.mic,
                         selection,
                         options,
@@ -254,14 +371,8 @@ impl Engine {
                     };
                     r.resume()?;
                     if let Some(previous) = self.ended.take() {
-                        let mut history = std::mem::take(&mut self.held);
+                        let history = std::mem::take(&mut self.held);
                         if previous.display == r.selection.display {
-                            // Never concatenate two different applications.
-                            if r.selection.window.is_some() {
-                                history.parts.retain(|(track, _)| {
-                                    !matches!(track, Track::Window | Track::App)
-                                });
-                            }
                             r.timeline = history;
                         }
                     }
@@ -296,6 +407,9 @@ impl Engine {
                 if self.record.is_some() {
                     return Ok(self.stop_record());
                 }
+                if !self.visible {
+                    self.refresh_target();
+                }
                 let selection = if self.visible {
                     selection
                 } else if let Some(replay) = &self.replay {
@@ -311,6 +425,9 @@ impl Engine {
                     },
                     "Choose the recording source in Media first"
                 );
+                if let Some(r) = &mut self.replay {
+                    r.hold();
+                }
                 let quiet = options.quiet
                     && Command::new("kanso-notifications")
                         .args([
@@ -322,7 +439,13 @@ impl Engine {
                         ])
                         .status()
                         .is_ok_and(|s| s.success());
+                let origin = self.replay.as_ref().map_or(0., |r| r.timeline.duration);
                 self.record = Some(Session {
+                    origin,
+                    timeline: Timeline {
+                        duration: origin,
+                        ..Timeline::default()
+                    },
                     selection,
                     options,
                     _inhibitor: Inhibitor(quiet),
@@ -341,9 +464,17 @@ impl Engine {
                 }
             }
             Request::QuickSave => {
-                if let Some(r) = &mut self.replay {
+                if !self.visible {
+                    self.refresh_target();
+                }
+                if let Some(replay) = &mut self.replay {
+                    let (r, previous) = if let Some(r) = &mut self.record {
+                        (r, Some(&*replay))
+                    } else {
+                        (replay, None)
+                    };
                     r.hold();
-                    let job = (r.timeline.clone(), Clip::new(&options, false));
+                    let job = (r.snapshot(previous), Clip::new(&options, false));
                     if !self.visible {
                         // A failed restart is reported on the next source check.
                         // It must not prevent saving the already captured clip.
@@ -351,7 +482,14 @@ impl Engine {
                     }
                     return Ok(Some(job));
                 } else if self.ended.is_some() {
-                    return Ok(Some((self.held.clone(), Clip::new(&options, false))));
+                    let mut data = self.held.clone();
+                    data.select(
+                        self.ended
+                            .as_ref()
+                            .and_then(|s| s.window.as_ref())
+                            .map(|w| w.id.as_str()),
+                    );
+                    return Ok(Some((data, Clip::new(&options, false))));
                 } else {
                     self.show();
                     ensure!(false, "Replay is not ready. Check Media settings → Replay.")

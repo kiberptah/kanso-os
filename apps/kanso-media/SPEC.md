@@ -8,10 +8,11 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 ## Behavior
 
 * Start instant replay automatically at session login. Buffer the selected
-  display and a selected application window separately in the private runtime
-  directory. Hold the last minute on open. Stay with that window across
-  focus changes. Never use desktop frames as a fallback for a missing app.
-  Remember Include desktop (off initially), duration and audio preferences.
+  display and the foreground window separately in the private runtime
+  directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
+  explicitly selected replay window pinned. Remember Current window only
+  (off for new profiles), duration and audio preferences. Preserve existing
+  desktop choices using the inverse of the stored desktop flag.
   Microphone capture needs separate consent from system mute. Clear replay
   on lock, disable or session end. After lock, keep automatic buffering suspended until the next explicit overlay invocation and dismissal. Disable in Replay settings to stop for the session.
 * Record forward, pause, resume and stop. Show capture activity even when
@@ -59,8 +60,8 @@ shadow margin. Clicks outside the panel dismiss Media.
 
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
-with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, inset the Include
-desktop and Include voice switches and offer Include app and Include
+with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, inset the Current window
+only and Include voice switches and offer Include app and Include
 system sounds. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
@@ -79,14 +80,29 @@ or 60 seconds, let users stop buffering to change sources and offer Trim
 and Save frame. A manually selected source retains its held footage until dismissal or lock.
 Automatic replay retries a lost source, preserving continuous display history
 on the same output. A first-frame display timeout retries only that stream,
-keeping the window timeline intact. Discard old window and app tracks before attaching
-a different window. Never substitute a display for an unavailable window.
+keeping the window timeline intact. Keep exact Wayland window IDs on video and application audio
+segments. Check foreground identity again on opening Media or using a
+capture shortcut. Keep the held target stable until dismissal. Focus probes
+run off GTK every 200 ms and refresh audio discovery at least every ten
+probes. Short visits may have no frames.
 
-Window and display are separate Wayland image-copy sessions. Replay stores
-bounded one-second segments in the private session runtime directory. App
-audio follows one selected playback stream. A unique matching application
-name is preselected when available. An absent or closed stream leaves a
-silent gap. The default system mix includes app playback once.
+Automatic replay and desktop recordings use at most one output and one
+window video producer. A recording supplies replay while active. Switching
+focus rotates the window producer, leaving the display clock running.
+Current window only filters the full held interval, including previews,
+trim and saved frames. Use black before the first safe video frame and
+freeze the last safe frame across gaps. Refuse exports with no safe frames.
+Never use desktop pixels to reconstruct window footage. This replay
+preference controls exports, not what the rolling buffer collects.
+
+Starting a window-only recording pins its window. Enabling the restriction
+during desktop recording discards unrelated footage from the entire recording
+and pins the target for the remainder. The recording cannot widen again.
+System audio is excluded from restricted exports. Monitor up to four isolated
+playback inputs, prioritizing the focused window. Automatic association requires
+one window and one active playback stream with matching app ID and application
+name. Missing or ambiguous matches leave silence. Voice consent stays separate.
+The default desktop mix includes app playback once.
 The microphone buffer starts off each time. Dismissing Media resumes a
 manual recording unless paused. Lock stops and finalizes manual recordings,
 cancels pending screenshots and drops replay. If a recording export fails,
@@ -118,6 +134,7 @@ make -C apps/kanso-media/capture check
 make -C apps/kanso-media/performance check
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/audio.py
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --full
+scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --stress
 ```
 
 The test stalls discovery and checks opening and dismissal before the probe
@@ -127,3 +144,9 @@ contrast on first and repeated opens.
 The full replay test covers a red window with a blue fullscreen client, uses
 the shipped shortcuts, checks the duration and decoded pixels of both
 exports, then verifies the saved desktop preference and lock cleanup.
+
+Stress capture uses 20 windows and 20 playback streams at 1080p60, switches
+focus 100 times, restricts an ongoing recording, checks producer counts and
+sampled resident memory, and checks decoded center pixels in every frame.
+Run the ignored core export tests under the isolated session helper to check
+leading black frames, frozen gaps, trailing holds and exclusion of other audio.

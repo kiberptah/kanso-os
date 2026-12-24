@@ -41,10 +41,14 @@ type Task = (u64, Request, Options, Selection, Option<UnixStream>);
 fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) {
     let mut engine = Engine::default();
     let mut epoch = 0;
+    let mut deadline = std::time::Instant::now() + Duration::from_millis(500);
     loop {
-        let (error, job, reply) = match receiver.recv_timeout(Duration::from_millis(500)) {
+        let (error, job, reply) = match receiver
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                deadline = std::time::Instant::now() + Duration::from_millis(500);
                 let (lost, job) = engine.check_sources();
                 if !lost {
                     let (recording, replay) = engine.activity();
@@ -60,6 +64,14 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                 )
             }
             Ok((id, cmd, settings, source, socket)) => {
+                if matches!(cmd, Request::Focus) {
+                    if id == epoch {
+                        if let Err(e) = engine.focus(source) {
+                            eprintln!("Media focus update: {e}");
+                        }
+                    }
+                    continue;
+                }
                 epoch = id;
                 if matches!(cmd, Request::Open) {
                     engine.prepare_open();
@@ -288,47 +300,61 @@ impl Media {
     }
     fn auto_replay(&self) {
         glib::MainContext::default().spawn_local(async {
+            let mut last = None;
+            let mut ticks = 0;
             loop {
                 let mut probe = None;
                 app(|a| {
                     let state = a.state.borrow();
-                    if a.automatic.get()
-                        && !a.locked.get()
+                    let start = a.automatic.get() && !state.replay && state.recording.is_none();
+                    let follow = state.recording.is_some()
+                        || (state.recording.is_none() && state.replay && a.automatic.get());
+                    if !a.locked.get()
                         && !a.opening.get()
                         && !a.backdrop.is_visible()
                         && !state.visible
-                        && state.recording.is_none()
-                        && state.fixed.as_ref().is_none_or(|s| s.window.is_none())
+                        && (start || follow)
                     {
-                        probe = Some(a.epoch.get());
+                        probe = Some((a.epoch.get(), start));
                     }
                 });
-                if let Some(epoch) = probe {
-                    if let Ok(Ok(sources)) = gtk::gio::spawn_blocking(Sources::load).await {
-                        app(|a| {
-                            if a.epoch.get() != epoch
-                                || !a.automatic.get()
-                                || a.backdrop.is_visible()
-                                || a.opening.get()
-                            {
-                                return;
-                            }
-                            let state = a.state.borrow();
-                            if sources.selected.display.is_some()
-                                && (!state.replay || sources.selected.window.is_some())
-                            {
+                if let Some((epoch, start)) = probe {
+                    let key = gtk::gio::spawn_blocking(Sources::focus_key)
+                        .await
+                        .ok()
+                        .flatten();
+                    if last != key || ticks == 0 {
+                        last = key;
+                        if let Ok(Ok(sources)) = gtk::gio::spawn_blocking(Sources::load).await {
+                            app(|a| {
+                                if a.epoch.get() != epoch
+                                    || a.locked.get()
+                                    || a.backdrop.is_visible()
+                                    || a.opening.get()
+                                {
+                                    return;
+                                }
+                                let cmd = if start {
+                                    Request::AutoReplay
+                                } else {
+                                    Request::Focus
+                                };
                                 let _ = a.worker.send((
                                     epoch,
-                                    Request::AutoReplay,
+                                    cmd,
                                     a.options.borrow().clone(),
                                     sources.selected,
                                     None,
                                 ));
-                            }
-                        });
+                            });
+                        }
                     }
+                    ticks = (ticks + 1) % 10;
+                } else {
+                    ticks = 0;
+                    last = None;
                 }
-                glib::timeout_future(Duration::from_secs(2)).await;
+                glib::timeout_future(Duration::from_millis(200)).await;
             }
         });
     }

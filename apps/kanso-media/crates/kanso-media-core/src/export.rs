@@ -87,7 +87,11 @@ impl Timeline {
             .parts
             .iter()
             .rev()
-            .find(|(t, p)| *t == track && p.start <= at && p.end + 0.15 >= at)
+            .find(|(t, p)| {
+                *t == track
+                    && p.start <= at
+                    && (self.filtered && track == Track::Window || p.end + 0.15 >= at)
+            })
             .context("No frame for this source")?;
         let offset = (at - part.start).min(part.end - part.start - 0.08).max(0.);
         let mut cmd = ffmpeg();
@@ -166,19 +170,41 @@ impl Timeline {
         let (start, end) = ((last - req.from).max(0.), last - req.to);
         let dest = videos()?;
         let mut concat = NamedTempFile::new_in(&dest)?;
-        let mut first = None;
-        for (_, p) in self
+        let restricted = track == Track::Window && self.filtered;
+        // Concat durations place the next safe frame at its original time.
+        // CFR conversion repeats the preceding frame over each omitted span.
+        let mut parts = self
             .parts
             .iter()
-            .filter(|(t, p)| *t == track && p.end > start && p.start < end)
-        {
-            first.get_or_insert(p.start);
+            .filter(|(t, p)| *t == track && p.start < end)
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>();
+        if restricted {
+            let skip = parts.partition_point(|p| p.end <= start).saturating_sub(1);
+            parts.drain(..skip);
+        } else {
+            parts.retain(|p| p.end > start);
+        }
+        let first_frame = parts
+            .first()
+            .context("No captured frames for this window")?
+            .start;
+        let first = if restricted {
+            start.min(first_frame)
+        } else {
+            first_frame
+        };
+        let start = start.max(first);
+        for (i, p) in parts.iter().enumerate() {
             let path = p.path.to_str().context("Non-UTF8 video path")?;
             ensure!(!path.contains(['\n', '\r']), "Invalid video path");
             writeln!(concat, "file '{}'", path.replace('\'', "'\\''"))?;
+            if restricted {
+                if let Some(next) = parts.get(i + 1) {
+                    writeln!(concat, "duration {:.6}", next.start - p.start)?;
+                }
+            }
         }
-        let first = first.context("No frames in the selected interval")?;
-        let start = start.max(first);
         let mut cmd = ffmpeg();
         cmd.args(["-f", "concat", "-safe", "0", "-i"])
             .arg(concat.path());
@@ -186,6 +212,7 @@ impl Timeline {
         let mut missing = false;
         let sound = match req.sound {
             Sound::App => Some(Track::App),
+            Sound::System if !req.desktop => Some(Track::App),
             Sound::System => Some(Track::System),
             Sound::Silent => None,
         };
@@ -208,6 +235,11 @@ impl Timeline {
             "-map",
             "0:v:0",
         ]);
+        if restricted {
+            let black = first_frame - first;
+            let tail = (end - parts.last().unwrap().end).max(0.) + 0.1;
+            cmd.args(["-vf",&format!("tpad=start_mode=add:start_duration={black}:stop_mode=clone:stop_duration={tail},fps=fps=source_fps:round=up")]);
+        }
         match tracks.len() {
             2 => {
                 cmd.args([
@@ -227,7 +259,7 @@ impl Timeline {
         let staged = NamedTempFile::new_in(&dest)?;
         // A recording is already keyframe aligned and should not require a
         // second encode. Replays allow arbitrary cuts.
-        if req.recording {
+        if req.recording && !restricted {
             cmd.args(["-c:v", "copy"]);
         } else {
             cmd.args([
@@ -477,6 +509,92 @@ mod tests {
 
     #[test]
     #[ignore = "requires scripts/run-isolated-session.py and FFmpeg"]
+    fn window_export_fills_gaps_without_other_pixels_or_system_audio() -> Result<()> {
+        assert!(std::env::var_os("KANSO_ISOLATED_SESSION").is_some());
+        let mut data = Timeline::fixture(&[
+            (Display, 0., 6.),
+            (Window, 1., 2.),
+            (Window, 2., 4.),
+            (Window, 4., 5.),
+            (System, 0., 6.),
+            (App, 0., 6.),
+            (App, 1., 2.),
+        ]);
+        for (index, id) in [
+            (1, "chosen"),
+            (2, "other"),
+            (3, "chosen"),
+            (5, "other"),
+            (6, "chosen"),
+        ] {
+            std::sync::Arc::get_mut(&mut data.parts[index].1)
+                .unwrap()
+                .owner = Some(id.into());
+        }
+        // Any attempt to read the display or other window as video fails.
+        for (i, color) in [(1, "red"), (3, "green")] {
+            success(
+                ffmpeg()
+                    .args([
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &format!("color={color}:s=64x64:r=30:d=1"),
+                        "-c:v",
+                        "libx264",
+                        "-f",
+                        "matroska",
+                    ])
+                    .arg(&data.parts[i].1.path),
+            )?;
+        }
+        for i in [4, 5] {
+            fs::write(&data.parts[i].1.path, vec![40; PCM_RATE as usize * 6])?;
+        }
+        data.select(Some("chosen"));
+        let clip = Clip::new(
+            &Options {
+                desktop: false,
+                ..Default::default()
+            },
+            false,
+        );
+        let (path, missing) = data.movie(&clip)?;
+        assert!(missing);
+        let pixels = success(ffmpeg().arg("-i").arg(&path).args([
+            "-vf",
+            "scale=1:1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ]))?;
+        assert_eq!(pixels.len(), 180 * 3);
+        for (i, p) in pixels.as_chunks::<3>().0.iter().enumerate() {
+            assert!(
+                if i < 30 {
+                    p.iter().all(|x| *x < 10)
+                } else if i < 120 {
+                    p[0] > 220 && p[1] < 10
+                } else {
+                    p[1] > 100 && p[0] < 10
+                },
+                "frame {i}: {p:?}"
+            );
+        }
+        let pcm = success(
+            ffmpeg()
+                .arg("-i")
+                .arg(&path)
+                .args(["-map", "0:a", "-f", "s16le", "-"]),
+        )?;
+        assert!(pcm.len() >= PCM_RATE as usize * 5 && pcm.iter().all(|s| *s == 0));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires scripts/run-isolated-session.py and FFmpeg"]
     fn saving_after_window_loss_uses_the_window_clock() -> Result<()> {
         assert!(std::env::var_os("KANSO_ISOLATED_SESSION").is_some());
         let data = Timeline::fixture(&[(Window, 0., 1.), (Display, 0., 1.5), (App, 0., 0.5)]);
@@ -495,7 +613,13 @@ mod tests {
                 .arg(&data.parts[0].1.path),
         )?;
         assert!(data.still(false, 0., true)?.starts_with(b"\x89PNG"));
-        let mut clip = Clip::new(&Options::default(), false);
+        let mut clip = Clip::new(
+            &Options {
+                desktop: false,
+                ..Default::default()
+            },
+            false,
+        );
         clip.sound = Sound::App;
         clip.from = 0.8;
         clip.to = 0.3;

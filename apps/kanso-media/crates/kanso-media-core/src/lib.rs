@@ -45,7 +45,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            desktop: false,
+            desktop: true,
             duration: 60,
             sound: Sound::default(),
             mic: false,

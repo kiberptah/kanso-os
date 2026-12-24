@@ -343,16 +343,16 @@ impl Media {
             switches.attach(&row, col, position, 1, 1);
             toggle
         };
-        let desktop = preference("Include desktop", options.desktop, 0, 0);
-        desktop.set_tooltip_text(Some("Save the display instead of the selected window"));
-        desktop.connect_active_notify(|s| app(|a| a.persist(|o| o.desktop = s.is_active())));
+        let desktop = preference("Current window only", !options.desktop, 0, 0);
+        desktop.set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. Unmatched app audio is muted."));
+
         let voice = preference("Include voice", options.mic, 0, 1);
         voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
         voice.connect_active_notify(|s| app(|a| a.persist(|o| o.mic = s.is_active())));
         let application = preference("Include app", options.sound != Sound::Silent, 1, 0);
         let system = preference(
             "Include system sounds",
-            options.sound == Sound::System,
+            options.desktop && options.sound == Sound::System,
             1,
             1,
         );
@@ -360,6 +360,34 @@ impl Media {
             "The system mix includes the selected app and all other playback",
         ));
         application.set_tooltip_text(Some("Turning off app audio also excludes the system mix"));
+        system.set_sensitive(options.desktop);
+        let mix = system.downgrade();
+        let can_restrict = self
+            .state
+            .borrow()
+            .fixed
+            .as_ref()
+            .is_some_and(|s| s.window.is_some());
+        desktop.set_sensitive(recording.is_none() || (options.desktop && can_restrict));
+        if recording.is_some() && options.desktop && !can_restrict {
+            desktop.set_tooltip_text(Some(
+                "Focus a uniquely identifiable window and reopen Media to restrict this recording.",
+            ));
+        }
+        desktop.connect_active_notify(move |s| {
+            app(|a| {
+                a.persist(|o| o.desktop = !s.is_active());
+                if let Some(system) = mix.upgrade() {
+                    system.set_sensitive(false);
+                    system.set_active(!s.is_active() && a.options.borrow().sound == Sound::System);
+                    system.set_sensitive(!s.is_active());
+                }
+                if s.is_active() && a.state.borrow().recording.is_some() {
+                    s.set_sensitive(false);
+                    a.send(Request::Restrict);
+                }
+            })
+        });
         let other = system.downgrade();
         application.connect_active_notify(move |s| {
             if let Some(system) = other.upgrade() {
@@ -372,6 +400,9 @@ impl Media {
             }
         });
         system.connect_active_notify(move |s| {
+            if !s.is_sensitive() {
+                return;
+            }
             if s.is_active() {
                 application.set_active(true);
             }
@@ -536,7 +567,7 @@ impl Media {
             let explanation = if s.ended.is_some() {
                 "Check the other source for remaining footage before closing Media."
             } else if active && target.window.is_none() && !opts.desktop {
-                "No window selected. Enable Include desktop to review the display."
+                "No window selected. Turn off Current window only to review the display."
             } else if active {
                 "Close Media to resume buffering."
             } else {

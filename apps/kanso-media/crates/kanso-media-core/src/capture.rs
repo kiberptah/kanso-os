@@ -8,7 +8,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -30,22 +30,34 @@ impl Track {
 }
 
 pub struct Part {
-    _dir: Arc<TempDir>,
+    pub owner: Option<String>,
+    dir: Arc<Mutex<Option<TempDir>>>,
     pub path: PathBuf,
     pub start: f64,
     pub end: f64,
 }
 impl Drop for Part {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self.dir.lock().unwrap().is_some() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 #[derive(Clone, Default)]
 pub struct Timeline {
+    pub filtered: bool,
     pub duration: f64,
     pub parts: Vec<(Track, Arc<Part>)>,
 }
 impl Timeline {
+    // Only single-owner snapshots may leave the capture engine.
+    pub fn select(&mut self, window: Option<&str>) {
+        self.filtered = true;
+        self.parts.retain(|(track, p)| {
+            !matches!(track, Track::Window | Track::App)
+                || (window.is_some() && p.owner.as_deref() == window)
+        });
+    }
     pub fn append(&mut self, mut next: Self, rolling: bool) {
         for (_, part) in &mut next.parts {
             let p = Arc::get_mut(part).expect("freshly finalized capture");
@@ -69,6 +81,9 @@ impl Timeline {
     }
     // A closed window may stop producing frames before the display does.
     pub(super) fn end(&self, t: Track) -> Option<f64> {
+        if self.filtered && t == Track::Window && self.has(t) {
+            return Some(self.duration);
+        }
         self.parts
             .iter()
             .rev()
@@ -77,6 +92,9 @@ impl Timeline {
     }
     pub fn available(&self, t: Track) -> f64 {
         let Some(end) = self.end(t) else { return 0. };
+        if self.filtered && t == Track::Window {
+            return end.min(60.);
+        }
         let mut earliest = end;
         for (_, p) in self.parts.iter().rev().filter(|(k, _)| *k == t) {
             if p.end + 0.15 < earliest {
@@ -88,10 +106,16 @@ impl Timeline {
     }
     #[cfg(test)]
     pub(super) fn fixture(entries: &[(Track, f64, f64)]) -> Self {
-        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let dir = Arc::new(Mutex::new(Some(tempfile::tempdir().unwrap())));
         let mut data = Self::default();
         for &(track, start, end) in entries {
-            let path = dir.path().join(data.parts.len().to_string());
+            let path = dir
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .path()
+                .join(data.parts.len().to_string());
             let file = fs::File::create(&path).unwrap();
             if track.video() {
                 data.duration = data.duration.max(end);
@@ -102,7 +126,8 @@ impl Timeline {
             data.parts.push((
                 track,
                 Arc::new(Part {
-                    _dir: dir.clone(),
+                    owner: None,
+                    dir: dir.clone(),
                     path,
                     start,
                     end,
@@ -122,11 +147,13 @@ pub fn source(mode: &str, id: &str, (w, h, fps): (u32, u32, u32), cursor: bool) 
     c
 }
 struct Pipe {
+    owner: Option<String>,
+    stream: Option<u32>,
     offset: f64,
     kind: Track,
     producer: Child,
     encoder: Child,
-    dir: Arc<TempDir>,
+    dir: Option<TempDir>,
 }
 impl Pipe {
     fn start(kind: Track, mut command: Command, o: &Options, rolling: bool) -> Result<Self> {
@@ -137,11 +164,9 @@ impl Pipe {
         } else {
             videos()?
         };
-        let dir = Arc::new(
-            tempfile::Builder::new()
-                .prefix(".kanso-media-")
-                .tempdir_in(base)?,
-        );
+        let dir = tempfile::Builder::new()
+            .prefix(".kanso-media-")
+            .tempdir_in(base)?;
         let (w, h, fps) = o.video();
         let mut encoder = Command::new("ffmpeg");
         encoder.current_dir(dir.path()).args([
@@ -223,11 +248,13 @@ impl Pipe {
             }
         };
         Ok(Self {
+            owner: None,
+            stream: None,
             offset: 0.,
             kind,
             producer,
             encoder,
-            dir,
+            dir: Some(dir),
         })
     }
     fn finish(&mut self, result: &mut Timeline) {
@@ -236,7 +263,9 @@ impl Pipe {
         while matches!(self.encoder.try_wait(), Ok(None)) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(8))
         }
-        let listing = fs::read_to_string(self.dir.path().join("segments.csv")).unwrap_or_default();
+        let dir = Arc::new(Mutex::new(self.dir.take()));
+        let base = dir.lock().unwrap().as_ref().unwrap().path().to_owned();
+        let listing = fs::read_to_string(base.join("segments.csv")).unwrap_or_default();
         for line in listing.lines() {
             let mut fields = line.split(',');
             let Some(name) = fields.next() else { continue };
@@ -246,7 +275,7 @@ impl Pipe {
             ) else {
                 continue;
             };
-            let path = self.dir.path().join(name);
+            let path = base.join(name);
             if !name.contains('/') && end > start && path.is_file() {
                 let (start, end) = (start + self.offset, end + self.offset);
                 if self.kind.video() {
@@ -255,7 +284,8 @@ impl Pipe {
                 result.parts.push((
                     self.kind,
                     Arc::new(Part {
-                        _dir: self.dir.clone(),
+                        owner: self.owner.clone(),
+                        dir: dir.clone(),
                         path,
                         start,
                         end,
@@ -274,24 +304,17 @@ impl Drop for Pipe {
     }
 }
 pub struct Live {
+    completed: Timeline,
     pipes: Vec<Pipe>,
     pub since: Instant,
 }
 impl Live {
     pub fn start(s: &Selection, o: &Options, replay: bool, buffer_mic: bool) -> Result<Self> {
         let mut pipes = vec![];
-        if replay || !o.desktop {
-            if let Some(win) = &s.window {
-                pipes.push(Pipe::start(
-                    Track::Window,
-                    source("window", &win.id, o.video(), false),
-                    o,
-                    replay,
-                )?);
-            } else {
-                ensure!(replay, "Choose a window in capture settings first");
-            }
-        }
+        ensure!(
+            replay || o.desktop || s.window.is_some(),
+            "Choose a window first"
+        );
         if replay || o.desktop {
             let display = s.display.as_deref().context("Choose a display first")?;
             pipes.push(Pipe::start(
@@ -301,44 +324,147 @@ impl Live {
                 replay,
             )?);
         }
-        let mut audio = |kind, device: &str, monitor: Option<u32>| -> Result<()> {
-            let mut cmd = Command::new("parec");
-            cmd.args([
-                "--raw",
-                "--format=s16le",
-                "--rate=48000",
-                "--channels=2",
-                "--latency-msec=40",
-                "--client-name=Kanso Media",
-                "--device",
-                device,
-            ]);
-            cmd.args([
-                "--property=node.dont-fallback=true",
-                "--property=node.dont-reconnect=true",
-                "--property=node.dont-move=true",
-            ]);
-            if let Some(id) = monitor {
-                cmd.arg(format!("--monitor-stream={id}"));
-            }
-            pipes.push(Pipe::start(kind, cmd, o, replay)?);
-            Ok(())
-        };
-        if replay || o.sound == Sound::System {
-            audio(Track::System, "@DEFAULT_MONITOR@", None)?
-        }
-        if replay || o.sound == Sound::App {
-            if let Some(id) = s.stream {
-                audio(Track::App, "@DEFAULT_MONITOR@", Some(id))?
-            }
+        if replay || o.sound == Sound::System && o.desktop {
+            pipes.push(Self::audio(
+                Track::System,
+                "@DEFAULT_MONITOR@",
+                None,
+                o,
+                replay,
+            )?);
         }
         if if replay { buffer_mic } else { o.mic } {
-            audio(Track::Mic, "@DEFAULT_SOURCE@", None)?
+            pipes.push(Self::audio(
+                Track::Mic,
+                "@DEFAULT_SOURCE@",
+                None,
+                o,
+                replay,
+            )?);
         }
-        Ok(Self {
+        let mut live = Self {
             pipes,
             since: Instant::now(),
-        })
+            completed: Timeline::default(),
+        };
+        live.follow(s, o, replay)?;
+        // Initial producers share a segment origin. Process startup time
+        // under load must not become a false gap at every resume.
+        for pipe in &mut live.pipes {
+            pipe.offset = 0.;
+        }
+        Ok(live)
+    }
+    fn audio(
+        kind: Track,
+        device: &str,
+        monitor: Option<u32>,
+        o: &Options,
+        replay: bool,
+    ) -> Result<Pipe> {
+        let mut cmd = Command::new("parec");
+        cmd.args([
+            "--raw",
+            "--format=s16le",
+            "--rate=48000",
+            "--channels=2",
+            "--latency-msec=40",
+            "--client-name=Kanso Media",
+            "--device",
+            device,
+        ]);
+        cmd.args([
+            "--property=node.dont-fallback=true",
+            "--property=node.dont-reconnect=true",
+            "--property=node.dont-move=true",
+        ]);
+        if let Some(id) = monitor {
+            cmd.arg(format!("--monitor-stream={id}"));
+        }
+
+        Pipe::start(kind, cmd, o, replay)
+    }
+    // Rotate only the changed inputs. The display and unaffected audio clocks
+    // continue running across focus changes.
+    pub fn follow(&mut self, s: &Selection, o: &Options, replay: bool) -> Result<()> {
+        if replay {
+            self.expire();
+        }
+        let window = s.window.as_ref().map(|w| w.id.as_str());
+        let mut monitors = if replay || o.desktop {
+            s.monitors.clone()
+        } else {
+            vec![]
+        };
+        if !replay && o.sound == Sound::Silent {
+            monitors.clear();
+        } else if let (Some(id), Some(stream)) = (window, s.stream) {
+            monitors.retain(|(w, i)| w != id && *i != stream);
+            monitors.insert(0, (id.to_owned(), stream));
+            monitors.truncate(4);
+        }
+        let mut need_window = window;
+        let mut i = 0;
+        while i < self.pipes.len() {
+            let p = &mut self.pipes[i];
+            let keep = match p.kind {
+                Track::Window
+                    if p.owner.as_deref() == window
+                        && matches!(p.producer.try_wait(), Ok(None))
+                        && matches!(p.encoder.try_wait(), Ok(None)) =>
+                {
+                    need_window = None;
+                    true
+                }
+                Track::Window => false,
+                Track::App => {
+                    if let Some(pos) = monitors
+                        .iter()
+                        .position(|(w, id)| Some(w) == p.owner.as_ref() && Some(*id) == p.stream)
+                    {
+                        monitors.remove(pos);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => true,
+            };
+            if keep {
+                i += 1;
+                continue;
+            }
+            let pipe = self.pipes.remove(i);
+            let finished = Self {
+                pipes: vec![pipe],
+                since: self.since,
+                completed: Timeline::default(),
+            }
+            .finish();
+            self.completed.parts.extend(finished.parts);
+        }
+        if let Some(id) = need_window {
+            let mut p = Pipe::start(
+                Track::Window,
+                source("window", id, o.video(), false),
+                o,
+                replay,
+            )?;
+            p.owner = Some(id.to_owned());
+            p.offset = self.since.elapsed().as_secs_f64();
+            self.pipes.push(p);
+        }
+        for (owner, id) in monitors {
+            let mut p = Self::audio(Track::App, "@DEFAULT_MONITOR@", Some(id), o, replay)?;
+            p.owner = Some(owner);
+            p.stream = Some(id);
+            p.offset = self.since.elapsed().as_secs_f64();
+            self.pipes.push(p);
+        }
+        Ok(())
+    }
+    pub fn expire(&mut self) {
+        self.completed.expire(self.since.elapsed().as_secs_f64());
     }
     // A sleeping display may never damage its first frame. The native
     // helper disarms SIGALRM after that frame, so this particular exit
@@ -363,10 +489,14 @@ impl Live {
             }
         }
     }
-    pub fn lost_video(&mut self) -> bool {
-        self.pipes.iter_mut().filter(|p| p.kind.video()).any(|p| {
-            !matches!(p.producer.try_wait(), Ok(None)) || !matches!(p.encoder.try_wait(), Ok(None))
-        })
+    pub fn lost_video(&mut self, following: bool) -> bool {
+        self.pipes
+            .iter_mut()
+            .filter(|p| p.kind.video() && (!following || p.kind != Track::Window))
+            .any(|p| {
+                !matches!(p.producer.try_wait(), Ok(None))
+                    || !matches!(p.encoder.try_wait(), Ok(None))
+            })
     }
     pub fn stop_producers(&mut self) {
         for p in &mut self.pipes {
@@ -387,10 +517,19 @@ impl Live {
             }
             let _ = p.producer.kill();
         }
-        let mut timeline = Timeline::default();
+        let mut timeline = self.completed;
         for p in &mut self.pipes {
             p.finish(&mut timeline)
         }
+        timeline
+            .parts
+            .sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
+        timeline.duration = timeline
+            .parts
+            .iter()
+            .filter(|(t, _)| t.video())
+            .map(|(_, p)| p.end)
+            .fold(0., f64::max);
         timeline
     }
 }
@@ -401,12 +540,10 @@ impl Timeline {
     pub(super) fn recover_recording(self) -> PathBuf {
         let mut destination = PathBuf::new();
         let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
-        for (track, mut part) in self.parts {
-            // A stopped recording belongs exclusively to its export job.
-            let part = Arc::get_mut(&mut part).expect("exclusive recording export");
-            part.path.clear();
-            // All earlier segments in this directory have been released.
-            if let Some(folder) = Arc::get_mut(&mut part._dir) {
+        // A simultaneous replay export may still own these parts. Transfer
+        // each directory once and prevent later drops from unlinking it.
+        for (track, part) in self.parts {
+            if let Some(mut folder) = part.dir.lock().unwrap().take() {
                 folder.disable_cleanup(true);
                 let path = folder.path();
                 let parent = path.parent().unwrap();
@@ -429,15 +566,16 @@ mod recovery_tests {
     #[test]
     fn preserve_all_segments_after_a_recording_export_failure() {
         let base = tempfile::tempdir().unwrap();
-        let dir = Arc::new(tempfile::tempdir_in(base.path()).unwrap());
+        let dir = Arc::new(Mutex::new(Some(tempfile::tempdir_in(base.path()).unwrap())));
         let mut timeline = Timeline::default();
         for name in ["0.mkv", "1.mkv"] {
-            let path = dir.path().join(name);
+            let path = dir.lock().unwrap().as_ref().unwrap().path().join(name);
             fs::write(&path, name).unwrap();
             timeline.parts.push((
                 Track::Window,
                 Arc::new(Part {
-                    _dir: dir.clone(),
+                    owner: None,
+                    dir: dir.clone(),
                     path,
                     start: 0.,
                     end: 1.,
@@ -445,7 +583,9 @@ mod recovery_tests {
             ));
         }
         drop(dir);
+        let snapshot = timeline.clone();
         assert_eq!(timeline.recover_recording(), base.path());
+        drop(snapshot);
         let saved = fs::read_dir(base.path())
             .unwrap()
             .next()

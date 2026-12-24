@@ -29,6 +29,8 @@ pub struct Selection {
     pub window: Option<Window>,
     pub display: Option<String>,
     pub stream: Option<u32>,
+    // Exact window handle and Pulse sink input, in priority order.
+    pub monitors: Vec<(String, u32)>,
 }
 
 pub(crate) fn query(method: &str) -> Option<Value> {
@@ -50,6 +52,7 @@ fn stream_list() -> Vec<(u32, String)> {
     let entries: Vec<Value> = serde_json::from_slice(&data.stdout).unwrap_or_default();
     entries
         .iter()
+        .filter(|v| v["corked"] != true)
         .filter_map(|v| {
             let i = u32::try_from(v["index"].as_u64()?).ok()?;
             let name = v["properties"]["application.name"].as_str()?;
@@ -58,7 +61,17 @@ fn stream_list() -> Vec<(u32, String)> {
         .collect()
 }
 impl Sources {
+    pub fn focus_key() -> Option<Value> {
+        let v = query("window-rules/get-focused-view")?;
+        Some(v.get("info").unwrap_or(&v)["id"].clone())
+    }
+    pub fn foreground() -> Result<Selection> {
+        Ok(Self::discover(false)?.selected)
+    }
     pub fn load() -> Result<Self> {
+        Self::discover(true)
+    }
+    fn discover(audio: bool) -> Result<Self> {
         // Snapshot the foreground before slower discovery calls. A Media
         // layer can already have keyboard focus, so select only toplevels.
         let views = query("window-rules/list-views");
@@ -68,7 +81,9 @@ impl Sources {
             "Cannot enumerate Wayland capture sources"
         );
         let mut data: Self = serde_json::from_slice(&listing.stdout)?;
-        data.streams = stream_list();
+        if audio {
+            data.streams = stream_list();
+        }
         if let Some(output) = query("window-rules/get-focused-output") {
             let info = output.get("info").unwrap_or(&output);
             data.selected.display = data
@@ -101,9 +116,29 @@ impl Sources {
                 }
             }
         }
+        data.selected.monitors = data.monitors();
         Ok(data)
     }
+    fn monitors(&self) -> Vec<(String, u32)> {
+        let mut windows = self.windows.iter().collect::<Vec<_>>();
+        windows.sort_by_key(|w| Some(&w.id) != self.selected.window.as_ref().map(|v| &v.id));
+        windows
+            .into_iter()
+            .filter_map(|w| self.match_stream(w).map(|id| (w.id.clone(), id)))
+            .take(4)
+            .collect()
+    }
     pub fn match_stream(&self, window: &Window) -> Option<u32> {
+        if window.app_id.is_empty()
+            || self
+                .windows
+                .iter()
+                .filter(|w| w.app_id.eq_ignore_ascii_case(&window.app_id))
+                .count()
+                != 1
+        {
+            return None;
+        }
         let mut matched = self
             .streams
             .iter()
@@ -124,6 +159,26 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_budget_prioritizes_focus_and_rejects_ambiguous_audio() {
+        let mut data = Sources::default();
+        for i in 0..20 {
+            let name = format!("game{i}");
+            data.windows.push(Window {
+                id: i.to_string(),
+                app_id: name.clone(),
+                title: name.clone(),
+            });
+            data.streams.push((i, name));
+        }
+        data.selected.window = Some(data.windows[19].clone());
+        assert_eq!(data.monitors().len(), 4);
+        assert_eq!(data.monitors()[0].1, 19);
+        data.streams.push((20, "GAME19".into()));
+        assert_eq!(data.match_stream(&data.windows[19]), None);
+        data.windows.push(data.windows[0].clone());
+        assert_eq!(data.match_stream(&data.windows[0]), None);
+    }
     #[test]
     fn duplicates_need_explicit_selection() {
         let w = Window {
