@@ -1,8 +1,8 @@
 diff --git a/src/appchooserdialog.c b/src/appchooserdialog.c
-index 1bbe9c7..e69251f 100644
+index 1bbe9c7..e4eb8a1 100644
 --- a/src/appchooserdialog.c
 +++ b/src/appchooserdialog.c
-@@ -31,17 +31,16 @@
+@@ -31,17 +31,19 @@
  #include "appchooserdialog.h"
  #include "appchooserrow.h"
  
@@ -18,10 +18,24 @@ index 1bbe9c7..e69251f 100644
    GtkWidget *cancel_button;
    GtkWidget *open_button;
 -  GtkWidget *find_software_button;
++  GtkWidget *find_manually_button;
++  GtkWidget *browse_button;
++  GtkWidget *search_entry;
    GtkWidget *list;
    GtkWidget *heading;
    GtkWidget *stack;
-@@ -73,28 +72,57 @@ static guint signals[LAST_SIGNAL];
+@@ -54,8 +56,10 @@ struct _AppChooserDialog {
+ 
+   GtkWidget *selected_row;
+   GtkWidget *more_row;
++  gboolean manual_mode;
+ 
+   GAppInfo *info;
++  GAppInfo *owned_info;
+ };
+ 
+ struct _AppChooserDialogClass {
+@@ -73,28 +77,57 @@ static guint signals[LAST_SIGNAL];
  
  G_DEFINE_TYPE (AppChooserDialog, app_chooser_dialog, GTK_TYPE_WINDOW)
  
@@ -91,15 +105,16 @@ index 1bbe9c7..e69251f 100644
  }
  
  static void
-@@ -102,6 +130,7 @@ app_chooser_dialog_finalize (GObject *object)
+@@ -102,6 +135,8 @@ app_chooser_dialog_finalize (GObject *object)
  {
    AppChooserDialog *dialog = APP_CHOOSER_DIALOG (object);
  
 +  g_clear_object (&dialog->provider);
++  g_clear_object (&dialog->owned_info);
    g_free (dialog->content_type);
    g_strfreev (dialog->choices);
  
-@@ -127,9 +156,6 @@ show_more (AppChooserDialog *dialog)
+@@ -127,9 +162,6 @@ show_more (AppChooserDialog *dialog)
  {
    int i;
  
@@ -109,7 +124,7 @@ index 1bbe9c7..e69251f 100644
    gtk_widget_hide (dialog->more_row);
  
    g_return_if_fail (g_strv_length ((char **)dialog->choices) > INITIAL_LIST_SIZE);
-@@ -141,8 +167,7 @@ show_more (AppChooserDialog *dialog)
+@@ -141,8 +173,7 @@ show_more (AppChooserDialog *dialog)
        GtkWidget *row;
  
        row = GTK_WIDGET (app_chooser_row_new (info));
@@ -119,7 +134,7 @@ index 1bbe9c7..e69251f 100644
     }
  }
  
-@@ -169,7 +194,11 @@ row_selected (GtkListBox *list,
+@@ -169,7 +200,11 @@ row_selected (GtkListBox *list,
                GtkWidget *row,
                AppChooserDialog *dialog)
  {
@@ -132,15 +147,64 @@ index 1bbe9c7..e69251f 100644
    dialog->selected_row = row;
  }
  
-@@ -191,51 +220,6 @@ open_clicked (GtkWidget *button,
+@@ -191,49 +226,261 @@ open_clicked (GtkWidget *button,
    close_dialog (dialog, info);
  }
  
--static void
++static int
++compare_app_info (gconstpointer a, gconstpointer b)
++{
++  const char *na = g_app_info_get_display_name (G_APP_INFO (a));
++  const char *nb = g_app_info_get_display_name (G_APP_INFO (b));
++  g_autofree char *fa = g_utf8_casefold (na ? na : "", -1);
++  g_autofree char *fb = g_utf8_casefold (nb ? nb : "", -1);
++
++  return g_utf8_collate (fa, fb);
++}
++
++static gboolean
++filter_manual_row (GtkListBoxRow *row, gpointer user_data)
++{
++  AppChooserDialog *dialog = APP_CHOOSER_DIALOG (user_data);
++  const char *text = gtk_entry_get_text (GTK_ENTRY (dialog->search_entry));
++  g_autofree char *query = NULL;
++  GAppInfo *info;
++  const char *fields[3];
++
++  if (text == NULL || *text == '\0')
++    return TRUE;
++
++  query = g_utf8_casefold (text, -1);
++  g_strstrip (query);
++  if (*query == '\0')
++    return TRUE;
++
++  info = app_chooser_row_get_info (APP_CHOOSER_ROW (row));
++  if (info == NULL)
++    return FALSE;
++
++  fields[0] = g_app_info_get_display_name (info);
++  fields[1] = g_app_info_get_executable (info);
++  fields[2] = g_app_info_get_id (info);
++
++  for (gsize i = 0; i < G_N_ELEMENTS (fields); i++)
++    {
++      if (fields[i] == NULL)
++        continue;
++      g_autofree char *folded = g_utf8_casefold (fields[i], -1);
++      if (strstr (folded, query) != NULL)
++        return TRUE;
++    }
++
++  return FALSE;
++}
++
+ static void
 -show_error_dialog (const gchar *primary,
 -                   const gchar *secondary,
 -                   GtkWindow *parent)
--{
++search_changed (GtkSearchEntry *entry, AppChooserDialog *dialog)
+ {
 -  GtkWidget *message_dialog;
 -
 -  message_dialog = gtk_message_dialog_new (parent, 0,
@@ -155,44 +219,239 @@ index 1bbe9c7..e69251f 100644
 -  gtk_widget_show (message_dialog);
 -  g_signal_connect (message_dialog, "response",
 -                    G_CALLBACK (gtk_widget_destroy), NULL);
--}
--
--static void
++  gtk_list_box_invalidate_filter (GTK_LIST_BOX (dialog->list));
++  if (dialog->selected_row != NULL &&
++      !gtk_widget_get_child_visible (dialog->selected_row))
++    gtk_list_box_unselect_all (GTK_LIST_BOX (dialog->list));
+ }
+ 
+ static void
 -launch_software (AppChooserDialog *dialog)
--{
++find_manually_clicked (GtkWidget *button, AppChooserDialog *dialog)
+ {
 -  g_autofree char *option = NULL;
 -  g_autoptr(GSubprocess) process = NULL;
 -  g_autoptr(GError) error = NULL;
--
++  if (!dialog->manual_mode)
++    {
++      g_autoptr(GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++      GList *all = g_app_info_get_all ();
++      GList *filtered = NULL;
+ 
 -  if (dialog->content_type)
 -    option = g_strconcat ("--search=", dialog->content_type, NULL);
 -  else
 -    option = g_strdup ("--mode=overview");
--
++      dialog->manual_mode = TRUE;
++      for (GList *l = all; l != NULL; l = l->next)
++        {
++          GAppInfo *info = G_APP_INFO (l->data);
++          const char *id = g_app_info_get_id (info);
++
++          if (!G_IS_DESKTOP_APP_INFO (info) || !g_app_info_should_show (info) || id == NULL)
++            continue;
++          if (g_hash_table_contains (seen, id))
++            continue;
++          g_hash_table_add (seen, g_strdup (id));
++          filtered = g_list_prepend (filtered, info);
++        }
++
++      filtered = g_list_sort (filtered, compare_app_info);
++      for (GList *l = filtered; l != NULL; l = l->next)
++        append_row (dialog, GTK_WIDGET (app_chooser_row_new (G_APP_INFO (l->data))));
+ 
 -  process = g_subprocess_new (0, &error, "gnome-software", option, NULL);
 -  if (!process)
 -    show_error_dialog (_("Failed to start Software"), error->message, GTK_WINDOW (dialog));
--}
--
--static void
++      g_list_free (filtered);
++      g_list_free_full (all, g_object_unref);
++
++      gtk_list_box_set_filter_func (GTK_LIST_BOX (dialog->list), filter_manual_row, dialog, NULL);
++      gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (dialog->scrolled_window), 260);
++      gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (dialog->scrolled_window), 260);
++    }
++
++  gtk_widget_show (dialog->search_entry);
++  gtk_widget_show (dialog->browse_button);
++  gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "list");
++  gtk_widget_grab_default (dialog->open_button);
++  gtk_widget_grab_focus (dialog->search_entry);
++}
++
++static char *
++quote_desktop_exec_arg (const char *path)
++{
++  GString *out = g_string_new ("\"");
++
++  for (const char *p = path; *p != '\0'; p++)
++    {
++      if (*p == '%' )
++        g_string_append (out, "%%");
++      else if (*p == '\\' || *p == '"' || *p == '`' || *p == '$')
++        {
++          g_string_append_c (out, '\\');
++          g_string_append_c (out, *p);
++        }
++      else
++        g_string_append_c (out, *p);
++    }
++
++  g_string_append (out, "\" %F");
++  return g_string_free (out, FALSE);
++}
++
++static GAppInfo *
++create_custom_desktop_app_info (const char *exec_path, GError **error)
++{
++  g_autofree char *basename = NULL;
++  g_autofree char *apps_dir = NULL;
++  g_autofree char *checksum = NULL;
++  g_autofree char *desktop_id = NULL;
++  g_autofree char *desktop_path = NULL;
++  g_autofree char *exec_line = NULL;
++  g_autoptr(GKeyFile) keyfile = NULL;
++  GString *safe_name = NULL;
++  GDesktopAppInfo *app_info = NULL;
++
++  if (exec_path == NULL || !g_path_is_absolute (exec_path) ||
++      !g_file_test (exec_path, G_FILE_TEST_IS_REGULAR) ||
++      !g_file_test (exec_path, G_FILE_TEST_IS_EXECUTABLE))
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
++                   "Selected path is not an executable file");
++      return NULL;
++    }
++
++  apps_dir = g_build_filename (g_get_user_data_dir (), "applications", NULL);
++  if (g_mkdir_with_parents (apps_dir, 0700) != 0)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   "Failed to create %s", apps_dir);
++      return NULL;
++    }
++
++  basename = g_path_get_basename (exec_path);
++  safe_name = g_string_new (NULL);
++  for (const char *p = basename; *p != '\0' && safe_name->len < 32; p++)
++    {
++      if (g_ascii_isalnum (*p))
++        g_string_append_c (safe_name, g_ascii_tolower (*p));
++      else if (safe_name->len > 0 && safe_name->str[safe_name->len - 1] != '-')
++        g_string_append_c (safe_name, '-');
++    }
++  while (safe_name->len > 0 && safe_name->str[safe_name->len - 1] == '-')
++    g_string_truncate (safe_name, safe_name->len - 1);
++  if (safe_name->len == 0)
++    g_string_append (safe_name, "app");
++
++  checksum = g_compute_checksum_for_string (G_CHECKSUM_SHA256, exec_path, -1);
++  desktop_id = g_strdup_printf ("kanso-custom-%s-%.12s.desktop", safe_name->str, checksum);
++  g_string_free (safe_name, TRUE);
++
++  desktop_path = g_build_filename (apps_dir, desktop_id, NULL);
++  exec_line = quote_desktop_exec_arg (exec_path);
++
++  keyfile = g_key_file_new ();
++  g_key_file_set_string (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_TYPE,
++                         G_KEY_FILE_DESKTOP_TYPE_APPLICATION);
++  g_key_file_set_string (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_NAME,
++                         basename);
++  g_key_file_set_string (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC,
++                         exec_line);
++  g_key_file_set_string (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_TRY_EXEC,
++                         exec_path);
++  g_key_file_set_boolean (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_NO_DISPLAY,
++                          TRUE);
++  g_key_file_set_boolean (keyfile, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_TERMINAL,
++                          FALSE);
++
++  if (!g_key_file_save_to_file (keyfile, desktop_path, error))
++    return NULL;
++
++  app_info = g_desktop_app_info_new (desktop_id);
++  if (app_info == NULL)
++    {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   "Failed to load desktop entry %s", desktop_id);
++      return NULL;
++    }
++
++  return G_APP_INFO (app_info);
++}
++
++static gboolean
++filter_executable_file (const GtkFileFilterInfo *info, gpointer data)
++{
++  return info->filename != NULL &&
++         g_file_test (info->filename, G_FILE_TEST_IS_REGULAR) &&
++         g_file_test (info->filename, G_FILE_TEST_IS_EXECUTABLE);
+ }
+ 
+ static void
 -find_in_software (GtkWidget *button,
 -                  AppChooserDialog *dialog)
--{
--  launch_software (dialog);
--}
--
- static gboolean
- app_chooser_delete_event (GtkWidget *dialog, GdkEventAny *event)
++browse_clicked (GtkWidget *button, AppChooserDialog *dialog)
  {
-@@ -279,7 +263,6 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
+-  launch_software (dialog);
++  GtkWidget *chooser;
++  GtkFileFilter *exec_filter;
++  GtkFileFilter *all_filter;
++  g_autofree char *path = NULL;
++
++  chooser = gtk_file_chooser_dialog_new (_("Choose Executable"),
++                                         GTK_WINDOW (dialog),
++                                         GTK_FILE_CHOOSER_ACTION_OPEN,
++                                         _("_Cancel"), GTK_RESPONSE_CANCEL,
++                                         _("_Select"), GTK_RESPONSE_ACCEPT,
++                                         NULL);
++
++  exec_filter = gtk_file_filter_new ();
++  gtk_file_filter_set_name (exec_filter, _("Executable files"));
++  gtk_file_filter_add_custom (exec_filter, GTK_FILE_FILTER_FILENAME,
++                              filter_executable_file, NULL, NULL);
++  gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (chooser), exec_filter);
++
++  all_filter = gtk_file_filter_new ();
++  gtk_file_filter_set_name (all_filter, _("All files"));
++  gtk_file_filter_add_pattern (all_filter, "*");
++  gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (chooser), all_filter);
++
++  if (gtk_dialog_run (GTK_DIALOG (chooser)) == GTK_RESPONSE_ACCEPT)
++    path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (chooser));
++
++  gtk_widget_destroy (chooser);
++
++  if (path != NULL)
++    {
++      g_autoptr(GError) error = NULL;
++      GAppInfo *info = create_custom_desktop_app_info (path, &error);
++
++      if (info != NULL)
++        {
++          g_clear_object (&dialog->owned_info);
++          dialog->owned_info = info;
++          close_dialog (dialog, info);
++        }
++      else if (error != NULL)
++        {
++          g_warning ("Failed to create custom app entry for %s: %s", path, error->message);
++        }
++    }
+ }
+ 
+ static gboolean
+@@ -279,7 +526,9 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, titlebar);
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, cancel_button);
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, open_button);
 -  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, find_software_button);
++  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, find_manually_button);
++  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, browse_button);
++  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, search_entry);
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, list);
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, heading);
    gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, stack);
-@@ -290,29 +273,6 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
+@@ -290,29 +539,9 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
    gtk_widget_class_bind_template_callback (widget_class, row_selected);
    gtk_widget_class_bind_template_callback (widget_class, cancel_clicked);
    gtk_widget_class_bind_template_callback (widget_class, open_clicked);
@@ -219,10 +478,13 @@ index 1bbe9c7..e69251f 100644
 -    location = g_utf8_next_char (location);
 -
 -  return g_strconcat ("…", location, NULL);
++  gtk_widget_class_bind_template_callback (widget_class, find_manually_clicked);
++  gtk_widget_class_bind_template_callback (widget_class, browse_clicked);
++  gtk_widget_class_bind_template_callback (widget_class, search_changed);
  }
  
  static void
-@@ -372,7 +332,6 @@ app_chooser_dialog_new (const char **choices,
+@@ -372,7 +601,6 @@ app_chooser_dialog_new (const char **choices,
    AppChooserDialog *dialog;
    int n_choices;
    int i;
@@ -230,7 +492,7 @@ index 1bbe9c7..e69251f 100644
  
    dialog = g_object_new (app_chooser_dialog_get_type (), NULL);
  
-@@ -380,10 +339,8 @@ app_chooser_dialog_new (const char **choices,
+@@ -380,10 +608,8 @@ app_chooser_dialog_new (const char **choices,
  
    if (location)
      {
@@ -243,7 +505,7 @@ index 1bbe9c7..e69251f 100644
      }
    else
      {
-@@ -397,19 +354,25 @@ app_chooser_dialog_new (const char **choices,
+@@ -397,19 +623,25 @@ app_chooser_dialog_new (const char **choices,
    n_choices = g_strv_length ((char **)choices);
    if (n_choices == 0)
      {
@@ -274,7 +536,7 @@ index 1bbe9c7..e69251f 100644
          }
      }
    else
-@@ -423,14 +386,11 @@ app_chooser_dialog_new (const char **choices,
+@@ -423,14 +655,11 @@ app_chooser_dialog_new (const char **choices,
            GtkWidget *row;
  
            row = GTK_WIDGET (app_chooser_row_new (info));
@@ -290,7 +552,7 @@ index 1bbe9c7..e69251f 100644
              }
          }
        if (n_choices > INITIAL_LIST_SIZE)
-@@ -449,17 +409,26 @@ app_chooser_dialog_new (const char **choices,
+@@ -449,17 +678,26 @@ app_chooser_dialog_new (const char **choices,
            g_signal_connect (gesture, "pressed", G_CALLBACK (more_pressed), dialog);
  
            gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
@@ -323,7 +585,7 @@ index 1bbe9c7..e69251f 100644
    return dialog;
  }
  
-@@ -492,8 +461,7 @@ app_chooser_dialog_update_choices (AppChooserDialog  *dialog,
+@@ -492,8 +730,7 @@ app_chooser_dialog_update_choices (AppChooserDialog  *dialog,
            info = G_APP_INFO (g_desktop_app_info_new (desktop_id));
  
            row = GTK_WIDGET (app_chooser_row_new (info));
@@ -334,10 +596,10 @@ index 1bbe9c7..e69251f 100644
      }
  
 diff --git a/src/appchooserdialog.ui b/src/appchooserdialog.ui
-index 1dbb1c4..6f6068d 100644
+index 1dbb1c4..cd92a81 100644
 --- a/src/appchooserdialog.ui
 +++ b/src/appchooserdialog.ui
-@@ -8,77 +8,48 @@
+@@ -8,75 +8,63 @@
        <object class="GtkHeaderBar" id="titlebar">
          <property name="visible">1</property>
          <property name="title" translatable="yes">Open With…</property>
@@ -392,22 +654,27 @@ index 1dbb1c4..6f6068d 100644
 +            <property name="homogeneous">0</property>
              <property name="visible">1</property>
              <child>
-               <object class="GtkScrolledWindow" id="scrolled_window">
+-              <object class="GtkScrolledWindow" id="scrolled_window">
++              <object class="GtkBox">
                  <property name="visible">1</property>
-                 <property name="expand">1</property>
-                 <property name="hscrollbar-policy">never</property>
+-                <property name="expand">1</property>
+-                <property name="hscrollbar-policy">never</property>
 -                <property name="vscrollbar-policy">never</property>
-+                <property name="vscrollbar-policy">automatic</property>
++                <property name="orientation">vertical</property>
++                <property name="spacing">12</property>
                  <child>
 -                  <object class="GtkBox">
-+                  <object class="GtkListBox" id="list">
++                  <object class="GtkSearchEntry" id="search_entry">
++                    <property name="visible">0</property>
++                    <property name="placeholder-text" translatable="yes">Filter applications…</property>
++                    <signal name="search-changed" handler="search_changed"/>
 +                    <style>
-+                      <class name="ku-choices"/>
++                      <class name="ku-entry"/>
 +                    </style>
-+                    <signal name="row-activated" handler="row_activated"/>
-+                    <signal name="row-selected" handler="row_selected"/>
-+                    <property name="selection-mode">single</property>
-+                    <property name="activate-on-single-click">0</property>
++                  </object>
++                </child>
++                <child>
++                  <object class="GtkScrolledWindow" id="scrolled_window">
                      <property name="visible">1</property>
 -                    <property name="orientation">vertical</property>
 -                    <property name="halign">fill</property>
@@ -420,28 +687,30 @@ index 1dbb1c4..6f6068d 100644
 -                        <property name="margin">20</property>
 -                      </object>
 -                    </child>
--                    <child>
--                      <object class="GtkListBox" id="list">
--                        <style>
++                    <property name="expand">1</property>
++                    <property name="hscrollbar-policy">never</property>
++                    <property name="vscrollbar-policy">automatic</property>
+                     <child>
+                       <object class="GtkListBox" id="list">
+                         <style>
 -                          <class name="frame"/>
 -                          <class name="view"/>
--                        </style>
--                        <signal name="row-activated" handler="row_activated"/>
--                        <signal name="row-selected" handler="row_selected"/>
--                        <property name="selection-mode">single</property>
--                        <property name="activate-on-single-click">0</property>
--                        <property name="visible">1</property>
++                          <class name="ku-choices"/>
+                         </style>
+                         <signal name="row-activated" handler="row_activated"/>
+                         <signal name="row-selected" handler="row_selected"/>
+                         <property name="selection-mode">single</property>
+                         <property name="activate-on-single-click">0</property>
+                         <property name="visible">1</property>
 -                        <property name="margin-left">20</property>
 -                        <property name="margin-right">20</property>
 -                        <property name="margin-bottom">20</property>
 -                        <property name="halign">fill</property>
 -                        <property name="valign">fill</property>
--                      </object>
--                    </child>
+                       </object>
+                     </child>
                    </object>
-                 </child>
-               </object>
-@@ -91,77 +62,51 @@
+@@ -91,77 +79,65 @@
                  <property name="visible">0</property>
                  <property name="orientation">vertical</property>
                  <style>
@@ -498,19 +767,28 @@ index 1dbb1c4..6f6068d 100644
 +                        <property name="max-width-chars">42</property>
                          <property name="wrap-mode">word</property>
 -                        <property name="label">No apps installed that are able to open file.extension. You can find more applications in Software.</property>
--                      </object>
--                    </child>
--                    <child>
--                      <object class="GtkButton" id="find_software_button">
--                        <property name="visible">1</property>
--                        <property name="halign">center</property>
--                        <property name="margin">30</property>
--                        <property name="can-default">1</property>
 +                        <property name="justify">center</property>
 +                        <property name="label" translatable="yes">No installed application can open this file.</property>
++                        <style>
++                          <class name="ku-muted"/>
++                        </style>
+                       </object>
+                     </child>
+                     <child>
+-                      <object class="GtkButton" id="find_software_button">
++                      <object class="GtkButton" id="find_manually_button">
+                         <property name="visible">1</property>
+                         <property name="halign">center</property>
+-                        <property name="margin">30</property>
+-                        <property name="can-default">1</property>
++                        <property name="margin-top">8</property>
++                        <property name="label" translatable="yes">_Find manually</property>
++                        <property name="use-underline">1</property>
++                        <signal name="clicked" handler="find_manually_clicked"/>
                          <style>
 -                          <class name="suggested-action"/>
-+                          <class name="ku-muted"/>
++                          <class name="ku-button"/>
++                          <class name="ku-secondary"/>
                          </style>
 -                        <signal name="clicked" handler="find_in_software"/>
 -                        <child>
@@ -537,23 +815,21 @@ index 1dbb1c4..6f6068d 100644
                        </object>
                      </child>
                    </object>
-@@ -173,6 +118,41 @@
+@@ -173,6 +149,60 @@
              </child>
            </object>
          </child>
 +        <child>
 +          <object class="GtkBox">
 +            <property name="visible">1</property>
-+            <property name="halign">end</property>
 +            <property name="spacing">12</property>
 +            <property name="margin-top">16</property>
 +            <child>
-+              <object class="GtkButton" id="cancel_button">
-+                <property name="visible">1</property>
-+                <property name="label" translatable="yes">_Cancel</property>
++              <object class="GtkButton" id="browse_button">
++                <property name="visible">0</property>
++                <property name="label" translatable="yes">_Browse executable…</property>
 +                <property name="use-underline">1</property>
-+                <property name="can-default">1</property>
-+                <signal name="clicked" handler="cancel_clicked"/>
++                <signal name="clicked" handler="browse_clicked"/>
 +                <style>
 +                  <class name="ku-button"/>
 +                  <class name="ku-secondary"/>
@@ -561,17 +837,38 @@ index 1dbb1c4..6f6068d 100644
 +              </object>
 +            </child>
 +            <child>
-+              <object class="GtkButton" id="open_button">
++              <object class="GtkBox">
 +                <property name="visible">1</property>
-+                <property name="sensitive">0</property>
-+                <property name="label" translatable="yes">_Open</property>
-+                <property name="use-underline">1</property>
-+                <property name="can-default">1</property>
-+                <signal name="clicked" handler="open_clicked"/>
-+                <style>
-+                  <class name="ku-button"/>
-+                  <class name="ku-primary"/>
-+                </style>
++                <property name="hexpand">1</property>
++                <property name="halign">end</property>
++                <property name="spacing">12</property>
++                <child>
++                  <object class="GtkButton" id="cancel_button">
++                    <property name="visible">1</property>
++                    <property name="label" translatable="yes">_Cancel</property>
++                    <property name="use-underline">1</property>
++                    <property name="can-default">1</property>
++                    <signal name="clicked" handler="cancel_clicked"/>
++                    <style>
++                      <class name="ku-button"/>
++                      <class name="ku-secondary"/>
++                    </style>
++                  </object>
++                </child>
++                <child>
++                  <object class="GtkButton" id="open_button">
++                    <property name="visible">1</property>
++                    <property name="sensitive">0</property>
++                    <property name="label" translatable="yes">_Open</property>
++                    <property name="use-underline">1</property>
++                    <property name="can-default">1</property>
++                    <signal name="clicked" handler="open_clicked"/>
++                    <style>
++                      <class name="ku-button"/>
++                      <class name="ku-primary"/>
++                    </style>
++                  </object>
++                </child>
 +              </object>
 +            </child>
 +          </object>

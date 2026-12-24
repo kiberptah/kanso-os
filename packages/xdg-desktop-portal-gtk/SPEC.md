@@ -8,8 +8,10 @@ Show the filename or URI on a single line with its middle elided and full
 text on hover. Keep the actions visible while scrolling. Show a check on
 the selected row and reserve its space on every row. Expanding the list
 must keep the original size and selection. When no application can open the
-file, show a Kanso empty state without any GNOME Software fallback and make
-Cancel the default action.
+file, show a Kanso empty state without any GNOME Software fallback, make
+Cancel the default action, and offer "Find manually" to filter all installed
+applications or browse for an executable file (creating a `NoDisplay=true`
+desktop wrapper without changing file associations).
 
 After makepkg, run this from the repository root with the absolute makepkg
 source directory in `srcdir` and the five test applications installed.

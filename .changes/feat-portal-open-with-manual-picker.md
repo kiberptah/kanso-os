@@ -1,0 +1,1 @@
+Add a "Find manually" action to the `xdg-desktop-portal-gtk` Open With empty state that lists and filters all installed applications and provides a "Browse executable…" picker to launch standalone binaries via a `NoDisplay=true` desktop wrapper.

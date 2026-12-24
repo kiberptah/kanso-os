@@ -1,7 +1,7 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=xdg-desktop-portal-gtk
 pkgver=1.15.3
-pkgrel=2.2
+pkgrel=2.3
 pkgdesc='GTK portal backend with the Kanso Open With dialog'
 arch=('x86_64')
 url='https://github.com/flatpak/xdg-desktop-portal-gtk'
@@ -14,7 +14,7 @@ source=("${url}/releases/download/${pkgver}/${pkgname}-${pkgver}.tar.xz"
         'open-with.patch')
 b2sums=(
   'ecb4f965342148064dcca288031d0a31631652f6b1aa8d2d18558e79613783bc950225d540e7db925b96f9d66b351e2aa87403b58898505be36f3e4a878111c0'
-  'fff939c5d17621825bbcf4232392e758c15e7ca1ab3d2a9564fcf1c1e5ded916d008fc7d2b163cd390bd2d646d2de8f3ba2a4a9e8810878f6151b431fc89e355'
+  '238b5922d748484a8d5d61c7fff1d892d16f449377b20f2281143ffe535461f72b68ddddd4520a43b986e0227442ab75582affc4d15a2543b16288193b5c9cd6'
 )
 
 prepare() {
