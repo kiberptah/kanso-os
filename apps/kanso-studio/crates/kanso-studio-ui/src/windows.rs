@@ -214,12 +214,12 @@ impl Editor {
     }
 }
 
-fn split() -> gtk::Paned {
+pub(crate) fn horizontal_split(name: &str, position: i32) -> gtk::Paned {
     let pane = styled(gtk::Paned::new(gtk::Orientation::Horizontal), "album-split");
     pane.set_wide_handle(true);
-    pane.set_position(SPLIT);
+    pane.set_position(position);
     if let Some(a) = pane.accessible() {
-        a.set_name("Resize photo list");
+        a.set_name(name);
         a.set_description("Use Left and Right to resize the panes");
     }
     pane.connect_key_press_event(|pane, event| {
@@ -258,7 +258,7 @@ pub fn page() -> gtk::Box {
 
     let frame = styled(column(0), "album-frame");
     let toolbar = styled(row(), "album-bar");
-    let split = split();
+    let split = horizontal_split("Resize photo list", SPLIT);
     let overlay = gtk::Overlay::new();
     overlay.add(&split);
     frame.add(&toolbar);

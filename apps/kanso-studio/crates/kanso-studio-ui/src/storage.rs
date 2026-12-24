@@ -222,24 +222,26 @@ pub fn page() -> gtk::Box {
     toolbar.add(&up);
     toolbar.pack_start(&path, true, true, 0);
     page.add(&toolbar);
-    let pane = styled(
-        gtk::Paned::new(gtk::Orientation::Vertical),
-        "album-split storage-split",
-    );
+    let pane = crate::windows::horizontal_split("Resize folder tree", 390);
     let tree = tree_view();
+    // Keep names and sizes readable when the divider approaches the left edge.
+    tree.connect_size_allocate(|tree, allocation| {
+        tree.column(2)
+            .unwrap()
+            .set_visible(allocation.width() >= 350);
+    });
     let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     style_scroll(&scroll);
     scroll.add(&tree);
-    scroll.set_height_request(86);
-    pane.pack1(&scroll, true, false);
+    scroll.set_width_request(260);
+    pane.pack1(&scroll, false, false);
     let map = DrawingArea::new();
-    map.set_height_request(74);
+    map.set_width_request(170);
     map.set_has_tooltip(true);
     map.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
     pane.pack2(&map, true, false);
     pane.set_height_request(354);
-    pane.set_position(226);
     page.pack_start(&pane, true, true, 0);
     let legend = row();
     legend.set_halign(gtk::Align::Center);
@@ -356,6 +358,14 @@ pub fn page() -> gtk::Box {
 pub fn verify(view: &gtk::ScrolledWindow) {
     use crate::find;
     let tree = find::<TreeView>(view.upcast_ref()).pop().unwrap();
+    let pane = find::<gtk::Paned>(view.upcast_ref()).pop().unwrap();
+    assert_eq!(pane.orientation(), gtk::Orientation::Horizontal);
+    assert!(tree.is_ancestor(&pane.child1().unwrap()));
+    assert!(pane.child2().unwrap().is::<DrawingArea>());
+    assert_eq!(
+        pane.child1().unwrap().allocated_height(),
+        pane.child2().unwrap().allocated_height()
+    );
     let drives = find::<gtk::ComboBoxText>(view.upcast_ref()).pop().unwrap();
     let selected = || {
         let (model, iter) = tree.selection().selected().unwrap();

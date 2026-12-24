@@ -552,7 +552,9 @@ Open `kanso-studio --page storage` in both themes. Switch among System SSD,
 Media HDD and USB drive. Verify capacity and free space update and selection
 returns to the drive root. Folders and File types group the same sample files.
 Expand a branch with its arrow. Double-click a folder to zoom and use Parent
-folder to return. Shares refer to the current subtree. Drag the horizontal
-divider to resize the tree and map. Each rectangle represents a file. Hover
+folder to return. Shares refer to the current subtree. The folder tree on the left and
+treemap on the right share the full pane height. Drag the vertical divider
+or focus it and use Left and Right. A narrow tree hides the Share column
+to preserve names and sizes. Each rectangle represents a file. Hover
 for its path and size, then click to reveal the row. Selecting a folder
 highlights its descendants. No filesystem scan or cleanup action runs.
