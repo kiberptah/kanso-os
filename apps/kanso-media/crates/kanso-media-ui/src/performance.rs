@@ -188,23 +188,23 @@ fn overlay(labels: &[gtk::Label; 7]) -> gtk::Window {
     for (i, (col, row, width)) in [
         (0, 0, 8),
         (1, 0, 8),
-        (4, 0, 4),
-        (5, 0, 5),
-        (4, 1, 4),
-        (5, 1, 5),
-        (1, 1, 8),
+        (5, 0, 4),
+        (6, 0, 5),
+        (1, 1, 4),
+        (2, 1, 5),
+        (5, 1, 4),
     ]
     .into_iter()
     .enumerate()
     {
         labels[i].set_width_chars(width);
         labels[i].set_xalign(if i == 0 { 0.5 } else { 1. });
-        grid.attach(&labels[i], col, row, 1, 1);
+        grid.attach(&labels[i], col, row, if i == 1 { 2 } else { 1 }, 1);
     }
-    for (name, col, row) in [("RAM", 0, 1), ("CPU", 3, 0), ("GPU", 3, 1)] {
+    for (name, col, row) in [("RAM", 4, 1), ("CPU", 4, 0), ("GPU", 0, 1)] {
         grid.attach(&ui::label(name, "kanso-body-medium"), col, row, 1, 1);
     }
-    grid.attach(&gtk::Separator::new(gtk::Orientation::Vertical), 2, 0, 1, 2);
+    grid.attach(&gtk::Separator::new(gtk::Orientation::Vertical), 3, 0, 1, 2);
     frame.add(&grid);
     window.add(&frame);
     window
@@ -297,7 +297,7 @@ pub fn panel() -> gtk::Box {
         "CPU temp",
         "GPU usage",
         "GPU temp",
-        "Memory usage",
+        "RAM usage",
     ];
     let bars = [meter(), meter(), meter()];
     let values = std::array::from_fn(|i| {
@@ -315,13 +315,12 @@ pub fn panel() -> gtk::Box {
             bars[idx].1.set_margin_top(4);
             cell.add(&bars[idx].1);
         }
-        grid.attach(
-            &cell,
-            (i % 2) as i32,
-            (i / 2) as i32,
-            if i == 6 { 2 } else { 1 },
-            1,
-        );
+        let (col, row, span) = match i {
+            6 => (0, 2, 2), // RAM directly below CPU
+            4 | 5 => ((i % 2) as i32, 3, 1),
+            _ => ((i % 2) as i32, (i / 2) as i32, 1),
+        };
+        grid.attach(&cell, col, row, span, 1);
         label
     });
     container.pack_start(&grid, true, true, 0);
@@ -392,6 +391,22 @@ mod tests {
         column.add(&perf);
         owner.show_all();
         let p = PIN.with_borrow(Weak::upgrade).unwrap();
+        let hud = p.overlay[2]
+            .parent()
+            .unwrap()
+            .downcast::<gtk::Grid>()
+            .unwrap();
+        assert_eq!(hud.child_at(5, 0), Some(p.overlay[2].clone().upcast()));
+        assert_eq!(hud.child_at(5, 1), Some(p.overlay[6].clone().upcast()));
+        let grid = p.values[2]
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .downcast::<gtk::Grid>()
+            .unwrap();
+        assert_eq!(grid.child_at(0, 1), p.values[2].parent());
+        assert_eq!(grid.child_at(0, 2), p.values[6].parent());
         assert!(sound.is_mapped());
         assert!(p.detail.is_mapped());
         assert!(!p.window.is_visible());

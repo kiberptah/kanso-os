@@ -161,8 +161,9 @@ Restore reads the packaged default. Save only the edited binding. Reject
 conflicts and ambiguous slots. Existing custom bindings take precedence
 during upgrades.
 
-Pin shows a click-through performance widget. Keep FPS and frame time above
-RAM, separated from CPU and GPU usage and temperatures. Color FPS against
+Pin shows a click-through performance widget. Place RAM directly below
+CPU in both the pinned widget and Performance panel. Keep GPU readings
+below FPS and frame time in the widget. Color FPS against
 the widget monitor's refresh rate with accent at 95% or higher, neutral
 from 60% to below 95%, urgent below 60% and no badge fill for unknown data. Keep it visible during replay and
 recording. Exclude it together with the recording controls, backdrop and
