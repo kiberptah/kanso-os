@@ -138,6 +138,7 @@ static void ensure_buffer(void) {
         buffer = video_buffer(&server, &active.dma, active.width, active.height);
         if (buffer) return;
     }
+    if (encoded) video_prepare_shm(&width, &height, &fps);
     size_t bytes = allocation(active);
     int fd = memfd_create("kanso-media-frame", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, bytes) < 0) err(1, "allocate frame buffer");
@@ -268,7 +269,6 @@ static int64_t now_ns(void) {
 }
 
 static void stream(Session *session) {
-    const int64_t period = still ? 0 : 1000000000 / fps;
     int64_t deadline = 0, tick = 0, last = -1;
     struct pollfd fd = {.fd = wl_display_get_fd(server.display)};
     ext_image_copy_capture_session_v1_add_listener(session, &session_events, NULL);
@@ -299,7 +299,7 @@ static void stream(Session *session) {
             } else if (fwrite(canvas, 4, width * height, stdout) != (size_t)width * height)
                 err(1, "write video frame");
             if (stopping) break;
-            deadline += period;
+            deadline += 1000000000 / fps;
             request_frame(session);
         } else if (!have_image) {
             request_frame(session);
@@ -324,6 +324,10 @@ static void stream(Session *session) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "probe")) {
+        alarm(5);
+        return video_probe(argv[2]) ? 0 : 1;
+    }
     bool list = argc == 2 && !strcmp(argv[1], "list");
     still = argc == 3 && !strcmp(argv[1], "still") && argv[2][0];
     if (!list && !still) {

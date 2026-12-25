@@ -64,7 +64,8 @@ def encoded_capture(source, software, invalid=False, width=1280):
             env["KANSO_MEDIA_SOFTWARE"] = "1"
         if invalid:
             env["KANSO_MEDIA_VAAPI_DEVICE"] = "/dev/null"
-        with child(CAPTURE, "window", source, str(width), "720", "30", cwd=tmp, env=env,
+        requested = ("1920", "1080", "60") if software else (str(width), "720", "30")
+        with child(CAPTURE, "window", source, *requested, cwd=tmp, env=env,
                    stderr=subprocess.PIPE) as proc:
             listing = Path(tmp) / "segments.csv"
             wait_for(lambda: listing.exists() and listing.stat().st_size, "first encoded segment")
@@ -72,7 +73,10 @@ def encoded_capture(source, software, invalid=False, width=1280):
         log = proc.stderr.read().decode()
         print(log, end="")
         assert proc.returncode == 0, log
+        info = json.loads((Path(tmp) / "encoder.json").read_text())
+        assert info["format"] == [width, 720, 30], info
         if software:
+            assert info["encoder"] == "CPU"
             assert "libx264" in log and "VA-API encoder on" not in log, log
         elif invalid:
             assert "using automatic encoder selection" in log, log
@@ -80,9 +84,15 @@ def encoded_capture(source, software, invalid=False, width=1280):
             path = ("triple-buffered OpenGL NV12" if width % 4 == 0 and env.get("KANSO_MEDIA_GPU_TRANSFER") == "1"
                     else "shared memory / h264_vaapi")
             assert path in log and "VA-API encoder on" in log, log
+        elif env.get("KANSO_MEDIA_RENDER_DEVICE"):
+            assert Path(env["KANSO_MEDIA_RENDER_DEVICE"]).resolve().name in info["encoder"], info
         rows = listing.read_text().splitlines()
         assert len(rows) >= 2, rows
         path = Path(tmp) / rows[0].split(",")[0]
+        stream = json.loads(subprocess.check_output([
+            "ffprobe", "-loglevel", "error", "-show_entries", "stream=width,height,avg_frame_rate",
+            "-of", "json", path]))["streams"][0]
+        assert (stream["width"], stream["height"], stream["avg_frame_rate"]) == (width, 720, "30/1"), stream
         packets = json.loads(subprocess.check_output([
             "ffprobe", "-loglevel", "error", "-show_entries", "packet=pts_time,flags",
             "-of", "json", path]))["packets"]

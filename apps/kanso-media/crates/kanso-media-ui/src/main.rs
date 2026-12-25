@@ -34,12 +34,14 @@ enum Event {
     Opening(u64),
     Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool),
+    Profiles(u64, Vec<String>),
     Screenshot(Arc<AtomicBool>, Option<Feedback>),
     Message(Feedback),
 }
 type Task = (u64, Request, Options, Selection, Option<UnixStream>);
 fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) {
     let mut engine = Engine::default();
+    let mut profiles = Vec::new();
     let mut epoch = 0;
     let mut deadline = std::time::Instant::now() + Duration::from_millis(500);
     loop {
@@ -51,6 +53,11 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                 deadline = std::time::Instant::now() + Duration::from_millis(500);
                 let (lost, job) = engine.check_sources();
                 if !lost {
+                    let next = engine.profiles();
+                    if profiles != next {
+                        profiles = next;
+                        let _ = events.send_blocking(Event::Profiles(epoch, profiles.clone()));
+                    }
                     let (recording, replay) = engine.activity();
                     if recording.is_some() {
                         let _ = events.send_blocking(Event::Timer(recording, replay));
@@ -86,6 +93,7 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
         if let Some(mut ack) = reply {
             let _ = ack.write_all(b"ok");
         }
+        profiles = engine.profiles();
         if events
             .send_blocking(Event::Updated(epoch, Box::new(engine.state()), error))
             .is_err()
@@ -362,6 +370,7 @@ impl Media {
     fn send(&self, cmd: Request) {
         if matches!(cmd, Request::Disable | Request::Enable(_)) {
             self.automatic.set(false);
+            self.persist(|o| o.replay_enabled = matches!(cmd, Request::Enable(_)));
         }
         if matches!(cmd, Request::Open) {
             // Only a new user invocation arms replay after a lock.
@@ -454,7 +463,7 @@ impl Media {
                     "status" => {
                         let s = self.state.borrow();
                         response=serde_json::json!({"running":true,"visible":self.window.is_visible(),"replay":s.replay,
-                            "recording":s.recording,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.)}).to_string();
+                            "recording":s.recording,"encoders":s.profiles,"replay_enabled":self.options.borrow().replay_enabled,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.)}).to_string();
                     }
                     "lock" => {
                         self.locked.set(true);
@@ -477,6 +486,11 @@ impl Media {
                     _ => response = "unknown command".into(),
                 }
                 let _ = reply.write_all(response.as_bytes());
+            }
+            Event::Profiles(epoch, profiles) => {
+                if self.epoch.get() == epoch {
+                    self.state.borrow_mut().profiles = profiles;
+                }
             }
             Event::Timer(recording, replay) => {
                 self.tray.update(recording, replay);
@@ -661,6 +675,7 @@ fn main() -> Result<()> {
     let indicator =
         recording::Indicator::new(|| app(|a| a.send(Request::Pause)), || app(Media::record));
     MEDIA.with(|m| {
+        let opts = Options::read();
         let _ = m.set(Media {
             window,
             backdrop,
@@ -670,7 +685,7 @@ fn main() -> Result<()> {
             toast,
             generation: Cell::new(0),
             epoch: Cell::default(),
-            automatic: Cell::new(true),
+            automatic: Cell::new(opts.replay_enabled),
             locked: Cell::default(),
             opening: Cell::default(),
             discovering: Cell::default(),
@@ -685,7 +700,7 @@ fn main() -> Result<()> {
             main_page: Cell::new(true),
             category: Cell::default(),
             state: RefCell::default(),
-            options: RefCell::new(Options::read()),
+            options: RefCell::new(opts),
             shot: RefCell::default(),
             selection: RefCell::default(),
             worker: tasks,

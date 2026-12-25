@@ -7,14 +7,18 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 
 ## Behavior
 
-* Start instant replay automatically at session login. Buffer the selected
+* Start instant replay at session login when enabled (default). Buffer the selected
   display and the foreground window separately in the private runtime
   directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
   explicitly selected replay window pinned. Remember Current window only
-  (off for new profiles), duration and audio preferences. Preserve existing
+  (on for new profiles), duration and audio preferences. Preserve existing
   desktop choices using the inverse of the stored desktop flag.
   Microphone capture needs separate consent from system mute. Clear replay
-  on lock, disable or session end. After lock, keep automatic buffering suspended until the next explicit overlay invocation and dismissal. Disable in Replay settings to stop for the session.
+  on lock, disable or session end. After lock, keep automatic buffering suspended
+  until the next explicit overlay invocation and dismissal. Remember Disable
+  across restarts. While disabled, keep the tray and shortcuts available
+  without background video or audio capture. Manual recording still works
+  and stopping it leaves replay disabled.
 * Record forward, pause, resume and stop. Show capture activity even when
   the panel is closed, including a floating top-right blinking red recording
   widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
@@ -125,6 +129,25 @@ from the same GPU.
 
 ## Video encoder and frame pacing
 
+Capture settings offer separate replay and recording presets of 720p30,
+1080p30 and 1080p60. New profiles use 60 seconds at 720p30 for replay and
+1080p60 for recording. Migrate the previous single quality to both presets.
+Limit software encoding and capture on a discharging system battery to
+720p30. Check power at capture start and when resuming replay. Keep the
+manual recording's settings across pauses. Apply new settings when replay
+resumes. When a clip spans different formats, export at the lowest preset
+and preserve the window-only timeline across the transition.
+
+Automatic prefers the capture GPU. Offer CPU and individual GPUs in Capture
+settings. Probe each render node off the UI thread with
+`kanso-media-capture probe RENDER_NODE` and offer GPUs that can open an
+H.264 encoder. Remember the device by bus address across DRM renumbering.
+If unavailable, retry automatic selection. For an explicitly selected AMD
+GPU on an NVIDIA source, try the staged NV12 transfer described below.
+Other cross-device paths can use shared memory. Report the saved replay
+preference in `replay_enabled` and effective per-stream encoders and formats
+in `encoders` in `kanso-media status`.
+
 The native helper writes one-second Matroska segments directly in its private
 working directory. Media sets KANSO_MEDIA_ENCODE to replay (64 slots with a
 63-entry CSV) or record (unbounded). Without that variable, retain the raw
@@ -138,7 +161,7 @@ avoid a raw CPU readback. Fall back to shared memory on unsupported imports
 and transforms. Probe hardware encoders at runtime and retain libx264 when
 hardware is unavailable. Never substitute a different capture source.
 
-Set KANSO_MEDIA_VAAPI_DEVICE in the daemon environment to opt into a
+In Automatic, set KANSO_MEDIA_VAAPI_DEVICE in the daemon environment to opt into a
 specific encoder, for example the integrated GPU's /dev/dri/by-path/*-render
 link. By default both streams use shared memory so the encoder need not understand
 another GPU's tiled buffers. Convert directly to NV12 when the image needs
@@ -171,6 +194,7 @@ cargo build --locked --manifest-path apps/kanso-media/Cargo.toml
 make -C apps/kanso-media/capture check
 make -C apps/kanso-media/performance check
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/audio.py
+scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --policy
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --full
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --stress
 ```
@@ -212,7 +236,9 @@ decoded frames in a complete second after timing. Set
 `KANSO_MEDIA_GPU_TRANSFER=1` inside the isolated capture test above to
 exercise the new path and its fallback.
 
-The test stalls discovery and checks opening and dismissal before the probe
+The policy test disables replay, restarts the daemon and records manually.
+Check the effective format and absence of idle capture processes before and
+after recording. The overlay test stalls discovery and checks opening and dismissal before the probe
 finishes. With the shipped Wayfire blur configuration, check the tinted
 non-blurred desktop edge, zero outer glow around the panel and panel text
 contrast on first and repeated opens.

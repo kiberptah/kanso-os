@@ -20,3 +20,5 @@ void video_submit(uint32_t *pixels, int64_t tick, bool changed);
 void video_close(void);
 struct wl_buffer *video_current_buffer(void);
 void video_progress(void);
+bool video_probe(const char *node);
+void video_prepare_shm(int *width, int *height, int *fps);

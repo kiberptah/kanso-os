@@ -41,7 +41,7 @@ def check_clip(path, expected, color):
     print(f"{path.name}  {duration:.2f}s  RGB {tuple(rgb)}", flush=True)
 
 
-def exercise(control, runtime, full, stack):
+def exercise(control, runtime, full, stack, policy=False):
     def start(*args, **kwargs):
         child = subprocess.Popen(args, **kwargs)
         stack.callback(child.wait, timeout=3)
@@ -103,6 +103,56 @@ def exercise(control, runtime, full, stack):
 
     target_process = start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
+    if policy:
+        def command(action):
+            subprocess.run(["kanso-media", action], check=True, timeout=6)
+
+        def idle(daemon):
+            # Check actual processes in addition to the daemon's status flags.
+            time.sleep(2.3)
+            state = cli("status")
+            assert not state["replay_enabled"] and not state["replay"] and not state["encoders"], state
+            assert not any((runtime / "kanso-media").rglob("*.mkv"))
+            for task in Path(f"/proc/{daemon.pid}/task").glob("*/children"):
+                try:
+                    for pid in task.read_text().split():
+                        exe = Path(f"/proc/{pid}/exe").resolve(strict=True)
+                        assert exe.name not in {"ffmpeg", "parec", "kanso-media-capture"}, exe
+                except FileNotFoundError:
+                    pass
+
+        daemon = start("kanso-media-daemon")
+        wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
+        wait_for(lambda: len(cli("status")["encoders"]) == 2, "active replay encoders")
+        command("toggle")
+        home = wait_for(geometry, "Media home")
+        time.sleep(0.3)
+        click(417, home["height"] - 34)
+        settings = wait_for(lambda: geometry() if geometry() != home else None, "settings")
+        click(325, settings["height"] - 92)
+        time.sleep(0.25)
+        click(settings["width"] - 45, settings["height"] - 149)
+        wait_for(lambda: not cli("status")["replay"], "stop replay")
+        command("toggle")
+        wait_for(lambda: not geometry(), "dismiss Media")
+        idle(daemon)
+        daemon.terminate()
+        daemon.wait(timeout=4)
+        daemon = start("kanso-media-daemon")
+        idle(daemon)
+        command("record")
+        profiles = wait_for(lambda: cli("status")["encoders"], "manual capture")
+        assert len(profiles) == 1 and profiles[0].startswith("Window"), profiles
+        print("Manual", profiles, flush=True)
+        time.sleep(1.5)
+        command("record")
+        saved = wait_for(lambda: list((Path.home() / "Videos/Captures").glob("*.mp4")), "manual export")
+        probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=height", "-of", "csv=p=0", saved[0]], text=True).strip()
+        assert f"{probe}p" in profiles[0], (probe, profiles)
+        idle(daemon)
+        print("PASS  No background capture after disable, restart or manual recording")
+        return
     # Stall a real discovery step until the panel opens and dismisses.
     # A synchronous probe or a stale response will fail this sequence.
     gate = runtime / "gate"
@@ -202,6 +252,11 @@ else:
     print("PASS  Always-on tinted backdrop, zero glow, and panel contrast across opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
+    defaults = cli("--check")
+    assert not defaults["desktop"] and defaults["encoder"] == "Automatic", defaults
+    assert defaults["quality"] == 0 and defaults["record_quality"] == 2, defaults
+    click(155, panel["height"] - 239)
+    wait_for(lambda: cli("--check")["desktop"], "opt in to desktop capture")
     assert cli("status")["replay"] and cli("--check")["desktop"]
     assert panel["width"] < 890 and panel["height"] < 420, panel
     click(416, panel["height"] - 138)
@@ -441,6 +496,7 @@ def stress(control, runtime, stack):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true", help="buffer 65 seconds and verify the last minute")
+    parser.add_argument("--policy", action="store_true")
     parser.add_argument("--stress", action="store_true")
     args = parser.parse_args()
     if not os.environ.get("KANSO_ISOLATED_SESSION"):
@@ -467,7 +523,7 @@ def main():
             if args.stress:
                 stress(control, runtime, stack)
             else:
-                exercise(control, runtime, args.full, stack)
+                exercise(control, runtime, args.full, stack, args.policy)
 
 
 if __name__ == "__main__":

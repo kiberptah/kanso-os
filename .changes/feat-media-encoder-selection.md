@@ -1,0 +1,1 @@
+Kanso Media remembers when replay is off and lets you choose an encoder and separate replay and recording qualities. New profiles save only the current window by default. Automatic prefers the capture GPU, with a 720p30 limit on battery or software encoding.

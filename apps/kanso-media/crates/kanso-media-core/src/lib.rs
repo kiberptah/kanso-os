@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod capture;
+pub mod encoding;
 pub mod engine;
 pub mod export;
 pub mod metrics;
@@ -36,6 +37,11 @@ pub struct Options {
     #[serde(skip)]
     pub mic: bool,
     pub quality: usize,
+    pub record_quality: usize,
+    pub encoder: encoding::Encoder,
+    pub replay_enabled: bool,
+    #[serde(skip)]
+    pub power_saving: bool,
     pub quiet: bool,
     pub pointer: bool,
     pub delay: u32,
@@ -45,11 +51,15 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            desktop: true,
+            desktop: false,
             duration: 60,
             sound: Sound::default(),
             mic: false,
             quality: 0,
+            record_quality: 2,
+            encoder: encoding::Encoder::Automatic,
+            replay_enabled: true,
+            power_saving: false,
             quiet: false,
             pointer: false,
             delay: 0,
@@ -66,10 +76,18 @@ impl Options {
             .join("kanso/media.json")
     }
     pub fn read() -> Self {
-        let mut s: Self = fs::read(Self::file())
+        fs::read(Self::file())
             .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or_default();
+            .and_then(|bytes| Self::decode(&bytes))
+            .unwrap_or_default()
+    }
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        // Older profiles used one quality for both capture modes.
+        if value.get("record_quality").is_none() && value.get("quality").is_some() {
+            value["record_quality"] = value["quality"].clone();
+        }
+        let mut s: Self = serde_json::from_value(value).ok()?;
         if ![15, 30, 60].contains(&s.duration) {
             s.duration = 60
         }
@@ -77,9 +95,10 @@ impl Options {
             s.delay = 0
         }
         s.quality = s.quality.min(2);
+        s.record_quality = s.record_quality.min(2);
         s.shot = s.shot.min(3);
         s.after = s.after.min(2);
-        s
+        Some(s)
     }
     pub fn write(&self) -> Result<()> {
         let path = Self::file();
@@ -90,8 +109,15 @@ impl Options {
         file.persist(path)?;
         Ok(())
     }
-    pub fn video(&self) -> (u32, u32, u32) {
-        match self.quality {
+    pub fn video(&self, replay: bool) -> (u32, u32, u32) {
+        if self.encoder == encoding::Encoder::Cpu || self.power_saving {
+            return (1280, 720, 30);
+        }
+        match if replay {
+            self.quality
+        } else {
+            self.record_quality
+        } {
             1 => (1920, 1080, 30),
             2 => (1920, 1080, 60),
             _ => (1280, 720, 30),
@@ -104,6 +130,29 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn capture_defaults_and_legacy_preferences() {
+        let mut o = Options::default();
+        assert!(o.replay_enabled && !o.desktop && !o.mic);
+        assert_eq!(o.duration, 60);
+        assert_eq!(o.video(true), (1280, 720, 30));
+        assert_eq!(o.video(false), (1920, 1080, 60));
+        o.power_saving = true;
+        assert_eq!(o.video(false), (1280, 720, 30));
+        o.power_saving = false;
+        o.encoder = encoding::Encoder::Cpu;
+        o.replay_enabled = false;
+        o.quality = 2;
+        assert_eq!(o.video(true), (1280, 720, 30));
+        assert_eq!(o.video(false), (1280, 720, 30));
+        let next = Options::decode(&serde_json::to_vec(&o).unwrap()).unwrap();
+        assert!(!next.replay_enabled);
+        assert_eq!(next.encoder, encoding::Encoder::Cpu);
+        let old = Options::decode(br#"{"desktop":true,"quality":1}"#).unwrap();
+        assert!(old.desktop);
+        assert_eq!(old.video(true), old.video(false));
+        assert_eq!(old.video(false), (1920, 1080, 30));
+    }
     #[test]
     fn legacy_background_field_is_ignored_on_upgrade() {
         let options: Options = serde_json::from_value(json!({

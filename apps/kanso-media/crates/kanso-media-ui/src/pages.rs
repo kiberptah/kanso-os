@@ -7,6 +7,7 @@ use gtk::{
 };
 use kanso_media_core::{
     capture::Timeline,
+    encoding,
     export::{self, Clip},
     Sound,
 };
@@ -758,9 +759,62 @@ impl Media {
 
     fn settings(&self, page: &gtk::Box) {
         let form = form_column();
-        self.sources(&form);
         let s = self.state.borrow();
         let opts = self.options.borrow();
+        let video = ui::column(12);
+        video.add(&section_label("Video"));
+        let qualities = [
+            "720p 30 fps · Performance",
+            "1080p 30 fps · Balanced",
+            "1080p 60 fps · High quality",
+        ];
+        video.add(&choice(
+            "Replay quality",
+            &qualities,
+            opts.quality,
+            |a, i| a.persist(|o| o.quality = i),
+        ));
+        video.add(&choice(
+            "Recording quality",
+            &qualities,
+            opts.record_quality,
+            |a, i| a.persist(|o| o.record_quality = i),
+        ));
+        let devices = ui::Dropdown::new(&[], "Checking devices…");
+        devices.set_width(240);
+        devices.button.set_sensitive(false);
+        video.add(&ui::setting("Encoding device", &devices.button));
+        let selected = opts.encoder.clone();
+        video.set_sensitive(s.recording.is_none());
+        glib::MainContext::default().spawn_local(async move {
+            let Ok(list) = gtk::gio::spawn_blocking(encoding::devices).await else {
+                return;
+            };
+            // A tab change can destroy the combo while the driver opens.
+            if devices.button.model().is_none() || devices.button.parent().is_none() {
+                return;
+            }
+            let names: Vec<_> = list.iter().map(|(_, label)| label.clone()).collect();
+            let active = list
+                .iter()
+                .find(|(id, _)| *id == selected)
+                .map_or("Unavailable · using automatic", |(_, label)| {
+                    label.as_str()
+                });
+            devices.set_options(&names, active);
+            devices.connect_selected(move |i, _| {
+                if let Some((id, _)) = list.get(i) {
+                    app(|a| a.persist(|o| o.encoder.clone_from(id)))
+                }
+            });
+            devices.button.set_sensitive(true);
+        });
+        video.add(&ui::supporting("Automatic prefers the capture GPU. CPU or battery power limits capture to 720p at 30 fps."));
+        for profile in &s.profiles {
+            video.add(&ui::supporting(profile));
+        }
+        form.add(&video);
+        self.sources(&form);
         let group = ui::column(12);
         group.add(&section_label("Output & defaults"));
         group.add(&choice(
@@ -775,14 +829,6 @@ impl Media {
             Action::Secondary,
             |a| a.with_sources(|a| a.shoot(1)),
         ));
-        let quality = choice(
-            "Video quality",
-            &["720p · 30 fps", "1080p · 30 fps", "1080p · 60 fps"],
-            opts.quality,
-            |a, i| a.persist(|o| o.quality = i),
-        );
-        quality.set_sensitive(!s.replay && s.recording.is_none());
-        group.add(&quality);
         let delays = [0, 3, 5, 10];
         group.add(&choice(
             "Screenshot delay",

@@ -1,4 +1,4 @@
-PKGS = libavcodec libavformat libdrm gbm epoxy libva wayland-client libswscale libavutil json-c libpng
+PKGS = libavcodec libavformat libdrm libdrm_amdgpu gbm epoxy libva wayland-client libswscale libavutil json-c libpng
 XMLDIR = $(shell pkg-config --variable=pkgdatadir wayland-protocols)/staging
 PROTOCOLS = ext-foreign-toplevel-list ext-image-capture-source ext-image-copy-capture
 HEADERS = build/linux-dmabuf-v1.h $(PROTOCOLS:%=build/%-v1.h)

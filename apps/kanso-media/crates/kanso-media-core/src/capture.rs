@@ -29,7 +29,14 @@ impl Track {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Profile {
+    format: [u32; 3],
+    encoder: String,
+}
+
 pub struct Part {
+    pub(super) format: Option<[u32; 3]>,
     pub owner: Option<String>,
     dir: Arc<Mutex<Option<TempDir>>>,
     pub path: PathBuf,
@@ -126,6 +133,7 @@ impl Timeline {
             data.parts.push((
                 track,
                 Arc::new(Part {
+                    format: None,
                     owner: None,
                     dir: dir.clone(),
                     path,
@@ -146,6 +154,15 @@ pub fn source(mode: &str, id: &str, (w, h, fps): (u32, u32, u32), cursor: bool) 
     }
     c
 }
+fn video_source(mode: &str, id: &str, o: &Options, replay: bool) -> Command {
+    let mut cmd = source(mode, id, o.video(replay), mode == "output" && o.pointer);
+    o.encoder.configure(&mut cmd);
+    if o.power_saving {
+        cmd.env("KANSO_MEDIA_POWER_SAVE", "1");
+    }
+    cmd
+}
+
 struct Pipe {
     owner: Option<String>,
     stream: Option<u32>,
@@ -154,6 +171,7 @@ struct Pipe {
     producer: Child,
     encoder: Option<Child>,
     dir: Option<TempDir>,
+    profile: std::cell::OnceCell<Profile>,
 }
 impl Pipe {
     fn start(kind: Track, mut command: Command, rolling: bool) -> Result<Self> {
@@ -189,6 +207,7 @@ impl Pipe {
                 producer,
                 encoder: None,
                 dir: Some(dir),
+                profile: Default::default(),
             });
         }
         let mut encoder = Command::new("ffmpeg");
@@ -241,7 +260,18 @@ impl Pipe {
             producer,
             encoder: Some(encoder),
             dir: Some(dir),
+            profile: Default::default(),
         })
+    }
+    fn profile(&self) -> Option<&Profile> {
+        if !self.kind.video() {
+            return None;
+        }
+        if self.profile.get().is_none() {
+            let bytes = fs::read(self.dir.as_ref()?.path().join("encoder.json")).ok()?;
+            let _ = self.profile.set(serde_json::from_slice(&bytes).ok()?);
+        }
+        self.profile.get()
     }
     fn finish(&mut self, result: &mut Timeline) {
         let _ = self.producer.wait();
@@ -254,6 +284,7 @@ impl Pipe {
         {
             thread::sleep(Duration::from_millis(8))
         }
+        let format = self.profile().map(|p| p.format);
         let dir = Arc::new(Mutex::new(self.dir.take()));
         let base = dir.lock().unwrap().as_ref().unwrap().path().to_owned();
         let listing = fs::read_to_string(base.join("segments.csv")).unwrap_or_default();
@@ -275,6 +306,7 @@ impl Pipe {
                 result.parts.push((
                     self.kind,
                     Arc::new(Part {
+                        format,
                         owner: self.owner.clone(),
                         dir: dir.clone(),
                         path,
@@ -300,6 +332,19 @@ pub struct Live {
     pub since: Instant,
 }
 impl Live {
+    pub fn profiles(&self) -> Vec<String> {
+        self.pipes
+            .iter()
+            .filter_map(|p| {
+                let profile = p.profile()?;
+                let [_, height, fps] = profile.format;
+                Some(format!(
+                    "{:?} · {} · {height}p {fps} fps",
+                    p.kind, profile.encoder
+                ))
+            })
+            .collect()
+    }
     pub fn start(s: &Selection, o: &Options, replay: bool, buffer_mic: bool) -> Result<Self> {
         let mut pipes = vec![];
         ensure!(
@@ -310,7 +355,7 @@ impl Live {
             let display = s.display.as_deref().context("Choose a display first")?;
             pipes.push(Pipe::start(
                 Track::Display,
-                source("output", display, o.video(), o.pointer),
+                video_source("output", display, o, replay),
                 replay,
             )?);
         }
@@ -420,11 +465,7 @@ impl Live {
             self.completed.parts.extend(finished.parts);
         }
         if let Some(id) = need_window {
-            let mut p = Pipe::start(
-                Track::Window,
-                source("window", id, o.video(), false),
-                replay,
-            )?;
+            let mut p = Pipe::start(Track::Window, video_source("window", id, o, replay), replay)?;
             p.owner = Some(id.to_owned());
             p.offset = self.since.elapsed().as_secs_f64();
             self.pipes.push(p);
@@ -455,7 +496,7 @@ impl Live {
         {
             if let Ok(mut next) = Pipe::start(
                 Track::Display,
-                source("output", display, options.video(), options.pointer),
+                video_source("output", display, options, true),
                 true,
             ) {
                 next.offset = self.since.elapsed().as_secs_f64();
@@ -545,6 +586,7 @@ mod recovery_tests {
             timeline.parts.push((
                 Track::Window,
                 Arc::new(Part {
+                    format: None,
                     owner: None,
                     dir: dir.clone(),
                     path,

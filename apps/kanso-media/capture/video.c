@@ -21,6 +21,8 @@
 #include <unistd.h>
 #include <xf86drm.h>
 #include <drm_fourcc.h>
+#include <amdgpu.h>
+#include <amdgpu_drm.h>
 #include <libavutil/hwcontext_vaapi.h>
 #include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
@@ -36,6 +38,8 @@ static struct capture_slot {
 } slots[TRANSFER_SLOTS];
 static unsigned next, oldest, queued;
 static bool staged;
+static char encoder_node[128];
+static void choose_device(dev_t source_device, bool server_has_dma);
 static void consume(bool wait);
 
 struct wl_buffer *video_current_buffer(void) {
@@ -188,8 +192,10 @@ static bool va_convert(int x, int y, int w, int h) {
 static bool gpu_init(dev_t dev) {
     drmDevicePtr drm = NULL;
     if (drmGetDeviceFromDevId(dev, 0, &drm)) return false;
-    if (drm->available_nodes & (1 << DRM_NODE_RENDER))
+    if (drm->available_nodes & (1 << DRM_NODE_RENDER)) {
         fd = open(drm->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
+        if (!staged) snprintf(encoder_node, sizeof(encoder_node), "%s", drm->nodes[DRM_NODE_RENDER]);
+    }
     bool nvidia =
         drm->bustype == DRM_BUS_PCI && drm->deviceinfo.pci && drm->deviceinfo.pci->vendor_id == 0x10de;
     bool use_va = fd >= 0 && !nvidia && !staged && va_init(drm->nodes[DRM_NODE_RENDER]);
@@ -333,6 +339,7 @@ static bool allocate_slot(struct capture_slot *slot, struct connection *s, const
 }
 
 struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps, int w, int h) {
+    if (!attempted && !codec && !getenv("KANSO_MEDIA_SOFTWARE")) choose_device(caps->device, s->dmabuf && caps->count);
     if (!s->dmabuf || !caps->count || !caps->device || (codec && !device && !staged) ||
         getenv("KANSO_MEDIA_SOFTWARE"))
         return NULL;
@@ -516,15 +523,24 @@ fail:
     return false;
 }
 
-static void host_encoder(void) {
-    if (!getenv("KANSO_MEDIA_SOFTWARE")) {
-        if (!access("/dev/nvidiactl", F_OK) && start_codec("h264_nvenc", NULL)) return;
+// Decide before the first shared-memory frame is composed. Both the canvas
+// dimensions and the capture clock must follow a software fallback.
+void video_prepare_shm(int *w, int *h, int *fps) {
+    if (device || codec) return;
+    if (!getenv("KANSO_MEDIA_SOFTWARE") && !getenv("KANSO_MEDIA_POWER_SAVE")) {
+        if (!access("/dev/nvidiactl", F_OK) && start_codec("h264_nvenc", NULL)) {
+            encoder_node[0] = 0;
+            return;
+        }
         for (int i = 128; i < 144; i++) {
-            char name[64];
-            snprintf(name, sizeof(name), "/dev/dri/renderD%d", i);
-            if (!access(name, R_OK | W_OK) && start_codec("h264_vaapi", name)) return;
+            snprintf(encoder_node, sizeof(encoder_node), "/dev/dri/renderD%d", i);
+            if (!access(encoder_node, R_OK | W_OK) && start_codec("h264_vaapi", encoder_node)) return;
         }
     }
+    encoder_node[0] = 0;
+    if (width > 1280) width = *w = 1280;
+    if (height > 720) height = *h = 720;
+    if (rate > 30) rate = *fps = 30;
     if (!start_codec("libx264", NULL)) errx(1, "no usable H.264 encoder");
 }
 
@@ -595,6 +611,18 @@ void video_progress(void) {
 
 void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
     bool dma = video_current_buffer() != NULL;
+    if (!tick) {
+        const char *name = !codec || !strcmp(codec->codec->name, "h264_nvenc") ? "NVENC"
+                           : va ? "VA-API" : "CPU";
+        FILE *info = fopen("encoder.json", "wx");
+        if (info) {
+            fprintf(info, "{\"format\":[%d,%d,%d],\"encoder\":\"%s%s%s%s\"}\n",
+                    width, height, rate, name, *encoder_node ? " " : "",
+                    *encoder_node ? strrchr(encoder_node, '/') + 1 : "",
+                    staged && dma ? " · GPU conversion" : "");
+            fclose(info);
+        }
+    }
     if (staged && dma) {
         if (!tick) fprintf(stderr, "Kanso Media: DMA-BUF / triple-buffered OpenGL NV12 / VA-API\n");
         if (changed) {
@@ -614,7 +642,7 @@ void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
         if (nv_submit(tick)) return;
         errx(1, "NVENC frame submission failed");
     }
-    if (!codec) host_encoder();
+    if (!codec) errx(1, "no encoder initialized");
     if (!tick && !dma) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
     if (!tick && dma) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
     if (changed && !dma && !prepared)
@@ -636,21 +664,106 @@ static void finish_segments(void) {
 // By default use wl_shm for overrides. GPU staging still imports on the source device.
 // Resolve aliases (e.g. /dev/dri/by-path) to a DRM render node before passing
 // the name to FFmpeg, which also accepts non-DRM display names.
-static bool select_encoder(const char *path) {
+static drmDevicePtr render_device(const char *path, dev_t *id) {
     struct stat st, render;
     drmDevicePtr drm = NULL;
     if (stat(path, &st) || !S_ISCHR(st.st_mode) || drmGetDeviceFromDevId(st.st_rdev, 0, &drm))
-        return false;
-    bool ok = false;
-    if (drm->available_nodes & (1 << DRM_NODE_RENDER)) {
-        const char *node = drm->nodes[DRM_NODE_RENDER];
-        ok = !stat(node, &render) && st.st_rdev == render.st_rdev && start_codec("h264_vaapi", node);
+        return NULL;
+    if (!(drm->available_nodes & (1 << DRM_NODE_RENDER)) ||
+        stat(drm->nodes[DRM_NODE_RENDER], &render) || st.st_rdev != render.st_rdev) {
+        drmFreeDevice(&drm);
+        return NULL;
+    }
+    *id = st.st_rdev;
+    return drm;
+}
+
+static bool select_encoder(const char *path) {
+    dev_t id;
+    drmDevicePtr drm = render_device(path, &id);
+    if (!drm) return false;
+    const char *node = drm->nodes[DRM_NODE_RENDER];
+    bool ok = start_codec("h264_vaapi", node);
+    if (ok) {
         const char *transfer = getenv("KANSO_MEDIA_GPU_TRANSFER");
-        staged = ok && transfer && !strcmp(transfer, "1");
-        if (ok) fprintf(stderr, "Kanso Media: VA-API encoder on %s\n", node);
+        staged = transfer && !strcmp(transfer, "1");
+        snprintf(encoder_node, sizeof(encoder_node), "%s", node);
+        fprintf(stderr, "Kanso Media: VA-API encoder on %s\n", node);
     }
     drmFreeDevice(&drm);
     return ok;
+}
+
+static int vendor(drmDevicePtr drm) {
+    return drm && drm->bustype == DRM_BUS_PCI && drm->deviceinfo.pci
+               ? drm->deviceinfo.pci->vendor_id : 0;
+}
+
+// Run in a short-lived child so a driver failure cannot take down the UI.
+// Opening an actual encoder also rules out decode-only VA-API devices.
+bool video_probe(const char *node) {
+    dev_t id;
+    drmDevicePtr drm = render_device(node, &id);
+    if (!drm) return false;
+    width = 1280;
+    height = 720;
+    rate = 30;
+    av_log_set_level(AV_LOG_ERROR);
+    int pci = vendor(drm);
+    bool ok = gpu_init(id) || codec;
+    if (ok) {
+        const char *label = "VA-API GPU";
+        if (pci == 0x10de) label = "NVIDIA dedicated";
+        if (pci == 0x8086)
+            label = drm->businfo.pci->bus == 0 && drm->businfo.pci->dev == 2
+                        ? "Intel integrated" : "Intel GPU";
+        if (pci == 0x1002) {
+            label = "AMD GPU";
+            amdgpu_device_handle gpu;
+            uint32_t major, minor;
+            if (!amdgpu_device_initialize(fd, &major, &minor, &gpu)) {
+                struct amdgpu_gpu_info info;
+                if (!amdgpu_query_gpu_info(gpu, &info))
+                    label = info.ids_flags & AMDGPU_IDS_FLAGS_FUSION ? "AMD integrated" : "AMD dedicated";
+                amdgpu_device_deinitialize(gpu);
+            }
+        }
+        puts(label);
+    }
+    drmFreeDevice(&drm);
+    video_close();
+    return ok;
+}
+
+// The compositor may advertise a primary node instead of its render node.
+// Compare physical devices before choosing a cross-device path.
+static void choose_device(dev_t src, bool server_has_dma) {
+    const char *path = getenv("KANSO_MEDIA_RENDER_DEVICE");
+    if (!path || !*path) return;
+    dev_t id;
+    drmDevicePtr target = render_device(path, &id), origin = NULL;
+    if (!target) {
+        warnx("requested GPU unavailable, using automatic selection");
+        return;
+    }
+    if (src) drmGetDeviceFromDevId(src, 0, &origin);
+    bool same = origin && drmDevicesEqual(origin, target);
+    bool nvidia = vendor(target) == 0x10de;
+    bool gpu_transfer = vendor(origin) == 0x10de && vendor(target) == 0x1002;
+    if (origin) drmFreeDevice(&origin);
+    drmFreeDevice(&target);
+    if (same && server_has_dma) return;
+    if (nvidia) {
+        attempted = true;
+        if (gpu_init(id)) {
+            device = id;
+            return;
+        }
+    } else if (select_encoder(path)) {
+        staged = gpu_transfer;
+        return;
+    }
+    warnx("requested encoder failed, using fallback");
 }
 
 void video_init(int w, int h, int fps) {

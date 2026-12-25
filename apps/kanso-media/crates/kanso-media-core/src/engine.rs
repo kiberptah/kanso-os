@@ -21,6 +21,7 @@ struct Session {
     automatic: bool,
     origin: f64,
     live: Option<Live>,
+    profiles: Vec<String>,
     timeline: Timeline,
     paused: bool,
     _inhibitor: Inhibitor,
@@ -45,6 +46,7 @@ impl Session {
     }
     fn hold(&mut self) {
         if let Some(live) = self.live.take() {
+            self.profiles = live.profiles();
             self.timeline.append(live.finish(), self.replay)
         }
     }
@@ -108,6 +110,7 @@ pub struct State {
     pub replay: bool,
     pub ended: Option<Selection>,
     pub recording_display: bool,
+    pub profiles: Vec<String>,
     pub recording: Option<(u64, bool)>,
     pub frozen: Timeline,
     pub fixed: Option<Selection>,
@@ -129,9 +132,21 @@ impl Engine {
             self.replay.is_some(),
         )
     }
+    pub fn profiles(&self) -> Vec<String> {
+        self.record
+            .as_ref()
+            .or(self.replay.as_ref())
+            .map(|r| {
+                r.live
+                    .as_ref()
+                    .map_or_else(|| r.profiles.clone(), Live::profiles)
+            })
+            .unwrap_or_default()
+    }
     pub fn state(&self) -> State {
         State {
             visible: self.visible,
+            profiles: self.profiles(),
             replay: self.replay.is_some(),
             ended: self.ended.clone(),
             recording_display: self.record.as_ref().is_some_and(|r| r.options.desktop),
@@ -304,14 +319,28 @@ impl Engine {
     pub fn handle(
         &mut self,
         cmd: Request,
-        options: Options,
+        mut options: Options,
         selection: Selection,
     ) -> Result<Option<Job>> {
+        // Freeze the policy for the session, including pauses and focus changes.
+        if matches!(
+            cmd,
+            Request::AutoReplay | Request::Enable(_) | Request::Record
+        ) {
+            options.power_saving = crate::encoding::on_battery();
+        }
         // While the overlay is visible all producers are held. Apply voice
         // consent before any action that can resume a replay producer.
         if self.visible {
             if let Some(r) = &mut self.replay {
                 r.buffer_mic = options.mic;
+                // Reconfigure only after the held buffer has stopped. Keep an
+                // active manual recording on its original quality and encoder.
+                r.options.quality = options.quality;
+                r.options.encoder.clone_from(&options.encoder);
+                if matches!(cmd, Request::Close) {
+                    r.options.power_saving = crate::encoding::on_battery();
+                }
             }
         }
         match cmd {
@@ -347,7 +376,7 @@ impl Engine {
             Request::Close => self.close()?,
             Request::AutoReplay => {
                 // Discovery can race an open, a manual selection or a source loss.
-                if self.visible || self.record.is_some() {
+                if !options.replay_enabled || self.visible || self.record.is_some() {
                     return Ok(None);
                 }
                 // A window can stop delivering frames while its display is healthy.

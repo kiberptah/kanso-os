@@ -211,7 +211,23 @@ impl Timeline {
                 }
             }
         }
+        // A replay can span a manual recording or a change of encoder.
+        // Keep a single filter clock across resolution changes so padding
+        // cannot restart in the middle of a window-only export.
+        let mut formats = parts.iter().filter_map(|p| p.format);
+        let mixed = formats.next().and_then(|first| {
+            let mut minimum = first;
+            let mut changed = false;
+            for f in formats {
+                changed |= f != first;
+                minimum = minimum.min(f);
+            }
+            changed.then_some(minimum)
+        });
         let mut cmd = ffmpeg();
+        if mixed.is_some() {
+            cmd.args(["-reinit_filter", "0"]);
+        }
         cmd.args(["-f", "concat", "-safe", "0", "-i"])
             .arg(concat.path());
         let mut tracks = Vec::new();
@@ -241,12 +257,22 @@ impl Timeline {
             "-map",
             "0:v:0",
         ]);
+        let mut filters = Vec::new();
+        let mut rate = "source_fps".to_owned();
+        if let Some([w, h, fps]) = mixed {
+            filters.push(format!("scale={w}:{h}:eval=frame"));
+            rate = fps.to_string();
+        }
         if restricted {
             let black = first_frame - first;
             let tail = (end - parts.last().unwrap().end).max(0.) + 0.1;
-            cmd.args(["-vf",&format!("tpad=start_mode=add:start_duration={black}:stop_mode=clone:stop_duration={tail},fps=fps=source_fps:round=up")]);
-        } else if !req.recording {
-            cmd.args(["-vf", "fps=source_fps:round=up"]);
+            filters.push(format!(
+                "tpad=start_mode=add:start_duration={black}:stop_mode=clone:stop_duration={tail}"
+            ));
+        }
+        if restricted || !req.recording || mixed.is_some() {
+            filters.push(format!("fps=fps={rate}:round=up"));
+            cmd.args(["-vf", &filters.join(",")]);
         }
         match tracks.len() {
             2 => {
@@ -267,7 +293,7 @@ impl Timeline {
         let staged = NamedTempFile::new_in(&dest)?;
         // A recording is already keyframe aligned and should not require a
         // second encode. Replays allow arbitrary cuts.
-        if req.recording && !restricted {
+        if req.recording && !restricted && mixed.is_none() {
             cmd.args(["-c:v", "copy"]);
         } else {
             cmd.args([
@@ -513,6 +539,57 @@ mod tests {
             .unwrap();
         assert_eq!(coverage(Mic, 0., 2.), Coverage::Partial);
         assert_eq!(coverage(Mic, 1., 2.), Coverage::Absent);
+    }
+
+    #[test]
+    #[ignore = "requires scripts/run-isolated-session.py and FFmpeg"]
+    fn replay_crossing_recording_preserves_clock_and_bars() -> Result<()> {
+        assert!(std::env::var_os("KANSO_ISOLATED_SESSION").is_some());
+        let mut data = Timeline::fixture(&[(Window, 1., 2.), (Window, 2., 3.), (Window, 3., 4.)]);
+        for (i, color) in ["red", "blue", "red"].iter().enumerate() {
+            let part = std::sync::Arc::get_mut(&mut data.parts[i].1).unwrap();
+            part.owner = Some("target".into());
+            let [w, h, fps] = if i == 1 {
+                [192, 108, 60]
+            } else {
+                [128, 72, 30]
+            };
+            part.format = Some([w, h, fps]);
+            success(
+                ffmpeg()
+                    .args([
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &format!("color={color}:s={w}x{h}:r={fps}:d=1"),
+                        "-c:v",
+                        "libx264",
+                        "-f",
+                        "matroska",
+                    ])
+                    .arg(&part.path),
+            )?;
+        }
+        data.select(Some("target"));
+        let (path, _) = data.movie(&Clip::new(&Options::default(), false))?;
+        let pixels = success(ffmpeg().arg("-i").arg(path).args([
+            "-vf",
+            "scale=1:1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ]))?;
+        assert_eq!(pixels.len(), 120 * 3);
+        for (i, p) in pixels.as_chunks::<3>().0.iter().enumerate() {
+            match i / 30 {
+                0 => assert!(p.iter().all(|x| *x < 10), "{i} {p:?}"),
+                2 => assert!(p[2] > 220 && p[0] < 10, "{i} {p:?}"),
+                _ => assert!(p[0] > 220 && p[2] < 10, "{i} {p:?}"),
+            }
+        }
+        Ok(())
     }
 
     #[test]
