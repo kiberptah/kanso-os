@@ -450,6 +450,23 @@ impl Write for Output<'_> {
     }
 }
 
+#[derive(Debug)]
+pub struct InsufficientSpace {
+    pub needed: u64,
+    pub available: u64,
+}
+
+impl std::fmt::Display for InsufficientSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Not enough space. Need {} bytes, {} available.",
+            self.needed, self.available
+        )
+    }
+}
+impl std::error::Error for InsufficientSpace {}
+
 fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) -> Result<()> {
     let first = first_volume(path);
     let path = first.as_path();
@@ -484,7 +501,10 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
         let free = stats.f_bavail.saturating_mul(stats.f_frsize);
         ensure!(
             needed <= free,
-            "Not enough space. Need {needed} bytes, {free} available."
+            InsufficientSpace {
+                needed,
+                available: free
+            }
         );
     }
     if let Some(mut archive) = rar {

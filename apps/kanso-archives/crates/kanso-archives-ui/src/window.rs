@@ -343,6 +343,7 @@ impl Window {
                     app.message("");
                     done(&app, value);
                 }
+                Ok(Err(err)) if forms::space_warning(&app, &err) => {}
                 Ok(Err(err)) => {
                     let detail = format!("{err:#}");
                     let lower = detail.to_lowercase();

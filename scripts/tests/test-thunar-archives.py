@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
 
@@ -49,6 +50,7 @@ def main():
     archive = folder / "Sample notes.zip"
     _, window = ui["launch_thunar"]("/usr/bin/thunar", desktop, folder)
 
+    check_space_warning(ui, desktop)
     check_background(ui, window, desktop)
 
     def activate(item):
@@ -128,6 +130,41 @@ def main():
     wait("explicit browser", lambda: "Sample notes.zip" in views())
     print("PASS Thunar creation, Save as New, cancellation, double-click extraction and Browse Archive")
     check_drag(ui, desktop, window, folder)
+
+
+def check_space_warning(ui, desktop):
+    """Exercise fast auto-extract failure without consuming the space."""
+    folder = Path.home() / "space-test"
+    folder.mkdir()
+    # A sparse fixture must exceed the filesystem capacity while staying
+    # below the decode limit, or the limit guard will run first.
+    stats = os.statvfs(folder)
+    if stats.f_blocks * stats.f_frsize >= 64 << 30:
+        print("SKIP low-space fixture needs an isolated filesystem smaller than 64 GiB")
+        return
+    archive = folder / "Backup.tar"
+    item = tarfile.TarInfo("backup.img")
+    item.size = 64 << 30
+    with archive.open("wb") as stream:
+        stream.write(item.tobuf(format=tarfile.GNU_FORMAT))
+        stream.seek(item.size, 1)
+        stream.write(bytes(1024))
+    process = subprocess.Popen(["kanso-archives", "--auto-extract", archive],
+                               env={**os.environ, "NO_AT_BRIDGE": "0"})
+    wait, find, role = ui["wait_for"], ui["find"], ui["Atspi"].Role
+    warning = wait("disk space popup", lambda: find(desktop, "Not enough disk space", role.DIALOG)
+                   or find(desktop, "Not enough disk space", role.FRAME))
+    labels = [label.get_name() for label in ui["find_all"](warning, role.LABEL)]
+    assert all(text in labels for text in ("Backup.tar", "Required", "Available", "Space to free")), labels
+    assert any("64.0" in text and "GiB" in text for text in labels), labels
+    assert find(warning, "OK", role.BUTTON) and not find(warning, "Browse…", role.BUTTON)
+    ui["press"]("KEY_ENTER")
+    wait("return to extraction", lambda: "Not enough disk space" not in ui["views"]())
+    assert "Extract Archives" in ui["views"]()
+    assert list(folder.iterdir()) == [archive]
+    ui["press"]("KEY_ESC")
+    assert process.wait(timeout=8) == 0
+    print("PASS low-space popup, sizes, dismissal and unpublished output")
 
 
 def check_background(ui, window, desktop):

@@ -330,6 +330,103 @@ pub fn extract(
         false,
     )
 }
+#[derive(Debug)]
+struct ExtractionFailure {
+    path: PathBuf,
+    written: usize,
+}
+
+impl std::fmt::Display for ExtractionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} ({} items already extracted)",
+            self.path.display(),
+            self.written
+        )
+    }
+}
+
+pub fn space_warning(app: &App, error: &anyhow::Error) -> bool {
+    let Some(failure) = error.downcast_ref::<ExtractionFailure>() else {
+        return false;
+    };
+    let sizes = error.downcast_ref::<engine::InsufficientSpace>();
+    if sizes.is_none()
+        && !error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull)
+        })
+    {
+        return false;
+    }
+    let title = "Not enough disk space";
+    app.message(title);
+    // A fast desktop extraction can fail before the parent is mapped.
+    if !app.win.is_visible() {
+        app.show();
+    }
+    let card = ui::dialog::card(false);
+    let heading = ui::row();
+    heading.add(&ui::icon("dialog-warning-symbolic"));
+    heading.add(&ui::label(title, "kanso-heading"));
+    card.add(&heading);
+    let name = short(
+        &failure
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    );
+    name.set_width_chars(32);
+    name.set_tooltip_text(Some(&failure.path.display().to_string()));
+    card.add(&name);
+    if let Some(space) = sizes {
+        let rows = ui::column(ui::GAP);
+        for (label, bytes) in [
+            ("Required", space.needed),
+            ("Available", space.available),
+            (
+                "Space to free",
+                space.needed.saturating_sub(space.available),
+            ),
+        ] {
+            let value = gtk::glib::format_size_full(bytes, gtk::glib::FormatSizeFlags::IEC_UNITS);
+            let row = ui::row();
+            row.pack_start(&ui::body(label), true, true, 0);
+            row.pack_end(&ui::body(&value), false, false, 0);
+            rows.add(&row);
+        }
+        card.add(&rows);
+    }
+    if failure.written == 1 {
+        card.add(&ui::supporting("1 item already extracted"));
+    } else if failure.written > 1 {
+        card.add(&ui::supporting(&format!(
+            "{} items already extracted",
+            failure.written
+        )));
+    }
+    let hint = ui::body("Free up space or choose another destination.");
+    hint.set_line_wrap(true);
+    hint.set_max_width_chars(30);
+    card.add(&hint);
+    let ok = ui::button("OK", Action::Primary);
+    ok.set_halign(gtk::Align::End);
+    card.add(&ok);
+    let cancel = ui::button("Close", Action::Secondary);
+    cancel.set_no_show_all(true);
+    card.add(&cancel);
+    let opener = app
+        .win
+        .default_widget()
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .unwrap_or_else(|| app.stop.clone());
+    ui::dialog::present(&opener, title, &card, &cancel, &ok, false, ok.upcast_ref());
+    true
+}
+
 fn extraction_form(
     app: &App,
     folder: PathBuf,
@@ -356,7 +453,16 @@ fn extraction_form(
     };
     app.page.add(&short(&summary));
     let dir = destination(app, &folder);
-    let separate = ui::checkbox("Keep each archive in its own folder");
+    let separate = ui::checkbox(if paths.len() == 1 {
+        "Extract into a new folder"
+    } else {
+        "Extract each archive into a separate folder"
+    });
+    separate.set_tooltip_text(Some(if named_folder {
+        "Use the archive name for the output folder."
+    } else {
+        "If the contents already form a single folder, use it without adding another folder."
+    }));
     separate.set_active(true);
     let preserve = ui::checkbox("Preserve folder structure");
     preserve.set_active(true);
@@ -407,12 +513,9 @@ fn extraction_form(
                 for path in archives {
                     use anyhow::Context;
                     written.extend(engine::extract(&path, &dest, &opts, job).with_context(
-                        || {
-                            format!(
-                                "{} ({} items already extracted)",
-                                path.display(),
-                                written.len()
-                            )
+                        || ExtractionFailure {
+                            path,
+                            written: written.len(),
                         },
                     )?);
                 }

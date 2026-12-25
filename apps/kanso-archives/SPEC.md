@@ -86,6 +86,12 @@ by decoded size. Check declared and streamed sizes including skipped data
 in solid archives. Skip unselected entries when possible. Independent 7z
 blocks and non-solid RAR entries can be skipped. Streamed formats may still
 need to traverse earlier bytes. Preflight selected sizes against free space.
+On insufficient space, show a modal with the archive name, required and
+available space and the shortfall in human-readable units. OK or Escape
+returns to the extraction form, which owns the destination selector. If the
+disk fills during writing, report the failure without guessing sizes.
+Use “Extract into a new folder” for one archive and “Extract each archive
+into a separate folder” for a batch.
 A failed or cancelled decode publishes nothing. With an enclosing folder
 disabled, separate top-level items publish individually. Report partial
 completion if a later placement fails.
