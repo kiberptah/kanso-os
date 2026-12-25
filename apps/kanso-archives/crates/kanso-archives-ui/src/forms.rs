@@ -54,7 +54,10 @@ pub fn password(value: &str) -> gtk::Entry {
         );
     });
     field.set_input_purpose(gtk::InputPurpose::Password);
-    field.set_placeholder_text(Some("Password (optional)"));
+    field.set_placeholder_text(Some("Archive password (if encrypted)"));
+    field.set_tooltip_text(Some(
+        "Enter the password used to encrypt the archive. Leave blank for unencrypted files.",
+    ));
     field.set_text(value);
     field
 }
@@ -66,15 +69,17 @@ pub fn advanced(parent: &gtk::Box) -> gtk::Box {
     content
 }
 fn buttons(app: &App, go: &gtk::Button) -> gtk::Box {
-    let row = ui::row();
     let w = app.win.clone();
+    action_row(
+        app,
+        go,
+        action("Cancel", Action::Secondary, move || w.close()),
+    )
+}
+fn action_row(app: &App, go: &gtk::Button, secondary: gtk::Button) -> gtk::Box {
+    let row = ui::row();
     row.pack_end(go, false, false, 0);
-    row.pack_end(
-        &action("Cancel", Action::Secondary, move || w.close()),
-        false,
-        false,
-        0,
-    );
+    row.pack_end(&secondary, false, false, 0);
     app.page.pack_end(&row, false, false, 0);
     go.set_can_default(true);
     app.win.set_default(Some(go));
@@ -173,12 +178,22 @@ fn conflict(app: &App, button: &gtk::Button, paths: Vec<PathBuf>, dest: PathBuf,
         keep.upcast_ref(),
     );
 }
-pub fn limit_entry() -> gtk::Entry {
+pub fn limit_entry(parent: &gtk::Box) -> gtk::Entry {
     let field = ui::entry();
     field.set_width_chars(7);
     field.set_text(&(engine::DEFAULT_LIMIT >> 30).to_string());
     field.set_input_purpose(gtk::InputPurpose::Digits);
-    field.set_tooltip_text(Some("Maximum decoded size in GiB for this operation"));
+    field.set_max_width_chars(7);
+    field.set_hexpand(false);
+    let label = ui::body("Decode limit (GiB)");
+    let help = "Stop if an archive expands beyond this much uncompressed data. This includes data read to reach selected files.";
+    field.set_tooltip_text(Some(help));
+    label.set_tooltip_text(Some(help));
+    label.set_mnemonic_widget(Some(&field));
+    let row = ui::row();
+    row.pack_start(&field, false, false, 0);
+    row.pack_start(&label, false, false, 0);
+    advanced(parent).add(&row);
     field
 }
 pub fn quantity(field: &gtk::Entry, unit: u64) -> Option<u64> {
@@ -224,6 +239,10 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     level.set_active(Some(1));
     let pw = password("");
     let confirm = password("");
+    pw.set_placeholder_text(Some("Password (optional)"));
+    for field in [&pw, &confirm] {
+        field.set_tooltip_text(Some("Set a password to encrypt the archive. Leave both fields blank to create it without encryption."));
+    }
     confirm.set_placeholder_text(Some("Confirm password"));
     confirm.set_activates_default(true);
     let settings = ui::row();
@@ -329,7 +348,7 @@ pub fn extract(
         selection,
         password_value,
         immediate,
-        false,
+        ExtractionSource::Standalone,
     )
 }
 #[derive(Debug)]
@@ -429,6 +448,12 @@ pub fn space_warning(app: &App, error: &anyhow::Error) -> bool {
     true
 }
 
+enum ExtractionSource {
+    Standalone,
+    Quick,
+    Browser(PathBuf),
+}
+
 fn extraction_form(
     app: &App,
     folder: PathBuf,
@@ -436,10 +461,14 @@ fn extraction_form(
     selection: Vec<PathBuf>,
     password_value: String,
     immediate: bool,
-    named_folder: bool,
+    source: ExtractionSource,
 ) {
+    let named_folder = matches!(source, ExtractionSource::Quick);
     let paths = engine::unique_archives(&paths);
-    app.reset("Extract Archives", app.search.upgrade().is_some());
+    app.reset(
+        "Extract Archives",
+        matches!(source, ExtractionSource::Browser(_)),
+    );
     let summary = if selection.is_empty() {
         if paths.len() == 1 {
             paths[0]
@@ -466,16 +495,11 @@ fn extraction_form(
         "If the contents already form a single folder, use it without adding another folder."
     }));
     separate.set_active(true);
-    let preserve = ui::checkbox("Preserve folder structure");
-    preserve.set_active(true);
     let show = ui::checkbox("Open destination when finished");
     for c in [&separate, &show] {
         app.page.add(c);
     }
-    let limit = limit_entry();
-    let advanced = advanced(&app.page);
-    advanced.add(&preserve);
-    advanced.add(&ui::setting("Decode limit (GiB)", &limit));
+    let limit = limit_entry(&app.page);
     let pw = password(&password_value);
     pw.set_activates_default(true);
     app.page.add(&pw);
@@ -488,7 +512,22 @@ fn extraction_form(
         .into_iter()
         .map(|w| w.downgrade())
         .collect::<Vec<_>>();
-    let actions = buttons(app, &go).downgrade();
+    let actions = if let ExtractionSource::Browser(folder) = source {
+        let a = app.clone();
+        let path = paths[0].clone();
+        let back = action("Return", Action::Secondary, move || {
+            browser::open_at(
+                &a,
+                Some(path.clone()),
+                password_value.clone(),
+                folder.clone(),
+            )
+        });
+        action_row(app, &go, back)
+    } else {
+        buttons(app, &go)
+    }
+    .downgrade();
     let a = app.clone();
     go.connect_clicked(move |_| {
         let dest = PathBuf::from(dir.text().as_str());
@@ -499,7 +538,6 @@ fn extraction_form(
         let opts = Options {
             password: pw.text().into(),
             named_folder,
-            flatten: !preserve.is_active(),
             separate: separate.is_active(),
             selected: selection.clone(),
             ..Default::default()
@@ -585,20 +623,36 @@ fn extraction_form(
         app.show();
     }
 }
-pub fn extract_from_browser(app: &App, path: PathBuf, selected: Vec<PathBuf>, pw: String) {
+pub fn extract_from_browser(
+    app: &App,
+    path: PathBuf,
+    selected: Vec<PathBuf>,
+    pw: String,
+    folder: PathBuf,
+) {
     let dir = path.parent().unwrap().to_owned();
-    extract(app, dir, vec![path.clone()], selected, pw.clone(), false);
-    let a = app.clone();
-    let back = action("Back to Archive", Action::Quiet, move || {
-        browser::open(&a, Some(path.clone()), pw.clone())
-    });
-    app.page.add(&back);
-    back.show();
+    extraction_form(
+        app,
+        dir,
+        vec![path],
+        selected,
+        pw,
+        false,
+        ExtractionSource::Browser(folder),
+    );
 }
 
 pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
     match mode {
-        "--quick-extract" => extraction_form(app, folder, paths, vec![], String::new(), true, true),
+        "--quick-extract" => extraction_form(
+            app,
+            folder,
+            paths,
+            vec![],
+            String::new(),
+            true,
+            ExtractionSource::Quick,
+        ),
         "--quick-zip" => {
             let name = if paths.len() == 1 {
                 paths[0]
@@ -630,8 +684,7 @@ pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
             app.page.add(&short(&archives[0].display().to_string()));
             let pass = password("");
             app.page.add(&pass);
-            let max = limit_entry();
-            advanced(&app.page).add(&ui::setting("Decode limit (GiB)", &max));
+            let max = limit_entry(&app.page);
             let a = app.clone();
             let go = action("Test", Action::Primary, move || {
                 let Some(limit) = quantity(&max, 1 << 30) else {

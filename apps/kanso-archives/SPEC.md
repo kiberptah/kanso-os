@@ -15,8 +15,10 @@ and selection through the installed kanso-archives.tap adapter.
   together in a new .parts folder, returning the first volume. Write parts directly,
   including the 7z header, without a second full-size temporary archive.
   Confirm passwords on creation and use the eye icon to reveal or hide them.
-  Compression, split size, decode limits and folder structure live under
-  Advanced options on the relevant forms.
+  Compression, split size and decode limits live under Advanced options
+  on the relevant forms. Place the decode field immediately before its
+  label and explain the uncompressed data limit on hover. Identify the
+  password field for encrypted archives when reading.
 - Keep parts together. Open .7z.001, .zip.001, a conventional split ZIP
   (.z01 plus .zip), or a RAR set (.part01.rar or .rar plus .r00).
   Opening a later part in the app resolves the first. Batch extraction
@@ -65,8 +67,10 @@ and selection through the installed kanso-archives.tap adapter.
   once per user session. Further jobs wait in launch order. Pause, resume
   and cancel at worker checkpoints. Minimize to keep working with taskbar
   progress and notifications on background completion or failure.
-- Extract Here starts immediately. Extract To offers destination, folder
-  structure, optional enclosing folder and opening the destination. Keep
+- Extract Here starts immediately. Extract To preserves nested folders
+  and offers a destination, optional enclosing folder and opening the result.
+  From the browser, Return replaces Cancel and reopens the same archive
+  folder. Standalone forms retain Cancel. Keep
   a single existing top-level directory without double nesting. Each input
   archive in a batch is a separate job for file publication purposes.
 - The libarchive adapter streams ZIP, TAR, compressed files and ISO.

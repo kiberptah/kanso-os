@@ -31,7 +31,7 @@ fn inputs(parent: &gtk::Window, folder: bool, accept: impl Fn(Vec<PathBuf>) + 's
 pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
     open_at(app, path, pw, PathBuf::new())
 }
-fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf) {
+pub(super) fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf) {
     inspect(app, path, pw, folder, false);
 }
 fn open_saved(app: &App, path: PathBuf, pw: String, folder: PathBuf) {
@@ -442,8 +442,7 @@ fn confirm_drop(app: &App, opener: &gtk::Button, path: PathBuf, pw: String, chan
     card.add(&ui::supporting(
         "The previous version goes to Trash after verification.",
     ));
-    let limit = forms::limit_entry();
-    forms::advanced(&card).add(&ui::setting("Decode limit (GiB)", &limit));
+    let limit = forms::limit_entry(&card);
     let line = ui::row();
     let cancel = ui::button("Cancel", Action::Secondary);
     let a = app.clone();
@@ -641,8 +640,7 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
     card.add(&ui::supporting(
         "Replace moves the original to Trash after verification.",
     ));
-    let limit = forms::limit_entry();
-    forms::advanced(&card).add(&ui::setting("Decode limit (GiB)", &limit));
+    let limit = forms::limit_entry(&card);
     let line = ui::row();
     let cancel = ui::button("Cancel", Action::Secondary);
     line.add(&cancel);
@@ -1048,7 +1046,13 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     }
     let (a, p, key, table) = (app.clone(), path.clone(), pass.clone(), t.clone());
     let extract = action("Extract All…", Action::Primary, move || {
-        forms::extract_from_browser(&a, p.clone(), table.selected(), key.text().into())
+        forms::extract_from_browser(
+            &a,
+            p.clone(),
+            table.selected(),
+            key.text().into(),
+            table.dir.borrow().clone(),
+        )
     });
     let change = extract.downgrade();
     t.view.selection().connect_changed(move |selection| {
@@ -1499,6 +1503,34 @@ mod tests {
             &gtk::TreePath::from_indicesv(&[0]),
             &tree.column(0).unwrap(),
         );
+        press(&app, "Extract All…");
+        assert!(widgets::<gtk::Button>(app.page.upcast_ref())
+            .iter()
+            .all(|b| !matches!(
+                b.label().as_deref(),
+                Some("Back to Archive" | "Cancel" | "Preserve folder structure")
+            )));
+        let options = widgets::<gtk::Expander>(app.page.upcast_ref())
+            .pop()
+            .unwrap();
+        let limit = widgets::<gtk::Entry>(options.upcast_ref()).pop().unwrap();
+        assert_eq!(limit.text(), "64");
+        assert!(limit.tooltip_text().unwrap().contains("uncompressed"));
+        let row = limit.parent().unwrap().downcast::<gtk::Box>().unwrap();
+        assert_eq!(row.children()[0], limit.upcast::<gtk::Widget>());
+        assert_eq!(
+            row.children()[1]
+                .clone()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text(),
+            "Decode limit (GiB)"
+        );
+        press(&app, "Return");
+        wait(&app);
+        let tree = widgets::<gtk::TreeView>(app.page.upcast_ref())
+            .pop()
+            .unwrap();
         let crumbs = widgets::<gtk::Button>(app.page.upcast_ref())
             .into_iter()
             .filter(|b| b.style_context().has_class("location-button"))
