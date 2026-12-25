@@ -1,0 +1,128 @@
+--- a/thunar/thunar-location-buttons.c
++++ b/thunar/thunar-location-buttons.c
+@@ -193,6 +193,7 @@
+   GList *last_visible_button;
+
+   guint scroll_timeout_id;
++  gdouble wheel_delta;
+ };
+
+
+@@ -203,6 +204,42 @@
+
+ G_DEFINE_TYPE_WITH_CODE (ThunarLocationButtons, thunar_location_buttons, GTK_TYPE_CONTAINER,
+     G_IMPLEMENT_INTERFACE (THUNAR_TYPE_NAVIGATOR, thunar_location_buttons_navigator_init))
++
++
++
++static gboolean
++kanso_path_scroll (GtkWidget      *widget,
++                   GdkEventScroll *event)
++{
++  ThunarLocationButtons *buttons = THUNAR_LOCATION_BUTTONS (widget);
++  gboolean earlier;
++  gboolean rtl = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL;
++
++  if (buttons->first_visible_button == NULL || buttons->last_visible_button == NULL)
++    return TRUE; /* waiting for the next allocation */
++
++  if (event->direction == GDK_SCROLL_SMOOTH)
++    {
++      gdouble dx = event->delta_x * (rtl ? -1 : 1);
++      gdouble delta = ABS (dx) > ABS (event->delta_y) ? dx : event->delta_y;
++      if (event->is_stop || delta * buttons->wheel_delta < 0)
++        buttons->wheel_delta = 0;
++      buttons->wheel_delta += delta;
++      if (ABS (buttons->wheel_delta) < 1.0)
++        return TRUE;
++      earlier = buttons->wheel_delta < 0;
++    }
++  else
++    earlier = event->direction == GDK_SCROLL_UP
++              || event->direction == (rtl ? GDK_SCROLL_RIGHT : GDK_SCROLL_LEFT);
++
++  buttons->wheel_delta = 0;
++  if (earlier && buttons->first_visible_button->next != NULL)
++    thunar_location_buttons_scroll_left (buttons->left_slider, buttons);
++  else if (!earlier && buttons->last_visible_button->prev != NULL)
++    thunar_location_buttons_scroll_right (buttons->right_slider, buttons);
++  return TRUE;
++}
+
+
+
+@@ -219,6 +256,7 @@
+   gobject_class->set_property = thunar_location_buttons_set_property;
+
+   gtkwidget_class = GTK_WIDGET_CLASS (klass);
++  gtkwidget_class->scroll_event = kanso_path_scroll;
+   gtkwidget_class->draw = thunar_location_buttons_draw;
+   gtkwidget_class->unmap = thunar_location_buttons_unmap;
+   gtkwidget_class->get_preferred_width = thunar_location_buttons_get_preferred_width;
+@@ -873,6 +911,31 @@
+
+
+
++/* Fade the content of the outer visible segment, leaving the arrow and
++ * the recessed track untouched. The filler can vary in width. */
++static void
++kanso_fade_crumb (cairo_t *cr, GtkWidget *bar, GList *edge, gboolean left)
++{
++  GtkWidget *child = GTK_WIDGET (edge->data);
++  gint x, y;
++  gint width = gtk_widget_get_allocated_width (child);
++  gint fade = MIN (36, width / 2);
++  cairo_pattern_t *gradient;
++
++  if (fade <= 0 || !gtk_widget_translate_coordinates (child, bar, 0, 0, &x, &y))
++    return;
++  x += left ? 0 : width;
++  gradient = cairo_pattern_create_linear (x, 0, x + (left ? fade : -fade), 0);
++  cairo_pattern_add_color_stop_rgba (gradient, 0, 0, 0, 0, 0.95);
++  cairo_pattern_add_color_stop_rgba (gradient, 1, 0, 0, 0, 0);
++  cairo_set_source (cr, gradient);
++  cairo_rectangle (cr, x, y, left ? fade : -fade, gtk_widget_get_allocated_height (child));
++  cairo_fill (cr);
++  cairo_pattern_destroy (gradient);
++}
++
++
++
+ static gboolean
+ thunar_location_buttons_draw (GtkWidget *widget,
+                               cairo_t   *cr)
+@@ -886,7 +949,26 @@
+   gtk_render_background (context, cr, 0, 0, alloc.width, alloc.height);
+   gtk_render_frame (context, cr, 0, 0, alloc.width, alloc.height);
+
+-  return GTK_WIDGET_CLASS (thunar_location_buttons_parent_class)->draw (widget, cr);
++  ThunarLocationButtons *buttons = THUNAR_LOCATION_BUTTONS (widget);
++  GList *first = buttons->first_visible_button;
++  GList *last = buttons->last_visible_button;
++  gboolean earlier = first && first->next && first != buttons->fake_root_button;
++  gboolean later = last && last->prev;
++  gboolean ltr = gtk_widget_get_direction (widget) == GTK_TEXT_DIR_LTR;
++
++  if (!earlier && !later)
++    return GTK_WIDGET_CLASS (thunar_location_buttons_parent_class)->draw (widget, cr);
++
++  cairo_push_group (cr);
++  GTK_WIDGET_CLASS (thunar_location_buttons_parent_class)->draw (widget, cr);
++  cairo_set_operator (cr, CAIRO_OPERATOR_DEST_OUT);
++  if (earlier)
++    kanso_fade_crumb (cr, widget, first, ltr);
++  if (later)
++    kanso_fade_crumb (cr, widget, last, !ltr);
++  cairo_pop_group_to_source (cr);
++  cairo_paint (cr);
++  return FALSE;
+ }
+
+
+@@ -917,5 +999,6 @@
+ thunar_location_buttons_add (GtkContainer *container,
+                              GtkWidget    *widget)
+ {
++  gtk_widget_add_events (widget, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+   gtk_widget_set_parent (widget, GTK_WIDGET (container));
+ }

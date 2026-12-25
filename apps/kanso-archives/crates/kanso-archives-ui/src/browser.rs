@@ -133,7 +133,6 @@ struct Table {
     view: gtk::TreeView,
     reveal: Rc<Cell<bool>>,
     crumbs: gtk::Box,
-    archive_name: String,
     dir: RefCell<PathBuf>,
     search: gtk::Entry,
 }
@@ -181,7 +180,7 @@ impl Table {
             let name = target
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or(&self.archive_name);
+                .unwrap_or("Archive");
             let button = ui::button(name, Action::Quiet);
             // Let Thunar's location-button rules own the surface and spacing.
             let style = button.style_context();
@@ -333,7 +332,7 @@ impl Table {
         }
     }
 }
-fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table> {
+fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
     let model = gtk::ListStore::new(&[
         glib::Type::STRING,
         glib::Type::STRING,
@@ -359,6 +358,8 @@ fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table
         column.set_spacing(8);
         if i == 0 {
             let icon = gtk::CellRendererPixbuf::new();
+            icon.set_padding(6, 0);
+            column.set_spacing(2);
             gtk::prelude::TreeViewColumnExt::pack_start(&column, &icon, false);
             gtk::prelude::TreeViewColumnExt::add_attribute(&column, &icon, "icon-name", 0);
         }
@@ -381,7 +382,6 @@ fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table
         offset: Cell::new(0),
         model,
         view,
-        archive_name,
         reveal: Default::default(),
         crumbs: ui::styled(ui::row(), "path-bar linked"),
         dir: RefCell::default(),
@@ -690,6 +690,48 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
     });
     ui::dialog::present(opener, "Save Changes", &card, &cancel, &keep, false, &focus);
 }
+// Draw the track normally and mask only the buttons. The box coordinates
+// span the entire path, including the part outside the viewport.
+fn fade_overflow(crumbs: &gtk::Box, scroll: &gtk::Adjustment) {
+    let weak = crumbs.downgrade();
+    scroll.connect_value_changed(move |_| {
+        if let Some(crumbs) = weak.upgrade() {
+            crumbs.queue_draw();
+        }
+    });
+    let scroll = scroll.clone();
+    crumbs.connect_draw(move |bar, cr| {
+        let start = scroll.value();
+        let end = start + scroll.page_size();
+        let left = start > scroll.lower();
+        let right = end < scroll.upper();
+        if (!left && !right) || end <= start {
+            return glib::Propagation::Proceed;
+        }
+        gtk::render_background(
+            &bar.style_context(),
+            cr,
+            0.,
+            0.,
+            bar.allocated_width().into(),
+            bar.allocated_height().into(),
+        );
+        cr.push_group();
+        for child in bar.children() {
+            bar.propagate_draw(&child, cr);
+        }
+        let _ = cr.pop_group_to_source();
+        let mask = gtk::cairo::LinearGradient::new(start, 0., end, 0.);
+        let fade = (24. / (end - start)).min(0.5);
+        mask.add_color_stop_rgba(0., 0., 0., 0., if left { 0.05 } else { 1. });
+        mask.add_color_stop_rgba(fade, 0., 0., 0., 1.);
+        mask.add_color_stop_rgba(1. - fade, 0., 0., 0., 1.);
+        mask.add_color_stop_rgba(1., 0., 0., 0., if right { 0.05 } else { 1. });
+        let _ = cr.mask(&mask);
+        glib::Propagation::Stop
+    });
+}
+
 fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, folder: PathBuf) {
     app.reset(&path.file_name().unwrap().to_string_lossy(), true);
     let total = items
@@ -712,6 +754,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     opener.connect_clicked(move |_| choose(&a));
     let drop_opener = opener.clone();
     let nav = ui::styled(ui::row(), "thunar");
+    nav.set_spacing(0);
     nav.add(&opener);
     let search = ui::entry();
     search.set_placeholder_text(Some("Search archive"));
@@ -719,11 +762,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     search.set_width_chars(6);
     search.set_valign(gtk::Align::Center);
     search.style_context().remove_class("ku-entry");
-    let t = table(
-        items,
-        search,
-        path.file_name().unwrap().to_string_lossy().into_owned(),
-    );
+    let t = table(items, search);
     if !folder.as_os_str().is_empty() {
         t.navigate(folder)
     }
@@ -1021,7 +1060,6 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             })
         }
     });
-    extract.set_width_request(176);
     toolbar.pack_end(&extract, false, false, 0);
     context_menus(&t.view, &items_menu, &background);
     for (icon, label, back) in [
@@ -1055,6 +1093,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         }
     });
     let scroll = track.hadjustment();
+    fade_overflow(&t.crumbs, &scroll);
     track.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
     let adjust = scroll.clone();
     track.connect_scroll_event(move |_, e| {
@@ -1384,6 +1423,33 @@ mod tests {
         assert!(app.status.parent().unwrap().parent().unwrap().is_visible());
         app.message("");
         let original = fs::read(&path).unwrap();
+        let deep = PathBuf::from("LongFolderName/".repeat(16));
+        open_at(&app, Some(path.clone()), String::new(), deep);
+        wait(&app);
+        let settle = || {
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(10));
+                wait(&app);
+            }
+        };
+        settle();
+        let track = widgets::<gtk::ScrolledWindow>(app.page.upcast_ref())
+            .into_iter()
+            .find(|w| w.style_context().has_class("thunar"))
+            .unwrap();
+        let adjust = track.hadjustment();
+        let end = adjust.value();
+        assert!(end > 64.);
+        let wheel = gdk::Event::new(gdk::EventType::Scroll);
+        assert!(track.emit_by_name::<bool>("scroll-event", &[&wheel]));
+        settle();
+        assert!(adjust.value() < end);
+        let before = adjust.value();
+        track.queue_resize();
+        settle();
+        assert_eq!(adjust.value(), before);
+        open(&app, Some(path.clone()), String::new());
+        wait(&app);
         let extra = home.join("Extra");
         fs::write(&extra, "extra contents").unwrap();
         for choice in ["Cancel", "Save as New", "Replace"] {
@@ -1438,7 +1504,7 @@ mod tests {
             .filter(|b| b.style_context().has_class("location-button"))
             .collect::<Vec<_>>();
         assert_eq!(crumbs.len(), 2);
-        assert_eq!(crumbs[0].label().as_deref(), Some("Photos.zip"));
+        assert_eq!(crumbs[0].label().as_deref(), Some("Archive"));
         assert_eq!(crumbs[1].label().as_deref(), Some("Photos"));
         assert!(crumbs[1].state_flags().contains(gtk::StateFlags::CHECKED));
         crumbs[0].emit_clicked();
@@ -1465,12 +1531,6 @@ mod tests {
         assert_eq!(tree.model().unwrap().iter_n_children(None), 1);
         tree.selection().select_all();
         press(&app, "Extract Selected…");
-        let settle = || {
-            for _ in 0..12 {
-                std::thread::sleep(Duration::from_millis(10));
-                wait(&app);
-            }
-        };
         settle();
         let geometry = app.win.size();
         let allocation = (app.win.allocated_width(), app.win.allocated_height());
@@ -1604,7 +1664,7 @@ mod tests {
                 entry
             })
             .collect();
-        let t = table(rows, ui::entry(), "large.zip".into());
+        let t = table(rows, ui::entry());
         let wait_rows = |expected| {
             let start = Instant::now();
             while t.model.iter_n_children(None) != expected {

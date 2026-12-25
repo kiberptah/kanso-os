@@ -33,9 +33,11 @@ and selection through the installed kanso-archives.tap adapter.
   search and click blank space to dismiss it. Match names including implicit folders, or paths
   for queries containing a slash. Escape cancels a job, exits search or
   closes the window. Use the arrows for folder history.
-  Use Thunar-style breadcrumbs with the archive filename at the root,
+  Use Thunar-style breadcrumbs with “Archive” at the root,
   the current folder highlighted and scroll arrows and wheel support for
-  long paths. Hovering must preserve the scroll position.
+  long paths. Fade only edges with hidden crumbs. Hovering must preserve
+  the scroll position. Keep the filename in the window title. Space navigation
+  icons like Thunar, inset row icons and size Extract to its label.
   Sort by name, size, packed size or modification time. Large searches
   run on workers, discard stale results and page through 512 results at
   a time. Selections are local to the visible page. Window and column sizes

@@ -484,6 +484,10 @@ cursor unchanged. Pointer movement alone never turns on keyboard glow.
 
 ### Scrolling
 
+In Thunar and Archives, fade breadcrumb content toward an edge only
+when more folders are hidden on that side. Leave the track and arrow
+controls clear. Wheel scrolling reveals the path without changing folders.
+
 Use a **4 px thumb inside a transparent 14 px target** on either axis
 everywhere — across every native app, shell panel and both GTK3 and GTK4
 overlays. Do not introduce compact or per-app scrollbar dimension overrides.

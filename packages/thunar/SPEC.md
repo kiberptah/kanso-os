@@ -1,5 +1,13 @@
 # Thunar file chooser on Kanso OS
 
+## Breadcrumb overflow
+
+Use the path arrows or wheel to reveal hidden folders without navigating.
+Wheel up reveals parents and wheel down reveals descendants. Fade the
+outer visible segment at each overflowing edge, leaving the arrows clear.
+Check long paths in both directions, then widen the window to fit the path
+and verify that the fades disappear.
+
 ## Archive activation
 
 When Kanso Archives is the default, activating one local archive extracts
