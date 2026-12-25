@@ -298,14 +298,33 @@ else:
         assert geometry() == settings, "category switch changed settings geometry"
     click(40, settings["height"] - 38)
     wait_for(lambda: geometry() == panel, "home geometry restored after settings")
+    # A data-control owner cannot be attributed by Wayfire for Flatpak paste.
+    (gate / "wl-copy").symlink_to("/usr/bin/false")
+    sample = Path.home() / "Videos/Captures/Recording #1.mp4"
+    sample.parent.mkdir(parents=True, exist_ok=True)
+    sample.write_bytes(b"clipboard fixture")
     for x in (90, 245):
         click(x, panel["height"] - 325)
         wait_for(lambda: geometry() != panel, "filtered library")
+        if x == 90:
+            library = wait_for(geometry, "captures")
+            click(library["width"] - 83, library["height"] - 223)
+            wait_for(lambda: b"text/uri-list" in subprocess.run(
+                ["wl-paste", "--list-types"], capture_output=True, timeout=3
+            ).stdout, "native file selection")
         shortcut("ESC")
         wait_for(lambda: geometry() == panel, "home after library")
     print("PASS  Compact home, microphone, both libraries and stable settings tabs")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
+
+    copied = subprocess.check_output(
+        ["wl-paste", "--no-newline", "--type", "text/uri-list"], timeout=3
+    )
+    assert copied.decode().splitlines() == [sample.as_uri()], copied
+    sample.unlink()
+    (gate / "wl-copy").unlink()
+    print("PASS  Native video clipboard after closing Media")
 
     # Cover the original window completely. Both saves use the same held interval.
     cover = start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Cover", "sleep", "160")

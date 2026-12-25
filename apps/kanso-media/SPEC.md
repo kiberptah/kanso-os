@@ -78,6 +78,9 @@ Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
 excludes the mix as well. Retain playback preferences across sessions.
+Copy videos as native GTK file URIs so Wayfire can identify the source and
+export the selected file to Flatpak recipients on paste. Verify the URI
+survives closing the overlay. Keep screenshot copies as PNG data.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. The right panel lists active playback streams with individual
 mute, sliders and percentages above the fixed output selector and master.

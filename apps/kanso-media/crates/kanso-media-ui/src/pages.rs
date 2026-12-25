@@ -976,16 +976,26 @@ impl Media {
             }
             let copy_file = path.clone();
             meta.add(&compact_icon("edit-copy-symbolic", "Copy", move |a| {
-                let file = copy_file.clone();
-                a.job(move || {
-                    if png {
-                        export::clipboard("image/png", &std::fs::read(file)?)?
-                    } else {
-                        let uri = gtk::gio::File::for_path(file).uri();
-                        export::clipboard("text/uri-list", format!("{uri}\r\n").as_bytes())?
-                    }
-                    Ok(Some(export::Feedback::message("Copied capture")))
-                })
+                if png {
+                    let file = copy_file.clone();
+                    a.job(move || {
+                        export::clipboard("image/png", &std::fs::read(file)?)?;
+                        Ok(Some(export::Feedback::message("Copied capture")))
+                    });
+                    return;
+                }
+                // Wayfire can attribute a native wl_data_source to this client and
+                // export the file on paste into a Flatpak. Data-control cannot.
+                let uri = gtk::gio::File::for_path(&copy_file).uri();
+                let target = gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0);
+                let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+                if clipboard.set_with_data(&[target], move |_, data, _| {
+                    data.set_uris(&[uri.as_str()]);
+                }) {
+                    a.message("Copied capture");
+                } else {
+                    a.message("Clipboard unavailable");
+                }
             }));
             meta.add(&compact_icon(
                 "folder-open-symbolic",
