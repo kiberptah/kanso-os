@@ -376,6 +376,8 @@ pub fn dimensions(a: &Rc<App>, new: bool, scale: bool) {
     let transparent = ku::checkbox("Transparent background");
     let link = ku::checkbox("Keep proportions");
     if new {
+        width.set_activates_default(true);
+        height.set_activates_default(true);
         body.add(&transparent)
     } else if scale {
         body.add(&link);

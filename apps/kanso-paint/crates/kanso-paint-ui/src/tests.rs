@@ -774,3 +774,48 @@ fn new_image_suggests_current_clipboard_size() {
     assert_eq!((s.doc.width, s.doc.height), (1024, 768));
     a.window.hide()
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn new_image_enter_applies_pending_dimensions() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(40, 36, false), None);
+    drain();
+    gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text("no image");
+    for (field, key, code, expected) in [
+        ("Width", keys::Return, 36, (321, 768)),
+        ("Height", keys::KP_Enter, 104, (1024, 321)),
+    ] {
+        glib::idle_add_local_once(move || {
+            let dialog = gtk::Window::list_toplevels()
+                .into_iter()
+                .find(|w| w.is_visible() && w.style_context().has_class("ku-dialog-window"))
+                .unwrap();
+            let spin = find::<gtk::SpinButton>(&dialog)
+                .into_iter()
+                .find(|s| s.tooltip_text().as_deref() == Some(field))
+                .unwrap();
+            spin.grab_focus();
+            spin.set_text("321");
+            let win = dialog.window().unwrap();
+            let mut event = gdk::Event::new(gdk::EventType::KeyPress);
+            event.set_device(win.display().default_seat().unwrap().keyboard().as_ref());
+            let k = event.downcast_mut::<gdk::EventKey>().unwrap().as_mut();
+            k.window = win.to_glib_full();
+            k.keyval = *key;
+            k.hardware_keycode = code;
+            dialog.event(&event);
+            // Cancel an unresponsive dialog so a regression fails without hanging.
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if dialog.is_visible() {
+                    dialog.downcast::<gtk::Window>().unwrap().close();
+                }
+            });
+        });
+        new_image(&a);
+        let s = a.state.borrow();
+        assert_eq!((s.doc.width, s.doc.height), expected);
+    }
+    a.window.hide()
+}

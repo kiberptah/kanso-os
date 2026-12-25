@@ -110,7 +110,8 @@ the pair's blend modes can retain the colors over lower layers.
 
 New image (Ctrl+N) suggests the current clipboard image dimensions when
 within canvas limits, otherwise 1024 × 768. Both fields remain editable.
-Applying creates a blank canvas and leaves the clipboard unchanged.
+Enter or keypad Enter in either size field applies the typed value and
+creates a blank canvas, leaving the clipboard unchanged.
 
 Paste selects movable objects on the active visible, unlocked layer. Keep
 the copied position when it fits. Pasting a cut layer restores that layer.
