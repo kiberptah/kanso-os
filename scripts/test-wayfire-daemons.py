@@ -80,7 +80,7 @@ def subscribe(server, expected_event):
 
 
 def notification_case(server, control):
-    view = {"id": 5, "mapped": True, "type": "toplevel", "fullscreen": True}
+    view = {"id": 5, "mapped": True, "type": "toplevel", "fullscreen": True, "activated": True}
     with subscribe(server, "view-fullscreen") as stream:
         send(stream, {"result": "ok"})
         request(stream, "window-rules/list-views")
@@ -107,7 +107,11 @@ def notification_case(server, control):
                     effective_dnd=False, focused_output=None)
         send(stream, {"event": "output-gain-focus", "output": {"name": "DP-3"}})
         send(stream, {"event": "view-mapped", "view": view})
-        wait_status(control, focused_output="DP-3", effective_dnd=True)
+        wait_status(control, focused_output="DP-3", effective_dnd=True, dnd=False)
+        subprocess.run(["notify-send", "Fullscreen test"], check=True)
+        wait_status(control, visible_toast_count=0, unread_count=1)
+        send(stream, {"event": "view-minimized", "view": {**view, "minimized": True}})
+        wait_status(control, effective_dnd=False, dnd=False, visible_toast_count=1)
 
 
 def menu_case(server, control):

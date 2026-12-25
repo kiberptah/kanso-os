@@ -1,13 +1,13 @@
 //! Wayfire state used for fullscreen inhibition and multi-output toast placement.
 use kanso_wayfire_ipc::{connect, discover_socket, read_frame, watch, write_frame, Watch};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Focus {
-    fullscreen: HashSet<i64>,
+    fullscreen: Option<i64>,
     pub(crate) output: Option<String>,
 }
 
@@ -16,6 +16,7 @@ const EVENTS: &[&str] = &[
     "view-unmapped",
     "view-fullscreen",
     "view-focused",
+    "view-minimized",
     "view-set-output",
     "output-gain-focus",
     "output-removed",
@@ -46,7 +47,7 @@ impl Focus {
             {
                 return Err(invalid());
             }
-            focus.track_view(id, view);
+            focus.track_view(id, view, false);
         }
         focus.output = match output.get("info").ok_or_else(invalid)? {
             Value::Null => None,
@@ -56,14 +57,22 @@ impl Focus {
     }
 
     pub(crate) fn fullscreen_active(&self) -> bool {
-        !self.fullscreen.is_empty()
+        self.fullscreen.is_some()
     }
 
-    fn track_view(&mut self, id: i64, view: &Value) {
-        if view["mapped"] == true && view["type"] == "toplevel" && view["fullscreen"] == true {
-            self.fullscreen.insert(id);
+    fn track_view(&mut self, id: i64, view: &Value, focused: bool) {
+        if !focused && view["activated"] != true && self.fullscreen != Some(id) {
+            return;
+        }
+        if view["mapped"] == true
+            && view["type"] == "toplevel"
+            && view["fullscreen"] == true
+            && view["minimized"] != true
+            && (focused || view["activated"] == true)
+        {
+            self.fullscreen = Some(id);
         } else {
-            self.fullscreen.remove(&id);
+            self.fullscreen = None;
         }
     }
 
@@ -81,16 +90,21 @@ impl Focus {
                 }
             }
             "view-unmapped" | "view-mapped" | "view-focused" | "view-fullscreen"
-            | "view-set-output" => {
+            | "view-set-output" | "view-minimized" => {
+                if event == "view-focused" {
+                    self.fullscreen = None;
+                }
                 let view = &message["view"];
                 let Some(id) = view["id"].as_i64() else {
                     return;
                 };
                 if event == "view-unmapped" {
-                    self.fullscreen.remove(&id);
+                    if self.fullscreen == Some(id) {
+                        self.fullscreen = None;
+                    }
                     return;
                 }
-                self.track_view(id, view);
+                self.track_view(id, view, event == "view-focused");
                 if event == "view-focused" || view["activated"] == true {
                     if let Some(name) = output_name(&view["output-name"]) {
                         self.output = Some(name.to_owned());
@@ -225,12 +239,21 @@ mod tests {
 
     #[test]
     fn fullscreen_and_output_events_follow_the_snapshot() {
-        let view = json!({"id":1, "type":"toplevel", "mapped":true, "fullscreen":true});
+        let view =
+            json!({"id":1, "activated":true, "type":"toplevel", "mapped":true, "fullscreen":true});
         let mut focus = Focus::from_snapshot(
             &json!([view, {"id":2, "type":"overlay", "mapped":true, "fullscreen":true}]),
             &json!({"info":{"name":"DP-1"}}),
         )
         .unwrap();
+        assert!(focus.fullscreen_active());
+        focus.apply_event(&json!({"event":"view-focused","view":{"id":2,"fullscreen":false}}));
+        assert!(!focus.fullscreen_active());
+        let mut background = view.clone();
+        background["activated"] = json!(false);
+        focus.apply_event(&json!({"event":"view-fullscreen","view":background}));
+        assert!(!focus.fullscreen_active());
+        focus.apply_event(&json!({"event":"view-focused","view":view}));
         assert!(focus.fullscreen_active());
         focus.apply_event(&json!({"event":"view-unmapped","view":{"id":1}}));
         assert!(!focus.fullscreen_active());

@@ -297,6 +297,7 @@ pub struct NotificationStore {
     order_newest_first: Vec<u32>,
     /// Currently visible floating toast IDs ordered newest-first.
     toast_queue: Vec<u32>,
+    fullscreen_pending: Vec<u32>,
     /// Session-scoped Archive (strictly in-memory; never persisted to disk).
     archive_records: HashMap<u32, NotificationRecord>,
     archive_order_newest_first: Vec<u32>,
@@ -327,6 +328,7 @@ impl NotificationStore {
             records: HashMap::new(),
             order_newest_first: Vec::new(),
             toast_queue: Vec::new(),
+            fullscreen_pending: Vec::new(),
             archive_records: HashMap::new(),
             archive_order_newest_first: Vec::new(),
             undo_stack: Vec::new(),
@@ -446,6 +448,7 @@ impl NotificationStore {
         self.center_visible = visible;
         let mut out = RemovalOutcome::default();
         if visible {
+            self.fullscreen_pending.clear();
             // Opening Notification Center hides floating toasts and marks Active items read.
             let drained = std::mem::take(&mut self.toast_queue);
             for id in drained {
@@ -478,10 +481,13 @@ impl NotificationStore {
 
     pub fn set_dnd(&mut self, enabled: bool) {
         self.dnd = enabled;
+        if enabled {
+            self.fullscreen_pending.clear();
+        }
     }
 
     pub fn toggle_dnd(&mut self) -> bool {
-        self.dnd = !self.dnd;
+        self.set_dnd(!self.dnd);
         self.dnd
     }
 
@@ -508,6 +514,9 @@ impl NotificationStore {
         let key = id.trim();
         if key.is_empty() {
             return;
+        }
+        if key != "screen-share" || self.config.auto_dnd_screen_share {
+            self.fullscreen_pending.clear();
         }
         let reason_str = if reason.trim().is_empty() {
             key.to_string()
@@ -553,7 +562,7 @@ impl NotificationStore {
         true
     }
 
-    pub fn active_inhibit_reasons(&self) -> Vec<String> {
+    fn external_inhibit_reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         for info in self.inhibitors.values() {
             if info.id == "screen-share" && !self.config.auto_dnd_screen_share {
@@ -563,6 +572,11 @@ impl NotificationStore {
                 reasons.push(info.reason.clone());
             }
         }
+        reasons
+    }
+
+    pub fn active_inhibit_reasons(&self) -> Vec<String> {
+        let mut reasons = self.external_inhibit_reasons();
         if self.focus.fullscreen_active() && self.config.auto_dnd_fullscreen {
             reasons.push("Fullscreen app".to_string());
         }
@@ -670,6 +684,29 @@ impl NotificationStore {
             .iter()
             .rev()
             .any(|batch| batch.iter().any(|id| self.archive_records.contains_key(id)))
+    }
+
+    /// Only replay recent, unread Center items once, with a fresh display timer.
+    pub fn resume_fullscreen_toasts(&mut self, now_ms: u64) -> Vec<(u32, u32)> {
+        if self.focus.fullscreen_active() {
+            return Vec::new();
+        }
+        let pending = std::mem::take(&mut self.fullscreen_pending);
+        if self.center_visible || self.is_effective_dnd() {
+            return Vec::new();
+        }
+        let mut resumed = Vec::new();
+        for id in pending {
+            let Some(record) = self.records.get_mut(&id) else {
+                continue;
+            };
+            if record.unread && now_ms.saturating_sub(record.updated_epoch_ms) <= 15_000 {
+                record.toast_visible = true;
+                self.toast_queue.insert(0, id);
+                resumed.push((id, record.effective_timeout_ms));
+            }
+        }
+        resumed
     }
 
     pub fn visible_toast_ids(&self) -> Vec<u32> {
@@ -803,6 +840,13 @@ impl NotificationStore {
         let show_toast = !self.center_visible && !suppressed_by_dnd;
         let in_center = !incoming.hints.transient;
         let unread = in_center && !self.center_visible;
+        self.fullscreen_pending.retain(|&id| id != target_id);
+        if unread && suppressed_by_dnd && !self.dnd && self.external_inhibit_reasons().is_empty() {
+            self.fullscreen_pending.push(target_id);
+            if self.fullscreen_pending.len() > self.config.max_visible_toasts {
+                self.fullscreen_pending.remove(0);
+            }
+        }
 
         let record = NotificationRecord {
             id: target_id,
@@ -1042,6 +1086,7 @@ impl NotificationStore {
         record_undo: bool,
     ) -> RemovalOutcome {
         let mut out = RemovalOutcome::default();
+        self.fullscreen_pending.retain(|&x| x != id);
         self.toast_queue.retain(|&x| x != id);
         self.order_newest_first.retain(|&x| x != id);
 
@@ -1075,6 +1120,7 @@ impl NotificationStore {
     /// Permanent deletion of an active notification (bypassing Session Archive).
     pub fn delete_active_permanently(&mut self, id: u32, reason: CloseReason) -> RemovalOutcome {
         let mut out = RemovalOutcome::default();
+        self.fullscreen_pending.retain(|&x| x != id);
         self.toast_queue.retain(|&x| x != id);
         self.order_newest_first.retain(|&x| x != id);
         if let Some(rec) = self.records.remove(&id) {
@@ -1704,7 +1750,7 @@ mod tests {
     fn fullscreen_auto_dnd_and_grouping_work_cleanly() {
         let mut store = NotificationStore::new(NotificationsConfig::default());
         let fullscreen = Focus::from_snapshot(
-            &serde_json::json!([{"id":1, "mapped":true, "fullscreen":true, "type":"toplevel"}]),
+            &serde_json::json!([{"id":1, "activated":true, "mapped":true, "fullscreen":true, "type":"toplevel"}]),
             &serde_json::json!({"info":{"name":"DP-1"}}),
         )
         .unwrap();
@@ -1734,6 +1780,50 @@ mod tests {
         assert_eq!(snap.wayfire_state, "ready");
         assert!(!snap.effective_dnd);
         assert_eq!(snap.focused_output, None);
+    }
+
+    #[test]
+    fn fullscreen_delays_recent_alerts_without_changing_manual_dnd() {
+        let mut store = NotificationStore::new(NotificationsConfig::default());
+        let game = serde_json::json!({"id":1,"activated":true,"mapped":true,"fullscreen":true,"type":"toplevel"});
+        for mode in ["recent", "old", "manual", "center", "share", "withdrawn"] {
+            store.apply_wayfire_update(Update::Event(
+                serde_json::json!({"event":"view-focused","view":game}),
+            ));
+            assert!(!store.is_dnd());
+            store.set_dnd(mode == "manual");
+            let item = store.notify(sample_incoming("Telegram", "Hi", Urgency::Normal), 1000);
+            assert!(!item.show_toast);
+            match mode {
+                "center" => {
+                    store.set_center_visible(true, 1100);
+                    store.set_center_visible(false, 1200);
+                }
+                "share" => {
+                    store.inhibit("share", "Sharing");
+                    store.clear_inhibitors();
+                }
+                "withdrawn" => {
+                    store.close_by_app_call(item.id);
+                }
+                _ => {}
+            }
+            let mut minimized = game.clone();
+            minimized["minimized"] = serde_json::json!(true);
+            assert!(store.apply_wayfire_update(Update::Event(
+                serde_json::json!({"event":"view-minimized","view":minimized})
+            )));
+            assert_eq!(store.is_dnd(), mode == "manual");
+            store.set_dnd(false);
+            let resumed = store.resume_fullscreen_toasts(if mode == "old" { 17000 } else { 2000 });
+            if mode == "recent" {
+                assert_eq!(resumed, vec![(item.id, item.timeout_ms)]);
+                assert_eq!(store.visible_toast_ids(), vec![item.id]);
+            } else {
+                assert!(resumed.is_empty(), "{mode}");
+            }
+            assert!(store.resume_fullscreen_toasts(2100).is_empty());
+        }
     }
 
     #[test]

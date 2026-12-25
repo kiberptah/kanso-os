@@ -7105,6 +7105,15 @@ pub fn run_daemon(paths: KansoNotificationPaths, show_on_start: bool) -> Result<
             };
             if s.store.apply_wayfire_update(update) {
                 s.sync_center_header_and_banners();
+                let resumed = s.store.resume_fullscreen_toasts(now_epoch_ms());
+                if !resumed.is_empty() {
+                    drop(s);
+                    for (id, timeout) in resumed {
+                        schedule_toast_expiry(&rc, id, timeout);
+                    }
+                    sync_toast_window(&rc);
+                    s = rc.borrow_mut();
+                }
             }
             s.publish_state();
         }
