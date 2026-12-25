@@ -199,7 +199,7 @@ allow = [
 ]
 
 [kanso-paint]
-reason = "Paint uses an interactive popover for command search and brush settings. It needs bounded pixel steps with direct wheel input. Optional hues distinguish tool families in its single icon column. Selection, focus and actions retain shared styling."
+reason = "Paint uses an interactive popover for command search and brush settings. Its bounded numeric fields pair direct wheel input with the shared entry well and raised step buttons. Add filter uses the dropdown face on a command button because the categorized menu has no selected value. Optional hues distinguish tool families in the icon column."
 allow = [
     "commands.rs control Popover.pop",
     "paint.css literal .paint-color-tools .paint-selection image",
@@ -207,6 +207,17 @@ allow = [
     "paint.css literal .paint-color-tools .paint-color image",
     "paint.css literal .paint-color-tools .paint-objects image",
     "widgets.rs control SpinButton.field",
+    "paint.css override spinbutton.ku-entry",
+    "paint.css override spinbutton.ku-entry:disabled",
+    "paint.css override spinbutton.ku-entry button",
+    "paint.css override spinbutton.ku-entry button:hover",
+    "paint.css override spinbutton.ku-entry button:active",
+    "paint.css override spinbutton.ku-entry button:disabled",
+    "paint.css override button.ku-button.paint-add-filter",
+    "paint.css override button.ku-button.paint-add-filter:hover",
+    "paint.css override button.ku-button.paint-add-filter:checked",
+    "paint.css override button.ku-button.paint-add-filter:active",
+    "paint.css override button.ku-button.paint-add-filter:disabled",
 ]
 
 [kanso-storage]

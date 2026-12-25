@@ -40,9 +40,11 @@ fn filter_menu(a: &Rc<App>, global: bool) -> gtk::MenuButton {
         menu.append(&category);
     }
     menu.show_all();
-    let button = ku::styled(gtk::MenuButton::new(), "ku-button ku-compact");
+    let button = ku::action_button(gtk::MenuButton::new(), Action::Secondary);
+    button.style_context().add_class("paint-add-filter");
     let caption = row(8);
-    let label = ku::body("Add filter");
+    caption.add(&ku::icon("list-add-symbolic"));
+    let label = ku::label("Add filter", "kanso-body-medium");
     label.set_xalign(0.);
     caption.pack_start(&label, true, true, 0);
     caption.add(&ku::icon("pan-down-symbolic"));
@@ -55,17 +57,7 @@ fn filter_menu(a: &Rc<App>, global: bool) -> gtk::MenuButton {
 }
 
 pub fn rebuild(a: &Rc<App>) {
-    let global = a.global.get();
-    let scope = ku::segmented(&["Layer", "Whole image"], usize::from(global)).compact();
-    let weak = Rc::downgrade(a);
-    scope.connect_changed(move |value| {
-        if let Some(a) = weak.upgrade() {
-            a.global.set(value == 1);
-            sidebar::rebuild(&a);
-        }
-    });
-    a.side.add(scope.widget());
-
+    let global = a.filter_scope.active() == 1;
     let s = a.state.borrow();
     let filters = if global {
         &s.doc.filters
@@ -79,7 +71,9 @@ pub fn rebuild(a: &Rc<App>) {
         &s.layer().name
     };
     let header = row(4);
-    header.pack_start(&short(target, 16), true, true, 0);
+    let target = short(target, 16);
+    target.style_context().add_class("kanso-body-medium");
+    header.pack_start(&target, true, true, 0);
     let before = ku::Toggle::with_icon("view-reveal-symbolic", "Before", false).compact();
     before.button().set_tooltip_text(Some(
         "Preview without these filters. Saves and exports keep all enabled filters.",
@@ -112,7 +106,7 @@ pub fn rebuild(a: &Rc<App>) {
         let slot = Slot { global, i };
         let body = ku::column(4);
         let actions = row(4);
-        actions.set_halign(gtk::Align::End);
+        actions.set_homogeneous(true);
         for (icon_name, title, delta) in [
             ("go-up-symbolic", "Move filter up", -1),
             ("go-down-symbolic", "Move filter down", 1),
@@ -147,21 +141,28 @@ pub fn rebuild(a: &Rc<App>) {
                 })
             },
         ));
-        body.add(&actions);
-        let controls = ku::column(2);
+
+        let controls = ku::column(4);
         for param in Parameter::for_filter(filter) {
             parameter(a, &controls, slot, filter, param, &before);
         }
         controls.set_sensitive(filter.enabled);
         body.add(&controls);
         let title = filter.kind.label();
-        let item = ku::settings::disclosure(title, &body);
-        item.set_label_widget(Some(&short(title, 18)));
+        for action in actions.children() {
+            action.style_context().add_class("ku-compact");
+        }
+        body.add(&actions);
+        let item = gtk::Expander::new(None);
+        ku::focus::side_mark(&item);
+        let label = short(title, 24);
+        label.style_context().add_class("kanso-body-medium");
+        item.set_label_widget(Some(&label));
         item.set_expanded(i + 1 == filters.len());
         item.set_tooltip_text(Some("Drag the heading to change filter order"));
         let check = ku::checkbox("");
         check.set_halign(gtk::Align::Start);
-        check.set_valign(gtk::Align::Start);
+        check.set_valign(gtk::Align::Center);
         check.set_tooltip_text(Some("Enable or bypass filter"));
         if let Some(access) = check.accessible() {
             access.set_name(&format!("Enable {title}"))
@@ -186,11 +187,22 @@ pub fn rebuild(a: &Rc<App>) {
                 )
             }
         });
-        let group = row(4);
-        group.set_margin_top(6);
+        // The header has its own row so sliders get the full card width.
+        let group = ku::styled(ku::column(0), "paint-filter");
         group.set_sensitive(editable);
-        group.add(&check);
-        group.pack_start(&item, true, true, 0);
+        let heading = row(4);
+        heading.add(&check);
+        heading.pack_start(&item, true, true, 0);
+        group.add(&heading);
+        let reveal = gtk::Revealer::new();
+        reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        reveal.set_transition_duration(150);
+        body.set_margin_top(6);
+        reveal.add(&body);
+        item.bind_property("expanded", &reveal, "reveal-child")
+            .sync_create()
+            .build();
+        group.add(&reveal);
         drag(a, &item, &group, slot);
         a.side.add(&group);
     }
@@ -372,7 +384,10 @@ fn parameter(
     let entry = number(label, initial, min, max);
     entry.set_adjustment(&scale.adjustment());
     entry.set_digits(if step < 1. { 2 } else { 0 });
-    line.pack_start(&ku::body(label), true, true, 0);
+    let caption = ku::body(label);
+    caption.set_xalign(0.);
+    caption.set_line_wrap(true);
+    line.pack_start(&caption, true, true, 0);
     line.add(&entry);
     body.add(&line);
     body.add(&scale);
@@ -565,8 +580,7 @@ mod tests {
         a.state.borrow_mut().layer_mut().locked = true;
         sidebar::rebuild(&a);
         assert!(!menu().is_sensitive());
-        a.global.set(true);
-        sidebar::rebuild(&a);
+        a.filter_scope.select(1);
         assert!(menu().is_sensitive());
         select(Kind::BlackWhite);
         assert_eq!(a.state.borrow().doc.filters.len(), 1);

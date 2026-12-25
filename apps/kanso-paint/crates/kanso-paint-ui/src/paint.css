@@ -50,3 +50,50 @@ paned.paint-workspace > separator:selected {
   color: @kanso_fg;
   border-radius: 10px;
 }
+
+/* Keep each live filter legible against the inspector in either theme. */
+.paint-filter {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background-color: @kanso_hover;
+  box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 2px @kanso_bg_recessed;
+}
+.paint-filter expander title { min-height: 28px; }
+
+/* Numeric fields share the inset face of Paint's text entries. */
+spinbutton.ku-entry {
+  color: @kanso_fg;
+  background: @kanso_bg_recessed;
+  border: 1px solid @kanso_border;
+  border-radius: 10px;
+  box-shadow: inset 0 2px 3px @ku_field_shadow, inset 0 -1px @kanso_top_bevel;
+}
+spinbutton.ku-entry button {
+  color: @kanso_fg;
+  background: @kanso_control_bg;
+  box-shadow: inset 0 1px @kanso_top_bevel;
+  border: none;
+  border-left: 1px solid @kanso_border;
+}
+spinbutton.ku-entry button:hover { background-color: @kanso_hover; }
+spinbutton.ku-entry button:active { background-color: @kanso_pressed; }
+spinbutton.ku-entry:disabled, spinbutton.ku-entry button:disabled { color: @kanso_fg_disabled; }
+
+/* Match the palette and blend dropdowns while keeping a native command menu. */
+button.ku-button.paint-add-filter {
+  background-color: @ku_dropdown_face;
+  box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 3px @ku_dropdown_shadow;
+  padding: 0 10px;
+}
+button.ku-button.paint-add-filter:hover {
+  background-color: mix(@ku_dropdown_face, @kanso_fg, 0.035);
+}
+button.ku-button.paint-add-filter:checked,
+button.ku-button.paint-add-filter:active {
+  background-color: mix(@ku_dropdown_face, @kanso_fg, 0.065);
+  box-shadow: inset 0 1px 2px @ku_dropdown_shadow;
+}
+button.ku-button.paint-add-filter:disabled {
+  background-color: @kanso_control_bg;
+  box-shadow: none;
+}

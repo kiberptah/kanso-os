@@ -71,7 +71,7 @@ struct App {
     tabs: RefCell<Vec<Tab>>,
     current: Cell<usize>,
     prefs: RefCell<Prefs>,
-    global: Cell<bool>,
+    filter_scope: ku::Segmented,
     collapsed: RefCell<std::collections::HashSet<usize>>,
     clipboard: RefCell<Option<ClipboardContent>>,
     drag: Cell<Option<(usize, Option<usize>)>>,
@@ -233,7 +233,7 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
         rail: ku::column(1),
         sidebar: ku::column(8),
         colors: ku::column(6),
-        side: ku::column(4),
+        side: ku::column(6),
         layer_actions: row(3),
         layer_menu: ku::context_menu(),
         pane: ku::segmented(&["Layers", "Filters", "History"], 0).compact(),
@@ -242,7 +242,7 @@ fn workspace(doc: Document, path: Option<PathBuf>) -> (Rc<App>, ku::foundation::
         undo: ku::icon_button("edit-undo-symbolic", "Undo (Ctrl+Z)"),
         redo: ku::icon_button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z or Ctrl+Y)"),
         zoom: ku::button("100%", Action::Quiet),
-        global: Cell::new(false),
+        filter_scope: ku::segmented(&["Layer", "Whole image"], 0).compact(),
         collapsed: RefCell::default(),
         clipboard: RefCell::default(),
         drag: Cell::new(None),
@@ -373,6 +373,12 @@ fn compose(a: &Rc<App>) {
         let z = a.zoom.clone();
         z.connect_clicked(move |_| canvas::zoom(&a, 0.));
     }
+    // Keep the neighboring zoom controls in place as the percentage changes.
+    a.zoom.connect_style_updated(|button| {
+        let text = button.create_pango_layout(Some("88888%")).pixel_size().0;
+        let padding = button.style_context().padding(gtk::StateFlags::NORMAL);
+        button.set_width_request(text + i32::from(padding.left + padding.right) + 8);
+    });
     a.zoom.set_tooltip_text(Some("Actual size (Ctrl+1)"));
     foot.add(&a.zoom);
     foot.add(&icon(a, "zoom-in-symbolic", "Zoom in", |a| {
@@ -402,10 +408,18 @@ fn compose(a: &Rc<App>) {
     panel(&a.colors);
     a.sidebar.add(&a.colors);
     colors::build(a);
-    let drawer = ku::column(6);
+    let drawer = ku::column(8);
     panel(&drawer);
     a.sidebar.pack_start(&drawer, true, true, 0);
     drawer.add(a.pane.widget());
+    // Keep the sliding face mapped when the stack or its target changes.
+    drawer.add(a.filter_scope.widget());
+    let weak = Rc::downgrade(a);
+    a.filter_scope.connect_changed(move |_| {
+        if let Some(a) = weak.upgrade() {
+            sidebar::rebuild(&a);
+        }
+    });
     let list = scroll(&a.side, false);
     list.set_min_content_height(140);
     drawer.pack_start(&list, true, true, 0);

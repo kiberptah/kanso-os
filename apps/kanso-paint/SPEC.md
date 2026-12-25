@@ -53,6 +53,10 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
 12. With Move active and an object selected, use arrow keys on controls.
     Verify the artwork stays still. Check Enter and Escape in the color
     field, including invalid input and a return to canvas focus.
+13. In Filters switch between Layer and Whole image. Verify the sliding face
+    stays mapped during stack updates, respects disabled animations and hides
+    in Layers and History. Collapse a filter and confirm its bypass checkbox
+    stays usable. Check that full-width sliders fit at both text sizes.
 
 ## Workspace and editing
 
@@ -126,7 +130,9 @@ Cutting or moving a pixel region acts on the targeted bitmap. On a transformed
 bitmap, removing pixels first renders that bitmap at document resolution
 including its off-canvas content. Undo restores its original transform.
 
-In Filters choose Layer or Whole image. Add filter opens a compact command
+In Filters the Layer and Whole image switch stays above the scrolling list.
+Each filter has a tinted, collapsible panel with a bypass checkbox and
+full-width controls. Add filter opens a compact command
 menu with Light & Tone, Color, Blur, Detail and Effects submenus. Each filter
 appears once. Opening or dismissing the menu leaves history unchanged.
 Filters run in list order, first

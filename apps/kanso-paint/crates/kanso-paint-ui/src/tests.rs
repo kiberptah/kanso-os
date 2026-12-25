@@ -450,6 +450,11 @@ fn tabs_keep_paint_target_zoom_and_compact_controls() {
     drain();
     assert!(a.bar.preferred_height().0 <= 36);
     assert!(a.controls.preferred_height().0 <= 50);
+    let zoom_width = a.zoom.preferred_width();
+    canvas::zoom(&a, 128.);
+    assert_eq!(a.zoom.preferred_width(), zoom_width);
+    canvas::zoom(&a, 0.);
+    assert_eq!(a.zoom.preferred_width(), zoom_width);
     sidebar::new_layer(&a);
     a.state.borrow_mut().select_layer(0);
     a.state.borrow_mut().selected = vec![0];
@@ -498,7 +503,7 @@ fn filter_wheel_obeys_fractional_steps() {
     doc.filters
         .push(filters::Filter::new(filters::Kind::Exposure));
     let (a, _style) = workspace(doc, None);
-    a.global.set(true);
+    a.filter_scope.set_active_quiet(1);
     sidebar::show(&a, 1);
     drain();
     let exposure = find::<gtk::SpinButton>(a.side.upcast_ref())
@@ -817,5 +822,57 @@ fn new_image_enter_applies_pending_dimensions() {
         let s = a.state.borrow();
         assert_eq!((s.doc.width, s.doc.height), expected);
     }
+    a.window.hide()
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn filter_scope_stays_mapped_and_slides_across_stack_refreshes() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let mut doc = blank(24, 24, false);
+    doc.layers[0]
+        .filters
+        .push(filters::Filter::new(filters::Kind::Saturation));
+    let (a, _style) = workspace(doc, None);
+    sidebar::show(&a, 1);
+    settle_layout();
+    let scope = &a.filter_scope;
+    let unmaps = Rc::new(Cell::new(0));
+    let counter = unmaps.clone();
+    scope
+        .widget()
+        .connect_unmap(move |_| counter.set(counter.get() + 1));
+    let drawer = a.side.upcast_ref();
+    let add = find::<gtk::MenuButton>(drawer).remove(0);
+    assert!(add.style_context().has_class("ku-secondary"));
+    assert!(a
+        .side
+        .children()
+        .iter()
+        .any(|w| w.style_context().has_class("paint-filter")));
+    let expand = find::<gtk::Expander>(drawer).remove(0);
+    let reveal = find::<gtk::Revealer>(drawer).remove(0);
+    assert!(reveal.reveals_child());
+    expand.emit_by_name::<()>("activate", &[]);
+    assert!(!reveal.reveals_child());
+    scope.select(1);
+    assert!(find::<gtk::Expander>(drawer).is_empty());
+    assert!(scope.widget().is_mapped());
+    let animated = scope.strip().settings().unwrap().is_gtk_enable_animations();
+    if animated {
+        assert!(scope.face_position() < 1.);
+    }
+    let start = std::time::Instant::now();
+    while scope.face_position() < 1. && start.elapsed().as_secs() < 2 {
+        settle_layout();
+    }
+    assert_eq!(scope.face_position(), 1.);
+    scope.select(0);
+    assert_eq!(find::<gtk::Expander>(drawer).len(), 1);
+    assert_eq!(unmaps.get(), 0);
+    assert_eq!(a.tabs.borrow()[0].history.cursor, 0);
+    sidebar::show(&a, 2);
+    assert!(!scope.widget().is_visible());
     a.window.hide()
 }

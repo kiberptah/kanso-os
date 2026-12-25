@@ -22,6 +22,7 @@ const BLENDS: [Blend; 7] = [
 ];
 pub fn rebuild(a: &Rc<App>) {
     clear(&a.side);
+    a.filter_scope.widget().set_visible(a.pane.active() == 1);
     a.layer_actions.set_visible(a.pane.active() == 0);
     match a.pane.active() {
         2 => history(a),
@@ -325,9 +326,9 @@ fn layers(a: &Rc<App>) {
         a.side.add(&button(
             a,
             &format!("Whole image · {count} {unit}"),
-            Action::Quiet,
+            Action::Secondary,
             |a| {
-                a.global.set(true);
+                a.filter_scope.set_active_quiet(1);
                 show(a, 1)
             },
         ));
@@ -362,7 +363,7 @@ fn select(a: &Rc<App>, li: usize, index: Option<usize>, m: gdk::ModifierType) {
         a.options.borrow_mut().tool = Tool::Move;
     }
     drop(s);
-    a.global.set(false);
+    a.filter_scope.set_active_quiet(0);
     refresh(a);
     a.canvas.grab_focus()
 }

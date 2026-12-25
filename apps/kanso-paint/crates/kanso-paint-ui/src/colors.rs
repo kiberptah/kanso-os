@@ -179,20 +179,26 @@ pub fn build(a: &Rc<App>) {
     }
     let header = row(2);
     let picker = ku::column(5);
-    let hide = button(a, "Color ▾", Action::Quiet, move |a| {
-        let controls = a.palette.borrow().widgets.clone().unwrap();
-        controls.picker.set_visible(!controls.picker.is_visible())
+    let reveal = gtk::Revealer::new();
+    reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    reveal.set_transition_duration(150);
+    reveal.set_reveal_child(true);
+    let target = reveal.clone();
+    let hide = button(a, "Color", Action::Quiet, move |_| {
+        target.set_reveal_child(!target.reveals_child());
     });
     hide.style_context().add_class("ku-compact");
-    let weak = hide.downgrade();
-    picker.connect_visible_notify(move |w| {
-        if let Some(btn) = weak.upgrade() {
-            btn.set_label(if w.is_visible() {
-                "Color ▾"
-            } else {
-                "Color ▸"
-            })
-        }
+    let arrow = ku::icon("pan-down-symbolic");
+    hide.set_always_show_image(true);
+    hide.set_image_position(gtk::PositionType::Right);
+    hide.set_image(Some(&arrow));
+    reveal.connect_reveal_child_notify(move |w| {
+        let icon = if w.reveals_child() {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        };
+        arrow.set_from_icon_name(Some(icon), gtk::IconSize::Button);
     });
     hide.set_tooltip_text(Some("Collapse or expand the color picker"));
     let slots = [slot(a, false), slot(a, true)];
@@ -255,7 +261,8 @@ pub fn build(a: &Rc<App>) {
     header.pack_start(&entry, true, true, 0);
     a.colors.add(&header);
     picker::build(a, &picker);
-    a.colors.add(&picker);
+    reveal.add(&picker);
+    a.colors.add(&reveal);
     let (palette, add, chips, pager) = library::build(a);
     a.palette.borrow_mut().widgets = Some(Controls {
         hex: entry,

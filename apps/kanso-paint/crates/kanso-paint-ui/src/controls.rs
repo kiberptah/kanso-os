@@ -302,7 +302,7 @@ pub fn rebuild(a: &Rc<App>) {
                 |a, i| a.options.borrow_mut().region = i,
             ));
             combine();
-            bar.add(&button(a, "Deselect", Action::Quiet, deselect));
+            bar.add(&button(a, "Deselect", Action::Secondary, deselect));
             bar.add(&button(
                 a,
                 "Move pixels",
@@ -397,9 +397,9 @@ fn object_bar(a: &Rc<App>) {
             edit(a, action, |s| s.group(grouped))
         }));
 
-        bar.add(&button(a, "Align left", Action::Quiet, |a| align(a, 0)));
-        bar.add(&button(a, "Center", Action::Quiet, |a| align(a, 1)));
-        bar.add(&button(a, "Align top", Action::Quiet, |a| align(a, 2)));
+        bar.add(&button(a, "Align left", Action::Secondary, |a| align(a, 0)));
+        bar.add(&button(a, "Center", Action::Secondary, |a| align(a, 1)));
+        bar.add(&button(a, "Align top", Action::Secondary, |a| align(a, 2)));
     }
     if s.selected.len() != 1 {
         return;
