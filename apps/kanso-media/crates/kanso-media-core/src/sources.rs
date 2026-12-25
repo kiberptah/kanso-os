@@ -19,6 +19,8 @@ pub struct Output {
 pub struct Sources {
     #[serde(default)]
     clean_output: bool,
+    #[serde(default)]
+    clean_overlay: bool,
     pub windows: Vec<Window>,
     pub outputs: Vec<Output>,
     #[serde(skip)]
@@ -29,6 +31,7 @@ pub struct Sources {
 #[derive(Default, Debug, Clone)]
 pub struct Selection {
     pub(crate) clean_output: bool,
+    pub clean_overlay: bool,
     pub window: Option<Window>,
     pub display: Option<String>,
     pub stream: Option<u32>,
@@ -85,6 +88,7 @@ impl Sources {
         );
         let mut data: Self = serde_json::from_slice(&listing.stdout)?;
         data.selected.clean_output = data.clean_output;
+        data.selected.clean_overlay = data.clean_overlay;
         if audio {
             data.streams = stream_list();
         }

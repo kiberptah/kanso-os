@@ -32,6 +32,8 @@ use std::{
 enum Event {
     Command(String, UnixStream),
     Opening(u64),
+    Progress(u64, f64, f64),
+    Held(u64),
     Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool, bool),
     Profiles(u64, Vec<String>),
@@ -45,6 +47,7 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
     let mut epoch = 0;
     let mut deadline = std::time::Instant::now() + Duration::from_millis(500);
     loop {
+        let mut holding = false;
         let (error, job, reply) = match receiver
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         {
@@ -53,6 +56,9 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                 deadline = std::time::Instant::now() + Duration::from_millis(500);
                 let (lost, job) = engine.check_sources();
                 if !lost {
+                    if let Some((display, window)) = engine.replay_progress() {
+                        let _ = events.send_blocking(Event::Progress(epoch, display, window));
+                    }
                     let next = engine.profiles();
                     if profiles != next {
                         profiles = next;
@@ -83,6 +89,7 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                     }
                     continue;
                 }
+                holding = matches!(cmd, Request::HoldReplay);
                 epoch = id;
                 if matches!(cmd, Request::Open) {
                     engine.prepare_open();
@@ -103,6 +110,9 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
             .is_err()
         {
             break;
+        }
+        if holding {
+            let _ = events.send_blocking(Event::Held(epoch));
         }
         if let Some(job) = job {
             render(job, events.clone());
@@ -177,6 +187,10 @@ struct Media {
     deferred: Cell<Option<fn(&Media)>>,
     sources: RefCell<Sources>,
     source_label: glib::WeakRef<gtk::Label>,
+    replay_save: glib::WeakRef<gtk::Button>,
+    replay_seconds: Cell<f64>,
+    watching: Cell<bool>,
+    after_hold: Cell<Option<fn(&Media)>>,
     tray: tray::Tray,
     indicator: recording::Indicator,
     performance: gtk::Box,
@@ -282,6 +296,8 @@ impl Media {
         }
     }
     fn hide(&self) {
+        self.watching.set(false);
+        self.after_hold.take();
         self.opening.set(false);
         self.discovering.set(false);
         self.deferred.take();
@@ -390,7 +406,7 @@ impl Media {
             self.epoch.set(self.epoch.get() + 1);
         }
         let recording = self.state.borrow().recording;
-        if matches!(cmd, Request::Close | Request::Enable { .. })
+        if matches!(cmd, Request::Close)
             || matches!(cmd, Request::Record) && recording.is_none()
             || matches!(cmd, Request::Pause) && recording.is_some_and(|(_, p)| p)
         {
@@ -470,7 +486,7 @@ impl Media {
                     "status" => {
                         let s = self.state.borrow();
                         response=serde_json::json!({"running":true,"visible":self.window.is_visible(),"replay":s.replay,
-                            "recording":s.recording,"encoders":s.profiles,"replay_enabled":self.options.borrow().replay_enabled,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.)}).to_string();
+                            "recording":s.recording,"encoders":s.profiles,"replay_enabled":self.options.borrow().replay_enabled,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.),"replay_seconds":self.replay_save.upgrade().map(|_| self.replay_seconds.get())}).to_string();
                     }
                     "lock" => {
                         self.locked.set(true);
@@ -494,6 +510,32 @@ impl Media {
                     _ => response = "unknown command".into(),
                 }
                 let _ = reply.write_all(response.as_bytes());
+            }
+            Event::Progress(id, display, window) => {
+                if self.epoch.get() == id && self.watching.get() && self.after_hold.get().is_none()
+                {
+                    let desktop = self.options.borrow().desktop;
+                    let seconds = if desktop { display } else { window };
+                    self.update_replay_time(seconds);
+                    // Finalize once to supply a preview for a newly enabled replay.
+                    if seconds > 0.
+                        && self
+                            .state
+                            .borrow()
+                            .frozen
+                            .available(kanso_media_core::export::visual(desktop))
+                            == 0.
+                    {
+                        self.hold_for(Self::advanced);
+                    }
+                }
+            }
+            Event::Held(id) => {
+                if self.epoch.get() == id {
+                    if let Some(action) = self.after_hold.take() {
+                        action(self);
+                    }
+                }
             }
             Event::Profiles(epoch, profiles) => {
                 if self.epoch.get() == epoch {
@@ -542,7 +584,7 @@ impl Media {
                 } else if !self.backdrop.is_visible() {
                     self.prepare();
                     self.present();
-                } else if replay_changed && !self.main_page.get() && self.category.get() == 1 {
+                } else if (replay_changed || !was_visible) && self.replay_save.upgrade().is_some() {
                     self.advanced();
                 } else if redraw && self.main_page.get() {
                     self.home();
@@ -704,6 +746,10 @@ fn main() -> Result<()> {
             deferred: Cell::default(),
             sources: RefCell::default(),
             source_label: glib::WeakRef::new(),
+            replay_save: glib::WeakRef::new(),
+            replay_seconds: Cell::default(),
+            watching: Cell::default(),
+            after_hold: Cell::default(),
             tray,
             indicator,
             performance: performance::panel(),

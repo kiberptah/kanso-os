@@ -128,11 +128,44 @@ def exercise(control, runtime, full, stack, policy=False):
         command("toggle")
         home = wait_for(geometry, "Media home with replay off")
         time.sleep(0.3)
+        click(155, home["height"] - 239)
+        wait_for(lambda: cli("--check")["desktop"], "desktop replay")
         click(100, home["height"] - 185)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "Replay settings")
         assert not cli("status")["replay_enabled"]
         click(settings["width"] - 45, settings["height"] - 149)
         wait_for(lambda: len(cli("status")["encoders"]) == 2, "enable replay from home")
+        assert geometry() == settings, "enabling replay dismissed settings"
+        wait_for(lambda: (cli("status")["replay_seconds"] or 0) >= 2, "live replay timer")
+        assert geometry() == settings
+        command("save")
+        directory = Path.home() / "Videos/Captures"
+        replay, = wait_for(lambda: list(directory.glob("*.mp4")), "save while buffering")
+        held = cli("status")["held_seconds"]
+        assert held >= 2, held
+        check_clip(replay, held, "ee0000")
+        wait_for(lambda: cli("status")["replay_seconds"] > held, "timer after saving")
+        command("toggle")
+        wait_for(lambda: not geometry(), "dismiss after enabling")
+        command("toggle")
+        home = wait_for(geometry, "return to home")
+        time.sleep(0.3)
+        click(417, home["height"] - 34)
+        wait_for(lambda: geometry() == settings, "reopen settings")
+        click(325, settings["height"] - 92)
+        wait_for(lambda: (cli("status")["replay_seconds"] or 0) > held, "timer after reopening")
+        click(235, settings["height"] - 290)
+        wait_for(lambda: cli("status")["replay_seconds"] is None, "freeze for Trim")
+        frozen = cli("status")["held_seconds"]
+        assert frozen > held, (held, frozen)
+        time.sleep(1.1)
+        assert cli("status")["held_seconds"] == frozen
+        shortcut("ESC")
+        wait_for(lambda: geometry() == home, "return from Trim")
+        click(292, home["height"] - 239)
+        wait_for(lambda: not cli("--check")["desktop"], "window replay")
+        command("toggle")
+        wait_for(lambda: not geometry(), "dismiss after source change")
         target_process.terminate()
         target_process.wait(timeout=3)
         wait_for(lambda: len(cli("status")["encoders"]) == 1, "desktop replay")
@@ -167,9 +200,9 @@ def exercise(control, runtime, full, stack, policy=False):
         print("Manual", profiles, flush=True)
         time.sleep(1.5)
         command("record")
-        saved = wait_for(lambda: list((Path.home() / "Videos/Captures").glob("*.mp4")), "manual export")
+        saved, = wait_for(lambda: set(directory.glob("*.mp4")) - {replay}, "manual export")
         probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=height", "-of", "csv=p=0", saved[0]], text=True).strip()
+            "-show_entries", "stream=height", "-of", "csv=p=0", saved], text=True).strip()
         assert f"{probe}p" in profiles[0], (probe, profiles)
         idle(daemon)
         print("PASS  No background capture after disable, restart or manual recording")

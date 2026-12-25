@@ -332,6 +332,14 @@ pub struct Live {
     pub since: Instant,
 }
 impl Live {
+    // Count completed segments only. A running encoder may stall before
+    // delivering a frame, so wall time alone would overstate the clip.
+    pub fn encoded_seconds(&self, track: Track) -> Option<f64> {
+        let pipe = self.pipes.iter().find(|p| p.kind == track)?;
+        let csv = fs::read_to_string(pipe.dir.as_ref()?.path().join("segments.csv")).ok()?;
+        csv.lines().last()?.rsplit(',').next()?.parse().ok()
+    }
+
     pub fn profiles(&self) -> Vec<String> {
         self.pipes
             .iter()
@@ -345,7 +353,13 @@ impl Live {
             })
             .collect()
     }
-    pub fn start(s: &Selection, o: &Options, replay: bool, buffer_mic: bool) -> Result<Self> {
+    pub fn start(
+        s: &Selection,
+        o: &Options,
+        replay: bool,
+        buffer_mic: bool,
+        overlay: bool,
+    ) -> Result<Self> {
         let mut pipes = vec![];
         ensure!(
             replay || o.desktop || s.window.is_some(),
@@ -354,7 +368,10 @@ impl Live {
         if replay || o.desktop {
             let display = s.display.as_deref().context("Choose a display first")?;
             let mut cmd = video_source("output", display, o, replay);
-            if !replay && s.clean_output {
+            if overlay {
+                ensure!(s.clean_overlay, "Overlay exclusion unavailable");
+                cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "overlay");
+            } else if !replay && s.clean_output {
                 cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "1");
             }
             pipes.push(Pipe::start(Track::Display, cmd, replay)?);

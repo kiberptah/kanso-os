@@ -51,12 +51,16 @@ impl Session {
         }
     }
     fn resume(&mut self) -> Result<()> {
+        self.start(false)
+    }
+    fn start(&mut self, overlay: bool) -> Result<()> {
         if !self.paused && self.live.is_none() {
             self.live = Some(Live::start(
                 &self.selection,
                 &self.options,
                 self.replay,
                 self.buffer_mic,
+                overlay,
             )?);
         }
         Ok(())
@@ -102,6 +106,8 @@ pub enum Request {
     Record,
     Pause,
     QuickSave,
+    WatchReplay,
+    HoldReplay,
     Lock,
 }
 #[derive(Default, Clone)]
@@ -279,6 +285,7 @@ impl Engine {
                 });
             }
             next.clean_output = r.selection.clean_output;
+            next.clean_overlay = r.selection.clean_overlay;
             next.display.clone_from(&r.selection.display);
             if let Some(live) = &mut r.live {
                 live.follow(&next, &r.options, r.replay)?;
@@ -296,6 +303,7 @@ impl Engine {
         {
             let mut next = Sources::foreground().unwrap_or_default();
             next.clean_output = r.selection.clean_output;
+            next.clean_overlay = r.selection.clean_overlay;
             next.display.clone_from(&r.selection.display);
             next.monitors.clone_from(&r.selection.monitors);
             next.stream = next.window.as_ref().and_then(|w| {
@@ -307,13 +315,40 @@ impl Engine {
             r.selection = next;
         }
     }
+    pub fn replay_progress(&self) -> Option<(f64, f64)> {
+        if !self.visible {
+            return None;
+        }
+        let r = self.replay.as_ref()?;
+        let live = r.live.as_ref()?;
+        let seconds = |track| {
+            let base = self.held.available(track);
+            let Some(encoded) = live.encoded_seconds(track) else {
+                return base;
+            };
+            let prior = if track == Track::Window {
+                r.timeline.duration
+            } else {
+                base
+            };
+            (prior + encoded).min(60.)
+        };
+        Some((seconds(Track::Display), seconds(Track::Window)))
+    }
+
     pub fn check_sources(&mut self) -> (bool, Option<Job>) {
         let mut lost = false;
         if let (Some(replay), Some(record)) = (&mut self.replay, &self.record) {
             replay.timeline.expire(record.recording_state().0 as f64);
         }
         if self.replay.as_mut().is_some_and(|r| {
-            self.record.is_none() && !self.visible && (r.live.is_none() || r.lost())
+            self.record.is_none()
+                && if self.visible {
+                    // Never use the unfiltered idle-display retry over the overlay.
+                    r.live.as_mut().is_some_and(|live| live.lost_video(false))
+                } else {
+                    r.live.is_none() || r.lost()
+                }
         }) {
             self.end_replay();
             lost = true;
@@ -336,8 +371,8 @@ impl Engine {
         ) {
             options.power_saving = crate::encoding::on_battery();
         }
-        // While the overlay is visible all producers are held. Apply voice
-        // consent before any action that can resume a replay producer.
+        // Apply voice consent before resuming either clean overlay capture
+        // or the ordinary background replay producers.
         if self.visible {
             if let Some(r) = &mut self.replay {
                 r.buffer_mic = options.mic;
@@ -345,7 +380,7 @@ impl Engine {
                 // active manual recording on its original quality and encoder.
                 r.options.quality = options.quality;
                 r.options.encoder.clone_from(&options.encoder);
-                if matches!(cmd, Request::Close) {
+                if matches!(cmd, Request::Close | Request::WatchReplay) {
                     r.options.power_saving = crate::encoding::on_battery();
                 }
             }
@@ -378,7 +413,27 @@ impl Engine {
                     };
                 }
             }
-            Request::Close => self.close()?,
+            Request::WatchReplay => {
+                if self.visible && self.record.is_none() {
+                    if let Some(r) = self.replay.as_mut().filter(|r| r.selection.clean_overlay) {
+                        r.start(true)?;
+                    }
+                }
+            }
+            Request::HoldReplay => {
+                if self.visible && self.record.is_none() {
+                    if let Some(r) = &mut self.replay {
+                        r.hold();
+                        self.held = r.snapshot(None);
+                    }
+                }
+            }
+            Request::Close => {
+                if let Some(r) = &mut self.replay {
+                    r.hold();
+                }
+                self.close()?
+            }
             Request::AutoReplay => {
                 // Discovery can race an open, a manual selection or a source loss.
                 if !options.replay_enabled || self.visible || self.record.is_some() {
@@ -423,7 +478,8 @@ impl Engine {
                     replay: true,
                     ..Session::default()
                 });
-                self.close()?;
+                self.held = Timeline::default();
+                self.ended = None;
             }
             Request::Disable => {
                 self.replay = None;
@@ -508,9 +564,13 @@ impl Engine {
                     } else {
                         (replay, None)
                     };
+                    let watching = self.visible && r.live.is_some();
                     r.hold();
                     let job = (r.snapshot(previous), Clip::new(&options, false));
-                    if !self.visible {
+                    if watching {
+                        self.held = job.0.clone();
+                        let _ = r.start(true);
+                    } else if !self.visible {
                         // A failed restart is reported on the next source check.
                         // It must not prevent saving the already captured clip.
                         let _ = r.resume();

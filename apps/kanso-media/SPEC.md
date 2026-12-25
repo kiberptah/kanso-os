@@ -94,8 +94,17 @@ the focused app and opening another without toggling replay again.
 
 The gears open Capture, Replay, Sound and Performance settings. Keep these
 tabs at a stable size and restore the compact layout on Back. Expose
-shortcut editing there. Opening pauses capture to exclude the overlay.
-Keep the last 60 seconds until dismissal. Replay settings select 15, 30
+shortcut editing there. Opening holds the last minute for repeatable saves.
+Enabling replay leaves the Replay tab open. While on that tab, resume the
+rolling buffer for the held target using version 2 of the Wayfire clean
+output protocol to exclude both Media layers. Keep the buffer held during
+manual recording or without this capability. Never fall back to unfiltered
+capture while Media is visible. Update Save last from completed video
+segments twice per second, capped at the chosen duration. Start at 0:00
+with Save disabled. Freeze the latest footage before Trim or leaving the
+tab. Verify live timing after enabling, saving and reopening, decode a
+clean desktop clip with the panel visible and check that Trim stays fixed.
+Replay settings select 15, 30
 or 60 seconds, let users stop buffering to change sources and offer Trim
 and Save frame. A manually selected source retains its held footage until dismissal or lock.
 Automatic replay retries a lost source, preserving continuous display history

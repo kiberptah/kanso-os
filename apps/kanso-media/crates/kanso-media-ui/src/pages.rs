@@ -154,7 +154,25 @@ impl Media {
         (scroll, content)
     }
 
+    fn leave_replay(&self) {
+        self.after_hold.take();
+        self.replay_save.set(None);
+        if self.watching.replace(false) {
+            self.send(Request::HoldReplay);
+        }
+    }
+
+    pub(super) fn hold_for(&self, action: fn(&Media)) {
+        if self.watching.replace(false) {
+            self.after_hold.set(Some(action));
+            self.send(Request::HoldReplay);
+        } else if self.after_hold.get().is_none() {
+            action(self);
+        }
+    }
+
     fn begin(&self, title: &str) {
+        self.leave_replay();
         self.deferred.take();
         shortcuts::cancel();
         for widget in [
@@ -232,6 +250,8 @@ impl Media {
         let display = target.display.as_deref().unwrap_or("No display");
         let description = if state.ended.is_some() {
             format!("Source closed · {window} · {display}")
+        } else if self.watching.get() {
+            format!("Buffering · {window} · {display}")
         } else if state.replay && state.visible {
             format!("Held · {window} · {display}")
         } else if !state.visible || self.discovering.get() {
@@ -502,6 +522,7 @@ impl Media {
         self.section(&content);
         nav.connect_changed(move |index| {
             app(|a| {
+                a.leave_replay();
                 a.category.set(index);
                 a.section(&content);
                 scroll.vadjustment().set_value(0.);
@@ -558,6 +579,10 @@ impl Media {
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
         let dest = if opts.desktop { display } else { window };
+        if s.replay && s.recording.is_none() && target.clean_overlay {
+            self.watching.set(true);
+            self.send(Request::WatchReplay);
+        }
 
         let split = gtk::Box::new(Orientation::Horizontal, 24);
 
@@ -571,7 +596,7 @@ impl Media {
             review.style_context().add_class("media-preview-btn");
             review.add(&image);
             review.set_tooltip_text(Some("Trim replay or save a frame"));
-            review.connect_clicked(|_| app(Media::review));
+            review.connect_clicked(|_| app(|a| a.hold_for(Media::review)));
             preview_col.pack_start(&review, true, true, 0);
 
             let info = ui::row();
@@ -589,7 +614,9 @@ impl Media {
             name.set_max_width_chars(30);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             info.pack_start(&name, true, true, 0);
-            let trim = button("Trim", "edit-cut-symbolic", Action::Quiet, Self::review);
+            let trim = button("Trim", "edit-cut-symbolic", Action::Quiet, |a| {
+                a.hold_for(Self::review)
+            });
             trim.style_context().add_class("ku-compact");
             info.add(&trim);
             preview_col.add(&info);
@@ -610,10 +637,12 @@ impl Media {
                 "Check the other source for remaining footage before closing Media."
             } else if active && target.window.is_none() && !opts.desktop {
                 "No window selected. Select Entire screen to review the display."
+            } else if self.watching.get() {
+                "Buffering replay in the background."
             } else if active {
                 "Close Media to resume buffering."
             } else {
-                "Turn on replay for all apps and the desktop. Buffering starts when Media closes."
+                "Turn on replay for all apps and the desktop."
             };
             let hint = ui::label(explanation, "kanso-caption ku-muted");
             hint.set_line_wrap(true);
@@ -674,39 +703,33 @@ impl Media {
         let spacer = gtk::Box::new(Orientation::Vertical, 0);
         controls.pack_start(&spacer, true, true, 0);
 
-        let save_label = |dur: u32| {
-            let seconds = available.min(dur.into());
-            if seconds < 0.01 || seconds >= 59.95 {
-                "Save last minute".into()
-            } else {
-                format!("Save last {}", time(seconds))
-            }
-        };
         let save = button(
-            &save_label(opts.duration),
+            "Save last 0:00",
             "document-save-symbolic",
             Action::Primary,
             |a| a.send(Request::QuickSave),
         );
-        save.set_sensitive(available > 0.);
-        let save_weak = save.downgrade();
+        self.replay_save.set(Some(&save));
+        self.update_replay_time(available);
         dur_seg.connect_changed(move |idx| {
-            let secs = DURATIONS[idx];
-            app(|a| a.persist(|o| o.duration = secs));
-            if let Some(btn) = save_weak.upgrade() {
-                let seconds = available.min(secs.into());
-                let text = if seconds < 0.01 || seconds >= 59.95 {
-                    "Save last minute".into()
-                } else {
-                    format!("Save last {}", time(seconds))
-                };
-                btn.set_label(&text);
-            }
+            app(|a| {
+                a.persist(|o| o.duration = DURATIONS[idx]);
+                a.update_replay_time(a.replay_seconds.get());
+            });
         });
         controls.add(&save);
 
         split.add(&controls);
         content.pack_start(&split, true, true, 0);
+    }
+
+    pub(super) fn update_replay_time(&self, available: f64) {
+        if let Some(save) = self.replay_save.upgrade() {
+            self.replay_seconds.set(available);
+            let seconds = available.min(self.options.borrow().duration.into());
+            save.set_label(&format!("Save last {}", time(seconds)));
+            save.set_sensitive(seconds > 0.);
+        }
     }
 
     fn sources(&self, container: &gtk::Box) {
