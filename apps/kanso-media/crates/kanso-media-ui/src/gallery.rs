@@ -8,10 +8,13 @@ use gtk::{
     gio, glib,
     prelude::*,
 };
-use kanso_media_core::export;
+use kanso_media_core::{
+    export,
+    trash::{self, Restore, Trashed},
+};
 use kanso_ui as ui;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -109,6 +112,68 @@ pub fn thumbnails(items: Vec<Thumbnail>) {
     });
 }
 
+impl super::Media {
+    fn offer_restore(&self, entry: Trashed, ext: &'static str, candidate: Option<PathBuf>) {
+        let (text, label) = if let Some(path) = &candidate {
+            (
+                format!(
+                    "Name taken. Restore as “{}”?",
+                    path.file_name().unwrap().to_string_lossy()
+                ),
+                "Save as New",
+            )
+        } else {
+            ("Moved to Trash".to_owned(), "Undo")
+        };
+        self.message(&text);
+        if !self.backdrop.is_visible() {
+            return;
+        }
+        if candidate.is_some() {
+            let cancel = ui::button("Cancel", ui::Action::Quiet);
+            cancel.connect_clicked(|_| app(super::Media::dismiss_notice));
+            self.notice_actions.add(&cancel);
+            cancel.show();
+        }
+        let undo = ui::button(label, ui::Action::Primary);
+        let pending = RefCell::new(Some((entry, candidate)));
+        undo.connect_clicked(move |_| {
+            let Some((entry, candidate)) = pending.take() else {
+                return;
+            };
+            app(|a| {
+                a.dismiss_notice();
+                let origin = a.gallery.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let result = gio::spawn_blocking(move || entry.restore(candidate)).await;
+                    app(|a| match result {
+                        Ok(Ok(Restore::Done(path))) => {
+                            if origin
+                                .upgrade()
+                                .is_some_and(|stack| Some(stack) == a.gallery.upgrade())
+                            {
+                                a.open_gallery(ext);
+                            }
+                            a.message(&format!(
+                                "Restored {}",
+                                path.file_name().unwrap().to_string_lossy()
+                            ));
+                        }
+                        Ok(Ok(Restore::Conflict(entry, path))) => {
+                            a.offer_restore(entry, ext, Some(path))
+                        }
+                        Ok(Err(error)) => a.message(&error.to_string()),
+                        Err(_) => a.message("Could not restore capture"),
+                    });
+                });
+            });
+        });
+        self.notice_actions.add(&undo);
+        undo.show();
+        self.notice_actions.show();
+    }
+}
+
 pub fn with_menu(child: &impl IsA<gtk::Widget>, path: &Path) -> gtk::EventBox {
     let events = gtk::EventBox::new();
     // The preview stack owns a GDK window. Intercept its clicks, but leave
@@ -128,18 +193,18 @@ pub fn with_menu(child: &impl IsA<gtk::Widget>, path: &Path) -> gtk::EventBox {
             };
             let origin = a.gallery.clone();
             glib::MainContext::default().spawn_local(async move {
-                let result = gio::spawn_blocking(move || export::move_to_trash(&file)).await;
+                let result = gio::spawn_blocking(move || trash::trash(file)).await;
                 app(|a| match result {
-                    Ok(Ok(())) => {
+                    Ok(Ok(entry)) => {
                         if origin
                             .upgrade()
                             .is_some_and(|stack| Some(stack) == a.gallery.upgrade())
                         {
                             a.open_gallery(path_ext);
                         }
-                        a.message("Moved to Trash");
+                        a.offer_restore(entry, path_ext, None);
                     }
-                    Ok(Err(error)) => a.message(&error),
+                    Ok(Err(error)) => a.message(&error.to_string()),
                     Err(_) => a.message("Could not move capture to Trash"),
                 });
             });

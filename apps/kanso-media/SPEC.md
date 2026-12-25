@@ -86,14 +86,19 @@ excludes the mix as well. Retain playback preferences across sessions.
 Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
-Center all Media feedback on the backdrop 16 px below the current panel
-for five seconds. Keep popups click-through with a soft shadow. Slide down
+Center feedback 16 px below the current panel for five seconds. Use a
+separate transparent surface in the excluded backdrop namespace so clicks
+never raise the tint above the panel. Keep informational popups click-through
+with a soft shadow. Slide down
 from behind the panel over 190 ms, reaching full opacity before settling.
 Reverse on dismissal. With GTK animations disabled show the result immediately.
 Every message restarts both the entrance animation and the timeout.
 Show “Saving...” immediately when Save replay or Save last is requested,
-before the capture worker flushes frames. Use a short transient notice for
-the desktop shortcut when Media is closed. Keep the final result actionable. Verify the popup emerges below the panel
+before the capture worker flushes frames. Stop immediately shows “Saving
+recording...” and keeps it on the open panel through the Stop-to-Record
+refresh and long exports until the result, navigation or another message.
+Use a short transient notice for the desktop shortcut when Media is closed.
+Keep the final result actionable. Verify the popup emerges below the panel
 edge and copying from the grid or viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. Show real thumbnails in both grids and duration on video thumbnails.
@@ -107,7 +112,9 @@ with a green New badge. Reveal the badges from oldest to newest within
 one second, immediately with GTK animations disabled. Keep badges across
 grid refreshes and preview navigation until the next visit.
 Offer Copy and Show in folder in the grid and viewer. Right-click either
-the card or preview to move the file to Trash. Refresh the grid on success
+the card or preview to move the file to Trash. Offer Undo beside “Moved to Trash”
+for the exact video or screenshot until dismissal. Restore without overwriting,
+offering Cancel and numbered Save as New on conflict. Refresh the grid on success
 and report failure without permanent deletion. Preview a selection inside
 its folder with previous, next and open-in-app actions. Start videos muted
 with pause, seek, replay and sound controls. Back or Escape restores the

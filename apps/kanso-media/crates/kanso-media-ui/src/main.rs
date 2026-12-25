@@ -141,11 +141,12 @@ fn render(job: Job, tx: async_channel::Sender<Event>) {
     });
 }
 const SAVING: &str = "Saving...";
+const SAVING_RECORDING: &str = "Saving recording...";
 
 fn notification_command(feedback: &Feedback) -> Command {
     let mut command = Command::new("notify-send");
     command.args(["-a", "Kanso Media", "-i", "media-record"]);
-    if feedback.text == SAVING {
+    if matches!(feedback.text.as_str(), SAVING | SAVING_RECORDING) {
         command.args(["--transient", "--expire-time=1200"]);
     }
     if feedback.file.is_some() {
@@ -193,9 +194,11 @@ struct Media {
     window: gtk::Window,
     backdrop: gtk::Window,
     body: gtk::Box,
+    _popup: gtk::Window,
     notice: gtk::Revealer,
     hint: gtk::Box,
     toast: gtk::Label,
+    notice_actions: gtk::Box,
     generation: Cell<u64>,
     epoch: Cell<u64>,
     automatic: Cell<bool>,
@@ -332,11 +335,14 @@ impl Media {
         self.window.hide();
         self.backdrop.hide();
         self.window.display().flush();
+        self.dismiss_notice();
         self.clear();
     }
-    fn clear(&self) {
+    fn dismiss_notice(&self) {
         self.notice.hide();
         self.notice.set_reveal_child(false);
+    }
+    fn clear(&self) {
         self.gallery.set(None);
         self.videos.set(None);
         self.videos_dirty.set(false);
@@ -436,10 +442,13 @@ impl Media {
         if matches!(cmd, Request::Close) {
             self.epoch.set(self.epoch.get() + 1);
         }
-        if matches!(cmd, Request::QuickSave) {
-            self.message(SAVING);
-        }
         let recording = self.state.borrow().recording;
+        // Acknowledge Stop before the worker drains the recording producers.
+        match cmd {
+            Request::QuickSave => self.message(SAVING),
+            Request::Record if recording.is_some() => self.message(SAVING_RECORDING),
+            _ => {}
+        }
         if matches!(cmd, Request::Close)
             || matches!(cmd, Request::Record)
                 && recording.is_none()
@@ -484,11 +493,14 @@ impl Media {
             self.generation.set(generation);
             // Unmapping snaps the revealer to its target. Start each message
             // at zero, even if the previous one is still entering or leaving.
-            self.notice.hide();
-            self.notice.set_reveal_child(false);
+            self.dismiss_notice();
             self.toast.set_text(text);
             self.notice.show();
             self.notice.set_reveal_child(true);
+            // Large recordings can take longer than the normal popup lifetime.
+            if text == SAVING_RECORDING {
+                return;
+            }
             glib::timeout_add_local_once(Duration::from_secs(5), move || {
                 app(|a| {
                     if a.generation.get() == generation {
@@ -760,13 +772,17 @@ fn main() -> Result<()> {
     frame.add(&body);
     window.add(&frame);
 
-    // The full-output backdrop is already excluded from captures. Keep feedback
-    // there so it cannot obscure controls or change the centered panel's size.
+    // Wayfire raises a clicked layer. Give feedback its own transparent
+    // surface so Undo never raises the tint over Media. Reuse the namespace
+    // excluded by both the capture renderer and the compositor blur rules.
+    let popup = layer("kanso-media-backdrop", true);
+    popup.set_accept_focus(false);
+    popup.connect_realize(|w| w.input_shape_combine_region(Some(&gtk::cairo::Region::create())));
     let content = gtk::Overlay::new();
     // A zero-sized child prevents the anchored layer from mapping before the first notice.
     content.set_size_request(1, 1);
     content.add(&ui::column(0));
-    backdrop.add(&content);
+    popup.add(&content);
     let notice = gtk::Revealer::new();
     notice.set_transition_type(gtk::RevealerTransitionType::SlideDown);
     notice.set_transition_duration(190);
@@ -782,11 +798,15 @@ fn main() -> Result<()> {
             child.set_opacity((progress / 0.9).min(1.));
         }
     });
-    // Pass clicks through the revealer to the backdrop.
     notice.set_no_show_all(true);
-    if notice.has_window() {
-        notice.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
-    }
+    let notice_actions = ui::row();
+    notice_actions.set_no_show_all(true);
+    notice.connect_hide(glib::clone!(@weak notice_actions => move |_| {
+        notice_actions.hide();
+        for child in notice_actions.children() {
+            notice_actions.remove(&child);
+        }
+    }));
     notice.connect_child_revealed_notify(|widget| {
         if !widget.reveals_child() && !widget.is_child_revealed() {
             widget.hide();
@@ -806,17 +826,30 @@ fn main() -> Result<()> {
     toast.set_ellipsize(gtk::pango::EllipsizeMode::End);
     message.add(&ui::icon("dialog-information-symbolic"));
     message.add(&toast);
+    message.add(&notice_actions);
     surface.add(&message);
     surface.show_all();
     notice.add(&surface);
     content.add_overlay(&notice);
-    content.set_overlay_pass_through(&notice, true);
+    notice.connect_show(glib::clone!(@weak popup => move |_| popup.show()));
+    notice.connect_hide(glib::clone!(@weak popup => move |_| popup.hide()));
     content.connect_get_child_position(
-        glib::clone!(@weak window => @default-return None, move |overlay, child| {
-            let width = child.preferred_width().1.min(overlay.allocated_width());
+        glib::clone!(@weak window, @weak popup, @weak notice_actions => @default-return None, move |overlay, child| {
+            // Before the first layer configure GTK briefly offers a 1 px allocation.
+            let (minimum, natural) = child.preferred_width();
+            let width = natural.min(overlay.allocated_width()).max(minimum);
             let height = child.preferred_height_for_width(width).1;
             let top = (overlay.allocated_height() + window.allocated_height()) / 2;
-            Some(gdk::Rectangle::new((overlay.allocated_width() - width) / 2, top, width, height))
+            let left = (overlay.allocated_width() - width) / 2;
+            // Only actionable notices accept clicks. Child allocations are
+            // relative to the overlay's child window, so use surface coordinates.
+            let region = if notice_actions.is_visible() {
+                gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(left, top, width, height))
+            } else {
+                gtk::cairo::Region::create()
+            };
+            popup.input_shape_combine_region(Some(&region));
+            Some(gdk::Rectangle::new(left, top, width, height))
         }),
     );
     window
@@ -850,9 +883,11 @@ fn main() -> Result<()> {
             window,
             backdrop,
             body,
+            _popup: popup,
             notice,
             hint,
             toast,
+            notice_actions,
             generation: Cell::new(0),
             epoch: Cell::default(),
             automatic: Cell::new(opts.replay_enabled),
@@ -918,6 +953,7 @@ fn only_saved_captures_offer_a_default_action() {
         .any(|pair| pair[0] == "-A" && pair[1] == "default=Show in folder"));
     for text in [
         SAVING,
+        SAVING_RECORDING,
         "Screenshot copied",
         "Could not save video",
         "Saved example.png",

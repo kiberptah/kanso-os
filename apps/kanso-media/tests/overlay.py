@@ -477,11 +477,22 @@ else:
         trashed = Path(os.environ["XDG_DATA_HOME"]) / "Trash/files" / path.name
         wait_for(lambda: not path.exists() and trashed.exists(), f"Trash {path.name}")
         wait_for(lambda: not preview_pixel(144, channel), "empty gallery after Trash")
+        time.sleep(0.3)
+        click(library["width"] / 2 + 72, -42)  # Undo on the backdrop below the panel
+        wait_for(lambda: path.exists() and not trashed.exists(), f"Undo {path.name}")
+        wait_for(lambda: preview_pixel(144, channel), "restored thumbnail")
+        assert geometry() == library
+        click(library["width"] / 2, library["height"] - 144, "BTN_RIGHT")
+        time.sleep(0.15)
+        shortcut("DOWN")
+        shortcut("ENTER")
+        wait_for(lambda: not path.exists() and trashed.exists(), f"Trash again {path.name}")
+        wait_for(lambda: not preview_pixel(144, channel), "empty after second Trash")
         shortcut("ESC")
         wait_for(lambda: geometry() == panel, "home from empty gallery")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "close after Trash")
-    print("PASS  Trash from video preview and screenshot grid")
+    print("PASS  Trash and Undo from video preview and screenshot grid")
     (gate / "wl-copy").unlink()
     print("PASS  Native video clipboard after closing Media")
 
@@ -568,7 +579,7 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     wait_for(lambda: not cli("status")["saving"], "finish second replay")
     time.sleep(0.3)
     assert popup_pixels(panel) not in (before_save, progress), "missing replay result"
-    mux.unlink()
+    mux.rename(gate / "held-ffmpeg")
     print("PASS  Immediate Save replay feedback followed by result")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss after publishing")
@@ -653,8 +664,26 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     wait_for(lambda: cli("status")["recording"], "Record from home")
     wait_for(lambda: cli("status")["recording"][0] >= 1, "recording advances under panel")
     assert geometry() == home and not geometry("kanso-media-recording")
+    # Hold the recording beyond the normal five-second popup timeout.
+    (gate / "muxing").unlink()
+    (gate / "publish").unlink()
+    (gate / "held-ffmpeg").rename(mux)
+    idle_pixels = popup_pixels(home)
     capture_click(100, 115)
+    wait_for(lambda: popup_pixels(home) != idle_pixels, "immediate Stop feedback")
+    wait_for((gate / "muxing").exists, "blocked recording export")
+    time.sleep(0.3)
+    progress = popup_pixels(home)
+    assert progress != idle_pixels and cli("status")["recording"] is None
+    time.sleep(5)
+    assert popup_pixels(home) == progress, "saving notice expired before export finished"
+    assert set(directory.glob("*.mp4")) == before
+    (gate / "publish").touch()
     visible_clip, = wait_for(lambda: set(directory.glob("*.mp4")) - before, "Stop from home")
+    mux.unlink()
+    time.sleep(0.3)
+    assert popup_pixels(home) not in (progress, idle_pixels), "missing recording result"
+    print("PASS  Stop feedback survives long exports and is replaced by the result")
     assert geometry() == home
     check_clip_pixels = subprocess.check_output([
         "ffmpeg", "-v", "error", "-i", visible_clip, "-vf", "crop=16:16",

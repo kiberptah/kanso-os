@@ -7,6 +7,7 @@ pub mod library;
 pub mod metrics;
 pub mod shortcuts;
 pub mod sources;
+pub mod trash;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

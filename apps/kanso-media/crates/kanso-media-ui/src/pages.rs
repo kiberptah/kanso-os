@@ -220,6 +220,10 @@ impl Media {
         }
         self.deferred.take();
         shortcuts::cancel();
+        // Rebuilding the home controls from Stop to Record is not navigation.
+        if !self.main_page.get() || !title.is_empty() {
+            self.dismiss_notice();
+        }
         self.main_page.set(title.is_empty());
         let frame = self.body.parent().unwrap();
         for class in ["kanso-extruded", "floating", "media-panel"] {
