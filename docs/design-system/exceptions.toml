@@ -235,5 +235,5 @@ allow = [
 ]
 
 [kanso-archives]
-reason = "Scope Thunar’s existing breadcrumb theme to the archive path scroller so both file browsers share the same track and current-folder styling."
-allow = ["browser.rs control thunar"]
+reason = "Archives uses Thunar’s location bar and a flat search icon for consistent file navigation. The information popover combines archive metadata with an explained integrity check."
+allow = ["browser.rs control thunar", "browser.rs control Popover.popover"]

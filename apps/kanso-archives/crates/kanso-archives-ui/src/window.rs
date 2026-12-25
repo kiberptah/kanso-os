@@ -106,6 +106,20 @@ impl Window {
             glib::Propagation::Proceed
         });
         let weak = Rc::downgrade(&app);
+        app.win.connect_button_press_event(move |_, event| {
+            // Clicks on unused window space bypass the list's button handler.
+            if event.button() == 1
+                && gtk::current_event()
+                    .and_then(|mut e| gtk::event_widget(&mut e))
+                    .is_some_and(|w| w.is::<gtk::Window>())
+            {
+                if let Some(toggle) = weak.upgrade().and_then(|a| a.search.upgrade()) {
+                    toggle.set_active(false);
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&app);
         app.win.connect_key_press_event(move |w, e| {
             if e.keyval() == gdk::keys::constants::Escape {
                 if let Some(app) = weak.upgrade().filter(|app| app.busy.get()) {

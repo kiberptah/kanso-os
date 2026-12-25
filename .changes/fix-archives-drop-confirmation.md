@@ -1,0 +1,1 @@
+Ask before adding dropped items, update the open archive after confirmation, and keep its previous version in Trash. Keep search aligned with the path bar, move Open beside navigation, and put properties and the integrity check under Info.

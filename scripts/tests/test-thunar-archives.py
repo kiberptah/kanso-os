@@ -225,6 +225,24 @@ def check_drag(ui, desktop, window, folder):
     cell = wait("archive item", lambda: find(browser, "example.txt", atspi.Role.TABLE_CELL))
     area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
     _, origin = ui["view_origin"](browser)
+    search = wait("search toggle", lambda: find(browser, "Search archive", atspi.Role.TOGGLE_BUTTON))
+    search_area = atspi.Component.get_extents(search, atspi.CoordType.WINDOW)
+    move(origin["x"] + search_area.x - 55, origin["y"] + search_area.y + search_area.height / 2)
+    for _ in range(2):
+        wf("stipc/feed_button", combo="BTN_LEFT", mode="full")
+    wait("path double-click", lambda: search.get_state_set().contains(atspi.StateType.CHECKED))
+    time.sleep(.2)
+    assert atspi.Component.get_extents(cell, atspi.CoordType.WINDOW).y == area.y
+    move(origin["x"] + 230, origin["y"] + 270)
+    wf("stipc/feed_button", combo="BTN_LEFT", mode="full")
+    wait("dismiss search", lambda: not search.get_state_set().contains(atspi.StateType.CHECKED))
+    print("PASS path double-click and click-away search dismissal")
+    info = wait("info icon", lambda: find(browser, "Archive information", atspi.Role.BUTTON))
+    assert atspi.Action.do_action(info, 0)
+    test = wait("integrity action", lambda: find(browser, "Test integrity", atspi.Role.BUTTON))
+    assert atspi.Action.do_action(test, 0)
+    wait("integrity result", lambda: find(browser, "✓  Integrity test passed.", atspi.Role.LABEL))
+    print("PASS archive information and integrity test")
     for y, label in [(area.y + area.height / 2, "Item properties"), (270, "Add items…")]:
         move(origin["x"] + area.x + area.width / 2, origin["y"] + y)
         wf("stipc/feed_button", combo="BTN_RIGHT", mode="full")
@@ -236,14 +254,24 @@ def check_drag(ui, desktop, window, folder):
     drag(browser, "example.txt", ui["empty_view_point"](window))
     wait("drag out", (folder / "example.txt").is_file)
     assert (folder / "example.txt").read_bytes() == b"hello"
-    ui["focus_thunar"](window)
-    drag(window, "extra.txt", (230, 410))
-    revised = Path.home() / "sample 2.zip"
-    wait("revised archive", revised.is_file)
-    with zipfile.ZipFile(revised) as z:
+    original = archive.read_bytes()
+    for confirm in (False, True):
+        ui["focus_thunar"](window)
+        drag(window, "extra.txt", (230, 410))
+        add = wait("confirm drop", lambda: find(desktop, "Add to Archive", atspi.Role.BUTTON))
+        assert archive.read_bytes() == original
+        if not confirm:
+            ui["press"]("KEY_ENTER")
+            wait("cancel by default", lambda: not find(desktop, "Add to Archive", atspi.Role.BUTTON))
+            assert archive.read_bytes() == original
+        else:
+            assert atspi.Action.do_action(add, 0)
+    wait("saved in place", lambda: find(browser, "✓  Changes saved.", atspi.Role.LABEL))
+    assert not (Path.home() / "sample 2.zip").exists()
+    with zipfile.ZipFile(archive) as z:
         assert z.read("extra.txt") == b"another file"
-    print("PASS drag from the archive into Thunar and back into a revised copy")
-    wait("revision", lambda: browser.get_name() == "sample 2.zip")
+    assert any(f.read_bytes() == original for f in (Path(os.environ["XDG_DATA_HOME"]) / "Trash/files").glob("sample*.zip"))
+    print("PASS drag out, cancel drop, confirmed in-place update and Trash recovery")
     place(browser, 10)
 
     def select(win, name):
@@ -277,7 +305,7 @@ def check_drag(ui, desktop, window, folder):
     ui["press"]("KEY_LEFTCTRL", "KEY_V")
     wait("confirm paste", lambda: find(desktop, "Save as New", atspi.Role.BUTTON))
     ui["press"]("KEY_ENTER")
-    pasted = Path.home() / "sample 3.zip"
+    pasted = Path.home() / "sample 2.zip"
     wait("clipboard into archive", pasted.exists)
     with zipfile.ZipFile(pasted) as z:
         assert z.read(incoming.name) == b"pasted"

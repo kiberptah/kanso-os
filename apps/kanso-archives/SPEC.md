@@ -28,7 +28,8 @@ and selection through the installed kanso-archives.tap adapter.
   Open at the saved browser size with only the archive name in the title.
   Defer mapping during fast inspection. Show progress for slow reads.
   Backspace goes up. The search toggle or Ctrl+F from the list replaces
-  the path with search. Match names including implicit folders, or paths
+  the path with search without shifting the list. Double-click the path to
+  search and click blank space to dismiss it. Match names including implicit folders, or paths
   for queries containing a slash. Escape cancels a job, exits search or
   closes the window. Use the arrows for folder history.
   Use Thunar-style breadcrumbs with the archive filename at the root,
@@ -39,17 +40,18 @@ and selection through the installed kanso-archives.tap adapter.
   a time. Selections are local to the visible page. Window and column sizes
   are saved in the user configuration directory. Item properties show the
   selected path and available metadata.
-- Drop files or folders into the browser to add them in the current folder of a
-  numbered revision. Drag selected members out to copy them. The private
+- Dropping files or folders asks before adding them to the current folder.
+  Cancel is the default. Add to Archive verifies a replacement, moves the
+  previous file to Trash and reopens the same path with a saved status. Drag selected members out to copy them. The private
   export lasts until the app closes. Ctrl+C and Ctrl+V use GTK file URIs
   to copy to or from Thunar. Right-click items for Copy, Item properties,
   Rename and Remove. Right-click empty space for Paste, New folder and
   Add items. Support the keyboard menu key. Combine files and folders by
   dropping or picking them in the same Add items dialog. Edits offer
   Save as New or Replace for a single ZIP, 7z or TAR archive. Verify the new archive before moving the original to Trash.
-  The bottom row holds Open, archive actions and extraction. Show archive
-  properties in a submenu and mark a successful integrity test with a
-  checkmark in the status area.
+  The Open icon precedes Back and Forward. The bottom row pairs archive
+  totals with Info and extraction. Info shows properties and explains the
+  integrity test. Mark success with a checkmark in the status area.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
 - The additional Thunar menu provider offers Compress to ZIP, Extract

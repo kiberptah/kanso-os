@@ -32,6 +32,12 @@ pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
     open_at(app, path, pw, PathBuf::new())
 }
 fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf) {
+    inspect(app, path, pw, folder, false);
+}
+fn open_saved(app: &App, path: PathBuf, pw: String, folder: PathBuf) {
+    inspect(app, Some(path), pw, folder, true);
+}
+fn inspect(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf, saved: bool) {
     let title = path
         .as_ref()
         .and_then(|p| p.file_name())
@@ -81,7 +87,12 @@ fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf) {
                 let (items, packed) = engine::inspect(&path, &pw, j)?;
                 Ok((path, pw, items, packed))
             },
-            move |a, (path, pw, items, packed)| browse(a, path, pw, items, packed, folder),
+            move |a, (path, pw, items, packed)| {
+                browse(a, path, pw, items, packed, folder);
+                if saved {
+                    a.message("✓  Changes saved.");
+                }
+            },
         );
     } else {
         app.page.add(&ui::supporting(
@@ -405,16 +416,65 @@ fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table
     table.refresh();
     table
 }
-fn revision(app: &App, path: PathBuf, pw: String, change: Change) {
-    app.run(
-        "Creating revised copy…",
-        move |j| {
-            let result = engine::change(&path, &change, &pw, None, j)?;
-            Ok((result, pw, change.folder))
-        },
-        |a, (result, pw, folder)| open_at(a, Some(result), pw, folder),
+fn confirm_drop(app: &App, opener: &gtk::Button, path: PathBuf, pw: String, change: Change) {
+    let Ok(original) = engine::Replacement::capture(&path) else {
+        app.message("Archive unavailable. Reopen it and try again.");
+        return;
+    };
+    let card = ui::dialog::card(true);
+    let count = change.add.len();
+    let title = if count == 1 {
+        "Add this item to the archive?".into()
+    } else {
+        format!("Add {count} items to the archive?")
+    };
+    card.add(&ui::label(&title, "kanso-heading"));
+    let target = path.file_name().unwrap().to_string_lossy();
+    let destination = Path::new(target.as_ref()).join(&change.folder);
+    let name = short(&destination.display().to_string());
+    name.set_width_chars(44);
+    name.set_tooltip_text(Some(&destination.display().to_string()));
+    card.add(&name);
+    card.add(&ui::body("This updates the archive in place."));
+    card.add(&ui::supporting(
+        "The previous version goes to Trash after verification.",
+    ));
+    let limit = forms::limit_entry();
+    forms::advanced(&card).add(&ui::setting("Decode limit (GiB)", &limit));
+    let line = ui::row();
+    let cancel = ui::button("Cancel", Action::Secondary);
+    let a = app.clone();
+    let add = action("Add to Archive", Action::Primary, move || {
+        let Some(max) = forms::quantity(&limit, 1 << 30) else {
+            a.message("Enter a positive whole number of GiB.");
+            return;
+        };
+        let (path, change, pw, original) =
+            (path.clone(), change.clone(), pw.clone(), original.clone());
+        a.run(
+            "Updating archive…",
+            move |job| {
+                job.limit = max;
+                let saved = engine::change(&path, &change, &pw, Some(original), job)?;
+                Ok((saved, pw, change.folder))
+            },
+            |a, (path, pw, folder)| open_saved(a, path, pw, folder),
+        );
+    });
+    line.add(&cancel);
+    line.pack_end(&add, false, false, 0);
+    card.add(&line);
+    ui::dialog::present(
+        opener,
+        "Add to Archive",
+        &card,
+        &cancel,
+        &add,
+        true,
+        cancel.upcast_ref(),
     );
 }
+
 fn context_menus(view: &gtk::TreeView, items: &gtk::Menu, background: &gtk::Menu) {
     for menu in [items, background] {
         menu.set_attach_widget(Some(view));
@@ -611,7 +671,7 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
                 let saved = engine::change(&p, &change, &pw, consent, job)?;
                 Ok((saved, pw, change.folder))
             },
-            |a, (p, pw, folder)| open_at(a, Some(p), pw, folder),
+            |a, (p, pw, folder)| open_saved(a, p, pw, folder),
         );
     };
     let copy = save.clone();
@@ -642,15 +702,20 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         size(total),
         size(packed)
     );
-    app.info.set_text(&summary);
+
     let toolbar = ui::row();
     let a = app.clone();
-    let opener = action("Open…", Action::Secondary, move || choose(&a));
-    toolbar.add(&opener);
+    let opener = ui::icon_button("document-open-symbolic", "Open archive");
+    opener.connect_clicked(move |_| choose(&a));
+    let drop_opener = opener.clone();
+    let nav = ui::styled(ui::row(), "thunar");
+    nav.add(&opener);
     let search = ui::entry();
     search.set_placeholder_text(Some("Search archive"));
     search.set_hexpand(true);
-    search.set_no_show_all(true);
+    search.set_width_chars(6);
+    search.set_valign(gtk::Align::Center);
+    search.style_context().remove_class("ku-entry");
     let t = table(
         items,
         search,
@@ -660,12 +725,47 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         t.navigate(folder)
     }
     let pass = forms::password(&pw);
-    let menu = ui::context_menu();
+    let info = ui::icon_button("dialog-information-symbolic", "Archive information");
+    toolbar.add(&info);
+    let stats = short(&summary);
+    stats.set_tooltip_text(Some(&summary));
+    toolbar.pack_start(&stats, true, true, 0);
+    let popover = gtk::Popover::new(Some(&info));
+    let details = ui::column(ui::GAP);
+    details.set_border_width(ui::SECTION as u32);
+    details.add(&ui::label("Archive information", "kanso-heading"));
+    let location = short(&path.display().to_string());
+    location.set_width_chars(36);
+    location.set_tooltip_text(Some(&path.display().to_string()));
+    details.add(&location);
+    for (label, value) in [
+        ("Files", files.to_string()),
+        ("Folders", folders.to_string()),
+        ("Encrypted entries", encrypted.to_string()),
+        ("Size on disk", size(packed)),
+        ("Unpacked size", size(total)),
+    ] {
+        details.add(&ui::setting(label, &ui::body(&value)));
+    }
+    let explanation = ui::supporting("Check for damaged data without extracting files.");
+    explanation.set_line_wrap(true);
+    explanation.set_max_width_chars(36);
+    details.add(&explanation);
+    let test = ui::button("Test integrity", Action::Secondary);
+    details.add(&test);
+    popover.add(&details);
+    details.show_all();
+    let show = popover.clone();
+    info.connect_clicked(move |_| show.popup());
+    let popover = popover.downgrade();
     let items_menu = ui::context_menu();
     let background = ui::context_menu();
     let (a, p, key) = (app.clone(), path.clone(), pass.clone());
     let test_opener = opener.clone();
-    ui::append_command(&menu, "Test integrity", move || {
+    test.connect_clicked(move |_| {
+        if let Some(p) = popover.upgrade() {
+            p.popdown();
+        }
         let (p, pw) = (p.clone(), key.text().to_string());
         let run = {
             let a = a.clone();
@@ -709,27 +809,6 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             cancel.upcast_ref(),
         );
     });
-    let properties = gtk::MenuItem::with_label("Properties");
-    let details = ui::context_menu();
-    for text in [
-        path.display().to_string(),
-        format!("Files  {files}"),
-        format!("Folders  {folders}"),
-        format!("Encrypted entries  {encrypted}"),
-        format!("Size on disk  {}", size(packed)),
-        format!("Unpacked size  {}", size(total)),
-    ] {
-        let line = gtk::MenuItem::new();
-        let label = short(&text);
-        label.set_width_chars(32);
-        label.set_tooltip_text(Some(&text));
-        line.add(&label);
-        details.append(&line);
-    }
-    properties.set_submenu(Some(&details));
-    menu.append(&properties);
-    properties.show_all();
-    details.show_all();
     let (owner, weak, p, key) = (
         Rc::downgrade(app),
         Rc::downgrade(&t),
@@ -803,7 +882,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             done.upcast_ref(),
         );
     });
-    let (owner, weak, p, key, nav) = (
+    let (owner, weak, p, key, paste_opener) = (
         Rc::downgrade(app),
         Rc::downgrade(&t),
         path.clone(),
@@ -811,7 +890,9 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         opener.downgrade(),
     );
     let paste = move || {
-        let (Some(a), Some(t), Some(nav)) = (owner.upgrade(), weak.upgrade(), nav.upgrade()) else {
+        let (Some(a), Some(t), Some(paste_opener)) =
+            (owner.upgrade(), weak.upgrade(), paste_opener.upgrade())
+        else {
             return;
         };
         if !engine::editable(&p) {
@@ -820,7 +901,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         }
         let (folder, p, pw) = (t.dir.borrow().clone(), p.clone(), key.text().to_string());
         gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).request_uris(move |_, uris| {
-            if nav.toplevel().is_none() || a.busy.get() {
+            if paste_opener.toplevel().is_none() || a.busy.get() {
                 return;
             }
             let add: Option<Vec<_>> = uris
@@ -830,7 +911,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             if let Some(add) = add.filter(|v| !v.is_empty()) {
                 save_changes(
                     &a,
-                    &nav,
+                    &paste_opener,
                     p,
                     pw,
                     Change {
@@ -921,11 +1002,6 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             );
         });
     }
-    toolbar.add(&ui::icon_menu_button(
-        "open-menu-symbolic",
-        "Archive actions",
-        &menu,
-    ));
     let (a, p, key, table) = (app.clone(), path.clone(), pass.clone(), t.clone());
     let extract = action("Extract All…", Action::Primary, move || {
         forms::extract_from_browser(&a, p.clone(), table.selected(), key.text().into())
@@ -943,7 +1019,6 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     extract.set_width_request(176);
     toolbar.pack_end(&extract, false, false, 0);
     context_menus(&t.view, &items_menu, &background);
-    let nav = ui::row();
     for (icon, label, back) in [
         ("go-previous-symbolic", "Back", true),
         ("go-next-symbolic", "Forward", false),
@@ -996,7 +1071,12 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     });
     let path_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     path_bar.set_hexpand(true);
-    nav.add(&path_bar);
+    let location = ui::styled(gtk::Stack::new(), "location-bar");
+    location.set_hexpand(true);
+    location.set_homogeneous(true);
+    location.add_named(&path_bar, "path");
+    location.add_named(&t.search, "search");
+    nav.add(&location);
     for (icon, title, step) in [
         ("pan-start-symbolic", "Earlier folders", -1.),
         ("pan-end-symbolic", "Later folders", 1.),
@@ -1018,24 +1098,53 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         }
         path_bar.add(&arrow);
     }
-    nav.add(&t.search);
-    let toggle =
-        ui::Toggle::icon_only("system-search-symbolic", "Search archive (Ctrl+F)", false).compact();
-    app.search.set(Some(toggle.button()));
+    let toggle = ui::styled(gtk::ToggleButton::new(), "ku-button ku-quiet ku-icon");
+    toggle.set_image(Some(&ui::icon("system-search-symbolic")));
+    toggle.set_always_show_image(true);
+    toggle.set_tooltip_text(Some("Search archive (Ctrl+F)"));
+    if let Some(accessible) = toggle.accessible() {
+        accessible.set_name("Search archive");
+    }
+    nav.add(&toggle);
+    app.search.set(Some(&toggle));
     let weak = Rc::downgrade(&t);
-    toggle.connect_toggled(move |active| {
+    toggle.connect_toggled(move |button| {
         if let Some(t) = weak.upgrade() {
-            path_bar.set_visible(!active);
-            t.search.set_visible(active);
-            if active {
+            if button.is_active() {
+                location.set_visible_child_name("search");
                 t.search.grab_focus();
             } else {
+                location.set_visible_child_name("path");
                 t.search.set_text("");
                 t.view.grab_focus();
             }
         }
     });
-    nav.add(toggle.widget());
+    let trigger = toggle.downgrade();
+    track.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+    track.connect_button_press_event(move |_, e| {
+        if e.button() == 1 && e.event_type() == gdk::EventType::DoubleButtonPress {
+            if let Some(button) = trigger.upgrade() {
+                button.set_active(true);
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    let trigger = toggle.downgrade();
+    let weak_view = Rc::downgrade(&t);
+    t.view.connect_button_press_event(move |view, e| {
+        let (x, y) = e.position();
+        // A populated result must stay in the model long enough to open or copy it.
+        if let Some(button) = trigger.upgrade().filter(|b| b.is_active()) {
+            if let Some(t) = weak_view.upgrade() {
+                if t.search.text().is_empty() || view.path_at_pos(x as i32, y as i32).is_none() {
+                    button.set_active(false);
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
     if encrypted > 0 {
         nav.add(&pass);
     }
@@ -1107,8 +1216,9 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         let weak = Rc::downgrade(&t);
         drop_files(&t.view, move |files| {
             if let Some(t) = weak.upgrade() {
-                revision(
+                confirm_drop(
                     &a,
+                    &drop_opener,
                     path.clone(),
                     pass.text().into(),
                     Change {
@@ -1123,6 +1233,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         app.message("Read-only archive.");
     }
     app.show();
+    app.info.hide();
     t.view.grab_focus();
 }
 
@@ -1268,7 +1379,7 @@ mod tests {
         for choice in ["Cancel", "Save as New", "Replace"] {
             let opener = widgets::<gtk::Button>(app.page.upcast_ref())
                 .into_iter()
-                .find(|b| b.label().as_deref() == Some("Open…"))
+                .find(|b| b.tooltip_text().as_deref() == Some("Open archive"))
                 .unwrap();
             save_changes(
                 &app,
@@ -1331,14 +1442,14 @@ mod tests {
             .find(|e| e.placeholder_text().as_deref() == Some("Search archive"))
             .unwrap();
         let toggle = app.search.upgrade().unwrap();
-        assert!(!gtk::prelude::WidgetExt::is_visible(&search));
+        assert!(!search.is_child_visible());
         toggle.set_active(true);
-        assert!(gtk::prelude::WidgetExt::is_visible(&search));
+        assert!(search.is_child_visible());
         search.set_text("absent");
         assert_eq!(tree.model().unwrap().iter_n_children(None), 0);
         toggle.set_active(false);
         assert!(search.text().is_empty());
-        assert!(!gtk::prelude::WidgetExt::is_visible(&search));
+        assert!(!search.is_child_visible());
         toggle.set_active(true);
         search.set_text("東京");
         assert_eq!(tree.model().unwrap().iter_n_children(None), 1);
