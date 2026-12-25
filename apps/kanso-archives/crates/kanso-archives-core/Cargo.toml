@@ -1,0 +1,14 @@
+[package]
+name = "kanso-archives-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+kanso-files = { path = "../../../kanso-files" }
+tempfile = "3"
+walkdir = "2"
+libc = "0.2"
+sevenz-rust2 = { version = "0.30", features = ["aes256"] }
+zip = { version = "9.10.1", default-features = false }

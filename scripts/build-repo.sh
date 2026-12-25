@@ -281,6 +281,8 @@ build_one_pkgdir() {
         bash "${REPO_ROOT}/scripts/stage-session-app.sh" kanso-switcher "${stage_dir}/kanso-switcher-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-prompter" ]]; then
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-prompter "${stage_dir}/kanso-prompter-src.tar.gz"
+    elif [[ "${pkgname}" == "kanso-archives" ]]; then
+        bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-archives "${stage_dir}/kanso-archives-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-appimage" ]]; then
         bash "${REPO_ROOT}/scripts/stage-ui-app.sh" kanso-appimage "${stage_dir}/kanso-appimage-src.tar.gz"
     elif [[ "${pkgname}" == "kanso-flatpak" ]]; then
@@ -380,7 +382,7 @@ main() {
         pixdecor
         sfwbar
         thunar
-        xarchiver
+        kanso-archives
         kanso-prompter
         kanso-screenshot-freeze
         kanso-appimage

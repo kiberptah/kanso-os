@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+action=${1:?Missing Thunar action}
+shift
+case "$action" in
+    create) exec kanso-archives --compress "$@" ;;
+    extract-here|extract-to) exec kanso-archives "--$action" "$@" ;;
+    *) echo "Unsupported archive action: $action" >&2; exit 2 ;;
+esac

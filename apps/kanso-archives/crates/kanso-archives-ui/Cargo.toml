@@ -1,0 +1,15 @@
+[package]
+name = "kanso-archives-ui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "kanso-archives"
+path = "src/main.rs"
+
+[dependencies]
+kanso-ui = { path = "../../../kanso-ui" }
+kanso-archives-core = { path = "../kanso-archives-core" }
+gtk = "0.18"
+anyhow = "1"

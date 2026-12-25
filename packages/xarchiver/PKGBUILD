@@ -1,3 +1,4 @@
+# kanso:optional
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 # Based on Arch Linux official xarchiver PKGBUILD (0.5.4.27-1) with Kanso OS patches:
 #   - kanso-portal-and-defaults.patch:

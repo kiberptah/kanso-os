@@ -114,7 +114,7 @@ This plan describes the platform and compositor constraints they work within.
 | :--- | :--- | :--- |
 | `thunar` (patched) | Custom Repo | Primary file manager (`packages/thunar/` with Kanso UI/tab/preview/terminal patches; pinned as `inode/directory=thunar.desktop` in `/etc/xdg/mimeapps.list`). |
 | `thunar-volman` | Official | Automatic handling of removable drives and media. |
-| `thunar-archive-plugin` + `xarchiver` | Official | Right-click archive extraction/creation without pulling in GNOME File Roller. |
+| `thunar-archive-plugin` + `kanso-archives` | Official + Kanso | Native archive browser, creation, integrity checks and extraction via Thunar. |
 | `gvfs`, `gvfs-mtp` & `gvfs-smb` | Official | Required for functional Trash, USB mounting, SMB/Windows network shares, and phone MTP access. |
 | `tumbler` & `ffmpegthumbnailer` | Official | Image and video thumbnail generation in Thunar. |
 
@@ -183,7 +183,7 @@ This plan describes the platform and compositor constraints they work within.
 | `webkitgtk-6.0` & `webkit2gtk-4.1` | Official | System WebKitGTK runtimes (GTK 4 + GTK 3) so standalone binaries and AppImages with embedded WebViews (e.g., Telegram Desktop Mini Apps, Tauri apps) work out of the box with zero GNOME/KDE bleed. |
 | `qt5-wayland`, `libayatana-appindicator` | Official | Native Qt 5 Wayland clients and Ayatana tray icons. Qt 6 already ships its client plugin in `qt6-base`. |
 | `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad`, `gst-libav` | Official | Media playback in WebKitGTK and other GStreamer applications. |
-| `7zip`, `zip`, `unzip`, `unrar`, `gvfs-afc`, `gvfs-gphoto2` | Official | Archive tools for Xarchiver and scripts, plus iOS device and camera access in Thunar. |
+| `7zip`, `zip`, `unzip`, `unrar`, `gvfs-afc`, `gvfs-gphoto2` | Official | Archive tools for Kanso Archives and scripts, plus iOS device and camera access in Thunar. |
 
 ### Desktop compatibility follow-ups
 

@@ -1,0 +1,653 @@
+//! Archive operations shared by the desktop and display-free CLI.
+mod native;
+mod rar;
+use anyhow::{bail, ensure, Context, Result};
+use sevenz_rust2::{
+    encoder_options::{AesEncoderOptions, Lzma2Options},
+    ArchiveEntry, ArchiveReader, ArchiveWriter, Password,
+};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Read, Write},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub const FORMATS: &[&str] = &[
+    "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "gz", "xz", "zst", "bz2",
+];
+const MAX_ENTRIES: usize = 200_000;
+const MAX_BYTES: u64 = 64 << 30;
+const MAX_NAMES: usize = 32 << 20;
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub path: PathBuf,
+    pub dir: bool,
+    pub blocked: bool,
+    pub size: Option<u64>,
+    pub packed: Option<u64>,
+    pub modified: i64,
+    pub encrypted: bool,
+    pub executable: bool,
+}
+#[derive(Clone)]
+pub struct Options {
+    pub replace: Option<Replacement>,
+    pub password: String,
+    pub level: u32,
+    pub selected: Vec<PathBuf>,
+    pub flatten: bool,
+    pub separate: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            replace: None,
+            password: String::new(),
+            level: 5,
+            selected: vec![],
+            flatten: false,
+            separate: true,
+        }
+    }
+}
+type Progress = Box<dyn Fn(&str, u64, u64) + Send>;
+pub struct Job {
+    pub cancel: Arc<AtomicBool>,
+    pub progress: Progress,
+    done: u64,
+    total: u64,
+}
+impl Default for Job {
+    fn default() -> Self {
+        Self {
+            cancel: Default::default(),
+            progress: Box::new(|_, _, _| {}),
+            done: 0,
+            total: 0,
+        }
+    }
+}
+impl Job {
+    fn check(&self) -> Result<()> {
+        ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
+        Ok(())
+    }
+    fn tick(&mut self, name: &str, n: u64) -> Result<()> {
+        self.check()?;
+        self.done += n;
+        ensure!(
+            self.done <= MAX_BYTES,
+            "Archive exceeds the 64 GiB output limit"
+        );
+        (self.progress)(name, self.done, self.total);
+        Ok(())
+    }
+}
+fn extension(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_lowercase();
+    FORMATS
+        .iter()
+        .copied()
+        .find(|f| name.ends_with(&format!(".{f}")))
+}
+pub fn stem(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let base = extension(path)
+        .map(|f| &name[..name.len() - f.len() - 1])
+        .unwrap_or_else(|| path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
+    if matches!(base, "" | "." | "..") {
+        "Archive".into()
+    } else {
+        base.into()
+    }
+}
+
+fn relative(path: &Path) -> Result<PathBuf> {
+    let s = path
+        .to_str()
+        .context("Only UTF-8 filenames are supported")?;
+    ensure!(
+        s.len() < 4096
+            && !s.contains(['\\', '\0'])
+            && !s.as_bytes().get(1).is_some_and(|c| *c == b':'),
+        "Unsafe path {s:?}"
+    );
+    let mut clean = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => bail!("Unsafe path {s:?}"),
+        }
+    }
+    ensure!(clean.components().count() <= 128, "Excessive folder depth");
+    Ok(clean)
+}
+fn input_file(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(|| format!("Cannot open {}", path.display()))?;
+    ensure!(file.metadata()?.is_file(), "Expected an ordinary file");
+    Ok(file)
+}
+fn visit(
+    path: &Path,
+    pw: &str,
+    list: bool,
+    mut action: impl FnMut(Item, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    let file = input_file(path)?;
+    let mut signature = [0; 6];
+    file.read_at(&mut signature, 0)?;
+    let mut count = 0;
+    let mut names = 0;
+    let mut declared = 0u64;
+    let mut consume = |mut item: Item, data: &mut dyn Read| -> Result<()> {
+        count += 1;
+        names += item.path.as_os_str().len();
+        ensure!(
+            count <= MAX_ENTRIES && names <= MAX_NAMES,
+            "Archive contains too many entries or long names"
+        );
+        declared = declared.saturating_add(item.size.unwrap_or(0));
+        ensure!(
+            declared <= MAX_BYTES,
+            "Archive exceeds the 64 GiB output limit"
+        );
+        item.path = relative(&item.path)?;
+        if item.path.as_os_str().is_empty() {
+            ensure!(item.dir, "Missing filename");
+            return Ok(());
+        }
+        action(item, data)
+    };
+    if signature != *b"7z\xbc\xaf'\x1c" {
+        return native::visit(file, path, pw, consume);
+    }
+    let mut reader = ArchiveReader::new_with_memory_limit(file, Password::from(pw), 256 * 1024)?;
+    reader.set_thread_count(1);
+    let convert = |e: &ArchiveEntry, encrypted| Item {
+        path: e.name.as_str().into(),
+        dir: e.is_directory,
+        blocked: e.is_anti_item || e.windows_attributes & 0x400 != 0,
+        modified: if e.has_last_modified_date {
+            SystemTime::from(e.last_modified_date)
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64
+        } else {
+            0
+        },
+        size: Some(e.size),
+        packed: (e.compressed_size > 0).then_some(e.compressed_size),
+        encrypted,
+        executable: e.windows_attributes & (0o100 << 16) != 0,
+    };
+    if list {
+        for (i, e) in reader.archive().files.iter().enumerate() {
+            consume(
+                convert(e, reader.archive().is_file_encrypted(i)),
+                &mut io::empty(),
+            )?;
+        }
+    } else {
+        reader.for_each_entries(|e, r| {
+            consume(convert(e, false), r)
+                .map_err(|e| sevenz_rust2::Error::Other(format!("{e:#}").into()))?;
+            Ok(true)
+        })?;
+    }
+    Ok(())
+}
+
+pub fn contents(path: &Path, pw: &str, job: &Job) -> Result<Vec<Item>> {
+    let mut items = vec![];
+    visit(path, pw, true, |item, _| {
+        job.check()?;
+        items.push(item);
+        Ok(())
+    })?;
+    // libarchive exposes decompressed sizes. Consult the ZIP directory for
+    // per-file packed sizes, matching by name because header order may differ.
+    if extension(path) == Some("zip") {
+        let mut archive =
+            zip::ZipArchive::new(input_file(path)?).context("Invalid ZIP directory")?;
+        let mut sizes = std::collections::HashMap::new();
+        for index in 0..archive.len() {
+            job.check()?;
+            let entry = archive.by_index_raw(index)?;
+            sizes.insert(entry.name()?.into_owned(), entry.compressed_size());
+        }
+        for item in &mut items {
+            item.packed = sizes.get(item.path.to_str().unwrap()).copied();
+        }
+    }
+    Ok(items)
+}
+fn selected(path: &Path, options: &Options) -> bool {
+    options.selected.is_empty() || options.selected.iter().any(|s| path.starts_with(s))
+}
+// Only write inside a private, empty staging tree. Never create a link or
+// reuse an existing file. Even an unselected solid 7z stream must be drained.
+fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) -> Result<()> {
+    let items = contents(path, &options.password, job)?;
+    job.total = items.iter().map(|i| i.size.unwrap_or(0)).sum();
+    job.done = 0;
+    let mut buf = vec![0; 65536];
+    let consume = |item: Item, r: &mut dyn Read| -> Result<()> {
+        let name = item.path.to_string_lossy();
+        job.tick(&name, 0)?;
+        let output = root.filter(|_| selected(&item.path, options));
+        ensure!(
+            output.is_none() || !item.blocked,
+            "Cannot extract links or special files ({name})"
+        );
+        let mut file = None;
+        if let Some(root) = output {
+            let dest = if options.flatten {
+                root.join(item.path.file_name().context("Missing name")?)
+            } else {
+                root.join(&item.path)
+            };
+            if item.dir {
+                if !options.flatten {
+                    fs::create_dir_all(dest)?;
+                }
+                return Ok(());
+            }
+            fs::create_dir_all(dest.parent().unwrap())?;
+            file = Some(
+                File::create_new(&dest)
+                    .with_context(|| format!("Cannot create {name}. Check for duplicate names"))?,
+            );
+        }
+        let mut written = 0;
+        loop {
+            let n = r
+                .read(&mut buf)
+                .with_context(|| format!("Cannot read {name}"))?;
+            if n == 0 {
+                break;
+            }
+            job.tick(&name, n as u64)?;
+            written += n as u64;
+            if let Some(f) = &mut file {
+                f.write_all(&buf[..n])?;
+            }
+        }
+        ensure!(
+            item.dir || item.blocked || item.size.is_none_or(|n| n == written),
+            "Incomplete file {name}"
+        );
+        if let Some(f) = file {
+            if item.executable {
+                f.set_permissions(Permissions::from_mode(0o700))?;
+            }
+            if item.modified > 0 {
+                if let Some(t) = UNIX_EPOCH.checked_add(Duration::from_secs(item.modified as u64)) {
+                    f.set_modified(t)?;
+                }
+            }
+        }
+        Ok(())
+    };
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rar"))
+        && items.iter().any(|i| i.encrypted)
+    {
+        rar::read(path, &options.password, items, consume)
+    } else {
+        visit(path, &options.password, false, consume)
+    }
+}
+pub fn test(path: &Path, password: &str, job: &mut Job) -> Result<()> {
+    unpack(
+        path,
+        None,
+        &Options {
+            password: password.into(),
+            ..Default::default()
+        },
+        job,
+    )
+}
+fn private_dir(parent: &Path) -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(".kanso-archives-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+}
+
+/// Match Kanso Files' counters while keeping compound TAR extensions intact.
+pub fn suggested_path(dest: &Path) -> Result<PathBuf> {
+    let ext = extension(dest).context("Unknown archive format")?;
+    let parent = dest.parent().context("Missing output folder")?;
+    let name = stem(dest);
+    let (base, start) = name
+        .rsplit_once(' ')
+        .filter(|(base, n)| {
+            !base.trim().is_empty()
+                && !n.starts_with('0')
+                && n.len() <= 3
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|(base, n)| n.parse::<u32>().ok().map(|n| (base, n)))
+        .unwrap_or((&name, 1));
+    for number in start + 1..=start + 10000 {
+        let candidate = parent.join(format!("{base} {number}.{ext}"));
+        if !candidate
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        return Ok(candidate);
+    }
+    bail!("No available numbered filename")
+}
+fn children(path: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(path)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
+}
+pub fn extract(path: &Path, dest: &Path, options: &Options, job: &mut Job) -> Result<Vec<PathBuf>> {
+    let stage = private_dir(dest)?;
+    let tree = stage.path().join("contents");
+    fs::create_dir(&tree)?;
+    unpack(path, Some(&tree), options, job)?;
+    let files = children(&tree)?;
+    ensure!(!files.is_empty(), "Nothing to extract");
+    job.check()?;
+    let mut outputs = vec![];
+    if options.separate && (files.len() != 1 || !files[0].is_dir()) {
+        outputs.push(kanso_files::move_to_new_name(
+            &tree,
+            &dest.join(stem(path)),
+        )?);
+    } else {
+        for f in files {
+            let target = dest.join(f.file_name().unwrap());
+            outputs.push(kanso_files::move_to_new_name(&f, &target).with_context(|| {
+                format!(
+                    "Could not publish {}. {} items already extracted",
+                    target.display(),
+                    outputs.len()
+                )
+            })?);
+        }
+    }
+    Ok(outputs)
+}
+
+struct Source {
+    path: PathBuf,
+    name: String,
+    dir: bool,
+    size: u64,
+    mode: u32,
+    modified: i64,
+}
+struct Meter<'a> {
+    file: File,
+    source: &'a Source,
+    job: &'a mut Job,
+    read: u64,
+}
+impl Read for Meter<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.read += n as u64;
+        if self.read > self.source.size
+            || (n == 0 && !buf.is_empty() && self.read != self.source.size)
+        {
+            return Err(io::Error::other("Input size changed"));
+        }
+        self.job
+            .tick(&self.source.name, n as u64)
+            .map_err(io::Error::other)?;
+        Ok(n)
+    }
+}
+impl Source {
+    fn open<'a>(&'a self, job: &'a mut Job) -> Result<Option<Meter<'a>>> {
+        job.tick(&self.name, 0)?;
+        if self.dir {
+            return Ok(None);
+        }
+        Ok(Some(Meter {
+            file: input_file(&self.path)?,
+            source: self,
+            job,
+            read: 0,
+        }))
+    }
+}
+fn collect(paths: &[PathBuf], job: &mut Job) -> Result<Vec<Source>> {
+    let mut sources = vec![];
+    let mut seen = HashSet::new();
+    let mut names = 0;
+    job.done = 0;
+    job.total = 0;
+    for path in paths {
+        let base = path
+            .parent()
+            .context("Select files or folders below the root")?;
+        for entry in walkdir::WalkDir::new(path)
+            .follow_root_links(false)
+            .sort_by_file_name()
+        {
+            job.check()?;
+            let e = entry?;
+            let meta = e.metadata()?;
+            let name = relative(e.path().strip_prefix(base)?)?
+                .into_os_string()
+                .into_string()
+                .unwrap();
+            ensure!(
+                !name.is_empty() && (meta.is_file() || meta.is_dir()),
+                "Unsupported link or special file {name}"
+            );
+            ensure!(seen.insert(name.clone()), "Duplicate name {name}");
+            let size = if meta.is_dir() { 0 } else { meta.len() };
+            names += name.len();
+            job.total = job.total.saturating_add(size);
+            ensure!(
+                sources.len() < MAX_ENTRIES && names <= MAX_NAMES && job.total <= MAX_BYTES,
+                "Selection exceeds archive limits"
+            );
+            sources.push(Source {
+                path: e.into_path(),
+                name,
+                dir: meta.is_dir(),
+                size,
+                modified: meta.mtime(),
+                mode: meta.mode(),
+            });
+        }
+    }
+    ensure!(!sources.is_empty(), "Select at least one file or folder");
+    Ok(sources)
+}
+pub fn estimate(paths: &[PathBuf], job: &mut Job) -> Result<(usize, u64)> {
+    let files = collect(paths, job)?;
+    Ok((files.len(), job.total))
+}
+
+fn write_seven(file: &File, sources: &[Source], options: &Options, job: &mut Job) -> Result<()> {
+    let mut writer = ArchiveWriter::new(file)?;
+    let mut methods = vec![];
+    if !options.password.is_empty() {
+        methods.push(AesEncoderOptions::new(Password::from(options.password.as_str())).into());
+        writer.set_encrypt_header(true);
+    }
+    methods.push(Lzma2Options::from_level(options.level).into());
+    writer.set_content_methods(methods);
+    for s in sources {
+        let entry = ArchiveEntry::from_path(&s.path, s.name.clone());
+        writer.push_archive_entry(entry, s.open(job)?)?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Replacement(PathBuf, u64, u64, i64, i64);
+impl Replacement {
+    pub fn capture(path: &Path) -> Result<Self> {
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.is_file(), "Only ordinary files can be replaced");
+        Ok(Self(
+            path.to_owned(),
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ))
+    }
+}
+pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) -> Result<PathBuf> {
+    let format = extension(dest).context("Choose a supported filename extension")?;
+    ensure!(
+        options.password.is_empty() || matches!(format, "zip" | "7z"),
+        "Encryption requires ZIP or 7z"
+    );
+    ensure!(
+        (1..=9).contains(&options.level),
+        "Invalid compression level"
+    );
+    let sources = collect(paths, job)?;
+    if matches!(format, "gz" | "xz" | "bz2" | "zst") {
+        ensure!(
+            sources.len() == 1 && !sources[0].dir,
+            "This format needs one file"
+        );
+    }
+    let stage = private_dir(dest.parent().context("Missing parent folder")?)?;
+    let path = stage.path().join("archive");
+    let f = File::create_new(&path)?;
+    if format == "7z" {
+        write_seven(&f, &sources, options, job)?;
+    } else {
+        native::write(&f, &sources, format, options, job)?;
+    }
+    f.sync_all()?;
+    job.check()?;
+    if let Some(confirmed) = &options.replace {
+        for source in &sources {
+            job.check()?;
+            let m = source.path.symlink_metadata()?;
+            ensure!(
+                (m.dev(), m.ino()) != (confirmed.1, confirmed.2),
+                "Cannot replace an input file"
+            );
+        }
+        ensure!(
+            *confirmed == Replacement::capture(dest)?,
+            "The existing file changed. Try again."
+        );
+        kanso_files::move_to_trash(dest).map_err(anyhow::Error::msg)?;
+    }
+    let target = if dest.symlink_metadata().is_ok() {
+        suggested_path(dest)?
+    } else {
+        dest.to_owned()
+    };
+    Ok(kanso_files::move_to_new_name(&path, &target)?)
+}
+
+/// Build a revision beside the original. Omissions only affect the new copy.
+pub fn revise(
+    path: &Path,
+    add: &[PathBuf],
+    omit: &[PathBuf],
+    password: &str,
+    job: &mut Job,
+) -> Result<PathBuf> {
+    let format = extension(path).context("Read-only archive type")?;
+    ensure!(
+        matches!(format, "zip" | "7z") || format.starts_with("tar"),
+        "Read-only archive type"
+    );
+    let parent = path.parent().context("Missing parent folder")?;
+    let stage = private_dir(parent)?;
+    let options = Options {
+        password: password.into(),
+        ..Default::default()
+    };
+    unpack(path, Some(stage.path()), &options, job)?;
+    for p in omit {
+        if omit.iter().any(|other| other != p && p.starts_with(other)) {
+            continue;
+        }
+        let member = relative(p)?;
+        ensure!(!member.as_os_str().is_empty(), "Missing member name");
+        let tmp = stage.path().join(member);
+        if tmp.is_dir() {
+            fs::remove_dir_all(tmp)?;
+        } else {
+            fs::remove_file(tmp)?;
+        }
+    }
+    let mut paths = children(stage.path())?;
+    paths.extend_from_slice(add);
+    create(
+        &paths,
+        &parent.join(format!("{} 2.{format}", stem(path))),
+        &options,
+        job,
+    )
+}
+
+/// Keep drag exports private until the file manager has copied the URIs.
+/// Hand out the selected members themselves, without their ancestor folders.
+pub struct Export {
+    _directory: tempfile::TempDir,
+    pub paths: Vec<PathBuf>,
+}
+pub fn export(
+    path: &Path,
+    selected: Vec<PathBuf>,
+    password: String,
+    job: &mut Job,
+) -> Result<Export> {
+    ensure!(!selected.is_empty(), "Select files to drag");
+    let stage = private_dir(&std::env::temp_dir())?;
+    let opts = Options {
+        password,
+        selected,
+        ..Default::default()
+    };
+    unpack(path, Some(stage.path()), &opts, job)?;
+    job.check()?;
+    let mut paths = Vec::new();
+    for member in &opts.selected {
+        let name = relative(member)?;
+        ensure!(!name.as_os_str().is_empty(), "Missing selection");
+        let file = stage.path().join(name);
+        ensure!(file.exists(), "Selected file no longer exists");
+        if !opts
+            .selected
+            .iter()
+            .any(|other| other != member && member.starts_with(other))
+        {
+            paths.push(file)
+        }
+    }
+    Ok(Export {
+        _directory: stage,
+        paths,
+    })
+}
