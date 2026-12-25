@@ -61,10 +61,10 @@ index 3df35188..03403f8f 100644
  		<option name="bokeh_offset" type="double">
  			<_short>Bokeh offset</_short>
 diff --git a/plugins/blur/blur-base.cpp b/plugins/blur/blur-base.cpp
-index 2d81bb02..e07f5d96 100644
+index 2d81bb02..d19a416b 100644
 --- a/plugins/blur/blur-base.cpp
 +++ b/plugins/blur/blur-base.cpp
-@@ -8,6 +8,46 @@
+@@ -8,6 +8,94 @@
  #include <wayfire/output.hpp>
  #include <wayfire/workspace-set.hpp>
  #include <wayfire/util/log.hpp>
@@ -88,6 +88,14 @@ index 2d81bb02..e07f5d96 100644
 +    float aa_width = 0.5f;
 +};
 +
++struct source_sampling_state_t
++{
++    float alpha = 1.0f;
++    double src_w = 0.0;
++    double src_h = 0.0;
++    bool enabled = false;
++};
++
 +struct acrylic_options_t
 +{
 +    wf::option_wrapper_t<double> noise_strength{"blur/noise_strength"};
@@ -99,7 +107,47 @@ index 2d81bb02..e07f5d96 100644
 +    wf::option_wrapper_t<wf::color_t> opaque_bg_color{"blur/opaque_background_color"};
 +    OpenGL::program_t solid_program;
 +    blur_clip_state_t clip;
++    source_sampling_state_t sampling;
 +};
++
++static void compute_source_downscale_uniforms(const source_sampling_state_t& sampling,
++    const wf::geometry_t& src_box, const wf::render_target_t& target_fb,
++    int& tap_mode, float& pixel_uv_x, float& pixel_uv_y,
++    float& uv_min_x, float& uv_min_y, float& uv_max_x, float& uv_max_y)
++{
++    tap_mode   = 0;
++    pixel_uv_x = 0.0f;
++    pixel_uv_y = 0.0f;
++    uv_min_x   = 0.0f;
++    uv_min_y   = 0.0f;
++    uv_max_x   = 1.0f;
++    uv_max_y   = 1.0f;
++
++    if (!sampling.enabled || sampling.src_w <= 0.0 || sampling.src_h <= 0.0 ||
++        src_box.width <= 0.0 || src_box.height <= 0.0)
++    {
++        return;
++    }
++
++    const double scale = std::max(0.01, static_cast<double>(target_fb.scale));
++    const double dst_phys_w = std::max(1.0, src_box.width * scale);
++    const double dst_phys_h = std::max(1.0, src_box.height * scale);
++    const double max_ratio  = std::max(sampling.src_w / dst_phys_w, sampling.src_h / dst_phys_h);
++    if (max_ratio <= 1.15)
++    {
++        return;
++    }
++
++    tap_mode   = (max_ratio <= 4.0) ? 1 : 2;
++    pixel_uv_x = static_cast<float>(1.0 / dst_phys_w);
++    pixel_uv_y = static_cast<float>(1.0 / dst_phys_h);
++    const float half_x = static_cast<float>(0.5 / sampling.src_w);
++    const float half_y = static_cast<float>(0.5 / sampling.src_h);
++    uv_min_x = std::min(half_x, 0.5f);
++    uv_min_y = std::min(half_y, 0.5f);
++    uv_max_x = std::max(1.0f - half_x, 0.5f);
++    uv_max_y = std::max(1.0f - half_y, 0.5f);
++}
 +
 +std::unordered_map<const wf_blur_base*, std::unique_ptr<acrylic_options_t>>&
 +get_acrylic_options_map()
@@ -111,7 +159,7 @@ index 2d81bb02..e07f5d96 100644
  
  static const char *blur_blend_vertex_shader =
      R"(
-@@ -17,6 +57,7 @@ attribute highp vec2 position;
+@@ -17,6 +105,7 @@ attribute highp vec2 position;
  attribute highp vec2 uv_in;
  
  varying highp vec2 uvpos[2];
@@ -119,7 +167,7 @@ index 2d81bb02..e07f5d96 100644
  
  uniform mat4 mvp;
  uniform mat4 background_uv_matrix;
-@@ -26,6 +67,7 @@ void main() {
+@@ -26,6 +115,7 @@ void main() {
      gl_Position = mvp * vec4(position, 0.0, 1.0);
      uvpos[0] = uv_in;
      uvpos[1] = vec4(background_uv_matrix * vec4(uv_in - 0.5, 0.0, 1.0)).xy + 0.5;
@@ -127,7 +175,7 @@ index 2d81bb02..e07f5d96 100644
  })";
  
  static const char *blur_blend_fragment_shader =
-@@ -38,9 +80,23 @@ precision highp float;
+@@ -38,9 +128,92 @@ precision highp float;
  uniform float sat;
  uniform float alpha_threshold;
  uniform float alpha_exponent;
@@ -145,13 +193,82 @@ index 2d81bb02..e07f5d96 100644
 +uniform float blur_clip_aa;
 +uniform vec2 noise_origin;
 +uniform float noise_scale;
++uniform float view_alpha;
++uniform vec2 src_pixel_uv;
++uniform vec2 src_uv_min;
++uniform vec2 src_uv_max;
++uniform int src_tap_mode;
  
  varying highp vec2 uvpos[2];
 +varying highp vec2 local_pos;
++
++vec4 sample_src_clamped(vec2 uv)
++{
++    return get_pixel(clamp(uv, src_uv_min, src_uv_max));
++}
++
++vec4 sample_src_pixel(vec2 uv)
++{
++    if (src_tap_mode == 0)
++    {
++        return get_pixel(uv);
++    }
++
++    vec4 acc;
++    if (src_tap_mode == 1)
++    {
++        vec2 d = src_pixel_uv * 0.35;
++        vec4 r0 =
++            sample_src_clamped(uv + vec2(-d.x, -d.y)) * 0.25 +
++            sample_src_clamped(uv + vec2( 0.0, -d.y)) * 0.50 +
++            sample_src_clamped(uv + vec2( d.x, -d.y)) * 0.25;
++        vec4 r1 =
++            sample_src_clamped(uv + vec2(-d.x,  0.0)) * 0.25 +
++            sample_src_clamped(uv)                    * 0.50 +
++            sample_src_clamped(uv + vec2( d.x,  0.0)) * 0.25;
++        vec4 r2 =
++            sample_src_clamped(uv + vec2(-d.x,  d.y)) * 0.25 +
++            sample_src_clamped(uv + vec2( 0.0,  d.y)) * 0.50 +
++            sample_src_clamped(uv + vec2( d.x,  d.y)) * 0.25;
++        acc = r0 * 0.25 + r1 * 0.50 + r2 * 0.25;
++    } else
++    {
++        vec2 d1 = src_pixel_uv * 0.125;
++        vec2 d3 = src_pixel_uv * 0.375;
++        vec4 r0 =
++            sample_src_clamped(uv + vec2(-d3.x, -d3.y)) * 0.18 +
++            sample_src_clamped(uv + vec2(-d1.x, -d3.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d1.x, -d3.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d3.x, -d3.y)) * 0.18;
++        vec4 r1 =
++            sample_src_clamped(uv + vec2(-d3.x, -d1.y)) * 0.18 +
++            sample_src_clamped(uv + vec2(-d1.x, -d1.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d1.x, -d1.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d3.x, -d1.y)) * 0.18;
++        vec4 r2 =
++            sample_src_clamped(uv + vec2(-d3.x,  d1.y)) * 0.18 +
++            sample_src_clamped(uv + vec2(-d1.x,  d1.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d1.x,  d1.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d3.x,  d1.y)) * 0.18;
++        vec4 r3 =
++            sample_src_clamped(uv + vec2(-d3.x,  d3.y)) * 0.18 +
++            sample_src_clamped(uv + vec2(-d1.x,  d3.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d1.x,  d3.y)) * 0.32 +
++            sample_src_clamped(uv + vec2( d3.x,  d3.y)) * 0.18;
++        acc = r0 * 0.18 + r1 * 0.32 + r2 * 0.32 + r3 * 0.18;
++    }
++
++    if (acc.a > 0.9995)
++    {
++        acc.a = 1.0;
++    }
++
++    return acc;
++}
  
  vec3 saturation(vec3 rgb, float adjustment)
  {
-@@ -50,14 +106,144 @@ vec3 saturation(vec3 rgb, float adjustment)
+@@ -50,14 +223,204 @@ vec3 saturation(vec3 rgb, float adjustment)
      return mix(intensity, rgb, adjustment);
  }
  
@@ -165,11 +282,7 @@ index 2d81bb02..e07f5d96 100644
  void main()
  {
 -    vec4 bp = texture2D(bg_texture, uvpos[1]);
--    bp = vec4(saturation(bp.rgb, sat), bp.a);
-     vec4 wp = get_pixel(uvpos[0]);
--    float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
--    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
--    gl_FragColor = wp + (1.0 - wp.a) * c;
++    vec4 wp = sample_src_pixel(uvpos[0]) * view_alpha;
 +    // Opaque client pixels cannot show either the background or its grain.
 +    if (wp.a == 1.0)
 +    {
@@ -196,7 +309,11 @@ index 2d81bb02..e07f5d96 100644
 +    }
 +
 +    vec4 bp = texture2D(bg_texture, min(uvpos[1] * bg_bounds.xy, bg_bounds.zw));
-+    bp = vec4(saturation(bp.rgb, sat), bp.a);
+     bp = vec4(saturation(bp.rgb, sat), bp.a);
+-    vec4 wp = get_pixel(uvpos[0]);
+-    float blur_alpha = clamp(wp.a / alpha_threshold, 0.0, 1.0);
+-    vec4 c = pow(blur_alpha, alpha_exponent) * bp;
+-    gl_FragColor = wp + (1.0 - wp.a) * c;
 +    if (blur_weight > 0.0001 && bp.a > 0.0001)
 +    {
 +        vec3 col = clamp(bp.rgb / bp.a, 0.0, 1.0);
@@ -271,13 +388,73 @@ index 2d81bb02..e07f5d96 100644
 +uniform float use_alpha_mask;
 +uniform float alpha_threshold;
 +uniform float backing_alpha;
++uniform float view_alpha;
++uniform vec2 src_pixel_uv;
++uniform vec2 src_uv_min;
++uniform vec2 src_uv_max;
++uniform int src_tap_mode;
 +
 +varying highp vec2 uvpos;
 +varying highp vec2 local_pos;
 +
++vec4 sample_src_clamped(vec2 uv)
++{
++    return get_pixel(clamp(uv, src_uv_min, src_uv_max));
++}
++
++vec4 sample_src_pixel(vec2 uv)
++{
++    if (src_tap_mode == 0)
++    {
++        return get_pixel(uv);
++    }
++
++    if (src_tap_mode == 1)
++    {
++        vec2 d = src_pixel_uv * 0.35;
++        vec4 r0 =
++            sample_src_clamped(uv + vec2(-d.x, -d.y)) * 0.25 +
++            sample_src_clamped(uv + vec2( 0.0, -d.y)) * 0.50 +
++            sample_src_clamped(uv + vec2( d.x, -d.y)) * 0.25;
++        vec4 r1 =
++            sample_src_clamped(uv + vec2(-d.x,  0.0)) * 0.25 +
++            sample_src_clamped(uv)                    * 0.50 +
++            sample_src_clamped(uv + vec2( d.x,  0.0)) * 0.25;
++        vec4 r2 =
++            sample_src_clamped(uv + vec2(-d.x,  d.y)) * 0.25 +
++            sample_src_clamped(uv + vec2( 0.0,  d.y)) * 0.50 +
++            sample_src_clamped(uv + vec2( d.x,  d.y)) * 0.25;
++        return r0 * 0.25 + r1 * 0.50 + r2 * 0.25;
++    }
++
++    vec2 d1 = src_pixel_uv * 0.125;
++    vec2 d3 = src_pixel_uv * 0.375;
++    vec4 r0 =
++        sample_src_clamped(uv + vec2(-d3.x, -d3.y)) * 0.18 +
++        sample_src_clamped(uv + vec2(-d1.x, -d3.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d1.x, -d3.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d3.x, -d3.y)) * 0.18;
++    vec4 r1 =
++        sample_src_clamped(uv + vec2(-d3.x, -d1.y)) * 0.18 +
++        sample_src_clamped(uv + vec2(-d1.x, -d1.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d1.x, -d1.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d3.x, -d1.y)) * 0.18;
++    vec4 r2 =
++        sample_src_clamped(uv + vec2(-d3.x,  d1.y)) * 0.18 +
++        sample_src_clamped(uv + vec2(-d1.x,  d1.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d1.x,  d1.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d3.x,  d1.y)) * 0.18;
++    vec4 r3 =
++        sample_src_clamped(uv + vec2(-d3.x,  d3.y)) * 0.18 +
++        sample_src_clamped(uv + vec2(-d1.x,  d3.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d1.x,  d3.y)) * 0.32 +
++        sample_src_clamped(uv + vec2( d3.x,  d3.y)) * 0.18;
++    return r0 * 0.18 + r1 * 0.32 + r2 * 0.32 + r3 * 0.18;
++}
++
 +void main()
 +{
-+    vec4 wp = get_pixel(uvpos);
++    vec4 wp = sample_src_pixel(uvpos) * view_alpha;
 +    float cov = 1.0;
 +
 +    if (blur_clip_rect.z > 0.0 && blur_clip_rect.w > 0.0)
@@ -301,7 +478,7 @@ index 2d81bb02..e07f5d96 100644
  })";
  
  wf_blur_base::wf_blur_base(std::string name)
-@@ -82,20 +268,41 @@ wf_blur_base::wf_blur_base(std::string name)
+@@ -82,20 +445,41 @@ wf_blur_base::wf_blur_base(std::string name)
      this->degrade_opt.set_callback(options_changed);
      this->iterations_opt.set_callback(options_changed);
  
@@ -343,7 +520,7 @@ index 2d81bb02..e07f5d96 100644
  }
  
  int wf_blur_base::calculate_blur_radius()
-@@ -103,6 +310,36 @@ int wf_blur_base::calculate_blur_radius()
+@@ -103,6 +487,71 @@ int wf_blur_base::calculate_blur_radius()
      return offset_opt * degrade_opt * std::max(1, (int)iterations_opt);
  }
  
@@ -377,10 +554,45 @@ index 2d81bb02..e07f5d96 100644
 +    get_acrylic_options_map().at(this)->clip.enabled = false;
 +}
 +
++void wf_blur_base::set_source_sampling(float alpha, const std::shared_ptr<wf::texture_t>& texture)
++{
++    auto& s = get_acrylic_options_map().at(this)->sampling;
++    s.alpha   = std::clamp(alpha, 0.0f, 1.0f);
++    s.src_w   = 0.0;
++    s.src_h   = 0.0;
++    s.enabled = true;
++
++    if (texture)
++    {
++        if (auto *wlr_tex = texture->get_wlr_texture())
++        {
++            s.src_w = static_cast<double>(wlr_tex->width);
++            s.src_h = static_cast<double>(wlr_tex->height);
++            if (auto sb = texture->get_source_box())
++            {
++                if (sb->width > 0.0 && sb->height > 0.0)
++                {
++                    s.src_w = std::clamp(sb->width, 0.0, s.src_w);
++                    s.src_h = std::clamp(sb->height, 0.0, s.src_h);
++                }
++            }
++        }
++    }
++}
++
++void wf_blur_base::clear_source_sampling()
++{
++    auto& s = get_acrylic_options_map().at(this)->sampling;
++    s.alpha   = 1.0f;
++    s.src_w   = 0.0;
++    s.src_h   = 0.0;
++    s.enabled = false;
++}
++
  void wf_blur_base::render_iteration(wf::region_t blur_region,
      wf::auxilliary_buffer_t& in, wf::auxilliary_buffer_t& out,
      int width, int height)
-@@ -112,13 +349,40 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
+@@ -112,13 +561,40 @@ void wf_blur_base::render_iteration(wf::region_t blur_region,
      width  = std::max(width, 1);
      height = std::max(height, 1);
  
@@ -395,14 +607,14 @@ index 2d81bb02..e07f5d96 100644
 +    {
 +        return;
 +    }
- 
--    GLuint tex_id = wf::gles_texture_t::from_aux(in).tex_id;
++
 +    GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(out.get_renderbuffer());
 +    if (!dst_fb)
 +    {
 +        return;
 +    }
-+
+ 
+-    GLuint tex_id = wf::gles_texture_t::from_aux(in).tex_id;
 +    GLuint tex_id = wf::gles_texture_t{input}.tex_id;
 +    GL_CALL(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fb));
 +    GL_CALL(glViewport(0, 0, width, height));
@@ -424,26 +636,35 @@ index 2d81bb02..e07f5d96 100644
      for (auto& b : blur_region)
      {
          wf::gles::scissor_render_buffer(out.get_renderbuffer(), wlr_box_from_pixman_box(b));
-@@ -136,25 +400,39 @@ static int round_up(int x, int mod)
+@@ -136,27 +612,41 @@ static int round_up(int x, int mod)
   * Calculate the smallest box which contains @box and whose x, y, width, height
   * are divisible by @degrade, and clamp that box to @bounds.
   */
 -static wlr_box sanitize(wlr_box box, int degrade, wlr_box bounds)
 +static wlr_box sanitize(wlr_box box, int align, wlr_box bounds)
  {
-+    align = std::max(1, align);
-+    box   = wf::clamp(box, bounds);
-+
-     wlr_box out_box;
+-    wlr_box out_box;
 -    out_box.x     = degrade * int(box.x / degrade);
 -    out_box.y     = degrade * int(box.y / degrade);
 -    out_box.width = round_up(box.width, degrade);
 -    out_box.height = round_up(box.height, degrade);
++    align = std::max(1, align);
++    box   = wf::clamp(box, bounds);
+ 
+-    if (out_box.x + out_box.width < box.x + box.width)
+-    {
+-        out_box.width += degrade;
+-    }
++    wlr_box out_box;
 +    int rel_x1 = box.x - bounds.x;
 +    int rel_y1 = box.y - bounds.y;
 +    int rel_x2 = (box.x + box.width) - bounds.x;
 +    int rel_y2 = (box.y + box.height) - bounds.y;
-+
+ 
+-    if (out_box.y + out_box.height < box.y + box.height)
+-    {
+-        out_box.height += degrade;
+-    }
 +    out_box.x = bounds.x + align * (rel_x1 / align);
 +    out_box.y = bounds.y + align * (rel_y1 / align);
 +    int x2 = bounds.x + round_up(rel_x2, align);
@@ -451,34 +672,27 @@ index 2d81bb02..e07f5d96 100644
 +    out_box.width  = std::max(align, x2 - out_box.x);
 +    out_box.height = std::max(align, y2 - out_box.y);
  
--    if (out_box.x + out_box.width < box.x + box.width)
--    {
--        out_box.width += degrade;
--    }
-+    return wf::clamp(out_box, bounds);
-+}
+     return wf::clamp(out_box, bounds);
+ }
  
--    if (out_box.y + out_box.height < box.y + box.height)
--    {
--        out_box.height += degrade;
--    }
 +static wf::dimensions_t degraded_size(wf::dimensions_t size, int degrade)
 +{
 +    degrade = std::max(1, degrade);
 +    return {std::max(1, size.width / degrade), std::max(1, size.height / degrade)};
 +}
- 
--    return wf::clamp(out_box, bounds);
++
 +// Wayfire can cap allocations at workarounds/max_buffer_size. Use the same
 +// actual crop for the initial blit, every blur level, panel copies and blending.
 +static wf::dimensions_t crop_size(wf::dimensions_t size, int degrade, wf::dimensions_t capacity)
 +{
 +    const auto crop = degraded_size(size, degrade);
 +    return {std::min(crop.width, capacity.width), std::min(crop.height, capacity.height)};
- }
- 
++}
++
  wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
-@@ -166,23 +444,51 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
+     const wf::render_target_t& source, const wf::regionf_t& region)
+ {
+@@ -166,23 +656,51 @@ wlr_box wf_blur_base::copy_region(wf::auxilliary_buffer_t& result,
      auto source_box =
          source.framebuffer_box_from_geometry_box(source.geometry);
  
@@ -508,14 +722,14 @@ index 2d81bb02..e07f5d96 100644
 +            result.allocate(requested);
 +        }
 +    }
- 
++
 +    if (!result.get_buffer())
 +    {
 +        return {};
 +    }
 +
 +    const auto crop = crop_size(wf::dimensions(subbox), degrade, result.get_size());
-+
+ 
 +    GL_CALL(glDisable(GL_SCISSOR_TEST));
      GLuint src_fb = wf::gles::ensure_render_buffer_fb_id(source);
      GLuint dst_fb = wf::gles::ensure_render_buffer_fb_id(result.get_renderbuffer());
@@ -527,7 +741,7 @@ index 2d81bb02..e07f5d96 100644
 +
      GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fb));
      GL_CALL(glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fb));
-
+ 
      GL_CALL(glBlitFramebuffer(
          subbox.x, subbox.y,
          subbox.x + subbox.width, subbox.y + subbox.height,
@@ -538,7 +752,7 @@ index 2d81bb02..e07f5d96 100644
  
      return subbox;
  }
-@@ -194,19 +500,25 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -194,19 +712,25 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
          return;
      }
  
@@ -574,7 +788,7 @@ index 2d81bb02..e07f5d96 100644
      /* Make sure the result is always fb[0], because that's what is used in render()
       * */
      if (r != 0)
-@@ -217,6 +529,51 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
+@@ -217,6 +741,51 @@ void wf_blur_base::prepare_blur(const wf::render_target_t& target_fb, const wf::
      prepared_geometry = wf::from_integer_box(damage_box);
  }
  
@@ -626,7 +840,7 @@ index 2d81bb02..e07f5d96 100644
  static wf::pointf_t get_center(wf::geometry_t g)
  {
      return {g.x + g.width / 2.0, g.y + g.height / 2.0};
-@@ -225,7 +582,20 @@ static wf::pointf_t get_center(wf::geometry_t g)
+@@ -225,7 +794,20 @@ static wf::pointf_t get_center(wf::geometry_t g)
  void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, const wf::regionf_t& damage,
      const wf::render_target_t& background_source_fb, const wf::render_target_t& target_fb)
  {
@@ -648,7 +862,7 @@ index 2d81bb02..e07f5d96 100644
      wf::gles::ensure_render_buffer_fb_id(target_fb);
      blend_program.use(src_tex.type);
  
-@@ -248,9 +618,8 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -248,9 +830,8 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.attrib_pointer("position", 2, 0, vertex_data_pos);
      blend_program.attrib_pointer("uv_in", 2, 0, vertex_data_uv);
  
@@ -660,7 +874,7 @@ index 2d81bb02..e07f5d96 100644
  
      // How it works:
      // 1. translate UV coordinates to (-0.5, -0.5) ~ (0.5, 0.5) range
-@@ -279,16 +648,69 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -279,16 +860,84 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.uniformMatrix4f("mvp", wf::gles::render_target_aligned_orthographic_projection(target_fb));
      /* XXX: core should give us the number of texture units used */
      blend_program.uniform1i("bg_texture", 1);
@@ -712,7 +926,22 @@ index 2d81bb02..e07f5d96 100644
 +    blend_program.uniform1f("noise_scale", noise_scale);
 +    acrylic.clip.enabled = false;
 +
++    int tap_mode = 0;
++    float pixel_uv_x = 0.0f, pixel_uv_y = 0.0f;
++    float uv_min_x = 0.0f, uv_min_y = 0.0f, uv_max_x = 1.0f, uv_max_y = 1.0f;
++    compute_source_downscale_uniforms(acrylic.sampling, src_box, target_fb,
++        tap_mode, pixel_uv_x, pixel_uv_y, uv_min_x, uv_min_y, uv_max_x, uv_max_y);
++    blend_program.uniform1f("view_alpha", acrylic.sampling.enabled ? acrylic.sampling.alpha : 1.0f);
++    blend_program.uniform2f("src_pixel_uv", pixel_uv_x, pixel_uv_y);
++    blend_program.uniform2f("src_uv_min", uv_min_x, uv_min_y);
++    blend_program.uniform2f("src_uv_max", uv_max_x, uv_max_y);
++    blend_program.uniform1i("src_tap_mode", tap_mode);
++    clear_source_sampling();
++
      blend_program.set_active_texture(src_tex);
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
      GL_CALL(glActiveTexture(GL_TEXTURE0 + 1));
      GL_CALL(glBindTexture(GL_TEXTURE_2D, blurred_background.tex_id));
 +    GL_CALL(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
@@ -730,7 +959,7 @@ index 2d81bb02..e07f5d96 100644
  
      wf::gles::for_each_scissor_rect(target_fb, damage, [&]
      {
-@@ -305,6 +727,73 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
+@@ -305,6 +954,89 @@ void wf_blur_base::render(wf::gles_texture_t src_tex, wf::geometry_t src_box, co
      blend_program.deactivate();
  }
  
@@ -785,7 +1014,23 @@ index 2d81bb02..e07f5d96 100644
 +    }
 +    acrylic.clip.enabled = false;
 +
++    int tap_mode = 0;
++    float pixel_uv_x = 0.0f, pixel_uv_y = 0.0f;
++    float uv_min_x = 0.0f, uv_min_y = 0.0f, uv_max_x = 1.0f, uv_max_y = 1.0f;
++    compute_source_downscale_uniforms(acrylic.sampling, src_box, target_fb,
++        tap_mode, pixel_uv_x, pixel_uv_y, uv_min_x, uv_min_y, uv_max_x, uv_max_y);
++    acrylic.solid_program.uniform1f("view_alpha",
++        acrylic.sampling.enabled ? acrylic.sampling.alpha : 1.0f);
++    acrylic.solid_program.uniform2f("src_pixel_uv", pixel_uv_x, pixel_uv_y);
++    acrylic.solid_program.uniform2f("src_uv_min", uv_min_x, uv_min_y);
++    acrylic.solid_program.uniform2f("src_uv_max", uv_max_x, uv_max_y);
++    acrylic.solid_program.uniform1i("src_tap_mode", tap_mode);
++    clear_source_sampling();
++
 +    acrylic.solid_program.set_active_texture(src_tex);
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
++    GL_CALL(glTexParameteri(src_tex.target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
 +
 +    wf::gles::bind_render_buffer(target_fb);
 +    GL_CALL(glEnable(GL_BLEND));
@@ -805,7 +1050,7 @@ index 2d81bb02..e07f5d96 100644
  {
      if (algorithm_name == "box")
 diff --git a/plugins/blur/blur.cpp b/plugins/blur/blur.cpp
-index 4c27a419..5a139e56 100644
+index 4c27a419..008ef904 100644
 --- a/plugins/blur/blur.cpp
 +++ b/plugins/blur/blur.cpp
 @@ -1,11 +1,28 @@
@@ -1109,7 +1354,7 @@ index 4c27a419..5a139e56 100644
  class blur_node_t : public transformer_base_node_t
  {
    public:
-@@ -50,6 +332,43 @@ class blur_node_t : public transformer_base_node_t
+@@ -50,6 +332,57 @@ class blur_node_t : public transformer_base_node_t
      blur_node_t(blur_algorithm_provider provider) : transformer_base_node_t(false)
      {
          this->provider = provider;
@@ -1134,6 +1379,20 @@ index 4c27a419..5a139e56 100644
 +    std::optional<wf::geometry_t> shared_target_subbuffer;
 +    float shared_target_scale = 1.0f;
 +
++    // Persistent state for direct 2D pass-through so render-instance rebuilds
++    // (e.g. view_bring_to_front / layer reorder) do not force full-window repaints
++    // of an already up-to-date untransformed inner_content buffer.
++    std::weak_ptr<wf::scene::node_t> direct_2d_root;
++    wf::regionf_t direct_2d_damage;
++    bool direct_2d_valid = false;
++
++    void invalidate_direct_2d()
++    {
++        direct_2d_valid = false;
++        direct_2d_root.reset();
++        direct_2d_damage.clear();
++    }
++
 +    void clear_shared_blur(bool release_buffer)
 +    {
 +        shared_blur_pass_id = 0;
@@ -1153,7 +1412,7 @@ index 4c27a419..5a139e56 100644
      }
  
      std::string stringify() const override
-@@ -62,7 +381,8 @@ class blur_node_t : public transformer_base_node_t
+@@ -62,77 +395,1519 @@ class blur_node_t : public transformer_base_node_t
  
      struct saved_pixels_t
      {
@@ -1163,12 +1422,12 @@ index 4c27a419..5a139e56 100644
          wf::region_t region;
          bool taken = false;
      };
-@@ -70,69 +390,1196 @@ class blur_node_t : public transformer_base_node_t
-     std::list<saved_pixels_t> saved_pixels;
-     saved_pixels_t *acquire_saved_pixel_buffer()
-     {
--        auto it = std::find_if(saved_pixels.begin(), saved_pixels.end(),
--            [] (const saved_pixels_t& buffer) { return !buffer.taken; });
+ 
+-    std::list<saved_pixels_t> saved_pixels;
+-    saved_pixels_t *acquire_saved_pixel_buffer()
++    std::list<saved_pixels_t> saved_pixels;
++    saved_pixels_t *acquire_saved_pixel_buffer()
++    {
 +        auto it = std::find_if(saved_pixels.begin(), saved_pixels.end(),
 +            [] (const saved_pixels_t& buffer) { return !buffer.taken; });
 +
@@ -1353,12 +1612,152 @@ index 4c27a419..5a139e56 100644
 +    return false;
 +}
 +
++struct blur_2d_chain_t
++{
++    bool valid = false;
++    bool has_any_2d = false;
++    bool has_identity_2d = false;
++    bool has_non_identity_2d = false;
++    bool has_geom_2d = false;
++    bool has_scale_transformer = false;
++    bool has_non_scale_alpha = false;
++    float total_alpha = 1.0f;
++    view_2d_transformer_t *deepest_v2d = nullptr;
++    std::vector<view_2d_transformer_t*> v2ds;
++    wf::scene::node_t *untransformed_root = nullptr;
++
++    bool use_direct_pass_through() const
++    {
++        return valid && (has_scale_transformer || has_geom_2d);
++    }
++};
++
++static blur_2d_chain_t inspect_blur_2d_chain(blur_node_t *self)
++{
++    blur_2d_chain_t chain;
++    if (!self)
++    {
++        return chain;
++    }
++
++    auto view = wf::node_to_view(self);
++    wf::scene::node_t *scale_ptr = nullptr;
++    if (view && view->get_transformed_node())
++    {
++        scale_ptr = view->get_transformed_node()->get_transformer("scale").get();
++    }
++
++    wf::scene::node_t *cur = self;
++    while (cur && cur->get_children().size() == 1)
++    {
++        wf::scene::node_t *child = cur->get_children().front().get();
++        if (auto *v2d = dynamic_cast<view_2d_transformer_t*>(child))
++        {
++            if (std::abs(v2d->get_angle()) >= 1e-4f ||
++                v2d->get_scale_x() <= 1e-4f ||
++                v2d->get_scale_y() <= 1e-4f)
++            {
++                return {};
++            }
++
++            chain.has_any_2d = true;
++            chain.v2ds.push_back(v2d);
++            chain.deepest_v2d = v2d;
++
++            if (child == scale_ptr)
++            {
++                chain.has_scale_transformer = true;
++            }
++
++            const float alpha = std::clamp(v2d->get_alpha(), 0.0f, 1.0f);
++            chain.total_alpha *= alpha;
++
++            const bool is_geom_identity =
++                std::abs(v2d->get_scale_x() - 1.0f) < 1e-4f &&
++                std::abs(v2d->get_scale_y() - 1.0f) < 1e-4f &&
++                std::abs(v2d->get_translation_x()) < 1e-4f &&
++                std::abs(v2d->get_translation_y()) < 1e-4f;
++            if (!is_geom_identity)
++            {
++                chain.has_geom_2d = true;
++            }
++
++            const bool is_identity =
++                is_geom_identity && std::abs(alpha - 1.0f) < 1e-4f;
++            if (!is_identity)
++            {
++                chain.has_non_identity_2d = true;
++            }
++
++            if (alpha < 1.0f - 1e-4f && child != scale_ptr)
++            {
++                chain.has_non_scale_alpha = true;
++            }
++
++            cur = child;
++            continue;
++        }
++
++        chain.untransformed_root = child;
++        break;
++    }
++
++    if (chain.has_any_2d && chain.untransformed_root)
++    {
++        chain.valid = true;
++        chain.has_identity_2d = !chain.has_non_identity_2d;
++    }
++
++    return chain;
++}
++
++static wf::geometry_t map_box_forward_2d(
++    const std::vector<view_2d_transformer_t*>& v2ds, wf::geometry_t box)
++{
++    wf::pointf_t p1{box.x, box.y};
++    wf::pointf_t p2{box.x + box.width, box.y + box.height};
++    for (auto it = v2ds.rbegin(); it != v2ds.rend(); ++it)
++    {
++        p1 = (*it)->to_global(p1);
++        p2 = (*it)->to_global(p2);
++    }
++
++    return {
++        std::min(p1.x, p2.x),
++        std::min(p1.y, p2.y),
++        std::abs(p2.x - p1.x),
++        std::abs(p2.y - p1.y),
++    };
++}
++
++static wf::regionf_t map_region_forward_2d(
++    const std::vector<view_2d_transformer_t*>& v2ds, const wf::regionf_t& region, double pad)
++{
++    wf::regionf_t out;
++    for (const auto& rect : region)
++    {
++        auto mapped = map_box_forward_2d(v2ds, geometry_from_pixman_box(rect));
++        mapped.x -= pad;
++        mapped.y -= pad;
++        mapped.width += 2.0 * pad;
++        mapped.height += 2.0 * pad;
++        if (mapped.width > 0.0 && mapped.height > 0.0)
++        {
++            out |= mapped;
++        }
++    }
++
++    return out;
++}
++
 +struct blur_opaque_info_t
 +{
 +    // True when no opacity-reducing or geometric transform sits between blur_node_t
-+    // and its underlying opaque_region_node_t.
++    // and its underlying opaque_region_node_t (or only axis-aligned 2D transforms
++    // without non-scale alpha reduction).
 +    bool valid = false;
 +    bool has_identity_2d = false;
++    bool has_2d_transform = false;
 +    wf::regionf_t surface_opaque;
 +    wf::regionf_t strict_opaque;
 +    wf::regionf_t needs_blur;
@@ -1374,13 +1773,18 @@ index 4c27a419..5a139e56 100644
 +
 +    auto view = wf::node_to_view(self);
 +    wf::scene::node_t *rc_ptr = nullptr;
++    wf::scene::node_t *scale_ptr = nullptr;
 +    if (view && view->get_transformed_node())
 +    {
 +        rc_ptr = view->get_transformed_node()->get_transformer("pixdecor_rounded_corners").get();
++        scale_ptr = view->get_transformed_node()->get_transformer("scale").get();
 +    }
 +
 +    wf::scene::node_t *cur = self;
 +    bool has_pixdecor_rc = false;
++    bool has_non_identity_2d = false;
++    float total_alpha = 1.0f;
++    std::vector<view_2d_transformer_t*> v2ds;
 +    opaque_region_node_t *opaque_node = nullptr;
 +
 +    while (cur && cur->get_children().size() == 1)
@@ -1401,7 +1805,8 @@ index 4c27a419..5a139e56 100644
 +
 +        if (auto *v2d = dynamic_cast<view_2d_transformer_t*>(child))
 +        {
-+            if (std::abs(v2d->get_alpha() - 1.0f) < 1e-4f &&
++            const float alpha = std::clamp(v2d->get_alpha(), 0.0f, 1.0f);
++            if (std::abs(alpha - 1.0f) < 1e-4f &&
 +                std::abs(v2d->get_scale_x() - 1.0f) < 1e-4f &&
 +                std::abs(v2d->get_scale_y() - 1.0f) < 1e-4f &&
 +                std::abs(v2d->get_translation_x()) < 1e-4f &&
@@ -1409,11 +1814,30 @@ index 4c27a419..5a139e56 100644
 +                std::abs(v2d->get_angle()) < 1e-4f)
 +            {
 +                info.has_identity_2d = true;
++                v2ds.push_back(v2d);
 +                cur = child;
 +                continue;
 +            }
 +
-+            return info;
++            if (std::abs(v2d->get_angle()) >= 1e-4f ||
++                v2d->get_scale_x() <= 1e-4f ||
++                v2d->get_scale_y() <= 1e-4f)
++            {
++                return info;
++            }
++
++            // Explicit opacity transformers (such as the alpha plugin or animate
++            // fades) intentionally turn opaque windows into Acrylic glass.
++            if (alpha < 1.0f - 1e-4f && child != scale_ptr)
++            {
++                return info;
++            }
++
++            has_non_identity_2d = true;
++            total_alpha *= alpha;
++            v2ds.push_back(v2d);
++            cur = child;
++            continue;
 +        }
 +
 +        return info;
@@ -1427,7 +1851,9 @@ index 4c27a419..5a139e56 100644
 +    info.valid = true;
 +    info.surface_opaque = opaque_node->get_opaque_region();
 +
-+    wf::geometry_t frame = self->get_bounding_box();
++    wf::geometry_t frame = has_non_identity_2d
++        ? v2ds.back()->get_children_bounding_box()
++        : self->get_bounding_box();
 +    float corner_radius  = 0.0f;
 +    float outline_width  = 0.0f;
 +
@@ -1588,6 +2014,24 @@ index 4c27a419..5a139e56 100644
 +                        frame.x + frame.width - c, frame.y + frame.height - c, c, c};
 +                }
 +            }
++        }
++    }
++
++    if (has_non_identity_2d)
++    {
++        info.has_2d_transform = true;
++        info.strict_opaque.clear();
++        if (info.needs_blur.empty())
++        {
++            info.surface_opaque = map_region_forward_2d(v2ds, info.surface_opaque, -2.0);
++        } else if (total_alpha < 1.0f - 1e-4f)
++        {
++            info.surface_opaque.clear();
++            info.needs_blur = wf::regionf_t{map_box_forward_2d(v2ds, frame)};
++        } else
++        {
++            info.needs_blur = map_region_forward_2d(v2ds, info.needs_blur, 2.0);
++            info.surface_opaque = map_region_forward_2d(v2ds, info.surface_opaque, -2.0);
 +        }
 +    }
 +
@@ -2023,20 +2467,14 @@ index 4c27a419..5a139e56 100644
 +    {
 +        return result;
 +    }
- 
--        if (it != saved_pixels.end())
++
 +    for (auto *cand : get_active_blur_nodes())
 +    {
 +        if (cand == panel_node)
-         {
--            it->taken = true;
--            return &(*it);
++        {
 +            continue;
-         }
- 
--        saved_pixels.emplace_back();
--        saved_pixels.back().taken = true;
--        return &saved_pixels.back();
++        }
++
 +        wf::geometry_t pop_global{0, 0, 0, 0};
 +        if (find_docked_panel_for_popup(cand, &pop_global) == panel_node)
 +        {
@@ -2047,43 +2485,30 @@ index 4c27a419..5a139e56 100644
 +                pop_global.height,
 +            });
 +        }
-     }
- 
--    void release_saved_pixel_buffer(saved_pixels_t *buffer)
--    {
--        buffer->taken = false;
--    }
--};
++    }
++
 +    return result;
 +}
- 
- class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
- {
-     blur_node_t::saved_pixels_t *saved_pixels = nullptr;
++
++class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
++{
++    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
 +    wf::regionf_t blur_sample_region;
 +    bool panel_share_blur = false;
 +    bool opaque_backing_pass = false;
 +    wf::regionf_t translucent_damage;
- 
-   public:
-     using transformer_render_instance_t::transformer_render_instance_t;
--    bool is_fully_opaque(wf::regionf_t damage)
++
++  public:
 +    bool is_fully_opaque(wf::regionf_t damage, const blur_opaque_info_t& opaque_info)
-     {
--        if (self->get_children().size() == 1)
++    {
 +        if (opaque_info.valid)
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
--            {
--                return (damage ^ opaque->get_opaque_region()).empty();
--            }
++        {
 +            return (damage & opaque_info.needs_blur).empty();
-         }
- 
-         return false;
-     }
- 
--    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
++        }
++
++        return false;
++    }
++
 +    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage,
 +        const blur_opaque_info_t& opaque_info)
 +    {
@@ -2107,7 +2532,7 @@ index 4c27a419..5a139e56 100644
 +    void cull_covered_repaint(wf::regionf_t& damage, const wf::render_target_t& target,
 +        const blur_opaque_info_t& info)
 +    {
-+        if (info.valid && !info.has_identity_2d && target.is_integer_scale() && !target.subbuffer &&
++        if (info.valid && !info.has_identity_2d && !info.has_2d_transform && target.is_integer_scale() && !target.subbuffer &&
 +            !info.strict_opaque.empty() && (damage ^ info.strict_opaque).empty() &&
 +            (damage ^ info.surface_opaque).empty())
 +        {
@@ -2120,8 +2545,7 @@ index 4c27a419..5a139e56 100644
 +    // antialiased edge pixels have the correct background. Rebuilding the
 +    // render instance automatically discards the saved pixels.
 +    struct backdrop_t
-     {
--        if (self->get_children().size() == 1)
++    {
 +        wf::auxilliary_buffer_t buffer;
 +        wf::region_t pixels;
 +        wf::geometry_t geometry{};
@@ -2146,27 +2570,19 @@ index 4c27a419..5a139e56 100644
 +        };
 +
 +        void observe(node_t *node, node_t *foreground)
-         {
--            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
++        {
 +            if (node == foreground)
-             {
--                const int padding =
--                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
--                auto opaque_region = opaque->get_opaque_region();
--                opaque_region.expand_edges(-padding);
++            {
 +                return;
 +            }
- 
--                wf::regionf_t translucent_region = damage ^ opaque_region;
--                return translucent_region;
++
 +            node->connect(&on_damage);
 +            for (auto& ch : node->get_children())
 +            {
 +                observe(ch.get(), foreground);
-             }
-         }
- 
--        return damage;
++            }
++        }
++
 +        bool prepare(node_t *foreground, const wf::render_target_t& target, wf::region_t region)
 +        {
 +            operation = NONE;
@@ -2253,17 +2669,147 @@ index 4c27a419..5a139e56 100644
 +    };
 +    std::unique_ptr<backdrop_t> backdrop;
 +
++    struct direct_2d_source_t
++    {
++        std::weak_ptr<blur_node_t> owner;
++        std::weak_ptr<wf::scene::node_t> root_node;
++        std::vector<wf::scene::render_instance_uptr> instances;
++        wf::output_t *shown_on = nullptr;
++        wf::signal::connection_t<wf::scene::node_regen_instances_signal> on_regen;
++
++        direct_2d_source_t()
++        {
++            on_regen.set_callback([this] (auto*)
++            {
++                rebuild(true);
++            });
++        }
++
++        ~direct_2d_source_t()
++        {
++            clear();
++        }
++
++        void clear()
++        {
++            on_regen.disconnect();
++            instances.clear();
++            root_node.reset();
++            owner.reset();
++            shown_on = nullptr;
++        }
++
++        void rebuild(bool mark_dirty)
++        {
++            instances.clear();
++            auto node = root_node.lock();
++            auto blur = owner.lock();
++            if (!node || !blur)
++            {
++                on_regen.disconnect();
++                return;
++            }
++
++            auto weak_blur = owner;
++            auto record_damage = [weak_blur] (wf::regionf_t region)
++            {
++                if (auto b = weak_blur.lock())
++                {
++                    b->direct_2d_damage |= region;
++                }
++            };
++            node->gen_render_instances(instances, record_damage, shown_on);
++            if (mark_dirty)
++            {
++                blur->direct_2d_damage |= node->get_bounding_box();
++            }
++        }
++
++        void sync(const std::shared_ptr<blur_node_t>& blur, wf::scene::node_t *node, wf::output_t *output)
++        {
++            if (!blur || !node)
++            {
++                clear();
++                return;
++            }
++
++            if (root_node.lock().get() == node && owner.lock() == blur &&
++                shown_on == output && !instances.empty())
++            {
++                return;
++            }
++
++            const bool reuse_existing = blur->direct_2d_valid &&
++                blur->direct_2d_root.lock().get() == node &&
++                blur->inner_content.get_buffer() != nullptr;
++
++            clear();
++            owner = blur;
++            root_node = node->shared_from_this();
++            shown_on = output;
++            node->connect(&on_regen);
++            if (!reuse_existing)
++            {
++                blur->direct_2d_root = root_node;
++                blur->direct_2d_valid = true;
++                blur->direct_2d_damage.clear();
++            }
++
++            rebuild(!reuse_existing);
++        }
++    };
++    direct_2d_source_t direct_source;
++    wf::signal::connection_t<wf::scene::node_regen_instances_signal> on_blur_regen;
++
++    void sync_direct_source_for_chain(const blur_2d_chain_t& chain)
++    {
++        if (chain.use_direct_pass_through())
++        {
++            direct_source.sync(self, chain.untransformed_root, _shown_on);
++        } else
++        {
++            direct_source.clear();
++            self->invalidate_direct_2d();
++        }
++    }
++
++  public:
++    blur_render_instance_t(blur_node_t *self_node, damage_callback push_damage, wf::output_t *shown_on) :
++        transformer_render_instance_t<blur_node_t>(self_node, push_damage, shown_on)
++    {
++        on_blur_regen.set_callback([this] (auto*)
++        {
++            sync_direct_source_for_chain(inspect_blur_2d_chain(self.get()));
++        });
++        self->connect(&on_blur_regen);
++        sync_direct_source_for_chain(inspect_blur_2d_chain(self.get()));
++    }
++
++    ~blur_render_instance_t() override
+     {
+-        auto it = std::find_if(saved_pixels.begin(), saved_pixels.end(),
+-            [] (const saved_pixels_t& buffer) { return !buffer.taken; });
++        on_blur_regen.disconnect();
++        direct_source.clear();
++    }
+ 
+-        if (it != saved_pixels.end())
 +    bool can_reuse_backdrop(const wf::render_target_t& target, const blur_opaque_info_t& info)
 +    {
 +        const auto& stack = get_active_render_pass_state().stack;
-+        if (!info.valid || info.has_identity_2d || !target.is_integer_scale() || target.subbuffer ||
++        if (!info.valid || info.has_identity_2d || info.has_2d_transform || !target.is_integer_scale() || target.subbuffer ||
 +            target.wl_transform != WL_OUTPUT_TRANSFORM_NORMAL || !_shown_on || _shown_on->is_hdr() ||
 +            self->cached_damage.empty() || stack.size() != 1 ||
 +            stack.back().first->get_target().get_buffer() != target.get_buffer())
-+        {
+         {
+-            it->taken = true;
+-            return &(*it);
 +            return false;
-+        }
-+
+         }
+ 
+-        saved_pixels.emplace_back();
+-        saved_pixels.back().taken = true;
+-        return &saved_pixels.back();
 +        auto view = wf::node_to_view(self);
 +        auto top = wf::toplevel_cast(view);
 +        return top && top->toplevel()->current().tiled_edges == wf::TILED_EDGES_ALL &&
@@ -2272,48 +2818,74 @@ index 4c27a419..5a139e56 100644
 +            _shown_on->render->get_target_framebuffer().get_buffer() == target.get_buffer();
      }
  
-     void schedule_instructions(std::vector<render_instruction_t>& instructions,
-         const wf::render_target_t& target, wf::regionf_t& damage) override
+-    void release_saved_pixel_buffer(saved_pixels_t *buffer)
++    void schedule_instructions(std::vector<render_instruction_t>& instructions,
++        const wf::render_target_t& target, wf::regionf_t& damage) override
      {
--        const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-        buffer->taken = false;
+-    }
+-};
+-
+-class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+-{
+-    blur_node_t::saved_pixels_t *saved_pixels = nullptr;
 +        if (damage.empty())
 +        {
 +            return;
 +        }
-+
+ 
+-  public:
+-    using transformer_render_instance_t::transformer_render_instance_t;
+-    bool is_fully_opaque(wf::regionf_t damage)
+-    {
+-        if (self->get_children().size() == 1)
 +        if (wf::render_guard_t::skip_blur())
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
 +            // Bypass the transformer entirely, including its foreground pass.
 +            // Discard cached pixels so the first normal repaint rebuilds them.
 +            backdrop.reset();
++            direct_source.clear();
++            self->invalidate_direct_2d();
 +            self->clear_shared_blur(true);
 +            self->release_buffers();
 +            for (auto& ch : this->children)
-+            {
+             {
+-                return (damage ^ opaque->get_opaque_region()).empty();
 +                ch->schedule_instructions(instructions, target, damage);
-+            }
+             }
 +
 +            return;
-+        }
-+
+         }
+ 
+-        return false;
+-    }
 +        this->opaque_backing_pass = false;
-         auto bbox = self->get_bounding_box();
++        auto bbox = self->get_bounding_box();
 +        auto view = wf::node_to_view(self);
 +        // Only shell surfaces and the current window-menu host can have
 +        // docked children. Other views never need a scan of all blur nodes,
 +        // even when a popup elsewhere on the output is repainting.
 +        const bool can_host_popup = view && (view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT ||
 +            view.get() == get_window_menu_host_view().lock().get());
++        if (!can_host_popup && compute_child_transformer_alpha(self.get()) <= 1e-4f)
++        {
++            return;
++        }
 +        auto our_damage = damage & bbox;
 +        if (!can_host_popup && (our_damage & target.geometry).empty())
 +        {
 +            return;
 +        }
-+
+ 
+-    wf::regionf_t calculate_translucent_damage(const wf::render_target_t& target, wf::regionf_t damage)
+-    {
+-        if (self->get_children().size() == 1)
 +        const bool opaque_backed = is_view_opaque_backed(view);
 +        auto opaque_info = compute_blur_opaque_info(self.get(), opaque_backed);
 +        if (opaque_backed)
-+        {
+         {
+-            if (auto opaque = dynamic_cast<opaque_region_node_t*>(self->get_children().front().get()))
 +            if ((our_damage & target.geometry).empty())
 +            {
 +                return;
@@ -2324,13 +2896,21 @@ index 4c27a419..5a139e56 100644
 +            // children directly with zero offscreen pass.
 +            if (is_fully_opaque(our_damage & target.geometry, opaque_info) &&
 +                (target.is_integer_scale() || opaque_info.needs_blur.empty()))
-+            {
+             {
+-                const int padding =
+-                    calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-                auto opaque_region = opaque->get_opaque_region();
+-                opaque_region.expand_edges(-padding);
 +                backdrop.reset();
++                direct_source.clear();
++                self->invalidate_direct_2d();
 +                for (auto& ch : this->children)
 +                {
 +                    ch->schedule_instructions(instructions, target, damage);
 +                }
-+
+ 
+-                wf::regionf_t translucent_region = damage ^ opaque_region;
+-                return translucent_region;
 +                cull_covered_repaint(damage, target, opaque_info);
 +                static wf::option_wrapper_t<bool> use_opaque_optimizations{
 +                    "workarounds/enable_opaque_region_damage_optimizations"
@@ -2341,13 +2921,19 @@ index 4c27a419..5a139e56 100644
 +                }
 +
 +                return;
-+            }
-+
+             }
+-        }
+ 
+-        return damage;
+-    }
 +            this->saved_pixels = nullptr;
 +            this->blur_sample_region.clear();
 +            this->panel_share_blur = false;
 +            this->opaque_backing_pass = true;
-+
+ 
+-    void schedule_instructions(std::vector<render_instruction_t>& instructions,
+-        const wf::render_target_t& target, wf::regionf_t& damage) override
+-    {
 +            instructions.push_back(render_instruction_t{
 +                .instance = this,
 +                .target   = target,
@@ -2386,11 +2972,12 @@ index 4c27a419..5a139e56 100644
 +        }
 +
 +        backdrop.reset();
-+        const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+         const int padding = calculate_damage_padding(target, self->provider()->calculate_blur_radius());
+-        auto bbox = self->get_bounding_box();
  
          // In order to render a part of the blurred background, we need to sample
          // from area which is larger than the damaged area. However, the edges
-@@ -142,20 +1589,59 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -142,20 +1917,61 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // have redrawn if not for blur. After that, we copy those old areas
          // back to the destination framebuffer, giving the illusion that they
          // were never damaged.
@@ -2440,6 +3027,8 @@ index 4c27a419..5a139e56 100644
 -            // align subsurfaces in a different way due to rounding.
 -            //
 -            // As a result, we can apply this optimization only when the target is integer scaled.
++            direct_source.clear();
++            self->invalidate_direct_2d();
              for (auto& ch : this->children)
              {
                  ch->schedule_instructions(instructions, target, damage);
@@ -2457,7 +3046,7 @@ index 4c27a419..5a139e56 100644
              return;
          }
  
-@@ -170,35 +1656,116 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -170,35 +1986,116 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
          // Actual region which will be repainted by this render instance.
          wf::regionf_t we_repaint = padded_region;
  
@@ -2482,15 +3071,16 @@ index 4c27a419..5a139e56 100644
 +        if (use_panel_sample_box)
 +        {
 +            self->shared_blur_pass_id = 0;
-+
-+            wf::regionf_t sample_region = we_repaint | docked_popup_damage;
  
 -        // Nodes below should re-render the padded areas so that we can sample from them
 -        damage |= padded_region;
++            wf::regionf_t sample_region = we_repaint | docked_popup_damage;
+ 
+-        saved_pixels->pixels.allocate(target.get_size());
 +            sample_region.expand_edges(padding);
 +            sample_region &= target.geometry;
  
--        saved_pixels->pixels.allocate(target.get_size());
+-        wf::gles::run_in_context_if_gles([&]
 +            if (!sample_region.empty())
 +            {
 +                const int align_pad =
@@ -2498,8 +3088,7 @@ index 4c27a419..5a139e56 100644
 +                wf::regionf_t sample_extents{geometry_from_pixman_box(sample_region.get_extents())};
 +                sample_extents.expand_edges(align_pad);
 +                sample_extents &= target.geometry;
- 
--        wf::gles::run_in_context_if_gles([&]
++
 +                this->blur_sample_region = sample_region;
 +                this->panel_share_blur = has_repainting_popup;
 +                save_and_damage_region |= sample_extents;
@@ -2519,13 +3108,13 @@ index 4c27a419..5a139e56 100644
 +            sample_extents &= target.geometry;
 +            save_and_damage_region |= sample_extents;
 +        }
-+
-+        wf::region_t saved_region =
-+            target.framebuffer_region_from_geometry_region(save_and_damage_region) ^
-+            target.framebuffer_region_from_geometry_region(damage);
  
 -            wf::gles::bind_render_buffer(saved_pixels->pixels.get_renderbuffer());
 -            GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb));
++        wf::region_t saved_region =
++            target.framebuffer_region_from_geometry_region(save_and_damage_region) ^
++            target.framebuffer_region_from_geometry_region(damage);
++
 +        // Clip the blend, not the sample kernel. Use one bounding box to
 +        // avoid multiplying scissor draws on fragmented damage. Keep the
 +        // original padding where subpixel rounding can affect the edge.
@@ -2594,7 +3183,7 @@ index 4c27a419..5a139e56 100644
          instructions.push_back(render_instruction_t{
                      .instance = this,
                      .target   = target,
-@@ -206,53 +1773,249 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
+@@ -206,51 +2103,381 @@ class blur_render_instance_t : public transformer_render_instance_t<blur_node_t>
                  });
      }
  
@@ -2618,14 +3207,107 @@ index 4c27a419..5a139e56 100644
 +        return get_texture(scale, &render_size);
 +    }
 +
++    std::shared_ptr<wf::texture_t> get_direct_2d_texture(const blur_2d_chain_t& chain,
++        float scale, wf::geometry_t& out_render_geometry, float& out_alpha)
++    {
++        out_alpha = chain.total_alpha;
++        const auto untransformed_bbox = chain.deepest_v2d->get_children_bounding_box();
++
++        wf::dimensionsf_t zcopy_size{0.0, 0.0};
++        if (auto tex = chain.deepest_v2d->zero_copy_texture(&zcopy_size))
++        {
++            self->release_buffers();
++            direct_source.clear();
++            self->invalidate_direct_2d();
++            wf::geometry_t tex_box{
++                untransformed_bbox.x,
++                untransformed_bbox.y,
++                zcopy_size.width > 0.0 ? zcopy_size.width : untransformed_bbox.width,
++                zcopy_size.height > 0.0 ? zcopy_size.height : untransformed_bbox.height,
++            };
++            out_render_geometry = map_box_forward_2d(chain.v2ds, tex_box);
++            return tex;
++        }
++
++        direct_source.sync(self, chain.untransformed_root, _shown_on);
++
++        auto& buffer = self->inner_content;
++        const auto hints = wf::buffer_allocation_hints_t{
++            .hdr_linear = _shown_on && _shown_on->is_hdr(),
++        };
++        if (buffer.allocate(wf::dimensions(untransformed_bbox), scale, hints) !=
++            wf::buffer_reallocation_result_t::SAME)
++        {
++            self->direct_2d_damage |= untransformed_bbox;
++        }
++
++        if (!buffer.get_buffer())
++        {
++            self->invalidate_direct_2d();
++            render_guard_t::fail();
++            return wf::texture_t::from_aux(buffer);
++        }
++
++        if (!self->direct_2d_damage.empty())
++        {
++            wf::render_target_t target{buffer};
++            target.scale    = scale;
++            target.geometry = untransformed_bbox;
++
++            render_pass_params_t params;
++            params.instances = &direct_source.instances;
++            params.target    = target;
++            params.damage    = self->direct_2d_damage & untransformed_bbox;
++            params.background_color = {0.0f, 0.0f, 0.0f, 0.0f};
++            params.flags = RPASS_CLEAR_BACKGROUND;
++            if (!params.damage.empty() && wf::render_pass_t::run(params).empty())
++            {
++                self->invalidate_direct_2d();
++                buffer.free();
++                return wf::texture_t::from_aux(buffer);
++            }
++
++            self->direct_2d_damage.clear();
++        }
++
++        self->cached_damage.clear();
++        const auto buf_size = buffer.get_size();
++        wf::geometry_t tex_box{
++            untransformed_bbox.x,
++            untransformed_bbox.y,
++            buf_size.width / scale,
++            buf_size.height / scale,
++        };
++        out_render_geometry = map_box_forward_2d(chain.v2ds, tex_box);
++        return wf::texture_t::from_aux(buffer);
++    }
++
      void render(const wf::scene::render_instruction_t& data) override
      {
          auto bounding_box = self->get_bounding_box();
          data.pass->custom_gles_subpass([&]
          {
-             wf::dimensionsf_t render_size;
+-            wf::dimensionsf_t render_size;
 -            auto contents = get_texture(data.target.scale, &render_size);
-+            auto contents = get_view_texture(data.target.scale, render_size);
++            wf::geometry_t render_geometry{0, 0, 0, 0};
++            std::shared_ptr<wf::texture_t> contents;
++            float view_alpha = 1.0f;
++            bool direct_2d = false;
++
++            const auto chain = inspect_blur_2d_chain(self.get());
++            if (chain.use_direct_pass_through())
++            {
++                contents = get_direct_2d_texture(chain, data.target.scale, render_geometry, view_alpha);
++                direct_2d = true;
++            } else
++            {
++                direct_source.clear();
++                self->invalidate_direct_2d();
++                wf::dimensionsf_t render_size;
++                contents = get_view_texture(data.target.scale, render_size);
++                render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
++            }
++
 +            if (!contents || !contents->get_wlr_texture())
 +            {
 +                return;
@@ -2642,10 +3324,12 @@ index 4c27a419..5a139e56 100644
 +                {
 +                    backdrop->transfer(data);
 +                }
-+
+ 
+-                wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
+-                render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
+-                self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
 +                if (!data.damage.empty())
 +                {
-+                    wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
 +                    render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
 +
 +                    const bool has_clip =
@@ -2653,7 +3337,15 @@ index 4c27a419..5a139e56 100644
 +                    auto view = wf::node_to_view(self);
 +                    const bool is_toplevel = view && (wf::toplevel_cast(view) != nullptr);
 +                    const bool use_alpha_mask = !is_toplevel || !has_clip;
-+                    const float child_alpha = compute_child_transformer_alpha(self.get());
++                    const float child_alpha = direct_2d ? view_alpha : compute_child_transformer_alpha(self.get());
++
++                    if (direct_2d)
++                    {
++                        self->provider()->set_source_sampling(view_alpha, contents);
++                    } else
++                    {
++                        self->provider()->clear_source_sampling();
++                    }
 +
 +                    self->provider()->render_solid_opaque(tex, render_geometry, data.damage,
 +                        data.target, use_alpha_mask, child_alpha);
@@ -2662,27 +3354,36 @@ index 4c27a419..5a139e56 100644
 +                this->blur_sample_region.clear();
 +                this->panel_share_blur = false;
 +                return;
-+            }
+             }
  
+-            GL_CALL(glDisable(GL_SCISSOR_TEST));
 +            if (!data.damage.empty() || this->panel_share_blur)
 +            {
-                 wf::geometry_t render_geometry = wf::construct_box(wf::origin(bounding_box), render_size);
-                 render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
--                self->provider()->render(tex, render_geometry, data.damage, data.target, data.target);
++                render_geometry = data.target.aligned_geometry_from_geometry_box(render_geometry);
 +
 +                if (translucent_damage.empty() && !this->panel_share_blur)
 +                {
 +                    // Every damaged pixel is well inside the opaque surface region — draw
 +                    // directly without preparing or sampling a blurred background texture.
-+                    wf::gles::bind_render_buffer(data.target);
-+                    OpenGL::render_transformed_texture(tex, render_geometry,
-+                        wf::gles::render_target_aligned_orthographic_projection(data.target),
-+                        glm::vec4(1.0f), OpenGL::RENDER_FLAG_CACHED);
-+                    wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                    bool drawn = false;
++                    if (direct_2d && OpenGL::should_use_downscale_filter(contents, data.target, render_geometry))
 +                    {
-+                        OpenGL::draw_cached();
-+                    });
-+                    OpenGL::clear_cached();
++                        drawn = OpenGL::render_downscaled_texture(
++                            contents, data.target, render_geometry, data.damage, view_alpha);
++                    }
++
++                    if (!drawn)
++                    {
++                        wf::gles::bind_render_buffer(data.target);
++                        OpenGL::render_transformed_texture(tex, render_geometry,
++                            wf::gles::render_target_aligned_orthographic_projection(data.target),
++                            glm::vec4(view_alpha), OpenGL::RENDER_FLAG_CACHED);
++                        wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                        {
++                            OpenGL::draw_cached();
++                        });
++                        OpenGL::clear_cached();
++                    }
 +                } else
 +                {
 +                    blur_node_t *shared_panel = nullptr;
@@ -2720,7 +3421,14 @@ index 4c27a419..5a139e56 100644
 +                            !this->blur_sample_region.empty() ? this->blur_sample_region : translucent_damage;
 +                        self->provider()->prepare_blur(data.target, prepare_region);
 +                        get_active_render_pass_state().last_blur_pass_id = cur_pass_id;
-+
+ 
+-            GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
+-            wf::gles::bind_render_buffer(data.target);
+-            // Setup framebuffer I/O. target_fb contains the frame
+-            // rendered with expanded damage and artifacts on the edges.
+-            // saved_pixels has the the padded region of pixels to overwrite the
+-            // artifacts that blurring has left behind.
+-            GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, saved_fb));
 +                        if (this->panel_share_blur && cur_pass_id != 0)
 +                        {
 +                            wf::geometry_t copied_geom{0, 0, 0, 0};
@@ -2739,7 +3447,9 @@ index 4c27a419..5a139e56 100644
 +                            self->clear_shared_blur(true);
 +                        }
 +                    }
-+
+ 
+-            /* Copy pixels back from saved_pixels to target_fb. */
+-            for (const auto& box : saved_pixels->region)
 +                    // Exclude drop-shadow regions (both pixdecor SSD shadows and CSD shadows outside
 +                    // xdg_surface geometry) from blur and Acrylic noise grain.
 +                    configure_view_clip_region(self.get(), render_geometry, data);
@@ -2748,18 +3458,36 @@ index 4c27a419..5a139e56 100644
 +                    {
 +                        if (!data.damage.empty())
 +                        {
-+                            wf::gles::bind_render_buffer(data.target);
-+                            OpenGL::render_transformed_texture(tex, render_geometry,
-+                                wf::gles::render_target_aligned_orthographic_projection(data.target),
-+                                glm::vec4(1.0f), OpenGL::RENDER_FLAG_CACHED);
-+                            wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                            bool drawn = false;
++                            if (direct_2d && OpenGL::should_use_downscale_filter(contents, data.target, render_geometry))
 +                            {
-+                                OpenGL::draw_cached();
-+                            });
-+                            OpenGL::clear_cached();
++                                drawn = OpenGL::render_downscaled_texture(
++                                    contents, data.target, render_geometry, data.damage, view_alpha);
++                            }
++
++                            if (!drawn)
++                            {
++                                wf::gles::bind_render_buffer(data.target);
++                                OpenGL::render_transformed_texture(tex, render_geometry,
++                                    wf::gles::render_target_aligned_orthographic_projection(data.target),
++                                    glm::vec4(view_alpha), OpenGL::RENDER_FLAG_CACHED);
++                                wf::gles::for_each_scissor_rect(data.target, data.damage, [] ()
++                                {
++                                    OpenGL::draw_cached();
++                                });
++                                OpenGL::clear_cached();
++                            }
 +                        }
 +                    } else if (shared_panel)
 +                    {
++                        if (direct_2d)
++                        {
++                            self->provider()->set_source_sampling(view_alpha, contents);
++                        } else
++                        {
++                            self->provider()->clear_source_sampling();
++                        }
++
 +                        self->provider()->render_with_prepared_blur(tex, render_geometry, data.damage,
 +                            data.target, data.target, shared_panel->shared_blur_fb,
 +                            shared_panel->shared_blur_geometry);
@@ -2771,18 +3499,31 @@ index 4c27a419..5a139e56 100644
 +                        const bool full_surface_blur = view &&
 +                            view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT &&
 +                            view->get_app_id() == "kanso-media-shade";
++                        if (direct_2d)
++                        {
++                            self->provider()->set_source_sampling(view_alpha, contents);
++                        } else
++                        {
++                            self->provider()->clear_source_sampling();
++                        }
++
 +                        self->provider()->render_with_mask(tex, render_geometry, data.damage,
 +                            data.target, data.target, full_surface_blur);
 +                    }
 +                }
-             }
- 
--            GL_CALL(glDisable(GL_SCISSOR_TEST));
++            }
++
 +            this->blur_sample_region.clear();
 +            this->panel_share_blur = false;
 +
 +            if (saved_pixels)
-+            {
+             {
+-                GL_CALL(glBlitFramebuffer(
+-                    box.x1, box.y1,
+-                    box.x2, box.y2,
+-                    box.x1, box.y1,
+-                    box.x2, box.y2,
+-                    GL_COLOR_BUFFER_BIT, GL_LINEAR));
 +                if (!saved_pixels->region.empty())
 +                {
 +                    GL_CALL(glDisable(GL_SCISSOR_TEST));
@@ -2809,42 +3550,22 @@ index 4c27a419..5a139e56 100644
 +
 +                    saved_pixels->region.clear();
 +                }
--
--            GLuint saved_fb = wf::gles::ensure_render_buffer_fb_id(saved_pixels->pixels.get_renderbuffer());
--            wf::gles::bind_render_buffer(data.target);
--            // Setup framebuffer I/O. target_fb contains the frame
--            // rendered with expanded damage and artifacts on the edges.
--            // saved_pixels has the the padded region of pixels to overwrite the
--            // artifacts that blurring has left behind.
--            GL_CALL(glBindFramebuffer(GL_READ_FRAMEBUFFER, saved_fb));
--
--            /* Copy pixels back from saved_pixels to target_fb. */
--            for (const auto& box : saved_pixels->region)
--            {
--                GL_CALL(glBlitFramebuffer(
--                    box.x1, box.y1,
--                    box.x2, box.y2,
--                    box.x1, box.y1,
--                    box.x2, box.y2,
--                    GL_COLOR_BUFFER_BIT, GL_LINEAR));
--            }
--
+             }
++        });
+ 
 -            /* Reset stuff */
 -            saved_pixels->region.clear();
--            self->release_saved_pixel_buffer(saved_pixels);
--            saved_pixels = NULL;
-+            }
-         });
-+
 +        // A failed pass may skip the callback or exit it early. Always return
 +        // the scratch slot reserved during instruction scheduling.
 +        if (saved_pixels)
 +        {
-+            self->release_saved_pixel_buffer(saved_pixels);
+             self->release_saved_pixel_buffer(saved_pixels);
+-            saved_pixels = NULL;
+-        });
 +            saved_pixels = nullptr;
 +        }
-     }
- 
++    }
++
 +    void compute_visibility(wf::output_t *output, wf::regionf_t& visible) override
 +    {
 +        if (!(visible & self->get_bounding_box()).empty())
@@ -2869,12 +3590,10 @@ index 4c27a419..5a139e56 100644
 +                }
 +            }
 +        }
-+    }
-+
+     }
+ 
      direct_scanout try_scanout(wf::output_t *output) override
-     {
-         // Enable direct scanout if it is possible
-@@ -275,22 +2038,170 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
+@@ -275,22 +2502,170 @@ void blur_node_t::gen_render_instances(std::vector<render_instance_uptr>& instan
  
  class wayfire_blur : public wf::plugin_interface_t
  {
@@ -3053,7 +3772,7 @@ index 4c27a419..5a139e56 100644
      };
  
    public:
-@@ -298,16 +2209,31 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -298,16 +2673,31 @@ class wayfire_blur : public wf::plugin_interface_t
      wf::button_callback button_toggle;
      wf::signal::connection_t<wf::view_mapped_signal> on_view_mapped = [=] (wf::view_mapped_signal *ev)
      {
@@ -3086,7 +3805,7 @@ index 4c27a419..5a139e56 100644
      std::unique_ptr<wf_blur_base> blur_algorithm;
  
      void add_transformer(wayfire_view view)
-@@ -353,6 +2279,29 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -353,6 +2743,29 @@ class wayfire_blur : public wf::plugin_interface_t
          }
  
          wf::get_core().connect(&on_render_pass_begin);
@@ -3116,7 +3835,7 @@ index 4c27a419..5a139e56 100644
          blur_method_changed = [=] ()
          {
              blur_algorithm = create_blur_from_name(method_opt);
-@@ -389,7 +2338,7 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -389,7 +2802,7 @@ class wayfire_blur : public wf::plugin_interface_t
  
          for (auto& view : wf::get_core().get_all_views())
          {
@@ -3125,7 +3844,7 @@ index 4c27a419..5a139e56 100644
              {
                  add_transformer(view);
              }
-@@ -398,6 +2347,13 @@ class wayfire_blur : public wf::plugin_interface_t
+@@ -398,6 +2811,13 @@ class wayfire_blur : public wf::plugin_interface_t
  
      void fini() override
      {
@@ -3140,7 +3859,7 @@ index 4c27a419..5a139e56 100644
          wf::get_core().bindings->rem_binding(&button_toggle);
  
 diff --git a/plugins/blur/blur.hpp b/plugins/blur/blur.hpp
-index ed6a8850..3e8c658d 100644
+index ed6a8850..550325d1 100644
 --- a/plugins/blur/blur.hpp
 +++ b/plugins/blur/blur.hpp
 @@ -111,6 +111,15 @@ class wf_blur_base
@@ -3159,7 +3878,7 @@ index ed6a8850..3e8c658d 100644
      /* renders the in texture to the out framebuffer.
       * assumes a properly bound and initialized GL program */
      void render_iteration(wf::region_t blur_region,
-@@ -132,6 +141,45 @@ class wf_blur_base
+@@ -132,6 +141,53 @@ class wf_blur_base
      virtual ~wf_blur_base();
  
      virtual int calculate_blur_radius();
@@ -3171,6 +3890,14 @@ index ed6a8850..3e8c658d 100644
 +     */
 +    void set_clip_region(wf::geometry_t rect, float corner_radius, float scale);
 +    void clear_clip_region();
++
++    /**
++     * Configure foreground view alpha and source texture dimensions for the next
++     * blur/solid render call so a direct untransformed view texture can be drawn
++     * with view-level opacity and crisp multi-tap downscaling in one pass.
++     */
++    void set_source_sampling(float alpha, const std::shared_ptr<wf::texture_t>& texture);
++    void clear_source_sampling();
 +
 +    /**
 +     * Snapshot the most recently prepared blurred background texture and its

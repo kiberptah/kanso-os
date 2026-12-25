@@ -629,7 +629,7 @@ index c9297871..e7b29225 100644
      /**
       * Recompute dock/cell layout against current workarea, output size, and
 diff --git a/plugins/scale/scale.cpp b/plugins/scale/scale.cpp
-index 3b0f0aab..889b39ee 100644
+index 3b0f0aab..bffc72dd 100644
 --- a/plugins/scale/scale.cpp
 +++ b/plugins/scale/scale.cpp
 @@ -178,6 +178,8 @@ struct view_scale_data
@@ -712,7 +712,7 @@ index 3b0f0aab..889b39ee 100644
 -            const double target_a = (double)backdrop_anim;
 -            if (backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
 +            const double target_a = transition ? interpolate(backdrop_anim, progress) : (double)backdrop_anim;
-+            if (transition || backdrop_anim.running() || std::fabs(backdrop_node->color.a - target_a) > 1e-4)
++            if (std::fabs(backdrop_node->color.a - target_a) > 1e-4)
              {
                  bc.a = target_a;
                  backdrop_node->set_color(bc);
@@ -725,7 +725,7 @@ index 3b0f0aab..889b39ee 100644
  
          for (auto& e : scale_data)
          {
-@@ -1820,27 +1852,34 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -1820,36 +1852,97 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  continue;
              }
  
@@ -735,43 +735,71 @@ index 3b0f0aab..889b39ee 100644
 +            if (paced_motion || paced_fade || view_data.fade_animation.running() ||
                  view_data.animation.scale_animation.running())
              {
-                 view->get_transformed_node()->begin_transform_update();
+-                view->get_transformed_node()->begin_transform_update();
 -                // Timed transitions read the clock independently. Sample once so
 -                // size and position cannot straddle a millisecond boundary.
                  const auto& motion = view_data.animation.scale_animation;
 -                const auto sample = [progress = motion.progress()] (const transition_t& axis)
 +                double view_progress = progress;
 +                if (!paced_motion)
-+                {
-+                    view_progress = motion.progress();
-+                }
-+
-+                const auto sample = [&] (const transition_t& axis)
                  {
 -                    return (1.0 - progress) * axis.start + progress * axis.end;
-+                    return interpolate(axis, view_progress);
-                 };
+-                };
++                    view_progress = motion.progress();
++                }
  
-                 view_data.transformer->scale_x = sample(motion.scale_x);
-                 view_data.transformer->scale_y = sample(motion.scale_y);
-                 view_data.transformer->translation_x = sample(motion.translation_x);
-                 view_data.transformer->translation_y = sample(motion.translation_y);
+-                view_data.transformer->scale_x = sample(motion.scale_x);
+-                view_data.transformer->scale_y = sample(motion.scale_y);
+-                view_data.transformer->translation_x = sample(motion.translation_x);
+-                view_data.transformer->translation_y = sample(motion.translation_y);
 -                view_data.transformer->alpha = view_data.fade_animation;
-+                view_data.transformer->alpha = paced_fade ?
-+                    interpolate(view_data.fade_animation, progress) : (double)view_data.fade_animation;
++                const auto sample = [&] (const transition_t& axis)
++                {
++                    return interpolate(axis, view_progress);
++                };
  
-                 if ((view_data.visibility ==
+-                if ((view_data.visibility ==
++                const float next_sx = static_cast<float>(sample(motion.scale_x));
++                const float next_sy = static_cast<float>(sample(motion.scale_y));
++                const float next_tx = static_cast<float>(sample(motion.translation_x));
++                const float next_ty = static_cast<float>(sample(motion.translation_y));
++                const float next_alpha = static_cast<float>(paced_fade ?
++                    interpolate(view_data.fade_animation, progress) : (double)view_data.fade_animation);
++                const bool hiding_done = (view_data.visibility ==
                       view_scale_data::view_visibility_t::HIDING) &&
 -                    !view_data.fade_animation.running())
-+                    (paced_fade ? finished : !view_data.fade_animation.running()))
-                 {
-                     view_data.visibility =
-                         view_scale_data::view_visibility_t::HIDDEN;
-@@ -1849,6 +1888,44 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
- 
-                 view->get_transformed_node()->end_transform_update();
-             }
++                    (paced_fade ? finished : !view_data.fade_animation.running());
 +
++                const bool changed = hiding_done ||
++                    std::fabs(view_data.transformer->scale_x - next_sx) > 1e-5f ||
++                    std::fabs(view_data.transformer->scale_y - next_sy) > 1e-5f ||
++                    std::fabs(view_data.transformer->translation_x - next_tx) > 1e-5f ||
++                    std::fabs(view_data.transformer->translation_y - next_ty) > 1e-5f ||
++                    std::fabs(view_data.transformer->alpha - next_alpha) > 1e-5f;
++                if (changed)
+                 {
+-                    view_data.visibility =
+-                        view_scale_data::view_visibility_t::HIDDEN;
+-                    wf::scene::set_node_enabled(view->get_transformed_node(), false);
++                    view->get_transformed_node()->begin_transform_update();
++                    view_data.transformer->scale_x = next_sx;
++                    view_data.transformer->scale_y = next_sy;
++                    view_data.transformer->translation_x = next_tx;
++                    view_data.transformer->translation_y = next_ty;
++                    view_data.transformer->alpha = next_alpha;
++
++                    if (hiding_done)
++                    {
++                        view_data.visibility =
++                            view_scale_data::view_visibility_t::HIDDEN;
++                        wf::scene::set_node_enabled(view->get_transformed_node(), false);
++                    }
++
++                    view->get_transformed_node()->end_transform_update();
+                 }
++            }
+ 
+-                view->get_transformed_node()->end_transform_update();
 +            if (finished)
 +            {
 +                if (view_data.paced_motion)
@@ -795,8 +823,8 @@ index 3b0f0aab..889b39ee 100644
 +                    view_data.fade_animation = wf::animation::simple_animation_t(duration);
 +                    view_data.fade_animation.set(end_a, end_a);
 +                }
-+            }
-+        }
+             }
+         }
 +
 +        if (finished)
 +        {
@@ -809,10 +837,11 @@ index 3b0f0aab..889b39ee 100644
 +            selector_anim.set(end_selector, end_selector);
 +
 +            transition.reset();
-         }
++        }
      }
  
-@@ -1967,6 +2044,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+     /* Returns a list of views for all workspaces */
+@@ -1967,6 +2060,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          double translation_y,
          double target_alpha)
      {
@@ -820,7 +849,7 @@ index 3b0f0aab..889b39ee 100644
          view_data.animation.scale_animation = scale_animation_t{view_data.animation.duration};
          view_data.animation.scale_animation.scale_x.set(scale_x, scale_x);
          view_data.animation.scale_animation.scale_y.set(scale_y, scale_y);
-@@ -2017,6 +2095,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2017,6 +2111,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          double translation_y,
          double target_alpha)
      {
@@ -828,7 +857,7 @@ index 3b0f0aab..889b39ee 100644
          view_data.animation.scale_animation.scale_x.set(
              view_data.transformer->scale_x, scale_x);
          view_data.animation.scale_animation.scale_y.set(
-@@ -2539,6 +2618,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2539,6 +2634,11 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  continue;
              }
  
@@ -840,7 +869,7 @@ index 3b0f0aab..889b39ee 100644
              // Calculate current transformation of the view, in order to
              // ensure that new views in the view tree start directly at the
              // correct position
-@@ -2638,6 +2722,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -2638,6 +2738,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          if (active && animate && is_current_ws && !planned_slots.empty())
          {
              show_title.set_animating(true);
@@ -848,7 +877,7 @@ index 3b0f0aab..889b39ee 100644
          }
  
          // Snapped views are already in place. Sample animated views in pre_hook
-@@ -3089,7 +3174,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3089,7 +3190,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      {
          for (auto& e : scale_data)
          {
@@ -857,7 +886,7 @@ index 3b0f0aab..889b39ee 100644
              {
                  continue;
              }
-@@ -3106,7 +3191,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3106,7 +3207,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Returns true if any scale animation is running */
      bool animation_running()
      {
@@ -866,7 +895,7 @@ index 3b0f0aab..889b39ee 100644
          {
              return true;
          }
-@@ -3472,9 +3557,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3472,9 +3573,10 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          workspace_selector.show(nullptr);
          selector_anim = wf::animation::simple_animation_t(
              wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
@@ -879,7 +908,7 @@ index 3b0f0aab..889b39ee 100644
  
          if (all_workspaces)
          {
-@@ -3554,6 +3640,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3554,6 +3656,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
      /* Deactivate and start unscale animation */
      void deactivate()
      {
@@ -887,7 +916,7 @@ index 3b0f0aab..889b39ee 100644
          active = false;
          pending_close_view    = nullptr;
          pending_empty_click   = false;
-@@ -3595,7 +3682,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3595,7 +3698,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
          selector_anim = wf::animation::simple_animation_t(
              wf::option_wrapper_t<wf::animation_description_t>{"scale/duration"});
@@ -896,7 +925,7 @@ index 3b0f0aab..889b39ee 100644
  
          const auto cur_ws = output->wset()->get_current_workspace();
          for (auto& e : scale_data)
-@@ -3625,7 +3712,6 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3625,7 +3728,6 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
                  e.second.visibility = view_scale_data::view_visibility_t::VISIBLE;
                  if (on_cur_ws)
                  {
@@ -904,7 +933,7 @@ index 3b0f0aab..889b39ee 100644
                      setup_view_transform(e.second, 1, 1, 0, 0, 1);
                  } else
                  {
-@@ -3644,6 +3730,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3644,6 +3746,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
  
          scale_end_signal signal;
          output->emit(&signal);
@@ -912,7 +941,7 @@ index 3b0f0aab..889b39ee 100644
      }
  
      /* Completely end scale, including animation */
-@@ -3652,6 +3739,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
+@@ -3652,6 +3755,7 @@ class wayfire_scale : public wf::per_output_plugin_instance_t,
          on_dnd_destroy.disconnect();
          stop_drag_timers();
  

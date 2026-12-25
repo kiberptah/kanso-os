@@ -771,6 +771,31 @@ class AcrylicContextMenuTests(unittest.TestCase):
         )
         self.assertIn("if (!saved_region.empty())", patch)
 
+    def test_blur_reuses_untransformed_texture_and_skips_opaque_scale_blur(self) -> None:
+        patch = (REPO_ROOT / "packages/wayfire/acrylic-kawase.patch").read_text(encoding="utf-8")
+        code = "\n".join(line[1:] for line in patch.splitlines() if line.startswith(("+", " ")))
+
+        # Direct 2D pass-through reuses the constant untransformed foreground texture
+        # during scale/geometric 2D transforms without reallocating per frame, while
+        # leaving static alpha-only transforms on the standard recovery-tested path.
+        self.assertIn("bool use_direct_pass_through() const", code)
+        self.assertIn("return valid && (has_scale_transformer || has_geom_2d);", code)
+        self.assertIn("get_direct_2d_texture(", code)
+        self.assertIn("set_source_sampling(view_alpha, contents);", code)
+        self.assertIn("uniform int src_tap_mode;", code)
+        self.assertIn("uniform float view_alpha;", code)
+
+        # Invisible views (alpha <= 1e-4, e.g. minimized windows on Super+Tab frame 1)
+        # must skip scheduling blur, save/restore blits, and allocations.
+        self.assertIn("if (!can_host_popup && compute_child_transformer_alpha(self.get()) <= 1e-4f)", code)
+
+        # Axis-aligned 2D transforms map opaque regions forward while keeping
+        # explicit non-scale alpha blur active and disabling lower-layer culling.
+        self.assertIn("if (alpha < 1.0f - 1e-4f && child != scale_ptr)", code)
+        self.assertIn("info.has_2d_transform = true;", code)
+        self.assertIn("info.strict_opaque.clear();", code)
+        self.assertIn("!info.has_2d_transform", code)
+
 
 if __name__ == "__main__":
     unittest.main()

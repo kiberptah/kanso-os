@@ -100,6 +100,10 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         apply = pkgbuild.index('patch -Np1 -i "${srcdir}/scale-opening.patch"')
         for prerequisite in ("scale-mosaic.patch", "scale-app-icons.patch", "scale-taskbar.patch"):
             self.assertLess(pkgbuild.index(f'patch -Np1 -i "${{srcdir}}/{prerequisite}"'), apply)
+        patch_text = patch.read_text(encoding="utf-8")
+        # First opening/closing repaint at t=0 must not issue redundant no-op transform updates.
+        self.assertIn("if (std::fabs(backdrop_node->color.a - target_a) > 1e-4)", patch_text)
+        self.assertIn("const bool changed = hiding_done ||", patch_text)
 
     def test_wayfire_pkgbuild_wires_scale_dnd_hover_switch_patch_with_valid_b2sum(self) -> None:
         patch_path = REPO_ROOT / "packages" / "wayfire" / "scale-dnd-hover-switch.patch"
@@ -279,6 +283,7 @@ class TestScaleMosaicConfigAndPatch(unittest.TestCase):
         additions = "\n".join(line[1:] for line in render.splitlines() if line.startswith("+"))
         before_texture = additions.split("this->get_texture(", 1)[0]
         self.assertRegex(before_texture, r"if \(data\.damage\.empty\(\)\)\s*\{\s*return;")
+        self.assertRegex(before_texture, r"if \(self->get_alpha\(\) <= 1e-4f\)\s*\{\s*return;")
 
     def test_theme_toggle_syncs_scale_colors_and_custom_accent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
