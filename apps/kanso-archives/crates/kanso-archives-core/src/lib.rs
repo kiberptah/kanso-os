@@ -26,7 +26,7 @@ pub const FORMATS: &[&str] = &[
     "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "gz", "xz", "zst", "bz2",
 ];
 const MAX_ENTRIES: usize = 200_000;
-pub const DEFAULT_LIMIT: u64 = 64 << 30;
+pub const DEFAULT_LIMIT: u64 = 64_000_000_000;
 const MAX_NAMES: usize = 32 << 20;
 
 #[derive(Clone, Debug)]

@@ -1551,6 +1551,8 @@ mod tests {
             .find(|e| e.input_purpose() == gtk::InputPurpose::Number)
             .unwrap();
         assert!(gtk::prelude::WidgetExt::is_visible(&limit));
+        assert_eq!(limit.text(), "64");
+        assert_eq!(engine::DEFAULT_LIMIT, 64_000_000_000);
         assert_eq!(forms::decode_bytes(&limit), Some(engine::DEFAULT_LIMIT));
         limit.set_text("1.5");
         assert_eq!(forms::decode_bytes(&limit), Some(1_500_000_000));

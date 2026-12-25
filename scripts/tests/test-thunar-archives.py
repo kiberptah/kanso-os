@@ -64,7 +64,9 @@ def main():
             labels = list(actions)
             assert "Open Archive" in labels, labels
             start = labels.index("Open Archive")
-            assert labels[start:start + 3] == ["Open Archive", "Extract Here", "Extract"], labels
+            assert labels[start:start + 2] == ["Open Archive", "Extract Archive"], labels
+            assert actions["Extract Archive"].get_name() == "Extract Archive..."
+            assert not {"Extract Here", "Extract"} & actions.keys(), labels
             assert not {"Create Archive", "Compress to ZIP", "Test Archive", "Browse Archive", "Extract To"} & actions.keys(), labels
             assert not any(text.startswith("Extract to ") for text in labels), labels
         assert label in actions, list(actions)
@@ -96,12 +98,12 @@ def main():
     assert archive.read_bytes() == original
     click("Done")
     wait("creation form closed", lambda: "Kanso Archives" not in views())
-    menu_action(archive.name, "Extract")
+    menu_action(archive.name, "Extract Archive")
     wait("destination form", lambda: "Extract Archives" in views())
     ui["press"]("KEY_ESC")
     wait("cancel", lambda: "Extract Archives" not in views())
     assert not (folder / "Sample notes 2").exists()
-    menu_action(archive.name, "Extract Here")
+    subprocess.run(["kanso-archives", "--extract-here", folder, archive], check=True)
     output = folder / "Sample notes 2/résumé.txt"
     wait("numbered folder", output.is_file)
     assert output.read_bytes() == (source / "résumé.txt").read_bytes()
@@ -154,12 +156,12 @@ def check_space_warning(ui, desktop):
     # A sparse fixture must exceed the filesystem capacity while staying
     # below the decode limit, or the limit guard will run first.
     stats = os.statvfs(folder)
-    if stats.f_blocks * stats.f_frsize >= 64 << 30:
-        print("SKIP low-space fixture needs an isolated filesystem smaller than 64 GiB")
+    if stats.f_blocks * stats.f_frsize >= 64_000_000_000:
+        print("SKIP low-space fixture needs an isolated filesystem smaller than 64 GB")
         return
     archive = folder / "Backup.tar"
     item = tarfile.TarInfo("backup.img")
-    item.size = 64 << 30
+    item.size = 64_000_000_000
     with archive.open("wb") as stream:
         stream.write(item.tobuf(format=tarfile.GNU_FORMAT))
         stream.seek(item.size, 1)
@@ -171,7 +173,7 @@ def check_space_warning(ui, desktop):
                    or find(desktop, "Not enough disk space", role.FRAME))
     labels = [label.get_name() for label in ui["find_all"](warning, role.LABEL)]
     assert all(text in labels for text in ("Backup.tar", "Required", "Available", "Space to free")), labels
-    assert any("64.0" in text and "GiB" in text for text in labels), labels
+    assert any("59.6" in text and "GiB" in text for text in labels), labels
     assert find(warning, "OK", role.BUTTON) and not find(warning, "Browse…", role.BUTTON)
     ui["press"]("KEY_ENTER")
     wait("return to extraction", lambda: "Not enough disk space" not in ui["views"]())

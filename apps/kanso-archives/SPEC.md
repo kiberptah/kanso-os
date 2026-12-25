@@ -63,15 +63,15 @@ and selection through the installed kanso-archives.tap adapter.
   integrity test. Mark success with a checkmark in the status area.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
-- Offer Compress to ZIP for ordinary files and folders. Group Open Archive,
-  Extract Here and Extract in the archive menu. Extract opens the destination
+- Offer Compress to ZIP for ordinary files and folders. Group Open Archive and
+  Extract Archive... in the archive menu. The latter opens the destination
   form. Keep named extraction and testing available via the CLI. Immediate creation and extraction
   keep both on conflict. Quick tests allow password and limit retries.
 - Two GUI jobs run at
   once per user session. Further jobs wait in launch order. Pause, resume
   and cancel at worker checkpoints. Minimize to keep working with taskbar
   progress and notifications on background completion or failure.
-- Extract Here starts immediately. Extract To preserves nested folders
+- Double-click extracts immediately. Extract Archive... preserves nested folders
   and offers a destination, optional enclosing folder and opening the result.
   From the browser, Return replaces Cancel and reopens the same archive
   folder. Standalone forms retain Cancel. Keep
@@ -90,7 +90,7 @@ Reject absolute paths, parent traversal, unsupported names, link and
 device creation, and conflicting files within the tree. Never restore
 ownership, set-ID bits or writable group permissions. Limit each operation
 to 200,000 entries, 128 path components and 32 MiB of names. Default to
-64 GiB of decoded data per archive. Use decimal GB in the UI (68.72 GB rounded) and GiB in the CLI
+64 GB of decoded data per archive. Use decimal GB in the UI and GiB in the CLI
 for a positive override for extraction, edits and testing. Do not cap listing or creation
 by decoded size. Check declared and streamed sizes including skipped data
 in solid archives. Skip unselected entries when possible. Independent 7z
@@ -122,7 +122,7 @@ Report errors on the form and allow retry. Never pass passwords on argv.
 - Open With Kanso Archives and desktop MIME launches browse the archive.
   Thunar uses `--auto-extract [ARCHIVE]` for implicit activation. Without a file
   it launches the app. With a file it uses Extract Here, including collision
-  numbering, the 64 GiB decode budget and password or limit retries.
+  numbering, the 64 GB decode budget and password or limit retries.
   Show progress after 300 ms and report errors immediately. Keep the
   extraction form at the same size during progress, retries and completion.
   Show the result and Show in Files and Done actions in place.

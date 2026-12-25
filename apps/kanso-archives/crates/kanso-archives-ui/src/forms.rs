@@ -181,7 +181,7 @@ fn conflict(app: &App, button: &gtk::Button, paths: Vec<PathBuf>, dest: PathBuf,
 pub fn limit_entry(parent: &gtk::Box) -> gtk::Entry {
     let field = ui::entry();
     field.set_width_chars(7);
-    field.set_text(&default_gb());
+    field.set_text(&(engine::DEFAULT_LIMIT / GB).to_string());
     field.set_input_purpose(gtk::InputPurpose::Number);
     field.set_max_width_chars(7);
     field.set_hexpand(false);
@@ -198,16 +198,9 @@ pub fn limit_entry(parent: &gtk::Box) -> gtk::Entry {
     field
 }
 const GB: u64 = 1_000_000_000;
-fn default_gb() -> String {
-    format!("{:.2}", engine::DEFAULT_LIMIT as f64 / GB as f64)
-}
 
 pub fn decode_bytes(field: &gtk::Entry) -> Option<u64> {
     let input = field.text().trim().replace(',', ".");
-    // Keep the original safety budget when displaying its rounded GB value.
-    if input == default_gb() {
-        return Some(engine::DEFAULT_LIMIT);
-    }
     let (whole, fraction) = input.split_once('.').unwrap_or((&input, ""));
     if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;

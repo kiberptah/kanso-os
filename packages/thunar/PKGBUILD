@@ -199,7 +199,7 @@
 #     (ku-secondary for Rename as New, ku-primary for Cancel, ku-destructive for Replace).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.105
+pkgrel=1.106
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -357,7 +357,7 @@ sha256sums=(
   '1f203517bfaa14e286d3c636b73b8aef0c5b7ba2f782c08164b2f618c1986c1a'
   'b0ff06fd932a0fbcbd281e925b35983d2a676893644f943f728c7f780dc89870'
   '58ff5b90655290f30414822176b4c715b7388dc2677df450808337c24d0bfe00'
-  'e1093d6482bcb664c7ce68e25119e37e4e0fb284d91a4d815603b6ecebaea907'
+  '50df7b2a640742ba61b86d38b8ce648afc0d832f3b8ed762406c29bbdd43805a'
   'b50c01413036e28d0890cc54ffc931e3b02fb9cbf720bbba3f486b5e8c51f80b'
 )
 
