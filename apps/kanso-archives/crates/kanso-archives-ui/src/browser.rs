@@ -282,7 +282,9 @@ impl Table {
                 offset + 1,
                 (offset + PAGE).min(n)
             )));
-            self.pager.show_all();
+            for child in self.pager.children() {
+                child.show_all();
+            }
             self.pager.show();
         }
         for row in rows.iter().skip(offset).take(PAGE) {
@@ -385,6 +387,7 @@ fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table
         dir: RefCell::default(),
         search,
     });
+    table.pager.set_no_show_all(true);
     table.crumbs.set_spacing(0);
     for (i, column) in table.view.columns().iter().enumerate() {
         column.set_sort_indicator(i == 0);
@@ -731,11 +734,13 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     stats.set_tooltip_text(Some(&summary));
     toolbar.pack_start(&stats, true, true, 0);
     let popover = gtk::Popover::new(Some(&info));
+    popover.style_context().add_class("archive-info");
     let details = ui::column(ui::GAP);
-    details.set_border_width(ui::SECTION as u32);
+    details.set_border_width(ui::GAP as u32);
     details.add(&ui::label("Archive information", "kanso-heading"));
     let location = short(&path.display().to_string());
-    location.set_width_chars(36);
+    location.set_width_chars(24);
+    location.set_max_width_chars(24);
     location.set_tooltip_text(Some(&path.display().to_string()));
     details.add(&location);
     for (label, value) in [
@@ -749,7 +754,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     }
     let explanation = ui::supporting("Check for damaged data without extracting files.");
     explanation.set_line_wrap(true);
-    explanation.set_max_width_chars(36);
+    explanation.set_max_width_chars(27);
     details.add(&explanation);
     let test = ui::button("Test integrity", Action::Secondary);
     details.add(&test);
@@ -1071,7 +1076,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     });
     let path_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     path_bar.set_hexpand(true);
-    let location = ui::styled(gtk::Stack::new(), "location-bar");
+    let location = ui::styled(gtk::Stack::new(), "location-bar archive-path");
     location.set_hexpand(true);
     location.set_homogeneous(true);
     location.add_named(&path_bar, "path");
@@ -1233,7 +1238,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         app.message("Read-only archive.");
     }
     app.show();
-    app.info.hide();
+
     t.view.grab_focus();
 }
 
@@ -1327,7 +1332,7 @@ mod tests {
         ui::foundation::assert_isolated_session();
         gtk::init().unwrap();
         let app = Window::new();
-        let _style = ui::foundation::initialize(&app.win, "");
+        let _style = ui::foundation::initialize(&app.win, STYLE);
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let source = home.join("Photos");
         fs::create_dir(&source).unwrap();
@@ -1373,6 +1378,11 @@ mod tests {
         assert!(app.win.is_visible());
         assert_eq!(app.win.title().as_deref(), Some("Photos.zip"));
         assert!(app.status.text().is_empty());
+        assert!(!app.bar.is_visible());
+        assert!(!app.status.parent().unwrap().parent().unwrap().is_visible());
+        app.message("Status");
+        assert!(app.status.parent().unwrap().parent().unwrap().is_visible());
+        app.message("");
         let original = fs::read(&path).unwrap();
         let extra = home.join("Extra");
         fs::write(&extra, "extra contents").unwrap();

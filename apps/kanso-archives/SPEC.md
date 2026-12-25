@@ -1,7 +1,8 @@
 # Kanso Archives
 
 Kanso's GTK3 archive manager uses kanso-ui and a display-independent Rust
-core. Open a local archive from Thunar or launch the app to choose files
+core. Double-click a local archive in Thunar to extract it beside the original.
+Use Browse Archive to inspect it, or launch the app to choose files
 or folders. The Thunar archive plugin passes its action, working directory
 and selection through the installed kanso-archives.tap adapter.
 
@@ -49,13 +50,14 @@ and selection through the installed kanso-archives.tap adapter.
   Add items. Support the keyboard menu key. Combine files and folders by
   dropping or picking them in the same Add items dialog. Edits offer
   Save as New or Replace for a single ZIP, 7z or TAR archive. Verify the new archive before moving the original to Trash.
-  The Open icon precedes Back and Forward. The bottom row pairs archive
+  Keep the path bar borderless and hide unused progress, status and paging rows.
+  Use a compact opaque Info popover. The Open icon precedes Back and Forward. The bottom row pairs archive
   totals with Info and extraction. Info shows properties and explains the
   integrity test. Mark success with a checkmark in the status area.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
 - The additional Thunar menu provider offers Compress to ZIP, Extract
-  to a named folder and Test Archive. Immediate creation and extraction
+  to a named folder, Browse Archive and Test Archive. Immediate creation and extraction
   keep both on conflict. Quick tests allow password and limit retries.
 - Two GUI jobs run at
   once per user session. Further jobs wait in launch order. Pause, resume
@@ -101,6 +103,10 @@ Report errors on the form and allow retry. Never pass passwords on argv.
 ## CLI
 
 - No arguments opens the launcher. One archive opens the browser.
+- The desktop MIME handler uses `--auto-extract [ARCHIVE]`. Without a file
+  it launches the app. With a file it uses Extract Here, including collision
+  numbering, the 64 GiB decode budget and password or limit retries.
+  Show progress after 300 ms and report errors immediately.
 - Thunar uses `--compress FOLDER INPUT...`, `--extract-here FOLDER ARCHIVE...`
   and `--extract-to FOLDER ARCHIVE...`. The native extension passes
   `--quick-zip`, `--quick-extract` or `--quick-test` followed by a local
@@ -123,7 +129,7 @@ for 7-Zip and bsdtar interoperability, malformed archives, unsafe paths,
 link rejection, integrity, and ISO when xorriso is available. Verify
 creation, browsing, search and selection with the ignored GTK test through
 `scripts/test-ui-apps.py` in both themes and text sizes. In a private
-desktop exercise the six Thunar actions, MIME defaults, Trash recovery,
+desktop exercise the Thunar actions and double-click extraction, MIME defaults, Trash recovery,
 failed Trash and cancellation. Test split ZIP and 7z sets from later parts
 and with missing parts. Check an encrypted-header RAR with no password, an
 incorrect password and the correct password. Verify RAR volume order, SHA-256

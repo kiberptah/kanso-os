@@ -110,9 +110,23 @@ def main():
     ui["press"]("KEY_ESC")
     wait("test closed", lambda: "Test Archive" not in views())
     print("PASS Compress to ZIP, Extract to named folder and Test Archive")
-    subprocess.run(["gio", "open", archive], check=True)
-    wait("default browser", lambda: "Sample notes.zip" in views())
-    print("PASS Thunar creation, Save as New, cancellation, extraction and default browser")
+    ui["focus_thunar"](window)
+    cell = wait("archive cell", lambda: find(window, archive.name, atspi.Role.TABLE_CELL))
+    area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
+    _, origin = ui["view_origin"](window)
+    ui["wayfire"]("stipc/move_cursor", x=origin["x"] + area.x + area.width / 2,
+                  y=origin["y"] + area.y + area.height / 2)
+    time.sleep(.2)
+    for _ in range(2):
+        ui["wayfire"]("stipc/feed_button", combo="BTN_LEFT", mode="full")
+    extracted = folder / "Sample notes 4/résumé.txt"
+    wait("double-click extraction", extracted.is_file)
+    assert extracted.read_bytes() == b"original"
+    assert archive.read_bytes() == original
+    assert "Sample notes.zip" not in views()
+    menu_action(archive.name, "Browse Archive")
+    wait("explicit browser", lambda: "Sample notes.zip" in views())
+    print("PASS Thunar creation, Save as New, cancellation, double-click extraction and Browse Archive")
     check_drag(ui, desktop, window, folder)
 
 

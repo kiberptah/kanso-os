@@ -22,10 +22,13 @@ static ThunarxMenuItem *action(GPtrArray *paths, const char *mode, const char *l
     ThunarxMenuItem *item = thunarx_menu_item_new(id, label, label, "package-x-generic");
     char **argv = g_new0(char *, paths->len + 4);
     argv[0] = g_strdup("/usr/bin/kanso-archives");
-    argv[1] = g_strdup(mode);
-    argv[2] = g_path_get_dirname(paths->pdata[0]);
+    guint offset = 1;
+    if (strcmp(mode, "browse") != 0) {
+        argv[offset++] = g_strdup(mode);
+        argv[offset++] = g_path_get_dirname(paths->pdata[0]);
+    }
     for (guint i = 0; i < paths->len; ++i)
-        argv[i+3] = g_strdup(paths->pdata[i]);
+        argv[i + offset] = g_strdup(paths->pdata[i]);
     g_object_set_data_full(G_OBJECT(item), "argv", argv, (GDestroyNotify)g_strfreev);
     g_signal_connect(item, "activate", G_CALLBACK(launch), argv);
     return item;
@@ -51,6 +54,8 @@ static GList *items(ThunarxMenuProvider *provider, GtkWidget *window, GList *fil
     }
     GList *result = g_list_append(NULL, action(paths, "--quick-zip", "Compress to ZIP"));
     if (archives) {
+        if (paths->len == 1)
+            result = g_list_append(result, action(paths, "browse", "Browse Archive"));
         g_autofree char *base = g_path_get_basename(paths->pdata[0]);
         g_autofree char *stem = g_regex_replace_literal(suffix, base, -1, 0, "", 0, NULL);
         if (!*stem || !strcmp(stem, ".") || !strcmp(stem, "..")) {

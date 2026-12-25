@@ -15,10 +15,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const STYLE: &str = "
+    .thunar .location-bar.archive-path { border: none; padding: 0; box-shadow: none; }
+    popover.archive-info, popover.archive-info:backdrop {
+        background-color: alpha(@kanso_bg_popover, 2);
+        background-image: none;
+    }
+";
+
 pub type App = Rc<Window>;
 pub struct Window {
     pub exports: std::cell::RefCell<Vec<crate::engine::Export>>,
     pub win: gtk::Window,
+    body: gtk::Box,
+    foot: gtk::Box,
     pub page: gtk::Box,
     pub info: gtk::Label,
     pub status: gtk::Label,
@@ -75,6 +85,8 @@ impl Window {
         let app = Rc::new(Self {
             exports: Default::default(),
             win,
+            body,
+            foot,
             page,
             info,
             status,
@@ -141,6 +153,10 @@ impl Window {
     }
     pub fn reset(&self, title: &str, large: bool) {
         self.search.set(None);
+        self.body
+            .set_border_width(if large { ui::GAP } else { ui::SECTION } as u32);
+        self.page
+            .set_spacing(if large { ui::GAP / 2 } else { ui::GAP });
         for child in self.page.children() {
             self.page.remove(&child);
         }
@@ -159,12 +175,21 @@ impl Window {
     }
     pub fn show(&self) {
         self.win.show_all();
+        self.update_footer();
         self.stop.set_visible(self.busy.get());
         self.pause.set_visible(self.busy.get());
+    }
+    fn update_footer(&self) {
+        let browser = self.search.upgrade().is_some();
+        self.info.set_visible(!browser);
+        self.bar.set_visible(!browser || self.busy.get());
+        self.foot
+            .set_visible(!browser || self.busy.get() || !self.status.text().is_empty());
     }
     pub fn message(&self, s: &str) {
         self.status.set_text(s);
         self.status.set_tooltip_text(Some(s));
+        self.update_footer();
     }
     pub fn run<T: Send + 'static>(
         self: &App,
@@ -369,7 +394,7 @@ pub fn launch(mode: &str, mut paths: Vec<PathBuf>) -> Result<()> {
     glib::set_application_name("Kanso Archives");
     gtk::init()?;
     let app = Window::new();
-    let _style = ui::foundation::initialize(&app.win, "");
+    let _style = ui::foundation::initialize(&app.win, STYLE);
     app.win.connect_destroy(|_| gtk::main_quit());
     match mode {
         "--quick-zip" | "--quick-extract" | "--quick-test" => {

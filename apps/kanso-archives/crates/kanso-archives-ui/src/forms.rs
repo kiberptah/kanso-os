@@ -429,7 +429,11 @@ fn extraction_form(
                     }
                 }
                 if immediate {
-                    app.win.close()
+                    if app.win.is_visible() {
+                        app.win.close()
+                    } else {
+                        gtk::main_quit()
+                    }
                 } else {
                     let location = if files.len() == 1 { &files[0] } else { &dir };
                     complete(app, "Extraction complete", location, false);
@@ -441,9 +445,18 @@ fn extraction_form(
             },
         );
     });
-    app.show();
     if immediate {
-        go.emit_clicked()
+        go.emit_clicked();
+        // Keep quick desktop extractions silent. Window::run shows failures
+        // immediately, including the password and decode-limit retry form.
+        let app = app.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if app.busy.get() {
+                app.show();
+            }
+        });
+    } else {
+        app.show();
     }
 }
 pub fn extract_from_browser(app: &App, path: PathBuf, selected: Vec<PathBuf>, pw: String) {

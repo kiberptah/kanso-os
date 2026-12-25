@@ -235,5 +235,10 @@ allow = [
 ]
 
 [kanso-archives]
-reason = "Archives uses Thunar’s location bar and a flat search icon for consistent file navigation. The information popover combines archive metadata with an explained integrity check."
-allow = ["browser.rs control thunar", "browser.rs control Popover.popover"]
+reason = "Archives uses Thunar’s location bar and a flat search icon for consistent file navigation. The information popover uses an opaque theme surface so filenames behind the metadata and integrity controls cannot show through."
+allow = [
+    "browser.rs control thunar",
+    "browser.rs control Popover.popover",
+    "window.rs override popover.archive-info",
+    "window.rs override popover.archive-info:backdrop",
+]

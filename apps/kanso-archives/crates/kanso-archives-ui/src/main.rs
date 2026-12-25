@@ -11,6 +11,7 @@ use kanso_archives_core as engine;
 
 const HELP: &str = "Kanso Archives
   kanso-archives [ARCHIVE]
+  kanso-archives --auto-extract [ARCHIVE]
   kanso-archives --compress FOLDER INPUT...
   kanso-archives --extract-here FOLDER ARCHIVE...
   kanso-archives --extract-to FOLDER ARCHIVE...
@@ -142,7 +143,14 @@ fn main() -> Result<()> {
                 engine::edit(archive, add, omit, &opts.password, consent, job)?.display()
             );
         }
-        ("", [] | [_])
+        ("--auto-extract", [path]) if opts.password.is_empty() => {
+            let folder = path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Expected an archive file"))?;
+            window::launch("--extract-here", vec![folder.to_owned(), path.clone()])?
+        }
+        ("--auto-extract", [])
+        | ("", [] | [_])
         | (
             "--compress" | "--extract-here" | "--extract-to" | "--quick-zip" | "--quick-test"
             | "--quick-extract",
