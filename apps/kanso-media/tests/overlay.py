@@ -356,7 +356,46 @@ else:
     assert cli("--check")["desktop"], "lock reset the Include desktop preference"
     print("PASS  Both replay sources, saved desktop choice and lock cleanup")
 
-    # Verify floating red blinking recording widget appears on record and hides on stop.
+    # Desktop capture includes every mapped layer. Check the actual encoded
+    # corner across timer ticks and a pause/resume on a uniform blue display.
+    start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Desktop", "sleep", "60")
+    wait_for(lambda: geometry("foot"), "fullscreen desktop target")
+    time.sleep(0.5)
+    directory = Path.home() / "Videos/Captures"
+    before = set(directory.glob("*.mp4"))
+    for action in ("record", "pause", "pause"):
+        subprocess.run(["kanso-media", action], check=True, timeout=6)
+        time.sleep(1.3)
+        assert cli("status")["recording"] is not None
+        assert not geometry("kanso-media-recording"), action
+    subprocess.run(["kanso-media", "record"], check=True, timeout=6)
+    path, = wait_for(lambda: set(directory.glob("*.mp4")) - before, "desktop recording")
+    corner = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", path, "-vf", "crop=320:120:iw-320:0",
+        "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+    ], timeout=20)
+    # A uniformly black frame contains no overlay. Require blue footage as well.
+    frame_size = 320 * 120 * 3
+    assert corner and len(corner) % frame_size == 0
+    blue_frames = 0
+    for offset in range(0, len(corner), frame_size):
+        frame = corner[offset:offset + frame_size]
+        if max(frame) < 16:
+            continue
+        assert min(frame[2::3]) > 180 and max(frame[::3]) < 50, (
+            "overlay in recording", offset // frame_size, min(frame[2::3]), max(frame[::3]))
+        blue_frames += 1
+    assert blue_frames > 30, blue_frames
+    print("PASS  Desktop recording keeps the top-right corner clean")
+
+    # Window-only capture still has the floating controls.
+    shortcut("LEFTMETA", "G")
+    panel = wait_for(geometry, "capture settings")
+    time.sleep(0.3)
+    click(155, panel["height"] - 239)
+    wait_for(lambda: not cli("--check")["desktop"], "window-only recording")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "dismiss settings")
     assert not geometry("kanso-media-recording")
     subprocess.run(["kanso-media", "record"], check=True, timeout=6)
     rec = wait_for(lambda: geometry("kanso-media-recording"), "recording indicator")

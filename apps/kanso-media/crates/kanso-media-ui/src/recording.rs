@@ -1,5 +1,5 @@
 //! Floating blinking red recording indicator on the Wayland overlay layer.
-//! Appears while a manual recording is active and the main Media panel is closed.
+//! Appears while a window-only recording is active and the main Media panel is closed.
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use gtk::{glib, prelude::*, Orientation};
 use kanso_ui::{self as ui, Action};
@@ -68,8 +68,8 @@ impl Inner {
         self.blink_timer.replace(Some(id));
     }
 
-    fn update(self: &Rc<Self>, recording: Option<(u64, bool)>, panel_visible: bool) {
-        let Some((secs, paused)) = recording.filter(|_| !panel_visible) else {
+    fn update(self: &Rc<Self>, recording: Option<(u64, bool)>, suppressed: bool) {
+        let Some((secs, paused)) = recording.filter(|_| !suppressed) else {
             self.stop_blink();
             if self.window.is_visible() {
                 self.window.hide();
@@ -213,8 +213,8 @@ impl Indicator {
         Self { inner }
     }
 
-    pub fn update(&self, recording: Option<(u64, bool)>, panel_visible: bool) {
-        self.inner.update(recording, panel_visible);
+    pub fn update(&self, recording: Option<(u64, bool)>, suppressed: bool) {
+        self.inner.update(recording, suppressed);
     }
 }
 

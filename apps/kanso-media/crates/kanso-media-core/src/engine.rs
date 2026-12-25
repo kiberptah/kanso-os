@@ -126,6 +126,9 @@ pub struct Engine {
 }
 pub type Job = (Timeline, Clip);
 impl Engine {
+    pub fn recording_display(&self) -> bool {
+        self.record.as_ref().is_some_and(|r| r.options.desktop)
+    }
     pub fn activity(&self) -> (Option<(u64, bool)>, bool) {
         (
             self.record.as_ref().map(Session::recording_state),
@@ -149,7 +152,7 @@ impl Engine {
             profiles: self.profiles(),
             replay: self.replay.is_some(),
             ended: self.ended.clone(),
-            recording_display: self.record.as_ref().is_some_and(|r| r.options.desktop),
+            recording_display: self.recording_display(),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
                 self.held.clone()

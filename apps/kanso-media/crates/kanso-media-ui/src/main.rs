@@ -33,7 +33,7 @@ enum Event {
     Command(String, UnixStream),
     Opening(u64),
     Updated(u64, Box<State>, Option<String>),
-    Timer(Option<(u64, bool)>, bool),
+    Timer(Option<(u64, bool)>, bool, bool),
     Profiles(u64, Vec<String>),
     Screenshot(Arc<AtomicBool>, Option<Feedback>),
     Message(Feedback),
@@ -60,7 +60,11 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                     }
                     let (recording, replay) = engine.activity();
                     if recording.is_some() {
-                        let _ = events.send_blocking(Event::Timer(recording, replay));
+                        let _ = events.send_blocking(Event::Timer(
+                            recording,
+                            replay,
+                            engine.recording_display(),
+                        ));
                     }
                     continue;
                 }
@@ -492,10 +496,11 @@ impl Media {
                     self.state.borrow_mut().profiles = profiles;
                 }
             }
-            Event::Timer(recording, replay) => {
+            Event::Timer(recording, replay, recording_display) => {
                 self.tray.update(recording, replay);
                 let visible = self.state.borrow().visible;
-                self.indicator.update(recording, visible);
+                self.indicator
+                    .update(recording, visible || recording_display);
                 self.state.borrow_mut().recording = recording;
             }
             Event::Opening(id) => {
@@ -513,7 +518,8 @@ impl Media {
                 }
                 self.tray.update(next.recording, next.replay);
                 let visible = next.visible;
-                self.indicator.update(next.recording, visible);
+                self.indicator
+                    .update(next.recording, visible || next.recording_display);
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );

@@ -21,7 +21,9 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   without background video or audio capture. Manual recording still works
   and stopping it leaves replay disabled.
 * Record forward, pause, resume and stop. Show capture activity even when
-  the panel is closed, including a floating top-right blinking red recording
+  the panel is closed via the tray. During desktop recording keep the floating
+  controls hidden, including across pauses, so they never enter the video.
+  For window-only recording show a floating top-right blinking red recording
   widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
   Allow trimming and saving a frame. Keep Print
   and Ctrl+Print, and offer extra screenshot modes, delay and cursor.
