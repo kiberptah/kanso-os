@@ -128,7 +128,7 @@ def exercise(control, runtime, full, stack, policy=False):
         command("toggle")
         home = wait_for(geometry, "Media home with replay off")
         time.sleep(0.3)
-        click(155, home["height"] - 247)
+        click(110, home["height"] - 247)
         wait_for(lambda: cli("--check")["desktop"], "desktop replay")
         click(100, home["height"] - 185)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "Replay settings")
@@ -162,7 +162,7 @@ def exercise(control, runtime, full, stack, policy=False):
         assert cli("status")["held_seconds"] == frozen
         shortcut("ESC")
         wait_for(lambda: geometry() == home, "return from Trim")
-        click(260, home["height"] - 247)
+        click(176, home["height"] - 247)
         wait_for(lambda: not cli("--check")["desktop"], "window replay")
         command("toggle")
         wait_for(lambda: not geometry(), "dismiss after source change")
@@ -314,7 +314,7 @@ else:
     wait_for(lambda: cli("--check")["sound"] == "App", "disable system in window mode")
     click(288, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "System", "enable system in window mode")
-    click(155, panel["height"] - 247)
+    click(110, panel["height"] - 247)
     wait_for(lambda: cli("--check")["desktop"], "opt in to desktop capture")
     assert cli("status")["replay"] and cli("--check")["desktop"]
     assert panel["width"] < 890 and panel["height"] < 420, panel
@@ -395,11 +395,11 @@ else:
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000" if full else "0000ee")
-    click(260, panel["height"] - 247)
+    click(176, panel["height"] - 247)
     wait_for(lambda: not cli("--check")["desktop"], "current window only")
     export("0000ee")
     assert geometry() == panel, "save message moved the capture controls"
-    click(155, panel["height"] - 247)  # Restore desktop for the next save
+    click(110, panel["height"] - 247)  # Restore desktop for the next save
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("ee0000" if full else "0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"
@@ -472,7 +472,7 @@ else:
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "capture settings")
     time.sleep(0.3)
-    click(260, panel["height"] - 247)
+    click(176, panel["height"] - 247)
     wait_for(lambda: not cli("--check")["desktop"], "window-only recording")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss settings")
@@ -594,7 +594,7 @@ def stress(control, runtime, stack):
     command("toggle")
     wait_for(lambda: cli("status")["held_seconds"], "flushed recording and current window")
     box = wait_for(panel, "recording controls")
-    call(control, "stipc/move_cursor", x=int(box["x"] + 260), y=int(box["y"] + 247))
+    call(control, "stipc/move_cursor", x=int(box["x"] + 176), y=int(box["y"] + 247))
     time.sleep(0.15)
     call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
     wait_for(lambda: not cli("--check")["desktop"], "retroactive restriction")

@@ -12,7 +12,7 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   across logins. Buffer the selected
   display and the foreground window separately in the private runtime
   directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
-  explicitly selected replay window pinned. Remember Current window
+  explicitly selected replay window pinned. Remember the App video choice
   (on for new profiles), duration and audio preferences. Preserve existing
   desktop choices using the inverse of the stored desktop flag.
   Microphone capture needs separate consent from system mute. Clear replay
@@ -71,12 +71,12 @@ shadow margin. Clicks outside the panel dismiss Media.
 
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
-with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Entire screen / Current window) and
+with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Screen / App) and
 an Audio: row with icon-labeled App, System and Mic switches. Give the pair
 6 px of extra space above and below. Keep the video selector left-aligned at
 its natural width, independent of the audio row. While recording,
 place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
-when switching between Current window and Entire screen. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
+when switching between App and Screen video. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
@@ -120,7 +120,7 @@ probes. Short visits may have no frames.
 Automatic replay and desktop recordings use at most one output and one
 window video producer. A recording supplies replay while active. Switching
 focus rotates the window producer, leaving the display clock running.
-Current window filters the full held interval, including previews,
+App video captures only the selected window and filters the full held interval, including previews,
 trim and saved frames. Use black before the first safe video frame and
 freeze the last safe frame across gaps. Refuse exports with no safe frames.
 Never use desktop pixels to reconstruct window footage. This replay

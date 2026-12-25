@@ -368,11 +368,7 @@ impl Media {
         switches.set_row_spacing(6);
         switches.attach(&ui::label("Video:", "kanso-caption"), 0, 0, 1, 1);
         switches.attach(&ui::label("Audio:", "kanso-caption"), 0, 1, 1, 1);
-        let scope = ui::segmented(
-            &["Entire screen", "Current window"],
-            usize::from(!options.desktop),
-        )
-        .compact();
+        let scope = ui::segmented(&["Screen", "App"], usize::from(!options.desktop)).compact();
         let desktop = scope.widget();
         desktop.set_halign(gtk::Align::Start);
         switches.attach(desktop, 1, 0, 1, 1);
@@ -636,7 +632,7 @@ impl Media {
             let explanation = if s.ended.is_some() {
                 "Check the other source for remaining footage before closing Media."
             } else if active && target.window.is_none() && !opts.desktop {
-                "No window selected. Select Entire screen to review the display."
+                "No window selected. Select Screen to review the display."
             } else if self.watching.get() {
                 "Buffering replay in the background."
             } else if active {
