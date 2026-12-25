@@ -1,0 +1,1 @@
+Kanso Archives opens split ZIP, 7z and RAR sets and encrypted RAR headers. Create numbered ZIP and 7z volumes, raise the decode limit for one job, or verify edits before moving the original archive to Trash.

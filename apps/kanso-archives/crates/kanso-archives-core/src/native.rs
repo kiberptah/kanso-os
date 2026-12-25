@@ -24,6 +24,13 @@ extern "C" {
     fn archive_read_support_filter_xz(a: Handle) -> i32;
     fn archive_read_support_filter_zstd(a: Handle) -> i32;
     fn archive_read_add_passphrase(a: Handle, password: Text) -> i32;
+    fn archive_read_open(
+        a: Handle,
+        client: Handle,
+        open: Option<unsafe extern "C" fn(Handle, Handle) -> i32>,
+        read: unsafe extern "C" fn(Handle, Handle, *mut Handle) -> isize,
+        close: Option<unsafe extern "C" fn(Handle, Handle) -> i32>,
+    ) -> i32;
     fn archive_read_open_fd(a: Handle, fd: i32, block: usize) -> i32;
     fn archive_read_next_header(a: Handle, e: *mut Handle) -> i32;
     fn archive_read_data(a: Handle, data: *mut u8, n: usize) -> isize;
@@ -112,8 +119,48 @@ impl Read for Archive {
     }
 }
 
+struct Split {
+    reader: volumes::Volumes,
+    buffer: Vec<u8>,
+}
+// libarchive borrows this buffer only until its next callback. The Split
+// lives in the caller, beyond the last archive_read_free in read_archive.
+unsafe extern "C" fn read_part(_: Handle, client: Handle, buffer: *mut Handle) -> isize {
+    let split = &mut *client.cast::<Split>();
+    *buffer = split.buffer.as_mut_ptr().cast();
+    split
+        .reader
+        .read(&mut split.buffer)
+        .map_or(-1, |n| n as isize)
+}
+pub(super) fn visit_split(
+    reader: volumes::Volumes,
+    password: &str,
+    visitor: impl FnMut(Item, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    let mut split = Split {
+        reader,
+        buffer: vec![0; 65536],
+    };
+    read_archive(
+        None,
+        Some(&mut split),
+        Path::new("split.zip"),
+        password,
+        visitor,
+    )
+}
 pub(super) fn visit(
     file: File,
+    path: &Path,
+    password: &str,
+    visitor: impl FnMut(Item, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    read_archive(Some(file), None, path, password, visitor)
+}
+fn read_archive(
+    file: Option<File>,
+    split: Option<&mut Split>,
     path: &Path,
     password: &str,
     mut visitor: impl FnMut(Item, &mut dyn Read) -> Result<()>,
@@ -145,7 +192,21 @@ pub(super) fn visit(
         if !password.is_empty() {
             reader.check(archive_read_add_passphrase(a, pw.as_ptr()))?;
         }
-        reader.check(archive_read_open_fd(a, file.as_raw_fd(), 65536))?;
+        if let Some(split) = split {
+            reader.check(archive_read_open(
+                a,
+                ptr::from_mut(split).cast(),
+                None,
+                read_part,
+                None,
+            ))?;
+        } else {
+            reader.check(archive_read_open_fd(
+                a,
+                file.as_ref().unwrap().as_raw_fd(),
+                65536,
+            ))?;
+        }
         loop {
             let mut e = ptr::null_mut();
             let rc = archive_read_next_header(a, &mut e);

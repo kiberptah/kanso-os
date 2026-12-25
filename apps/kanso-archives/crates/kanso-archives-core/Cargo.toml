@@ -12,3 +12,5 @@ walkdir = "2"
 libc = "0.2"
 sevenz-rust2 = { version = "0.30", features = ["aes256"] }
 zip = { version = "9.10.1", default-features = false }
+unrar-rs = { version = "=0.16.15", default-features = false, features = ["crypto-rust"] }
+rustix = { version = "1", features = ["fs"] }

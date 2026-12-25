@@ -141,6 +141,23 @@ fn conflict(app: &App, button: &gtk::Button, paths: Vec<PathBuf>, dest: PathBuf,
         keep.upcast_ref(),
     );
 }
+pub fn limit_entry() -> gtk::Entry {
+    let field = ui::entry();
+    field.set_width_chars(7);
+    field.set_text(&(engine::DEFAULT_LIMIT >> 30).to_string());
+    field.set_input_purpose(gtk::InputPurpose::Digits);
+    field.set_tooltip_text(Some("Maximum decoded size in GiB for this operation"));
+    field
+}
+pub fn quantity(field: &gtk::Entry, unit: u64) -> Option<u64> {
+    field
+        .text()
+        .trim()
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(unit)
+        .filter(|n| *n > 0)
+}
 pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     app.reset("Create Archive", false);
     let field = ui::entry();
@@ -180,9 +197,19 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     settings.add(&pw);
     app.page.add(&ui::body("Compression and encryption"));
     app.page.add(&settings);
+    let volume = ui::entry();
+    volume.set_placeholder_text(Some("Single file"));
+    volume.set_input_purpose(gtk::InputPurpose::Digits);
+    volume.set_tooltip_text(Some(
+        "Leave empty for one file. Split ZIP or 7z parts are saved together in a new folder.",
+    ));
+    app.page
+        .add(&ui::setting("Split into parts (MiB)", &volume));
+    let split = volume.clone();
     let pass = pw.clone();
     let combo = level.clone();
     format.connect_changed(move |f| {
+        split.set_sensitive(matches!(f.active(), Some(0 | 1)));
         pass.set_sensitive(matches!(f.active(), Some(0 | 1)));
         combo.set_sensitive(f.active() != Some(2));
     });
@@ -209,7 +236,17 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
             a.message("Choose an absolute destination folder.");
             return;
         }
+        let volume_size = if volume.is_sensitive() && !volume.text().trim().is_empty() {
+            let Some(n) = quantity(&volume, 1 << 20) else {
+                a.message("Enter a positive whole number of MiB.");
+                return;
+            };
+            Some(n)
+        } else {
+            None
+        };
         let options = Options {
+            volume_size,
             password: if pw.is_sensitive() {
                 pw.text().to_string()
             } else {
@@ -218,7 +255,7 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
             level: [1, 5, 9][level.active().unwrap() as usize],
             ..Default::default()
         };
-        if dest.symlink_metadata().is_ok() {
+        if volume_size.is_none() && dest.symlink_metadata().is_ok() {
             conflict(&a, b, inputs.clone(), dest, options)
         } else {
             write(&a, inputs.clone(), dest, options)
@@ -244,6 +281,7 @@ pub fn extract(
     password_value: String,
     immediate: bool,
 ) {
+    let paths = engine::unique_archives(&paths);
     app.reset("Extract Archives", false);
     let summary = if selection.is_empty() {
         if paths.len() == 1 {
@@ -268,6 +306,8 @@ pub fn extract(
     for c in [&separate, &preserve, &show] {
         app.page.add(c);
     }
+    let limit = limit_entry();
+    app.page.add(&ui::setting("Decode limit (GiB)", &limit));
     let pw = password(&password_value);
     pw.set_activates_default(true);
     app.page.add(&pw);
@@ -289,11 +329,16 @@ pub fn extract(
             selected: selection.clone(),
             ..Default::default()
         };
+        let Some(max) = quantity(&limit, 1 << 30) else {
+            a.message("Enter a positive whole number of GiB.");
+            return;
+        };
         let open = show.is_active();
         let archives = paths.clone();
         a.run(
             "Extracting…",
             move |job| {
+                job.limit = max;
                 let mut written = vec![];
                 for path in archives {
                     use anyhow::Context;

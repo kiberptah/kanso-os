@@ -1,6 +1,7 @@
 //! Archive operations shared by the desktop and display-free CLI.
 mod native;
 mod rar;
+mod volumes;
 use anyhow::{bail, ensure, Context, Result};
 use sevenz_rust2::{
     encoder_options::{AesEncoderOptions, Lzma2Options},
@@ -18,12 +19,13 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+pub use volumes::first as first_volume;
 
 pub const FORMATS: &[&str] = &[
     "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "gz", "xz", "zst", "bz2",
 ];
 const MAX_ENTRIES: usize = 200_000;
-const MAX_BYTES: u64 = 64 << 30;
+pub const DEFAULT_LIMIT: u64 = 64 << 30;
 const MAX_NAMES: usize = 32 << 20;
 
 #[derive(Clone, Debug)]
@@ -39,6 +41,7 @@ pub struct Item {
 }
 #[derive(Clone)]
 pub struct Options {
+    pub volume_size: Option<u64>,
     pub replace: Option<Replacement>,
     pub password: String,
     pub level: u32,
@@ -49,6 +52,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            volume_size: None,
             replace: None,
             password: String::new(),
             level: 5,
@@ -60,6 +64,7 @@ impl Default for Options {
 }
 type Progress = Box<dyn Fn(&str, u64, u64) + Send>;
 pub struct Job {
+    pub limit: u64,
     pub cancel: Arc<AtomicBool>,
     pub progress: Progress,
     done: u64,
@@ -68,6 +73,7 @@ pub struct Job {
 impl Default for Job {
     fn default() -> Self {
         Self {
+            limit: DEFAULT_LIMIT,
             cancel: Default::default(),
             progress: Box::new(|_, _, _| {}),
             done: 0,
@@ -82,11 +88,7 @@ impl Job {
     }
     fn tick(&mut self, name: &str, n: u64) -> Result<()> {
         self.check()?;
-        self.done += n;
-        ensure!(
-            self.done <= MAX_BYTES,
-            "Archive exceeds the 64 GiB output limit"
-        );
+        self.done = self.done.checked_add(n).context("Size overflow")?;
         (self.progress)(name, self.done, self.total);
         Ok(())
     }
@@ -98,11 +100,31 @@ fn extension(path: &Path) -> Option<&'static str> {
         .copied()
         .find(|f| name.ends_with(&format!(".{f}")))
 }
+pub fn unique_archives(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .map(|path| first_volume(path))
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
 pub fn stem(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let base = extension(path)
         .map(|f| &name[..name.len() - f.len() - 1])
         .unwrap_or_else(|| path.file_stem().and_then(|n| n.to_str()).unwrap_or(""));
+    let base = if rar::first(path).is_some() {
+        base.rsplit_once('.')
+            .filter(|(_, suffix)| {
+                suffix
+                    .to_ascii_lowercase()
+                    .strip_prefix("part")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map_or(base, |(name, _)| name)
+    } else {
+        base
+    };
     if matches!(base, "" | "." | "..") {
         "Archive".into()
     } else {
@@ -151,18 +173,13 @@ fn visit(
     file.read_at(&mut signature, 0)?;
     let mut count = 0;
     let mut names = 0;
-    let mut declared = 0u64;
-    let mut consume = |mut item: Item, data: &mut dyn Read| -> Result<()> {
+
+    let consume = |mut item: Item, data: &mut dyn Read| -> Result<()> {
         count += 1;
         names += item.path.as_os_str().len();
         ensure!(
             count <= MAX_ENTRIES && names <= MAX_NAMES,
             "Archive contains too many entries or long names"
-        );
-        declared = declared.saturating_add(item.size.unwrap_or(0));
-        ensure!(
-            declared <= MAX_BYTES,
-            "Archive exceeds the 64 GiB output limit"
         );
         item.path = relative(&item.path)?;
         if item.path.as_os_str().is_empty() {
@@ -171,9 +188,30 @@ fn visit(
         }
         action(item, data)
     };
+    if volumes::is_split(path) {
+        let mut parts = volumes::Volumes::open(path)?;
+        if extension(&volumes::logical(path)) == Some("zip") {
+            let expected = parts.zip_count(extension(path) != Some("zip"))?;
+            native::visit_split(parts, pw, consume)?;
+            ensure!(
+                expected.is_none_or(|n| n == count),
+                "Incomplete split ZIP archive"
+            );
+            return Ok(());
+        }
+        return seven(parts, pw, list, consume);
+    }
     if signature != *b"7z\xbc\xaf'\x1c" {
         return native::visit(file, path, pw, consume);
     }
+    seven(file, pw, list, consume)
+}
+fn seven(
+    file: impl Read + io::Seek,
+    pw: &str,
+    list: bool,
+    mut consume: impl FnMut(Item, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
     let mut reader = ArchiveReader::new_with_memory_limit(file, Password::from(pw), 256 * 1024)?;
     reader.set_thread_count(1);
     let convert = |e: &ArchiveEntry, encrypted| Item {
@@ -211,6 +249,15 @@ fn visit(
 }
 
 pub fn contents(path: &Path, pw: &str, job: &Job) -> Result<Vec<Item>> {
+    Ok(inspect(path, pw, job)?.0)
+}
+pub fn inspect(path: &Path, pw: &str, job: &Job) -> Result<(Vec<Item>, u64)> {
+    let first = first_volume(path);
+    let path = first.as_path();
+    if rar::first(path).is_some() {
+        let (_, items, packed) = rar::open(path, pw, job)?;
+        return Ok((items, packed));
+    }
     let mut items = vec![];
     visit(path, pw, true, |item, _| {
         job.check()?;
@@ -219,7 +266,7 @@ pub fn contents(path: &Path, pw: &str, job: &Job) -> Result<Vec<Item>> {
     })?;
     // libarchive exposes decompressed sizes. Consult the ZIP directory for
     // per-file packed sizes, matching by name because header order may differ.
-    if extension(path) == Some("zip") {
+    if extension(path) == Some("zip") && !volumes::is_split(path) {
         let mut archive =
             zip::ZipArchive::new(input_file(path)?).context("Invalid ZIP directory")?;
         let mut sizes = std::collections::HashMap::new();
@@ -232,28 +279,34 @@ pub fn contents(path: &Path, pw: &str, job: &Job) -> Result<Vec<Item>> {
             item.packed = sizes.get(item.path.to_str().unwrap()).copied();
         }
     }
-    Ok(items)
+    Ok((items, volumes::packed_size(path)?))
 }
 fn selected(path: &Path, options: &Options) -> bool {
     options.selected.is_empty() || options.selected.iter().any(|s| path.starts_with(s))
 }
 // Only write inside a private, empty staging tree. Never create a link or
 // reuse an existing file. Even an unselected solid 7z stream must be drained.
-fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) -> Result<()> {
-    let items = contents(path, &options.password, job)?;
-    job.total = items.iter().map(|i| i.size.unwrap_or(0)).sum();
-    job.done = 0;
-    let mut buf = vec![0; 65536];
-    let consume = |item: Item, r: &mut dyn Read| -> Result<()> {
-        let name = item.path.to_string_lossy();
-        job.tick(&name, 0)?;
-        let output = root.filter(|_| selected(&item.path, options));
-        ensure!(
-            output.is_none() || !item.blocked,
-            "Cannot extract links or special files ({name})"
-        );
+struct Output<'a> {
+    item: &'a Item,
+    job: &'a mut Job,
+    file: Option<File>,
+    written: u64,
+}
+impl<'a> Output<'a> {
+    fn start(
+        item: &'a Item,
+        root: Option<&Path>,
+        options: &Options,
+        job: &'a mut Job,
+    ) -> Result<Self> {
+        let name = item.path.display();
+        job.tick(&item.path.to_string_lossy(), 0)?;
         let mut file = None;
-        if let Some(root) = output {
+        if let Some(root) = root.filter(|_| selected(&item.path, options)) {
+            ensure!(
+                !item.blocked,
+                "Cannot extract links or special files ({name})"
+            );
             let dest = if options.flatten {
                 root.join(item.path.file_name().context("Missing name")?)
             } else {
@@ -263,33 +316,29 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
                 if !options.flatten {
                     fs::create_dir_all(dest)?;
                 }
-                return Ok(());
-            }
-            fs::create_dir_all(dest.parent().unwrap())?;
-            file = Some(
-                File::create_new(&dest)
-                    .with_context(|| format!("Cannot create {name}. Check for duplicate names"))?,
-            );
-        }
-        let mut written = 0;
-        loop {
-            let n = r
-                .read(&mut buf)
-                .with_context(|| format!("Cannot read {name}"))?;
-            if n == 0 {
-                break;
-            }
-            job.tick(&name, n as u64)?;
-            written += n as u64;
-            if let Some(f) = &mut file {
-                f.write_all(&buf[..n])?;
+            } else {
+                fs::create_dir_all(dest.parent().unwrap())?;
+                file =
+                    Some(File::create_new(&dest).with_context(|| {
+                        format!("Cannot create {name}. Check for duplicate names")
+                    })?);
             }
         }
+        Ok(Self {
+            item,
+            job,
+            file,
+            written: 0,
+        })
+    }
+    fn finish(self) -> Result<()> {
+        let item = self.item;
         ensure!(
-            item.dir || item.blocked || item.size.is_none_or(|n| n == written),
-            "Incomplete file {name}"
+            item.dir || item.blocked || item.size.is_none_or(|n| n == self.written),
+            "Incomplete file {}",
+            item.path.display()
         );
-        if let Some(f) = file {
+        if let Some(f) = self.file {
             if item.executable {
                 f.set_permissions(Permissions::from_mode(0o700))?;
             }
@@ -300,16 +349,95 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
             }
         }
         Ok(())
-    };
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("rar"))
-        && items.iter().any(|i| i.encrypted)
-    {
-        rar::read(path, &options.password, items, consume)
-    } else {
-        visit(path, &options.password, false, consume)
     }
+}
+impl Write for Output<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = data.len() as u64;
+        if n > self.job.limit.saturating_sub(self.job.done) {
+            return Err(io::Error::other(
+                "Extraction limit reached. Increase the GiB limit to continue.",
+            ));
+        }
+        self.job
+            .tick(&self.item.path.to_string_lossy(), n)
+            .map_err(io::Error::other)?;
+        if let Some(file) = &mut self.file {
+            file.write_all(data)?;
+        }
+        self.written += n;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) -> Result<()> {
+    let first = first_volume(path);
+    let path = first.as_path();
+    let (rar, items) = if rar::first(path).is_some() {
+        let (archive, items, _) = rar::open(path, &options.password, job)?;
+        (Some(archive), items)
+    } else {
+        (None, contents(path, &options.password, job)?)
+    };
+    job.done = 0;
+    job.total = items
+        .iter()
+        .try_fold(0u64, |sum, i| sum.checked_add(i.size.unwrap_or(0)))
+        .context("Archive size overflow")?;
+    ensure!(
+        job.total <= job.limit,
+        "Archive needs {} GiB. Raise the limit for this job (currently {} GiB).",
+        job.total.div_ceil(1 << 30),
+        job.limit >> 30
+    );
+    if let Some(root) = root {
+        let needed: u64 = items
+            .iter()
+            .filter(|i| selected(&i.path, options))
+            .filter_map(|i| i.size)
+            .sum();
+        let stats = rustix::fs::statvfs(root)?;
+        let free = stats.f_bavail.saturating_mul(stats.f_frsize);
+        ensure!(
+            needed <= free,
+            "Not enough space. Need {needed} bytes, {free} available."
+        );
+    }
+    if let Some(mut archive) = rar {
+        for (index, item) in items.iter().enumerate() {
+            let mut output = Output::start(item, root, options, job)?;
+            if item.blocked {
+                // Verify link data without materializing a link on disk.
+                archive.read_link_target(index, 65536)?;
+            } else if !item.dir {
+                archive
+                    .by_index(index)?
+                    .copy_to(&mut output)
+                    .with_context(|| format!("Cannot read {}", item.path.display()))?;
+            }
+            output.finish()?;
+        }
+        return Ok(());
+    }
+    let mut buf = vec![0; 65536];
+    visit(path, &options.password, false, |item, r| {
+        let mut output = Output::start(&item, root, options, job)?;
+        if !item.dir {
+            loop {
+                let n = r
+                    .read(&mut buf)
+                    .with_context(|| format!("Cannot read {}", item.path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                output.write_all(&buf[..n])?;
+            }
+        }
+        output.finish()
+    })
 }
 pub fn test(path: &Path, password: &str, job: &mut Job) -> Result<()> {
     unpack(
@@ -364,6 +492,7 @@ fn children(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 pub fn extract(path: &Path, dest: &Path, options: &Options, job: &mut Job) -> Result<Vec<PathBuf>> {
+    let base = volumes::logical(&first_volume(path));
     let stage = private_dir(dest)?;
     let tree = stage.path().join("contents");
     fs::create_dir(&tree)?;
@@ -375,7 +504,7 @@ pub fn extract(path: &Path, dest: &Path, options: &Options, job: &mut Job) -> Re
     if options.separate && (files.len() != 1 || !files[0].is_dir()) {
         outputs.push(kanso_files::move_to_new_name(
             &tree,
-            &dest.join(stem(path)),
+            &dest.join(stem(&base)),
         )?);
     } else {
         for f in files {
@@ -463,9 +592,9 @@ fn collect(paths: &[PathBuf], job: &mut Job) -> Result<Vec<Source>> {
             ensure!(seen.insert(name.clone()), "Duplicate name {name}");
             let size = if meta.is_dir() { 0 } else { meta.len() };
             names += name.len();
-            job.total = job.total.saturating_add(size);
+            job.total = job.total.checked_add(size).context("Input size overflow")?;
             ensure!(
-                sources.len() < MAX_ENTRIES && names <= MAX_NAMES && job.total <= MAX_BYTES,
+                sources.len() < MAX_ENTRIES && names <= MAX_NAMES,
                 "Selection exceeds archive limits"
             );
             sources.push(Source {
@@ -528,6 +657,12 @@ pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) 
         (1..=9).contains(&options.level),
         "Invalid compression level"
     );
+    if options.volume_size.is_some() {
+        ensure!(
+            options.replace.is_none() && matches!(format, "zip" | "7z"),
+            "Split output requires a new ZIP or 7z archive"
+        );
+    }
     let sources = collect(paths, job)?;
     if matches!(format, "gz" | "xz" | "bz2" | "zst") {
         ensure!(
@@ -536,7 +671,7 @@ pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) 
         );
     }
     let stage = private_dir(dest.parent().context("Missing parent folder")?)?;
-    let path = stage.path().join("archive");
+    let path = stage.path().join(format!("archive.{format}"));
     let f = File::create_new(&path)?;
     if format == "7z" {
         write_seven(&f, &sources, options, job)?;
@@ -545,7 +680,13 @@ pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) 
     }
     f.sync_all()?;
     job.check()?;
+    if let Some(bytes) = options.volume_size {
+        return volumes::publish(&path, dest, bytes, job);
+    }
     if let Some(confirmed) = &options.replace {
+        // A replacement must be readable before moving the original to Trash.
+        test(&path, &options.password, job)?;
+        job.check()?;
         for source in &sources {
             job.check()?;
             let m = source.path.symlink_metadata()?;
@@ -576,14 +717,29 @@ pub fn revise(
     password: &str,
     job: &mut Job,
 ) -> Result<PathBuf> {
-    let format = extension(path).context("Read-only archive type")?;
+    edit(path, add, omit, password, None, job)
+}
+pub fn editable(path: &Path) -> bool {
+    !volumes::is_split(path)
+        && extension(path).is_some_and(|f| matches!(f, "zip" | "7z") || f.starts_with("tar"))
+}
+pub fn edit(
+    path: &Path,
+    add: &[PathBuf],
+    omit: &[PathBuf],
+    password: &str,
+    replace: Option<Replacement>,
+    job: &mut Job,
+) -> Result<PathBuf> {
+    ensure!(editable(path), "Read-only archive type");
     ensure!(
-        matches!(format, "zip" | "7z") || format.starts_with("tar"),
-        "Read-only archive type"
+        !add.is_empty() || !omit.is_empty(),
+        "Choose at least one change"
     );
     let parent = path.parent().context("Missing parent folder")?;
     let stage = private_dir(parent)?;
     let options = Options {
+        replace,
         password: password.into(),
         ..Default::default()
     };
@@ -603,12 +759,12 @@ pub fn revise(
     }
     let mut paths = children(stage.path())?;
     paths.extend_from_slice(add);
-    create(
-        &paths,
-        &parent.join(format!("{} 2.{format}", stem(path))),
-        &options,
-        job,
-    )
+    let target = if options.replace.is_some() {
+        path.to_owned()
+    } else {
+        suggested_path(path)?
+    };
+    create(&paths, &target, &options, job)
 }
 
 /// Keep drag exports private until the file manager has copied the URIs.

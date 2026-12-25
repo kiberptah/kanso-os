@@ -42,6 +42,7 @@ pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
     let a = app.clone();
     row.add(&action("Open…", Action::Secondary, move || choose(&a)));
     if let Some(path) = path {
+        let path = engine::first_volume(&path);
         let pass = forms::password(&pw);
         pass.set_hexpand(true);
         pass.set_activates_default(true);
@@ -61,8 +62,7 @@ pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
         app.run(
             "Reading archive…",
             move |j| {
-                let items = engine::contents(&path, &pw, j)?;
-                let packed = path.metadata()?.len();
+                let (items, packed) = engine::inspect(&path, &pw, j)?;
                 Ok((path, pw, items, packed))
             },
             |a, (path, pw, items, packed)| browse(a, path, pw, items, packed),
@@ -272,13 +272,97 @@ fn revision(app: &App, path: PathBuf, pw: String, add: Vec<PathBuf>, omit: Vec<P
         |a, (result, pw)| open(a, Some(result), pw),
     );
 }
+fn save_changes(
+    app: &App,
+    opener: &gtk::Button,
+    path: PathBuf,
+    password: String,
+    add: Vec<PathBuf>,
+    omit: Vec<PathBuf>,
+) {
+    let Ok(proposed) = engine::suggested_path(&path) else {
+        app.message("No available numbered filename.");
+        return;
+    };
+    let Ok(original) = engine::Replacement::capture(&path) else {
+        app.message("Archive unavailable. Reopen it and try again.");
+        return;
+    };
+    let card = ui::dialog::card(true);
+    let heading = if add.is_empty() {
+        format!("Remove {} selected items?", omit.len())
+    } else {
+        format!("Add {} items?", add.len())
+    };
+    card.add(&ui::label(&heading, "kanso-heading"));
+    let name = short(&format!(
+        "Save as New creates {}",
+        proposed.file_name().unwrap().to_string_lossy()
+    ));
+    name.set_width_chars(44);
+    name.set_tooltip_text(Some(&proposed.display().to_string()));
+    card.add(&name);
+    card.add(&ui::supporting(
+        "Replace moves the original to Trash after verification.",
+    ));
+    let limit = forms::limit_entry();
+    card.add(&ui::setting("Decode limit (GiB)", &limit));
+    let line = ui::row();
+    let cancel = ui::button("Cancel", Action::Secondary);
+    let replace = ui::button("Replace", Action::Destructive);
+    let keep = ui::button("Save as New", Action::Primary);
+    line.add(&cancel);
+    line.add(&replace);
+    line.pack_end(&keep, false, false, 0);
+    card.add(&line);
+    let a = app.clone();
+    let save = move |consent: Option<engine::Replacement>| {
+        let Some(max) = forms::quantity(&limit, 1 << 30) else {
+            a.message("Enter a positive whole number of GiB.");
+            return;
+        };
+        let (p, pw, add, omit) = (path.clone(), password.clone(), add.clone(), omit.clone());
+        a.run(
+            "Saving changes…",
+            move |job| {
+                job.limit = max;
+                let saved = engine::edit(&p, &add, &omit, &pw, consent, job)?;
+                Ok((saved, pw))
+            },
+            |a, (p, pw)| open(a, Some(p), pw),
+        );
+    };
+    let copy = save.clone();
+    keep.connect_clicked(move |_| copy(None));
+    replace.connect_clicked(move |button| {
+        button
+            .toplevel()
+            .unwrap()
+            .downcast::<gtk::Window>()
+            .unwrap()
+            .close();
+        save(Some(original.clone()));
+    });
+    ui::dialog::present(
+        opener,
+        "Save Changes",
+        &card,
+        &cancel,
+        &keep,
+        false,
+        keep.upcast_ref(),
+    );
+}
 fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     app.reset("Kanso Archives", true);
     app.win.set_title(&format!(
         "{} — Kanso Archives",
         path.file_name().unwrap().to_string_lossy()
     ));
-    let total: u64 = items.iter().filter_map(|i| i.size).sum();
+    let total = items
+        .iter()
+        .filter_map(|i| i.size)
+        .fold(0u64, u64::saturating_add);
     let folders = items.iter().filter(|i| i.dir).count();
     let encrypted = items.iter().filter(|i| i.encrypted).count();
     let files = items.len() - folders;
@@ -291,7 +375,8 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     app.info.set_text(&summary);
     let toolbar = ui::row();
     let a = app.clone();
-    toolbar.add(&action("Open…", Action::Secondary, move || choose(&a)));
+    let opener = action("Open…", Action::Secondary, move || choose(&a));
+    toolbar.add(&opener);
     let search = ui::entry();
     search.set_placeholder_text(Some("Search archive"));
     search.set_hexpand(true);
@@ -300,12 +385,49 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     let pass = forms::password(&pw);
     let menu = ui::context_menu();
     let (a, p, key) = (app.clone(), path.clone(), pass.clone());
+    let test_opener = opener.clone();
     ui::append_command(&menu, "Test integrity", move || {
         let (p, pw) = (p.clone(), key.text().to_string());
-        a.run(
-            "Testing archive…",
-            move |j| engine::test(&p, &pw, j),
-            |a, _| a.message("Integrity test passed."),
+        let run = {
+            let a = a.clone();
+            move |limit| {
+                let (p, pw) = (p.clone(), pw.clone());
+                a.run(
+                    "Testing archive…",
+                    move |j| {
+                        j.limit = limit;
+                        engine::test(&p, &pw, j)
+                    },
+                    |a, _| a.message("Integrity test passed."),
+                );
+            }
+        };
+        if total <= engine::DEFAULT_LIMIT {
+            run(engine::DEFAULT_LIMIT);
+            return;
+        }
+        let card = ui::dialog::card(true);
+        card.add(&ui::label("Test large archive?", "kanso-heading"));
+        let max = total.div_ceil(1 << 30);
+        card.add(&ui::body(&format!(
+            "Allow up to {max} GiB of decoded data for this test."
+        )));
+        let buttons = ui::row();
+        let cancel = ui::button("Cancel", Action::Secondary);
+        let confirm = action("Test", Action::Primary, move || {
+            run(max.saturating_mul(1 << 30))
+        });
+        buttons.add(&cancel);
+        buttons.pack_end(&confirm, false, false, 0);
+        card.add(&buttons);
+        ui::dialog::present(
+            &test_opener,
+            "Test integrity",
+            &card,
+            &cancel,
+            &confirm,
+            false,
+            cancel.upcast_ref(),
         );
     });
     let (a, p, key) = (app.clone(), path.clone(), pass.clone());
@@ -332,27 +454,28 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
             }));
         a.show();
     });
-    for (label, dir) in [
-        ("Add files to a copy…", false),
-        ("Add folders to a copy…", true),
-    ] {
-        let (a, p, key) = (app.clone(), path.clone(), pass.clone());
-        ui::append_command(&menu, label, move || {
-            let (b, p, pw) = (a.clone(), p.clone(), key.text().to_string());
-            inputs(&a, dir, move |files| {
-                revision(&b, p.clone(), pw.clone(), files, vec![])
+    if engine::editable(&path) {
+        for (label, dir) in [("Add files…", false), ("Add folders…", true)] {
+            let (a, p, key) = (app.clone(), path.clone(), pass.clone());
+            let menu_opener = opener.clone();
+            ui::append_command(&menu, label, move || {
+                let nav = menu_opener.clone();
+                let (b, p, pw) = (a.clone(), p.clone(), key.text().to_string());
+                inputs(&a, dir, move |files| {
+                    save_changes(&b, &nav, p.clone(), pw.clone(), files, vec![])
+                });
             });
+        }
+        let (a, p, key, table) = (app.clone(), path.clone(), pass.clone(), t.clone());
+        ui::append_command(&menu, "Remove selected items…", move || {
+            let omit = table.selected();
+            if omit.is_empty() {
+                a.message("Select items to remove.");
+                return;
+            }
+            save_changes(&a, &opener, p.clone(), key.text().into(), vec![], omit)
         });
     }
-    let (a, p, key, table) = (app.clone(), path.clone(), pass.clone(), t.clone());
-    ui::append_command(&menu, "Save copy without selection", move || {
-        let omit = table.selected();
-        if omit.is_empty() {
-            a.message("Select items to omit from the new copy.");
-            return;
-        }
-        revision(&a, p.clone(), key.text().into(), vec![], omit)
-    });
     toolbar.add(&ui::icon_menu_button(
         "open-menu-symbolic",
         "Archive actions",
@@ -421,10 +544,14 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     });
     let a = app.clone();
     drag_out(app, &t, path.clone(), pass.clone());
-    drop_files(&t.view, move |files| {
-        revision(&a, path.clone(), pass.text().into(), files, vec![])
-    });
-    app.message("Drop files to add them to a new copy. Backspace goes up a folder.");
+    if engine::editable(&path) {
+        drop_files(&t.view, move |files| {
+            revision(&a, path.clone(), pass.text().into(), files, vec![])
+        });
+        app.message("Drop files to add them to a new copy. Backspace goes up a folder.");
+    } else {
+        app.message("Read-only archive. Select files to extract them.");
+    }
     app.show();
 }
 
@@ -542,8 +669,49 @@ mod tests {
         press(&app, "Create");
         let path = home.join("Photos.zip");
         assert!(path.is_file(), "{}", app.status.text());
-        open(&app, Some(path), String::new());
+        open(&app, Some(path.clone()), String::new());
         wait(&app);
+        let original = fs::read(&path).unwrap();
+        let extra = home.join("Extra");
+        fs::write(&extra, "extra contents").unwrap();
+        for choice in ["Cancel", "Save as New", "Replace"] {
+            let opener = widgets::<gtk::Button>(app.page.upcast_ref())
+                .into_iter()
+                .find(|b| b.label().as_deref() == Some("Open…"))
+                .unwrap();
+            save_changes(
+                &app,
+                &opener,
+                path.clone(),
+                String::new(),
+                vec![extra.clone()],
+                vec![],
+            );
+            let modal = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.title().as_deref() == Some("Save Changes"))
+                .unwrap();
+            let buttons = widgets::<gtk::Button>(modal.upcast_ref());
+            assert!(buttons
+                .iter()
+                .any(|b| b.has_default() && b.label().as_deref() == Some("Save as New")));
+            buttons
+                .iter()
+                .find(|b| b.label().as_deref() == Some(choice))
+                .unwrap()
+                .emit_clicked();
+            wait(&app);
+            assert_eq!(
+                fs::read(&path).unwrap() == original,
+                choice != "Replace",
+                "{}",
+                app.status.text()
+            );
+            assert_eq!(home.join("Photos 2.zip").exists(), choice != "Cancel");
+            open(&app, Some(path.clone()), String::new());
+            wait(&app);
+        }
         let tree = widgets::<gtk::TreeView>(app.page.upcast_ref())
             .pop()
             .expect("Archive browser");

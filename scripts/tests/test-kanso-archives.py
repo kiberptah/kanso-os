@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed CLI or a supplied build with independent readers."""
 import io
+import random
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,6 +54,45 @@ def check(root):
         external("7z", "a", "-ptest", incoming, sample)
         run("--test", incoming, password=b"test\n")
         run("--extract", output, incoming, password=b"wrong\n", ok=False)
+        assert not list(output.iterdir())
+    # Native numbered sets, conventional Info-ZIP and independently split 7z.
+    volume_input = root / "volume.bin"
+    volume_input.write_bytes(random.Random(7).randbytes(2 * 1024 * 1024 + 4096))
+    for ext in ("zip", "7z"):
+        parts = root / f"new.{ext}.parts"
+        run("--volume-mib", "1", "--create", root / f"new.{ext}", volume_input)
+        first = parts / f"new.{ext}.001"
+        assert len(list(parts.iterdir())) >= 3
+        external("7z", "t", first)
+        incoming = root / f"parts.{ext}"
+        external("7z", "a", "-mx0", "-v512k", incoming, volume_input)
+        volumes = sorted(root.glob(f"parts.{ext}.*"))
+        assert len(volumes) >= 2
+        run("--extract", output, *reversed(volumes))
+        assert (output / "parts/volume.bin").read_bytes() == volume_input.read_bytes()
+        shutil.rmtree(output / "parts")
+        assert not list(output.iterdir()), "the same set was extracted twice"
+        volumes[1].unlink()
+        run("--test", volumes[0], ok=False)
+    external("zip", "-q", "-0", "-j", "-s", "256k", root / "spanned.zip", volume_input)
+    run("--extract", output, root / "spanned.z02")
+    assert (output / "spanned/volume.bin").read_bytes() == volume_input.read_bytes()
+    shutil.rmtree(output / "spanned")
+    (root / "spanned.z02").unlink()
+    run("--extract", output, root / "spanned.zip", ok=False)
+    assert not list(output.iterdir())
+    # GNU tar encodes a hole without allocating 65 GiB of storage.
+    sparse = root / "sparse"
+    with sparse.open("wb") as file:
+        file.truncate(65 << 30)
+    large = root / "large.tar"
+    external("tar", "-cSf", large, "-C", root, "sparse")
+    assert run("--list", large).strip() == b"sparse"
+    run("--test", large, ok=False)
+    run("--limit-gib", "66", "--test", large)
+    run("--limit-gib", "0", "--test", large, ok=False)
+    if shutil.disk_usage(output).free < 65 << 30:
+        run("--limit-gib", "66", "--extract", output, large, ok=False)
         assert not list(output.iterdir())
     archive = root / "invalid.tar"
     for name, kind in (("../escape", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE),

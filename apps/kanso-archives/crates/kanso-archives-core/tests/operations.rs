@@ -161,6 +161,26 @@ fn recoverable_replace() {
     );
     assert!(trash.join("info/previous.zip.trashinfo").is_file());
     test(&dest, "", &mut Job::default()).unwrap();
+    let original = fs::read(&dest).unwrap();
+    let extra = home.join("extra");
+    fs::write(&extra, "new file").unwrap();
+    let confirmed = Replacement::capture(&dest).unwrap();
+    let path = edit(
+        &dest,
+        &[extra],
+        &["input".into()],
+        "",
+        Some(confirmed),
+        &mut Job::default(),
+    )
+    .unwrap();
+    assert_eq!(path, dest);
+    let items = contents(&dest, "", &Job::default()).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].path, PathBuf::from("extra"));
+    assert!(fs::read_dir(trash.join("files"))
+        .unwrap()
+        .any(|e| fs::read(e.unwrap().path()).unwrap() == original));
 }
 
 #[test]
@@ -180,4 +200,84 @@ fn drag_exports_only_selected_members_and_cleans_up() {
     assert!(!file.with_file_name("zero").exists());
     drop(export);
     assert!(!file.exists());
+}
+
+#[test]
+fn split_archives_open_from_any_part_and_fail_closed_on_a_gap() {
+    for format in ["zip", "7z"] {
+        let (tmp, input, out) = fixture();
+        let opts = Options {
+            volume_size: Some(64),
+            password: "private".into(),
+            ..Options::default()
+        };
+        let first = create(
+            &[input],
+            &tmp.path().join(format!("notes.{format}")),
+            &opts,
+            &mut Job::default(),
+        )
+        .unwrap();
+        let second = first.with_extension("002");
+        assert_eq!(first_volume(&second), first);
+        assert_eq!(
+            unique_archives(&[first.clone(), second.clone()]),
+            std::slice::from_ref(&first)
+        );
+        assert_eq!(second.metadata().unwrap().len(), 64);
+        assert!(!editable(&second));
+        extract(&second, &out, &opts, &mut Job::default()).unwrap();
+        assert_eq!(
+            fs::read(out.join("sample/-note")).unwrap(),
+            b"archive contents"
+        );
+        fs::remove_file(&second).unwrap();
+        assert!(extract(&first, &out, &opts, &mut Job::default()).is_err());
+        assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn limits_apply_to_streamed_bytes_even_with_unknown_size() {
+    let (tmp, input, out) = fixture();
+    let opts = Options::default();
+    let path = create(
+        &[input.join("-note")],
+        &tmp.path().join("note.gz"),
+        &opts,
+        &mut Job::default(),
+    )
+    .unwrap();
+    let mut job = Job::default();
+    job.limit = 3;
+    assert!(contents(&path, "", &job).is_ok());
+    assert!(extract(&path, &out, &opts, &mut job).is_err());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    job.limit = 16;
+    extract(&path, &out, &opts, &mut job).unwrap();
+    assert_eq!(
+        fs::read(out.join("note/note")).unwrap(),
+        b"archive contents"
+    );
+}
+
+#[test]
+fn failed_revision_preserves_original() {
+    let (tmp, input, _) = fixture();
+    let job = &mut Job::default();
+    let path = create(
+        &[input],
+        &tmp.path().join("notes.zip"),
+        &Options::default(),
+        job,
+    )
+    .unwrap();
+    let original = fs::read(&path).unwrap();
+    let consent = Some(Replacement::capture(&path).unwrap());
+    assert!(edit(&path, &[], &["missing".into()], "", consent, job).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let consent = Some(Replacement::capture(&path).unwrap());
+    job.cancel.store(true, Ordering::Relaxed);
+    assert!(edit(&path, &[], &["sample/zero".into()], "", consent, job).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
 }
