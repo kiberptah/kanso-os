@@ -108,6 +108,10 @@ Click to create a label that grows with its text. Drag to create a wrapping
 text box. Projects remember the wrapping choice. Merge down checks whether
 the pair's blend modes can retain the colors over lower layers.
 
+New image (Ctrl+N) suggests the current clipboard image dimensions when
+within canvas limits, otherwise 1024 × 768. Both fields remain editable.
+Applying creates a blank canvas and leaves the clipboard unchanged.
+
 Paste selects movable objects on the active visible, unlocked layer. Keep
 the copied position when it fits. Pasting a cut layer restores that layer.
 If either dimension exceeds the canvas, offer proportional Fit to Canvas,

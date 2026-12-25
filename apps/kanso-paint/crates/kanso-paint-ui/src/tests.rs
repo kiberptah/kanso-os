@@ -746,3 +746,31 @@ fn oversized_paste_choices_and_undo() {
     }
     a.window.hide()
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn new_image_suggests_current_clipboard_size() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(40, 36, false), None);
+    drain();
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    for (w, h) in [(320, 180), (75, 124)] {
+        let image =
+            gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, w, h).unwrap();
+        image.fill(0xffaa00ff);
+        clipboard.set_image(&image);
+        answer("Apply", |_| {});
+        dispatch(&a, keys::n, Mods::CONTROL_MASK);
+        let s = a.state.borrow();
+        assert_eq!((s.doc.width, s.doc.height), (w as u32, h as u32));
+        assert_eq!(render(&s.doc)[(0, 0)].0, [255; 4]);
+        assert_eq!(clipboard.wait_for_image().unwrap().width(), w);
+    }
+    clipboard.set_text("no image");
+    answer("Apply", |_| {});
+    new_image(&a);
+    let s = a.state.borrow();
+    assert_eq!((s.doc.width, s.doc.height), (1024, 768));
+    a.window.hide()
+}

@@ -357,13 +357,17 @@ pub fn new_image(a: &Rc<App>) {
 }
 pub fn dimensions(a: &Rc<App>, new: bool, scale: bool) {
     let body = ku::column(8);
-    let (w, h) = {
+    let (w, h) = if new {
+        gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD)
+            .wait_for_image()
+            .map(|image| (image.width() as u32, image.height() as u32))
+            .filter(|&(w, h)| {
+                w <= MAX_DIM && h <= MAX_DIM && u64::from(w) * u64::from(h) <= MAX_PIXELS
+            })
+            .unwrap_or((1024, 768))
+    } else {
         let s = a.state.borrow();
-        if new {
-            (1024, 768)
-        } else {
-            (s.doc.width, s.doc.height)
-        }
+        (s.doc.width, s.doc.height)
     };
     let width = number("Width", w as f64, 1., MAX_DIM as f64);
     let height = number("Height", h as f64, 1., MAX_DIM as f64);
