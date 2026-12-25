@@ -55,6 +55,7 @@ Do **not** alter any of the following locked decisions on your own:
 ## 3. Coding & Architecture Standards
 
 * **User files:** Follow the [file safety policy](docs/design-system.md#user-file-safety) for desktop actions, jobs, and CLI entry points. Use [Kanso Files](apps/kanso-files/SPEC.md) in Rust or the shared Thunar helpers in C. Trash removals and replacements, default conflicts to numbered **Save as New**, and default permanent confirmations to **Cancel**. A failed Trash operation must never fall back to deletion or overwrite. Test recovery, cancellation, and failures in isolation. Direct cleanup is for owned temporary files and generated metadata.
+* **Clipboard file transfers** — When copying or cutting files, use GTK's native Wayland clipboard to offer `text/uri-list`. Wayfire needs to identify the source client to grant Flatpak recipients access on paste. Never publish file transfers through `wl-copy` or Wayland data-control. Reserve `wl-copy` for plain text (including explicit Copy Path actions) and image bytes such as `image/png`.
 * **Custom Kanso Apps (`apps/<name>/`):**
   * Must have a `SPEC.md` defining goals, non-goals, CLI flags, and acceptance tests.
   * Separate pure headless business logic into `<name>-core` beneath a thin GTK3 UI layer.
