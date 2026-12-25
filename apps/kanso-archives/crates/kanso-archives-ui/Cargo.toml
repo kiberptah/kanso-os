@@ -13,3 +13,5 @@ kanso-ui = { path = "../../../kanso-ui" }
 kanso-archives-core = { path = "../kanso-archives-core" }
 gtk = "0.18"
 anyhow = "1"
+kanso-taskbar = { path = "../../../kanso-taskbar" }
+tempfile = "3"

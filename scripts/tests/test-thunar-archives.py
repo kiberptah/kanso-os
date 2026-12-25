@@ -20,8 +20,27 @@ def main():
         ])
     ui = runpy.run_path(str(ROOT / "scripts/tests/test-thunar-clipboard-image-paste.py"))
     desktop = ui["start_session"]()
+    # A page change can invalidate an accessible between child enumeration
+    # and reading its properties. Retry only vanished objects within the wait.
+    def current(root, name=None, role=None):
+        try:
+            return original_find(root, name, role)
+        except ui["GLib"].Error as error:
+            if "does not exist" in str(error):
+                return None
+            raise
+
+    original_find = ui["find"]
+    ui["find"] = current
     wait, find, atspi = ui["wait_for"], ui["find"], ui["Atspi"]
     views = ui["views"]
+    apps = Path(os.environ["XDG_DATA_HOME"]) / "applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    (apps / "test-reader.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Test Reader\n"
+        f"Exec=/usr/bin/cp %f {Path.home()}/viewed\nMimeType=text/plain;\n")
+    subprocess.run(["update-desktop-database", apps], check=True)
+    subprocess.run(["gio", "mime", "text/plain", "test-reader.desktop"], check=True)
     folder = Path.home() / "Archive fixtures"
     folder.mkdir()
     source = folder / "Sample notes"
@@ -29,6 +48,8 @@ def main():
     (source / "résumé.txt").write_bytes(b"original")
     archive = folder / "Sample notes.zip"
     _, window = ui["launch_thunar"]("/usr/bin/thunar", desktop, folder)
+
+    check_background(ui, window, desktop)
 
     def activate(item):
         assert atspi.Action.do_action(item, 0)
@@ -75,10 +96,89 @@ def main():
     output = folder / "Sample notes 2/résumé.txt"
     wait("numbered folder", output.is_file)
     assert output.read_bytes() == (source / "résumé.txt").read_bytes()
+    menu_action(source.name, "Compress to ZIP")
+    quick = folder / "Sample notes 3.zip"
+    wait("quick ZIP", quick.is_file)
+    with zipfile.ZipFile(quick) as content:
+        assert content.read("Sample notes/résumé.txt") == b"original"
+    menu_action(quick.name, "Extract to “Sample notes 3/”")
+    result = folder / "Sample notes 3/Sample notes/résumé.txt"
+    wait("named extraction", result.is_file)
+    assert result.read_bytes() == b"original"
+    menu_action(quick.name, "Test Archive")
+    wait("quick test", lambda: find(desktop, "Integrity test passed.", atspi.Role.LABEL))
+    ui["press"]("KEY_ESC")
+    wait("test closed", lambda: "Test Archive" not in views())
+    print("PASS Compress to ZIP, Extract to named folder and Test Archive")
     subprocess.run(["gio", "open", archive], check=True)
     wait("default browser", lambda: "Sample notes.zip — Kanso Archives" in views())
     print("PASS Thunar creation, Save as New, cancellation, extraction and default browser")
     check_drag(ui, desktop, window, folder)
+
+
+def check_background(ui, window, desktop):
+    """Observe the real taskbar client and receive the completion notification."""
+    gio, variant = ui["Gio"], ui["V"]
+    wait, find, atspi = ui["wait_for"], ui["find"], ui["Atspi"]
+    bus = gio.bus_get_sync(gio.BusType.SESSION)
+    activity, notifications = [], []
+    watch = bus.signal_subscribe(
+        None, "org.kanso.Taskbar1", "Changed", "/org/kanso/Taskbar", None,
+        gio.DBusSignalFlags.NONE, lambda *args: activity.append(args[5].unpack()))
+    info = gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.freedesktop.Notifications">
+      <method name="GetCapabilities"><arg type="as" direction="out"/></method>
+      <method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/>
+        <arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+      <method name="Notify"><arg type="s"/><arg type="u"/><arg type="s"/><arg type="s"/><arg type="s"/>
+        <arg type="as"/><arg type="a{sv}"/><arg type="i"/><arg type="u" direction="out"/></method>
+    </interface></node>""")
+
+    def service(_bus, _sender, _path, _iface, method, params, invocation):
+        if method == "GetCapabilities":
+            invocation.return_value(variant("(as)", (["body"],)))
+        elif method == "GetServerInformation":
+            invocation.return_value(variant("(ssss)", ("Test", "Test", "1", "1.2")))
+        elif method == "Notify":
+            notifications.append(params.unpack()[3:5])
+            invocation.return_value(variant("(u)", (1,)))
+
+    bus.register_object("/org/freedesktop/Notifications", info.interfaces[0], service)
+    bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                  "RequestName", variant("(su)", ("org.freedesktop.Notifications", 0)),
+                  None, 0, 2000)
+    source = Path.home() / "bulk"
+    data = os.urandom(1 << 20)
+    with source.open("wb") as file:
+        for _ in range(48):
+            file.write(data)
+    output = source.with_suffix(".zip")
+    process = subprocess.Popen(
+        ["kanso-archives", "--quick-zip", source.parent, source],
+        env={**os.environ, "NO_AT_BRIDGE": "0", "G_DEBUG": "fatal-criticals"})
+
+    def click(label):
+        button = wait(label, lambda: find(desktop, label, atspi.Role.BUTTON))
+        assert atspi.Action.do_action(button, 0)
+
+    click("Pause")
+    wait("paused", lambda: find(desktop, "Paused", atspi.Role.LABEL))
+    time.sleep(.35)
+    assert not output.exists()
+    click("Resume")
+    ui["focus_thunar"](window)
+    wait("background output", output.exists)
+    wait("notification", lambda: notifications)
+    assert process.wait(3) == 0
+    bus.signal_unsubscribe(watch)
+    assert any(app == "kanso-archives" and state == "progress" and 0 < x < 1 for app, state, x in activity)
+    assert any(app == "kanso-archives" and state == "success" for app, state, _ in activity)
+    assert any("finished" in body for title, body in notifications if title == "Kanso Archives")
+    with zipfile.ZipFile(output) as content:
+        with content.open("bulk") as stream:
+            for _ in range(48):
+                assert stream.read(len(data)) == data
+            assert stream.read(1) == b""
+    print("PASS pause, resume, taskbar progress, background notification and ZIP contents")
 
 
 def check_drag(ui, desktop, window, folder):
@@ -89,6 +189,7 @@ def check_drag(ui, desktop, window, folder):
     archive = Path.home() / "sample.zip"
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr("example.txt", "hello")
+        z.writestr("clipboard.txt", "clipboard")
 
     def place(win, x):
         wf("window-rules/configure-view", id=ui["view_origin"](win)[0],
@@ -130,6 +231,45 @@ def check_drag(ui, desktop, window, folder):
     with zipfile.ZipFile(revised) as z:
         assert z.read("extra.txt") == b"another file"
     print("PASS drag from the archive into Thunar and back into a revised copy")
+    wait("revision", lambda: browser.get_name() == "sample 2.zip — Kanso Archives")
+    place(browser, 10)
+
+    def select(win, name):
+        ui["focus_thunar"](win)
+        cell = wait(name, lambda: find(win, name, atspi.Role.TABLE_CELL) or find(win, name))
+        area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
+        _, origin = ui["view_origin"](win)
+        move(origin["x"] + area.x + area.width / 2, origin["y"] + area.y + area.height / 2)
+        wf("stipc/feed_button", combo="BTN_LEFT", mode="full")
+        time.sleep(.2)
+
+    select(browser, "clipboard.txt")
+    ui["press"]("KEY_ENTER")
+    viewed = Path.home() / "viewed"
+    wait("temporary viewer copy", viewed.exists)
+    assert viewed.read_bytes() == b"clipboard"
+    select(browser, "clipboard.txt")
+    ui["press"]("KEY_LEFTCTRL", "KEY_C")
+    wait("clipboard ready", lambda: find(browser, "Copied • Keep this window open until the transfer finishes."))
+    ui["focus_thunar"](window)
+    ui["press"]("KEY_LEFTCTRL", "KEY_V")
+    copied = folder / "clipboard.txt"
+    wait("clipboard to Thunar", copied.exists)
+    assert copied.read_bytes() == b"clipboard"
+    incoming = folder / "incoming.txt"
+    incoming.write_bytes(b"pasted")
+    select(window, incoming.name)
+    ui["press"]("KEY_LEFTCTRL", "KEY_C")
+    time.sleep(.25)
+    select(browser, "example.txt")
+    ui["press"]("KEY_LEFTCTRL", "KEY_V")
+    wait("confirm paste", lambda: find(desktop, "Save as New", atspi.Role.BUTTON))
+    ui["press"]("KEY_ENTER")
+    pasted = Path.home() / "sample 3.zip"
+    wait("clipboard into archive", pasted.exists)
+    with zipfile.ZipFile(pasted) as z:
+        assert z.read(incoming.name) == b"pasted"
+    print("PASS temporary viewer and native clipboard transfers in both directions")
 
 
 if __name__ == "__main__":

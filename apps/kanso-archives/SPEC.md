@@ -11,24 +11,43 @@ and selection through the installed kanso-archives.tap adapter.
   GZ, BZ2, XZ and ZST accept one ordinary file. ZIP and 7z accept a
   password. ZIP filenames stay visible. Encrypted 7z hides the headers.
   Enter a part size in MiB for a numbered ZIP or 7z set. Publish all parts
-  together in a new .parts folder, returning the first volume. The writer
-  needs temporary space for the complete archive and the parts.
+  together in a new .parts folder, returning the first volume. Write parts directly,
+  including the 7z header, without a second full-size temporary archive.
+  Confirm passwords on creation and use the eye icon to reveal or hide them.
+  Compression, split size, decode limits and folder structure live under
+  Advanced options on the relevant forms.
 - Keep parts together. Open .7z.001, .zip.001, a conventional split ZIP
   (.z01 plus .zip), or a RAR set (.part01.rar or .rar plus .r00).
   Opening a later part in the app resolves the first. Batch extraction
   deduplicates a selection of several volumes from one set.
 - Browse, search below the current folder, select multiple entries and
-  extract all or selected items. Enter opens a folder or extracts a file,
+  extract all or selected items. Enter or double-click opens a folder
+  or sends a private copy of a non-executable document or media file to
+  its default viewer. Use Save As to keep edits. Temporary files last
+  until the archive window closes.
   Backspace goes up, Ctrl+F focuses search from the list and Escape
-  cancels a job or closes the window. Packed sizes appear when available.
-- Drop files or folders into the browser to add them at the root of a
+  cancels a job or closes the window. Use the arrows for folder history.
+  Sort by name, size, packed size or modification time. Large searches
+  run on workers, discard stale results and page through 512 results at
+  a time. Selections are local to the visible page. Window and column sizes
+  are saved in the user configuration directory. Item properties show the
+  selected path and available metadata.
+- Drop files or folders into the browser to add them in the current folder of a
   numbered revision. Drag selected members out to copy them. The private
-  export lasts until the app closes. Add or remove entries through the
-  actions menu to choose Save as New or Replace for a single ZIP, 7z or
+  export lasts until the app closes. Ctrl+C and Ctrl+V use GTK file URIs
+  to copy to or from Thunar. Paste, add, rename, create a folder or remove
+  entries through the actions menu to choose Save as New or Replace for a single ZIP, 7z or
   TAR archive. Verify the new archive before moving the original to Trash.
   The menu also displays properties and tests integrity by reading the data.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
+- The additional Thunar menu provider offers Compress to ZIP, Extract
+  to a named folder and Test Archive. Immediate creation and extraction
+  keep both on conflict. Quick tests allow password and limit retries.
+- Use the new-window button to start another job. Two GUI jobs run at
+  once per user session. Further jobs wait in launch order. Pause, resume
+  and cancel at worker checkpoints. Minimize to keep working with taskbar
+  progress and notifications on background completion or failure.
 - Extract Here starts immediately. Extract To offers destination, folder
   structure, optional enclosing folder and opening the destination. Keep
   a single existing top-level directory without double nesting. Each input
@@ -49,13 +68,19 @@ to 200,000 entries, 128 path components and 32 MiB of names. Default to
 64 GiB of decoded data per archive. Allow a positive, per-operation GiB
 override for extraction, edits and testing. Do not cap listing or creation
 by decoded size. Check declared and streamed sizes including skipped data
-in solid archives. Preflight known selected sizes against free space.
+in solid archives. Skip unselected entries when possible. Independent 7z
+blocks and non-solid RAR entries can be skipped. Streamed formats may still
+need to traverse earlier bytes. Preflight selected sizes against free space.
 A failed or cancelled decode publishes nothing. With an enclosing folder
 disabled, separate top-level items publish individually. Report partial
 completion if a later placement fails.
 
 Use Kanso Files to claim each destination without overwriting. Keep
-both on extraction. On creation offer Save as New by default. Explicit
+both on unattended extraction. On interactive extraction show the proposed
+numbered name and default to Save as New. Allow Skip and apply either
+choice across subsequent conflicts in the job. Require explicit confirmation
+per ordinary file for Trash-backed Replace. Never replace a whole folder.
+On creation offer Save as New by default. Explicit
 Replace requires an unchanged ordinary file and successful Trash after
 the archive is written. Cancellation discards only private work files.
 Report errors on the form and allow retry. Never pass passwords on argv.
@@ -64,7 +89,9 @@ Report errors on the form and allow retry. Never pass passwords on argv.
 
 - No arguments opens the launcher. One archive opens the browser.
 - Thunar uses `--compress FOLDER INPUT...`, `--extract-here FOLDER ARCHIVE...`
-  and `--extract-to FOLDER ARCHIVE...`.
+  and `--extract-to FOLDER ARCHIVE...`. The native extension passes
+  `--quick-zip`, `--quick-extract` or `--quick-test` followed by a local
+  folder and one or more paths.
 - Headless modes are `--check`, `--dry-run INPUT...`, `--list ARCHIVE`,
   `--test ARCHIVE`, `--create OUTPUT INPUT...`, and
   `--extract FOLDER ARCHIVE...`. Supply `--password-stdin` first to read
@@ -83,9 +110,15 @@ for 7-Zip and bsdtar interoperability, malformed archives, unsafe paths,
 link rejection, integrity, and ISO when xorriso is available. Verify
 creation, browsing, search and selection with the ignored GTK test through
 `scripts/test-ui-apps.py` in both themes and text sizes. In a private
-desktop exercise the three Thunar actions, MIME defaults, Trash recovery,
+desktop exercise the six Thunar actions, MIME defaults, Trash recovery,
 failed Trash and cancellation. Test split ZIP and 7z sets from later parts
 and with missing parts. Check an encrypted-header RAR with no password, an
 incorrect password and the correct password. Verify RAR volume order, SHA-256
 or byte equivalence on extraction, link rejection and missing-volume errors. Use scripts/run-isolated-session.py for
 all desktop tests.
+
+Exercise password mismatch and masked entry fields, sorting, paging and
+rapid search changes with 20,000 entries in GTK. Verify selective budgets,
+nested changes, file conflicts, paused cancellation, queue order and
+recoverability. Check viewer dispatch and both clipboard directions with
+the Wayfire integration script.

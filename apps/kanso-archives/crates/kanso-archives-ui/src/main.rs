@@ -1,5 +1,8 @@
 mod browser;
+mod conflict;
 mod forms;
+mod queue;
+mod transfer;
 mod window;
 
 use anyhow::{bail, ensure, Result};
@@ -11,6 +14,9 @@ const HELP: &str = "Kanso Archives
   kanso-archives --compress FOLDER INPUT...
   kanso-archives --extract-here FOLDER ARCHIVE...
   kanso-archives --extract-to FOLDER ARCHIVE...
+  kanso-archives --quick-zip FOLDER INPUT...
+  kanso-archives --quick-extract FOLDER ARCHIVE...
+  kanso-archives --quick-test FOLDER ARCHIVE...
   kanso-archives --check | --list ARCHIVE | --test ARCHIVE
   kanso-archives [--volume-mib N] --create OUTPUT INPUT...
   kanso-archives [--replace-original] --add ARCHIVE INPUT...
@@ -136,11 +142,12 @@ fn main() -> Result<()> {
                 engine::edit(archive, add, omit, &opts.password, consent, job)?.display()
             );
         }
-        ("", [] | [_]) | ("--compress" | "--extract-here" | "--extract-to", [_, _, ..])
-            if opts.password.is_empty() =>
-        {
-            window::launch(mode.to_str().unwrap(), paths)?
-        }
+        ("", [] | [_])
+        | (
+            "--compress" | "--extract-here" | "--extract-to" | "--quick-zip" | "--quick-test"
+            | "--quick-extract",
+            [_, _, ..],
+        ) if opts.password.is_empty() => window::launch(mode.to_str().unwrap(), paths)?,
         _ => bail!("{HELP}"),
     }
     Ok(())

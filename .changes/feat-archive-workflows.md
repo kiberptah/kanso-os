@@ -1,0 +1,1 @@
+Kanso Archives now opens documents, searches large archives asynchronously, skips unrelated streams and writes split volumes directly. Add folder editing, clipboard transfers, conflict choices, queued jobs with pause and taskbar progress, and quick ZIP, extraction and testing actions in Thunar.

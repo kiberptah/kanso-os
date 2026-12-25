@@ -1,4 +1,5 @@
 //! Archive operations shared by the desktop and display-free CLI.
+pub mod listing;
 mod native;
 mod rar;
 mod volumes;
@@ -30,6 +31,7 @@ const MAX_NAMES: usize = 32 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    block: Option<usize>,
     pub path: PathBuf,
     pub dir: bool,
     pub blocked: bool,
@@ -48,6 +50,7 @@ pub struct Options {
     pub selected: Vec<PathBuf>,
     pub flatten: bool,
     pub separate: bool,
+    pub named_folder: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -59,14 +62,26 @@ impl Default for Options {
             selected: vec![],
             flatten: false,
             separate: true,
+            named_folder: false,
         }
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Conflict {
+    SaveAsNew,
+    Skip,
+    Replace,
+}
+type Resolve = Box<dyn Fn(&Path, bool) -> Result<(Conflict, bool)> + Send>;
 type Progress = Box<dyn Fn(&str, u64, u64) + Send>;
 pub struct Job {
     pub limit: u64,
     pub cancel: Arc<AtomicBool>,
     pub progress: Progress,
+    pub paused: Arc<AtomicBool>,
+    pub resolve: Option<Resolve>,
+    apply_all: Option<Conflict>,
+    pub skipped: usize,
     done: u64,
     total: u64,
 }
@@ -75,6 +90,10 @@ impl Default for Job {
         Self {
             limit: DEFAULT_LIMIT,
             cancel: Default::default(),
+            paused: Default::default(),
+            resolve: None,
+            apply_all: None,
+            skipped: 0,
             progress: Box::new(|_, _, _| {}),
             done: 0,
             total: 0,
@@ -82,7 +101,10 @@ impl Default for Job {
     }
 }
 impl Job {
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
+        while self.paused.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(40));
+        }
         ensure!(!self.cancel.load(Ordering::Relaxed), "Cancelled");
         Ok(())
     }
@@ -166,6 +188,7 @@ fn visit(
     path: &Path,
     pw: &str,
     list: bool,
+    required: Option<&HashSet<PathBuf>>,
     mut action: impl FnMut(Item, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
     let file = input_file(path)?;
@@ -199,22 +222,24 @@ fn visit(
             );
             return Ok(());
         }
-        return seven(parts, pw, list, consume);
+        return seven(parts, pw, list, required, consume);
     }
     if signature != *b"7z\xbc\xaf'\x1c" {
         return native::visit(file, path, pw, consume);
     }
-    seven(file, pw, list, consume)
+    seven(file, pw, list, required, consume)
 }
 fn seven(
     file: impl Read + io::Seek,
     pw: &str,
     list: bool,
+    required: Option<&HashSet<PathBuf>>,
     mut consume: impl FnMut(Item, &mut dyn Read) -> Result<()>,
 ) -> Result<()> {
     let mut reader = ArchiveReader::new_with_memory_limit(file, Password::from(pw), 256 * 1024)?;
     reader.set_thread_count(1);
-    let convert = |e: &ArchiveEntry, encrypted| Item {
+    let convert = |e: &ArchiveEntry, encrypted, block| Item {
+        block,
         path: e.name.as_str().into(),
         dir: e.is_directory,
         blocked: e.is_anti_item || e.windows_attributes & 0x400 != 0,
@@ -234,15 +259,27 @@ fn seven(
     if list {
         for (i, e) in reader.archive().files.iter().enumerate() {
             consume(
-                convert(e, reader.archive().is_file_encrypted(i)),
+                convert(
+                    e,
+                    reader.archive().is_file_encrypted(i),
+                    reader.archive().stream_map.file_block_index[i],
+                ),
                 &mut io::empty(),
             )?;
         }
     } else {
-        reader.for_each_entries(|e, r| {
-            consume(convert(e, false), r)
+        use sevenz_rust2::EntryDecision;
+        reader.for_each_entries_with_decision(|e, r| {
+            if let Some(names) = required {
+                let path = relative(Path::new(&e.name))
+                    .map_err(|e| sevenz_rust2::Error::Other(format!("{e:#}").into()))?;
+                if !names.contains(&path) {
+                    return Ok(EntryDecision::SkipBlock);
+                }
+            }
+            consume(convert(e, false, None), r)
                 .map_err(|e| sevenz_rust2::Error::Other(format!("{e:#}").into()))?;
-            Ok(true)
+            Ok(EntryDecision::Continue)
         })?;
     }
     Ok(())
@@ -259,7 +296,7 @@ pub fn inspect(path: &Path, pw: &str, job: &Job) -> Result<(Vec<Item>, u64)> {
         return Ok((items, packed));
     }
     let mut items = vec![];
-    visit(path, pw, true, |item, _| {
+    visit(path, pw, true, None, |item, _| {
         job.check()?;
         items.push(item);
         Ok(())
@@ -281,8 +318,48 @@ pub fn inspect(path: &Path, pw: &str, job: &Job) -> Result<(Vec<Item>, u64)> {
     }
     Ok((items, volumes::packed_size(path)?))
 }
-fn selected(path: &Path, options: &Options) -> bool {
-    options.selected.is_empty() || options.selected.iter().any(|s| path.starts_with(s))
+// Include implicit parent directories. A solid block must be decoded through
+// its last selected file, while independent blocks can be skipped entirely.
+fn selection(
+    items: &[Item],
+    options: &Options,
+    solid: bool,
+) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>)> {
+    if options.selected.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut pending = HashSet::new();
+    for member in &options.selected {
+        let name = relative(member)?;
+        ensure!(!name.as_os_str().is_empty(), "Missing selection");
+        pending.insert(name);
+    }
+    let requested = pending.clone();
+    let mut wanted = HashSet::new();
+    let mut required = HashSet::new();
+    let mut blocks = HashSet::new();
+    for item in items.iter().rev() {
+        let mut include = false;
+        for ancestor in item.path.ancestors() {
+            if requested.contains(ancestor) {
+                pending.remove(ancestor);
+                include = true;
+            }
+        }
+        if include {
+            wanted.insert(item.path.clone());
+            if let Some(block) = item.block {
+                blocks.insert(block);
+            }
+        }
+        if include || solid || item.block.is_some_and(|b| blocks.contains(&b)) {
+            required.insert(item.path.clone());
+        }
+    }
+    if let Some(missing) = pending.iter().next() {
+        bail!("Member no longer exists: {}", missing.display());
+    }
+    Ok((wanted, required))
 }
 // Only write inside a private, empty staging tree. Never create a link or
 // reuse an existing file. Even an unselected solid 7z stream must be drained.
@@ -302,7 +379,7 @@ impl<'a> Output<'a> {
         let name = item.path.display();
         job.tick(&item.path.to_string_lossy(), 0)?;
         let mut file = None;
-        if let Some(root) = root.filter(|_| selected(&item.path, options)) {
+        if let Some(root) = root {
             ensure!(
                 !item.blocked,
                 "Cannot extract links or special files ({name})"
@@ -382,9 +459,13 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
     } else {
         (None, contents(path, &options.password, job)?)
     };
+    let all = options.selected.is_empty();
+    let (wanted, required) =
+        selection(&items, options, rar.as_ref().is_some_and(|a| a.is_solid()))?;
     job.done = 0;
     job.total = items
         .iter()
+        .filter(|i| all || required.contains(&i.path))
         .try_fold(0u64, |sum, i| sum.checked_add(i.size.unwrap_or(0)))
         .context("Archive size overflow")?;
     ensure!(
@@ -396,7 +477,7 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
     if let Some(root) = root {
         let needed: u64 = items
             .iter()
-            .filter(|i| selected(&i.path, options))
+            .filter(|i| all || wanted.contains(&i.path))
             .filter_map(|i| i.size)
             .sum();
         let stats = rustix::fs::statvfs(root)?;
@@ -408,7 +489,16 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
     }
     if let Some(mut archive) = rar {
         for (index, item) in items.iter().enumerate() {
-            let mut output = Output::start(item, root, options, job)?;
+            job.check()?;
+            if !all && !required.contains(&item.path) {
+                continue;
+            }
+            let mut output = Output::start(
+                item,
+                root.filter(|_| all || wanted.contains(&item.path)),
+                options,
+                job,
+            )?;
             if item.blocked {
                 // Verify link data without materializing a link on disk.
                 archive.read_link_target(index, 65536)?;
@@ -423,21 +513,40 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
         return Ok(());
     }
     let mut buf = vec![0; 65536];
-    visit(path, &options.password, false, |item, r| {
-        let mut output = Output::start(&item, root, options, job)?;
-        if !item.dir {
-            loop {
-                let n = r
-                    .read(&mut buf)
-                    .with_context(|| format!("Cannot read {}", item.path.display()))?;
-                if n == 0 {
-                    break;
-                }
-                output.write_all(&buf[..n])?;
+    let mut remaining = wanted.clone();
+    visit(
+        path,
+        &options.password,
+        false,
+        (!all).then_some(&required),
+        |item, r| {
+            job.check()?;
+            if !all && !required.contains(&item.path) {
+                return Ok(());
             }
-        }
-        output.finish()
-    })
+            remaining.remove(&item.path);
+            let mut output = Output::start(
+                &item,
+                root.filter(|_| all || wanted.contains(&item.path)),
+                options,
+                job,
+            )?;
+            if !item.dir {
+                loop {
+                    let n = r
+                        .read(&mut buf)
+                        .with_context(|| format!("Cannot read {}", item.path.display()))?;
+                    if n == 0 {
+                        break;
+                    }
+                    output.write_all(&buf[..n])?;
+                }
+            }
+            output.finish()
+        },
+    )?;
+    ensure!(remaining.is_empty(), "Archive changed during extraction");
+    Ok(())
 }
 pub fn test(path: &Path, password: &str, job: &mut Job) -> Result<()> {
     unpack(
@@ -460,8 +569,21 @@ fn private_dir(parent: &Path) -> io::Result<tempfile::TempDir> {
 /// Match Kanso Files' counters while keeping compound TAR extensions intact.
 pub fn suggested_path(dest: &Path) -> Result<PathBuf> {
     let ext = extension(dest).context("Unknown archive format")?;
+    numbered_path(dest, &stem(dest), &format!(".{ext}"))
+}
+pub fn suggested_extraction(dest: &Path) -> Result<PathBuf> {
+    let stem = dest
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Invalid filename")?;
+    let ext = dest
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    numbered_path(dest, stem, &ext)
+}
+fn numbered_path(dest: &Path, name: &str, suffix: &str) -> Result<PathBuf> {
     let parent = dest.parent().context("Missing output folder")?;
-    let name = stem(dest);
     let (base, start) = name
         .rsplit_once(' ')
         .filter(|(base, n)| {
@@ -471,9 +593,9 @@ pub fn suggested_path(dest: &Path) -> Result<PathBuf> {
                 && n.bytes().all(|b| b.is_ascii_digit())
         })
         .and_then(|(base, n)| n.parse::<u32>().ok().map(|n| (base, n)))
-        .unwrap_or((&name, 1));
+        .unwrap_or((name, 1));
     for number in start + 1..=start + 10000 {
-        let candidate = parent.join(format!("{base} {number}.{ext}"));
+        let candidate = parent.join(format!("{base} {number}{suffix}"));
         if !candidate
             .symlink_metadata()
             .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -501,24 +623,77 @@ pub fn extract(path: &Path, dest: &Path, options: &Options, job: &mut Job) -> Re
     ensure!(!files.is_empty(), "Nothing to extract");
     job.check()?;
     let mut outputs = vec![];
-    if options.separate && (files.len() != 1 || !files[0].is_dir()) {
-        outputs.push(kanso_files::move_to_new_name(
-            &tree,
-            &dest.join(stem(&base)),
-        )?);
+    let name = stem(&base);
+    let wrap = options.separate
+        && (files.len() != 1
+            || !files[0].is_dir()
+            || (options.named_folder && files[0].file_name().unwrap() != name.as_str()));
+    let placements = if wrap {
+        vec![(tree, dest.join(name))]
     } else {
-        for f in files {
-            let target = dest.join(f.file_name().unwrap());
-            outputs.push(kanso_files::move_to_new_name(&f, &target).with_context(|| {
-                format!(
-                    "Could not publish {}. {} items already extracted",
-                    target.display(),
-                    outputs.len()
-                )
-            })?);
-        }
+        files
+            .into_iter()
+            .map(|f| {
+                let target = dest.join(f.file_name().unwrap());
+                (f, target)
+            })
+            .collect()
+    };
+    for (source, target) in placements {
+        let result = publish(&source, &target, path, job).with_context(|| {
+            format!(
+                "Could not publish {}. {} items already extracted",
+                target.display(),
+                outputs.len()
+            )
+        })?;
+        outputs.extend(result);
     }
     Ok(outputs)
+}
+
+fn publish(source: &Path, target: &Path, archive: &Path, job: &mut Job) -> Result<Option<PathBuf>> {
+    job.check()?;
+    if let Some(resolve) = job
+        .resolve
+        .as_ref()
+        .filter(|_| target.symlink_metadata().is_ok())
+    {
+        let identity = Replacement::capture(target).ok().filter(|id| {
+            source.is_file()
+                && archive
+                    .metadata()
+                    .is_ok_and(|m| (m.dev(), m.ino()) != (id.1, id.2))
+        });
+        let can_replace = identity.is_some();
+        let decision = match job.apply_all {
+            Some(c) => c,
+            None => {
+                let (choice, all) = resolve(target, can_replace)?;
+                if all && choice != Conflict::Replace {
+                    job.apply_all = Some(choice)
+                }
+                choice
+            }
+        };
+        job.check()?;
+        match decision {
+            Conflict::Skip => {
+                job.skipped += 1;
+                return Ok(None);
+            }
+            Conflict::SaveAsNew => (),
+            Conflict::Replace => {
+                ensure!(
+                    identity.context("Only regular files can be replaced")?
+                        == Replacement::capture(target)?,
+                    "The existing file changed. Try again."
+                );
+                kanso_files::move_to_trash(target).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    Ok(Some(kanso_files::move_to_new_name(source, target)?))
 }
 
 struct Source {
@@ -564,13 +739,16 @@ impl Source {
         }))
     }
 }
-fn collect(paths: &[PathBuf], job: &mut Job) -> Result<Vec<Source>> {
+fn collect<'a>(
+    paths: impl Iterator<Item = (&'a PathBuf, &'a Path)>,
+    job: &mut Job,
+) -> Result<Vec<Source>> {
     let mut sources = vec![];
     let mut seen = HashSet::new();
     let mut names = 0;
     job.done = 0;
     job.total = 0;
-    for path in paths {
+    for (path, prefix) in paths {
         let base = path
             .parent()
             .context("Select files or folders below the root")?;
@@ -581,7 +759,7 @@ fn collect(paths: &[PathBuf], job: &mut Job) -> Result<Vec<Source>> {
             job.check()?;
             let e = entry?;
             let meta = e.metadata()?;
-            let name = relative(e.path().strip_prefix(base)?)?
+            let name = relative(&prefix.join(e.path().strip_prefix(base)?))?
                 .into_os_string()
                 .into_string()
                 .unwrap();
@@ -611,11 +789,16 @@ fn collect(paths: &[PathBuf], job: &mut Job) -> Result<Vec<Source>> {
     Ok(sources)
 }
 pub fn estimate(paths: &[PathBuf], job: &mut Job) -> Result<(usize, u64)> {
-    let files = collect(paths, job)?;
+    let files = collect(paths.iter().map(|p| (p, Path::new(""))), job)?;
     Ok((files.len(), job.total))
 }
 
-fn write_seven(file: &File, sources: &[Source], options: &Options, job: &mut Job) -> Result<()> {
+fn write_seven(
+    file: impl Write + io::Seek,
+    sources: &[Source],
+    options: &Options,
+    job: &mut Job,
+) -> Result<()> {
     let mut writer = ArchiveWriter::new(file)?;
     let mut methods = vec![];
     if !options.password.is_empty() {
@@ -648,6 +831,14 @@ impl Replacement {
     }
 }
 pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) -> Result<PathBuf> {
+    create_from(paths.iter().map(|p| (p, Path::new(""))), dest, options, job)
+}
+fn create_from<'a>(
+    paths: impl Iterator<Item = (&'a PathBuf, &'a Path)>,
+    dest: &Path,
+    options: &Options,
+    job: &mut Job,
+) -> Result<PathBuf> {
     let format = extension(dest).context("Choose a supported filename extension")?;
     ensure!(
         options.password.is_empty() || matches!(format, "zip" | "7z"),
@@ -672,17 +863,23 @@ pub fn create(paths: &[PathBuf], dest: &Path, options: &Options, job: &mut Job) 
     }
     let stage = private_dir(dest.parent().context("Missing parent folder")?)?;
     let path = stage.path().join(format!("archive.{format}"));
-    let f = File::create_new(&path)?;
+    if let Some(bytes) = options.volume_size {
+        let mut writer = volumes::Writer::new(stage.path(), dest, bytes)?;
+        if format == "7z" {
+            write_seven(&mut writer, &sources, options, job)?;
+        } else {
+            native::write(&mut writer, &sources, format, options, job)?;
+        }
+        return writer.publish(dest, job);
+    }
+    let mut f = File::create_new(&path)?;
     if format == "7z" {
         write_seven(&f, &sources, options, job)?;
     } else {
-        native::write(&f, &sources, format, options, job)?;
+        native::write(&mut f, &sources, format, options, job)?;
     }
     f.sync_all()?;
     job.check()?;
-    if let Some(bytes) = options.volume_size {
-        return volumes::publish(&path, dest, bytes, job);
-    }
     if let Some(confirmed) = &options.replace {
         // A replacement must be readable before moving the original to Trash.
         test(&path, &options.password, job)?;
@@ -731,9 +928,43 @@ pub fn edit(
     replace: Option<Replacement>,
     job: &mut Job,
 ) -> Result<PathBuf> {
+    change(
+        path,
+        &Change {
+            add: add.to_vec(),
+            omit: omit.to_vec(),
+            ..Default::default()
+        },
+        password,
+        replace,
+        job,
+    )
+}
+#[derive(Clone, Default)]
+pub struct Change {
+    pub folder: PathBuf,
+    pub add: Vec<PathBuf>,
+    pub omit: Vec<PathBuf>,
+    pub rename: Option<PathBuf>,
+    pub name: Option<String>,
+}
+pub fn change(
+    path: &Path,
+    change: &Change,
+    password: &str,
+    replace: Option<Replacement>,
+    job: &mut Job,
+) -> Result<PathBuf> {
+    let Change {
+        folder,
+        add,
+        omit,
+        rename,
+        name,
+    } = change;
     ensure!(editable(path), "Read-only archive type");
     ensure!(
-        !add.is_empty() || !omit.is_empty(),
+        !add.is_empty() || !omit.is_empty() || name.is_some(),
         "Choose at least one change"
     );
     let parent = path.parent().context("Missing parent folder")?;
@@ -757,14 +988,38 @@ pub fn edit(
             fs::remove_file(tmp)?;
         }
     }
-    let mut paths = children(stage.path())?;
-    paths.extend_from_slice(add);
+    let folder = relative(folder)?;
+    let current = stage.path().join(&folder);
+    ensure!(current.is_dir(), "Folder no longer exists");
+    if let Some(name) = name {
+        ensure!(
+            !name.trim().is_empty() && !name.contains('/') && !matches!(name.as_str(), "." | ".."),
+            "Enter a single file or folder name"
+        );
+        let target = current.join(relative(Path::new(name))?);
+        ensure!(!target.try_exists()?, "That name is already in use");
+        if let Some(source) = rename {
+            let source = relative(source)?;
+            ensure!(
+                source.parent() == Some(folder.as_path()),
+                "Select a file or folder in this folder"
+            );
+            fs::rename(stage.path().join(source), target)?;
+        } else {
+            fs::create_dir(target)?
+        }
+    }
+    let paths = children(stage.path())?;
     let target = if options.replace.is_some() {
         path.to_owned()
     } else {
         suggested_path(path)?
     };
-    create(&paths, &target, &options, job)
+    let inputs = paths
+        .iter()
+        .map(|p| (p, Path::new("")))
+        .chain(add.iter().map(|p| (p, folder.as_path())));
+    create_from(inputs, &target, &options, job)
 }
 
 /// Keep drag exports private until the file manager has copied the URIs.

@@ -155,44 +155,102 @@ impl Read for Volumes {
     }
 }
 
-pub fn publish(source: &Path, dest: &Path, bytes: u64, job: &mut Job) -> Result<PathBuf> {
-    ensure!(
-        bytes > 0 && matches!(extension(dest), Some("7z" | "zip")),
-        "Choose ZIP or 7z for split archives"
-    );
-    let mut file = input_file(source)?;
-    let length = file.metadata()?.len();
-    ensure!(
-        length.div_ceil(bytes) <= MAX_PARTS as u64,
-        "Select a larger volume size"
-    );
-    let name = dest
-        .file_name()
-        .unwrap()
-        .to_str()
-        .context("Invalid filename")?;
-    let folder = source.with_file_name("parts");
-    fs::create_dir(&folder)?;
-    let mut buf = vec![0; 256 * 1024];
-    job.done = 0;
-    job.total = length;
-    for i in 1..=length.div_ceil(bytes) {
-        let part = format!("{name}.{i:03}");
-        let mut output = File::create_new(folder.join(&part))?;
-        let mut left = bytes.min(length - job.done);
-        while left != 0 {
-            let n = buf.len().min(left as usize);
-            file.read_exact(&mut buf[..n])?;
-            job.tick(&part, n as u64)?;
-            output.write_all(&buf[..n])?;
-            left -= n as u64;
-        }
-        output.sync_all()?;
+/// Seekable output lets 7z backpatch its header without a second full copy.
+pub struct Writer {
+    folder: PathBuf,
+    name: String,
+    bytes: u64,
+    position: u64,
+    length: u64,
+    current: Option<(u64, File)>,
+    count: u64,
+}
+impl Writer {
+    pub fn new(stage: &Path, dest: &Path, bytes: u64) -> Result<Self> {
+        ensure!(bytes > 0, "Choose a positive part size");
+        let name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Invalid filename")?
+            .to_owned();
+        let folder = stage.join("parts");
+        fs::create_dir(&folder)?;
+        Ok(Self {
+            folder,
+            name,
+            bytes,
+            position: 0,
+            length: 0,
+            current: None,
+            count: 0,
+        })
     }
-    job.check()?;
-    let result =
-        kanso_files::move_to_new_name(&folder, &dest.with_file_name(format!("{name}.parts")))?;
-    Ok(result.join(format!("{name}.001")))
+    pub fn publish(mut self, dest: &Path, job: &Job) -> Result<PathBuf> {
+        self.flush()?;
+        job.check()?;
+        ensure!(self.count > 0, "No parts written");
+        let result = kanso_files::move_to_new_name(
+            &self.folder,
+            &dest.with_file_name(format!("{}.parts", self.name)),
+        )?;
+        Ok(result.join(format!("{}.001", self.name)))
+    }
+}
+impl Seek for Writer {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.position = match from {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+            SeekFrom::End(n) => self.length.checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.position)
+    }
+}
+impl Write for Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let index = self.position / self.bytes;
+        if index >= MAX_PARTS as u64 {
+            return Err(io::Error::other("Select a larger volume size"));
+        }
+        if self.current.as_ref().is_none_or(|(i, _)| *i != index) {
+            self.flush()?;
+            let part = |i| self.folder.join(format!("{}.{:03}", self.name, i + 1));
+            while self.count < index {
+                let f = File::create_new(part(self.count))?;
+                f.set_len(self.bytes)?;
+                f.sync_all()?;
+                self.count += 1;
+            }
+            let file = if self.count == index {
+                self.count += 1;
+                File::create_new(part(index))?
+            } else {
+                OpenOptions::new().write(true).open(part(index))?
+            };
+            self.current = Some((index, file));
+        }
+        let offset = self.position % self.bytes;
+        let len = buf.len().min((self.bytes - offset) as usize);
+        let n = self
+            .current
+            .as_ref()
+            .unwrap()
+            .1
+            .write_at(&buf[..len], offset)?;
+        self.position += n as u64;
+        self.length = self.length.max(self.position);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some((_, file)) = &self.current {
+            file.sync_all()?
+        }
+        Ok(())
+    }
 }
 pub fn packed_size(path: &Path) -> Result<u64> {
     if is_split(path) {

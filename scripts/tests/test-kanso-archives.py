@@ -55,6 +55,17 @@ def check(root):
         run("--test", incoming, password=b"test\n")
         run("--extract", output, incoming, password=b"wrong\n", ok=False)
         assert not list(output.iterdir())
+    # A selected file inside a solid block needs earlier streams but must
+    # not materialize them or any later streams.
+    solid = root / "solid.7z"
+    members = [root / f"solid-{n}.txt" for n in range(3)]
+    for n, member in enumerate(members):
+        member.write_bytes(bytes([n]) * 32768)
+    external("7z", "a", "-ms=on", solid, *members)
+    run("--extract-selected", output, solid, members[1].name)
+    assert list((output / "solid").iterdir()) == [output / "solid" / members[1].name]
+    assert (output / "solid" / members[1].name).read_bytes() == members[1].read_bytes()
+    shutil.rmtree(output / "solid")
     # Native numbered sets, conventional Info-ZIP and independently split 7z.
     volume_input = root / "volume.bin"
     volume_input.write_bytes(random.Random(7).randbytes(2 * 1024 * 1024 + 4096))

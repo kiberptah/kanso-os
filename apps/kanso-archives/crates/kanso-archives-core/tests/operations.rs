@@ -153,7 +153,30 @@ fn recoverable_replace() {
     );
     assert!(result.unwrap_err().to_string().contains("Trash"));
     assert_eq!(fs::read(&dest).unwrap(), b"original");
+    let archive = home.join("extract.zip");
+    create(
+        std::slice::from_ref(&file),
+        &archive,
+        &Options::default(),
+        &mut Job::default(),
+    )
+    .unwrap();
+    fs::write(&file, "keep this").unwrap();
+    let mut extract_job = Job::default();
+    extract_job.resolve = Some(Box::new(|_, can| {
+        assert!(can);
+        Ok((Conflict::Replace, false))
+    }));
+    let extraction = Options {
+        separate: false,
+        ..Default::default()
+    };
+    assert!(extract(&archive, &home, &extraction, &mut extract_job).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"keep this");
     fs::remove_file(&trash).unwrap();
+    extract(&archive, &home, &extraction, &mut extract_job).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"example");
+    assert_eq!(fs::read(trash.join("files/input")).unwrap(), b"keep this");
     create(&[file], &dest, &opts, &mut Job::default()).unwrap();
     assert_eq!(
         fs::read(trash.join("files/previous.zip")).unwrap(),
@@ -280,4 +303,125 @@ fn failed_revision_preserves_original() {
     job.cancel.store(true, Ordering::Relaxed);
     assert!(edit(&path, &[], &["sample/zero".into()], "", consent, job).is_err());
     assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn independent_entries_obey_selected_budget() {
+    for ext in ["zip", "7z", "tar", "tar.gz"] {
+        let (t, input, dest) = fixture();
+        fs::write(input.join("aaa"), vec![42; 128 * 1024]).unwrap();
+        let archive = t.path().join(format!("a.{ext}"));
+        let mut j = Job::default();
+        create(&[input], &archive, &Options::default(), &mut j).unwrap();
+        j.limit = 16;
+        let mut opts = Options {
+            selected: vec!["sample/-note".into()],
+            ..Default::default()
+        };
+        extract(&archive, &dest, &opts, &mut j).unwrap_or_else(|e| panic!("{ext}: {e:#}"));
+        assert_eq!(
+            fs::read(dest.join("sample/-note")).unwrap(),
+            b"archive contents"
+        );
+        assert!(!dest.join("sample/aaa").exists());
+        assert!(test(&archive, "", &mut j).is_err());
+        opts.selected.push("missing".into());
+        assert!(extract(&archive, &dest, &opts, &mut j).is_err());
+    }
+}
+
+#[test]
+fn nested_edits_preserve_inputs_and_reject_collisions() {
+    let (t, input, dest) = fixture();
+    let archive = t.path().join("a.zip");
+    let j = &mut Job::default();
+    create(&[input], &archive, &Options::default(), j).unwrap();
+    let original = fs::read(&archive).unwrap();
+    let mut edit = Change {
+        folder: "sample".into(),
+        name: Some("nested".into()),
+        ..Default::default()
+    };
+    let a = change(&archive, &edit, "", None, j).unwrap();
+    let extra = t.path().join("extra");
+    fs::write(&extra, "new").unwrap();
+    edit = Change {
+        folder: "sample/nested".into(),
+        add: vec![extra.clone()],
+        ..Default::default()
+    };
+    let b = change(&a, &edit, "", None, j).unwrap();
+    assert!(change(&b, &edit, "", None, j).is_err());
+    edit.add.clear();
+    edit.rename = Some("sample/nested/extra".into());
+    for name in ["..", "/bad", "../bad", "extra", ""] {
+        edit.name = Some(name.into());
+        assert!(change(&b, &edit, "", None, j).is_err());
+    }
+    edit.name = Some("renamed".into());
+    let c = change(&b, &edit, "", None, j).unwrap();
+    extract(&c, &dest, &Options::default(), j).unwrap();
+    assert_eq!(
+        fs::read(dest.join("sample/nested/renamed")).unwrap(),
+        b"new"
+    );
+    assert_eq!(fs::read(extra).unwrap(), b"new");
+    assert_eq!(fs::read(archive).unwrap(), original);
+}
+
+#[test]
+fn conflicts_skip_all_cancel_and_recheck() {
+    let (t, input, dest) = fixture();
+    let a = t.path().join("a.zip");
+    let j = &mut Job::default();
+    let opts = Options {
+        separate: false,
+        ..Default::default()
+    };
+    create(&[input.join("-note"), input.join("zero")], &a, &opts, j).unwrap();
+    for p in ["-note", "zero"] {
+        fs::write(dest.join(p), "old").unwrap()
+    }
+    j.resolve = Some(Box::new(|p, can| {
+        assert!(can && p.ends_with("-note"));
+        Ok((Conflict::Skip, true))
+    }));
+    assert!(extract(&a, &dest, &opts, j).unwrap().is_empty());
+    assert_eq!(j.skipped, 2);
+    let j = &mut Job::default();
+    j.resolve = Some(Box::new(|_, _| anyhow::bail!("Cancelled")));
+    assert!(extract(&a, &dest, &opts, j).is_err());
+    assert_eq!(fs::read(dest.join("-note")).unwrap(), b"old");
+    j.resolve = Some(Box::new(|p, _| {
+        fs::write(p, "new occupant")?;
+        Ok((Conflict::Replace, false))
+    }));
+    assert!(extract(&a, &dest, &opts, j).is_err());
+    assert_eq!(fs::read(dest.join("-note")).unwrap(), b"new occupant");
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 2);
+}
+
+#[test]
+fn paused_job_can_resume_or_cancel() {
+    for cancel in [true, false] {
+        let (t, input, _) = fixture();
+        let dest = t.path().join("paused.7z");
+        let j = Job::default();
+        let (pause, stop) = (j.paused.clone(), j.cancel.clone());
+        pause.store(true, Ordering::Relaxed);
+        let out = dest.clone();
+        let handle = std::thread::spawn(move || {
+            let mut j = j;
+            create(&[input], &out, &Options::default(), &mut j)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(90));
+        assert!(!handle.is_finished() && !dest.exists());
+        if cancel {
+            stop.store(true, Ordering::Relaxed)
+        } else {
+            pause.store(false, Ordering::Relaxed)
+        }
+        assert_eq!(handle.join().unwrap().is_err(), cancel);
+        assert_eq!(dest.exists(), !cancel);
+    }
 }

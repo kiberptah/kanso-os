@@ -1,26 +1,27 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-archives
 pkgver=0.1.0
-pkgrel=3
+pkgrel=5
 pkgdesc='Native Kanso archive manager with Thunar integration'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT' 'LicenseRef-unrar-rs')
-depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'libarchive' 'thunar-archive-plugin' 'libgcc' 'pango' 'shared-mime-info')
+depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'libarchive' 'libnotify' 'thunar' 'thunar-archive-plugin' 'libgcc' 'pango' 'shared-mime-info')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-archives-src.tar.gz')
-sha256sums=('4f78aa179a81e2cd13f34ed0b249f03ebc36183061c1593e6ee61f4d9e2b27ff')
+sha256sums=('2f9cc2fbdd980019bc75cd05c3c7b631904af78cb2448a64a437094771a59044')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"
   # Staging normalizes timestamps, so refresh sources before reusing a Cargo target.
-  find crates ../kanso-ui/src ../kanso-files/src ../../configs -type f -exec touch {} +
+  find crates ../kanso-ui/src ../kanso-files/src ../kanso-taskbar/src ../../configs -type f -exec touch {} +
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd "$srcdir/apps/$pkgname"
   CARGO_TARGET_DIR=target cargo build --frozen --release --bin kanso-archives
+  cc $CFLAGS -Wall -Wextra -Werror -fPIC -shared crates/kanso-archives-ui/thunar-actions.c -o target/kanso-archives.so $LDFLAGS $(pkg-config --cflags --libs thunarx-3)
 }
 
 check() {
@@ -33,6 +34,7 @@ check() {
 package() {
   cd "$srcdir/apps/$pkgname"
   install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm755 "target/kanso-archives.so" "$pkgdir/usr/lib/thunarx-3/kanso-archives.so"
   install -Dm644 "$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
   install -Dm755 "$pkgname.tap" "$pkgdir/usr/lib/xfce4/thunar-archive-plugin/$pkgname.tap"
   install -Dm644 crates/kanso-archives-core/LICENSE-unrar-rs "$pkgdir/usr/share/licenses/$pkgname/LICENSE-unrar-rs"

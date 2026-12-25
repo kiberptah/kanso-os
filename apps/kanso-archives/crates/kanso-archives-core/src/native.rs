@@ -51,7 +51,13 @@ extern "C" {
     fn archive_write_add_filter_by_name(a: Handle, name: Text) -> i32;
     fn archive_write_set_options(a: Handle, opt: Text) -> i32;
     fn archive_write_set_passphrase(a: Handle, password: Text) -> i32;
-    fn archive_write_open_fd(a: Handle, fd: i32) -> i32;
+    fn archive_write_open(
+        a: Handle,
+        data: Handle,
+        open: Option<unsafe extern "C" fn(Handle, Handle) -> i32>,
+        write: unsafe extern "C" fn(Handle, Handle, *const u8, usize) -> isize,
+        close: Option<unsafe extern "C" fn(Handle, Handle) -> i32>,
+    ) -> i32;
     fn archive_write_set_bytes_per_block(a: Handle, n: i32) -> i32;
     fn archive_entry_new() -> Handle;
     fn archive_entry_free(e: Handle);
@@ -231,6 +237,7 @@ fn read_archive(
             };
             let kind = archive_entry_filetype(e);
             let item = Item {
+                block: None,
                 path: name,
                 dir: kind == libc::S_IFDIR,
                 blocked: !matches!(kind, libc::S_IFDIR | libc::S_IFREG)
@@ -252,8 +259,43 @@ fn read_archive(
     Ok(())
 }
 
+struct Sink<'a> {
+    file: &'a mut dyn Write,
+    error: Option<io::Error>,
+}
+// libarchive borrows this sink synchronously until the archive is freed.
+unsafe extern "C" fn send(_: Handle, data: Handle, buf: *const u8, len: usize) -> isize {
+    if len == 0 {
+        return 0;
+    }
+    let sink = &mut *data.cast::<Sink>();
+    if sink.error.is_some() {
+        return -1;
+    }
+    match sink.file.write_all(std::slice::from_raw_parts(buf, len)) {
+        Ok(()) => len as isize,
+        Err(e) => {
+            sink.error = Some(e);
+            -1
+        }
+    }
+}
 pub(super) fn write(
-    file: &File,
+    file: &mut dyn Write,
+    sources: &[Source],
+    format: &str,
+    options: &Options,
+    job: &mut Job,
+) -> Result<()> {
+    let mut sink = Sink { file, error: None };
+    let result = encode(&mut sink, sources, format, options, job);
+    if let Some(e) = sink.error {
+        return Err(e.into());
+    }
+    result
+}
+fn encode(
+    sink: &mut Sink,
     sources: &[Source],
     format: &str,
     options: &Options,
@@ -276,7 +318,7 @@ pub(super) fn write(
     let level = CString::new(format!("compression-level={}", options.level))?;
     let mut buf = vec![0; 65536];
     // The format and filter names above are constants. The caller owns the
-    // descriptor. Each header is copied by archive_write_header.
+    // sink. Each header is copied by archive_write_header.
     unsafe {
         let a = archive_write_new();
         ensure!(!a.is_null(), "Cannot allocate archive writer");
@@ -296,7 +338,13 @@ pub(super) fn write(
             ))?;
         }
         writer.check(archive_write_set_bytes_per_block(a, 0))?;
-        writer.check(archive_write_open_fd(a, file.as_raw_fd()))?;
+        writer.check(archive_write_open(
+            a,
+            (sink as *mut Sink).cast(),
+            None,
+            send,
+            None,
+        ))?;
         for s in sources {
             let mut input = s.open(job)?;
             let name = CString::new(s.name.as_str())?;

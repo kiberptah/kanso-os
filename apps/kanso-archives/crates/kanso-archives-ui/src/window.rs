@@ -1,7 +1,9 @@
 use crate::{browser, forms, Job};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gtk::{gdk, glib, prelude::*};
+use kanso_taskbar::{Activity, State};
 use kanso_ui::{self as ui, Action};
+use std::sync::mpsc;
 use std::{
     cell::Cell,
     path::PathBuf,
@@ -23,6 +25,9 @@ pub struct Window {
     pub bar: gtk::ProgressBar,
     pub stop: gtk::Button,
     pub busy: Cell<bool>,
+    pause: gtk::Button,
+    paused: Arc<AtomicBool>,
+    activity: Activity,
     cancel: Arc<AtomicBool>,
     closing: Cell<bool>,
 }
@@ -61,7 +66,18 @@ impl Window {
         text.add(&info);
         text.add(&status);
         foot.pack_start(&text, true, true, 0);
+        let pause = ui::button("Pause", Action::Secondary);
+        foot.add(&pause);
         foot.add(&stop);
+        let another = ui::icon_button("document-new-symbolic", "New archive window");
+        another.connect_clicked(|_| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Ok(mut child) = std::process::Command::new(exe).spawn() {
+                    std::thread::spawn(move || child.wait());
+                }
+            }
+        });
+        foot.add(&another);
         body.add(&bar);
         body.add(&foot);
         let app = Rc::new(Self {
@@ -72,9 +88,17 @@ impl Window {
             status,
             bar,
             stop,
+            pause,
+            paused: Default::default(),
+            activity: Activity::new("kanso-archives"),
             busy: Cell::new(false),
             cancel: Default::default(),
             closing: Cell::new(false),
+        });
+        let paused = app.paused.clone();
+        app.pause.connect_clicked(move |button| {
+            let resume = paused.fetch_xor(true, Ordering::Relaxed);
+            button.set_label(if resume { "Pause" } else { "Resume" });
         });
         let cancel = app.cancel.clone();
         app.stop
@@ -112,7 +136,8 @@ impl Window {
         self.win
             .set_default_size(if large { 840 } else { -1 }, if large { 520 } else { -1 });
         if large {
-            self.win.resize(840, 520);
+            let [w, h, ..] = geometry();
+            self.win.resize(w, h);
         }
         self.bar.set_opacity(0.);
         self.info.set_text("");
@@ -121,6 +146,7 @@ impl Window {
     pub fn show(&self) {
         self.win.show_all();
         self.stop.set_visible(self.busy.get());
+        self.pause.set_visible(self.busy.get());
     }
     pub fn message(&self, s: &str) {
         self.status.set_text(s);
@@ -137,26 +163,63 @@ impl Window {
         }
         self.bar.set_opacity(1.);
         self.cancel.store(false, Ordering::Relaxed);
+        let focus = self.win.focused_widget().map(|w| w.downgrade());
         self.page.set_sensitive(false);
         self.stop.show();
+        self.pause.set_label("Pause");
+        self.paused.store(false, Ordering::Relaxed);
+        self.pause.show();
+        self.activity.set(State::Busy);
         self.bar.set_fraction(0.);
         self.message(title);
         let progress = Arc::new(Mutex::new(None));
         let update = progress.clone();
         let cancel = self.cancel.clone();
+        let paused = self.paused.clone();
+        let (send, questions) = mpsc::channel();
+        let root = glib::user_runtime_dir();
         let worker = std::thread::spawn(move || {
             let mut job = Job::default();
-            job.cancel = cancel;
+            job.cancel = cancel.clone();
+            job.paused = paused;
+            job.resolve = Some(Box::new(move |path, replace| {
+                let (reply, rx) = mpsc::channel();
+                send.send(crate::conflict::Question {
+                    path: path.to_owned(),
+                    proposed: crate::engine::suggested_extraction(path)?,
+                    replace,
+                    reply,
+                })
+                .context("Window closed")?;
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(answer) => return Ok(answer),
+                        Err(mpsc::RecvTimeoutError::Timeout) if !cancel.load(Ordering::Relaxed) => {
+                            continue
+                        }
+                        _ => anyhow::bail!("Cancelled"),
+                    }
+                }
+            }));
             job.progress = Box::new(move |name, n, total| {
                 *update.lock().unwrap() = Some((name.to_owned(), n, total))
             });
+            let _slot = crate::queue::enter(&root, &job)?;
             task(&mut job)
         });
         let app = self.clone();
         let start = Instant::now();
+        let description = title.trim_end_matches('…').to_owned();
         let mut finish = Some((worker, done));
         glib::timeout_add_local(Duration::from_millis(60), move || {
             if !finish.as_ref().unwrap().0.is_finished() {
+                if let Ok(question) = questions.try_recv() {
+                    crate::conflict::ask(&app, question)
+                }
+                if app.paused.load(Ordering::Relaxed) {
+                    app.message("Paused");
+                    return glib::ControlFlow::Continue;
+                }
                 if let Some((name, n, total)) = progress.lock().unwrap().take() {
                     let speed = (n as f64 / start.elapsed().as_secs_f64()) as u64;
                     let eta = if total > n && speed > 0 {
@@ -165,15 +228,21 @@ impl Window {
                         String::new()
                     };
                     if total > 0 {
-                        app.bar.set_fraction((n as f64 / total as f64).min(1.))
+                        let fraction = (n as f64 / total as f64).min(1.);
+                        app.activity.set(State::Progress(fraction));
+                        app.bar.set_fraction(fraction)
                     } else {
                         app.bar.pulse()
                     }
-                    app.message(&format!(
-                        "{name}   •   {}   •   {}/s{eta}",
-                        size(n),
-                        size(speed)
-                    ));
+                    if n == 0 {
+                        app.message(&name)
+                    } else {
+                        app.message(&format!(
+                            "{name}   •   {}   •   {}/s{eta}",
+                            size(n),
+                            size(speed)
+                        ));
+                    }
                 } else {
                     app.bar.pulse()
                 }
@@ -181,7 +250,15 @@ impl Window {
             }
             let (worker, done) = finish.take().unwrap();
             app.page.set_sensitive(true);
+            if let Some(widget) = focus
+                .as_ref()
+                .and_then(|w| w.upgrade())
+                .filter(|w| w.is_sensitive())
+            {
+                widget.grab_focus();
+            }
             app.stop.hide();
+            app.pause.hide();
             app.busy.set(false);
             let result = worker.join();
             if app.closing.get() {
@@ -190,12 +267,59 @@ impl Window {
             }
             app.bar.set_fraction(0.);
             app.bar.set_opacity(0.);
+            let success = matches!(result, Ok(Ok(_)));
+            let cancelled = app.cancel.load(Ordering::Relaxed);
+            app.activity.set(if cancelled {
+                State::Idle
+            } else if success {
+                State::Success
+            } else {
+                State::Error
+            });
+            let background = !app.win.is_active() && !cancelled;
+            if background
+                && !matches!(
+                    description.as_str(),
+                    "Measuring selection" | "Reading archive" | "Preparing files"
+                )
+            {
+                let status = if success { "finished" } else { "failed" };
+                let text = format!("{description} • {status}");
+                if let Ok(mut child) = std::process::Command::new("notify-send")
+                    .args([
+                        "-a",
+                        "Kanso Archives",
+                        "-i",
+                        "package-x-generic",
+                        "Kanso Archives",
+                        &text,
+                    ])
+                    .spawn()
+                {
+                    std::thread::spawn(move || child.wait());
+                }
+            }
             match result {
                 Ok(Ok(value)) => {
                     app.message("");
                     done(&app, value);
                 }
-                Ok(Err(err)) => app.message(&format!("{err:#}")),
+                Ok(Err(err)) => {
+                    let detail = format!("{err:#}");
+                    let lower = detail.to_lowercase();
+                    let hint = if lower.contains("password") || lower.contains("encrypted") {
+                        "Check the password and retry. "
+                    } else if lower.contains("permission denied") {
+                        "Choose a writable folder or check access. "
+                    } else if lower.contains("no space") {
+                        "Free space or choose a different disk. "
+                    } else if lower.contains("crc") || lower.contains("truncated") {
+                        "Check for missing parts or download a fresh copy. "
+                    } else {
+                        ""
+                    };
+                    app.message(&format!("{hint}{detail}"));
+                }
                 Err(_) => app.message("The archive worker stopped unexpectedly."),
             }
             glib::ControlFlow::Break
@@ -231,6 +355,9 @@ pub fn launch(mode: &str, mut paths: Vec<PathBuf>) -> Result<()> {
     let _style = ui::foundation::initialize(&app.win, "");
     app.win.connect_destroy(|_| gtk::main_quit());
     match mode {
+        "--quick-zip" | "--quick-extract" | "--quick-test" => {
+            forms::quick(&app, mode, paths.remove(0), paths)
+        }
         "--compress" => forms::create(&app, paths.remove(0), paths),
         "--extract-to" | "--extract-here" => forms::extract(
             &app,
@@ -245,4 +372,41 @@ pub fn launch(mode: &str, mut paths: Vec<PathBuf>) -> Result<()> {
     gtk::main();
     app.exports.borrow_mut().clear();
     Ok(())
+}
+
+fn state_file() -> PathBuf {
+    glib::user_config_dir().join("kanso-archives/browser")
+}
+pub fn geometry() -> [i32; 6] {
+    let mut values = [840, 520, 260, 105, 105, 150];
+    if let Ok(data) = std::fs::read_to_string(state_file()) {
+        for (i, n) in data.split_whitespace().take(6).enumerate() {
+            if let Ok(n) = n.parse::<i32>() {
+                values[i] = n.clamp(
+                    [480, 300, 160, 90, 90, 145][i],
+                    if i < 2 { 8192 } else { 2048 },
+                )
+            }
+        }
+    }
+    values
+}
+pub fn remember(win: &gtk::Window, view: &gtk::TreeView) {
+    let path = state_file();
+    let (mut w, mut h) = win.size();
+    if w < 480 || h < 300 || win.is_maximized() {
+        [w, h, ..] = geometry();
+    }
+    let mut value = format!("{w} {h}");
+    for col in view.columns() {
+        let width = if col.expands() {
+            col.fixed_width()
+        } else {
+            col.width()
+        };
+        value.push_str(&format!(" {width}"))
+    }
+    if std::fs::create_dir_all(path.parent().unwrap()).is_ok() {
+        let _ = glib::file_set_contents(path, value.as_bytes());
+    }
 }

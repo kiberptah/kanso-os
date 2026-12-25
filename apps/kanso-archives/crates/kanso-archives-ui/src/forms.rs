@@ -30,10 +30,40 @@ fn destination(app: &App, folder: &Path) -> gtk::Entry {
 pub fn password(value: &str) -> gtk::Entry {
     let field = ui::entry();
     field.set_visibility(false);
+    let side = gtk::EntryIconPosition::Secondary;
+    field.set_icon_from_icon_name(side, Some("view-reveal-symbolic"));
+    field.set_icon_tooltip_text(side, Some("Show password"));
+    field.connect_icon_press(move |entry, _, _| {
+        let show = !gtk::prelude::EntryExt::is_visible(entry);
+        entry.set_visibility(show);
+        entry.set_icon_from_icon_name(
+            side,
+            Some(if show {
+                "view-conceal-symbolic"
+            } else {
+                "view-reveal-symbolic"
+            }),
+        );
+        entry.set_icon_tooltip_text(
+            side,
+            Some(if show {
+                "Hide password"
+            } else {
+                "Show password"
+            }),
+        );
+    });
     field.set_input_purpose(gtk::InputPurpose::Password);
     field.set_placeholder_text(Some("Password (optional)"));
     field.set_text(value);
     field
+}
+pub fn advanced(parent: &gtk::Box) -> gtk::Box {
+    let expander = gtk::Expander::new(Some("Advanced options"));
+    let content = ui::column(ui::GAP);
+    expander.add(&content);
+    parent.add(&expander);
+    content
 }
 fn buttons(app: &App, go: &gtk::Button) {
     let row = ui::row();
@@ -191,22 +221,26 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     let level = ui::menu(&["Fast", "Balanced", "Maximum"]);
     level.set_active(Some(1));
     let pw = password("");
+    let confirm = password("");
+    confirm.set_placeholder_text(Some("Confirm password"));
+    confirm.set_activates_default(true);
     let settings = ui::row();
-    settings.add(&level);
-    pw.set_hexpand(true);
-    settings.add(&pw);
-    app.page.add(&ui::body("Compression and encryption"));
+    for field in [&pw, &confirm] {
+        field.set_hexpand(true);
+        settings.add(field);
+    }
     app.page.add(&settings);
+    let advanced = advanced(&app.page);
+    advanced.add(&ui::setting("Compression level", &level));
     let volume = ui::entry();
     volume.set_placeholder_text(Some("Single file"));
     volume.set_input_purpose(gtk::InputPurpose::Digits);
     volume.set_tooltip_text(Some(
         "Leave empty for one file. Split ZIP or 7z parts are saved together in a new folder.",
     ));
-    app.page
-        .add(&ui::setting("Split into parts (MiB)", &volume));
+    advanced.add(&ui::setting("Split into parts (MiB)", &volume));
     let split = volume.clone();
-    let pass = pw.clone();
+    let pass = settings.clone();
     let combo = level.clone();
     format.connect_changed(move |f| {
         split.set_sensitive(matches!(f.active(), Some(0 | 1)));
@@ -218,6 +252,11 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     let a = app.clone();
     let inputs = paths.clone();
     go.connect_clicked(move |b| {
+        if pw.is_sensitive() && pw.text() != confirm.text() {
+            a.message("Passwords do not match. Re-enter the confirmation.");
+            confirm.grab_focus();
+            return;
+        }
         let name = field.text();
         let base = name.trim();
         if base.is_empty() || base.contains('/') || matches!(base, "." | "..") {
@@ -281,6 +320,25 @@ pub fn extract(
     password_value: String,
     immediate: bool,
 ) {
+    extraction_form(
+        app,
+        folder,
+        paths,
+        selection,
+        password_value,
+        immediate,
+        false,
+    )
+}
+fn extraction_form(
+    app: &App,
+    folder: PathBuf,
+    paths: Vec<PathBuf>,
+    selection: Vec<PathBuf>,
+    password_value: String,
+    immediate: bool,
+    named_folder: bool,
+) {
     let paths = engine::unique_archives(&paths);
     app.reset("Extract Archives", false);
     let summary = if selection.is_empty() {
@@ -303,16 +361,18 @@ pub fn extract(
     let preserve = ui::checkbox("Preserve folder structure");
     preserve.set_active(true);
     let show = ui::checkbox("Open destination when finished");
-    for c in [&separate, &preserve, &show] {
+    for c in [&separate, &show] {
         app.page.add(c);
     }
     let limit = limit_entry();
-    app.page.add(&ui::setting("Decode limit (GiB)", &limit));
+    let advanced = advanced(&app.page);
+    advanced.add(&preserve);
+    advanced.add(&ui::setting("Decode limit (GiB)", &limit));
     let pw = password(&password_value);
     pw.set_activates_default(true);
     app.page.add(&pw);
     app.info
-        .set_text("Existing items are kept. Conflicts get a numbered name.");
+        .set_text("Save as New keeps both items when names conflict.");
     let go = ui::button("Extract", Action::Primary);
     buttons(app, &go);
     let a = app.clone();
@@ -324,6 +384,7 @@ pub fn extract(
         }
         let opts = Options {
             password: pw.text().into(),
+            named_folder,
             flatten: !preserve.is_active(),
             separate: separate.is_active(),
             selected: selection.clone(),
@@ -339,6 +400,9 @@ pub fn extract(
             "Extracting…",
             move |job| {
                 job.limit = max;
+                if immediate {
+                    job.resolve = None;
+                }
                 let mut written = vec![];
                 for path in archives {
                     use anyhow::Context;
@@ -352,9 +416,9 @@ pub fn extract(
                         },
                     )?);
                 }
-                Ok((dest, written))
+                Ok((dest, written, job.skipped))
             },
-            move |app, (dir, files)| {
+            move |app, (dir, files, skipped)| {
                 if open {
                     let uri = gio::File::for_path(&dir).uri();
                     if let Err(e) =
@@ -369,6 +433,10 @@ pub fn extract(
                 } else {
                     let location = if files.len() == 1 { &files[0] } else { &dir };
                     complete(app, "Extraction complete", location, false);
+                    if skipped > 0 {
+                        app.info
+                            .set_text(&format!("{} saved • {skipped} skipped", files.len()))
+                    }
                 }
             },
         );
@@ -387,4 +455,68 @@ pub fn extract_from_browser(app: &App, path: PathBuf, selected: Vec<PathBuf>, pw
     });
     app.page.add(&back);
     back.show();
+}
+
+pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
+    match mode {
+        "--quick-extract" => extraction_form(app, folder, paths, vec![], String::new(), true, true),
+        "--quick-zip" => {
+            let name = if paths.len() == 1 {
+                paths[0]
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            } else {
+                "Archive".into()
+            };
+            let dest = folder.join(format!("{name}.zip"));
+            app.reset("Compress to ZIP", false);
+            app.page.add(&short(&dest.display().to_string()));
+            let (a, inputs) = (app.clone(), paths.clone());
+            app.page
+                .add(&action("Choose options…", Action::Secondary, move || {
+                    create(&a, folder.clone(), inputs.clone())
+                }));
+            app.show();
+            app.run(
+                "Creating archive…",
+                move |j| engine::create(&paths, &dest, &Options::default(), j),
+                |a, _| a.win.close(),
+            );
+        }
+        _ => {
+            app.reset("Test Archive", false);
+            let archives = engine::unique_archives(&paths);
+            app.page.add(&short(&archives[0].display().to_string()));
+            let pass = password("");
+            app.page.add(&pass);
+            let max = limit_entry();
+            advanced(&app.page).add(&ui::setting("Decode limit (GiB)", &max));
+            let a = app.clone();
+            let go = action("Test", Action::Primary, move || {
+                let Some(limit) = quantity(&max, 1 << 30) else {
+                    a.message("Enter a positive whole number of GiB.");
+                    return;
+                };
+                let (files, pw) = (archives.clone(), pass.text().to_string());
+                a.run(
+                    "Testing archive…",
+                    move |j| {
+                        use anyhow::Context;
+                        j.limit = limit;
+                        for path in files {
+                            engine::test(&path, &pw, j)
+                                .with_context(|| path.display().to_string())?;
+                        }
+                        Ok(())
+                    },
+                    |a, ()| a.message("Integrity test passed."),
+                );
+            });
+            buttons(app, &go);
+            app.show();
+            go.emit_clicked()
+        }
+    }
 }

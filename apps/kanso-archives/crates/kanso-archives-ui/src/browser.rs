@@ -1,15 +1,16 @@
 use crate::{
-    engine::{self, Item},
+    engine::{self, Change, Item},
     forms,
     window::*,
 };
 use gtk::{gdk, glib, prelude::*};
 use kanso_ui::{self as ui, file_picker, Action};
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
+    time::Duration,
 };
 
 fn choose(app: &App) {
@@ -28,6 +29,9 @@ fn inputs(app: &App, folder: bool, accept: impl Fn(Vec<PathBuf>) + 'static) {
     file_picker::present(&picker, accept);
 }
 pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
+    open_at(app, path, pw, PathBuf::new())
+}
+fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf) {
     app.reset("Kanso Archives", false);
     let title = path
         .as_ref()
@@ -65,7 +69,7 @@ pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
                 let (items, packed) = engine::inspect(&path, &pw, j)?;
                 Ok((path, pw, items, packed))
             },
-            |a, (path, pw, items, packed)| browse(a, path, pw, items, packed),
+            move |a, (path, pw, items, packed)| browse(a, path, pw, items, packed, folder),
         );
     } else {
         app.page.add(&ui::supporting(
@@ -93,8 +97,15 @@ pub fn open(app: &App, path: Option<PathBuf>, pw: String) {
     }
 }
 
+const PAGE: usize = 512;
 struct Table {
-    items: Vec<Item>,
+    items: Arc<Vec<Item>>,
+    generation: Cell<u64>,
+    history: RefCell<(Vec<PathBuf>, Vec<PathBuf>)>,
+    sort: Cell<(usize, bool)>,
+    rows: RefCell<Vec<engine::listing::Row>>,
+    pager: gtk::Box,
+    offset: Cell<usize>,
     model: gtk::ListStore,
     view: gtk::TreeView,
     crumbs: gtk::Box,
@@ -110,9 +121,30 @@ impl Table {
             .collect()
     }
     fn navigate(self: &Rc<Self>, path: PathBuf) {
+        if *self.dir.borrow() != path {
+            let mut history = self.history.borrow_mut();
+            history.0.push(self.dir.borrow().clone());
+            history.1.clear();
+        }
+        self.go(path)
+    }
+    fn history(self: &Rc<Self>, back: bool) {
+        let mut history = self.history.borrow_mut();
+        let (prev, next) = &mut *history;
+        let (from, to) = if back { (prev, next) } else { (next, prev) };
+        if let Some(path) = from.pop() {
+            to.push(self.dir.borrow().clone());
+            drop(history);
+            self.go(path);
+        }
+    }
+    fn go(self: &Rc<Self>, path: PathBuf) {
         self.dir.replace(path);
-        self.search.set_text("");
-        self.refresh()
+        if self.search.text().is_empty() {
+            self.refresh()
+        } else {
+            self.search.set_text("");
+        }
     }
     fn refresh(self: &Rc<Self>) {
         self.model.clear();
@@ -145,30 +177,81 @@ impl Table {
         }
         self.crumbs.show_all();
         let query = self.search.text().to_lowercase();
-        let mut rows = BTreeMap::new();
-        for item in &self.items {
-            let Ok(relative) = item.path.strip_prefix(&*dir) else {
-                continue;
-            };
-            let Some(first) = relative.iter().next() else {
-                continue;
-            };
-            let (path, folder) = if query.is_empty() {
-                (
-                    PathBuf::from(first),
-                    item.dir || relative.components().count() > 1,
-                )
-            } else {
-                if !relative.to_string_lossy().to_lowercase().contains(&query) {
-                    continue;
-                }
-                (relative.to_owned(), item.dir)
-            };
-            rows.entry((!folder, path)).or_insert(item);
+        let dir = dir.clone();
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let items = self.items.clone();
+        let sort = self.sort.get();
+        self.rows.borrow_mut().clear();
+        self.pager.hide();
+        if items.len() <= PAGE {
+            self.rows
+                .replace(engine::listing::rows(&items, &dir, &query, sort));
+            self.render(0);
+            return;
         }
-        for ((file, path), item) in rows {
+        let weak = Rc::downgrade(self);
+        let delay = if query.is_empty() { 0 } else { 120 };
+        glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+            if weak
+                .upgrade()
+                .is_none_or(|t| t.generation.get() != generation)
+            {
+                return;
+            }
+            let mut task = Some(std::thread::spawn(move || {
+                engine::listing::rows(&items, &dir, &query, sort)
+            }));
+            glib::timeout_add_local(Duration::from_millis(16), move || {
+                let Some(t) = weak.upgrade().filter(|t| t.generation.get() == generation) else {
+                    return glib::ControlFlow::Break;
+                };
+                if !task.as_ref().unwrap().is_finished() {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Ok(rows) = task.take().unwrap().join() {
+                    t.rows.replace(rows);
+                    t.render(0);
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    fn render(self: &Rc<Self>, offset: usize) {
+        self.offset.set(offset);
+        self.model.clear();
+        let dir = self.dir.borrow();
+        let rows = self.rows.borrow();
+        for child in self.pager.children() {
+            self.pager.remove(&child)
+        }
+        if rows.len() > PAGE {
+            let n = rows.len();
+            for (label, target) in [
+                ("Previous", offset.saturating_sub(PAGE)),
+                ("Next", offset + PAGE),
+            ] {
+                let weak = Rc::downgrade(self);
+                let b = action(label, Action::Quiet, move || {
+                    if let Some(t) = weak.upgrade() {
+                        t.render(target)
+                    }
+                });
+                b.set_sensitive(target != offset && target < n);
+                self.pager.add(&b)
+            }
+            self.pager.add(&ui::supporting(&format!(
+                "{}–{} of {n}",
+                offset + 1,
+                (offset + PAGE).min(n)
+            )));
+            self.pager.show_all();
+            self.pager.show();
+        }
+        for row in rows.iter().skip(offset).take(PAGE) {
+            let (file, path, item) = (row.file, &row.path, &self.items[row.index]);
             let name = path.to_str().unwrap();
-            let full = dir.join(&path);
+            let full = dir.join(path);
             let guessed;
             let icon = if !file {
                 "folder"
@@ -177,7 +260,7 @@ impl Table {
             } else if item.encrypted {
                 "changes-prevent-symbolic"
             } else {
-                let (kind, _) = gtk::gio::content_type_guess(Some(&path), &[]);
+                let (kind, _) = gtk::gio::content_type_guess(Some(path), &[]);
                 guessed = gtk::gio::content_type_get_generic_icon_name(&kind);
                 guessed.as_deref().unwrap_or("text-x-generic")
             };
@@ -224,12 +307,16 @@ fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
     let view = gtk::TreeView::with_model(&model);
     view.set_enable_search(false);
     view.selection().set_mode(gtk::SelectionMode::Multiple);
+    let widths = geometry();
     for (i, title) in ["Name", "Size", "Packed", "Modified"].iter().enumerate() {
         let column = gtk::TreeViewColumn::new();
         column.set_title(title);
         column.set_expand(i == 0);
         column.set_min_width([160, 90, 90, 145][i]);
         column.set_resizable(true);
+        column.set_sizing(gtk::TreeViewColumnSizing::Fixed);
+        column.set_fixed_width(widths[2 + i]);
+        column.set_clickable(true);
         column.set_spacing(8);
         if i == 0 {
             let icon = gtk::CellRendererPixbuf::new();
@@ -246,13 +333,39 @@ fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
         view.append_column(&column);
     }
     let table = Rc::new(Table {
-        items,
+        items: Arc::new(items),
+        generation: Cell::new(0),
+        sort: Cell::new((0, false)),
+        rows: RefCell::default(),
+        history: RefCell::default(),
+        pager: ui::row(),
+        offset: Cell::new(0),
         model,
         view,
         crumbs: ui::row(),
         dir: RefCell::default(),
         search,
     });
+    for (i, column) in table.view.columns().iter().enumerate() {
+        column.set_sort_indicator(i == 0);
+        let weak = Rc::downgrade(&table);
+        column.connect_clicked(move |col| {
+            if let Some(t) = weak.upgrade() {
+                let (previous, desc) = t.sort.get();
+                let reverse = i == previous && !desc;
+                t.sort.set((i, reverse));
+                for c in t.view.columns() {
+                    c.set_sort_indicator(&c == col)
+                }
+                col.set_sort_order(if reverse {
+                    gtk::SortType::Descending
+                } else {
+                    gtk::SortType::Ascending
+                });
+                t.refresh()
+            }
+        });
+    }
     let weak = Rc::downgrade(&table);
     table.search.connect_changed(move |_| {
         if let Some(t) = weak.upgrade() {
@@ -262,24 +375,17 @@ fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
     table.refresh();
     table
 }
-fn revision(app: &App, path: PathBuf, pw: String, add: Vec<PathBuf>, omit: Vec<PathBuf>) {
+fn revision(app: &App, path: PathBuf, pw: String, change: Change) {
     app.run(
         "Creating revised copy…",
         move |j| {
-            let result = engine::revise(&path, &add, &omit, &pw, j)?;
-            Ok((result, pw))
+            let result = engine::change(&path, &change, &pw, None, j)?;
+            Ok((result, pw, change.folder))
         },
-        |a, (result, pw)| open(a, Some(result), pw),
+        |a, (result, pw, folder)| open_at(a, Some(result), pw, folder),
     );
 }
-fn save_changes(
-    app: &App,
-    opener: &gtk::Button,
-    path: PathBuf,
-    password: String,
-    add: Vec<PathBuf>,
-    omit: Vec<PathBuf>,
-) {
+fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String, change: Change) {
     let Ok(proposed) = engine::suggested_path(&path) else {
         app.message("No available numbered filename.");
         return;
@@ -289,12 +395,25 @@ fn save_changes(
         return;
     };
     let card = ui::dialog::card(true);
-    let heading = if add.is_empty() {
-        format!("Remove {} selected items?", omit.len())
+    let field = ui::entry();
+    let heading = if let Some(value) = &change.name {
+        field.set_text(value);
+        field.set_placeholder_text(Some("Name"));
+        field.set_activates_default(true);
+        if change.rename.is_some() {
+            "Rename item".into()
+        } else {
+            "New folder".into()
+        }
+    } else if change.add.is_empty() {
+        format!("Remove {} selected items?", change.omit.len())
     } else {
-        format!("Add {} items?", add.len())
+        format!("Add {} items?", change.add.len())
     };
     card.add(&ui::label(&heading, "kanso-heading"));
+    if change.name.is_some() {
+        card.add(&field)
+    }
     let name = short(&format!(
         "Save as New creates {}",
         proposed.file_name().unwrap().to_string_lossy()
@@ -306,7 +425,7 @@ fn save_changes(
         "Replace moves the original to Trash after verification.",
     ));
     let limit = forms::limit_entry();
-    card.add(&ui::setting("Decode limit (GiB)", &limit));
+    forms::advanced(&card).add(&ui::setting("Decode limit (GiB)", &limit));
     let line = ui::row();
     let cancel = ui::button("Cancel", Action::Secondary);
     let replace = ui::button("Replace", Action::Destructive);
@@ -316,20 +435,28 @@ fn save_changes(
     line.pack_end(&keep, false, false, 0);
     card.add(&line);
     let a = app.clone();
+    let focus: gtk::Widget = if change.name.is_some() {
+        field.clone().upcast()
+    } else {
+        keep.clone().upcast()
+    };
     let save = move |consent: Option<engine::Replacement>| {
         let Some(max) = forms::quantity(&limit, 1 << 30) else {
             a.message("Enter a positive whole number of GiB.");
             return;
         };
-        let (p, pw, add, omit) = (path.clone(), password.clone(), add.clone(), omit.clone());
+        let (p, pw, mut change) = (path.clone(), password.clone(), change.clone());
+        if change.name.is_some() {
+            change.name = Some(field.text().to_string())
+        }
         a.run(
             "Saving changes…",
             move |job| {
                 job.limit = max;
-                let saved = engine::edit(&p, &add, &omit, &pw, consent, job)?;
-                Ok((saved, pw))
+                let saved = engine::change(&p, &change, &pw, consent, job)?;
+                Ok((saved, pw, change.folder))
             },
-            |a, (p, pw)| open(a, Some(p), pw),
+            |a, (p, pw, folder)| open_at(a, Some(p), pw, folder),
         );
     };
     let copy = save.clone();
@@ -343,17 +470,9 @@ fn save_changes(
             .close();
         save(Some(original.clone()));
     });
-    ui::dialog::present(
-        opener,
-        "Save Changes",
-        &card,
-        &cancel,
-        &keep,
-        false,
-        keep.upcast_ref(),
-    );
+    ui::dialog::present(opener, "Save Changes", &card, &cancel, &keep, false, &focus);
 }
-fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
+fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, folder: PathBuf) {
     app.reset("Kanso Archives", true);
     app.win.set_title(&format!(
         "{} — Kanso Archives",
@@ -382,6 +501,9 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     search.set_hexpand(true);
     toolbar.add(&search);
     let t = table(items, search);
+    if !folder.as_os_str().is_empty() {
+        t.navigate(folder)
+    }
     let pass = forms::password(&pw);
     let menu = ui::context_menu();
     let (a, p, key) = (app.clone(), path.clone(), pass.clone());
@@ -454,15 +576,169 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
             }));
         a.show();
     });
+    let (owner, weak, p, key) = (
+        Rc::downgrade(app),
+        Rc::downgrade(&t),
+        path.clone(),
+        pass.clone(),
+    );
+    let copy = move || {
+        if let (Some(a), Some(t)) = (owner.upgrade(), weak.upgrade()) {
+            crate::transfer::copy(&a, p.clone(), t.selected(), key.text().into())
+        }
+    };
+    ui::append_command(&menu, "Copy", copy.clone());
+    let (a, table, button) = (app.clone(), t.clone(), opener.clone());
+    ui::append_command(&menu, "Item properties", move || {
+        let (paths, _) = table.view.selection().selected_rows();
+        if paths.len() != 1 {
+            a.message("Select one item to view its properties.");
+            return;
+        }
+        let rows = table.rows.borrow();
+        let row = &rows[table.offset.get() + paths[0].indices()[0] as usize];
+        let item = &table.items[row.index];
+        let card = ui::dialog::card(true);
+        card.add(&ui::label("Item properties", "kanso-heading"));
+        let path = table.dir.borrow().join(&row.path).display().to_string();
+        let name = short(&path);
+        name.set_width_chars(42);
+        name.set_tooltip_text(Some(&path));
+        card.add(&name);
+        if row.file {
+            for (key, value) in [
+                ("Size", item.size.map(size)),
+                ("Packed", item.packed.map(size)),
+                (
+                    "Encrypted",
+                    Some(if item.encrypted { "Yes" } else { "No" }.into()),
+                ),
+                (
+                    "Modified",
+                    table
+                        .model
+                        .iter(&paths[0])
+                        .and_then(|i| table.model.value(&i, 4).get::<String>().ok()),
+                ),
+            ] {
+                card.add(&ui::setting(
+                    key,
+                    &ui::body(
+                        &value
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "—".into()),
+                    ),
+                ));
+            }
+        } else {
+            card.add(&ui::body("Folder"))
+        }
+        let done = ui::button("Done", Action::Primary);
+        let cancel = ui::button("Close", Action::Secondary);
+        cancel.set_no_show_all(true);
+        card.add(&cancel);
+        card.add(&done);
+        ui::dialog::present(
+            &button,
+            "Item properties",
+            &card,
+            &cancel,
+            &done,
+            false,
+            done.upcast_ref(),
+        );
+    });
+    let (owner, weak, p, key, nav) = (
+        Rc::downgrade(app),
+        Rc::downgrade(&t),
+        path.clone(),
+        pass.clone(),
+        opener.downgrade(),
+    );
+    let paste = move || {
+        let (Some(a), Some(t), Some(nav)) = (owner.upgrade(), weak.upgrade(), nav.upgrade()) else {
+            return;
+        };
+        if !engine::editable(&p) {
+            a.message("This archive is read-only.");
+            return;
+        }
+        let (folder, p, pw) = (t.dir.borrow().clone(), p.clone(), key.text().to_string());
+        gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).request_uris(move |_, uris| {
+            if nav.toplevel().is_none() || a.busy.get() {
+                return;
+            }
+            let add: Option<Vec<_>> = uris
+                .iter()
+                .map(|uri| gtk::gio::File::for_uri(uri).path())
+                .collect();
+            if let Some(add) = add.filter(|v| !v.is_empty()) {
+                save_changes(
+                    &a,
+                    &nav,
+                    p,
+                    pw,
+                    Change {
+                        folder,
+                        add,
+                        ..Default::default()
+                    },
+                );
+            } else {
+                a.message("Copy local files or folders in Files first.")
+            }
+        });
+    };
     if engine::editable(&path) {
+        ui::append_command(&menu, "Paste…", paste.clone());
+        for (label, rename) in [("Rename…", true), ("New folder…", false)] {
+            let (a, p, key, table, nav) = (
+                app.clone(),
+                path.clone(),
+                pass.clone(),
+                t.clone(),
+                opener.clone(),
+            );
+            ui::append_command(&menu, label, move || {
+                let mut change = Change {
+                    folder: table.dir.borrow().clone(),
+                    name: Some(String::new()),
+                    ..Default::default()
+                };
+                if rename {
+                    let selected = table.selected();
+                    if selected.len() != 1 {
+                        a.message("Select one file or folder to rename.");
+                        return;
+                    }
+                    let source = &selected[0];
+                    change.folder = source.parent().unwrap().to_owned();
+                    change.name = Some(source.file_name().unwrap().to_string_lossy().into_owned());
+                    change.rename = Some(source.clone());
+                }
+                save_changes(&a, &nav, p.clone(), key.text().into(), change)
+            })
+        }
         for (label, dir) in [("Add files…", false), ("Add folders…", true)] {
             let (a, p, key) = (app.clone(), path.clone(), pass.clone());
             let menu_opener = opener.clone();
+            let table = t.clone();
             ui::append_command(&menu, label, move || {
                 let nav = menu_opener.clone();
+                let folder = table.dir.borrow().clone();
                 let (b, p, pw) = (a.clone(), p.clone(), key.text().to_string());
                 inputs(&a, dir, move |files| {
-                    save_changes(&b, &nav, p.clone(), pw.clone(), files, vec![])
+                    save_changes(
+                        &b,
+                        &nav,
+                        p.clone(),
+                        pw.clone(),
+                        Change {
+                            folder: folder.clone(),
+                            add: files,
+                            ..Default::default()
+                        },
+                    )
                 });
             });
         }
@@ -473,7 +749,17 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
                 a.message("Select items to remove.");
                 return;
             }
-            save_changes(&a, &opener, p.clone(), key.text().into(), vec![], omit)
+            save_changes(
+                &a,
+                &opener,
+                p.clone(),
+                key.text().into(),
+                Change {
+                    folder: table.dir.borrow().clone(),
+                    omit,
+                    ..Default::default()
+                },
+            )
         });
     }
     toolbar.add(&ui::icon_menu_button(
@@ -499,6 +785,19 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     toolbar.add(&extract);
     app.page.add(&toolbar);
     let nav = ui::row();
+    for (icon, label, back) in [
+        ("go-previous-symbolic", "Back", true),
+        ("go-next-symbolic", "Forward", false),
+    ] {
+        let button = ui::icon_button(icon, label);
+        let weak = Rc::downgrade(&t);
+        button.connect_clicked(move |_| {
+            if let Some(t) = weak.upgrade() {
+                t.history(back)
+            }
+        });
+        nav.add(&button)
+    }
     nav.pack_start(&t.crumbs, true, true, 0);
     if encrypted > 0 {
         nav.add(&pass);
@@ -509,14 +808,22 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     ui::style_scroll(&scroller);
     scroller.add(&t.view);
     app.page.pack_start(&scroller, true, true, 0);
+    app.page.add(&t.pager);
+    let w = app.win.downgrade();
+    t.view.connect_unmap(move |view| {
+        if let Some(w) = w.upgrade() {
+            remember(&w, view)
+        }
+    });
     let weak = Rc::downgrade(&t);
-    let trigger = extract.downgrade();
+    let (owner, archive, key) = (Rc::downgrade(app), path.clone(), pass.clone());
     t.view.connect_row_activated(move |_, path, _| {
         let Some(t) = weak.upgrade() else { return };
         let i = t.model.iter(path).unwrap();
         if t.model.value(&i, 6).get::<bool>().unwrap() {
-            if let Some(b) = trigger.upgrade() {
-                b.emit_clicked()
+            if let Some(a) = owner.upgrade() {
+                let member = t.model.value(&i, 5).get::<String>().unwrap().into();
+                crate::transfer::open(&a, archive.clone(), member, key.text().into());
             }
         } else {
             t.navigate(t.model.value(&i, 5).get::<String>().unwrap().into())
@@ -524,6 +831,19 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     });
     let weak = Rc::downgrade(&t);
     t.view.connect_key_press_event(move |_, e| {
+        if e.state().contains(gdk::ModifierType::CONTROL_MASK) {
+            match e.keyval() {
+                gdk::keys::constants::c => {
+                    copy();
+                    return glib::Propagation::Stop;
+                }
+                gdk::keys::constants::v => {
+                    paste();
+                    return glib::Propagation::Stop;
+                }
+                _ => (),
+            }
+        }
         if e.keyval() == gdk::keys::constants::f
             && e.state().contains(gdk::ModifierType::CONTROL_MASK)
         {
@@ -545,8 +865,20 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64) {
     let a = app.clone();
     drag_out(app, &t, path.clone(), pass.clone());
     if engine::editable(&path) {
+        let weak = Rc::downgrade(&t);
         drop_files(&t.view, move |files| {
-            revision(&a, path.clone(), pass.text().into(), files, vec![])
+            if let Some(t) = weak.upgrade() {
+                revision(
+                    &a,
+                    path.clone(),
+                    pass.text().into(),
+                    Change {
+                        folder: t.dir.borrow().clone(),
+                        add: files,
+                        ..Default::default()
+                    },
+                )
+            }
         });
         app.message("Drop files to add them to a new copy. Backspace goes up a folder.");
     } else {
@@ -666,6 +998,18 @@ mod tests {
         wait(&app);
         assert_eq!(app.win.size().0, width);
         combo.set_active(Some(0));
+        let entries = widgets::<gtk::Entry>(app.page.upcast_ref());
+        let pass = entries
+            .iter()
+            .find(|e| e.placeholder_text().as_deref() == Some("Password (optional)"))
+            .unwrap();
+        assert!(!gtk::prelude::EntryExt::is_visible(pass));
+        assert!(!widgets::<gtk::Expander>(app.page.upcast_ref())[0].is_expanded());
+        pass.set_text("different");
+        press(&app, "Create");
+        assert!(app.status.text().contains("do not match"));
+        assert!(!home.join("Photos.zip").exists());
+        pass.set_text("");
         press(&app, "Create");
         let path = home.join("Photos.zip");
         assert!(path.is_file(), "{}", app.status.text());
@@ -684,8 +1028,10 @@ mod tests {
                 &opener,
                 path.clone(),
                 String::new(),
-                vec![extra.clone()],
-                vec![],
+                Change {
+                    add: vec![extra.clone()],
+                    ..Default::default()
+                },
             );
             let modal = gtk::Window::list_toplevels()
                 .into_iter()
@@ -729,12 +1075,147 @@ mod tests {
         assert_eq!(tree.model().unwrap().iter_n_children(None), 1);
         tree.selection().select_all();
         press(&app, "Extract Selected…");
-        press(&app, "Extract");
+        for cancel in [true, false] {
+            glib::timeout_add_local(Duration::from_millis(20), move || {
+                let modal = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| w.title().as_deref() == Some("Extraction conflict"));
+                let Some(modal) = modal else {
+                    return glib::ControlFlow::Continue;
+                };
+                let buttons = widgets::<gtk::Button>(modal.upcast_ref());
+                assert!(buttons
+                    .iter()
+                    .all(|b| b.label().as_deref() != Some("Replace")));
+                let keep = buttons
+                    .iter()
+                    .find(|b| b.label().as_deref() == Some("Save as New"))
+                    .unwrap();
+                assert!(keep.has_default());
+                if cancel {
+                    buttons
+                        .iter()
+                        .find(|b| b.label().as_deref() == Some("Cancel"))
+                        .unwrap()
+                        .emit_clicked();
+                } else {
+                    keep.emit_clicked();
+                }
+                glib::ControlFlow::Break
+            });
+            press(&app, "Extract");
+            if cancel {
+                assert!(!home.join("Photos 2").exists());
+                assert!(app.status.text().contains("Cancelled"));
+            }
+        }
         assert_eq!(
             fs::read(home.join("Photos 2/東京.txt")).unwrap(),
             b"contents"
         );
         assert_eq!(fs::read(source.join("東京.txt")).unwrap(), b"contents");
+        // Exercise the browser commands themselves and reopen each revision.
+        let command = |name: &str| {
+            let button = widgets::<gtk::MenuButton>(app.page.upcast_ref()).remove(0);
+            let menu = button.popup().unwrap();
+            let item = widgets::<gtk::MenuItem>(menu.upcast_ref())
+                .into_iter()
+                .find(|item| item.label().as_deref() == Some(name))
+                .unwrap();
+            item.emit_by_name::<()>("activate", &[]);
+        };
+        let dialog = |name: &str| {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                .find(|w| w.title().as_deref() == Some(name))
+                .unwrap()
+        };
+        let named_change = |name: &str| {
+            let modal = dialog("Save Changes");
+            let field = widgets::<gtk::Entry>(modal.upcast_ref())
+                .into_iter()
+                .find(|e| e.placeholder_text().as_deref() == Some("Name"))
+                .unwrap();
+            field.set_text(name);
+            widgets::<gtk::Button>(modal.upcast_ref())
+                .into_iter()
+                .find(|b| b.label().as_deref() == Some("Save as New"))
+                .unwrap()
+                .emit_clicked();
+            wait(&app);
+        };
+        open_at(&app, Some(path.clone()), String::new(), "Photos".into());
+        wait(&app);
+        command("New folder…");
+        named_change("Trips");
+        let view = widgets::<gtk::TreeView>(app.page.upcast_ref()).remove(0);
+        view.selection()
+            .select_path(&gtk::TreePath::from_indicesv(&[0]));
+        command("Item properties");
+        let properties = dialog("Item properties");
+        assert!(widgets::<gtk::Label>(properties.upcast_ref())
+            .iter()
+            .any(|l| l.text() == "Photos/Trips"));
+        properties.close();
+        wait(&app);
+        command("Rename…");
+        named_change("Journeys");
+        let renamed = home.join("Photos 4.zip");
+        assert!(engine::contents(&renamed, "", &crate::Job::default())
+            .unwrap()
+            .iter()
+            .any(|i| i.path == Path::new("Photos/Journeys")));
+        assert!(glib::user_config_dir()
+            .join("kanso-archives/browser")
+            .is_file());
+        let sample = engine::contents(&path, "", &crate::Job::default())
+            .unwrap()
+            .into_iter()
+            .find(|x| !x.dir)
+            .unwrap();
+        let rows = (0..20_000)
+            .map(|i| {
+                let mut entry = sample.clone();
+                entry.path = format!("doc-{i}.txt").into();
+                entry.size = Some(i);
+                entry
+            })
+            .collect();
+        let t = table(rows, ui::entry());
+        let wait_rows = |expected| {
+            let start = Instant::now();
+            while t.model.iter_n_children(None) != expected {
+                wait(&app);
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_rows(PAGE as i32);
+        t.view.column(1).unwrap().clicked();
+        wait_rows(PAGE as i32);
+        let first = |t: &Table| {
+            t.model
+                .value(&t.model.iter_first().unwrap(), 1)
+                .get::<String>()
+                .unwrap()
+        };
+        assert_eq!(first(&t), "doc-0.txt");
+        t.render(PAGE);
+        assert_eq!(first(&t), "doc-512.txt");
+        t.view.column(1).unwrap().clicked();
+        wait_rows(PAGE as i32);
+        assert_eq!(first(&t), "doc-19999.txt");
+        t.search.set_text("stale");
+        t.search.set_text("doc-10101.");
+        wait_rows(1);
+        assert_eq!(first(&t), "doc-10101.txt");
+        t.navigate("sub".into());
+        t.history(true);
+        assert!(t.dir.borrow().as_os_str().is_empty());
+        t.history(false);
+        assert_eq!(*t.dir.borrow(), PathBuf::from("sub"));
         app.win.close();
     }
 }

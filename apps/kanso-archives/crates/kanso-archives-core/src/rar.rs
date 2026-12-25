@@ -94,6 +94,7 @@ pub(super) fn open(path: &Path, pw: &str, job: &Job) -> Result<(RarArchive, Vec<
         ensure!(!path.as_os_str().is_empty(), "Missing RAR entry name");
         let mode = m.attributes.unix_mode();
         items.push(Item {
+            block: None,
             path,
             dir: m.is_directory,
             size: m.unpacked_size,
