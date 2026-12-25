@@ -7,3 +7,11 @@
 .intruded .ku-indicator check, .intruded .ku-indicator radio {
     background-image: linear-gradient(155deg, alpha(white, 0.15), alpha(white, 0.23) 50%, alpha(white, 0.48));
 }
+.ku-indicator.sel-legacy check, .ku-indicator.sel-legacy radio {
+    background-color: mix(@ku_key_face, @kanso_fg, 0.24);
+    border-color: alpha(black, 0.60);
+}
+.ku-indicator.sel-legacy:disabled radio {
+    background: alpha(@kanso_fg, 0.10);
+    border-color: transparent;
+}

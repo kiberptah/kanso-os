@@ -23,8 +23,8 @@ const VARIANTS: [(&str, &str, &str, &str); 5] = [
     ),
     (
         "C",
-        "C · Subtle dome",
-        "Matches shared Segmented (Window state): gentle gloss and soft bottom edge.",
+        "C · Subtle dome · Current",
+        "Shared checkbox and radio default (matches Segmented): gentle gloss and soft bottom edge.",
         "sel-dome",
     ),
     (
@@ -35,9 +35,9 @@ const VARIANTS: [(&str, &str, &str, &str); 5] = [
     ),
     (
         "E",
-        "E · Extruded · Current",
-        "Current shared B · Extruded keycap with full gloss, 1 px lip and cast shadow.",
-        "sel-current",
+        "E · Legacy extruded",
+        "Previous extruded keycap with full gloss, border, 1 px lip and cast shadow.",
+        "sel-legacy",
     ),
 ];
 
@@ -46,7 +46,7 @@ fn apply_variant(widget: &impl IsA<gtk::Widget>, variant: &str) {
     for &(_, _, _, class) in &VARIANTS {
         style.remove_class(class);
     }
-    if variant == "sel-current" {
+    if variant == "sel-dome" {
         style.add_class("ku-extruded");
     } else {
         style.remove_class("ku-extruded");
@@ -490,7 +490,7 @@ pub fn verify(view: &gtk::ScrolledWindow) {
         );
         assert_eq!(
             live_msg.style_context().has_class("ku-extruded"),
-            class == "sel-current"
+            class == "sel-dome"
         );
     }
     pick(VARIANTS[DEFAULT_VARIANT].0);

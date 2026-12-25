@@ -1044,7 +1044,7 @@ switch.ku-switch.sw-rail:checked:dir(rtl) {
     background-position: 91.67% center, 83.33% center, 63.89% center;
 }
 
-/* Checkboxes & radios experiment (A–D: Segmented volume ladder, E: current extruded) */
+/* Checkboxes & radios experiment (C: shared Subtle dome, A–B/D–E: local comparisons) */
 .ku-panel.selectors-preview { padding: 12px 16px; }
 .ku-segmented.ku-compact.selectors-picker .ku-segmented-strip button.ku-button.ku-compact {
     min-width: 32px;
@@ -1062,13 +1062,11 @@ switch.ku-switch.sw-rail:checked:dir(rtl) {
     margin-right: 0;
 }
 
-/* Shared base for Segmented-ladder indicator faces (A–D): borderless like Segmented */
+/* Shared base for local Segmented-ladder comparisons (A, B, D): borderless like Segmented */
 .ku-indicator.sel-satin check,
 .ku-indicator.sel-satin radio,
 .ku-indicator.sel-sheen check,
 .ku-indicator.sel-sheen radio,
-.ku-indicator.sel-dome check,
-.ku-indicator.sel-dome radio,
 .ku-indicator.sel-soft-keycap check,
 .ku-indicator.sel-soft-keycap radio {
     border: 0;
@@ -1110,21 +1108,7 @@ window.keyboard-focus .ku-indicator.sel-sheen:focus radio {
                 0 0 4px 0 @ku_key_glow;
 }
 
-/* C · Subtle dome: matches shared Segmented C (Window state Active | Inactive) */
-.ku-indicator.sel-dome check,
-.ku-indicator.sel-dome radio {
-    background-color: @ku_segment_face;
-    background-image: linear-gradient(to bottom, alpha(white, 0.11), transparent 50%, alpha(black, 0.07));
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 0 alpha(black, 0.16),
-                0 1px 2px alpha(@kanso_shadow, 0.55);
-}
-.ku-indicator.sel-dome.ku-key-target:focus check,
-window.keyboard-focus .ku-indicator.sel-dome:focus check,
-.ku-indicator.sel-dome.ku-key-target:focus radio,
-window.keyboard-focus .ku-indicator.sel-dome:focus radio {
-    box-shadow: inset 0 1px @kanso_top_bevel, 0 1px 0 alpha(black, 0.16),
-                0 1px 2px alpha(@kanso_shadow, 0.55), 0 0 4px 0 @ku_key_glow;
-}
+/* C · Subtle dome uses the shared .ku-extruded styles from kanso-ui/components.css. */
 
 /* D · Soft keycap: matches Segmented D (toned-down gloss, soft 1 px key lip) */
 .ku-indicator.sel-soft-keycap check,
@@ -1142,7 +1126,52 @@ window.keyboard-focus .ku-indicator.sel-soft-keycap:focus radio {
                 0 1px 2px alpha(black, 0.24), 0 0 4px 0 @ku_key_glow;
 }
 
-/* Press moves the face down 1 px and seats it below the glass, matching current extruded. */
+/* E · Legacy extruded: previous raised keycap with border, 1 px lip and cast shadow */
+.ku-indicator.sel-legacy check,
+.ku-indicator.sel-legacy radio {
+    background-color: @ku_key_face;
+    background-image: linear-gradient(to bottom, alpha(white, 0.16), transparent 50%, alpha(black, 0.13));
+    border: 1px solid alpha(black, 0.32);
+    padding: 0;
+    margin-top: 2px;
+    margin-bottom: 2px;
+    box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
+                0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.30);
+    color: @kanso_fg;
+    -gtk-icon-shadow: none;
+    transition: box-shadow 50ms ease-out;
+}
+.ku-indicator.sel-legacy.ku-key-target:focus check,
+window.keyboard-focus .ku-indicator.sel-legacy:focus check,
+.ku-indicator.sel-legacy.ku-key-target:focus radio,
+window.keyboard-focus .ku-indicator.sel-legacy:focus radio {
+    box-shadow: inset 0 1px alpha(white, 0.52), inset 0 -1px alpha(black, 0.16),
+                0 1px @ku_key_lip, 0 2px 3px alpha(black, 0.30), 0 0 4px 0 @ku_key_glow;
+}
+.ku-indicator.sel-legacy:active check,
+.ku-indicator.sel-legacy:active radio,
+.ku-indicator.sel-legacy.ku-key-target:focus:active check,
+window.keyboard-focus .ku-indicator.sel-legacy:focus:active check,
+.ku-indicator.sel-legacy.ku-key-target:focus:active radio,
+window.keyboard-focus .ku-indicator.sel-legacy:focus:active radio {
+    margin-top: 3px;
+    margin-bottom: 1px;
+    box-shadow: inset 0 1px 1px alpha(black, 0.28), inset 0 0 3px 1px alpha(black, 0.32);
+    transition: none;
+}
+.ku-indicator.sel-legacy:active check {
+    background-image: linear-gradient(to bottom, @ku_pressed_light, transparent 50%, alpha(black, 0.13));
+}
+.ku-indicator.sel-legacy:active check:checked { -gtk-icon-transform: scale(0.86); }
+.ku-indicator.sel-legacy:active check:indeterminate { -gtk-icon-transform: scale(0.65); }
+.ku-indicator.sel-legacy:disabled radio {
+    background: @kanso_control_bg;
+    background-image: none;
+    box-shadow: none;
+    border-color: @kanso_border;
+}
+
+/* Press moves the face down 1 px and seats it below the glass, matching shared Subtle dome. */
 .ku-indicator.sel-satin:active check,
 .ku-indicator.sel-satin:active radio,
 .ku-indicator.sel-satin.ku-key-target:focus:active check,
@@ -1155,12 +1184,6 @@ window.keyboard-focus .ku-indicator.sel-satin:focus:active radio,
 window.keyboard-focus .ku-indicator.sel-sheen:focus:active check,
 .ku-indicator.sel-sheen.ku-key-target:focus:active radio,
 window.keyboard-focus .ku-indicator.sel-sheen:focus:active radio,
-.ku-indicator.sel-dome:active check,
-.ku-indicator.sel-dome:active radio,
-.ku-indicator.sel-dome.ku-key-target:focus:active check,
-window.keyboard-focus .ku-indicator.sel-dome:focus:active check,
-.ku-indicator.sel-dome.ku-key-target:focus:active radio,
-window.keyboard-focus .ku-indicator.sel-dome:focus:active radio,
 .ku-indicator.sel-soft-keycap:active check,
 .ku-indicator.sel-soft-keycap:active radio,
 .ku-indicator.sel-soft-keycap.ku-key-target:focus:active check,
@@ -1174,19 +1197,16 @@ window.keyboard-focus .ku-indicator.sel-soft-keycap:focus:active radio {
 }
 .ku-indicator.sel-satin:active check,
 .ku-indicator.sel-sheen:active check,
-.ku-indicator.sel-dome:active check,
 .ku-indicator.sel-soft-keycap:active check {
     background-image: linear-gradient(to bottom, @ku_pressed_light, transparent 50%, alpha(black, 0.10));
 }
 .ku-indicator.sel-satin:active check:checked,
 .ku-indicator.sel-sheen:active check:checked,
-.ku-indicator.sel-dome:active check:checked,
 .ku-indicator.sel-soft-keycap:active check:checked {
     -gtk-icon-transform: scale(0.86);
 }
 .ku-indicator.sel-satin:active check:indeterminate,
 .ku-indicator.sel-sheen:active check:indeterminate,
-.ku-indicator.sel-dome:active check:indeterminate,
 .ku-indicator.sel-soft-keycap:active check:indeterminate {
     -gtk-icon-transform: scale(0.65);
 }
@@ -1196,8 +1216,6 @@ window.keyboard-focus .ku-indicator.sel-soft-keycap:focus:active radio {
 .ku-indicator.sel-satin:disabled radio,
 .ku-indicator.sel-sheen:disabled check,
 .ku-indicator.sel-sheen:disabled radio,
-.ku-indicator.sel-dome:disabled check,
-.ku-indicator.sel-dome:disabled radio,
 .ku-indicator.sel-soft-keycap:disabled check,
 .ku-indicator.sel-soft-keycap:disabled radio {
     background-color: @kanso_control_bg;

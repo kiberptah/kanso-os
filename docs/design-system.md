@@ -220,10 +220,12 @@ and counts visible. Selection and focus leave the type unchanged.
   recessed well (`.ku-toggle`), matching `Segmented` — resting muted inside the
   well when off, lifting to a lit keycap with `@kanso_accent_text` icon when on,
   and staying flat and muted when disabled.
-- Use **B · Extruded** for checkboxes and radio buttons. Pressing collapses
-  the 1 px lip and moves the face 1 px without moving the label. Keep the
-  whole label clickable. Show a dash for mixed state and a solid accent dot
-  for a selected radio. Skip disabled choices.
+- Use **Subtle dome** (matching `kanso_ui::Segmented`: borderless
+  `@ku_segment_face`, gentle gloss gradient, `1 px` top bevel, soft bottom edge
+  and light shadow) for checkboxes and radio buttons. Pressing seats the face
+  1 px below the glass without moving the label. Keep the whole label
+  clickable. Show a dash for mixed state and a solid accent dot for a selected
+  radio. Skip disabled choices.
 
 ### Fields and values
 
@@ -566,7 +568,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `buttons` | Production | [Action roles and states](#actions-and-choices) |
 | `inputs` | Production | [Validation](#fields-and-values), search and [dropdowns](#menus-and-dialogs) |
 | `menu-reference` | Production | [Taskbar A, GTK Snug C and Thunar Quick bar F](#command-menu-spacing), Settings actions and dropdowns |
-| `selection` | Production | [Extruded indicators and flat lists](#actions-and-choices), switches and focus |
+| `selection` | Production | [Subtle dome indicators and flat lists](#actions-and-choices), switches and focus |
 | `progress` | Production | [Determinate bar and motion fallback](#feedback-and-motion). Pulse timing is illustrative. |
 | `navigation` | Production | Flat active tabs, persistent view choice and [subtle dome sliding segmented control](#actions-and-choices) |
 | `scrolling` | Production | [Minimal thumb, hit area and drag](#scrolling) |
@@ -584,7 +586,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `gradients` | Experiments | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `switches` | Experiments | Shared accent thumb (D, default) compared with the previous filled track (A), pilot light (B) and rail (C). |
-| `selectors` | Experiments | Checkbox and radio volume mockups along the `Segmented` surface ladder (`A`–`D`) compared beside the current extruded keycap (`E`) and shared reference controls. |
+| `selectors` | Experiments | Shared Subtle dome checkbox and radio default (`C`) compared with flatter satin (`A`–`B`) and deeper keycap references (`D`–`E`). |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiments | Shared `kanso_ui::Segmented` (C · Subtle dome: 10 px / 7 px recessed trough and gentle gloss face) is the default; flatter satin (A–B) and glossier keycap references (D–F) stay here. |
 | `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |
