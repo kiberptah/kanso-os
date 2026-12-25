@@ -460,6 +460,32 @@ pub fn launch(program: &str, arg: Option<&str>, path: &Path) -> Result<()> {
     });
     Ok(())
 }
+/// Decode one bounded frame for a gallery card or a fitted screenshot.
+pub fn gallery_frame(path: &Path, width: i32, height: i32) -> Result<Vec<u8>> {
+    ensure!(width > 0 && height > 0, "Invalid preview size");
+    let filter = format!("scale={width}:{height}:force_original_aspect_ratio=decrease");
+    success(
+        ffmpeg()
+            .args(["-protocol_whitelist", "file", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                &filter,
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "-c:v",
+                "png",
+                "pipe:1",
+            ]),
+    )
+}
+
 pub fn recent(extension: &str) -> Vec<PathBuf> {
     let mut dirs = vec![home().join("Videos/Captures")];
     if let Ok(all) = fs::read_dir(home().join("Pictures/Screenshots")) {

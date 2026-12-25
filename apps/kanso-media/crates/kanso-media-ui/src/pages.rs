@@ -97,7 +97,7 @@ fn separator() -> gtk::Separator {
     gtk::Separator::new(Orientation::Horizontal)
 }
 
-fn time(seconds: f64) -> String {
+pub(super) fn time(seconds: f64) -> String {
     let s = seconds.round() as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
@@ -163,6 +163,18 @@ impl Media {
         }
     }
 
+    pub(super) fn back(&self) {
+        if let Some(stack) = self.gallery.upgrade() {
+            if let Some(viewer) = stack.child_by_name("viewer") {
+                stack.set_visible_child_name("grid");
+                stack.remove(&viewer);
+                self.notice.hide();
+                return;
+            }
+        }
+        self.home();
+    }
+
     fn begin(&self, title: &str) {
         self.replay_save.set(None);
         self.replay_image.set(None);
@@ -194,7 +206,7 @@ impl Media {
         self.notice.hide();
         if !title.is_empty() {
             let row = ui::row();
-            row.add(&icon("go-previous-symbolic", "Back", Self::home));
+            row.add(&icon("go-previous-symbolic", "Back", Self::back));
             row.pack_start(&ui::label(title, "kanso-subtitle"), true, true, 0);
             row.add(&icon("window-close-symbolic", "Close", |a| {
                 a.send(Request::Close)
@@ -490,7 +502,12 @@ impl Media {
             folder.add(&line);
             folder.connect_clicked(move |_| {
                 app(|a| {
-                    let content = a.begin_subpage(title);
+                    a.begin(title);
+                    let stack = gtk::Stack::new();
+                    let (scroll, content) = a.scrolled();
+                    stack.add_named(&scroll, "grid");
+                    a.gallery.set(Some(&stack));
+                    a.body.add(&stack);
                     a.gallery(&content, ext);
                     a.finish();
                 })
@@ -987,32 +1004,47 @@ impl Media {
         grid.set_column_spacing(16);
         grid.set_row_spacing(16);
 
-        for (index, path) in items.into_iter().enumerate() {
+        let mut thumbnails = Vec::new();
+        let items = Rc::new(items);
+        for (index, path) in items.iter().cloned().enumerate() {
             let png = path.extension().is_some_and(|e| e == "png");
             let card = ui::styled(ui::column(0), "media-thumb-card");
 
             let well = ui::styled(gtk::Box::new(Orientation::Vertical, 0), "media-thumb-well");
             let open_btn = ui::styled(gtk::Button::new(), "ku-choice ku-pointer media-thumb-open");
-            open_btn.set_tooltip_text(Some("Open capture"));
-            if png {
-                let thumb = ui::icon("image-x-generic-symbolic");
-                thumb.set_pixel_size(24);
-                thumb.set_size_request(240, 120);
-                open_btn.add(&thumb);
-                load_thumbnail(&thumb, path.clone(), 240, 120);
-            } else {
-                let play_icon = ui::icon("media-playback-start-symbolic");
-                play_icon.set_pixel_size(28);
-                play_icon.set_size_request(240, 120);
-                open_btn.add(&play_icon);
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let hint = format!("Preview {file}");
+            open_btn.set_tooltip_text(Some(&hint));
+            if let Some(accessible) = open_btn.accessible() {
+                accessible.set_name(&hint);
             }
-            let open_file = path.clone();
+            let thumb = ui::icon(if png {
+                "image-x-generic-symbolic"
+            } else {
+                "video-x-generic-symbolic"
+            });
+            thumb.set_pixel_size(24);
+            thumb.set_size_request(240, 120);
+            thumbnails.push((thumb.downgrade(), path.clone()));
+            let tile = gtk::Overlay::new();
+            tile.add(&thumb);
+            if !png {
+                let badge = ui::styled(
+                    ui::icon("media-playback-start-symbolic"),
+                    "media-play-badge",
+                );
+                badge.set_halign(gtk::Align::Start);
+                badge.set_valign(gtk::Align::End);
+                badge.set_margin(8);
+                tile.add_overlay(&badge);
+                tile.set_overlay_pass_through(&badge, true);
+            }
+            open_btn.add(&tile);
+            let files = items.clone();
             open_btn.connect_clicked(move |_| {
-                let file = open_file.clone();
                 app(|a| {
-                    a.send(Request::Close);
-                    if let Err(e) = export::launch("xdg-open", None, &file) {
-                        a.message(&e.to_string())
+                    if let Some(stack) = a.gallery.upgrade() {
+                        super::gallery::show(&stack, files.clone(), index, a.viewport_size());
                     }
                 });
             });
@@ -1093,6 +1125,7 @@ impl Media {
             grid.attach(&card, (index % 3) as i32, (index / 3) as i32, 1, 1);
         }
         content.add(&grid);
+        super::gallery::thumbnails(thumbnails);
     }
 
     fn review(&self) {
@@ -1198,33 +1231,6 @@ impl Media {
         preview(&picture, timeline, desktop, 0., 480);
         self.finish_subpage(&[still, save]);
     }
-}
-
-fn load_thumbnail(image: &gtk::Image, path: PathBuf, width: i32, height: i32) {
-    let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        let _ = tx.send_blocking(std::fs::read(path));
-    });
-    let weak = image.downgrade();
-    glib::MainContext::default().spawn_local(async move {
-        let Ok(Ok(bytes)) = rx.recv().await else {
-            return;
-        };
-        let Some(image) = weak.upgrade() else { return };
-        let decoder = PixbufLoader::new();
-        if decoder.write(&bytes).is_ok() && decoder.close().is_ok() {
-            if let Some(src) = decoder.pixbuf() {
-                let sw = src.width().max(1) as f64;
-                let sh = src.height().max(1) as f64;
-                let scale = (width as f64 / sw).min(height as f64 / sh);
-                let dw = (sw * scale).round().max(1.0) as i32;
-                let dh = (sh * scale).round().max(1.0) as i32;
-                if let Some(buf) = src.scale_simple(dw, dh, InterpType::Bilinear) {
-                    image.set_from_pixbuf(Some(&buf));
-                }
-            }
-        }
-    });
 }
 
 pub(super) fn preview(image: &gtk::Image, data: Timeline, desktop: bool, at: f64, width: i32) {

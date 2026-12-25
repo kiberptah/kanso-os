@@ -1,18 +1,19 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-media
 pkgver=0.1.0
-pkgrel=39
+pkgrel=40
 pkgdesc='Kanso OS native capture, instant replay, sound and performance overlay'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
 license=('MIT')
 depends=('gtk3' 'gtk-layer-shell' 'glibc' 'glib2' 'libgcc' 'gdk-pixbuf2' 'libevdev'
          'wayfire>=0.11.0-1.89' 'wayfire-abi=0.11.0.1' 'libstdc++'
+         'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-libav'
          'ffmpeg' 'mesa' 'libdrm' 'libepoxy' 'libva' 'json-c' 'libpng' 'wayland' 'libpulse' 'playerctl' 'kanso-volume'
          'kanso-notifications' 'grim' 'slurp' 'satty' 'wl-clipboard' 'xdg-utils' 'libnotify' 'thunar')
 makedepends=('ffnvcodec-headers' 'cargo' 'pkgconf' 'wayland-protocols' 'glm' 'vulkan-headers')
 source=('kanso-media-src.tar.gz')
-sha256sums=('1559cd3278ebec924bb7ee26d5fb52551098f32394465c77d149e4f86df05f75')
+sha256sums=('b800e6137a2b8a9bc92c7f275dc7515a68032ae3ba06542eaf054b3345f5202e')
 
 prepare() {
   cd "${srcdir}/apps/kanso-media"

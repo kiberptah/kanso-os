@@ -369,13 +369,44 @@ else:
     (gate / "wl-copy").symlink_to("/usr/bin/false")
     sample = Path.home() / "Videos/Captures/Recording #1.mp4"
     sample.parent.mkdir(parents=True, exist_ok=True)
-    sample.write_bytes(b"clipboard fixture")
+    screenshot = Path.home() / "Pictures/Screenshots/2026-12/Screenshot #1.png"
+    screenshot.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=red:s=320x180:r=10:d=12", "-vf",
+                    r"drawbox=color=blue:t=fill:enable=gte(t\,6)",
+                    "-c:v", "libx264", "-preset", "ultrafast", sample], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=lime:s=320x180", "-frames:v", "1", screenshot], check=True)
+
+    def preview_pixel(y, channel):
+        rect = wait_for(geometry, "library")
+        ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
+        _, size, _, rgb = ppm.split(b"\n", 3)
+        width = int(size.split()[0])
+        offset = (int(rect["y"] + y) * width + int(rect["x"] + rect["width"] / 2)) * 3
+        pixel = rgb[offset:offset + 3]
+        return pixel[channel] > 210 and sum(pixel) < 300
+
     for x in (90, 245):
         capture_click(x, 337)
         wait_for(lambda: geometry() != panel, "filtered library")
         assert cli("status")["buffering"], "library stopped replay"
+        library = wait_for(geometry, "library grid")
+        channel = 0 if x == 90 else 1
+        wait_for(lambda: preview_pixel(144, channel), "decoded thumbnail")
+        click(library["width"] / 2, library["height"] - 144)
+        wait_for(lambda: preview_pixel(260, channel), "in-folder preview")
         if x == 90:
-            library = wait_for(geometry, "captures")
+            click(233, 40)  # Pause
+            click(585, 40)  # Seek into the blue half
+            wait_for(lambda: preview_pixel(260, 2), "video seek")
+            shortcut("ESC")
+        else:
+            click(40, library["height"] - 38)
+        wait_for(lambda: preview_pixel(144, channel) and not preview_pixel(260, channel),
+                 "back to thumbnails")
+        assert geometry() == library and cli("status")["buffering"]
+        if x == 90:
             click(library["width"] - 83, library["height"] - 223)
             wait_for(lambda: b"text/uri-list" in subprocess.run(
                 ["wl-paste", "--list-types"], capture_output=True, timeout=3
@@ -390,6 +421,7 @@ else:
         ["wl-paste", "--no-newline", "--type", "text/uri-list"], timeout=3
     )
     assert copied.decode().splitlines() == [sample.as_uri()], copied
+    screenshot.unlink()
     sample.unlink()
     (gate / "wl-copy").unlink()
     print("PASS  Native video clipboard after closing Media")

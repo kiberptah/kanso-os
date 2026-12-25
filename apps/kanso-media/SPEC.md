@@ -87,7 +87,12 @@ Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
 Align Captures and Screenshots under their tiles and filter before limiting
-the recent list. The right panel lists active playback streams with individual
+the recent list. Show real thumbnails in both grids. Preview a selection inside
+its folder with previous, next and open-in-app actions. Start videos muted
+with pause, seek, replay and sound controls. Back or Escape restores the
+grid and its scroll position. Stop playback on navigation or dismissal
+and keep instant replay buffering throughout.
+The right panel lists active playback streams with individual
 mute, sliders and percentages above the fixed output selector and master.
 Keep audio I/O off GTK's main thread and refresh only while mapped.
 

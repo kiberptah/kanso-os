@@ -1,3 +1,4 @@
+mod gallery;
 mod layer_shell;
 mod pages;
 mod performance;
@@ -208,6 +209,7 @@ struct Media {
     performance: gtk::Box,
     sound: gtk::Box,
     mixer: gtk::Box,
+    gallery: glib::WeakRef<gtk::Stack>,
     main_page: Cell<bool>,
     trimming: Cell<bool>,
     state: RefCell<State>,
@@ -321,6 +323,7 @@ impl Media {
         self.clear();
     }
     fn clear(&self) {
+        self.gallery.set(None);
         for widget in [
             self.performance.upcast_ref::<gtk::Widget>(),
             self.mixer.upcast_ref::<gtk::Widget>(),
@@ -746,7 +749,7 @@ fn main() -> Result<()> {
                     if a.main_page.get() {
                         a.send(Request::Close)
                     } else {
-                        a.home()
+                        a.back()
                     }
                 })
             }
@@ -791,6 +794,7 @@ fn main() -> Result<()> {
             performance: performance::panel(),
             sound: sound::panel(false),
             mixer: sound::panel(true),
+            gallery: glib::WeakRef::new(),
             main_page: Cell::new(true),
             trimming: Cell::default(),
             state: RefCell::default(),

@@ -23,3 +23,4 @@ kanso-ipc = { path = "../../../kanso-ipc" }
 kanso-media-core = { path = "../kanso-media-core" }
 libc = "0.2"
 serde_json = "1"
+gst = { version = "0.21", package = "gstreamer" }
