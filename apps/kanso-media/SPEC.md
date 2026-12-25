@@ -11,7 +11,7 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   across logins. Buffer the selected
   display and the foreground window separately in the private runtime
   directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
-  explicitly selected replay window pinned. Remember Current window only
+  explicitly selected replay window pinned. Remember Current window
   (on for new profiles), duration and audio preferences. Preserve existing
   desktop choices using the inverse of the stored desktop flag.
   Microphone capture needs separate consent from system mute. Clear replay
@@ -70,9 +70,10 @@ shadow margin. Clicks outside the panel dismiss Media.
 
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
-with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, inset the Current window
-only and Include voice switches and offer Include app and Include
-system sounds. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
+with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a Record selector (Entire screen / Current window) and
+an Audio row with App, System and Mic switches in that order. While recording,
+place Pause or Resume beside the folder buttons. Verify Current window disables
+System and Entire screen restores the saved playback choice. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
@@ -99,7 +100,7 @@ probes. Short visits may have no frames.
 Automatic replay and desktop recordings use at most one output and one
 window video producer. A recording supplies replay while active. Switching
 focus rotates the window producer, leaving the display clock running.
-Current window only filters the full held interval, including previews,
+Current window filters the full held interval, including previews,
 trim and saved frames. Use black before the first safe video frame and
 freeze the last safe frame across gaps. Refuse exports with no safe frames.
 Never use desktop pixels to reconstruct window footage. This replay

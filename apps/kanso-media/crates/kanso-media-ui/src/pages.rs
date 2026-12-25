@@ -325,38 +325,45 @@ impl Media {
 
         let options = self.options.borrow().clone();
         let switches = gtk::Grid::new();
-        switches.set_halign(gtk::Align::Start);
-        switches.set_column_spacing(8);
+        switches.set_margin_start(6);
+        switches.set_margin_end(6);
+        switches.set_column_spacing(20);
         switches.set_row_spacing(6);
-        let preference = |name: &str, active: bool, col, position| {
+        switches.attach(&ui::label("Record", "kanso-caption"), 0, 0, 1, 1);
+        switches.attach(&ui::label("Audio", "kanso-caption"), 0, 1, 1, 1);
+        let scope = ui::segmented(
+            &["Entire screen", "Current window"],
+            usize::from(!options.desktop),
+        )
+        .compact();
+        let desktop = scope.widget();
+        desktop.set_hexpand(true);
+        switches.attach(desktop, 1, 0, 1, 1);
+        scope.buttons()[1].set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. Unmatched app audio is muted."));
+
+        let audio = gtk::Box::new(Orientation::Horizontal, 12);
+        audio.set_homogeneous(true);
+        switches.attach(&audio, 1, 1, 1, 1);
+        let preference = |name: &str, description: &str, active: bool| {
             let row = gtk::Box::new(Orientation::Horizontal, 6);
-            row.set_margin_start(6);
-            row.set_margin_end(6);
             row.pack_start(&ui::label(name, "kanso-caption"), true, true, 0);
             let toggle = ui::settings::toggle(active);
             if let Some(a) = toggle.accessible() {
-                a.set_name(name);
+                a.set_name(description);
             }
             row.add(&toggle);
-            if col == 0 {
-                row.set_width_request(150);
-            }
-            switches.attach(&row, col, position, 1, 1);
+            audio.add(&row);
             toggle
         };
-        let desktop = preference("Current window only", !options.desktop, 0, 0);
-        desktop.set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. Unmatched app audio is muted."));
-
-        let voice = preference("Include voice", options.mic, 0, 1);
-        voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
-        voice.connect_active_notify(|s| app(|a| a.persist(|o| o.mic = s.is_active())));
-        let application = preference("Include app", options.sound != Sound::Silent, 1, 0);
+        let application = preference("App", "Include app audio", options.sound != Sound::Silent);
         let system = preference(
+            "System",
             "Include system sounds",
             options.desktop && options.sound == Sound::System,
-            1,
-            1,
         );
+        let voice = preference("Mic", "Include microphone audio", options.mic);
+        voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
+        voice.connect_active_notify(|s| app(|a| a.persist(|o| o.mic = s.is_active())));
         system.set_tooltip_text(Some(
             "The system mix includes the selected app and all other playback",
         ));
@@ -375,16 +382,20 @@ impl Media {
                 "Focus a uniquely identifiable window and reopen Media to restrict this recording.",
             ));
         }
-        desktop.connect_active_notify(move |s| {
+        let selector = desktop.downgrade();
+        scope.connect_changed(move |index| {
+            let window = index == 1;
             app(|a| {
-                a.persist(|o| o.desktop = !s.is_active());
+                a.persist(|o| o.desktop = !window);
                 if let Some(system) = mix.upgrade() {
                     system.set_sensitive(false);
-                    system.set_active(!s.is_active() && a.options.borrow().sound == Sound::System);
-                    system.set_sensitive(!s.is_active());
+                    system.set_active(!window && a.options.borrow().sound == Sound::System);
+                    system.set_sensitive(!window);
                 }
-                if s.is_active() && a.state.borrow().recording.is_some() {
-                    s.set_sensitive(false);
+                if window && a.state.borrow().recording.is_some() {
+                    if let Some(selector) = selector.upgrade() {
+                        selector.set_sensitive(false);
+                    }
                     a.send(Request::Restrict);
                 }
             })
@@ -420,7 +431,7 @@ impl Media {
                 |a| a.send(Request::Pause),
             );
             control.set_valign(gtk::Align::Center);
-            switches.attach(&control, 2, 0, 1, 2);
+            grid.attach(&control, 2, 3, 1, 1);
         }
         grid.attach(&separator(), 0, 2, 3, 1);
         for (col, title, ext) in [(0, "Captures", "mp4"), (1, "Screenshots", "png")] {
@@ -568,7 +579,7 @@ impl Media {
             let explanation = if s.ended.is_some() {
                 "Check the other source for remaining footage before closing Media."
             } else if active && target.window.is_none() && !opts.desktop {
-                "No window selected. Turn off Current window only to review the display."
+                "No window selected. Select Entire screen to review the display."
             } else if active {
                 "Close Media to resume buffering."
             } else {
