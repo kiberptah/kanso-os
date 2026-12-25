@@ -140,9 +140,14 @@ fn render(job: Job, tx: async_channel::Sender<Event>) {
         let _ = tx.send_blocking(Event::Saved(result));
     });
 }
+const SAVING: &str = "Saving...";
+
 fn notification_command(feedback: &Feedback) -> Command {
     let mut command = Command::new("notify-send");
     command.args(["-a", "Kanso Media", "-i", "media-record"]);
+    if feedback.text == SAVING {
+        command.args(["--transient", "--expire-time=1200"]);
+    }
     if feedback.file.is_some() {
         command.args(["-A", "default=Show in folder"]);
     }
@@ -431,9 +436,14 @@ impl Media {
         if matches!(cmd, Request::Close) {
             self.epoch.set(self.epoch.get() + 1);
         }
+        if matches!(cmd, Request::QuickSave) {
+            self.message(SAVING);
+        }
         let recording = self.state.borrow().recording;
         if matches!(cmd, Request::Close)
-            || matches!(cmd, Request::Record) && recording.is_none()
+            || matches!(cmd, Request::Record)
+                && recording.is_none()
+                && self.options.borrow().close_on_record
             || matches!(cmd, Request::Pause) && recording.is_some_and(|(_, p)| p)
         {
             self.hide()
@@ -472,6 +482,10 @@ impl Media {
         if self.backdrop.is_visible() {
             let generation = self.generation.get() + 1;
             self.generation.set(generation);
+            // Unmapping snaps the revealer to its target. Start each message
+            // at zero, even if the previous one is still entering or leaving.
+            self.notice.hide();
+            self.notice.set_reveal_child(false);
             self.toast.set_text(text);
             self.notice.show();
             self.notice.set_reveal_child(true);
@@ -903,6 +917,7 @@ fn only_saved_captures_offer_a_default_action() {
         .windows(2)
         .any(|pair| pair[0] == "-A" && pair[1] == "default=Show in folder"));
     for text in [
+        SAVING,
         "Screenshot copied",
         "Could not save video",
         "Saved example.png",

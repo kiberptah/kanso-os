@@ -44,6 +44,7 @@ pub struct Options {
     #[serde(skip)]
     pub power_saving: bool,
     pub quiet: bool,
+    pub close_on_record: bool,
     pub pointer: bool,
     pub delay: u32,
     pub shot: usize,
@@ -63,6 +64,7 @@ impl Default for Options {
             replay_enabled: false,
             power_saving: false,
             quiet: false,
+            close_on_record: false,
             pointer: false,
             delay: 0,
             shot: 0,
@@ -143,16 +145,18 @@ mod tests {
         assert_eq!(o.video(false), (1280, 720, 30));
         o.power_saving = false;
         o.encoder = encoding::Encoder::Cpu;
+        assert!(!o.close_on_record);
+        o.close_on_record = true;
         o.replay_enabled = true;
         o.quality = 2;
         assert_eq!(o.video(true), (1280, 720, 30));
         assert_eq!(o.video(false), (1280, 720, 30));
         let next = Options::decode(&serde_json::to_vec(&o).unwrap()).unwrap();
-        assert!(next.replay_enabled);
+        assert!(next.replay_enabled && next.close_on_record);
         assert_eq!(next.encoder, encoding::Encoder::Cpu);
         let old = Options::decode(br#"{"desktop":true,"quality":1}"#).unwrap();
         assert!(old.desktop);
-        assert!(!old.replay_enabled);
+        assert!(!old.replay_enabled && !old.close_on_record);
         assert_eq!(old.video(true), old.video(false));
         assert_eq!(old.video(false), (1920, 1080, 30));
     }

@@ -449,15 +449,16 @@ impl Engine {
             Request::Focus => self.focus(selection)?,
             Request::Restrict => {
                 if let Some(r) = &mut self.record {
+                    ensure!(self.visible, "Open Media to restrict a recording");
                     ensure!(
-                        self.visible && r.live.is_none(),
-                        "Open Media to restrict a recording"
-                    );
-                    let id = r.selection.window.as_ref().map(|w| w.id.as_str());
-                    ensure!(
-                        id.is_some(),
+                        r.selection.window.is_some(),
                         "No unique window. Choose a window before restricting the recording."
                     );
+                    // A recording started inside Media can already have live
+                    // producers. Finalize them before removing desktop footage.
+                    let running = r.live.is_some();
+                    r.hold();
+                    let id = r.selection.window.as_ref().map(|w| w.id.as_str());
                     r.options.desktop = false;
                     r.timeline.select(id);
                     r.timeline.parts.retain(|(t, _)| *t != Track::Display);
@@ -467,6 +468,9 @@ impl Engine {
                     } else {
                         Timeline::default()
                     };
+                    if running {
+                        r.start(true).inspect_err(|_| r.paused = true)?;
+                    }
                 }
             }
             Request::Preview => unreachable!("preview is read by the worker"),
@@ -565,6 +569,9 @@ impl Engine {
                     },
                     "Choose the recording source in Media first"
                 );
+                let keep_open = self.visible && !options.close_on_record;
+                ensure!(!keep_open || !options.desktop || selection.clean_overlay,
+                    "Cannot exclude Media from this display. Enable Close overlay when recording starts or record an app.");
                 if let Some(r) = &mut self.replay {
                     r.hold();
                 }
@@ -580,7 +587,7 @@ impl Engine {
                         .status()
                         .is_ok_and(|s| s.success());
                 let origin = self.replay.as_ref().map_or(0., |r| r.timeline.duration);
-                self.record = Some(Session {
+                let mut session = Session {
                     origin,
                     started_at: Some(std::time::SystemTime::now()),
                     timeline: Timeline {
@@ -591,8 +598,17 @@ impl Engine {
                     options,
                     _inhibitor: Inhibitor(quiet),
                     ..Session::default()
-                });
-                self.close()?;
+                };
+                if keep_open {
+                    if let Err(error) = session.start(true) {
+                        self.watch_replay()?;
+                        return Err(error);
+                    }
+                    self.record = Some(session);
+                } else {
+                    self.record = Some(session);
+                    self.close()?;
+                }
             }
             Request::Pause => {
                 if let Some(r) = &mut self.record {

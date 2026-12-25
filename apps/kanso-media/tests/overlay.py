@@ -211,6 +211,7 @@ def exercise(control, runtime, full, stack, policy=False):
         idle(daemon)
         daemon.terminate()
         daemon.wait(timeout=4)
+        config.write_text(json.dumps({**json.loads(config.read_text()), "close_on_record": True}))
         daemon = start("kanso-media-daemon")
         idle(daemon)
         assert cli("status")["voice"], "disabling replay reset microphone capture"
@@ -226,6 +227,14 @@ def exercise(control, runtime, full, stack, policy=False):
         assert f"{probe}p" in profiles[0], (probe, profiles)
         idle(daemon)
         print("PASS  No background capture after disable, restart or manual recording")
+        command("toggle")
+        wait_for(geometry, "open with auto-close enabled")
+        capture_click(100, 115)
+        wait_for(lambda: cli("status")["recording"] and not geometry(), "opt-in auto-close")
+        time.sleep(1.2)
+        command("record")
+        wait_for(lambda: len(list(directory.glob("*.mp4"))) == 3, "auto-close recording saved")
+        print("PASS  Opt-in auto-close starts a window recording")
         return
     config.write_text(json.dumps(dict(replay_enabled=True)))
     # Stall a real discovery step until the panel opens and dismisses.
@@ -530,7 +539,6 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     capture_click(90, 337)
     wait_for(lambda: preview_pixel(144, 0), "reopen Captures after the save notification")
     assert not has_text(30, 86, 36, 26), "New badge survived a second visit"
-    mux.unlink()
     shortcut("ESC")
     wait_for(lambda: geometry() == panel, "home before checking new screenshots")
     for i in range(3):
@@ -545,6 +553,23 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     time.sleep(1.1)
     assert not any(green_badge(i) for i in range(3)), "screenshots still marked on second visit"
     print("PASS  Green badges and independent screenshot history")
+    shortcut("ESC")
+    wait_for(lambda: geometry() == panel, "return for Save replay")
+    (gate / "muxing").unlink()
+    (gate / "publish").unlink()
+    before_save = popup_pixels(panel)
+    capture_click(100, 185)
+    wait_for(lambda: popup_pixels(panel) != before_save, "Saving before publication")
+    wait_for((gate / "muxing").exists, "second gated replay")
+    time.sleep(0.25)
+    progress = popup_pixels(panel)
+    assert progress != before_save and geometry() == panel
+    (gate / "publish").touch()
+    wait_for(lambda: not cli("status")["saving"], "finish second replay")
+    time.sleep(0.3)
+    assert popup_pixels(panel) not in (before_save, progress), "missing replay result"
+    mux.unlink()
+    print("PASS  Immediate Save replay feedback followed by result")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss after publishing")
     print("PASS  In-flight replay appears in Captures without reopening")
@@ -623,6 +648,21 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     time.sleep(0.3)
     click(230, home["height"] - 34)
     wait_for(lambda: geometry("kanso-media-performance"), "pin performance")
+    assert not cli("--check")["close_on_record"]
+    capture_click(100, 115)
+    wait_for(lambda: cli("status")["recording"], "Record from home")
+    wait_for(lambda: cli("status")["recording"][0] >= 1, "recording advances under panel")
+    assert geometry() == home and not geometry("kanso-media-recording")
+    capture_click(100, 115)
+    visible_clip, = wait_for(lambda: set(directory.glob("*.mp4")) - before, "Stop from home")
+    assert geometry() == home
+    check_clip_pixels = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", visible_clip, "-vf", "crop=16:16",
+        "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+    ], timeout=10)
+    assert check_clip_pixels and min(check_clip_pixels[2::3]) > 180, "Media in recording"
+    print("PASS  Record stays open by default with clean desktop footage")
+    before.add(visible_clip)
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss while pinned")
     for action in ("record", "pause", "pause"):

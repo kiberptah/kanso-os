@@ -90,7 +90,10 @@ Center all Media feedback on the backdrop 16 px below the current panel
 for five seconds. Keep popups click-through with a soft shadow. Slide down
 from behind the panel over 190 ms, reaching full opacity before settling.
 Reverse on dismissal. With GTK animations disabled show the result immediately.
-New messages restart the timeout. Verify the popup emerges below the panel
+Every message restarts both the entrance animation and the timeout.
+Show “Saving...” immediately when Save replay or Save last is requested,
+before the capture worker flushes frames. Use a short transient notice for
+the desktop shortcut when Media is closed. Keep the final result actionable. Verify the popup emerges below the panel
 edge and copying from the grid or viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. Show real thumbnails in both grids and duration on video thumbnails.
@@ -133,7 +136,10 @@ copies of completed segments. Never let a preview own a rolling slot.
 Update Save last twice per second from encoded footage up to the selected
 clip length. Show 0:00 and disable Save until footage exists. Each quick
 save uses the latest interval. Freeze for Trim and resume on leaving it.
-Manual recording retains its pause-on-open behavior. Hold replay on older
+Record keeps Media open by default. Remember “Close overlay when recording
+starts” in Output & defaults. While open, start immediately for app capture
+or a filtered desktop. Refuse unfiltered desktop capture with the panel visible.
+Closing the panel continues the recording. Reopening still pauses it. Hold replay on older
 compositors and never fall back to unfiltered capture over the visible panel.
 Verify unchanged producers across open and close, live timing after saving,
 stable Trim footage, and clean clips while both the panel and pin are visible.

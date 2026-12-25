@@ -969,13 +969,18 @@ impl Media {
             |a, v| a.persist(|o| o.pointer = v),
         ));
         group.add(&check(
+            "Close overlay when recording starts",
+            opts.close_on_record,
+            |a, v| a.persist(|o| o.close_on_record = v),
+        ));
+        group.add(&check(
             "Silence notifications while recording",
             opts.quiet,
             |a, v| a.persist(|o| o.quiet = v),
         ));
         form.add(&group);
         form.add(&ui::supporting(
-            "Recordings pause while Media is open. Videos go to Videos/Captures.",
+            "Reopening Media pauses an ongoing recording. Videos go to Videos/Captures.",
         ));
         page.add(&form);
     }
