@@ -154,16 +154,8 @@ impl Media {
         (scroll, content)
     }
 
-    fn leave_replay(&self) {
-        self.after_hold.take();
-        self.replay_save.set(None);
-        if self.watching.replace(false) {
-            self.send(Request::HoldReplay);
-        }
-    }
-
     pub(super) fn hold_for(&self, action: fn(&Media)) {
-        if self.watching.replace(false) {
+        if self.watching.get() && self.after_hold.get().is_none() {
             self.after_hold.set(Some(action));
             self.send(Request::HoldReplay);
         } else if self.after_hold.get().is_none() {
@@ -172,7 +164,12 @@ impl Media {
     }
 
     fn begin(&self, title: &str) {
-        self.leave_replay();
+        self.replay_save.set(None);
+        self.replay_image.set(None);
+        self.replay_section.set(None);
+        if self.trimming.replace(false) || self.after_hold.take().is_some() {
+            self.send(Request::WatchReplay);
+        }
         self.deferred.take();
         shortcuts::cancel();
         for widget in [
@@ -272,7 +269,6 @@ impl Media {
         self.toast.set_max_width_chars(30);
         bar.add(&self.toast);
         bar.add(&icon("emblem-system-symbolic", "Media settings", |a| {
-            a.category.set(0);
             a.with_sources(Self::advanced)
         }));
         bar.add(&icon("window-close-symbolic", "Close Media", |a| {
@@ -309,15 +305,12 @@ impl Media {
                 "Replay is off",
                 "document-save-symbolic",
                 Action::Secondary,
-                |a| {
-                    a.category.set(1);
-                    a.with_sources(Self::advanced)
-                },
+                |a| a.with_sources(Self::advanced),
             );
             if let Some(content) = off.child() {
                 content.style_context().add_class("ku-muted");
             }
-            off.set_tooltip_text(Some("Open Replay settings to turn on instant replay"));
+            off.set_tooltip_text(Some("Open Capture and replay to turn on instant replay"));
             off
         };
         save.set_height_request(50);
@@ -415,8 +408,17 @@ impl Media {
             "Include microphone audio",
             options.mic,
         );
-        voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
-        voice.connect_active_notify(|s| app(|a| a.persist(|o| o.mic = s.is_active())));
+        voice.set_tooltip_text(Some(
+            "Include microphone audio in new footage. Does not unmute the microphone.",
+        ));
+        voice.connect_active_notify(|s| {
+            app(|a| {
+                a.persist(|o| o.mic = s.is_active());
+                if a.watching.get() {
+                    a.send(Request::WatchReplay);
+                }
+            })
+        });
         system.set_tooltip_text(Some(
             "The system mix includes the selected app and all other playback",
         ));
@@ -497,33 +499,56 @@ impl Media {
         }
         capture.add(&grid);
 
-        pair.add(&surface(&capture));
-        pair.add(&surface(&self.mixer));
-        self.body.add(&pair);
+        let performance = surface(&self.performance);
+        let sound = surface(&self.mixer);
+        let sides = gtk::SizeGroup::new(gtk::SizeGroupMode::Both);
+        sides.add_widget(&performance);
+        sides.add_widget(&sound);
+        let center = surface(&capture);
+        let display = self.window.display();
+        let monitor = self
+            .window
+            .window()
+            .and_then(|w| display.monitor_at_window(&w))
+            .or_else(|| display.primary_monitor())
+            .or_else(|| display.monitor(0));
+        if let Some(area) = monitor.map(|m| m.geometry()).filter(|r| r.width() < 1170) {
+            // Keep Capture reachable at smaller logical resolutions.
+            let stack = ui::column(16);
+            center.set_halign(gtk::Align::Center);
+            stack.add(&center);
+            pair.add(&performance);
+            pair.add(&sound);
+            stack.add(&pair);
+            let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+            scroll.set_size_request((area.width() - 32).min(660), (area.height() - 32).min(810));
+            ui::style_scroll(&scroll);
+            scroll.add(&stack);
+            self.body.add(&scroll);
+        } else {
+            pair.add(&performance);
+            pair.add(&center);
+            pair.add(&sound);
+            self.body.add(&pair);
+        }
+        self.finish();
+    }
+
+    pub(super) fn sound_controls(&self) {
+        let content = self.begin_subpage("Audio controls");
+        content.add(&self.sound);
         self.finish();
     }
 
     pub(super) fn advanced(&self) {
-        self.begin("Media settings");
-        let nav = ui::Segmented::new(
-            &["Capture", "Replay", "Sound", "Performance"],
-            self.category.get(),
-        );
-        let bar = ui::row();
-        bar.pack_start(nav.widget(), true, true, 0);
-        self.body.add(&bar);
-
-        let (scroll, content) = self.scrolled();
-        self.body.add(&scroll);
-        self.section(&content);
-        nav.connect_changed(move |index| {
-            app(|a| {
-                a.leave_replay();
-                a.category.set(index);
-                a.section(&content);
-                scroll.vadjustment().set_value(0.);
-            })
-        });
+        let content = self.begin_subpage("Capture and replay");
+        let replay = ui::column(0);
+        self.replay_section.set(Some(&replay));
+        content.add(&replay);
+        self.refresh_replay();
+        content.add(&separator());
+        self.settings(&content);
 
         self.body.add(&separator());
         let footer = ui::row();
@@ -548,25 +573,22 @@ impl Media {
         self.finish();
     }
 
-    fn section(&self, content: &gtk::Box) {
-        self.deferred.take();
+    // A first video frame must not reset the scroll position or rebuild
+    // device selectors while the user is editing the capture options.
+    pub(super) fn refresh_replay(&self) {
+        let Some(content) = self.replay_section.upgrade() else {
+            return;
+        };
         for child in content.children() {
             content.remove(&child);
         }
-        match self.category.get() {
-            0 => self.settings(content),
-            1 => self.replay(content),
-            2 => content.add(&self.sound),
-            _ => content.add(&self.performance),
-        }
-        content.show_all();
-    }
-
-    fn replay(&self, content: &gtk::Box) {
         let s = self.state.borrow();
         let opts = self.options.borrow().clone();
         let active = opts.replay_enabled;
-        let available = s.frozen.available(export::visual(opts.desktop));
+        let available = s.progress.map_or_else(
+            || s.frozen.available(export::visual(opts.desktop)),
+            |(display, window)| if opts.desktop { display } else { window },
+        );
         let selected = self.selection.borrow();
         let target = s.ended.as_ref().unwrap_or(&selected);
         let window = target
@@ -575,19 +597,21 @@ impl Media {
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
         let dest = if opts.desktop { display } else { window };
-        if s.replay && s.recording.is_none() && target.clean_overlay {
-            self.watching.set(true);
-            self.send(Request::WatchReplay);
-        }
-
         let split = gtk::Box::new(Orientation::Horizontal, 24);
 
         // Left column: recessed preview viewport (no border)
         let preview_col = ui::styled(ui::column(12), "media-surface");
+        preview_col.set_height_request(332);
         if available > 0. {
             let image = gtk::Image::new();
             image.set_size_request(432, 243);
-            preview(&image, s.frozen.clone(), opts.desktop, 0., 432);
+            self.replay_image.set(Some(&image));
+            if s.frozen.has(export::visual(opts.desktop)) {
+                preview(&image, s.frozen.clone(), opts.desktop, 0., 432);
+            }
+            if s.progress.is_some() {
+                self.send(Request::Preview);
+            }
             let review = ui::action_button(gtk::Button::new(), Action::Quiet);
             review.style_context().add_class("media-preview-btn");
             review.add(&image);
@@ -717,6 +741,7 @@ impl Media {
 
         split.add(&controls);
         content.pack_start(&split, true, true, 0);
+        content.show_all();
     }
 
     pub(super) fn update_replay_time(&self, available: f64) {
@@ -821,7 +846,7 @@ impl Media {
     }
 
     fn settings(&self, page: &gtk::Box) {
-        let form = form_column();
+        let form = ui::column(24);
         let s = self.state.borrow();
         let opts = self.options.borrow();
         let video = ui::column(12);
@@ -853,7 +878,7 @@ impl Media {
             let Ok(list) = gtk::gio::spawn_blocking(encoding::devices).await else {
                 return;
             };
-            // A tab change can destroy the combo while the driver opens.
+            // Leaving settings can destroy the combo while the driver opens.
             if devices.button.model().is_none() || devices.button.parent().is_none() {
                 return;
             }
@@ -910,7 +935,9 @@ impl Media {
             |a, v| a.persist(|o| o.quiet = v),
         ));
         form.add(&group);
-        form.add(&ui::supporting("Recordings pause while Media is open. The pinned widget hides during desktop capture. Videos go to Videos/Captures."));
+        form.add(&ui::supporting(
+            "Recordings pause while Media is open. Videos go to Videos/Captures.",
+        ));
         page.add(&form);
     }
 
@@ -946,7 +973,6 @@ impl Media {
             text.set_xalign(0.5);
             empty.add(&text);
             let go = button("Go to Capture", "", Action::Secondary, |a| {
-                a.category.set(0);
                 a.home();
             });
             go.set_halign(gtk::Align::Center);
@@ -1071,6 +1097,7 @@ impl Media {
 
     fn review(&self) {
         let page = self.begin_subpage("Review replay");
+        self.trimming.set(true);
         let opts = self.options.borrow();
         let timeline = self.state.borrow().frozen.clone();
         let desktop = opts.desktop;
@@ -1200,7 +1227,7 @@ fn load_thumbnail(image: &gtk::Image, path: PathBuf, width: i32, height: i32) {
     });
 }
 
-fn preview(image: &gtk::Image, data: Timeline, desktop: bool, at: f64, width: i32) {
+pub(super) fn preview(image: &gtk::Image, data: Timeline, desktop: bool, at: f64, width: i32) {
     let (tx, rx) = async_channel::bounded(1);
     thread_local! {static SEQ:Cell<u64>=const{Cell::new(0)};}
     let seq = SEQ.with(|s| {

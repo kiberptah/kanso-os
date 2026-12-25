@@ -1,6 +1,6 @@
 <protocol name="kanso_output_v1">
-  <interface name="kanso_output_manager_v1" version="2">
-    <description summary="desktop capture without recording controls and, since version 2, the Media overlay">
+  <interface name="kanso_output_manager_v1" version="3">
+    <description summary="desktop capture without recording controls, Media overlay (v2) and performance widget (v3)">
       The source is used with ext_image_copy_capture_manager_v1.
     </description>
     <request name="create_source">

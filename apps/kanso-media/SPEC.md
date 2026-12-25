@@ -11,7 +11,7 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   for all apps and the desktop. Remember the choice
   across logins. Buffer the selected
   display and the foreground window separately in the private runtime
-  directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
+  directory. Keep buffering the last minute while Media is open. Follow focus for automatic replay. Keep an
   explicitly selected replay window pinned. Remember the App video choice
   (on for new profiles), duration and audio preferences. Preserve existing
   desktop choices using the inverse of the stored desktop flag.
@@ -54,8 +54,8 @@ No streaming service, cloud upload or permanent desktop archive.
 
 The session starts the Media service with both desktop layers hidden.
 Paint the first frame off screen once. Discover replay sources asynchronously,
-retrying until a display and the first eligible window are available. Super+G uses a lightweight socket client. On open, signal all
-capture producers to stop before mapping the layers. Let video encoders
+retrying until a display and the first eligible window are available. Super+G uses a lightweight socket client. Before mapping, stop manual recording producers and any replay without
+filtered output. Keep clean replay producers running. Let video encoders
 finish and enumerate sources in the background. Defer early capture actions
 until fresh sources are ready. Discard pending actions on dismissal and
 ignore obsolete discovery results.
@@ -69,8 +69,10 @@ Map the raised panel after the backdrop submits its first buffer. Give the
 floating frame an elevated fill, a crisp edge and top bevel with no outer
 shadow margin. Clicks outside the panel dismiss Media.
 
-Open on two separately framed surfaces in a single transparent layer.
-The left has neutral Record / Save replay and Full screen / Region tiles
+Open on three separately framed surfaces in a single transparent layer.
+Performance on the left and the mixer on the right share the same size.
+On narrow displays place both below Capture inside a scrolling container.
+The center has neutral Record / Save replay and Full screen / Region tiles
 with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Screen / App) and
 an Audio: row with icon-labeled App, System and Mic switches. Give the pair
 6 px of extra space above and below. Keep the video selector left-aligned at
@@ -78,7 +80,7 @@ its natural width, independent of the audio row. While recording,
 place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
 when switching between App and Screen video. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
-Its buffer changes when capture resumes. The system monitor contains
+Apply mic consent to new replay footage immediately. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
 excludes the mix as well. Retain playback preferences across sessions.
 Copy videos as native GTK file URIs so Wayfire can identify the source and
@@ -90,25 +92,27 @@ mute, sliders and percentages above the fixed output selector and master.
 Keep audio I/O off GTK's main thread and refresh only while mapped.
 
 When disabled, show a dimmed, clickable “Replay is off” action in place of Save replay.
-Open Replay settings directly without enabling capture. Show the saved global
+Open Capture and replay directly without enabling capture. Show the saved global
 preference even during source recovery. Test enabling from home, closing
 the focused app and opening another without toggling replay again.
 
-The gears open Capture, Replay, Sound and Performance settings. Keep these
-tabs at a stable size and restore the compact layout on Back. Expose
-shortcut editing there. Opening holds the last minute for repeatable saves.
-Enabling replay leaves the Replay tab open. While on that tab, resume the
-rolling buffer for the held target using version 2 of the Wayfire clean
-output protocol to exclude both Media layers. Keep the buffer held during
-manual recording or without this capability. Never fall back to unfiltered
-capture while Media is visible. Update Save last from completed video
-segments twice per second, capped at the chosen duration. Start at 0:00
-with Save disabled. Freeze the latest footage before Trim or leaving the
-tab. Verify live timing after enabling, saving and reopening, decode a
-clean desktop clip with the panel visible and check that Trim stays fixed.
-Replay settings select 15, 30
-or 60 seconds, let users stop buffering to change sources and offer Trim
-and Save frame. A manually selected source retains its held footage until dismissal or lock.
+The center gear opens one scrollable Capture and replay page with replay
+preview, 15/30/60 second clip length, Trim, Save frame, quality, sources
+and screenshot defaults. Keep shortcut editing in the footer. Open microphone
+and playback controls directly from the mixer. Back restores all three panels.
+
+With version 3 of the Wayfire clean output protocol, keep the ring running
+throughout Media, including the home panel, settings and libraries. Preserve
+the selected target while the panel is open. Decode previews from private
+copies of completed segments. Never let a preview own a rolling slot.
+Update Save last twice per second from encoded footage up to the selected
+clip length. Show 0:00 and disable Save until footage exists. Each quick
+save uses the latest interval. Freeze for Trim and resume on leaving it.
+Manual recording retains its pause-on-open behavior. Hold replay on older
+compositors and never fall back to unfiltered capture over the visible panel.
+Verify unchanged producers across open and close, live timing after saving,
+stable Trim footage, and clean clips while both the panel and pin are visible.
+
 Automatic replay retries a lost source, preserving continuous display history
 on the same output. A first-frame display timeout retries only that stream,
 keeping the window timeline intact. Keep exact Wayland window IDs on video and application audio
@@ -147,8 +151,10 @@ Restore reads the packaged default. Save only the edited binding. Reject
 conflicts and ambiguous slots. Existing custom bindings take precedence
 during upgrades.
 
-Pin shows a click-through performance widget. Hide it during desktop
-capture, including replay. App FPS and milliseconds measure actual buffer
+Pin shows a click-through performance widget. Keep it visible during replay and
+recording. Exclude it together with the recording controls, backdrop and
+Media panel in the compositor's private capture render. Suppress it during
+screenshots or desktop capture without this filtering capability. App FPS and milliseconds measure actual buffer
 submissions to the focused toplevel through the Wayfire plugin. They can
 differ from in-game or presentation counters. Stop sampling while hidden.
 Show a dash when the app is idle, a sensor is unavailable or the plugin

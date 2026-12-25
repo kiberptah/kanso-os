@@ -235,9 +235,10 @@ fn meter() -> (Rc<Cell<Option<u8>>>, gtk::DrawingArea) {
 }
 
 pub fn panel() -> gtk::Box {
-    let container = ui::column(24);
+    let container = ui::column(16);
+    container.set_width_request(268);
     let row = ui::row();
-    row.pack_start(&ui::label("Live telemetry", "kanso-heading"), true, true, 0);
+    row.pack_start(&ui::label("Performance", "kanso-subtitle"), true, true, 0);
     let pin = ui::Toggle::new("Pin widget", false).compact();
     pin.button().set_sensitive(layer_shell::is_supported());
     if let Some(a) = pin.button().accessible() {
@@ -249,21 +250,22 @@ pub fn panel() -> gtk::Box {
     let grid = gtk::Grid::new();
     grid.set_column_homogeneous(true);
     grid.set_row_homogeneous(true);
-    grid.set_column_spacing(32);
-    grid.set_row_spacing(24);
+    grid.set_column_spacing(16);
+    grid.set_row_spacing(12);
+    grid.set_vexpand(true);
     let names = [
         "Frame rate",
         "Frame time",
         "CPU usage",
         "GPU usage",
-        "GPU temperature",
+        "GPU temp",
         "Memory usage",
     ];
     let bars = [meter(), meter(), meter()];
     let values = std::array::from_fn(|i| {
         let cell = ui::column(4);
         cell.add(&ui::label(names[i], "kanso-caption ku-muted"));
-        let label = ui::label(&initial[i], "kanso-title-2 kanso-monospace");
+        let label = ui::label(&initial[i], "kanso-heading kanso-monospace");
         cell.add(&label);
         let bar_idx = match i {
             2 => Some(0),
@@ -275,11 +277,17 @@ pub fn panel() -> gtk::Box {
             bars[idx].1.set_margin_top(4);
             cell.add(&bars[idx].1);
         }
-        grid.attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
+        grid.attach(&cell, (i % 2) as i32, (i / 2) as i32, 1, 1);
         label
     });
     container.pack_start(&grid, true, true, 0);
-    container.add(&ui::supporting("Frame rate follows the active app. A dash means the app is idle or the reading is unavailable."));
+    let note = ui::label(
+        "Frame rate follows the active app. A dash means no reading is available.",
+        "kanso-caption ku-muted",
+    );
+    note.set_line_wrap(true);
+    note.set_max_width_chars(32);
+    container.add(&note);
     let detail = values[0].clone();
     let pinned = ui::label(&summary(&initial), "kanso-caption kanso-monospace");
     let perf = Rc::new(Performance {

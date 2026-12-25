@@ -108,7 +108,7 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
     } else if (!strcmp(interface, "ext_image_copy_capture_manager_v1")) {
         server->manager = wl_registry_bind(registry, name, &ext_image_copy_capture_manager_v1_interface, 1);
     } else if (scan_outputs && !strcmp(interface, "kanso_output_manager_v1")) {
-        clean = wl_registry_bind(registry, name, &kanso_output_manager_v1_interface, version >= 2 ? 2 : 1);
+        clean = wl_registry_bind(registry, name, &kanso_output_manager_v1_interface, version >= 3 ? 3 : 1);
     } else if (scan_outputs && !strcmp(interface, "wl_output") && version >= 4) {
         struct target *t = new_target();
         t->global = name;
@@ -157,7 +157,7 @@ void list_targets(void) {
     struct json_object *screens = json_object_new_array();
     struct json_object *apps = json_object_new_array();
     json_object_object_add(result, "clean_output", json_object_new_boolean(clean && outputs));
-    json_object_object_add(result, "clean_overlay", json_object_new_boolean(clean && outputs && kanso_output_manager_v1_get_version(clean) >= 2));
+    json_object_object_add(result, "clean_overlay", json_object_new_boolean(clean && outputs && kanso_output_manager_v1_get_version(clean) >= 3));
     json_object_object_add(result, "outputs", screens);
     json_object_object_add(result, "windows", apps);
     struct target *t;
@@ -186,7 +186,7 @@ Session *start_session(bool window, const char *id, bool cursor) {
         src = ext_foreign_toplevel_image_capture_source_manager_v1_create_source(windows, selected->window);
     } else if (getenv("KANSO_MEDIA_CLEAN_OUTPUT")) {
         if (!clean || !outputs) errx(1, "recording overlay exclusion unavailable");
-        if (!strcmp(getenv("KANSO_MEDIA_CLEAN_OUTPUT"), "overlay") && kanso_output_manager_v1_get_version(clean) < 2)
+        if (!strcmp(getenv("KANSO_MEDIA_CLEAN_OUTPUT"), "overlay") && kanso_output_manager_v1_get_version(clean) < 3)
             errx(1, "Media overlay exclusion unavailable");
         src = kanso_output_manager_v1_create_source(clean, outputs, selected->output, cursor);
     } else {

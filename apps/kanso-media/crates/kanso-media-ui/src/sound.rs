@@ -640,13 +640,11 @@ pub fn panel(quick: bool) -> gtk::Box {
         panel.set_width_request(268);
         let header = ui::row();
         header.pack_start(&ui::label("Applications", "kanso-subtitle"), true, true, 0);
-        let settings = ui::icon_button("emblem-system-symbolic", "Sound settings");
-        settings.connect_clicked(|_| {
-            super::app(|a| {
-                a.category.set(2);
-                a.with_sources(super::Media::advanced)
-            })
-        });
+        let settings = ui::icon_button(
+            "audio-volume-high-symbolic",
+            "Microphone and playback controls",
+        );
+        settings.connect_clicked(|_| super::app(super::Media::sound_controls));
         header.add(&settings);
         panel.add(&header);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);

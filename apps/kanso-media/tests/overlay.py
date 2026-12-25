@@ -52,6 +52,10 @@ def exercise(control, runtime, full, stack, policy=False):
         return next((v["geometry"] for v in call(control, "window-rules/list-views")
                      if v["mapped"] and v["app-id"] == app), None)
 
+    def capture_click(x, y):
+        rect = wait_for(geometry, "three Media panels")
+        click((rect["width"] - 500) / 2 + x, rect["height"] - y)
+
     def check_backdrop():
         # Check the composited pixels: always-on tint without blur on the
         # backdrop, zero outer glow around the panel, and legible panel text.
@@ -67,7 +71,7 @@ def exercise(control, runtime, full, stack, policy=False):
 
         # Tint reduces the contrast of the red window against the desktop while
         # keeping the edge sharp (no fullscreen backdrop blur).
-        edge = row(target["x"] - 64, target["y"] + 100, 128)
+        edge = row(target["x"] - 64, target["y"] + 32, 128)
         span = max(edge) - min(edge)
         step = max(abs(a - b) for a, b in zip(edge, edge[1:]))
         assert 50 < span < 105, span
@@ -99,7 +103,7 @@ def exercise(control, runtime, full, stack, policy=False):
             assert time.monotonic() < deadline, ("export timed out", cli("status"))
             time.sleep(0.1)
         path, = saved
-        check_clip(path, held, color)
+        check_clip(path, cli("status")["held_seconds"], color)
 
     target_process = start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
@@ -128,14 +132,17 @@ def exercise(control, runtime, full, stack, policy=False):
         command("toggle")
         home = wait_for(geometry, "Media home with replay off")
         time.sleep(0.3)
-        click(110, home["height"] - 247)
+        click(230, home["height"] - 34)
+        wait_for(lambda: geometry("kanso-media-performance"), "pin before starting replay")
+        capture_click(110, 247)
         wait_for(lambda: cli("--check")["desktop"], "desktop replay")
-        click(100, home["height"] - 185)
+        capture_click(100, 185)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "Replay settings")
         assert not cli("status")["replay_enabled"]
-        click(settings["width"] - 45, settings["height"] - 149)
+        click(settings["width"] - 60, settings["height"] - 96)
         wait_for(lambda: len(cli("status")["encoders"]) == 2, "enable replay from home")
         assert geometry() == settings, "enabling replay dismissed settings"
+        assert geometry("kanso-media-performance"), "pin disappeared during replay"
         wait_for(lambda: (cli("status")["replay_seconds"] or 0) >= 2, "live replay timer")
         assert geometry() == settings
         command("save")
@@ -145,24 +152,31 @@ def exercise(control, runtime, full, stack, policy=False):
         assert held >= 2, held
         check_clip(replay, held, "ee0000")
         wait_for(lambda: cli("status")["replay_seconds"] > held, "timer after saving")
+        def producers():
+            return {p.parent for p in (runtime / "kanso-media").rglob("encoder.json")}
+        active = producers()
         command("toggle")
         wait_for(lambda: not geometry(), "dismiss after enabling")
         command("toggle")
         home = wait_for(geometry, "return to home")
         time.sleep(0.3)
-        click(417, home["height"] - 34)
+        assert cli("status")["buffering"], "replay paused on home"
+        time.sleep(1.2)
+        capture_click(417, 34)
         wait_for(lambda: geometry() == settings, "reopen settings")
-        click(325, settings["height"] - 92)
         wait_for(lambda: (cli("status")["replay_seconds"] or 0) > held, "timer after reopening")
+        assert active and active == producers(), "reopening Media rotated the replay producers"
         click(235, settings["height"] - 290)
         wait_for(lambda: cli("status")["replay_seconds"] is None, "freeze for Trim")
         frozen = cli("status")["held_seconds"]
         assert frozen > held, (held, frozen)
         time.sleep(1.1)
         assert cli("status")["held_seconds"] == frozen
+        assert not cli("status")["buffering"]
         shortcut("ESC")
         wait_for(lambda: geometry() == home, "return from Trim")
-        click(176, home["height"] - 247)
+        wait_for(lambda: cli("status")["buffering"], "resume on leaving Trim")
+        capture_click(176, 247)
         wait_for(lambda: not cli("--check")["desktop"], "window replay")
         command("toggle")
         wait_for(lambda: not geometry(), "dismiss after source change")
@@ -181,11 +195,10 @@ def exercise(control, runtime, full, stack, policy=False):
         command("toggle")
         home = wait_for(geometry, "Media home")
         time.sleep(0.3)
-        click(417, home["height"] - 34)
+        capture_click(417, 34)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "settings")
-        click(325, settings["height"] - 92)
         time.sleep(0.25)
-        click(settings["width"] - 45, settings["height"] - 149)
+        click(settings["width"] - 60, settings["height"] - 96)
         wait_for(lambda: not cli("status")["replay"], "stop replay")
         command("toggle")
         wait_for(lambda: not geometry(), "dismiss Media")
@@ -307,53 +320,60 @@ else:
     print("PASS  Always-on tinted backdrop, zero glow, and panel contrast across opens")
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "Super+G")
+    wait_for(lambda: cli("status")["buffering"], "home replay ready")
     defaults = cli("--check")
     assert not defaults["desktop"] and defaults["encoder"] == "Automatic", defaults
     assert defaults["quality"] == 0 and defaults["record_quality"] == 2, defaults
-    click(288, panel["height"] - 285)
+    capture_click(288, 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "disable system in window mode")
-    click(288, panel["height"] - 285)
+    capture_click(288, 285)
     wait_for(lambda: cli("--check")["sound"] == "System", "enable system in window mode")
-    click(110, panel["height"] - 247)
+    capture_click(110, 247)
     wait_for(lambda: cli("--check")["desktop"], "opt in to desktop capture")
     assert cli("status")["replay"] and cli("--check")["desktop"]
-    assert panel["width"] < 890 and panel["height"] < 420, panel
-    click(416, panel["height"] - 138)
+    # Each side panel is 302 px plus a 16 px gutter, around 500 px of capture controls.
+    assert 1136 <= panel["width"] < 1180 and panel["height"] < 420, panel
+    capture_click(416, 138)
     wait_for((gate / "muted").exists, "microphone toggle on Capture")
-    click(550, panel["height"] - 163)
+    capture_click(550, 163)
     wait_for((gate / "app-muted").exists, "mute second stream by ID")
-    click(550, panel["height"] - 329)
+    capture_click(550, 329)
     wait_for((gate / "master-muted").exists, "mute output by ID")
     assert not cli("status")["voice"], "system microphone changed capture consent"
-    click(408, panel["height"] - 285)
+    capture_click(408, 285)
     wait_for(lambda: cli("status")["voice"], "include voice")
-    click(408, panel["height"] - 285)
+    capture_click(408, 285)
     wait_for(lambda: not cli("status")["voice"], "exclude voice")
     assert cli("--check")["sound"] == "System", "default full mix"
-    click(288, panel["height"] - 285)
+    capture_click(288, 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "disable system sounds")
-    click(288, panel["height"] - 285)
+    capture_click(288, 285)
     wait_for(lambda: cli("--check")["sound"] == "System", "full mix")
-    click(147, panel["height"] - 285)
+    capture_click(147, 285)
     wait_for(lambda: cli("--check")["sound"] == "Silent", "exclude all playback")
-    click(147, panel["height"] - 285)
+    capture_click(147, 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "app only")
-    click(417, panel["height"] - 34)
+    capture_click(417, 34)
     settings = wait_for(lambda: geometry() if geometry() and geometry() != panel else None, "settings")
-    for x in (325, 550, 745, 125):
-        click(x, settings["height"] - 92)
-        time.sleep(0.22)
-        assert geometry() == settings, "category switch changed settings geometry"
+    wait_for(lambda: cli("status")["replay_seconds"] is not None, "combined Capture and Replay")
+    assert cli("status")["buffering"]
+    assert geometry() == settings, "settings geometry changed"
     click(40, settings["height"] - 38)
     wait_for(lambda: geometry() == panel, "home geometry restored after settings")
+    click(panel["width"] - 35, panel["height"] - 34)
+    wait_for(lambda: geometry() != panel, "separate audio controls")
+    assert cli("status")["buffering"], "audio controls stopped replay"
+    shortcut("ESC")
+    wait_for(lambda: geometry() == panel, "return from audio controls")
     # A data-control owner cannot be attributed by Wayfire for Flatpak paste.
     (gate / "wl-copy").symlink_to("/usr/bin/false")
     sample = Path.home() / "Videos/Captures/Recording #1.mp4"
     sample.parent.mkdir(parents=True, exist_ok=True)
     sample.write_bytes(b"clipboard fixture")
     for x in (90, 245):
-        click(x, panel["height"] - 337)
+        capture_click(x, 337)
         wait_for(lambda: geometry() != panel, "filtered library")
+        assert cli("status")["buffering"], "library stopped replay"
         if x == 90:
             library = wait_for(geometry, "captures")
             click(library["width"] - 83, library["height"] - 223)
@@ -362,7 +382,7 @@ else:
             ).stdout, "native file selection")
         shortcut("ESC")
         wait_for(lambda: geometry() == panel, "home after library")
-    print("PASS  Compact home, microphone, both libraries and stable settings tabs")
+    print("PASS  Compact home, microphone, both libraries and combined capture settings")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: cli("status")["replay"] and not geometry(), "buffering")
 
@@ -374,7 +394,13 @@ else:
     (gate / "wl-copy").unlink()
     print("PASS  Native video clipboard after closing Media")
 
-    # Cover the original window completely. Both saves use the same held interval.
+    # Clear the earlier UI exercise so only the target scene enters these clips.
+    subprocess.run(["kanso-media", "lock"], check=True)
+    shortcut("LEFTMETA", "G")
+    wait_for(geometry, "rearm before clip test")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry() and cli("status")["replay"], "buffer target scene")
+    # Cover the original window completely. Each save includes new footage.
     cover = start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Cover", "sleep", "160")
     if full:
         wait_for(lambda: len([v for v in call(control, "window-rules/list-views")
@@ -391,18 +417,19 @@ else:
         time.sleep(3)
     shortcut("LEFTMETA", "G")
     wait_for(geometry, "held replay")
-    held = wait_for(lambda: cli("status")["held_seconds"], "flushed replay")
+    held = wait_for(lambda: cli("status")["buffered_seconds"], "continuous replay")
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000" if full else "0000ee")
-    click(176, panel["height"] - 247)
+    capture_click(176, 247)
     wait_for(lambda: not cli("--check")["desktop"], "current window only")
     export("0000ee")
     assert geometry() == panel, "save message moved the capture controls"
-    click(110, panel["height"] - 247)  # Restore desktop for the next save
+    capture_click(110, 247)  # Restore desktop for the next save
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("ee0000" if full else "0000ee")
-    assert cli("status")["held_seconds"] == held, "replay advanced between exports"
+    latest = cli("status")["held_seconds"]
+    assert latest == 60 if full else latest > held, "replay stopped between exports"
 
     buffer = runtime / "kanso-media"
     assert any(buffer.rglob("*.mkv"))
@@ -417,7 +444,7 @@ else:
     wait_for(lambda: cli("status")["replay"], "automatic recovery after window loss")
     shortcut("LEFTMETA", "G")
     wait_for(geometry, "recovered replay")
-    wait_for(lambda: cli("status")["held_seconds"] >= held, "retained display history")
+    wait_for(lambda: (cli("status")["buffered_seconds"] or 0) >= held, "retained display history")
     print("PASS  Automatic recovery after window loss")
     subprocess.run(["kanso-media", "lock"], check=True, timeout=6)
     wait_for(lambda: not any(buffer.rglob("*")), "discarded replay files")
@@ -429,17 +456,27 @@ else:
 
     # Keep the controls mapped while checking the actual encoded
     # corner across timer ticks and a pause/resume on a uniform blue display.
-    start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Desktop", "sleep", "60")
+    # Hide the terminal's white caret in the top-left pixel check.
+    start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Desktop",
+          "sh", "-c", r"printf '\033[?25l'; exec sleep 60")
     wait_for(lambda: geometry("foot"), "fullscreen desktop target")
     time.sleep(0.5)
     directory = Path.home() / "Videos/Captures"
     before = set(directory.glob("*.mp4"))
+    shortcut("LEFTMETA", "G")
+    home = wait_for(geometry, "home before pinning")
+    time.sleep(0.3)
+    click(230, home["height"] - 34)
+    wait_for(lambda: geometry("kanso-media-performance"), "pin performance")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "dismiss while pinned")
     for action in ("record", "pause", "pause"):
         subprocess.run(["kanso-media", action], check=True, timeout=6)
         time.sleep(1.3)
         assert cli("status")["recording"] is not None
         rec = geometry("kanso-media-recording")
         assert rec, action
+        assert geometry("kanso-media-performance"), "performance hidden during recording"
         # Verify the timer and controls are painted on the physical output.
         ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
         _, size, _, rgb = ppm.split(b"\n", 3)
@@ -466,13 +503,18 @@ else:
             "overlay in recording", offset // frame_size, min(frame[2::3]), max(frame[::3]))
         blue_frames += 1
     assert blue_frames > 30, blue_frames
-    print("PASS  Desktop recording keeps the top-right corner clean")
+    pin_pixels = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", path, "-vf", "crop=280:52:0:0",
+        "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+    ], timeout=20)
+    assert pin_pixels and max(pin_pixels[::3]) < 50, "pinned telemetry in recording"
+    print("PASS  Desktop recording excludes both pinned telemetry and recording controls")
 
     # Window-only capture still has the floating controls.
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "capture settings")
     time.sleep(0.3)
-    click(176, panel["height"] - 247)
+    capture_click(176, 247)
     wait_for(lambda: not cli("--check")["desktop"], "window-only recording")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss settings")
@@ -594,7 +636,7 @@ def stress(control, runtime, stack):
     command("toggle")
     wait_for(lambda: cli("status")["held_seconds"], "flushed recording and current window")
     box = wait_for(panel, "recording controls")
-    call(control, "stipc/move_cursor", x=int(box["x"] + 176), y=int(box["y"] + 247))
+    call(control, "stipc/move_cursor", x=int(box["x"] + (box["width"] - 500) / 2 + 176), y=int(box["y"] + 247))
     time.sleep(0.15)
     call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
     wait_for(lambda: not cli("--check")["desktop"], "retroactive restriction")

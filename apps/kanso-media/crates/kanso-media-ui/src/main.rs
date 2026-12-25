@@ -33,6 +33,7 @@ enum Event {
     Command(String, UnixStream),
     Opening(u64),
     Progress(u64, f64, f64),
+    Preview(u64, bool, kanso_media_core::capture::Timeline),
     Held(u64),
     Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool, bool),
@@ -81,6 +82,15 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                 )
             }
             Ok((id, cmd, settings, source, socket)) => {
+                if matches!(cmd, Request::Preview) {
+                    if id == epoch {
+                        if let Some(frame) = engine.preview(settings.desktop) {
+                            let _ =
+                                events.send_blocking(Event::Preview(id, settings.desktop, frame));
+                        }
+                    }
+                    continue;
+                }
                 if matches!(cmd, Request::Focus) {
                     if id == epoch {
                         if let Err(e) = engine.focus(source) {
@@ -188,6 +198,8 @@ struct Media {
     sources: RefCell<Sources>,
     source_label: glib::WeakRef<gtk::Label>,
     replay_save: glib::WeakRef<gtk::Button>,
+    replay_image: glib::WeakRef<gtk::Image>,
+    replay_section: glib::WeakRef<gtk::Box>,
     replay_seconds: Cell<f64>,
     watching: Cell<bool>,
     after_hold: Cell<Option<fn(&Media)>>,
@@ -197,7 +209,7 @@ struct Media {
     sound: gtk::Box,
     mixer: gtk::Box,
     main_page: Cell<bool>,
-    category: Cell<usize>,
+    trimming: Cell<bool>,
     state: RefCell<State>,
     options: RefCell<Options>,
     shot: RefCell<Option<Arc<AtomicBool>>>,
@@ -218,7 +230,6 @@ impl Media {
         }
     }
     fn prepare(&self) {
-        self.category.set(0);
         self.source_pinned.set(false);
         self.selection.replace(Selection::default());
         self.sources.replace(Sources::default());
@@ -297,6 +308,8 @@ impl Media {
     }
     fn hide(&self) {
         self.watching.set(false);
+        self.trimming.set(false);
+        self.replay_save.set(None);
         self.after_hold.take();
         self.opening.set(false);
         self.discovering.set(false);
@@ -412,7 +425,15 @@ impl Media {
         {
             self.hide()
         }
-        if matches!(cmd, Request::Enable { .. } | Request::Record) {
+        if matches!(cmd, Request::Enable { .. } | Request::Record)
+            && !self.selection.borrow().clean_overlay
+            && !self
+                .state
+                .borrow()
+                .fixed
+                .as_ref()
+                .is_some_and(|s| s.clean_overlay)
+        {
             performance::suppress(true)
         }
         let _ = self.worker.send((
@@ -485,8 +506,16 @@ impl Media {
                     "save" => self.send(Request::QuickSave),
                     "status" => {
                         let s = self.state.borrow();
-                        response=serde_json::json!({"running":true,"visible":self.window.is_visible(),"replay":s.replay,
-                            "recording":s.recording,"encoders":s.profiles,"replay_enabled":self.options.borrow().replay_enabled,"voice":self.options.borrow().mic,"held_seconds":s.frozen.duration.min(60.),"replay_seconds":self.replay_save.upgrade().map(|_| self.replay_seconds.get())}).to_string();
+                        let options = self.options.borrow();
+                        response = serde_json::json!({
+                            "running": true, "visible": self.window.is_visible(),
+                            "replay": s.replay, "recording": s.recording,
+                            "encoders": s.profiles, "replay_enabled": options.replay_enabled,
+                            "voice": options.mic, "held_seconds": s.frozen.duration.min(60.),
+                            "buffering": s.replay && (!s.visible || s.progress.is_some()),
+                            "buffered_seconds": s.progress.map(|(d,w)| d.max(w)),
+                            "replay_seconds": self.replay_save.upgrade().map(|_| self.replay_seconds.get())
+                        }).to_string();
                     }
                     "lock" => {
                         self.locked.set(true);
@@ -511,22 +540,26 @@ impl Media {
                 }
                 let _ = reply.write_all(response.as_bytes());
             }
+            Event::Preview(id, desktop, data) => {
+                if id == self.epoch.get() && desktop == self.options.borrow().desktop {
+                    if let Some(image) = self.replay_image.upgrade() {
+                        pages::preview(&image, data, desktop, 0., 432);
+                    }
+                }
+            }
             Event::Progress(id, display, window) => {
                 if self.epoch.get() == id && self.watching.get() && self.after_hold.get().is_none()
                 {
+                    self.state.borrow_mut().progress = Some((display, window));
                     let desktop = self.options.borrow().desktop;
                     let seconds = if desktop { display } else { window };
-                    self.update_replay_time(seconds);
-                    // Finalize once to supply a preview for a newly enabled replay.
                     if seconds > 0.
-                        && self
-                            .state
-                            .borrow()
-                            .frozen
-                            .available(kanso_media_core::export::visual(desktop))
-                            == 0.
+                        && self.replay_save.upgrade().is_some()
+                        && self.replay_image.upgrade().is_none()
                     {
-                        self.hold_for(Self::advanced);
+                        self.refresh_replay();
+                    } else {
+                        self.update_replay_time(seconds);
                     }
                 }
             }
@@ -566,17 +599,17 @@ impl Media {
                 let visible = next.visible;
                 self.indicator
                     .update(next.recording, visible || next.suppress_indicator);
-                performance::suppress(
-                    next.replay || next.recording_display || self.shot.borrow().is_some(),
-                );
+                performance::suppress(next.suppress_pin || self.shot.borrow().is_some());
+                self.watching.set(next.progress.is_some());
                 let replay_changed = self.state.borrow().replay != next.replay
                     || self.state.borrow().ended.is_some() != next.ended.is_some();
                 let was_visible = self.state.borrow().visible;
                 if let Some(fixed) = &next.fixed {
                     self.selection.replace(fixed.clone());
                 }
-                let redraw =
-                    was_visible || next.replay || next.ended.is_some() || next.recording.is_some();
+                let redraw = replay_changed
+                    || self.state.borrow().recording != next.recording
+                    || (!was_visible && next.recording.is_some());
                 self.state.replace(*next);
                 if !visible {
                     self.hide();
@@ -589,6 +622,7 @@ impl Media {
                 } else if redraw && self.main_page.get() {
                     self.home();
                 }
+                self.update_source_label();
                 if let Some(msg) = error {
                     self.message(&msg)
                 }
@@ -597,7 +631,7 @@ impl Media {
                 if !cancelled.load(Ordering::Acquire) {
                     self.shot.take();
                     let state = self.state.borrow();
-                    performance::suppress(state.replay || state.recording_display);
+                    performance::suppress(state.suppress_pin);
                     if let Some(text) = message {
                         self.feedback(text);
                     }
@@ -747,6 +781,8 @@ fn main() -> Result<()> {
             sources: RefCell::default(),
             source_label: glib::WeakRef::new(),
             replay_save: glib::WeakRef::new(),
+            replay_image: glib::WeakRef::new(),
+            replay_section: glib::WeakRef::new(),
             replay_seconds: Cell::default(),
             watching: Cell::default(),
             after_hold: Cell::default(),
@@ -756,7 +792,7 @@ fn main() -> Result<()> {
             sound: sound::panel(false),
             mixer: sound::panel(true),
             main_page: Cell::new(true),
-            category: Cell::default(),
+            trimming: Cell::default(),
             state: RefCell::default(),
             options: RefCell::new(opts),
             shot: RefCell::default(),

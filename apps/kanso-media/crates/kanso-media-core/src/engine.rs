@@ -107,6 +107,7 @@ pub enum Request {
     Pause,
     QuickSave,
     WatchReplay,
+    Preview,
     HoldReplay,
     Lock,
 }
@@ -115,7 +116,8 @@ pub struct State {
     pub visible: bool,
     pub replay: bool,
     pub ended: Option<Selection>,
-    pub recording_display: bool,
+    pub suppress_pin: bool,
+    pub progress: Option<(f64, f64)>,
     pub suppress_indicator: bool,
     pub profiles: Vec<String>,
     pub recording: Option<(u64, bool)>,
@@ -161,7 +163,12 @@ impl Engine {
             profiles: self.profiles(),
             replay: self.replay.is_some(),
             ended: self.ended.clone(),
-            recording_display: self.record.as_ref().is_some_and(|r| r.options.desktop),
+            suppress_pin: self
+                .record
+                .as_ref()
+                .or(self.replay.as_ref())
+                .is_some_and(|r| (r.replay || r.options.desktop) && !r.selection.clean_overlay),
+            progress: self.replay_progress(),
             suppress_indicator: self.suppress_indicator(),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
@@ -176,10 +183,13 @@ impl Engine {
                 .map(|s| s.selection.clone()),
         }
     }
-    // Stop every producer before the overlay can appear on the display.
+    // Only filtered replay can continue across the first overlay frame.
     // The encoders may still be flushing when GTK maps the window.
     pub fn prepare_open(&mut self) {
         for session in [&mut self.replay, &mut self.record].into_iter().flatten() {
+            if session.replay && session.selection.clean_overlay {
+                continue;
+            }
             if let Some(live) = &mut session.live {
                 live.stop_producers();
             }
@@ -187,7 +197,9 @@ impl Engine {
     }
     fn show(&mut self) {
         if let Some(r) = &mut self.replay {
-            r.hold();
+            if !r.selection.clean_overlay {
+                r.hold();
+            }
             self.held = r.snapshot(None);
         }
         if let Some(r) = &mut self.record {
@@ -201,12 +213,20 @@ impl Engine {
         }
         self.visible = true;
     }
+    fn watch_replay(&mut self) -> Result<()> {
+        if self.visible && self.record.is_none() {
+            if let Some(r) = self.replay.as_mut().filter(|r| r.selection.clean_overlay) {
+                r.start(true)?;
+            }
+        }
+        Ok(())
+    }
     fn close(&mut self) -> Result<()> {
         self.visible = false;
         self.held = Timeline::default();
         self.ended = None;
         // Let the layer surface unmap before requesting any desktop frames.
-        if self.replay.is_some() || self.record.is_some() {
+        if self.replay.as_ref().is_some_and(|r| r.live.is_none()) || self.record.is_some() {
             thread::sleep(Duration::from_millis(125));
         }
         let mut result = Ok(());
@@ -315,6 +335,17 @@ impl Engine {
             r.selection = next;
         }
     }
+    pub fn preview(&self, desktop: bool) -> Option<Timeline> {
+        if !self.visible {
+            return None;
+        }
+        let r = self.replay.as_ref()?;
+        r.live.as_ref()?.preview(
+            export::visual(desktop),
+            r.selection.window.as_ref().map(|w| w.id.as_str()),
+        )
+    }
+
     pub fn replay_progress(&self) -> Option<(f64, f64)> {
         if !self.visible {
             return None;
@@ -343,11 +374,10 @@ impl Engine {
         }
         if self.replay.as_mut().is_some_and(|r| {
             self.record.is_none()
-                && if self.visible {
-                    // Never use the unfiltered idle-display retry over the overlay.
-                    r.live.as_mut().is_some_and(|live| live.lost_video(false))
+                && if r.live.is_none() {
+                    !self.visible
                 } else {
-                    r.live.is_none() || r.lost()
+                    r.lost()
                 }
         }) {
             self.end_replay();
@@ -375,20 +405,43 @@ impl Engine {
         // or the ordinary background replay producers.
         if self.visible {
             if let Some(r) = &mut self.replay {
-                r.buffer_mic = options.mic;
-                // Reconfigure only after the held buffer has stopped. Keep an
-                // active manual recording on its original quality and encoder.
-                r.options.quality = options.quality;
-                r.options.encoder.clone_from(&options.encoder);
                 if matches!(cmd, Request::Close | Request::WatchReplay) {
-                    r.options.power_saving = crate::encoding::on_battery();
+                    let saving = crate::encoding::on_battery();
+                    if r.buffer_mic != options.mic
+                        || r.options.quality != options.quality
+                        || r.options.encoder != options.encoder
+                        || r.options.pointer != options.pointer
+                        || r.options.power_saving != saving
+                    {
+                        r.hold();
+                        self.held = r.snapshot(None);
+                        r.buffer_mic = options.mic;
+                        r.options.quality = options.quality;
+                        r.options.encoder.clone_from(&options.encoder);
+                        r.options.pointer = options.pointer;
+                        r.options.power_saving = saving;
+                    }
                 }
             }
         }
         match cmd {
             Request::Open => {
                 self.refresh_target();
+                if let Some(r) = self
+                    .replay
+                    .as_mut()
+                    .filter(|r| r.selection.clean_overlay && r.automatic)
+                {
+                    if let Some(live) = &mut r.live {
+                        // Keep the display clock even if the foreground changed
+                        // between the last background focus probe and Super+G.
+                        if let Err(e) = live.follow(&r.selection, &r.options, true) {
+                            eprintln!("Media foreground update: {e}");
+                        }
+                    }
+                }
                 self.show();
+                self.watch_replay()?;
             }
             Request::Focus => self.focus(selection)?,
             Request::Restrict => {
@@ -413,13 +466,8 @@ impl Engine {
                     };
                 }
             }
-            Request::WatchReplay => {
-                if self.visible && self.record.is_none() {
-                    if let Some(r) = self.replay.as_mut().filter(|r| r.selection.clean_overlay) {
-                        r.start(true)?;
-                    }
-                }
-            }
+            Request::Preview => unreachable!("preview is read by the worker"),
+            Request::WatchReplay => self.watch_replay()?,
             Request::HoldReplay => {
                 if self.visible && self.record.is_none() {
                     if let Some(r) = &mut self.replay {
@@ -428,12 +476,7 @@ impl Engine {
                     }
                 }
             }
-            Request::Close => {
-                if let Some(r) = &mut self.replay {
-                    r.hold();
-                }
-                self.close()?
-            }
+            Request::Close => self.close()?,
             Request::AutoReplay => {
                 // Discovery can race an open, a manual selection or a source loss.
                 if !options.replay_enabled || self.visible || self.record.is_some() {
@@ -480,6 +523,7 @@ impl Engine {
                 });
                 self.held = Timeline::default();
                 self.ended = None;
+                self.watch_replay()?;
             }
             Request::Disable => {
                 self.replay = None;
@@ -496,7 +540,9 @@ impl Engine {
             }
             Request::Record => {
                 if self.record.is_some() {
-                    return Ok(self.stop_record());
+                    let job = self.stop_record();
+                    self.watch_replay()?;
+                    return Ok(job);
                 }
                 if !self.visible {
                     self.refresh_target();

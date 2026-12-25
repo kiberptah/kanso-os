@@ -49,7 +49,8 @@ class CleanOutput : public wlr_ext_image_capture_source_v1
             if (view->is_mapped() && view->get_output() == output &&
                 (view->get_app_id() == "kanso-media-recording" ||
                  view->get_app_id() == "kanso-media" ||
-                 view->get_app_id() == "kanso-media-backdrop") &&
+                 view->get_app_id() == "kanso-media-backdrop" ||
+                 view->get_app_id() == "kanso-media-performance") &&
                 view->role == wf::VIEW_ROLE_DESKTOP_ENVIRONMENT)
             {
                 hidden.push_back(view->get_root_node());
@@ -216,7 +217,7 @@ class CleanOutputManager
     void init()
     {
         wf::get_core().output_layout->connect(&remove);
-        global = wl_global_create(wf::get_core().display, &kanso_output_manager_v1_interface, 2, this, bind);
+        global = wl_global_create(wf::get_core().display, &kanso_output_manager_v1_interface, 3, this, bind);
     }
 
     void fini()

@@ -332,12 +332,48 @@ pub struct Live {
     pub since: Instant,
 }
 impl Live {
-    // Count completed segments only. A running encoder may stall before
-    // delivering a frame, so wall time alone would overstate the clip.
-    pub fn encoded_seconds(&self, track: Track) -> Option<f64> {
+    // Only read finalized segments. The current slot may still be growing.
+    fn latest(&self, track: Track) -> Option<(&Pipe, PathBuf, f64, f64)> {
         let pipe = self.pipes.iter().find(|p| p.kind == track)?;
-        let csv = fs::read_to_string(pipe.dir.as_ref()?.path().join("segments.csv")).ok()?;
-        csv.lines().last()?.rsplit(',').next()?.parse().ok()
+        let dir = pipe.dir.as_ref()?.path();
+        let csv = fs::read_to_string(dir.join("segments.csv")).ok()?;
+        let mut fields = csv.lines().last()?.split(',');
+        let name = fields.next()?;
+        let start: f64 = fields.next()?.parse().ok()?;
+        let end: f64 = fields.next()?.parse().ok()?;
+        if name.contains('/') || end <= start {
+            return None;
+        }
+        Some((pipe, dir.join(name), start + pipe.offset, end + pipe.offset))
+    }
+
+    pub fn encoded_seconds(&self, track: Track) -> Option<f64> {
+        self.latest(track).map(|(_, _, _, end)| end)
+    }
+
+    // A thumbnail must never own or delete a slot in the live ring. Copy
+    // just its most recent sealed segment before passing it to the decoder.
+    pub fn preview(&self, track: Track, window: Option<&str>) -> Option<Timeline> {
+        let (pipe, source, start, end) = self.latest(track)?;
+        if track == Track::Window && (window.is_none() || pipe.owner.as_deref() != window) {
+            return None;
+        }
+        let dir = tempfile::tempdir_in(runtime().ok()?.join("kanso-media")).ok()?;
+        let path = dir.path().join("preview.mkv");
+        fs::copy(source, &path).ok()?;
+        let part = Part {
+            format: pipe.profile().map(|p| p.format),
+            owner: pipe.owner.clone(),
+            dir: Arc::new(Mutex::new(Some(dir))),
+            path,
+            start: 0.,
+            end: end - start,
+        };
+        Some(Timeline {
+            filtered: true,
+            duration: part.end,
+            parts: vec![(track, Arc::new(part))],
+        })
     }
 
     pub fn profiles(&self) -> Vec<String> {
@@ -368,8 +404,8 @@ impl Live {
         if replay || o.desktop {
             let display = s.display.as_deref().context("Choose a display first")?;
             let mut cmd = video_source("output", display, o, replay);
-            if overlay {
-                ensure!(s.clean_overlay, "Overlay exclusion unavailable");
+            ensure!(!overlay || s.clean_overlay, "Overlay exclusion unavailable");
+            if s.clean_overlay {
                 cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "overlay");
             } else if !replay && s.clean_output {
                 cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "1");
@@ -511,11 +547,11 @@ impl Live {
         };
         if matches!(pipe.producer.try_wait(),Ok(Some(status)) if status.signal()==Some(libc::SIGALRM))
         {
-            if let Ok(mut next) = Pipe::start(
-                Track::Display,
-                video_source("output", display, options, true),
-                true,
-            ) {
+            let mut cmd = video_source("output", display, options, true);
+            if selection.clean_overlay {
+                cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "overlay");
+            }
+            if let Ok(mut next) = Pipe::start(Track::Display, cmd, true) {
                 next.offset = self.since.elapsed().as_secs_f64();
                 *pipe = next;
             }
