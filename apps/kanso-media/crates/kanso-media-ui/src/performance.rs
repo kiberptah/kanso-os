@@ -24,7 +24,7 @@ pub fn suppress(hidden: bool) {
 
 struct Performance {
     detail: gtk::Label,
-    values: [gtk::Label; 6],
+    values: [gtk::Label; 7],
     bars: [(Rc<Cell<Option<u8>>>, gtk::DrawingArea); 3],
     overlay: gtk::Label,
     window: gtk::Window,
@@ -34,7 +34,7 @@ struct Performance {
     pending: Cell<bool>,
 }
 
-fn values(sample: &Sample, previous: Option<Cpu>) -> ([String; 6], [Option<u8>; 3]) {
+fn values(sample: &Sample, previous: Option<Cpu>) -> ([String; 7], [Option<u8>; 3]) {
     let percent = |n: Option<u8>| n.map_or_else(|| "—".to_string(), |v| format!("{v}%"));
     let cpu_pct = sample
         .cpu
@@ -43,23 +43,22 @@ fn values(sample: &Sample, previous: Option<Cpu>) -> ([String; 6], [Option<u8>; 
     let cpu = percent(cpu_pct);
     let ram = percent(sample.ram);
     let load = percent(sample.gpu.busy);
-    let temp = sample
-        .gpu
-        .temperature
-        .map_or_else(|| "—".to_owned(), |v| format!("{v}°C"));
+    let temperature = |n: Option<i32>| n.map_or_else(|| "—".to_owned(), |v| format!("{v}°C"));
+    let cpu_temp = temperature(sample.cpu_temperature);
+    let temp = temperature(sample.gpu.temperature);
     let (fps, latency) = sample.app.map_or_else(
         || ("— FPS".into(), "— ms".into()),
         |r| (format!("{:.0} FPS", r.fps), format!("{:.1} ms", r.ms)),
     );
     (
-        [fps, latency, cpu, load, temp, ram],
+        [fps, latency, cpu, cpu_temp, load, temp, ram],
         [cpu_pct, sample.gpu.busy, sample.ram],
     )
 }
 
-fn summary([fps, latency, cpu, load, temp, ram]: &[String; 6]) -> String {
+fn summary([fps, latency, cpu, cpu_temp, load, temp, ram]: &[String; 7]) -> String {
     format!(
-        "App {fps:>7}  ·  {latency:>7}  ·  CPU {cpu:>4}\nGPU {load:>7}  ·  {temp:>7}  ·  RAM {ram:>4}"
+        "App {fps:>7}  ·  {latency:>7}  ·  CPU {cpu:>4}  {cpu_temp:>5}\nGPU {load:>7}  ·  {temp:>7}  ·  RAM {ram:>4}"
     )
 }
 
@@ -251,12 +250,13 @@ pub fn panel() -> gtk::Box {
     grid.set_column_homogeneous(true);
     grid.set_row_homogeneous(true);
     grid.set_column_spacing(16);
-    grid.set_row_spacing(12);
+    grid.set_row_spacing(6);
     grid.set_vexpand(true);
     let names = [
         "Frame rate",
         "Frame time",
         "CPU usage",
+        "CPU temp",
         "GPU usage",
         "GPU temp",
         "Memory usage",
@@ -269,15 +269,21 @@ pub fn panel() -> gtk::Box {
         cell.add(&label);
         let bar_idx = match i {
             2 => Some(0),
-            3 => Some(1),
-            5 => Some(2),
+            4 => Some(1),
+            6 => Some(2),
             _ => None,
         };
         if let Some(idx) = bar_idx {
             bars[idx].1.set_margin_top(4);
             cell.add(&bars[idx].1);
         }
-        grid.attach(&cell, (i % 2) as i32, (i / 2) as i32, 1, 1);
+        grid.attach(
+            &cell,
+            (i % 2) as i32,
+            (i / 2) as i32,
+            if i == 6 { 2 } else { 1 },
+            1,
+        );
         label
     });
     container.pack_start(&grid, true, true, 0);
@@ -318,10 +324,17 @@ mod tests {
     fn source_is_explicit_and_missing_metrics_are_not_zero() {
         assert!(readings(&Sample::default(), None).contains("— FPS"));
         let sample = Sample {
+            cpu_temperature: Some(63),
             app: Some(metrics::Timing { fps: 120., ms: 8.3 }),
             ..Default::default()
         };
         assert!(readings(&sample, None).contains("120 FPS"));
+        assert!(readings(&sample, None)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("63°C"));
+        assert_eq!(values(&Sample::default(), None).0[3], "—");
     }
 
     #[test]

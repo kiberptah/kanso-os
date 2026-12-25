@@ -163,7 +163,7 @@ screenshots or desktop capture without this filtering capability. App FPS and mi
 submissions to the focused toplevel through the Wayfire plugin. They can
 differ from in-game or presentation counters. Stop sampling while hidden.
 Show a dash when the app is idle, a sensor is unavailable or the plugin
-is disabled. CPU and memory are system-wide. Use load and temperature
+is disabled. CPU and memory are system-wide. Show the hottest available CPU package temperature in °C in both the panel and pinned widget. Prefer AMD Tdie over Tctl when available. Use load and temperature
 from the same GPU.
 
 ## Video encoder and frame pacing

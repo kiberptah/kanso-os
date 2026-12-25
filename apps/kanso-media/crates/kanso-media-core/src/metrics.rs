@@ -140,6 +140,40 @@ impl Cpu {
     }
 }
 
+fn cpu_temperature(root: &std::path::Path) -> Option<i32> {
+    fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let name = fs::read_to_string(dir.join("name")).ok()?;
+            let read = |index| {
+                let mc = fs::read_to_string(dir.join(format!("temp{index}_input")))
+                    .ok()?
+                    .trim()
+                    .parse::<i32>()
+                    .ok()?;
+                (-50_000..=150_000)
+                    .contains(&mc)
+                    .then(|| (mc as f64 / 1000.).round() as i32)
+            };
+            match name.trim() {
+                // AMD exposes Tctl first and, on some models, offset-free Tdie second.
+                "k10temp" | "zenpower" => {
+                    if fs::read_to_string(dir.join("temp2_label")).is_ok_and(|s| s.trim() == "Tdie")
+                    {
+                        read(2).or_else(|| read(1))
+                    } else {
+                        read(1)
+                    }
+                }
+                "coretemp" | "k8temp" | "cpu_thermal" | "x86_pkg_temp" => read(1),
+                _ => None,
+            }
+        })
+        .max()
+}
+
 fn percent(used: u64, total: u64) -> Option<u8> {
     (total != 0 && used <= total).then(|| (used as f64 * 100. / total as f64).round() as u8)
 }
@@ -161,6 +195,7 @@ pub struct Sample {
     pub gpu: Gpu,
     pub app: Option<Timing>,
     pub cpu: Option<Cpu>,
+    pub cpu_temperature: Option<i32>,
     pub ram: Option<u8>,
 }
 
@@ -171,6 +206,7 @@ pub fn sample() -> Sample {
             .ok()
             .as_deref()
             .and_then(Cpu::parse),
+        cpu_temperature: cpu_temperature(std::path::Path::new("/sys/class/hwmon")),
         ram: fs::read_to_string("/proc/meminfo")
             .ok()
             .as_deref()
@@ -182,6 +218,30 @@ pub fn sample() -> Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cpu_sensors_prefer_die_and_ignore_unrelated_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let sensor = |id: &str, name: &str, temp: &str| {
+            let dir = root.path().join(id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("name"), name).unwrap();
+            fs::write(dir.join("temp1_input"), temp).unwrap();
+            dir
+        };
+        sensor("hwmon0", "amdgpu", "90000");
+        let intel = sensor("hwmon1", "coretemp", "200000");
+        assert_eq!(cpu_temperature(root.path()), None);
+        let amd = sensor("hwmon2", "k10temp\n", "62500\n");
+        fs::write(amd.join("temp2_input"), "51000").unwrap();
+        assert_eq!(cpu_temperature(root.path()), Some(63));
+        fs::write(amd.join("temp2_label"), "Tdie\n").unwrap();
+        assert_eq!(cpu_temperature(root.path()), Some(51));
+        fs::write(intel.join("temp1_input"), "59000").unwrap();
+        assert_eq!(cpu_temperature(root.path()), Some(59));
+        fs::write(amd.join("temp2_input"), "bad").unwrap();
+        assert_eq!(cpu_temperature(root.path()), Some(63));
+    }
+
     #[test]
     fn use_cpu_deltas_and_available_memory() {
         let before = Cpu::parse("cpu   10 0 20 50 20 0 0 0 10").unwrap();
