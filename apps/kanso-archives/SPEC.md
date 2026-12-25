@@ -2,7 +2,7 @@
 
 Kanso's GTK3 archive manager uses kanso-ui and a display-independent Rust
 core. Double-click a local archive in Thunar to extract it beside the original.
-Use Browse Archive to inspect it, or launch the app to choose files
+Use Open Archive to inspect it, or launch the app to choose files
 or folders. The Thunar archive plugin passes its action, working directory
 and selection through the installed kanso-archives.tap adapter.
 
@@ -15,9 +15,10 @@ and selection through the installed kanso-archives.tap adapter.
   together in a new .parts folder, returning the first volume. Write parts directly,
   including the 7z header, without a second full-size temporary archive.
   Confirm passwords on creation and use the eye icon to reveal or hide them.
-  Compression, split size and decode limits live under Advanced options
-  on the relevant forms. Place the decode field immediately before its
-  label and explain the uncompressed data limit on hover. Prompt before browsing or extracting an
+  Keep creation settings under Advanced options. Always show the decode
+  field before its GB label with an information icon for the tooltip.
+  Size the extraction form to its contents. Share the bottom row between
+  actions and progress controls without a permanent conflict hint. Prompt before browsing or extracting an
   encrypted archive. Check the password against encrypted headers or a
   small encrypted member without writing files. Allow retry and reuse the
   verified password for extraction. Check a batch before writing any output.
@@ -62,8 +63,9 @@ and selection through the installed kanso-archives.tap adapter.
   integrity test. Mark success with a checkmark in the status area.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
-- The additional Thunar menu provider offers Compress to ZIP, Extract
-  to a named folder, Browse Archive and Test Archive. Immediate creation and extraction
+- Offer Compress to ZIP for ordinary files and folders. Group Open Archive,
+  Extract Here and Extract in the archive menu. Extract opens the destination
+  form. Keep named extraction and testing available via the CLI. Immediate creation and extraction
   keep both on conflict. Quick tests allow password and limit retries.
 - Two GUI jobs run at
   once per user session. Further jobs wait in launch order. Pause, resume
@@ -88,8 +90,8 @@ Reject absolute paths, parent traversal, unsupported names, link and
 device creation, and conflicting files within the tree. Never restore
 ownership, set-ID bits or writable group permissions. Limit each operation
 to 200,000 entries, 128 path components and 32 MiB of names. Default to
-64 GiB of decoded data per archive. Allow a positive, per-operation GiB
-override for extraction, edits and testing. Do not cap listing or creation
+64 GiB of decoded data per archive. Use decimal GB in the UI (68.72 GB rounded) and GiB in the CLI
+for a positive override for extraction, edits and testing. Do not cap listing or creation
 by decoded size. Check declared and streamed sizes including skipped data
 in solid archives. Skip unselected entries when possible. Independent 7z
 blocks and non-solid RAR entries can be skipped. Streamed formats may still

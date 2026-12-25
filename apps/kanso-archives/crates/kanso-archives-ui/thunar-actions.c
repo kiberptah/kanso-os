@@ -23,10 +23,8 @@ static ThunarxMenuItem *action(GPtrArray *paths, const char *mode, const char *l
     char **argv = g_new0(char *, paths->len + 4);
     argv[0] = g_strdup("/usr/bin/kanso-archives");
     guint offset = 1;
-    if (strcmp(mode, "browse") != 0) {
-        argv[offset++] = g_strdup(mode);
-        argv[offset++] = g_path_get_dirname(paths->pdata[0]);
-    }
+    argv[offset++] = g_strdup(mode);
+    argv[offset++] = g_path_get_dirname(paths->pdata[0]);
     for (guint i = 0; i < paths->len; ++i)
         argv[i + offset] = g_strdup(paths->pdata[i]);
     g_object_set_data_full(G_OBJECT(item), "argv", argv, (GDestroyNotify)g_strfreev);
@@ -52,24 +50,7 @@ static GList *items(ThunarxMenuProvider *provider, GtkWidget *window, GList *fil
             !g_utf8_validate(path, -1, NULL) || !g_regex_match(suffix, path, 0, NULL))
             archives = FALSE;
     }
-    GList *result = g_list_append(NULL, action(paths, "--quick-zip", "Compress to ZIP"));
-    if (archives) {
-        if (paths->len == 1)
-            result = g_list_append(result, action(paths, "browse", "Browse Archive"));
-        g_autofree char *base = g_path_get_basename(paths->pdata[0]);
-        g_autofree char *stem = g_regex_replace_literal(suffix, base, -1, 0, "", 0, NULL);
-        if (!*stem || !strcmp(stem, ".") || !strcmp(stem, "..")) {
-            g_free(stem);
-            stem = g_strdup("Archive");
-        }
-        g_auto(GStrv) segments = g_strsplit(stem, "_", -1);
-        g_autofree char *escaped = g_strjoinv("__", segments);
-        g_autofree char *label = paths->len == 1 ? g_strdup_printf("Extract to “%s/”", escaped)
-                                               : g_strdup("Extract to Named Folders");
-        result = g_list_append(result, action(paths, "--quick-extract", label));
-        result = g_list_append(result, action(paths, "--quick-test", "Test Archive"));
-    }
-    return result;
+    return archives ? NULL : g_list_append(NULL, action(paths, "--quick-zip", "Compress to ZIP"));
 }
 
 static void menu_init(ThunarxMenuProviderIface *iface) { iface->get_file_menu_items = items; }

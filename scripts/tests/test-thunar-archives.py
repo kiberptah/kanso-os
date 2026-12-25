@@ -60,6 +60,13 @@ def main():
         ui["focus_thunar"](window)
         menu = ui["selection_menu"](window, name)
         actions = {entry.get_name().rstrip(".…"): entry for entry in ui["find_all"](menu, atspi.Role.MENU_ITEM)}
+        if name.endswith(".zip"):
+            labels = list(actions)
+            assert "Open Archive" in labels, labels
+            start = labels.index("Open Archive")
+            assert labels[start:start + 3] == ["Open Archive", "Extract Here", "Extract"], labels
+            assert not {"Create Archive", "Compress to ZIP", "Test Archive", "Browse Archive", "Extract To"} & actions.keys(), labels
+            assert not any(text.startswith("Extract to ") for text in labels), labels
         assert label in actions, list(actions)
         activate(actions[label])
 
@@ -89,7 +96,7 @@ def main():
     assert archive.read_bytes() == original
     click("Done")
     wait("creation form closed", lambda: "Kanso Archives" not in views())
-    menu_action(archive.name, "Extract To")
+    menu_action(archive.name, "Extract")
     wait("destination form", lambda: "Extract Archives" in views())
     ui["press"]("KEY_ESC")
     wait("cancel", lambda: "Extract Archives" not in views())
@@ -103,15 +110,18 @@ def main():
     wait("quick ZIP", quick.is_file)
     with zipfile.ZipFile(quick) as content:
         assert content.read("Sample notes/résumé.txt") == b"original"
-    menu_action(quick.name, "Extract to “Sample notes 3/”")
+    # Named extraction and testing remain available from the command line.
+    subprocess.run(["kanso-archives", "--quick-extract", folder, quick], check=True)
     result = folder / "Sample notes 3/Sample notes/résumé.txt"
     wait("named extraction", result.is_file)
     assert result.read_bytes() == b"original"
-    menu_action(quick.name, "Test Archive")
+    test = subprocess.Popen(["kanso-archives", "--quick-test", folder, quick],
+                            env={**os.environ, "NO_AT_BRIDGE": "0"})
     wait("quick test", lambda: find(desktop, "✓  Integrity test passed.", atspi.Role.LABEL))
     ui["press"]("KEY_ESC")
     wait("test closed", lambda: "Test Archive" not in views())
-    print("PASS Compress to ZIP, Extract to named folder and Test Archive")
+    assert test.wait(timeout=8) == 0
+    print("PASS Compress to ZIP, named extraction and integrity test")
     ui["focus_thunar"](window)
     cell = wait("archive cell", lambda: find(window, archive.name, atspi.Role.TABLE_CELL))
     area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
@@ -126,14 +136,14 @@ def main():
     assert extracted.read_bytes() == b"original"
     assert archive.read_bytes() == original
     assert "Sample notes.zip" not in views()
-    menu_action(archive.name, 'Open With "Kanso Archives"')
-    wait("Open With browser", lambda: "Sample notes.zip" in views())
+    menu_action(archive.name, 'Open Archive')
+    wait("Open Archive browser", lambda: "Sample notes.zip" in views())
     assert not (folder / "Sample notes 5").exists()
     ui["press"]("KEY_ESC")
     wait("browser closed", lambda: "Sample notes.zip" not in views())
-    menu_action(archive.name, "Browse Archive")
+    subprocess.Popen(["kanso-archives", archive], env={**os.environ, "NO_AT_BRIDGE": "0"})
     wait("explicit browser", lambda: "Sample notes.zip" in views())
-    print("PASS Thunar creation, Save as New, cancellation, double-click extraction, Open With and Browse Archive")
+    print("PASS Thunar creation, Save as New, cancellation, double-click extraction, archive menu order, Open Archive and explicit browsing")
     check_drag(ui, desktop, window, folder)
 
 

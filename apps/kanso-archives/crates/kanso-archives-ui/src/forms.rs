@@ -181,20 +181,43 @@ fn conflict(app: &App, button: &gtk::Button, paths: Vec<PathBuf>, dest: PathBuf,
 pub fn limit_entry(parent: &gtk::Box) -> gtk::Entry {
     let field = ui::entry();
     field.set_width_chars(7);
-    field.set_text(&(engine::DEFAULT_LIMIT >> 30).to_string());
-    field.set_input_purpose(gtk::InputPurpose::Digits);
+    field.set_text(&default_gb());
+    field.set_input_purpose(gtk::InputPurpose::Number);
     field.set_max_width_chars(7);
     field.set_hexpand(false);
-    let label = ui::body("Decode limit (GiB)");
+    let label = ui::body("Decode limit (GB)");
     let help = "Stop if an archive expands beyond this much uncompressed data. This includes data read to reach selected files.";
-    field.set_tooltip_text(Some(help));
-    label.set_tooltip_text(Some(help));
+    let icon = ui::icon("dialog-information-symbolic");
+    icon.set_tooltip_text(Some(help));
     label.set_mnemonic_widget(Some(&field));
     let row = ui::row();
     row.pack_start(&field, false, false, 0);
     row.pack_start(&label, false, false, 0);
-    advanced(parent).add(&row);
+    row.pack_start(&icon, false, false, 0);
+    parent.add(&row);
     field
+}
+const GB: u64 = 1_000_000_000;
+fn default_gb() -> String {
+    format!("{:.2}", engine::DEFAULT_LIMIT as f64 / GB as f64)
+}
+
+pub fn decode_bytes(field: &gtk::Entry) -> Option<u64> {
+    let input = field.text().trim().replace(',', ".");
+    // Keep the original safety budget when displaying its rounded GB value.
+    if input == default_gb() {
+        return Some(engine::DEFAULT_LIMIT);
+    }
+    let (whole, fraction) = input.split_once('.').unwrap_or((&input, ""));
+    if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let bytes = whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(GB)?
+        .checked_add(format!("{fraction:0<9}").parse().ok()?)?;
+    (bytes > 0).then_some(bytes)
 }
 pub fn quantity(field: &gtk::Entry, unit: u64) -> Option<u64> {
     field
@@ -557,10 +580,14 @@ fn extraction_form(
 ) {
     let named_folder = matches!(source, ExtractionSource::Quick);
 
-    app.reset(
-        "Extract Archives",
-        matches!(source, ExtractionSource::Browser(_)),
-    );
+    // Remap with the compact size hints before the compositor can retain
+    // the browser geometry for the first extraction.
+    if matches!(source, ExtractionSource::Browser(_)) {
+        app.win.hide();
+    }
+    app.reset("Extract Archives", false);
+    app.win.unmaximize();
+    app.win.resize(1, 1);
     let summary = if selection.is_empty() {
         if paths.len() == 1 {
             paths[0]
@@ -595,8 +622,6 @@ fn extraction_form(
     }
     let limit = limit_entry(&app.page);
 
-    app.info
-        .set_text("Save as New keeps both items when names conflict.");
     let go = ui::button("Extract", Action::Primary);
     let fields = app
         .page
@@ -619,8 +644,9 @@ fn extraction_form(
         action_row(app, &go, back)
     } else {
         buttons(app, &go)
-    }
-    .downgrade();
+    };
+    app.extraction_actions(&actions);
+    let actions = actions.downgrade();
     let a = app.clone();
     go.connect_clicked(move |_| {
         let dest = PathBuf::from(dir.text().as_str());
@@ -634,8 +660,8 @@ fn extraction_form(
             selected: selection.clone(),
             ..Default::default()
         };
-        let Some(max) = quantity(&limit, 1 << 30) else {
-            a.message("Enter a positive whole number of GiB.");
+        let Some(max) = decode_bytes(&limit) else {
+            a.message("Enter a positive decode limit in GB.");
             return;
         };
         let open = show.is_active();
@@ -681,7 +707,7 @@ fn extraction_form(
                     }
                 } else {
                     let location = if files.len() == 1 { &files[0] } else { &dir };
-                    // Preserve the form and its allocation, including expanded options.
+                    // Preserve the form and its allocation, including the decode limit.
                     for field in fields.iter().filter_map(|w| w.upgrade()) {
                         field.set_sensitive(false);
                     }
@@ -776,8 +802,8 @@ pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
             let max = limit_entry(&app.page);
             let a = app.clone();
             let go = action("Test", Action::Primary, move || {
-                let Some(limit) = quantity(&max, 1 << 30) else {
-                    a.message("Enter a positive whole number of GiB.");
+                let Some(limit) = decode_bytes(&max) else {
+                    a.message("Enter a positive decode limit in GB.");
                     return;
                 };
                 let (files, pw) = (archives.clone(), pass.text().to_string());

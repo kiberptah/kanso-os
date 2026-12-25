@@ -445,8 +445,8 @@ fn confirm_drop(app: &App, opener: &gtk::Button, path: PathBuf, pw: String, chan
     let cancel = ui::button("Cancel", Action::Secondary);
     let a = app.clone();
     let add = action("Add to Archive", Action::Primary, move || {
-        let Some(max) = forms::quantity(&limit, 1 << 30) else {
-            a.message("Enter a positive whole number of GiB.");
+        let Some(max) = forms::decode_bytes(&limit) else {
+            a.message("Enter a positive decode limit in GB.");
             return;
         };
         let (path, change, pw, original) =
@@ -652,8 +652,8 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
         keep.clone().upcast()
     };
     let save = move |consent: Option<engine::Replacement>| {
-        let Some(max) = forms::quantity(&limit, 1 << 30) else {
-            a.message("Enter a positive whole number of GiB.");
+        let Some(max) = forms::decode_bytes(&limit) else {
+            a.message("Enter a positive decode limit in GB.");
             return;
         };
         let (p, pw, mut change) = (path.clone(), password.clone(), change.clone());
@@ -1357,7 +1357,7 @@ mod tests {
         found
     }
     fn press(app: &App, label: &str) {
-        let button = widgets::<gtk::Button>(app.page.upcast_ref())
+        let button = widgets::<gtk::Button>(app.win.upcast_ref())
             .into_iter()
             .find(|b| b.label().as_deref() == Some(label))
             .unwrap_or_else(|| panic!("Missing {label}, {}", app.status.text()));
@@ -1544,12 +1544,17 @@ mod tests {
                 b.label().as_deref(),
                 Some("Back to Archive" | "Cancel" | "Preserve folder structure")
             )));
-        let options = widgets::<gtk::Expander>(app.page.upcast_ref())
-            .pop()
+        assert!(widgets::<gtk::Expander>(app.page.upcast_ref()).is_empty());
+        assert!(app.info.text().is_empty());
+        let limit = widgets::<gtk::Entry>(app.page.upcast_ref())
+            .into_iter()
+            .find(|e| e.input_purpose() == gtk::InputPurpose::Number)
             .unwrap();
-        let limit = widgets::<gtk::Entry>(options.upcast_ref()).pop().unwrap();
-        assert_eq!(limit.text(), "64");
-        assert!(limit.tooltip_text().unwrap().contains("uncompressed"));
+        assert!(gtk::prelude::WidgetExt::is_visible(&limit));
+        assert_eq!(forms::decode_bytes(&limit), Some(engine::DEFAULT_LIMIT));
+        limit.set_text("1.5");
+        assert_eq!(forms::decode_bytes(&limit), Some(1_500_000_000));
+        assert!(limit.tooltip_text().is_none());
         let row = limit.parent().unwrap().downcast::<gtk::Box>().unwrap();
         assert_eq!(row.children()[0], limit.upcast::<gtk::Widget>());
         assert_eq!(
@@ -1558,8 +1563,14 @@ mod tests {
                 .downcast::<gtk::Label>()
                 .unwrap()
                 .text(),
-            "Decode limit (GiB)"
+            "Decode limit (GB)"
         );
+        assert!(row.children()[1].tooltip_text().is_none());
+        assert!(row.children()[2].is::<gtk::Image>());
+        assert!(row.children()[2]
+            .tooltip_text()
+            .unwrap()
+            .contains("uncompressed"));
         press(&app, "Return");
         wait(&app);
         let tree = widgets::<gtk::TreeView>(app.page.upcast_ref())
@@ -1598,6 +1609,16 @@ mod tests {
         tree.selection().select_all();
         press(&app, "Extract Selected…");
         settle();
+        // Wait for Wayland to apply the change from the large browser to
+        // the compact form before measuring job-related size changes.
+        let start = Instant::now();
+        while app.page.allocated_height() > app.page.preferred_height().1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "Extraction form retained excess height"
+            );
+            settle();
+        }
         let geometry = app.win.size();
         let allocation = (app.win.allocated_width(), app.win.allocated_height());
         let changes = Rc::new(RefCell::new(Vec::new()));

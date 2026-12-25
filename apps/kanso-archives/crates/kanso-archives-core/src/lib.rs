@@ -478,7 +478,7 @@ impl Write for Output<'_> {
         let n = data.len() as u64;
         if n > self.job.limit.saturating_sub(self.job.done) {
             return Err(io::Error::other(
-                "Extraction limit reached. Increase the GiB limit to continue.",
+                "Extraction limit reached. Increase the decode limit to continue.",
             ));
         }
         self.job
@@ -532,9 +532,9 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
         .context("Archive size overflow")?;
     ensure!(
         job.total <= job.limit,
-        "Archive needs {} GiB. Raise the limit for this job (currently {} GiB).",
-        job.total.div_ceil(1 << 30),
-        job.limit >> 30
+        "Archive needs {:.2} GB. Raise the decode limit (currently {:.2} GB).",
+        job.total as f64 / 1e9,
+        job.limit as f64 / 1e9
     );
     if let Some(root) = root {
         let needed: u64 = items

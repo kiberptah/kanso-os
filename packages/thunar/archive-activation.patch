@@ -1,8 +1,6 @@
 --- a/thunar/thunar-action-manager.c
 +++ b/thunar/thunar-action-manager.c
-@@ -913,3 +913,20 @@
-           /* determine the default application for the MIME type */
-           app_info = thunar_file_get_default_handler (lp->data);
+@@ -914,0 +915,17 @@
 +
 +          /* Only implicit activation extracts. An explicit Open With choice
 +           * above must always launch the archive browser. */
@@ -20,4 +18,50 @@
 +                  g_object_set_data (G_OBJECT (app_info), "skip-app-info-update", GUINT_TO_POINTER (1));
 +                }
 +            }
-         }
+@@ -2622,0 +2640,10 @@
++      /* Keep the archive plugin's MIME checks and activation handlers. */
++      gboolean can_extract = FALSE;
++      for (lp_item = thunarx_menu_items; lp_item != NULL; lp_item = lp_item->next)
++        {
++          g_autofree gchar *name = NULL;
++          g_object_get (lp_item->data, "name", &name, NULL);
++          if (g_strcmp0 (name, "Tap::extract-to") == 0 || g_strcmp0 (name, "Tap::extract-here") == 0)
++            can_extract = TRUE;
++        }
++
+@@ -2631,0 +2659,8 @@
++          g_autofree gchar *name = NULL;
++          g_object_get (lp_item->data, "name", &name, NULL);
++          if (can_extract && g_strcmp0 (name, "Tap::create-archive") == 0)
++            {
++              g_object_unref (lp_item->data);
++              continue;
++            }
++
+@@ -2635,0 +2671,17 @@
++          if (can_extract)
++            {
++              GtkWidget *open_item = g_object_get_data (G_OBJECT (menu), "kanso-open-item");
++              gboolean here = g_strcmp0 (name, "Tap::extract-here") == 0;
++              if (g_strcmp0 (name, "Tap::extract-to") == 0)
++                gtk_menu_item_set_label (GTK_MENU_ITEM (gtk_menu_item), "_Extract");
++              if (open_item != NULL && (here || g_strcmp0 (name, "Tap::extract-to") == 0))
++                {
++                  GList *children = gtk_container_get_children (GTK_CONTAINER (menu));
++                  gint position = g_list_index (children, open_item);
++                  g_list_free (children);
++                  gtk_menu_reorder_child (GTK_MENU (menu), gtk_menu_item, position + 1);
++                  if (here)
++                    g_object_set_data (G_OBJECT (menu), "kanso-open-item", gtk_menu_item);
++                  continue;
++                }
++            }
+@@ -3669 +3721,5 @@
+-      label_text = g_strdup_printf (_("_Open With \"%s\""), g_app_info_get_name (applications->data));
++      if (action_mgr->n_files_to_process == 1
++          && g_strcmp0 (g_app_info_get_id (applications->data), "kanso-archives.desktop") == 0)
++        label_text = g_strdup ("_Open Archive");
++      else
++        label_text = g_strdup_printf (_("_Open With \"%s\""), g_app_info_get_name (applications->data));
+@@ -3678,0 +3735 @@
++      g_object_set_data (G_OBJECT (menu), "kanso-open-item", menu_item);

@@ -11,8 +11,9 @@ and verify that the fades disappear.
 ## Archive activation
 
 When Kanso Archives is the default, activating one local archive extracts
-it beside the original. Explicit Open With and Browse Archive actions open
-the browser. Respect other default handlers. Verify both paths with
+it beside the original. Group Open Archive, Extract Here and Extract together.
+Open Archive browses the archive and Extract opens the destination form.
+Keep creation and compression actions off archive selections. Respect other default handlers. Verify both paths with
 `scripts/tests/test-thunar-archives.py` in an isolated session.
 
 ## File manager selection menus

@@ -29,6 +29,8 @@ pub struct Window {
     pub win: gtk::Window,
     body: gtk::Box,
     foot: gtk::Box,
+    text: gtk::Box,
+    actions: glib::WeakRef<gtk::Box>,
     pub page: gtk::Box,
     pub info: gtk::Label,
     pub status: gtk::Label,
@@ -96,6 +98,8 @@ impl Window {
             win,
             body,
             foot,
+            text,
+            actions: Default::default(),
             page,
             info,
             status,
@@ -160,7 +164,24 @@ impl Window {
         });
         app
     }
+    // Extraction shares one bottom row between the form and job controls.
+    pub fn extraction_actions(&self, row: &gtk::Box) {
+        self.page.remove(row);
+        self.foot.pack_end(row, false, false, 0);
+        self.actions.set(Some(row));
+        self.body.remove(&self.bar);
+        self.text.pack_start(&self.bar, false, false, 0);
+        self.text.reorder_child(&self.bar, 0);
+        self.update_footer();
+    }
     pub fn reset(&self, title: &str, large: bool) {
+        if let Some(row) = self.actions.upgrade() {
+            self.actions.set(None);
+            self.foot.remove(&row);
+            self.text.remove(&self.bar);
+            self.body.add(&self.bar);
+            self.body.reorder_child(&self.bar, 1);
+        }
         self.search.set(None);
         self.body
             .set_border_width(if large { ui::GAP } else { ui::SECTION } as u32);
@@ -189,6 +210,14 @@ impl Window {
         self.pause.set_visible(self.busy.get());
     }
     fn update_footer(&self) {
+        if let Some(row) = self.actions.upgrade() {
+            let busy = self.busy.get();
+            row.set_visible(!busy);
+            self.info.set_visible(!busy);
+            self.bar.set_visible(busy);
+            self.foot.show();
+            return;
+        }
         let browser = self.search.upgrade().is_some();
         self.info.set_visible(!browser);
         self.bar.set_visible(!browser || self.busy.get());
@@ -308,6 +337,7 @@ impl Window {
             app.stop.hide();
             app.pause.hide();
             app.busy.set(false);
+            app.update_footer();
             let result = worker.join();
             if app.closing.get() {
                 app.win.close();
