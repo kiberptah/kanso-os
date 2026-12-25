@@ -134,6 +134,8 @@ def exercise(control, runtime, full, stack, policy=False):
         time.sleep(0.3)
         click(230, home["height"] - 34)
         wait_for(lambda: geometry("kanso-media-performance"), "pin before starting replay")
+        capture_click(408, 285)
+        wait_for(lambda: cli("status")["voice"], "enable microphone capture")
         capture_click(110, 247)
         wait_for(lambda: cli("--check")["desktop"], "desktop replay")
         capture_click(100, 185)
@@ -188,10 +190,14 @@ def exercise(control, runtime, full, stack, policy=False):
         wait_for(lambda: len(cli("status")["encoders"]) == 2, "follow next app")
         print("PASS  Replay stays enabled across app and desktop transitions")
         command("lock")
+        locked = cli("status")
+        assert locked["voice"] and not locked["replay"], locked
         daemon.terminate()
         daemon.wait(timeout=4)
         daemon = start("kanso-media-daemon")
         wait_for(lambda: len(cli("status").get("encoders", [])) == 2, "active replay encoders")
+        assert cli("status")["voice"], "restart reset microphone capture"
+        wait_for(lambda: geometry("kanso-media-performance"), "restore pin on restart")
         command("toggle")
         home = wait_for(geometry, "Media home")
         time.sleep(0.3)
@@ -207,6 +213,7 @@ def exercise(control, runtime, full, stack, policy=False):
         daemon.wait(timeout=4)
         daemon = start("kanso-media-daemon")
         idle(daemon)
+        assert cli("status")["voice"], "disabling replay reset microphone capture"
         command("record")
         profiles = wait_for(lambda: cli("status")["encoders"], "manual capture")
         assert len(profiles) == 1 and profiles[0].startswith("Window"), profiles
@@ -387,6 +394,11 @@ else:
         pixel = rgb[offset:offset + 3]
         return pixel[channel] > 210 and sum(pixel) < 300
 
+    def popup_pixels(rect):
+        x = int(rect["x"] + rect["width"] / 2) - 56
+        y = int(rect["y"] + rect["height"]) - 48
+        return subprocess.check_output(["grim", "-g", f"{x},{y} 112x24", "-t", "ppm", "-"], timeout=4)
+
     for x in (90, 245):
         capture_click(x, 337)
         wait_for(lambda: geometry() != panel, "filtered library")
@@ -404,6 +416,8 @@ else:
             wait_for(lambda: b"text/uri-list" in subprocess.run(
                 ["wl-paste", "--list-types"], capture_output=True, timeout=3
             ).stdout, "native file selection in preview")
+            time.sleep(0.25)
+            assert geometry() == library, "copy popup resized the library"
             subprocess.run(["wl-copy", "--clear"], check=True)
             shortcut("ESC")
         else:
@@ -412,10 +426,16 @@ else:
                  "back to thumbnails")
         assert geometry() == library and cli("status")["buffering"]
         if x == 90:
+            before = popup_pixels(library)
             click(library["width"] - 83, library["height"] - 223)
             wait_for(lambda: b"text/uri-list" in subprocess.run(
                 ["wl-paste", "--list-types"], capture_output=True, timeout=3
             ).stdout, "native file selection")
+            time.sleep(0.25)
+            assert geometry() == library, "copy popup resized the library"
+            assert popup_pixels(library) != before, "missing copy popup"
+            wait_for(lambda: popup_pixels(library) == before, "copy popup dismissal")
+            assert geometry() == library, "popup dismissal resized the library"
         shortcut("ESC")
         wait_for(lambda: geometry() == panel, "home after library")
     print("PASS  Compact home, microphone, both libraries and combined capture settings")

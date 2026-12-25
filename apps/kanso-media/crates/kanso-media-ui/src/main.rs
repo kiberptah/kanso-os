@@ -185,7 +185,7 @@ struct Media {
     window: gtk::Window,
     backdrop: gtk::Window,
     body: gtk::Box,
-    notice: gtk::Label,
+    notice: gtk::Box,
     hint: gtk::Box,
     toast: gtk::Label,
     generation: Cell<u64>,
@@ -323,13 +323,13 @@ impl Media {
         self.clear();
     }
     fn clear(&self) {
+        self.notice.hide();
         self.gallery.set(None);
         for widget in [
             self.performance.upcast_ref::<gtk::Widget>(),
             self.mixer.upcast_ref::<gtk::Widget>(),
             self.sound.upcast_ref::<gtk::Widget>(),
             self.hint.upcast_ref::<gtk::Widget>(),
-            self.toast.upcast_ref::<gtk::Widget>(),
         ] {
             if let Some(parent) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
                 parent.remove(widget)
@@ -460,25 +460,17 @@ impl Media {
     fn feedback(&self, feedback: Feedback) {
         let text = feedback.text.as_str();
         if self.backdrop.is_visible() {
-            if self.main_page.get() {
-                let generation = self.generation.get() + 1;
-                self.generation.set(generation);
-                self.toast.set_text(text);
-                self.toast.set_tooltip_text(Some(text));
-                self.hint.hide();
-                self.toast.show();
-                glib::timeout_add_local_once(Duration::from_secs(5), move || {
-                    app(|a| {
-                        if a.generation.get() == generation {
-                            a.toast.hide();
-                            a.hint.show();
-                        }
-                    })
-                });
-                return;
-            }
-            self.notice.set_text(text);
+            let generation = self.generation.get() + 1;
+            self.generation.set(generation);
+            self.toast.set_text(text);
             self.notice.show();
+            glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                app(|a| {
+                    if a.generation.get() == generation {
+                        a.notice.hide();
+                    }
+                })
+            });
         } else {
             thread::spawn(move || {
                 if let Err(error) = notify(feedback) {
@@ -523,13 +515,12 @@ impl Media {
                     "lock" => {
                         self.locked.set(true);
                         self.automatic.set(self.options.borrow().replay_enabled);
-                        self.options.borrow_mut().mic = false;
                         self.epoch.set(self.epoch.get() + 1);
                         self.cancel_shot();
                         self.hide();
                         self.state.replace(State::default());
                         self.indicator.update(None, false);
-                        self.notice.set_text("");
+                        self.toast.set_text("");
                         let _ = self.worker.send((
                             self.epoch.get(),
                             Request::Lock,
@@ -728,19 +719,33 @@ fn main() -> Result<()> {
         });
         glib::Propagation::Proceed
     });
-    let content = ui::column(12);
-
+    let content = gtk::Overlay::new();
+    let frame = ui::column(0);
     let body = ui::column(16);
     let hint = shortcuts::hint_strip();
-    let toast = ui::label("", "kanso-caption");
+    frame.add(&body);
+    content.add(&frame);
+
+    // Overlay children do not contribute to the layer surface's preferred size.
+    let notice = ui::styled(ui::column(0), "media-toast");
+    let message = ui::styled(ui::row(), "ku-notice");
+    notice.set_halign(gtk::Align::Center);
+    notice.set_valign(gtk::Align::End);
+    notice.set_margin_bottom(20);
+    let toast = ui::label("", "kanso-body-medium");
+    toast.set_line_wrap(true);
+    toast.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    toast.set_max_width_chars(52);
+    toast.set_lines(3);
     toast.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    toast.set_max_width_chars(46);
-    toast.set_no_show_all(true);
-    let notice = ui::supporting("");
+    message.add(&ui::icon("dialog-information-symbolic"));
+    message.add(&toast);
+    notice.add(&message);
+    notice.show_all();
+    notice.hide();
     notice.set_no_show_all(true);
-    notice.set_max_width_chars(70);
-    content.add(&body);
-    content.add(&notice);
+    content.add_overlay(&notice);
+    content.set_overlay_pass_through(&notice, true);
     window.add(&content);
     window.connect_key_press_event(|_, e| {
         if e.keyval() == gdk::keys::constants::Escape {
@@ -791,7 +796,9 @@ fn main() -> Result<()> {
             after_hold: Cell::default(),
             tray,
             indicator,
-            performance: performance::panel(),
+            performance: performance::panel(opts.pin_performance, |pin| {
+                app(|a| a.persist(|o| o.pin_performance = pin))
+            }),
             sound: sound::panel(false),
             mixer: sound::panel(true),
             gallery: glib::WeakRef::new(),

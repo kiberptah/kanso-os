@@ -221,14 +221,6 @@ impl Media {
         }
         self.deferred.take();
         shortcuts::cancel();
-        for widget in [
-            self.hint.upcast_ref::<gtk::Widget>(),
-            self.toast.upcast_ref::<gtk::Widget>(),
-        ] {
-            if let Some(parent) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
-                parent.remove(widget)
-            }
-        }
         self.main_page.set(title.is_empty());
         let frame = self.body.parent().unwrap();
         for class in ["kanso-extruded", "floating", "media-panel"] {
@@ -240,7 +232,6 @@ impl Media {
         }
         self.body.set_margin(if title.is_empty() { 0 } else { 20 });
         self.clear();
-        self.notice.hide();
         if !title.is_empty() {
             let row = ui::row();
             row.add(&icon("go-previous-symbolic", "Back", Self::back));
@@ -315,8 +306,6 @@ impl Media {
         let capture = ui::column(12);
         let bar = ui::row();
         bar.pack_start(&ui::label("Capture", "kanso-subtitle"), true, true, 0);
-        self.toast.set_max_width_chars(30);
-        bar.add(&self.toast);
         bar.add(&icon("emblem-system-symbolic", "Media settings", |a| {
             a.with_sources(Self::advanced)
         }));
@@ -458,7 +447,7 @@ impl Media {
             options.mic,
         );
         voice.set_tooltip_text(Some(
-            "Include microphone audio in new footage. Does not unmute the microphone.",
+            "Remember this choice across logins for recordings and replay. System mute still applies.",
         ));
         voice.connect_active_notify(|s| {
             app(|a| {
@@ -602,7 +591,6 @@ impl Media {
         let left_slot = gtk::Box::new(Orientation::Horizontal, 8);
         left_slot.set_valign(gtk::Align::Center);
         left_slot.add(&self.hint);
-        left_slot.add(&self.toast);
         footer.pack_start(&left_slot, true, true, 0);
         footer.add(&button(
             "Shortcuts",

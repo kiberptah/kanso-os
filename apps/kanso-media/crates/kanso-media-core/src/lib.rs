@@ -34,8 +34,8 @@ pub struct Options {
     pub desktop: bool,
     pub duration: u32,
     pub sound: Sound,
-    #[serde(skip)]
     pub mic: bool,
+    pub pin_performance: bool,
     pub quality: usize,
     pub record_quality: usize,
     pub encoder: encoding::Encoder,
@@ -55,6 +55,7 @@ impl Default for Options {
             duration: 60,
             sound: Sound::default(),
             mic: false,
+            pin_performance: false,
             quality: 0,
             record_quality: 2,
             encoder: encoding::Encoder::Automatic,
@@ -204,14 +205,18 @@ mod capture_preferences {
     }
 
     #[test]
-    fn voice_consent_is_session_only() {
-        let options = Options {
-            mic: true,
-            ..Options::default()
-        };
-        assert!(export::Clip::new(&options, true).mic);
-        let saved = serde_json::to_string(&options).unwrap();
-        let next: Options = serde_json::from_str(&saved).unwrap();
-        assert!(!next.mic && !export::Clip::new(&next, true).mic);
+    fn remember_mic_and_performance_pin_independently() {
+        let mut options = Options::decode(br#"{"sound":"App"}"#).unwrap();
+        assert!(!options.mic && !options.pin_performance);
+        for (mic, pin) in [(true, false), (true, true), (false, true), (false, false)] {
+            options.mic = mic;
+            options.pin_performance = pin;
+            options = Options::decode(&serde_json::to_vec(&options).unwrap()).unwrap();
+            assert_eq!(options.pin_performance, pin);
+            assert_eq!(options.sound, Sound::App);
+            for recording in [false, true] {
+                assert_eq!(export::Clip::new(&options, recording).mic, mic);
+            }
+        }
     }
 }

@@ -79,13 +79,16 @@ an Audio: row with icon-labeled App, System and Mic switches. Give the pair
 its natural width, independent of the audio row. While recording,
 place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
 when switching between App and Screen video. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
-Voice is independent of system mute, off at login and reset on lock.
+Mic defaults off. Remember the choice across locks and logins independently of system mute.
 Apply mic consent to new replay footage immediately. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
 excludes the mix as well. Retain playback preferences across sessions.
 Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
+Show in-panel feedback in a bottom-center click-through popup for five
+seconds. New messages restart the timeout. Verify copying from the grid
+and viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. Show real thumbnails in both grids and duration on video thumbnails.
 Offer Copy and Show in folder in the grid and viewer. Right-click either
@@ -152,7 +155,7 @@ The default desktop mix includes app playback once.
 Center microphone audio in recordings and replays by averaging both inputs
 before mixing with stereo playback. Verify equal voice levels from either
 single-sided input and preserve left/right separation for playback.
-The microphone buffer starts off each time. Dismissing Media resumes a
+Dismissing Media resumes a
 manual recording unless paused. Lock stops and finalizes manual recordings,
 cancels pending screenshots and drops replay. If a recording export fails,
 retain the original segment directories and CSV lists in Videos/Captures.
@@ -164,7 +167,7 @@ Restore reads the packaged default. Save only the edited binding. Reject
 conflicts and ambiguous slots. Existing custom bindings take precedence
 during upgrades.
 
-Pin shows a click-through performance widget. Place RAM directly below
+Pin shows a click-through performance widget. Remember Pin across logins, including when capture temporarily hides the widget. Place RAM directly below
 CPU in both the pinned widget and Performance panel. Keep GPU readings
 below FPS and frame time in the widget. Color FPS against
 the widget monitor's refresh rate with accent at 95% or higher, neutral

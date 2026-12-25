@@ -271,12 +271,12 @@ fn meter() -> (Rc<Cell<Option<u8>>>, gtk::DrawingArea) {
     (pct, area)
 }
 
-pub fn panel() -> gtk::Box {
+pub fn panel(pinned: bool, save_pin: impl Fn(bool) + 'static) -> gtk::Box {
     let container = ui::column(16);
     container.set_width_request(268);
     let row = ui::row();
     row.pack_start(&ui::label("Performance", "kanso-subtitle"), true, true, 0);
-    let pin = ui::Toggle::new("Pin widget", false).compact();
+    let pin = ui::Toggle::new("Pin widget", pinned).compact();
     pin.button().set_sensitive(layer_shell::is_supported());
     if let Some(a) = pin.button().accessible() {
         a.set_name("Pin performance widget")
@@ -346,6 +346,7 @@ pub fn panel() -> gtk::Box {
     });
     perf.watch(&perf.detail);
     perf.watch(&perf.overlay[0]);
+    perf.pin.connect_toggled(save_pin);
     perf.pin
         .connect_toggled(glib::clone!(@weak perf => move |_| perf.sync_visibility()));
     PIN.with_borrow_mut(|p| *p = Rc::downgrade(&perf));
@@ -384,7 +385,7 @@ mod tests {
         let owner = gtk::Window::new(gtk::WindowType::Toplevel);
         let _style = ui::foundation::initialize(&owner, "");
         let column = ui::column(8);
-        let perf = panel();
+        let perf = panel(false, |_| {});
         let sound = crate::sound::panel(false);
         owner.add(&column);
         column.add(&sound);
