@@ -24,6 +24,7 @@ pub struct Window {
     pub status: gtk::Label,
     pub bar: gtk::ProgressBar,
     pub stop: gtk::Button,
+    pub search: glib::WeakRef<gtk::ToggleButton>,
     pub busy: Cell<bool>,
     pause: gtk::Button,
     paused: Arc<AtomicBool>,
@@ -69,15 +70,6 @@ impl Window {
         let pause = ui::button("Pause", Action::Secondary);
         foot.add(&pause);
         foot.add(&stop);
-        let another = ui::icon_button("document-new-symbolic", "New archive window");
-        another.connect_clicked(|_| {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Ok(mut child) = std::process::Command::new(exe).spawn() {
-                    std::thread::spawn(move || child.wait());
-                }
-            }
-        });
-        foot.add(&another);
         body.add(&bar);
         body.add(&foot);
         let app = Rc::new(Self {
@@ -91,6 +83,7 @@ impl Window {
             pause,
             paused: Default::default(),
             activity: Activity::new("kanso-archives"),
+            search: Default::default(),
             busy: Cell::new(false),
             cancel: Default::default(),
             closing: Cell::new(false),
@@ -117,6 +110,12 @@ impl Window {
             if e.keyval() == gdk::keys::constants::Escape {
                 if let Some(app) = weak.upgrade().filter(|app| app.busy.get()) {
                     app.stop.emit_clicked()
+                } else if let Some(toggle) = weak
+                    .upgrade()
+                    .and_then(|a| a.search.upgrade())
+                    .filter(|b| b.is_active())
+                {
+                    toggle.set_active(false);
                 } else {
                     w.close()
                 }
@@ -127,6 +126,7 @@ impl Window {
         app
     }
     pub fn reset(&self, title: &str, large: bool) {
+        self.search.set(None);
         for child in self.page.children() {
             self.page.remove(&child);
         }
@@ -321,6 +321,9 @@ impl Window {
                     app.message(&format!("{hint}{detail}"));
                 }
                 Err(_) => app.message("The archive worker stopped unexpectedly."),
+            }
+            if !success && !app.win.is_visible() {
+                app.show();
             }
             glib::ControlFlow::Break
         });

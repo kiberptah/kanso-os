@@ -511,7 +511,7 @@ pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
                         }
                         Ok(())
                     },
-                    |a, ()| a.message("Integrity test passed."),
+                    |a, ()| a.message("✓  Integrity test passed."),
                 );
             });
             buttons(app, &go);

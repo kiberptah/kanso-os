@@ -106,12 +106,12 @@ def main():
     wait("named extraction", result.is_file)
     assert result.read_bytes() == b"original"
     menu_action(quick.name, "Test Archive")
-    wait("quick test", lambda: find(desktop, "Integrity test passed.", atspi.Role.LABEL))
+    wait("quick test", lambda: find(desktop, "✓  Integrity test passed.", atspi.Role.LABEL))
     ui["press"]("KEY_ESC")
     wait("test closed", lambda: "Test Archive" not in views())
     print("PASS Compress to ZIP, Extract to named folder and Test Archive")
     subprocess.run(["gio", "open", archive], check=True)
-    wait("default browser", lambda: "Sample notes.zip — Kanso Archives" in views())
+    wait("default browser", lambda: "Sample notes.zip" in views())
     print("PASS Thunar creation, Save as New, cancellation, extraction and default browser")
     check_drag(ui, desktop, window, folder)
 
@@ -199,7 +199,7 @@ def check_drag(ui, desktop, window, folder):
     ui["focus_thunar"](window)
     place(window, 660)
     ui["launch"]("kanso-archives", str(archive), NO_AT_BRIDGE="0", G_DEBUG="fatal-criticals")
-    browser = wait("archive", lambda: find(desktop, "sample.zip — Kanso Archives", atspi.Role.FRAME))
+    browser = wait("archive", lambda: find(desktop, "sample.zip", atspi.Role.FRAME))
     place(browser, 10)
 
     def move(x, y):
@@ -221,6 +221,18 @@ def check_drag(ui, desktop, window, folder):
         time.sleep(.3)
         wf("stipc/feed_button", combo="BTN_LEFT", mode="release")
 
+    # Right-click an unselected row, then empty space with that row selected.
+    cell = wait("archive item", lambda: find(browser, "example.txt", atspi.Role.TABLE_CELL))
+    area = atspi.Component.get_extents(cell, atspi.CoordType.WINDOW)
+    _, origin = ui["view_origin"](browser)
+    for y, label in [(area.y + area.height / 2, "Item properties"), (270, "Add items…")]:
+        move(origin["x"] + area.x + area.width / 2, origin["y"] + y)
+        wf("stipc/feed_button", combo="BTN_RIGHT", mode="full")
+        wait(label, lambda: find(desktop, label, atspi.Role.MENU_ITEM))
+        ui["press"]("KEY_ESC")
+        time.sleep(.2)
+    print("PASS archive item and background context menus")
+
     drag(browser, "example.txt", ui["empty_view_point"](window))
     wait("drag out", (folder / "example.txt").is_file)
     assert (folder / "example.txt").read_bytes() == b"hello"
@@ -231,7 +243,7 @@ def check_drag(ui, desktop, window, folder):
     with zipfile.ZipFile(revised) as z:
         assert z.read("extra.txt") == b"another file"
     print("PASS drag from the archive into Thunar and back into a revised copy")
-    wait("revision", lambda: browser.get_name() == "sample 2.zip — Kanso Archives")
+    wait("revision", lambda: browser.get_name() == "sample 2.zip")
     place(browser, 10)
 
     def select(win, name):

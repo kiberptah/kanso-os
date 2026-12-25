@@ -1,0 +1,1 @@
+Kanso Archives opens directly into the browser, finds folders in search, and supports wheel scrolling along the path. Right-click items or empty space for editing and clipboard actions. Add files and folders together, view archive properties in place, and see a checkmark after a successful integrity test.

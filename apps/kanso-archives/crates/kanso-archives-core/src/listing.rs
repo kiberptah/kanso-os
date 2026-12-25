@@ -22,14 +22,39 @@ pub fn rows(items: &[Item], dir: &Path, query: &str, sort: (usize, bool)) -> Vec
             continue;
         };
         if query.is_empty() && (item.dir || relative.components().count() > 1) {
-            let pos = folders.entry(first).or_insert(index);
+            let pos = folders.entry(Path::new(first)).or_insert(index);
             if item.dir && relative == Path::new(first) {
                 *pos = index
             }
             continue;
         }
-        if !query.is_empty() && !relative.to_string_lossy().to_lowercase().contains(query) {
-            continue;
+        if !query.is_empty() {
+            // ZIPs often store just the files. Include each matching parent
+            // once, preferring its own metadata if an explicit entry exists.
+            let matches = |path: &Path| {
+                let name = if query.contains('/') {
+                    path.as_os_str()
+                } else {
+                    path.file_name().unwrap_or_default()
+                };
+                name.to_string_lossy().to_lowercase().contains(query)
+            };
+            for parent in relative
+                .ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                if matches(parent) {
+                    folders.entry(parent).or_insert(index);
+                }
+            }
+            if !matches(relative) {
+                continue;
+            }
+            if item.dir {
+                folders.insert(relative, index);
+                continue;
+            }
         }
         result.push(Row {
             file: !item.dir,
@@ -47,9 +72,9 @@ pub fn rows(items: &[Item], dir: &Path, query: &str, sort: (usize, bool)) -> Vec
         let value = match sort.0 {
             1 if a.file && b.file => x.size.cmp(&y.size),
             2 if a.file && b.file => x.packed.cmp(&y.packed),
-            3 => (a.file || x.dir)
+            3 => (a.file || dir.join(&a.path) == x.path)
                 .then_some(x.modified)
-                .cmp(&(b.file || y.dir).then_some(y.modified)),
+                .cmp(&(b.file || dir.join(&b.path) == y.path).then_some(y.modified)),
             _ => std::cmp::Ordering::Equal,
         }
         .then_with(|| a.path.cmp(&b.path));
@@ -58,4 +83,38 @@ pub fn rows(items: &[Item], dir: &Path, query: &str, sort: (usize, bool)) -> Vec
             .then(if sort.1 { value.reverse() } else { value })
     });
     result
+}
+
+#[test]
+fn search_includes_implicit_and_explicit_folders_once() {
+    let item = |path: &str, dir| Item {
+        path: path.into(),
+        dir,
+        block: None,
+        blocked: false,
+        size: None,
+        packed: None,
+        modified: 0,
+        encrypted: false,
+        executable: false,
+    };
+    let items = [
+        item("Game/Models/a.png", false),
+        item("Game/Models/b.png", false),
+        item("Game/Sub/Models", true),
+        item("Other/Models", true),
+        item("Game/models.txt", false),
+    ];
+    let found = rows(&items, Path::new("Game"), "models", (0, false));
+    assert_eq!(
+        found
+            .iter()
+            .map(|r| (r.path.to_str().unwrap(), r.file))
+            .collect::<Vec<_>>(),
+        [
+            ("Models", false),
+            ("Sub/Models", false),
+            ("models.txt", true)
+        ]
+    );
 }

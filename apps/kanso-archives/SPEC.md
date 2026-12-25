@@ -25,10 +25,15 @@ and selection through the installed kanso-archives.tap adapter.
   or sends a private copy of a non-executable document or media file to
   its default viewer. Use Save As to keep edits. Temporary files last
   until the archive window closes.
-  Backspace goes up, Ctrl+F focuses search from the list and Escape
-  cancels a job or closes the window. Use the arrows for folder history.
+  Open at the saved browser size with only the archive name in the title.
+  Defer mapping during fast inspection. Show progress for slow reads.
+  Backspace goes up. The search toggle or Ctrl+F from the list replaces
+  the path with search. Match names including implicit folders, or paths
+  for queries containing a slash. Escape cancels a job, exits search or
+  closes the window. Use the arrows for folder history.
   Use Thunar-style breadcrumbs with the archive filename at the root,
-  the current folder highlighted and scroll arrows for long paths.
+  the current folder highlighted and scroll arrows and wheel support for
+  long paths. Hovering must preserve the scroll position.
   Sort by name, size, packed size or modification time. Large searches
   run on workers, discard stale results and page through 512 results at
   a time. Selections are local to the visible page. Window and column sizes
@@ -37,16 +42,20 @@ and selection through the installed kanso-archives.tap adapter.
 - Drop files or folders into the browser to add them in the current folder of a
   numbered revision. Drag selected members out to copy them. The private
   export lasts until the app closes. Ctrl+C and Ctrl+V use GTK file URIs
-  to copy to or from Thunar. Paste, add, rename, create a folder or remove
-  entries through the actions menu to choose Save as New or Replace for a single ZIP, 7z or
-  TAR archive. Verify the new archive before moving the original to Trash.
-  The menu also displays properties and tests integrity by reading the data.
+  to copy to or from Thunar. Right-click items for Copy, Item properties,
+  Rename and Remove. Right-click empty space for Paste, New folder and
+  Add items. Support the keyboard menu key. Combine files and folders by
+  dropping or picking them in the same Add items dialog. Edits offer
+  Save as New or Replace for a single ZIP, 7z or TAR archive. Verify the new archive before moving the original to Trash.
+  The bottom row holds Open, archive actions and extraction. Show archive
+  properties in a submenu and mark a successful integrity test with a
+  checkmark in the status area.
   Revisions rebuild files and directories. They do not preserve arbitrary
   archive metadata, comments or signatures.
 - The additional Thunar menu provider offers Compress to ZIP, Extract
   to a named folder and Test Archive. Immediate creation and extraction
   keep both on conflict. Quick tests allow password and limit retries.
-- Use the new-window button to start another job. Two GUI jobs run at
+- Two GUI jobs run at
   once per user session. Further jobs wait in launch order. Pause, resume
   and cancel at worker checkpoints. Minimize to keep working with taskbar
   progress and notifications on background completion or failure.
