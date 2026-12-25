@@ -99,7 +99,8 @@ def check(root):
     large = root / "large.tar"
     external("tar", "-cSf", large, "-C", root, "sparse")
     assert run("--list", large).strip() == b"sparse"
-    run("--test", large, ok=False)
+    run("--test", large)
+    run("--limit-gib", "60", "--test", large, ok=False)
     run("--limit-gib", "66", "--test", large)
     run("--limit-gib", "0", "--test", large, ok=False)
     if shutil.disk_usage(output).free < 65 << 30:

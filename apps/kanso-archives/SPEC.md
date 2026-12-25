@@ -15,8 +15,10 @@ and selection through the installed kanso-archives.tap adapter.
   together in a new .parts folder, returning the first volume. Write parts directly,
   including the 7z header, without a second full-size temporary archive.
   Confirm passwords on creation and use the eye icon to reveal or hide them.
-  Keep creation settings under Advanced options. Always show the decode
-  field before its GB label with an information icon for the tooltip.
+  Keep creation settings under Advanced options. Show a colored warning beside
+  Destination when the predicted output exceeds free space. Include required
+  and available sizes, and refresh asynchronously when the folder changes.
+  Count selected outputs or the full batch using known sizes only.
   Size the extraction form to its contents. Share the bottom row between
   actions and progress controls without a permanent conflict hint. Prompt before browsing or extracting an
   encrypted archive. Check the password against encrypted headers or a
@@ -66,7 +68,7 @@ and selection through the installed kanso-archives.tap adapter.
 - Offer Compress to ZIP for ordinary files and folders. Group Open Archive and
   Extract Archive... in the archive menu. The latter opens the destination
   form. Keep named extraction and testing available via the CLI. Immediate creation and extraction
-  keep both on conflict. Quick tests allow password and limit retries.
+  keep both on conflict. Quick tests allow password retries.
 - Two GUI jobs run at
   once per user session. Further jobs wait in launch order. Pause, resume
   and cancel at worker checkpoints. Minimize to keep working with taskbar
@@ -89,10 +91,8 @@ Only extract ordinary files and folders into a private staging tree.
 Reject absolute paths, parent traversal, unsupported names, link and
 device creation, and conflicting files within the tree. Never restore
 ownership, set-ID bits or writable group permissions. Limit each operation
-to 200,000 entries, 128 path components and 32 MiB of names. Default to
-64 GB of decoded data per archive. Use decimal GB in the UI and GiB in the CLI
-for a positive override for extraction, edits and testing. Do not cap listing or creation
-by decoded size. Check declared and streamed sizes including skipped data
+to 200,000 entries, 128 path components and 32 MiB of names. Apply no default decode cap. For an explicit CLI budget,
+check declared and streamed sizes including skipped data
 in solid archives. Skip unselected entries when possible. Independent 7z
 blocks and non-solid RAR entries can be skipped. Streamed formats may still
 need to traverse earlier bytes. Preflight selected sizes against free space.
@@ -122,7 +122,7 @@ Report errors on the form and allow retry. Never pass passwords on argv.
 - Open With Kanso Archives and desktop MIME launches browse the archive.
   Thunar uses `--auto-extract [ARCHIVE]` for implicit activation. Without a file
   it launches the app. With a file it uses Extract Here, including collision
-  numbering, the 64 GB decode budget and password or limit retries.
+  numbering, free-space checks and password retries.
   Show progress after 300 ms and report errors immediately. Keep the
   extraction form at the same size during progress, retries and completion.
   Show the result and Show in Files and Done actions in place.

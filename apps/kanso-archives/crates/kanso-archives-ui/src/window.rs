@@ -16,6 +16,7 @@ use std::{
 };
 
 pub const STYLE: &str = "
+    label.archive-space-warning { color: @kanso_urgent; }
     .thunar .location-bar.archive-path { border: none; padding: 0; box-shadow: none; }
     popover.archive-info, popover.archive-info:backdrop {
         background-color: alpha(@kanso_bg_popover, 2);

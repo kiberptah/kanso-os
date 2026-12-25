@@ -153,8 +153,7 @@ def check_space_warning(ui, desktop):
     """Exercise fast auto-extract failure without consuming the space."""
     folder = Path.home() / "space-test"
     folder.mkdir()
-    # A sparse fixture must exceed the filesystem capacity while staying
-    # below the decode limit, or the limit guard will run first.
+    # The sparse fixture must exceed the test filesystem capacity.
     stats = os.statvfs(folder)
     if stats.f_blocks * stats.f_frsize >= 64_000_000_000:
         print("SKIP low-space fixture needs an isolated filesystem smaller than 64 GB")
@@ -166,6 +165,26 @@ def check_space_warning(ui, desktop):
         stream.write(item.tobuf(format=tarfile.GNU_FORMAT))
         stream.seek(item.size, 1)
         stream.write(bytes(1024))
+    wait, find, role = ui["wait_for"], ui["find"], ui["Atspi"].Role
+    form = subprocess.Popen(["kanso-archives", "--extract-to", folder, archive],
+                            env={**os.environ, "NO_AT_BRIDGE": "0"})
+    frame = wait("extraction form", lambda: find(desktop, "Extract Archives", role.FRAME))
+
+    def hint():
+        return next((label.get_name() for label in ui["find_all"](frame, role.LABEL)
+                     if "Not enough space" in label.get_name()), None)
+
+    text = wait("inline space warning before extraction", hint)
+    assert "64.0 GB needed" in " ".join(text.split()) and "free" in text, text
+    entry = find(frame, None, role.TEXT)
+    assert ui["Atspi"].EditableText.set_text_contents(entry, "")
+    wait("clear stale warning", lambda: not hint())
+    assert ui["Atspi"].EditableText.set_text_contents(entry, str(folder))
+    wait("restore warning on destination change", hint)
+    ui["press"]("KEY_ESC")
+    assert form.wait(timeout=8) == 0
+    assert list(folder.iterdir()) == [archive]
+    print("PASS inline space prediction and destination changes")
     process = subprocess.Popen(["kanso-archives", "--auto-extract", archive],
                                env={**os.environ, "NO_AT_BRIDGE": "0"})
     wait, find, role = ui["wait_for"], ui["find"], ui["Atspi"].Role

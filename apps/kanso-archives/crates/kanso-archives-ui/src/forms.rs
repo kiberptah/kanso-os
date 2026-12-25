@@ -7,7 +7,61 @@ use gtk::{gio, prelude::*};
 use kanso_ui::{self as ui, file_picker, Action};
 use std::path::{Path, PathBuf};
 
-fn destination(app: &App, folder: &Path) -> gtk::Entry {
+fn space_hint(field: &gtk::Entry, heading: &gtk::Box, needed: u64) {
+    let warning = ui::label("", "kanso-body archive-space-warning");
+    warning.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    warning.set_max_width_chars(1);
+    warning.set_xalign(1.);
+    heading.pack_start(&warning, true, true, 0);
+    let pending = std::cell::RefCell::new(None::<gio::Cancellable>);
+    let refresh = move |entry: &gtk::Entry| {
+        if let Some(old) = pending.take() {
+            old.cancel();
+        }
+        warning.set_text("");
+        warning.set_tooltip_text(None);
+        let path = PathBuf::from(entry.text().as_str());
+        if !path.is_absolute() || needed == 0 {
+            return;
+        }
+        let request = gio::Cancellable::new();
+        pending.replace(Some(request.clone()));
+        let label = warning.downgrade();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if request.is_cancelled() || label.upgrade().is_none() {
+                return;
+            }
+            let token = request.clone();
+            gio::File::for_path(path).query_filesystem_info_async(
+                "filesystem::free",
+                gtk::glib::Priority::DEFAULT,
+                Some(&request),
+                move |result| {
+                    let (Ok(info), Some(label)) = (result, label.upgrade()) else {
+                        return;
+                    };
+                    if token.is_cancelled() || !info.has_attribute("filesystem::free") {
+                        return;
+                    }
+                    let free = info.attribute_uint64("filesystem::free");
+                    if free < needed {
+                        let text = format!(
+                            "⚠ Not enough space · {} needed, {} free",
+                            size(needed),
+                            size(free)
+                        );
+                        label.set_text(&text);
+                        label.set_tooltip_text(Some(&text));
+                    }
+                },
+            );
+        });
+    };
+    refresh(field);
+    field.connect_changed(refresh);
+}
+
+fn destination(app: &App, folder: &Path, needed: Option<u64>) -> gtk::Entry {
     let line = ui::row();
     let field = ui::entry();
     field.set_text(&folder.to_string_lossy());
@@ -23,7 +77,12 @@ fn destination(app: &App, folder: &Path) -> gtk::Entry {
             entry.set_text(&dir.to_string_lossy())
         }
     }));
-    app.page.add(&ui::body("Destination"));
+    let heading = ui::row();
+    heading.add(&ui::body("Destination"));
+    if let Some(bytes) = needed {
+        space_hint(&field, &heading, bytes);
+    }
+    app.page.add(&heading);
     app.page.add(&line);
     field
 }
@@ -178,40 +237,6 @@ fn conflict(app: &App, button: &gtk::Button, paths: Vec<PathBuf>, dest: PathBuf,
         keep.upcast_ref(),
     );
 }
-pub fn limit_entry(parent: &gtk::Box) -> gtk::Entry {
-    let field = ui::entry();
-    field.set_width_chars(7);
-    field.set_text(&(engine::DEFAULT_LIMIT / GB).to_string());
-    field.set_input_purpose(gtk::InputPurpose::Number);
-    field.set_max_width_chars(7);
-    field.set_hexpand(false);
-    let label = ui::body("Decode limit (GB)");
-    let help = "Stop if an archive expands beyond this much uncompressed data. This includes data read to reach selected files.";
-    let icon = ui::icon("dialog-information-symbolic");
-    icon.set_tooltip_text(Some(help));
-    label.set_mnemonic_widget(Some(&field));
-    let row = ui::row();
-    row.pack_start(&field, false, false, 0);
-    row.pack_start(&label, false, false, 0);
-    row.pack_start(&icon, false, false, 0);
-    parent.add(&row);
-    field
-}
-const GB: u64 = 1_000_000_000;
-
-pub fn decode_bytes(field: &gtk::Entry) -> Option<u64> {
-    let input = field.text().trim().replace(',', ".");
-    let (whole, fraction) = input.split_once('.').unwrap_or((&input, ""));
-    if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let bytes = whole
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(GB)?
-        .checked_add(format!("{fraction:0<9}").parse().ok()?)?;
-    (bytes > 0).then_some(bytes)
-}
 pub fn quantity(field: &gtk::Entry, unit: u64) -> Option<u64> {
     field
         .text()
@@ -250,7 +275,7 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
     row.add(&format);
     app.page.add(&ui::body("Archive name and format"));
     app.page.add(&row);
-    let dir = destination(app, &folder);
+    let dir = destination(app, &folder, None);
     let level = ui::menu(&["Fast", "Balanced", "Maximum"]);
     level.set_active(Some(1));
     let pw = password("");
@@ -400,12 +425,18 @@ pub fn prompt_password(
     field.grab_focus();
 }
 
+#[derive(Default)]
+struct ExtractionPlan {
+    passwords: Vec<String>,
+    needed: u64,
+}
+
 pub fn extract(app: &App, folder: PathBuf, paths: Vec<PathBuf>, immediate: bool, named: bool) {
     prepare(
         app,
         folder,
         engine::unique_archives(&paths),
-        vec![],
+        ExtractionPlan::default(),
         immediate,
         named,
     )
@@ -415,17 +446,17 @@ fn prepare(
     app: &App,
     folder: PathBuf,
     paths: Vec<PathBuf>,
-    mut passwords: Vec<String>,
+    mut plan: ExtractionPlan,
     immediate: bool,
     named: bool,
 ) {
-    if paths.len() == passwords.len() {
+    if paths.len() == plan.passwords.len() {
         let source = if named {
             ExtractionSource::Quick
         } else {
             ExtractionSource::Standalone
         };
-        extraction_form(app, folder, paths, vec![], passwords, immediate, source);
+        extraction_form(app, folder, paths, vec![], plan, immediate, source);
         return;
     }
     app.reset("Reading Archives", false);
@@ -439,22 +470,28 @@ fn prepare(
     app.run(
         "Reading archive…",
         move |job| {
-            for path in &paths[passwords.len()..] {
-                if engine::probe(path, job)?.is_none() {
+            for path in &paths[plan.passwords.len()..] {
+                let Some((items, _)) = engine::probe(path, job)? else {
                     break;
-                }
-                passwords.push(String::new());
+                };
+                plan.needed = plan
+                    .needed
+                    .saturating_add(engine::predicted_size(&items, &[]));
+                plan.passwords.push(String::new());
             }
-            Ok((paths, passwords))
+            Ok((paths, plan))
         },
-        move |a, (paths, mut passwords)| {
-            if let Some(path) = paths.get(passwords.len()) {
-                prompt_password(a, path.clone(), move |a, pw, _, _| {
-                    passwords.push(pw);
-                    prepare(a, folder, paths, passwords, immediate, named);
+        move |a, (paths, mut plan)| {
+            if let Some(path) = paths.get(plan.passwords.len()) {
+                prompt_password(a, path.clone(), move |a, pw, items, _| {
+                    plan.needed = plan
+                        .needed
+                        .saturating_add(engine::predicted_size(&items, &[]));
+                    plan.passwords.push(pw);
+                    prepare(a, folder, paths, plan, immediate, named);
                 });
             } else {
-                prepare(a, folder, paths, passwords, immediate, named);
+                prepare(a, folder, paths, plan, immediate, named);
             }
         },
     );
@@ -567,7 +604,7 @@ fn extraction_form(
     folder: PathBuf,
     paths: Vec<PathBuf>,
     selection: Vec<PathBuf>,
-    passwords: Vec<String>,
+    plan: ExtractionPlan,
     immediate: bool,
     source: ExtractionSource,
 ) {
@@ -595,7 +632,7 @@ fn extraction_form(
         format!("{} selected items", selection.len())
     };
     app.page.add(&short(&summary));
-    let dir = destination(app, &folder);
+    let dir = destination(app, &folder, Some(plan.needed));
     let separate = ui::checkbox(if named_folder {
         "Use the archive name for the output folder"
     } else if paths.len() == 1 {
@@ -613,7 +650,8 @@ fn extraction_form(
     for c in [&separate, &show] {
         app.page.add(c);
     }
-    let limit = limit_entry(&app.page);
+    let passwords = plan.passwords;
+    let needed = plan.needed;
 
     let go = ui::button("Extract", Action::Primary);
     let fields = app
@@ -653,10 +691,6 @@ fn extraction_form(
             selected: selection.clone(),
             ..Default::default()
         };
-        let Some(max) = decode_bytes(&limit) else {
-            a.message("Enter a positive decode limit in GB.");
-            return;
-        };
         let open = show.is_active();
         let archives = paths.clone();
         let passwords = passwords.clone();
@@ -665,14 +699,19 @@ fn extraction_form(
         a.run(
             "Extracting…",
             move |job| {
-                job.limit = max;
                 if immediate {
                     job.resolve = None;
+                }
+                use anyhow::Context;
+                if archives.len() > 1 {
+                    engine::check_space(&dest, needed).with_context(|| ExtractionFailure {
+                        path: PathBuf::from(format!("{} archives", archives.len())),
+                        written: 0,
+                    })?;
                 }
                 let mut written = vec![];
                 for (path, password) in archives.into_iter().zip(passwords) {
                     opts.password = password;
-                    use anyhow::Context;
                     written.extend(engine::extract(&path, &dest, &opts, job).with_context(
                         || ExtractionFailure {
                             path,
@@ -700,7 +739,7 @@ fn extraction_form(
                     }
                 } else {
                     let location = if files.len() == 1 { &files[0] } else { &dir };
-                    // Preserve the form and its allocation, including the decode limit.
+                    // Preserve the form and its allocation.
                     for field in fields.iter().filter_map(|w| w.upgrade()) {
                         field.set_sensitive(false);
                     }
@@ -743,16 +782,21 @@ pub fn extract_from_browser(
     app: &App,
     path: PathBuf,
     selected: Vec<PathBuf>,
+    items: &[engine::Item],
     pw: String,
     folder: PathBuf,
 ) {
+    let needed = engine::predicted_size(items, &selected);
     let dir = path.parent().unwrap().to_owned();
     extraction_form(
         app,
         dir,
         vec![path],
         selected,
-        vec![pw],
+        ExtractionPlan {
+            passwords: vec![pw],
+            needed,
+        },
         false,
         ExtractionSource::Browser(folder),
     );
@@ -792,19 +836,13 @@ pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
             app.page.add(&short(&archives[0].display().to_string()));
             let pass = password("");
             app.page.add(&pass);
-            let max = limit_entry(&app.page);
             let a = app.clone();
             let go = action("Test", Action::Primary, move || {
-                let Some(limit) = decode_bytes(&max) else {
-                    a.message("Enter a positive decode limit in GB.");
-                    return;
-                };
                 let (files, pw) = (archives.clone(), pass.text().to_string());
                 a.run(
                     "Testing archive…",
                     move |j| {
                         use anyhow::Context;
-                        j.limit = limit;
                         for path in files {
                             engine::test(&path, &pw, j)
                                 .with_context(|| path.display().to_string())?;

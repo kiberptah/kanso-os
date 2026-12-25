@@ -440,21 +440,15 @@ fn confirm_drop(app: &App, opener: &gtk::Button, path: PathBuf, pw: String, chan
     card.add(&ui::supporting(
         "The previous version goes to Trash after verification.",
     ));
-    let limit = forms::limit_entry(&card);
     let line = ui::row();
     let cancel = ui::button("Cancel", Action::Secondary);
     let a = app.clone();
     let add = action("Add to Archive", Action::Primary, move || {
-        let Some(max) = forms::decode_bytes(&limit) else {
-            a.message("Enter a positive decode limit in GB.");
-            return;
-        };
         let (path, change, pw, original) =
             (path.clone(), change.clone(), pw.clone(), original.clone());
         a.run(
             "Updating archive…",
             move |job| {
-                job.limit = max;
                 let saved = engine::change(&path, &change, &pw, Some(original), job)?;
                 Ok((saved, pw, change.folder))
             },
@@ -638,7 +632,6 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
     card.add(&ui::supporting(
         "Replace moves the original to Trash after verification.",
     ));
-    let limit = forms::limit_entry(&card);
     let line = ui::row();
     let cancel = ui::button("Cancel", Action::Secondary);
     line.add(&cancel);
@@ -652,10 +645,6 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
         keep.clone().upcast()
     };
     let save = move |consent: Option<engine::Replacement>| {
-        let Some(max) = forms::decode_bytes(&limit) else {
-            a.message("Enter a positive decode limit in GB.");
-            return;
-        };
         let (p, pw, mut change) = (path.clone(), password.clone(), change.clone());
         if let Some(paths) = &additions {
             change.add = paths.borrow().clone();
@@ -666,7 +655,6 @@ fn save_changes(app: &App, opener: &gtk::Button, path: PathBuf, password: String
         a.run(
             "Saving changes…",
             move |job| {
-                job.limit = max;
                 let saved = engine::change(&p, &change, &pw, consent, job)?;
                 Ok((saved, pw, change.folder))
             },
@@ -801,52 +789,15 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     let items_menu = ui::context_menu();
     let background = ui::context_menu();
     let (a, p, key) = (app.clone(), path.clone(), pass.clone());
-    let test_opener = opener.clone();
     test.connect_clicked(move |_| {
         if let Some(p) = popover.upgrade() {
             p.popdown();
         }
         let (p, pw) = (p.clone(), key.to_string());
-        let run = {
-            let a = a.clone();
-            move |limit| {
-                let (p, pw) = (p.clone(), pw.clone());
-                a.run(
-                    "Testing archive…",
-                    move |j| {
-                        j.limit = limit;
-                        engine::test(&p, &pw, j)
-                    },
-                    |a, _| a.message("✓  Integrity test passed."),
-                );
-            }
-        };
-        if total <= engine::DEFAULT_LIMIT {
-            run(engine::DEFAULT_LIMIT);
-            return;
-        }
-        let card = ui::dialog::card(true);
-        card.add(&ui::label("Test large archive?", "kanso-heading"));
-        let max = total.div_ceil(1 << 30);
-        card.add(&ui::body(&format!(
-            "Allow up to {max} GiB of decoded data for this test."
-        )));
-        let buttons = ui::row();
-        let cancel = ui::button("Cancel", Action::Secondary);
-        let confirm = action("Test", Action::Primary, move || {
-            run(max.saturating_mul(1 << 30))
-        });
-        buttons.add(&cancel);
-        buttons.pack_end(&confirm, false, false, 0);
-        card.add(&buttons);
-        ui::dialog::present(
-            &test_opener,
-            "Test integrity",
-            &card,
-            &cancel,
-            &confirm,
-            false,
-            cancel.upcast_ref(),
+        a.run(
+            "Testing archive…",
+            move |j| engine::test(&p, &pw, j),
+            |a, _| a.message("✓  Integrity test passed."),
         );
     });
     let (owner, weak, p, key) = (
@@ -1048,6 +999,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             &a,
             p.clone(),
             table.selected(),
+            &table.items,
             key.to_string(),
             table.dir.borrow().clone(),
         )
@@ -1546,33 +1498,10 @@ mod tests {
             )));
         assert!(widgets::<gtk::Expander>(app.page.upcast_ref()).is_empty());
         assert!(app.info.text().is_empty());
-        let limit = widgets::<gtk::Entry>(app.page.upcast_ref())
-            .into_iter()
-            .find(|e| e.input_purpose() == gtk::InputPurpose::Number)
-            .unwrap();
-        assert!(gtk::prelude::WidgetExt::is_visible(&limit));
-        assert_eq!(limit.text(), "64");
-        assert_eq!(engine::DEFAULT_LIMIT, 64_000_000_000);
-        assert_eq!(forms::decode_bytes(&limit), Some(engine::DEFAULT_LIMIT));
-        limit.set_text("1.5");
-        assert_eq!(forms::decode_bytes(&limit), Some(1_500_000_000));
-        assert!(limit.tooltip_text().is_none());
-        let row = limit.parent().unwrap().downcast::<gtk::Box>().unwrap();
-        assert_eq!(row.children()[0], limit.upcast::<gtk::Widget>());
-        assert_eq!(
-            row.children()[1]
-                .clone()
-                .downcast::<gtk::Label>()
-                .unwrap()
-                .text(),
-            "Decode limit (GB)"
-        );
-        assert!(row.children()[1].tooltip_text().is_none());
-        assert!(row.children()[2].is::<gtk::Image>());
-        assert!(row.children()[2]
-            .tooltip_text()
-            .unwrap()
-            .contains("uncompressed"));
+        assert_eq!(widgets::<gtk::Entry>(app.page.upcast_ref()).len(), 1);
+        assert!(widgets::<gtk::Label>(app.page.upcast_ref())
+            .iter()
+            .all(|label| !label.text().contains("Decode limit")));
         press(&app, "Return");
         wait(&app);
         let tree = widgets::<gtk::TreeView>(app.page.upcast_ref())

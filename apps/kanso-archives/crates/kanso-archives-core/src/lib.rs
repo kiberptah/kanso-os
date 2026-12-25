@@ -26,7 +26,6 @@ pub const FORMATS: &[&str] = &[
     "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "gz", "xz", "zst", "bz2",
 ];
 const MAX_ENTRIES: usize = 200_000;
-pub const DEFAULT_LIMIT: u64 = 64_000_000_000;
 const MAX_NAMES: usize = 32 << 20;
 
 #[derive(Clone, Debug)]
@@ -88,7 +87,7 @@ pub struct Job {
 impl Default for Job {
     fn default() -> Self {
         Self {
-            limit: DEFAULT_LIMIT,
+            limit: u64::MAX,
             cancel: Default::default(),
             paused: Default::default(),
             resolve: None,
@@ -512,6 +511,31 @@ impl std::fmt::Display for InsufficientSpace {
 }
 impl std::error::Error for InsufficientSpace {}
 
+/// Lower bound from declared output sizes. Unknown sizes contribute zero.
+/// A selected folder includes its descendants, even for implicit directories.
+pub fn predicted_size(items: &[Item], selected: &[PathBuf]) -> u64 {
+    let selected: HashSet<&Path> = selected.iter().map(PathBuf::as_path).collect();
+    items
+        .iter()
+        .filter(|item| !item.dir && !item.blocked)
+        .filter(|item| selected.is_empty() || item.path.ancestors().any(|p| selected.contains(p)))
+        .filter_map(|item| item.size)
+        .fold(0, u64::saturating_add)
+}
+
+pub fn check_space(root: &Path, needed: u64) -> Result<()> {
+    let stats = rustix::fs::statvfs(root)?;
+    let free = stats.f_bavail.saturating_mul(stats.f_frsize);
+    ensure!(
+        needed <= free,
+        InsufficientSpace {
+            needed,
+            available: free
+        }
+    );
+    Ok(())
+}
+
 fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) -> Result<()> {
     let first = first_volume(path);
     let path = first.as_path();
@@ -542,15 +566,7 @@ fn unpack(path: &Path, root: Option<&Path>, options: &Options, job: &mut Job) ->
             .filter(|i| all || wanted.contains(&i.path))
             .filter_map(|i| i.size)
             .sum();
-        let stats = rustix::fs::statvfs(root)?;
-        let free = stats.f_bavail.saturating_mul(stats.f_frsize);
-        ensure!(
-            needed <= free,
-            InsufficientSpace {
-                needed,
-                available: free
-            }
-        );
+        check_space(root, needed)?;
     }
     if let Some(mut archive) = rar {
         for (index, item) in items.iter().enumerate() {

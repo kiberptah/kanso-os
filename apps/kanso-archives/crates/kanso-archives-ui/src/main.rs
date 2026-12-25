@@ -26,7 +26,7 @@ const HELP: &str = "Kanso Archives
   kanso-archives --extract FOLDER ARCHIVE...
   kanso-archives --dry-run INPUT...
 Prefix operations with --password-stdin to read a password privately or
---limit-gib N to change the 64 GB decode limit. Edits keep both files
+--limit-gib N to set an optional decode limit. Edits keep both files
 unless --replace-original explicitly sends the old archive to Trash.";
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();

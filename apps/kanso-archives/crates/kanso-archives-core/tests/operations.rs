@@ -11,6 +11,28 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, input, dest)
 }
 #[test]
+fn space_prediction_counts_only_selected_outputs_once() {
+    let (tmp, input, _) = fixture();
+    fs::write(input.join("empty/nested"), b"abc").unwrap();
+    let path = create(
+        &[input],
+        &tmp.path().join("bundle.zip"),
+        &Options::default(),
+        &mut Job::default(),
+    )
+    .unwrap();
+    let mut items = contents(&path, "", &Job::default()).unwrap();
+    assert_eq!(predicted_size(&items, &[]), 19);
+    let nested = PathBuf::from("sample/empty/nested");
+    assert_eq!(
+        predicted_size(&items, &["sample/empty".into(), nested.clone()]),
+        3
+    );
+    items.iter_mut().find(|i| i.path == nested).unwrap().size = None;
+    assert_eq!(predicted_size(&items, &[]), 16);
+}
+
+#[test]
 fn all_formats_round_trip() {
     for format in FORMATS {
         let (t, input, dest) = fixture();
