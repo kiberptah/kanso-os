@@ -288,6 +288,51 @@ fn seven(
 pub fn contents(path: &Path, pw: &str, job: &Job) -> Result<Vec<Item>> {
     Ok(inspect(path, pw, job)?.0)
 }
+/// None means that headers or file data require a password.
+pub fn probe(path: &Path, job: &Job) -> Result<Option<(Vec<Item>, u64)>> {
+    match inspect(path, "", job) {
+        Ok((items, _)) if items.iter().any(|i| i.encrypted) => Ok(None),
+        Ok(listing) => Ok(Some(listing)),
+        Err(err)
+            if matches!(
+                err.downcast_ref::<sevenz_rust2::Error>(),
+                Some(sevenz_rust2::Error::PasswordRequired)
+            ) || matches!(
+                err.downcast_ref::<unrar_rs::RarError>(),
+                Some(unrar_rs::RarError::EncryptedArchive | unrar_rs::RarError::InvalidPassword)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Visible filenames alone do not prove that encrypted data can be read.
+/// Verify one small member through the normal bounded decoder, without output.
+pub fn unlock(path: &Path, pw: &str, job: &mut Job) -> Result<(Vec<Item>, u64)> {
+    ensure!(!pw.is_empty(), "Enter the archive password.");
+    let listing = inspect(path, pw, job)?;
+    if let Some(item) = listing
+        .0
+        .iter()
+        .filter(|i| i.encrypted && !i.dir)
+        .min_by_key(|i| (i.size == Some(0), i.size.unwrap_or(u64::MAX)))
+    {
+        unpack(
+            path,
+            None,
+            &Options {
+                password: pw.into(),
+                selected: vec![item.path.clone()],
+                ..Default::default()
+            },
+            job,
+        )?;
+    }
+    Ok(listing)
+}
+
 pub fn inspect(path: &Path, pw: &str, job: &Job) -> Result<(Vec<Item>, u64)> {
     let first = first_volume(path);
     let path = first.as_path();

@@ -415,9 +415,8 @@ pub fn launch(mode: &str, mut paths: Vec<PathBuf>) -> Result<()> {
             &app,
             paths.remove(0),
             paths,
-            vec![],
-            String::new(),
             mode == "--extract-here",
+            false,
         ),
         _ => browser::open(&app, paths.pop(), String::new()),
     }

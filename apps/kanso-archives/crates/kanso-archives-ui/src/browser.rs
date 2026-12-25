@@ -37,6 +37,18 @@ pub(super) fn open_at(app: &App, path: Option<PathBuf>, pw: String, folder: Path
 fn open_saved(app: &App, path: PathBuf, pw: String, folder: PathBuf) {
     inspect(app, Some(path), pw, folder, true);
 }
+pub(super) fn show_if_slow(app: &App, widget: &impl IsA<gtk::Widget>) {
+    let weak = Rc::downgrade(app);
+    let pending = widget.as_ref().downgrade();
+    glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        if let (Some(a), Some(widget)) = (weak.upgrade(), pending.upgrade()) {
+            if widget.parent().is_some() && a.busy.get() {
+                a.show();
+            }
+        }
+    });
+}
+
 fn inspect(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf, saved: bool) {
     let title = path
         .as_ref()
@@ -53,44 +65,30 @@ fn inspect(app: &App, path: Option<PathBuf>, pw: String, folder: PathBuf, saved:
     row.add(&action("Open…", Action::Secondary, move || choose(&a)));
     if let Some(path) = path {
         let path = engine::first_volume(&path);
-        let pass = forms::password(&pw);
-        pass.set_hexpand(true);
-        pass.set_activates_default(true);
-        row.add(&pass);
-        let a = app.clone();
-        let target = path.clone();
-        let retry = action("Unlock", Action::Primary, move || {
-            open(&a, Some(target.clone()), pass.text().into())
-        });
-        row.add(&retry);
         app.page.add(&row);
-        retry.set_can_default(true);
-        app.win.set_default(Some(&retry));
-        app.info
-            .set_text("Enter a password if the archive is encrypted.");
-        if app.win.is_visible() {
-            app.show();
-        }
-        // Fast reads map only the completed browser. Keep slow jobs cancellable.
-        let weak = Rc::downgrade(app);
-        let pending = row.downgrade();
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
-            if let (Some(a), Some(row)) = (weak.upgrade(), pending.upgrade()) {
-                if row.parent().is_some() && a.busy.get() {
-                    a.show();
-                }
-            }
-        });
+        show_if_slow(app, &row);
         app.run(
             "Reading archive…",
-            move |j| {
-                let (items, packed) = engine::inspect(&path, &pw, j)?;
-                Ok((path, pw, items, packed))
+            move |job| {
+                let listing = if pw.is_empty() {
+                    engine::probe(&path, job)?
+                } else {
+                    Some(engine::inspect(&path, &pw, job)?)
+                };
+                Ok((path, pw, listing))
             },
-            move |a, (path, pw, items, packed)| {
-                browse(a, path, pw, items, packed, folder);
-                if saved {
-                    a.message("✓  Changes saved.");
+            move |a, (path, pw, listing)| {
+                let target = path.clone();
+                let ready = move |a: &App, pw, items, packed| {
+                    browse(a, target, pw, items, packed, folder);
+                    if saved {
+                        a.message("✓  Changes saved.");
+                    }
+                };
+                if let Some((items, packed)) = listing {
+                    ready(a, pw, items, packed);
+                } else {
+                    forms::prompt_password(a, path, ready);
                 }
             },
         );
@@ -764,7 +762,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     if !folder.as_os_str().is_empty() {
         t.navigate(folder)
     }
-    let pass = forms::password(&pw);
+    let pass = Rc::<str>::from(pw);
     let info = ui::icon_button("dialog-information-symbolic", "Archive information");
     toolbar.add(&info);
     let stats = short(&summary);
@@ -808,7 +806,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         if let Some(p) = popover.upgrade() {
             p.popdown();
         }
-        let (p, pw) = (p.clone(), key.text().to_string());
+        let (p, pw) = (p.clone(), key.to_string());
         let run = {
             let a = a.clone();
             move |limit| {
@@ -859,7 +857,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     );
     let copy = move || {
         if let (Some(a), Some(t)) = (owner.upgrade(), weak.upgrade()) {
-            crate::transfer::copy(&a, p.clone(), t.selected(), key.text().into())
+            crate::transfer::copy(&a, p.clone(), t.selected(), key.to_string())
         }
     };
     ui::append_command(&items_menu, "Copy", copy.clone());
@@ -941,7 +939,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             a.message("This archive is read-only.");
             return;
         }
-        let (folder, p, pw) = (t.dir.borrow().clone(), p.clone(), key.text().to_string());
+        let (folder, p, pw) = (t.dir.borrow().clone(), p.clone(), key.to_string());
         gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).request_uris(move |_, uris| {
             if paste_opener.toplevel().is_none() || a.busy.get() {
                 return;
@@ -999,7 +997,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
                             Some(source.file_name().unwrap().to_string_lossy().into_owned());
                         change.rename = Some(source.clone());
                     }
-                    save_changes(&a, &nav, p.clone(), key.text().into(), change)
+                    save_changes(&a, &nav, p.clone(), key.to_string(), change)
                 },
             )
         }
@@ -1016,7 +1014,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
                 &a,
                 &button,
                 p.clone(),
-                key.text().into(),
+                key.to_string(),
                 Change {
                     folder: table.dir.borrow().clone(),
                     ..Default::default()
@@ -1035,7 +1033,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
                 &a,
                 &opener,
                 p.clone(),
-                key.text().into(),
+                key.to_string(),
                 Change {
                     folder: table.dir.borrow().clone(),
                     omit,
@@ -1050,7 +1048,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
             &a,
             p.clone(),
             table.selected(),
-            key.text().into(),
+            key.to_string(),
             table.dir.borrow().clone(),
         )
     });
@@ -1193,9 +1191,6 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         }
         glib::Propagation::Proceed
     });
-    if encrypted > 0 {
-        nav.add(&pass);
-    }
     app.page.add(&nav);
     let scroller = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroller.set_min_content_height(190);
@@ -1218,7 +1213,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         if t.model.value(&i, 6).get::<bool>().unwrap() {
             if let Some(a) = owner.upgrade() {
                 let member = t.model.value(&i, 5).get::<String>().unwrap().into();
-                crate::transfer::open(&a, archive.clone(), member, key.text().into());
+                crate::transfer::open(&a, archive.clone(), member, key.to_string());
             }
         } else {
             t.navigate(t.model.value(&i, 5).get::<String>().unwrap().into())
@@ -1268,7 +1263,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
                     &a,
                     &drop_opener,
                     path.clone(),
-                    pass.text().into(),
+                    pass.to_string(),
                     Change {
                         folder: t.dir.borrow().clone(),
                         add: files,
@@ -1285,7 +1280,7 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     t.view.grab_focus();
 }
 
-fn drag_out(app: &App, table: &Rc<Table>, path: PathBuf, password: gtk::Entry) {
+fn drag_out(app: &App, table: &Rc<Table>, path: PathBuf, password: Rc<str>) {
     table.view.drag_source_set(
         gdk::ModifierType::BUTTON1_MASK,
         &[gtk::TargetEntry::new(
@@ -1306,7 +1301,7 @@ fn drag_out(app: &App, table: &Rc<Table>, path: PathBuf, password: gtk::Entry) {
             return;
         }
         let path = path.clone();
-        let pw = password.text().to_string();
+        let pw = password.to_string();
         let before = app.exports.borrow().len();
         app.run(
             "Preparing files…",
@@ -1380,6 +1375,45 @@ mod tests {
         let source = home.join("Photos");
         fs::create_dir(&source).unwrap();
         fs::write(source.join("東京.txt"), "contents").unwrap();
+        let locked = engine::create(
+            std::slice::from_ref(&source),
+            &home.join("private.zip"),
+            &engine::Options {
+                password: "secret".into(),
+                ..Default::default()
+            },
+            &mut engine::Job::default(),
+        )
+        .unwrap();
+        let dest = home.join("unlocked");
+        fs::create_dir(&dest).unwrap();
+        for browse in [true, false] {
+            if browse {
+                open(&app, Some(locked.clone()), String::new());
+            } else {
+                forms::extract(&app, dest.clone(), vec![locked.clone()], false, false);
+            }
+            wait(&app);
+            assert_eq!(app.win.title().as_deref(), Some("Unlock Archive"));
+            let field = widgets::<gtk::Entry>(app.page.upcast_ref()).pop().unwrap();
+            assert!(!gtk::prelude::EntryExt::is_visible(&field));
+            field.set_text("wrong");
+            press(&app, "Unlock");
+            assert_eq!(app.win.title().as_deref(), Some("Unlock Archive"));
+            assert!(fs::read_dir(&dest).unwrap().next().is_none());
+            field.set_text("secret");
+            press(&app, "Unlock");
+            if browse {
+                assert_eq!(app.win.title().as_deref(), Some("private.zip"));
+                press(&app, "Extract All…");
+            }
+            assert_eq!(app.win.title().as_deref(), Some("Extract Archives"));
+            assert!(widgets::<gtk::CheckButton>(app.page.upcast_ref())
+                .iter()
+                .any(|b| b.label().as_deref() == Some("Ensure new folder") && b.is_active()));
+        }
+        press(&app, "Extract");
+        assert_eq!(fs::read(dest.join("Photos/東京.txt")).unwrap(), b"contents");
         forms::create(&app, home.clone(), vec![source.clone()]);
         wait(&app);
         for _ in 0..12 {

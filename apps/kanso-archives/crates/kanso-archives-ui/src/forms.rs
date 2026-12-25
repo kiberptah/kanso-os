@@ -27,7 +27,7 @@ fn destination(app: &App, folder: &Path) -> gtk::Entry {
     app.page.add(&line);
     field
 }
-pub fn password(value: &str) -> gtk::Entry {
+fn password(value: &str) -> gtk::Entry {
     let field = ui::entry();
     field.set_visibility(false);
     let side = gtk::EntryIconPosition::Secondary;
@@ -333,23 +333,115 @@ pub fn create(app: &App, folder: PathBuf, paths: Vec<PathBuf>) {
         },
     );
 }
-pub fn extract(
+pub fn prompt_password(
+    app: &App,
+    path: PathBuf,
+    ready: impl FnOnce(&App, String, Vec<engine::Item>, u64) + 'static,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    app.reset("Unlock Archive", false);
+    app.page.add(&short(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+    ));
+    let field = password("");
+    field.set_placeholder_text(Some("Archive password"));
+    field.set_tooltip_text(Some("Enter the password used to encrypt this archive."));
+    field.set_activates_default(true);
+    app.page.add(&field);
+    let go = ui::button("Unlock", Action::Primary);
+    buttons(app, &go);
+    let ready = Rc::new(RefCell::new(Some(ready)));
+    let a = app.clone();
+    let pass = field.clone();
+    go.connect_clicked(move |_| {
+        let pw = pass.text().to_string();
+        if pw.is_empty() {
+            a.message("Enter the archive password.");
+            return;
+        }
+        let path = path.clone();
+        let ready = ready.clone();
+        pass.select_region(0, -1);
+        a.run(
+            "Checking password…",
+            move |job| {
+                use anyhow::Context;
+                // Keep member names off the unlock screen.
+                job.progress = Box::new(|_, _, _| {});
+                let (items, packed) = engine::unlock(&path, &pw, job).context(
+                    "Could not unlock the archive. Check the password or archive integrity.",
+                )?;
+                Ok((pw, items, packed))
+            },
+            move |app, (pw, items, packed)| {
+                if let Some(done) = ready.borrow_mut().take() {
+                    done(app, pw, items, packed);
+                }
+            },
+        );
+    });
+    app.show();
+    field.grab_focus();
+}
+
+pub fn extract(app: &App, folder: PathBuf, paths: Vec<PathBuf>, immediate: bool, named: bool) {
+    prepare(
+        app,
+        folder,
+        engine::unique_archives(&paths),
+        vec![],
+        immediate,
+        named,
+    )
+}
+
+fn prepare(
     app: &App,
     folder: PathBuf,
     paths: Vec<PathBuf>,
-    selection: Vec<PathBuf>,
-    password_value: String,
+    mut passwords: Vec<String>,
     immediate: bool,
+    named: bool,
 ) {
-    extraction_form(
-        app,
-        folder,
-        paths,
-        selection,
-        password_value,
-        immediate,
-        ExtractionSource::Standalone,
-    )
+    if paths.len() == passwords.len() {
+        let source = if named {
+            ExtractionSource::Quick
+        } else {
+            ExtractionSource::Standalone
+        };
+        extraction_form(app, folder, paths, vec![], passwords, immediate, source);
+        return;
+    }
+    app.reset("Reading Archives", false);
+    let heading = short("Checking archives…");
+    app.page.add(&heading);
+    if app.win.is_visible() {
+        app.show();
+    } else {
+        browser::show_if_slow(app, &heading);
+    }
+    app.run(
+        "Reading archive…",
+        move |job| {
+            for path in &paths[passwords.len()..] {
+                if engine::probe(path, job)?.is_none() {
+                    break;
+                }
+                passwords.push(String::new());
+            }
+            Ok((paths, passwords))
+        },
+        move |a, (paths, mut passwords)| {
+            if let Some(path) = paths.get(passwords.len()) {
+                prompt_password(a, path.clone(), move |a, pw, _, _| {
+                    passwords.push(pw);
+                    prepare(a, folder, paths, passwords, immediate, named);
+                });
+            } else {
+                prepare(a, folder, paths, passwords, immediate, named);
+            }
+        },
+    );
 }
 #[derive(Debug)]
 struct ExtractionFailure {
@@ -459,12 +551,12 @@ fn extraction_form(
     folder: PathBuf,
     paths: Vec<PathBuf>,
     selection: Vec<PathBuf>,
-    password_value: String,
+    passwords: Vec<String>,
     immediate: bool,
     source: ExtractionSource,
 ) {
     let named_folder = matches!(source, ExtractionSource::Quick);
-    let paths = engine::unique_archives(&paths);
+
     app.reset(
         "Extract Archives",
         matches!(source, ExtractionSource::Browser(_)),
@@ -484,15 +576,17 @@ fn extraction_form(
     };
     app.page.add(&short(&summary));
     let dir = destination(app, &folder);
-    let separate = ui::checkbox(if paths.len() == 1 {
-        "Extract into a new folder"
+    let separate = ui::checkbox(if named_folder {
+        "Use the archive name for the output folder"
+    } else if paths.len() == 1 {
+        "Ensure new folder"
     } else {
         "Extract each archive into a separate folder"
     });
     separate.set_tooltip_text(Some(if named_folder {
         "Use the archive name for the output folder."
     } else {
-        "If the contents already form a single folder, use it without adding another folder."
+        "Create a folder only when the archive does not already contain a single top-level folder."
     }));
     separate.set_active(true);
     let show = ui::checkbox("Open destination when finished");
@@ -500,9 +594,7 @@ fn extraction_form(
         app.page.add(c);
     }
     let limit = limit_entry(&app.page);
-    let pw = password(&password_value);
-    pw.set_activates_default(true);
-    app.page.add(&pw);
+
     app.info
         .set_text("Save as New keeps both items when names conflict.");
     let go = ui::button("Extract", Action::Primary);
@@ -515,6 +607,7 @@ fn extraction_form(
     let actions = if let ExtractionSource::Browser(folder) = source {
         let a = app.clone();
         let path = paths[0].clone();
+        let password_value = passwords[0].clone();
         let back = action("Return", Action::Secondary, move || {
             browser::open_at(
                 &a,
@@ -535,8 +628,7 @@ fn extraction_form(
             a.message("Choose an absolute destination folder.");
             return;
         }
-        let opts = Options {
-            password: pw.text().into(),
+        let mut opts = Options {
             named_folder,
             separate: separate.is_active(),
             selected: selection.clone(),
@@ -548,6 +640,7 @@ fn extraction_form(
         };
         let open = show.is_active();
         let archives = paths.clone();
+        let passwords = passwords.clone();
         let actions = actions.clone();
         let fields = fields.clone();
         a.run(
@@ -558,7 +651,8 @@ fn extraction_form(
                     job.resolve = None;
                 }
                 let mut written = vec![];
-                for path in archives {
+                for (path, password) in archives.into_iter().zip(passwords) {
+                    opts.password = password;
                     use anyhow::Context;
                     written.extend(engine::extract(&path, &dest, &opts, job).with_context(
                         || ExtractionFailure {
@@ -611,8 +705,11 @@ fn extraction_form(
     });
     if immediate {
         go.emit_clicked();
-        // Keep quick desktop extractions silent. Window::run shows failures
-        // immediately, including the password and decode-limit retry form.
+        if app.win.is_visible() {
+            app.show();
+            return;
+        }
+        // Keep fast unattended extractions silent.
         let app = app.clone();
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
             if app.busy.get() {
@@ -636,7 +733,7 @@ pub fn extract_from_browser(
         dir,
         vec![path],
         selected,
-        pw,
+        vec![pw],
         false,
         ExtractionSource::Browser(folder),
     );
@@ -644,15 +741,7 @@ pub fn extract_from_browser(
 
 pub fn quick(app: &App, mode: &str, folder: PathBuf, paths: Vec<PathBuf>) {
     match mode {
-        "--quick-extract" => extraction_form(
-            app,
-            folder,
-            paths,
-            vec![],
-            String::new(),
-            true,
-            ExtractionSource::Quick,
-        ),
+        "--quick-extract" => extract(app, folder, paths, true, true),
         "--quick-zip" => {
             let name = if paths.len() == 1 {
                 paths[0]

@@ -17,8 +17,10 @@ and selection through the installed kanso-archives.tap adapter.
   Confirm passwords on creation and use the eye icon to reveal or hide them.
   Compression, split size and decode limits live under Advanced options
   on the relevant forms. Place the decode field immediately before its
-  label and explain the uncompressed data limit on hover. Identify the
-  password field for encrypted archives when reading.
+  label and explain the uncompressed data limit on hover. Prompt before browsing or extracting an
+  encrypted archive. Check the password against encrypted headers or a
+  small encrypted member without writing files. Allow retry and reuse the
+  verified password for extraction. Check a batch before writing any output.
 - Keep parts together. Open .7z.001, .zip.001, a conventional split ZIP
   (.z01 plus .zip), or a RAR set (.part01.rar or .rar plus .r00).
   Opening a later part in the app resolves the first. Batch extraction
@@ -96,7 +98,7 @@ On insufficient space, show a modal with the archive name, required and
 available space and the shortfall in human-readable units. OK or Escape
 returns to the extraction form, which owns the destination selector. If the
 disk fills during writing, report the failure without guessing sizes.
-Use “Extract into a new folder” for one archive and “Extract each archive
+Use “Ensure new folder” for one archive and “Extract each archive
 into a separate folder” for a batch.
 A failed or cancelled decode publishes nothing. With an enclosing folder
 disabled, separate top-level items publish individually. Report partial

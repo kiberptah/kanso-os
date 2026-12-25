@@ -51,8 +51,11 @@ fn password_required_and_wrong_password_leaves_no_files() {
             job,
         )
         .unwrap();
+        assert!(probe(&path, job).unwrap().is_none(), "{format}");
+        unlock(&path, &opts.password, job).unwrap();
         test(&path, &opts.password, job).unwrap();
         for pw in ["", "wrong"] {
+            assert!(unlock(&path, pw, job).is_err(), "{format}");
             opts.password = pw.into();
             assert!(extract(&path, &dest, &opts, job).is_err(), "{format}");
             assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
