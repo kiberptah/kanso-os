@@ -27,6 +27,8 @@ and selection through the installed kanso-archives.tap adapter.
   until the archive window closes.
   Backspace goes up, Ctrl+F focuses search from the list and Escape
   cancels a job or closes the window. Use the arrows for folder history.
+  Use Thunar-style breadcrumbs with the archive filename at the root,
+  the current folder highlighted and scroll arrows for long paths.
   Sort by name, size, packed size or modification time. Large searches
   run on workers, discard stale results and page through 512 results at
   a time. Selections are local to the visible page. Window and column sizes

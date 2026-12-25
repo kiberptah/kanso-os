@@ -233,3 +233,7 @@ allow = [
     "style.css override .media-panel .media-split > button:first-child",
     "style.css override .media-panel .media-split > button:last-child",
 ]
+
+[kanso-archives]
+reason = "Scope Thunar’s existing breadcrumb theme to the archive path scroller so both file browsers share the same track and current-folder styling."
+allow = ["browser.rs control thunar"]

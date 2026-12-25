@@ -109,6 +109,7 @@ struct Table {
     model: gtk::ListStore,
     view: gtk::TreeView,
     crumbs: gtk::Box,
+    archive_name: String,
     dir: RefCell<PathBuf>,
     search: gtk::Entry,
 }
@@ -140,42 +141,53 @@ impl Table {
     }
     fn go(self: &Rc<Self>, path: PathBuf) {
         self.dir.replace(path);
+        self.update_path();
         if self.search.text().is_empty() {
             self.refresh()
         } else {
             self.search.set_text("");
         }
     }
-    fn refresh(self: &Rc<Self>) {
-        self.model.clear();
+    fn update_path(self: &Rc<Self>) {
+        let dir = self.dir.borrow();
         for child in self.crumbs.children() {
             self.crumbs.remove(&child)
         }
-        let dir = self.dir.borrow();
-        let mut base = PathBuf::new();
-        let crumb = |label: &str, target: PathBuf| {
-            let t = Rc::downgrade(self);
-            let button = action(label, Action::Quiet, move || {
-                if let Some(t) = t.upgrade() {
+        for target in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let name = target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&self.archive_name);
+            let button = ui::button(name, Action::Quiet);
+            // Let Thunar's location-button rules own the surface and spacing.
+            let style = button.style_context();
+            style.remove_class("ku-button");
+            style.remove_class("ku-quiet");
+            style.add_class("location-button");
+            let label = button.child().unwrap().downcast::<gtk::Label>().unwrap();
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            label.set_width_chars(name.chars().count().min(26) as i32);
+            label.set_max_width_chars(26);
+            label.set_margin_start(6);
+            label.set_margin_end(6);
+            button.set_tooltip_text(Some(name));
+            if target == dir.as_path() {
+                button.set_state_flags(gtk::StateFlags::CHECKED, false);
+            }
+            let weak = Rc::downgrade(self);
+            let target = target.to_owned();
+            button.connect_clicked(move |_| {
+                if let Some(t) = weak.upgrade() {
                     t.navigate(target.clone())
                 }
             });
-            button.set_tooltip_text(Some(label));
             self.crumbs.add(&button);
-        };
-        crumb("Archive", base.clone());
-        for component in dir.components() {
-            base.push(component);
-            if base.components().count() + 2 > dir.components().count() {
-                let name = component.as_os_str().to_string_lossy();
-                let mut text = name.chars().take(16).collect::<String>();
-                if text != name {
-                    text.push('…')
-                }
-                crumb(&text, base.clone());
-            }
         }
         self.crumbs.show_all();
+    }
+    fn refresh(self: &Rc<Self>) {
+        self.model.clear();
+        let dir = self.dir.borrow();
         let query = self.search.text().to_lowercase();
         let dir = dir.clone();
         let generation = self.generation.get() + 1;
@@ -294,7 +306,7 @@ impl Table {
         }
     }
 }
-fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
+fn table(items: Vec<Item>, search: gtk::Entry, archive_name: String) -> Rc<Table> {
     let model = gtk::ListStore::new(&[
         glib::Type::STRING,
         glib::Type::STRING,
@@ -342,10 +354,12 @@ fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
         offset: Cell::new(0),
         model,
         view,
-        crumbs: ui::row(),
+        archive_name,
+        crumbs: ui::styled(ui::row(), "path-bar linked"),
         dir: RefCell::default(),
         search,
     });
+    table.crumbs.set_spacing(0);
     for (i, column) in table.view.columns().iter().enumerate() {
         column.set_sort_indicator(i == 0);
         let weak = Rc::downgrade(&table);
@@ -372,6 +386,7 @@ fn table(items: Vec<Item>, search: gtk::Entry) -> Rc<Table> {
             t.refresh()
         }
     });
+    table.update_path();
     table.refresh();
     table
 }
@@ -500,7 +515,11 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
     search.set_placeholder_text(Some("Search archive"));
     search.set_hexpand(true);
     toolbar.add(&search);
-    let t = table(items, search);
+    let t = table(
+        items,
+        search,
+        path.file_name().unwrap().to_string_lossy().into_owned(),
+    );
     if !folder.as_os_str().is_empty() {
         t.navigate(folder)
     }
@@ -798,7 +817,37 @@ fn browse(app: &App, path: PathBuf, pw: String, items: Vec<Item>, packed: u64, f
         });
         nav.add(&button)
     }
-    nav.pack_start(&t.crumbs, true, true, 0);
+    let track = ui::styled(
+        gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE),
+        "thunar",
+    );
+    track.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+    track.set_hexpand(true);
+    track.set_valign(gtk::Align::Center);
+    track.add(&t.crumbs);
+    let scroll = track.hadjustment();
+    scroll.connect_changed(|a| a.set_value((a.upper() - a.page_size()).max(0.)));
+    for (icon, title, step) in [
+        ("pan-start-symbolic", "Earlier folders", -1.),
+        ("pan-end-symbolic", "Later folders", 1.),
+    ] {
+        let arrow = ui::icon_button(icon, title);
+        arrow.set_no_show_all(true);
+        let adjust = scroll.clone();
+        arrow.connect_clicked(move |_| {
+            adjust.set_value(adjust.value() + step * adjust.page_size() * 0.8)
+        });
+        let weak = arrow.downgrade();
+        scroll.connect_changed(move |a| {
+            if let Some(b) = weak.upgrade() {
+                b.set_visible(a.upper() > a.page_size())
+            }
+        });
+        if step > 0. {
+            nav.add(&track);
+        }
+        nav.add(&arrow);
+    }
     if encrypted > 0 {
         nav.add(&pass);
     }
@@ -1065,6 +1114,20 @@ mod tests {
             &gtk::TreePath::from_indicesv(&[0]),
             &tree.column(0).unwrap(),
         );
+        let crumbs = widgets::<gtk::Button>(app.page.upcast_ref())
+            .into_iter()
+            .filter(|b| b.style_context().has_class("location-button"))
+            .collect::<Vec<_>>();
+        assert_eq!(crumbs.len(), 2);
+        assert_eq!(crumbs[0].label().as_deref(), Some("Photos.zip"));
+        assert_eq!(crumbs[1].label().as_deref(), Some("Photos"));
+        assert!(crumbs[1].state_flags().contains(gtk::StateFlags::CHECKED));
+        crumbs[0].emit_clicked();
+        assert_eq!(tree.model().unwrap().iter_n_children(None), 2);
+        tree.row_activated(
+            &gtk::TreePath::from_indicesv(&[0]),
+            &tree.column(0).unwrap(),
+        );
         let search = widgets::<gtk::Entry>(app.page.upcast_ref())
             .into_iter()
             .find(|e| e.placeholder_text().as_deref() == Some("Search archive"))
@@ -1183,7 +1246,7 @@ mod tests {
                 entry
             })
             .collect();
-        let t = table(rows, ui::entry());
+        let t = table(rows, ui::entry(), "large.zip".into());
         let wait_rows = |expected| {
             let start = Instant::now();
             while t.model.iter_n_children(None) != expected {
