@@ -2,7 +2,7 @@ diff --git a/metadata/pixdecor.xml b/metadata/pixdecor.xml
 index 1b85df6..62240ec 100644
 --- a/metadata/pixdecor.xml
 +++ b/metadata/pixdecor.xml
-@@ -228,6 +228,13 @@
+@@ -228,6 +228,20 @@
  				<_long>Color of the drop shadows for unfocused windows.</_long>
  				<default>0.0 0.0 0.0 0.25</default>
  			</option>
@@ -13,6 +13,13 @@ index 1b85df6..62240ec 100644
 +				<min>0.0</min>
 +				<max>1.0</max>
 +			</option>
++			<option name="shadow_offset_y" type="int">
++				<_short>Shadow Vertical Offset</_short>
++				<_long>Vertical shadow offset as a percentage of the radius. Positive values move down.</_long>
++				<default>72</default>
++				<min>-100</min>
++				<max>100</max>
++			</option>
  			<option name="outline_width" type="double">
  				<_short>Window Outline Width</_short>
  				<_long>Width in logical pixels of the crisp rounded border drawn around floating and maximized windows (0 disables).</_long>
@@ -20,19 +27,21 @@ diff --git a/src/decoration.cpp b/src/decoration.cpp
 index 847778f..03d14de 100644
 --- a/src/decoration.cpp
 +++ b/src/decoration.cpp
-@@ -69,6 +69,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+@@ -69,6 +69,8 @@ class wayfire_pixdecor : public wf::plugin_interface_t
      wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
      wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
      wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
 +    wf::option_wrapper_t<double> shadow_vertical_bias{"pixdecor/shadow_vertical_bias"};
++    wf::option_wrapper_t<int> shadow_offset_y{"pixdecor/shadow_offset_y"};
      wf::option_wrapper_t<double> outline_width{"pixdecor/outline_width"};
      wf::option_wrapper_t<wf::color_t> outline_color{"pixdecor/outline_color"};
      wf::option_wrapper_t<wf::color_t> inactive_outline_color{"pixdecor/inactive_outline_color"};
-@@ -500,6 +501,7 @@ class wayfire_pixdecor : public wf::plugin_interface_t
+@@ -500,6 +502,8 @@ class wayfire_pixdecor : public wf::plugin_interface_t
          };
          shadow_color.set_callback(damage_rounded_views);
          inactive_shadow_color.set_callback(damage_rounded_views);
 +        shadow_vertical_bias.set_callback(damage_rounded_views);
++        shadow_offset_y.set_callback(damage_rounded_views);
          rounded_corner_radius.set_callback([=]
          {
              invalidate_button_icon_cache();
@@ -40,17 +49,18 @@ diff --git a/src/rounded-corners.hpp b/src/rounded-corners.hpp
 index 4bc5be1..b148d65 100644
 --- a/src/rounded-corners.hpp
 +++ b/src/rounded-corners.hpp
-@@ -58,6 +58,9 @@ uniform float top_bevel_width;
+@@ -58,6 +58,10 @@ uniform float top_bevel_width;
  uniform vec4 top_bevel_color;
  uniform float shadow_radius;
  uniform vec4 shadow_color;
 +uniform float shadow_vertical_bias;
++uniform float shadow_offset_y;
 +uniform float shadow_ambient_sigma;
 +uniform vec4 shadow_bounds;
  
  float sd_rounded_box(vec2 p, vec2 half_size, float r)
  {
-@@ -65,6 +68,15 @@ float sd_rounded_box(vec2 p, vec2 half_size, float r)
+@@ -65,6 +69,15 @@ float sd_rounded_box(vec2 p, vec2 half_size, float r)
      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
  }
  
@@ -66,7 +76,7 @@ index 4bc5be1..b148d65 100644
  void main()
  {
      vec4 src = get_pixel(uvpos);
-@@ -114,13 +126,46 @@ void main()
+@@ -114,13 +127,46 @@ void main()
      vec4 out_col = win;
  
      // Render continuous drop shadow strictly outside the rounded window perimeter
@@ -102,7 +112,7 @@ index 4bc5be1..b148d65 100644
 +            float amb_sigma = max(shadow_ambient_sigma, 0.5);
 +            float amb_a = shadow_color.a * 0.26 * erfc_approx(d / (1.41421356 * amb_sigma));
 +
-+            float oy = shadow_radius * 0.72;
++            float oy = shadow_radius * shadow_offset_y;
 +            float shrink = shadow_radius * 0.16;
 +            vec2 key_half = max(inner_rect.zw - vec2(shrink), vec2(1.0));
 +            float key_r = clamp(r - shrink * 0.5, 0.0, min(key_half.x, key_half.y));
@@ -117,31 +127,33 @@ index 4bc5be1..b148d65 100644
          vec4 s_premul = vec4(shadow_color.rgb * sa, sa);
          out_col = win + s_premul;
      }
-@@ -175,6 +220,7 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+@@ -175,6 +221,8 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
      wf::option_wrapper_t<int> shadow_radius{"pixdecor/shadow_radius"};
      wf::option_wrapper_t<wf::color_t> shadow_color{"pixdecor/shadow_color"};
      wf::option_wrapper_t<wf::color_t> inactive_shadow_color{"pixdecor/inactive_shadow_color"};
 +    wf::option_wrapper_t<double> shadow_vertical_bias{"pixdecor/shadow_vertical_bias"};
++    wf::option_wrapper_t<int> shadow_offset_y{"pixdecor/shadow_offset_y"};
      wf::option_wrapper_t<bool> maximized_borders{"pixdecor/maximized_borders"};
      wf::option_wrapper_t<bool> maximized_shadows{"pixdecor/maximized_shadows"};
      wf::option_wrapper_t<bool> maximized_rounded_corners{"pixdecor/maximized_rounded_corners"};
-@@ -251,6 +297,9 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+@@ -251,6 +299,10 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
  
              const wf::geometry_t geom = toplevel->get_geometry();
  
++            const float offset_y = std::clamp(int(self->shadow_offset_y), -100, 100) / 100.0f;
 +            const float vbias = std::clamp(
 +                static_cast<float>(double(self->shadow_vertical_bias)), 0.0f, 1.0f);
 +
              int srad = 0;
              double shadow_margin = 0.0;
              if (has_deco)
-@@ -271,8 +320,17 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+@@ -271,8 +323,17 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
                  const double min_pad    = std::min({left_pad, top_pad, right_pad, bottom_pad});
                  if (min_pad >= 2.0)
                  {
-+                    const double top_need  = 2.0 - 1.35 * vbias;
++                    const double top_need  = 2.0 + (std::max(0.65f, 1.18f - offset_y) - 2.0) * vbias;
 +                    const double side_need = 2.0 - 0.75 * vbias;
-+                    const double bot_need  = 2.0 - 0.10 * vbias;
++                    const double bot_need  = 2.0 + (std::max(0.65f, 1.18f + offset_y) - 2.0) * vbias;
 +                    const double max_srad  = std::min({
 +                        left_pad / side_need,
 +                        right_pad / side_need,
@@ -154,7 +166,7 @@ index 4bc5be1..b148d65 100644
                  }
              }
  
-@@ -328,6 +386,8 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+@@ -328,6 +389,8 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
                  const float eff_outline_w = outline_w * scale_min;
                  const float eff_bevel_w = bevel_w * scale_min;
                  const float eff_shadow_r = static_cast<float>(srad) * scale_min;
@@ -163,10 +175,11 @@ index 4bc5be1..b148d65 100644
                  const float aa = std::clamp(
                      0.5f / std::max(1.0f, static_cast<float>(data.target.scale)), 0.1f, 0.5f);
  
-@@ -396,6 +456,9 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
+@@ -396,6 +459,10 @@ class pixdecor_rounded_corners_t : public wf::scene::transformer_base_node_t
                      static_cast<float>(scol.b),
                      static_cast<float>(scol.a),
                  });
++                prog.uniform1f("shadow_offset_y", offset_y);
 +                prog.uniform1f("shadow_vertical_bias", vbias);
 +                prog.uniform1f("shadow_ambient_sigma", eff_ambient_sigma);
 +                prog.uniform4f("shadow_bounds", glm::vec4{x1, y1, x2, y2});

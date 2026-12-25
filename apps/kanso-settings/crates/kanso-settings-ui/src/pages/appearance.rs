@@ -55,6 +55,7 @@ struct AppearanceHandles {
     corner_radius: EditableSlider,
     skip_csd_rounded_corners_switch: Switch,
     shadow_radius: EditableSlider,
+    shadow_offset_y: EditableSlider,
     outline_switch: Switch,
     outline_color_row: GtkBox,
     outline_color: ColorPickerButton,
@@ -536,6 +537,19 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         Some("px"),
     )
     .with_default(defaults.shadow_radius as f64);
+    let shadow_offset_y = EditableSlider::add_row(
+        &chrome_card,
+        "Vertical Shadow Offset",
+        "Percentage of the shadow radius. Negative values move the shadow up.",
+        -100.0,
+        100.0,
+        1.0,
+        initial.shadow_offset_y as f64,
+        1.0,
+        0,
+        Some("%"),
+    )
+    .with_default(defaults.shadow_offset_y as f64);
 
     let (outline_toggle_row, outline_toggle_ctrl) = make_setting_row(
         "Window Outline",
@@ -756,6 +770,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         corner_radius,
         skip_csd_rounded_corners_switch,
         shadow_radius,
+        shadow_offset_y,
         outline_switch,
         outline_color_row,
         outline_color: outline_color_btn,
@@ -1106,6 +1121,16 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &update_preset_label,
         false,
         |cfg, v| cfg.shadow_radius = v.round() as i32,
+    );
+    wire_slider(
+        &handles.shadow_offset_y,
+        &state,
+        &suppress,
+        &schedule_live_apply,
+        &schedule_history_commit,
+        &update_preset_label,
+        false,
+        |cfg, v| cfg.shadow_offset_y = v.round() as i32,
     );
     {
         let state = state.clone();
@@ -1851,6 +1876,8 @@ fn sync_widgets_from_state(h: &AppearanceHandles, cfg: &AcrylicConfig, suppress:
     h.skip_csd_rounded_corners_switch
         .set_active(cfg.skip_csd_rounded_corners);
     h.shadow_radius.set_value_quiet(cfg.shadow_radius as f64);
+    h.shadow_offset_y
+        .set_value_quiet(cfg.shadow_offset_y as f64);
     h.outline_switch.set_active(cfg.outline_enabled);
     h.outline_color_row.set_sensitive(cfg.outline_enabled);
     h.outline_color.set_state_quiet(

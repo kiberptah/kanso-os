@@ -635,6 +635,7 @@ pub struct AcrylicConfig {
     /// that draw their own header bar (`pixdecor/csd_rounded_corners = false`). Off by default.
     pub skip_csd_rounded_corners: bool,
     pub shadow_radius: i32,
+    pub shadow_offset_y: i32,
     /// Whether the 1px rounded window outline is enabled (`pixdecor/outline_width = 1.0` vs `0.0`).
     pub outline_enabled: bool,
     /// Window outline RGB + active opacity for Dark mode.
@@ -729,6 +730,7 @@ struct AcrylicConfigWire {
     corner_radius: Option<i32>,
     skip_csd_rounded_corners: Option<bool>,
     shadow_radius: Option<i32>,
+    shadow_offset_y: Option<i32>,
     outline_enabled: Option<bool>,
     outline_dark: Option<RgbaColorWire>,
     outline_light: Option<RgbaColorWire>,
@@ -952,6 +954,10 @@ impl<'de> Deserialize<'de> for AcrylicConfig {
                 .shadow_radius
                 .map(|v| v.clamp(0, 40))
                 .unwrap_or(def.shadow_radius),
+            shadow_offset_y: w
+                .shadow_offset_y
+                .map(|v| v.clamp(-100, 100))
+                .unwrap_or(def.shadow_offset_y),
             outline_enabled: w.outline_enabled.unwrap_or(def.outline_enabled),
             outline_dark: resolve_rgba_wire(w.outline_dark.as_ref(), def.outline_dark, false),
             outline_light: resolve_rgba_wire(w.outline_light.as_ref(), def.outline_light, false),
@@ -1002,6 +1008,7 @@ impl AcrylicConfig {
             corner_radius: 20,
             skip_csd_rounded_corners: false,
             shadow_radius: 12,
+            shadow_offset_y: 72,
             outline_enabled: true,
             outline_dark: DEFAULT_OUTLINE_DARK,
             outline_light: DEFAULT_OUTLINE_LIGHT,
@@ -1085,6 +1092,7 @@ impl AcrylicConfig {
         self.corner_radius = def.corner_radius;
         self.skip_csd_rounded_corners = def.skip_csd_rounded_corners;
         self.shadow_radius = def.shadow_radius;
+        self.shadow_offset_y = def.shadow_offset_y;
         self.outline_enabled = def.outline_enabled;
         self.shell_outline_enabled = def.shell_outline_enabled;
         self.shell_outline_follow_window = def.shell_outline_follow_window;
@@ -1693,6 +1701,11 @@ pub fn load_acrylic_config(paths: &KansoPaths) -> AcrylicConfig {
             get_key(wf_text, "pixdecor", "shadow_radius").and_then(|s| s.parse::<i32>().ok())
         {
             cfg.shadow_radius = v.clamp(0, 40);
+        }
+        if let Some(v) =
+            get_key(wf_text, "pixdecor", "shadow_offset_y").and_then(|s| s.parse::<i32>().ok())
+        {
+            cfg.shadow_offset_y = v.clamp(-100, 100);
         }
         if let Some(v) =
             get_key(wf_text, "pixdecor", "outline_width").and_then(|s| parse_finite_f64(&s))
@@ -2690,6 +2703,10 @@ fn apply_appearance_pipeline(
                 format!("{:.1}", top_bevel_width),
             ),
             ("shadow_radius".to_string(), shadow_radius.to_string()),
+            (
+                "shadow_offset_y".to_string(),
+                cfg.shadow_offset_y.clamp(-100, 100).to_string(),
+            ),
             ("shadow_color".to_string(), pal.shadow.to_wayfire_str()),
             (
                 "inactive_shadow_color".to_string(),
@@ -5146,6 +5163,7 @@ mod tests {
     fn focused_window_always_stays_opaque_and_defaults_have_shadow_12() {
         let mut cfg = AcrylicConfig::kanso_default(ThemeMode::Dark);
         assert_eq!(cfg.shadow_radius, 12);
+        assert_eq!(cfg.shadow_offset_y, 72);
         assert!((cfg.active_material().kawase_offset - 3.00).abs() < 1e-6);
         assert_eq!(cfg.active_material().kawase_iterations, 2);
         assert_eq!(cfg.active_material().kawase_degrade, 4);
@@ -5239,6 +5257,7 @@ mod tests {
         let mut cfg = load_acrylic_config(&paths);
         cfg.corner_radius = 14;
         cfg.shadow_radius = 6;
+        cfg.shadow_offset_y = -35;
         cfg.window_opacity = 0.82;
         cfg.active_material_mut().inner_surface_opacity = 0.45;
         cfg.set_active_accent(RgbaColor::from_wayfire_str("#2ec27e").unwrap());
@@ -5276,6 +5295,7 @@ mod tests {
         let reloaded = load_acrylic_config(&paths);
         assert_eq!(reloaded.corner_radius, 14);
         assert_eq!(reloaded.shadow_radius, 6);
+        assert_eq!(reloaded.shadow_offset_y, -35);
         assert!((reloaded.window_opacity - 0.82).abs() < 1e-4);
         assert!((reloaded.active_material().inner_surface_opacity - 0.45).abs() < 1e-4);
         assert_eq!(reloaded.active_accent().to_hex(), "#2ec27e");
