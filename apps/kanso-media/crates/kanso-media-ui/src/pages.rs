@@ -339,7 +339,7 @@ impl Media {
         .compact();
         let desktop = scope.widget();
         switches.attach(desktop, 1, 0, 1, 1);
-        scope.buttons()[1].set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. Unmatched app audio is muted."));
+        scope.buttons()[1].set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. System audio still includes all playback."));
 
         let audio = gtk::Box::new(Orientation::Horizontal, 12);
         audio.set_halign(gtk::Align::Start);
@@ -365,7 +365,7 @@ impl Media {
         let system = preference(
             "System",
             "Include system sounds",
-            options.desktop && options.sound == Sound::System,
+            options.sound == Sound::System,
         );
         let voice = preference("Mic", "Include microphone audio", options.mic);
         voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
@@ -374,8 +374,6 @@ impl Media {
             "The system mix includes the selected app and all other playback",
         ));
         application.set_tooltip_text(Some("Turning off app audio also excludes the system mix"));
-        system.set_sensitive(options.desktop);
-        let mix = system.downgrade();
         let can_restrict = self
             .state
             .borrow()
@@ -393,11 +391,6 @@ impl Media {
             let window = index == 1;
             app(|a| {
                 a.persist(|o| o.desktop = !window);
-                if let Some(system) = mix.upgrade() {
-                    system.set_sensitive(false);
-                    system.set_active(!window && a.options.borrow().sound == Sound::System);
-                    system.set_sensitive(!window);
-                }
                 if window && a.state.borrow().recording.is_some() {
                     if let Some(selector) = selector.upgrade() {
                         selector.set_sensitive(false);

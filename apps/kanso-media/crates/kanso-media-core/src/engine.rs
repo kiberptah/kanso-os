@@ -251,9 +251,7 @@ impl Engine {
         r.timeline
             .select(r.selection.window.as_ref().map(|w| w.id.as_str()));
         if !r.options.desktop {
-            r.timeline
-                .parts
-                .retain(|(t, _)| !matches!(t, Track::System | Track::Display));
+            r.timeline.parts.retain(|(t, _)| *t != Track::Display);
         }
         let mut clip = Clip::new(&r.options, true);
         clip.from = r.timeline.duration - r.origin;
@@ -371,9 +369,7 @@ impl Engine {
                     );
                     r.options.desktop = false;
                     r.timeline.select(id);
-                    r.timeline
-                        .parts
-                        .retain(|(t, _)| !matches!(t, Track::System | Track::Display));
+                    r.timeline.parts.retain(|(t, _)| *t != Track::Display);
                     r.selection.monitors.clear();
                     self.held = if self.replay.is_some() {
                         r.snapshot(self.replay.as_ref())

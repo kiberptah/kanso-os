@@ -72,8 +72,8 @@ Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
 with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Entire screen / Current window) and
 an Audio: row with vertically separated App, System and Mic switches. While recording,
-place Pause or Resume beside the folder buttons. Verify Current window disables
-System and Entire screen restores the saved playback choice. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
+place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
+when switching between Current window and Entire screen. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
 Its buffer changes when capture resumes. The system monitor contains
 the app, so enabling it includes app playback once. Excluding app audio
@@ -109,7 +109,8 @@ preference controls exports, not what the rolling buffer collects.
 Starting a window-only recording pins its window. Enabling the restriction
 during desktop recording discards unrelated footage from the entire recording
 and pins the target for the remainder. The recording cannot widen again.
-System audio is excluded from restricted exports. Monitor up to four isolated
+System includes all playback for either video source, even after restricting
+a recording. App alone uses only matching audio. Monitor up to four isolated
 playback inputs, prioritizing the focused window. Automatic association requires
 one window and one active playback stream with matching app ID and application
 name. Missing or ambiguous matches leave silence. Voice consent stays separate.
@@ -259,4 +260,4 @@ Stress capture uses 20 windows and 20 playback streams at 1080p60, switches
 focus 100 times, restricts an ongoing recording, checks producer counts and
 sampled resident memory, and checks decoded center pixels in every frame.
 Run the ignored core export tests under the isolated session helper to check
-leading black frames, frozen gaps, trailing holds and exclusion of other audio.
+leading black frames, frozen gaps, trailing holds, app isolation and full system audio on window exports.

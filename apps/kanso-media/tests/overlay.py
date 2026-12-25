@@ -262,6 +262,10 @@ else:
     defaults = cli("--check")
     assert not defaults["desktop"] and defaults["encoder"] == "Automatic", defaults
     assert defaults["quality"] == 0 and defaults["record_quality"] == 2, defaults
+    click(244, panel["height"] - 279)
+    wait_for(lambda: cli("--check")["sound"] == "App", "disable system in window mode")
+    click(244, panel["height"] - 279)
+    wait_for(lambda: cli("--check")["sound"] == "System", "enable system in window mode")
     click(155, panel["height"] - 239)
     wait_for(lambda: cli("--check")["desktop"], "opt in to desktop capture")
     assert cli("status")["replay"] and cli("--check")["desktop"]

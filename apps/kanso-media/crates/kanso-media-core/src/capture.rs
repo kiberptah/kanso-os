@@ -359,7 +359,7 @@ impl Live {
             }
             pipes.push(Pipe::start(Track::Display, cmd, replay)?);
         }
-        if replay || o.sound == Sound::System && o.desktop {
+        if replay || o.sound == Sound::System {
             pipes.push(Self::audio(
                 Track::System,
                 "@DEFAULT_MONITOR@",

@@ -234,7 +234,6 @@ impl Timeline {
         let mut missing = false;
         let sound = match req.sound {
             Sound::App => Some(Track::App),
-            Sound::System if !req.desktop => Some(Track::App),
             Sound::System => Some(Track::System),
             Sound::Silent => None,
         };
@@ -640,6 +639,7 @@ mod tests {
         let clip = Clip::new(
             &Options {
                 desktop: false,
+                sound: Sound::App,
                 ..Default::default()
             },
             false,
@@ -675,6 +675,18 @@ mod tests {
                 .args(["-map", "0:a", "-f", "s16le", "-"]),
         )?;
         assert!(pcm.len() >= PCM_RATE as usize * 5 && pcm.iter().all(|s| *s == 0));
+        // The same window footage can opt into the full mix independently.
+        let mut mix = clip;
+        mix.sound = Sound::System;
+        let (path, missing) = data.movie(&mix)?;
+        assert!(!missing);
+        let pcm = success(
+            ffmpeg()
+                .arg("-i")
+                .arg(path)
+                .args(["-map", "0:a", "-f", "s16le", "-"]),
+        )?;
+        assert!(pcm.len() >= PCM_RATE as usize * 5 && pcm.iter().any(|s| *s != 0));
         Ok(())
     }
 
