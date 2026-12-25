@@ -353,11 +353,11 @@ impl Live {
         );
         if replay || o.desktop {
             let display = s.display.as_deref().context("Choose a display first")?;
-            pipes.push(Pipe::start(
-                Track::Display,
-                video_source("output", display, o, replay),
-                replay,
-            )?);
+            let mut cmd = video_source("output", display, o, replay);
+            if !replay && s.clean_output {
+                cmd.env("KANSO_MEDIA_CLEAN_OUTPUT", "1");
+            }
+            pipes.push(Pipe::start(Track::Display, cmd, replay)?);
         }
         if replay || o.sound == Sound::System && o.desktop {
             pipes.push(Self::audio(

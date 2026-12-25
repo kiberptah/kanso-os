@@ -1,5 +1,4 @@
-// Measure foreground buffer submissions. This plugin never requests frames,
-// reads pixels, or adds a render pass. No client buffers are retained.
+// Foreground submission sampling and the opt-in Media output capture source.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -12,6 +11,7 @@
 #include <wayfire/seat.hpp>
 #include <wayfire/toplevel-view.hpp>
 #include <wayfire/util.hpp>
+#include "clean-output.hpp"
 
 namespace
 {
@@ -21,6 +21,7 @@ constexpr auto method = "kanso-media/performance";
 
 class Performance final : public wf::plugin_interface_t
 {
+    CleanOutputManager clean_output;
     wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> ipc;
     wf::wl_timer<false> expiry;
     std::weak_ptr<wf::toplevel_view_interface_t> foreground;
@@ -119,6 +120,7 @@ class Performance final : public wf::plugin_interface_t
   public:
     void init() override
     {
+        clean_output.init();
         commit.set_callback([this] (void*)
         {
             // current.committed is cumulative in wlroots. Only the pending
@@ -141,6 +143,7 @@ class Performance final : public wf::plugin_interface_t
 
     void fini() override
     {
+        clean_output.fini();
         ipc->unregister_method(method);
         focus.disconnect();
         expiry.disconnect();

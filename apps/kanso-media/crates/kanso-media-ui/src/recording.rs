@@ -1,5 +1,5 @@
 //! Floating blinking red recording indicator on the Wayland overlay layer.
-//! Appears while a window-only recording is active and the main Media panel is closed.
+//! Appears while a capture-safe manual recording is active and the main Media panel is closed.
 use crate::layer_shell::{self, Edge, KeyboardMode, Layer};
 use gtk::{glib, prelude::*, Orientation};
 use kanso_ui::{self as ui, Action};

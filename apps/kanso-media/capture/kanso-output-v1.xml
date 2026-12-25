@@ -1,0 +1,15 @@
+<protocol name="kanso_output_v1">
+  <interface name="kanso_output_manager_v1" version="1">
+    <description summary="desktop capture without Kanso Media recording controls">
+      The source is used with ext_image_copy_capture_manager_v1.
+    </description>
+    <request name="create_source">
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+      <arg name="manager" type="object" interface="ext_output_image_capture_source_manager_v1"
+           summary="requires access to normal output capture"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="cursor" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

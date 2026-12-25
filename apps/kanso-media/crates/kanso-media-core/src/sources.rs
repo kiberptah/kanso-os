@@ -17,6 +17,8 @@ pub struct Output {
 }
 #[derive(Default, Debug, Clone, Deserialize)]
 pub struct Sources {
+    #[serde(default)]
+    clean_output: bool,
     pub windows: Vec<Window>,
     pub outputs: Vec<Output>,
     #[serde(skip)]
@@ -26,6 +28,7 @@ pub struct Sources {
 }
 #[derive(Default, Debug, Clone)]
 pub struct Selection {
+    pub(crate) clean_output: bool,
     pub window: Option<Window>,
     pub display: Option<String>,
     pub stream: Option<u32>,
@@ -81,6 +84,7 @@ impl Sources {
             "Cannot enumerate Wayland capture sources"
         );
         let mut data: Self = serde_json::from_slice(&listing.stdout)?;
+        data.selected.clean_output = data.clean_output;
         if audio {
             data.streams = stream_list();
         }

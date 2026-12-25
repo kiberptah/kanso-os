@@ -110,6 +110,7 @@ pub struct State {
     pub replay: bool,
     pub ended: Option<Selection>,
     pub recording_display: bool,
+    pub suppress_indicator: bool,
     pub profiles: Vec<String>,
     pub recording: Option<(u64, bool)>,
     pub frozen: Timeline,
@@ -126,8 +127,10 @@ pub struct Engine {
 }
 pub type Job = (Timeline, Clip);
 impl Engine {
-    pub fn recording_display(&self) -> bool {
-        self.record.as_ref().is_some_and(|r| r.options.desktop)
+    pub fn suppress_indicator(&self) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|r| r.options.desktop && !r.selection.clean_output)
     }
     pub fn activity(&self) -> (Option<(u64, bool)>, bool) {
         (
@@ -152,7 +155,8 @@ impl Engine {
             profiles: self.profiles(),
             replay: self.replay.is_some(),
             ended: self.ended.clone(),
-            recording_display: self.recording_display(),
+            recording_display: self.record.as_ref().is_some_and(|r| r.options.desktop),
+            suppress_indicator: self.suppress_indicator(),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
                 self.held.clone()
@@ -276,6 +280,7 @@ impl Engine {
                         .map(|(_, i)| *i)
                 });
             }
+            next.clean_output = r.selection.clean_output;
             next.display.clone_from(&r.selection.display);
             if let Some(live) = &mut r.live {
                 live.follow(&next, &r.options, r.replay)?;
@@ -292,6 +297,7 @@ impl Engine {
             .filter(|r| r.following())
         {
             let mut next = Sources::foreground().unwrap_or_default();
+            next.clean_output = r.selection.clean_output;
             next.display.clone_from(&r.selection.display);
             next.monitors.clone_from(&r.selection.monitors);
             next.stream = next.window.as_ref().and_then(|w| {
@@ -556,4 +562,24 @@ pub fn render((timeline, mut clip): Job) -> Result<export::Feedback> {
         path.file_name().unwrap().to_string_lossy()
     );
     Ok(export::Feedback::saved(path, text))
+}
+
+#[cfg(test)]
+mod indicator_tests {
+    use super::*;
+
+    #[test]
+    fn only_unfiltered_desktop_recordings_hide_the_indicator() {
+        let mut engine = Engine::default();
+        let mut session = Session::default();
+        session.options.desktop = true;
+        engine.record = Some(session);
+        assert!(engine.state().suppress_indicator);
+        engine.record.as_mut().unwrap().selection.clean_output = true;
+        assert!(!engine.state().suppress_indicator);
+        let session = engine.record.as_mut().unwrap();
+        session.selection.clean_output = false;
+        session.options.desktop = false;
+        assert!(!engine.state().suppress_indicator);
+    }
 }

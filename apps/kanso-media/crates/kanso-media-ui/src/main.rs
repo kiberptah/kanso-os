@@ -63,7 +63,7 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                         let _ = events.send_blocking(Event::Timer(
                             recording,
                             replay,
-                            engine.recording_display(),
+                            engine.suppress_indicator(),
                         ));
                     }
                     continue;
@@ -496,11 +496,11 @@ impl Media {
                     self.state.borrow_mut().profiles = profiles;
                 }
             }
-            Event::Timer(recording, replay, recording_display) => {
+            Event::Timer(recording, replay, suppress_indicator) => {
                 self.tray.update(recording, replay);
                 let visible = self.state.borrow().visible;
                 self.indicator
-                    .update(recording, visible || recording_display);
+                    .update(recording, visible || suppress_indicator);
                 self.state.borrow_mut().recording = recording;
             }
             Event::Opening(id) => {
@@ -519,7 +519,7 @@ impl Media {
                 self.tray.update(next.recording, next.replay);
                 let visible = next.visible;
                 self.indicator
-                    .update(next.recording, visible || next.recording_display);
+                    .update(next.recording, visible || next.suppress_indicator);
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );

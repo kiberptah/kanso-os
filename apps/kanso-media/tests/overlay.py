@@ -356,7 +356,7 @@ else:
     assert cli("--check")["desktop"], "lock reset the Include desktop preference"
     print("PASS  Both replay sources, saved desktop choice and lock cleanup")
 
-    # Desktop capture includes every mapped layer. Check the actual encoded
+    # Keep the controls mapped while checking the actual encoded
     # corner across timer ticks and a pause/resume on a uniform blue display.
     start("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", "Desktop", "sleep", "60")
     wait_for(lambda: geometry("foot"), "fullscreen desktop target")
@@ -367,7 +367,16 @@ else:
         subprocess.run(["kanso-media", action], check=True, timeout=6)
         time.sleep(1.3)
         assert cli("status")["recording"] is not None
-        assert not geometry("kanso-media-recording"), action
+        rec = geometry("kanso-media-recording")
+        assert rec, action
+        # Verify the timer and controls are painted on the physical output.
+        ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
+        _, size, _, rgb = ppm.split(b"\n", 3)
+        width = int(size.split()[0])
+        left, top = int(rec["x"]), int(rec["y"])
+        reds = b"".join(rgb[(y * width + left) * 3:(y * width + left + int(rec["width"])) * 3:3]
+                        for y in range(top, top + int(rec["height"])))
+        assert max(reds) > 150, ("recording controls invisible", action)
     subprocess.run(["kanso-media", "record"], check=True, timeout=6)
     path, = wait_for(lambda: set(directory.glob("*.mp4")) - before, "desktop recording")
     corner = subprocess.check_output([
@@ -555,7 +564,8 @@ def main():
                 if "_media_overlay =" in line or "_media_save =" in line]
     commands = "\n[command]\n" + "\n".join(bindings) + "\n"
     blur = (SKEL / "wayfire.ini").read_text().split("[blur]")[1].split("\n[")[0]
-    with wayfire_session(extra_plugins="ext-toplevel command blur",
+    os.environ["WAYFIRE_PLUGIN_PATH"] = str(APP / "performance")
+    with wayfire_session(extra_plugins="ext-toplevel command blur kanso-media-performance",
                         extra_config=commands + "\n[blur]" + blur) as session:
         runtime, display, control, socket = session
         os.environ.update(WAYLAND_DISPLAY=display, WAYFIRE_SOCKET=str(socket),
