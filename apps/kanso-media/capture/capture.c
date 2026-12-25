@@ -119,10 +119,11 @@ static size_t allocation(struct constraints c) {
 // A resize can be announced while a frame is still using the previous size.
 // Replace the buffer only when requesting the next frame.
 static void drop_buffer(void) {
-    wl_buffer_destroy(buffer);
+    if (mapping) {
+        wl_buffer_destroy(buffer);
+        munmap(mapping, allocation(active));
+    } else video_release_buffer();
     buffer = NULL;
-    if (mapping) munmap(mapping, allocation(active));
-    else video_release_buffer();
     mapping = NULL;
 }
 static void ensure_buffer(void) {
@@ -249,11 +250,13 @@ static const struct ext_image_copy_capture_frame_v1_listener frame_events = {
 static void request_frame(Session *session) {
     if (in_flight || !current.width) return;
     ensure_buffer();
+    struct wl_buffer *previous = buffer;
+    if (!mapping) buffer = video_current_buffer();
     in_flight = ext_image_copy_capture_session_v1_create_frame(session);
     ext_image_copy_capture_frame_v1_add_listener(in_flight, &frame_events, NULL);
     ext_image_copy_capture_frame_v1_attach_buffer(in_flight, buffer);
     damaged = false;
-    if (fresh)
+    if (fresh || buffer != previous)
         ext_image_copy_capture_frame_v1_damage_buffer(in_flight, 0, 0, active.width, active.height);
     ext_image_copy_capture_frame_v1_capture(in_flight);
 }
@@ -307,6 +310,7 @@ static void stream(Session *session) {
             if (errno != EAGAIN) err(1, "flush Wayland requests");
             fd.events |= POLLOUT;
         }
+        video_progress();
         int64_t wait = deadline ? deadline - now_ns() : 0;
         struct timespec timeout = {0, wait > 0 ? wait : 0};
         int rc = ppoll(&fd, 1, deadline ? &timeout : NULL, NULL);

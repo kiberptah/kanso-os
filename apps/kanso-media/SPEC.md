@@ -140,12 +140,21 @@ hardware is unavailable. Never substitute a different capture source.
 
 Set KANSO_MEDIA_VAAPI_DEVICE in the daemon environment to opt into a
 specific encoder, for example the integrated GPU's /dev/dri/by-path/*-render
-link. Both streams use shared memory so the encoder need not understand
+link. By default both streams use shared memory so the encoder need not understand
 another GPU's tiled buffers. Convert directly to NV12 when the image needs
 no bars or rotation and reuse the uploaded surface on unchanged ticks.
 If the device cannot open an H.264 encoder, log a warning and use automatic
 selection. KANSO_MEDIA_SOFTWARE takes precedence. Leave the override unset
 for the default source GPU path.
+
+With an explicit VA-API encoder, KANSO_MEDIA_GPU_TRANSFER=1 opts into
+NVIDIA-side scaling and BT.709 NV12 conversion on OpenGL 4.4 or later.
+Rotate three DMA-BUF capture targets and fenced readback buffers. Transfer
+only the NV12 payload through system memory and upload it to VA-API.
+Drain submitted frames in timestamp order before reuse, resize, fallback
+and shutdown. Unsupported source devices, formats, imports and transforms
+retain the shared-memory path. The option has no effect on automatic
+encoder selection, forced software encoding, raw video or PNG captures.
 
 Use damage and the frame clock to avoid rescaling and encoding identical
 frames while idle. Preserve the first and last ticks of each second and
@@ -193,6 +202,15 @@ scripts/run-isolated-session.py -- env WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129
     KANSO_MEDIA_VAAPI_DEVICE=/dev/dri/renderD128 PYTHONPATH="$PWD" \
     python3 apps/kanso-media/capture/test_capture.py
 ```
+
+Add `--compare-transfer` alongside `--compare-amd NODE` to run 56 passes.
+At each quality compare NVENC, shared-memory VA-API and GPU-converted
+VA-API in all six orders uncapped, then two opposite orders at 90 FPS.
+Each block also measures replay off. Verify the selected path in both
+encoder logs, measure the last three complete segments and count distinct
+decoded frames in a complete second after timing. Set
+`KANSO_MEDIA_GPU_TRANSFER=1` inside the isolated capture test above to
+exercise the new path and its fallback.
 
 The test stalls discovery and checks opening and dismissal before the probe
 finishes. With the shipped Wayfire blur configuration, check the tinted

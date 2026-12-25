@@ -2,6 +2,7 @@
 // diagnostic mode in capture.c remains independent of this path.
 #define _GNU_SOURCE
 #include "video.h"
+#include "transfer.h"
 #include "linux-dmabuf-v1.h"
 #include <dirent.h>
 #include <dlfcn.h>
@@ -26,11 +27,23 @@
 
 static int width, height, rate, fd = -1;
 static struct gbm_device *gbm;
-static struct gbm_bo *bo;
+static struct capture_slot {
+    struct gbm_bo *bo;
+    EGLImageKHR image;
+    GLuint input;
+    struct wl_buffer *buffer;
+    int64_t tick;
+} slots[TRANSFER_SLOTS];
+static unsigned next, oldest, queued;
+static bool staged;
+static void consume(bool wait);
+
+struct wl_buffer *video_current_buffer(void) {
+    return slots[next].buffer;
+}
 static EGLDisplay display;
 static EGLContext context;
-static EGLImageKHR image;
-static GLuint input, output, source_fb, target_fb;
+static GLuint output, source_fb, target_fb;
 static dev_t device;
 static NV_ENCODE_API_FUNCTION_LIST api;
 static void *encoder;
@@ -179,8 +192,9 @@ static bool gpu_init(dev_t dev) {
         fd = open(drm->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
     bool nvidia =
         drm->bustype == DRM_BUS_PCI && drm->deviceinfo.pci && drm->deviceinfo.pci->vendor_id == 0x10de;
-    bool use_va = fd >= 0 && !nvidia && va_init(drm->nodes[DRM_NODE_RENDER]);
+    bool use_va = fd >= 0 && !nvidia && !staged && va_init(drm->nodes[DRM_NODE_RENDER]);
     drmFreeDevice(&drm);
+    if (staged && !nvidia) return false;
     if (fd < 0 || !(gbm = gbm_create_device(fd))) return false;
     if (!nvidia) {
         if (!use_va) warnx("no VA VPP support");
@@ -192,6 +206,7 @@ static bool gpu_init(dev_t dev) {
         return false;
     context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, NULL);
     if (!context || !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) return false;
+    if (staged) return transfer_init(width, height);
     glGenTextures(1, &output);
     glBindTexture(GL_TEXTURE_2D, output);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
@@ -209,12 +224,16 @@ void video_release_buffer(void) {
         vaDestroySurfaces(va_display, &source, 1);
         source = VA_INVALID_SURFACE;
     }
-    if (input) glDeleteTextures(1, &input);
-    if (image) eglDestroyImageKHR(display, image);
-    if (bo) gbm_bo_destroy(bo);
-    input = 0;
-    image = EGL_NO_IMAGE_KHR;
-    bo = NULL;
+    while (queued) consume(true);
+    for (unsigned i = 0; i < TRANSFER_SLOTS; i++) {
+        struct capture_slot *s = &slots[i];
+        if (s->buffer) wl_buffer_destroy(s->buffer);
+        if (s->input) glDeleteTextures(1, &s->input);
+        if (s->image) eglDestroyImageKHR(display, s->image);
+        if (s->bo) gbm_bo_destroy(s->bo);
+        *s = (struct capture_slot){0};
+    }
+    next = oldest = 0;
 }
 
 struct buffer_result {
@@ -226,20 +245,12 @@ static void created(void *data, struct zwp_linux_buffer_params_v1 *p, struct wl_
 static void rejected(void *data, struct zwp_linux_buffer_params_v1 *p) {}
 static const struct zwp_linux_buffer_params_v1_listener listener = {created, rejected};
 
-struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps, int w, int h) {
-    if (!s->dmabuf || !caps->count || !caps->device || (codec && !device) ||
-        getenv("KANSO_MEDIA_SOFTWARE"))
-        return NULL;
-    if (!attempted) {
-        attempted = true;
-        if (!gpu_init(caps->device)) return NULL;
-        device = caps->device;
-    }
-    if (device != caps->device) return NULL;
+static bool allocate_slot(struct capture_slot *slot, struct connection *s, const struct dma_caps *caps,
+                          int w, int h) {
     const uint64_t *mods = caps->modifiers;
     unsigned count = caps->count;
     // Prefer a portable layout over vendor compression metadata planes.
-    if (va)
+    if (va && !staged)
         for (unsigned i = 0; i < count; i++) {
             if (mods[i] == DRM_FORMAT_MOD_LINEAR) {
                 mods += i;
@@ -247,20 +258,22 @@ struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps
                 break;
             }
         }
-    bo = gbm_bo_create_with_modifiers2(gbm, w, h, caps->format, mods, count, GBM_BO_USE_RENDERING);
+    struct gbm_bo *bo =
+        gbm_bo_create_with_modifiers2(gbm, w, h, caps->format, mods, count, GBM_BO_USE_RENDERING);
+    slot->bo = bo;
     if (!bo || gbm_bo_get_plane_count(bo) != 1) {
         warnx("no single plane modifier");
-        goto fail;
+        return false;
     }
     int dma = gbm_bo_get_fd(bo);
-    if (dma < 0) goto fail;
+    if (dma < 0) return false;
     uint64_t mod = gbm_bo_get_modifier(bo);
     int stride = gbm_bo_get_stride(bo), offset = gbm_bo_get_offset(bo, 0);
-    if (va) {
+    if (va && !staged) {
         if (!va_import(dma, w, h, caps->format, mod, offset, stride)) {
             warnx("VAAPI import unsupported");
             close(dma);
-            goto fail;
+            return false;
         }
     } else {
         EGLint attrs[] = {EGL_WIDTH,
@@ -280,19 +293,30 @@ struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps
                           EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
                           mod >> 32,
                           EGL_NONE};
-        image = eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+        EGLImageKHR image = eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+        slot->image = image;
         if (!image) {
             close(dma);
-            goto fail;
+            return false;
         }
+        GLuint input;
         glGenTextures(1, &input);
+        slot->input = input;
         glBindTexture(GL_TEXTURE_2D, input);
         glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
-        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, input, 0);
-        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError()) {
+        if (staged) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        } else {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, input, 0);
+        }
+        if ((!staged && glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ||
+            glGetError()) {
             close(dma);
-            goto fail;
+            return false;
         }
     }
     // Async create lets the compositor reject a modifier without a protocol error.
@@ -304,13 +328,31 @@ struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps
     zwp_linux_buffer_params_v1_create(params, w, h, caps->format, 0);
     if (wl_display_roundtrip(s->display) < 0) errx(1, "import capture buffer");
     zwp_linux_buffer_params_v1_destroy(params);
-    if (result.buffer) return result.buffer;
-fail:
-    video_release_buffer();
-    return NULL;
+    slot->buffer = result.buffer;
+    return result.buffer != NULL;
+}
+
+struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps, int w, int h) {
+    if (!s->dmabuf || !caps->count || !caps->device || (codec && !device && !staged) ||
+        getenv("KANSO_MEDIA_SOFTWARE"))
+        return NULL;
+    if (!attempted) {
+        attempted = true;
+        if (!gpu_init(caps->device)) return NULL;
+        device = caps->device;
+    }
+    if (device != caps->device) return NULL;
+    for (unsigned i = 0; i < (staged ? TRANSFER_SLOTS : 1); i++) {
+        if (!allocate_slot(&slots[i], s, caps, w, h)) {
+            video_release_buffer();
+            return NULL;
+        }
+    }
+    return video_current_buffer();
 }
 
 bool video_import(void) {
+    struct gbm_bo *bo = slots[next].bo;
     int w = gbm_bo_get_width(bo), h = gbm_bo_get_height(bo);
     int dw = width, dh = height;
     if (width * h > height * w)
@@ -318,6 +360,7 @@ bool video_import(void) {
     else
         dh = (width * h + w / 2) / w;
     int x = (width - dw) / 2, y = (height - dh) / 2;
+    if (staged) return transfer_start(next, slots[next].input, x, y, dw, dh);
     if (va) return va_convert(x, y, dw, dh);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
@@ -521,10 +564,50 @@ bool video_convert(const uint8_t *pixels, int w, int h, int stride, enum AVPixel
     return true;
 }
 
+static void encode(AVFrame *pixels, int64_t tick) {
+    if (va && !converted) {
+        converted = av_frame_alloc();
+        if (!converted || av_hwframe_get_buffer(codec->hw_frames_ctx, converted, 0) < 0 ||
+            av_hwframe_transfer_data(converted, pixels, 0) < 0)
+            errx(1, "upload VAAPI frame");
+    }
+    AVFrame *src = converted ? converted : frame;
+    src->pts = tick;
+    src->pict_type = tick % rate ? AV_PICTURE_TYPE_NONE : AV_PICTURE_TYPE_I;
+    if (avcodec_send_frame(codec, src) < 0) errx(1, "submit H.264 frame");
+    drain();
+}
+
+// Only recycle a capture buffer after the corresponding GPU read and
+// NV12 transfer have finished. Upload copies into a separate VA surface.
+static void consume(bool wait) {
+    AVFrame view;
+    if (!transfer_read(oldest, &view, wait)) return;
+    av_frame_free(&converted);
+    encode(&view, slots[oldest].tick);
+    oldest = (oldest + 1) % TRANSFER_SLOTS;
+    queued--;
+}
+
+void video_progress(void) {
+    if (queued) consume(false);
+}
+
 void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
+    bool dma = video_current_buffer() != NULL;
+    if (staged && dma) {
+        if (!tick) fprintf(stderr, "Kanso Media: DMA-BUF / triple-buffered OpenGL NV12 / VA-API\n");
+        if (changed) {
+            slots[next].tick = tick;
+            next = (next + 1) % TRANSFER_SLOTS;
+            if (++queued == TRANSFER_SLOTS) consume(true);
+            return;
+        }
+        while (queued) consume(true);
+    }
     if (device && !codec) {
-        if (!tick) fprintf(stderr, "Kanso Media: %s / OpenGL NVENC\n", bo ? "DMA-BUF" : "shared memory");
-        if (changed && !bo) {
+        if (!tick) fprintf(stderr, "Kanso Media: %s / OpenGL NVENC\n", dma ? "DMA-BUF" : "shared memory");
+        if (changed && !dma) {
             glBindTexture(GL_TEXTURE_2D, output);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
         }
@@ -532,22 +615,12 @@ void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
         errx(1, "NVENC frame submission failed");
     }
     if (!codec) host_encoder();
-    if (!tick && !converted) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
-    if (changed && !bo && !prepared)
+    if (!tick && !dma) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
+    if (!tick && dma) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
+    if (changed && !dma && !prepared)
         convert_pixels((uint8_t *)pixels, width, height, width * 4, AV_PIX_FMT_BGRA);
     prepared = false;
-    if (va && !converted) {
-        converted = av_frame_alloc();
-        if (!converted || av_hwframe_get_buffer(codec->hw_frames_ctx, converted, 0) < 0 ||
-            av_hwframe_transfer_data(converted, frame, 0) < 0)
-            errx(1, "upload VAAPI frame");
-    }
-    if (!tick && bo) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
-    AVFrame *src = converted ? converted : frame;
-    src->pts = tick;
-    src->pict_type = tick % rate ? AV_PICTURE_TYPE_NONE : AV_PICTURE_TYPE_I;
-    if (avcodec_send_frame(codec, src) < 0) errx(1, "submit H.264 frame");
-    drain();
+    encode(frame, tick);
 }
 
 // Preserve the current segment even if a Wayland source closes between ticks.
@@ -560,7 +633,7 @@ static void finish_segments(void) {
 }
 
 // A different GPU cannot necessarily import the compositor's tiled buffers.
-// Use wl_shm for an explicit encoder override, including sources without DMA-BUF.
+// By default use wl_shm for overrides. GPU staging still imports on the source device.
 // Resolve aliases (e.g. /dev/dri/by-path) to a DRM render node before passing
 // the name to FFmpeg, which also accepts non-DRM display names.
 static bool select_encoder(const char *path) {
@@ -572,6 +645,8 @@ static bool select_encoder(const char *path) {
     if (drm->available_nodes & (1 << DRM_NODE_RENDER)) {
         const char *node = drm->nodes[DRM_NODE_RENDER];
         ok = !stat(node, &render) && st.st_rdev == render.st_rdev && start_codec("h264_vaapi", node);
+        const char *transfer = getenv("KANSO_MEDIA_GPU_TRANSFER");
+        staged = ok && transfer && !strcmp(transfer, "1");
         if (ok) fprintf(stderr, "Kanso Media: VA-API encoder on %s\n", node);
     }
     drmFreeDevice(&drm);
@@ -621,6 +696,7 @@ void video_close(void) {
         if (bitstream) api.nvEncDestroyBitstreamBuffer(encoder, bitstream);
         api.nvEncDestroyEncoder(encoder);
     }
+    transfer_close();
     if (context) {
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroyContext(display, context);

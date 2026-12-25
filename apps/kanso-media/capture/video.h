@@ -18,3 +18,5 @@ bool video_import(void);
 bool video_convert(const uint8_t *pixels, int w, int h, int stride, enum AVPixelFormat format);
 void video_submit(uint32_t *pixels, int64_t tick, bool changed);
 void video_close(void);
+struct wl_buffer *video_current_buffer(void);
+void video_progress(void);

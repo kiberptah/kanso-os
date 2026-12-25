@@ -1,6 +1,7 @@
 """Compare replay settings on a synthetic 1080p OpenGL load. Requires SDL2 and nvidia-smi."""
 
 import argparse
+import itertools
 import json
 import os
 from pathlib import Path
@@ -57,7 +58,18 @@ def packets(directory):
     return round(statistics.mean(counts), 2)
 
 
-def sample(runtime, capped, mode, daemon, pci):
+def unique_frames(directory):
+    # Unpaced decoding distinguishes actual changes from repeated images
+    # and avoids synthesizing missing frames to satisfy the nominal FPS.
+    name = (directory / "segments.csv").read_text().splitlines()[-1].split(",")[0]
+    hashes = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-xerror", "-i", directory / name,
+        "-fps_mode", "passthrough", "-f", "framemd5", "-"
+    ], text=True, timeout=10)
+    return len({line.split(",")[-1] for line in hashes.splitlines() if not line.startswith("#")})
+
+
+def sample(runtime, capped, mode, daemon, pci, expected=None):
     time.sleep(2)
     # Include both encoders. Short-lived discovery probes may exit between samples.
     initial = {}
@@ -96,6 +108,11 @@ def sample(runtime, capped, mode, daemon, pci):
         paths = {p.parent for p in (runtime / "kanso-media").rglob("*.mkv") if p.stat().st_size}
         assert daemon.poll() is None and len(paths) == 2, "Expected both replay streams"
         details["packets_per_second"] = sorted(packets(p) for p in paths)
+        if expected:
+            log = (runtime / "encoder.log").read_text()
+            assert log.count(expected) == 2, log
+            details["unique_frames"] = sorted(unique_frames(p) for p in paths)
+            assert min(details["unique_frames"]) > 1, "Static capture of animated workload"
     print(json.dumps(dict(**details, cap=capped, mode=mode, fps=round(1000 / statistics.mean(times), 2),
                           p99_ms=round(times[int(.99 * len(times))], 2),
                           media_cpu_cores=round(cpu / elapsed, 3),
@@ -108,7 +125,11 @@ def run():
         raise SystemExit("Run with scripts/run-isolated-session.py")
     parser = argparse.ArgumentParser()
     parser.add_argument("--compare-amd", type=Path, help="AMD render node to compare with NVENC")
+    parser.add_argument("--compare-transfer", action="store_true",
+                        help="compare NVENC and both AMD paths in balanced order")
     args = parser.parse_args()
+    if args.compare_transfer and not args.compare_amd:
+        parser.error("--compare-transfer requires --compare-amd NODE")
     passes = [(0, [0, 1, 3, 1, 3, 0, 3, 0, 1]), (90, [0, 1, 3, 3, 1, 0])]
     pci = None
     if args.compare_amd:
@@ -120,6 +141,20 @@ def run():
         # Negative modes use the same quality on the alternate device.
         passes = [(0, [0, 1, -1, -3, 3, -1, 1, 3, -3, 0, -3, 3, 0, -1, 1]),
                   (90, [0, 1, -1, -3, 3, 3, -3, -1, 1, 0])]
+    passes = [(cap, [(abs(m), "amd" if m < 0 else "auto") for m in modes])
+              for cap, modes in passes]
+    if args.compare_transfer:
+        # Six uncapped blocks rotate every order. Reverse the two capped
+        # blocks. Keep the three encoders adjacent at a given quality.
+        passes = []
+        for cap, orders in [(0, itertools.permutations(("auto", "amd", "gpu"))),
+                            (90, [("auto", "amd", "gpu"), ("gpu", "amd", "auto")])]:
+            modes = []
+            for i, order in enumerate(orders):
+                modes.append((0, "auto"))
+                for quality in ((1, 3) if i % 2 == 0 else (3, 1)):
+                    modes.extend((quality, backend) for backend in order)
+            passes.append((cap, modes))
     config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
     config.parent.mkdir(exist_ok=True)
     output = "\n[output:HEADLESS-1]\nmode = 1920x1080@120000\n"
@@ -136,20 +171,28 @@ def run():
                 load = subprocess.Popen([workload, str(cap)], stdout=frames)
             try:
                 time.sleep(2)
-                for mode in modes:
-                    daemon = None
-                    label = ("off", "720p30", "", "1080p60")[abs(mode)]
+                for mode, backend in modes:
+                    daemon = expected = None
+                    label = ("off", "720p30", "", "1080p60")[mode]
                     if mode:
-                        config.write_text(json.dumps(dict(quality=abs(mode) - 1)))
+                        config.write_text(json.dumps(dict(quality=mode - 1)))
                         env = os.environ.copy()
                         if args.compare_amd:
                             env.pop("KANSO_MEDIA_VAAPI_DEVICE", None)
-                            if mode < 0:
+                            if backend != "auto":
                                 env["KANSO_MEDIA_VAAPI_DEVICE"] = str(args.compare_amd)
-                                label = "amd-" + label
-                        daemon = subprocess.Popen(["kanso-media-daemon"], env=env)
+                                label = backend + "-" + label
+                        if args.compare_transfer:
+                            env["KANSO_MEDIA_GPU_TRANSFER"] = "1" if backend == "gpu" else "0"
+                            expected = {"auto": "DMA-BUF / OpenGL NVENC",
+                                        "amd": "shared memory / h264_vaapi",
+                                        "gpu": "triple-buffered OpenGL NV12"}[backend]
+                            with (runtime / "encoder.log").open("w") as log:
+                                daemon = subprocess.Popen(["kanso-media-daemon"], env=env, stderr=log)
+                        else:
+                            daemon = subprocess.Popen(["kanso-media-daemon"], env=env)
                     try:
-                        sample(runtime, cap, label, daemon, pci if mode < 0 else None)
+                        sample(runtime, cap, label, daemon, pci if backend != "auto" else None, expected)
                     finally:
                         if daemon:
                             subprocess.run(["kanso-media", "lock"], timeout=5, check=True)

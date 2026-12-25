@@ -5,7 +5,7 @@ HEADERS = build/linux-dmabuf-v1.h $(PROTOCOLS:%=build/%-v1.h)
 SOURCES = build/linux-dmabuf-v1.c $(PROTOCOLS:%=build/%-v1.c)
 CFLAGS ?= -O2
 
-kanso-media-capture: capture.c sources.c video.c capture.h video.h $(HEADERS) $(SOURCES)
+kanso-media-capture: capture.c sources.c video.c transfer.c transfer.h capture.h video.h $(HEADERS) $(SOURCES)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Wno-unused-parameter -Ibuild \
 		$(shell pkg-config --cflags $(PKGS)) -o $@ $(filter %.c,$^) \
 		$(LDFLAGS) $(shell pkg-config --libs $(PKGS))

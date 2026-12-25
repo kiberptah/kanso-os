@@ -56,7 +56,7 @@ def red_center(data):
     return data[i + 2] > 190 and data[i] < 60
 
 
-def encoded_capture(source, software, invalid=False):
+def encoded_capture(source, software, invalid=False, width=1280):
     # A still terminal should cost just a keyframe and a closing timestamp.
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, KANSO_MEDIA_ENCODE="replay")
@@ -64,7 +64,7 @@ def encoded_capture(source, software, invalid=False):
             env["KANSO_MEDIA_SOFTWARE"] = "1"
         if invalid:
             env["KANSO_MEDIA_VAAPI_DEVICE"] = "/dev/null"
-        with child(CAPTURE, "window", source, "1280", "720", "30", cwd=tmp, env=env,
+        with child(CAPTURE, "window", source, str(width), "720", "30", cwd=tmp, env=env,
                    stderr=subprocess.PIPE) as proc:
             listing = Path(tmp) / "segments.csv"
             wait_for(lambda: listing.exists() and listing.stat().st_size, "first encoded segment")
@@ -77,7 +77,9 @@ def encoded_capture(source, software, invalid=False):
         elif invalid:
             assert "using automatic encoder selection" in log, log
         elif env.get("KANSO_MEDIA_VAAPI_DEVICE"):
-            assert "shared memory / h264_vaapi" in log and "VA-API encoder on" in log, log
+            path = ("triple-buffered OpenGL NV12" if width % 4 == 0 and env.get("KANSO_MEDIA_GPU_TRANSFER") == "1"
+                    else "shared memory / h264_vaapi")
+            assert path in log and "VA-API encoder on" in log, log
         rows = listing.read_text().splitlines()
         assert len(rows) >= 2, rows
         path = Path(tmp) / rows[0].split(",")[0]
@@ -92,6 +94,33 @@ def encoded_capture(source, software, invalid=False):
         assert rgb[0] > 220 and max(rgb[1:3]) < 12, rgb
 
 
+def encoded_resize(control, source, view):
+    # Force replacement of all three capture targets. Check that the final
+    # segment contains the new geometry and no pixels from recycled slots.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, KANSO_MEDIA_ENCODE="record")
+        with child(CAPTURE, "window", source, "320", "180", "60", cwd=tmp, env=env) as proc:
+            listing = Path(tmp) / "segments.csv"
+            wait_for(lambda: listing.exists() and listing.stat().st_size, "recorded frame")
+            for w, h in [(1000, 160), (200, 650), (1000, 160)]:
+                call(control, "window-rules/configure-view", id=view,
+                     geometry=dict(x=0, y=0, width=w, height=h))
+                time.sleep(0.3)
+        assert proc.returncode == 0
+        shapes = []
+        for row in listing.read_text().splitlines():
+            pixels = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-xerror", "-i", Path(tmp) / row.split(",")[0],
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgra", "-"])
+            for i in range(0, len(pixels), FRAME):
+                data = pixels[i:i+FRAME]
+                assert red_center(data)
+                side = data[4 * (90 * 320 + 10) + 2]
+                top = data[4 * (5 * 320 + 160) + 2]
+                shapes.append((side > 190, top > 190))
+        assert (False, True) in shapes and shapes[-1] == (True, False), shapes
+
+
 def exercise(control):
     output = wait_for(lambda: sources()["outputs"], "display")[0]
     assert output["width"] and output["height"]
@@ -100,6 +129,10 @@ def exercise(control):
         for software in (False, True):
             encoded_capture(first_id, software)
         encoded_capture(first_id, False, invalid=True)
+        staging = os.environ.get("KANSO_MEDIA_GPU_TRANSFER") == "1" and os.environ.get("KANSO_MEDIA_VAAPI_DEVICE")
+        if staging:
+            # NV12 packing uses groups of four. Other even widths must fall back.
+            encoded_capture(first_id, False, width=1278)
         png = subprocess.check_output([CAPTURE, "still", first_id], timeout=3)
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         w, h = struct.unpack(">II", png[16:24])
@@ -126,6 +159,8 @@ def exercise(control):
                     return side > 190 and top == 0 if width > height else side == 0 and top > 190
 
                 wait_for(resized, "new letterbox after resize")
+            if staging:
+                encoded_resize(control, first_id, view["id"])
             with child("foot", "-F", "-o", "colors-dark.background=0000ee", "-T", TITLE, "sleep", "40"):
                 wait_for(lambda: len(window_ids()) == 2, "matching titles")
                 with child(CAPTURE, "output", output["name"], "320", "180", "20", "cursor",
