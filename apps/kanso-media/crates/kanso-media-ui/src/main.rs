@@ -170,6 +170,7 @@ struct Media {
     generation: Cell<u64>,
     epoch: Cell<u64>,
     automatic: Cell<bool>,
+    source_pinned: Cell<bool>,
     locked: Cell<bool>,
     opening: Cell<bool>,
     discovering: Cell<bool>,
@@ -204,6 +205,7 @@ impl Media {
     }
     fn prepare(&self) {
         self.category.set(0);
+        self.source_pinned.set(false);
         self.selection.replace(Selection::default());
         self.sources.replace(Sources::default());
         self.home();
@@ -372,9 +374,10 @@ impl Media {
     }
 
     fn send(&self, cmd: Request) {
-        if matches!(cmd, Request::Disable | Request::Enable(_)) {
-            self.automatic.set(false);
-            self.persist(|o| o.replay_enabled = matches!(cmd, Request::Enable(_)));
+        if matches!(cmd, Request::Disable | Request::Enable { .. }) {
+            self.automatic
+                .set(matches!(cmd, Request::Enable { automatic: true }));
+            self.persist(|o| o.replay_enabled = matches!(cmd, Request::Enable { .. }));
         }
         if matches!(cmd, Request::Open) {
             // Only a new user invocation arms replay after a lock.
@@ -387,13 +390,13 @@ impl Media {
             self.epoch.set(self.epoch.get() + 1);
         }
         let recording = self.state.borrow().recording;
-        if matches!(cmd, Request::Close | Request::Enable(_))
+        if matches!(cmd, Request::Close | Request::Enable { .. })
             || matches!(cmd, Request::Record) && recording.is_none()
             || matches!(cmd, Request::Pause) && recording.is_some_and(|(_, p)| p)
         {
             self.hide()
         }
-        if matches!(cmd, Request::Enable(_) | Request::Record) {
+        if matches!(cmd, Request::Enable { .. } | Request::Record) {
             performance::suppress(true)
         }
         let _ = self.worker.send((
@@ -471,6 +474,7 @@ impl Media {
                     }
                     "lock" => {
                         self.locked.set(true);
+                        self.automatic.set(self.options.borrow().replay_enabled);
                         self.options.borrow_mut().mic = false;
                         self.epoch.set(self.epoch.get() + 1);
                         self.cancel_shot();
@@ -523,7 +527,8 @@ impl Media {
                 performance::suppress(
                     next.replay || next.recording_display || self.shot.borrow().is_some(),
                 );
-                let replay_changed = self.state.borrow().replay != next.replay;
+                let replay_changed = self.state.borrow().replay != next.replay
+                    || self.state.borrow().ended.is_some() != next.ended.is_some();
                 let was_visible = self.state.borrow().visible;
                 if let Some(fixed) = &next.fixed {
                     self.selection.replace(fixed.clone());
@@ -692,6 +697,7 @@ fn main() -> Result<()> {
             generation: Cell::new(0),
             epoch: Cell::default(),
             automatic: Cell::new(opts.replay_enabled),
+            source_pinned: Cell::default(),
             locked: Cell::default(),
             opening: Cell::default(),
             discovering: Cell::default(),

@@ -276,12 +276,30 @@ impl Media {
             ui::set_action(&primary, Action::Destructive);
         }
         record.add(&primary);
-        let save = button(
-            "Save replay",
-            "document-save-symbolic",
-            Action::Secondary,
-            |a| a.send(Request::QuickSave),
-        );
+        let options = self.options.borrow().clone();
+        let save = if options.replay_enabled {
+            button(
+                "Save replay",
+                "document-save-symbolic",
+                Action::Secondary,
+                |a| a.send(Request::QuickSave),
+            )
+        } else {
+            let off = button(
+                "Replay is off",
+                "document-save-symbolic",
+                Action::Secondary,
+                |a| {
+                    a.category.set(1);
+                    a.with_sources(Self::advanced)
+                },
+            );
+            if let Some(content) = off.child() {
+                content.style_context().add_class("ku-muted");
+            }
+            off.set_tooltip_text(Some("Open Replay settings to turn on instant replay"));
+            off
+        };
         save.set_height_request(50);
         record.add(&save);
         grid.attach(&record, 0, 0, 1, 1);
@@ -323,7 +341,6 @@ impl Media {
         super::sound::watch_mic(&mic, image, status);
         grid.attach(&mic, 2, 0, 1, 1);
 
-        let options = self.options.borrow().clone();
         let switches = gtk::Grid::new();
         switches.set_margin_start(6);
         switches.set_margin_end(6);
@@ -344,8 +361,11 @@ impl Media {
         let audio = gtk::Box::new(Orientation::Horizontal, 12);
         audio.set_halign(gtk::Align::Start);
         switches.attach(&audio, 1, 1, 1, 1);
-        let preference = |name: &str, description: &str, active: bool| {
+        let preference = |name: &str, symbol: &str, description: &str, active: bool| {
             let row = gtk::Box::new(Orientation::Horizontal, 6);
+            let image = ui::icon(symbol);
+            image.set_pixel_size(16);
+            row.add(&image);
             row.add(&ui::label(name, "kanso-caption"));
             let toggle = ui::settings::toggle(active);
             if let Some(a) = toggle.accessible() {
@@ -361,19 +381,30 @@ impl Media {
             audio.add(&row);
             toggle
         };
-        let application = preference("App", "Include app audio", options.sound != Sound::Silent);
+        let application = preference(
+            "App",
+            "application-x-executable-symbolic",
+            "Include app audio",
+            options.sound != Sound::Silent,
+        );
         let system = preference(
             "System",
+            "audio-volume-high-symbolic",
             "Include system sounds",
             options.sound == Sound::System,
         );
-        let voice = preference("Mic", "Include microphone audio", options.mic);
+        let voice = preference(
+            "Mic",
+            "microphone-sensitivity-high-symbolic",
+            "Include microphone audio",
+            options.mic,
+        );
         voice.set_tooltip_text(Some("Include microphone audio from the next capture onward. Does not unmute the microphone."));
         voice.connect_active_notify(|s| app(|a| a.persist(|o| o.mic = s.is_active())));
         system.set_tooltip_text(Some(
             "The system mix includes the selected app and all other playback",
         ));
-        application.set_tooltip_text(Some("Turning off app audio also excludes the system mix"));
+        application.set_tooltip_text(Some("With System off, capture the selected window’s matching audio stream. Shared streams can include other windows. Turning App off also turns System off."));
         let can_restrict = self
             .state
             .borrow()
@@ -517,7 +548,7 @@ impl Media {
     fn replay(&self, content: &gtk::Box) {
         let s = self.state.borrow();
         let opts = self.options.borrow().clone();
-        let active = s.replay;
+        let active = opts.replay_enabled;
         let available = s.frozen.available(export::visual(opts.desktop));
         let selected = self.selection.borrow();
         let target = s.ended.as_ref().unwrap_or(&selected);
@@ -570,7 +601,7 @@ impl Media {
             } else if active {
                 "Waiting for frames"
             } else {
-                "Instant replay is off"
+                "Replay is off"
             };
             let title = ui::label(title_text, "kanso-heading");
             title.set_xalign(0.5);
@@ -582,7 +613,7 @@ impl Media {
             } else if active {
                 "Close Media to resume buffering."
             } else {
-                "Keep the last minute of a window and your display, then save after it happens."
+                "Turn on replay for all apps and the desktop. Buffering starts when Media closes."
             };
             let hint = ui::label(explanation, "kanso-caption ku-muted");
             hint.set_line_wrap(true);
@@ -692,6 +723,7 @@ impl Media {
                 .position(|(id, _)| Some(*id) == target.stream)
                 .map_or(0, |i| i + 1),
             |a, i| {
+                a.source_pinned.set(true);
                 a.selection.borrow_mut().stream = i
                     .checked_sub(1)
                     .and_then(|n| a.sources.borrow().streams.get(n).map(|(id, _)| *id));
@@ -719,6 +751,7 @@ impl Media {
             move |a, i| {
                 let s = a.sources.borrow();
                 let mut target = a.selection.borrow_mut();
+                a.source_pinned.set(i != 0);
                 target.window = i.checked_sub(1).and_then(|n| s.windows.get(n)).cloned();
                 target.stream = target.window.as_ref().and_then(|w| s.match_stream(w));
                 let label = target
@@ -763,8 +796,9 @@ impl Media {
     }
 
     fn enable_replay(&self) {
-        let mic = self.options.borrow().mic;
-        self.send(Request::Enable(mic));
+        self.send(Request::Enable {
+            automatic: !self.source_pinned.get(),
+        });
     }
 
     fn settings(&self, page: &gtk::Box) {

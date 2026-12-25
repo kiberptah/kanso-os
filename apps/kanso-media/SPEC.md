@@ -7,7 +7,8 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 
 ## Behavior
 
-* Leave instant replay off unless explicitly enabled. Remember the choice
+* Leave instant replay off unless explicitly enabled. Use one global preference
+  for all apps and the desktop. Remember the choice
   across logins. Buffer the selected
   display and the foreground window separately in the private runtime
   directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
@@ -71,7 +72,7 @@ shadow margin. Clicks outside the panel dismiss Media.
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
 with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Entire screen / Current window) and
-an Audio: row with vertically separated App, System and Mic switches. While recording,
+an Audio: row with icon-labeled App, System and Mic switches. While recording,
 place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
 when switching between Current window and Entire screen. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.
@@ -85,6 +86,11 @@ Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. The right panel lists active playback streams with individual
 mute, sliders and percentages above the fixed output selector and master.
 Keep audio I/O off GTK's main thread and refresh only while mapped.
+
+When disabled, show a dimmed, clickable “Replay is off” action in place of Save replay.
+Open Replay settings directly without enabling capture. Show the saved global
+preference even during source recovery. Test enabling from home, closing
+the focused app and opening another without toggling replay again.
 
 The gears open Capture, Replay, Sound and Performance settings. Keep these
 tabs at a stable size and restore the compact layout on Back. Expose

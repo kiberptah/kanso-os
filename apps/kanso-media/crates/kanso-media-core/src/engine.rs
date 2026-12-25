@@ -97,7 +97,7 @@ pub enum Request {
     AutoReplay,
     Focus,
     Restrict,
-    Enable(bool),
+    Enable { automatic: bool },
     Disable,
     Record,
     Pause,
@@ -332,7 +332,7 @@ impl Engine {
         // Freeze the policy for the session, including pauses and focus changes.
         if matches!(
             cmd,
-            Request::AutoReplay | Request::Enable(_) | Request::Record
+            Request::AutoReplay | Request::Enable { .. } | Request::Record
         ) {
             options.power_saving = crate::encoding::on_battery();
         }
@@ -413,13 +413,14 @@ impl Engine {
                     self.replay = Some(r);
                 }
             }
-            Request::Enable(mic) => {
+            Request::Enable { automatic } => {
                 ensure!(selection.display.is_some(), "Select a display in Settings");
                 self.replay = Some(Session {
+                    automatic,
+                    buffer_mic: options.mic,
                     selection,
                     options,
                     replay: true,
-                    buffer_mic: mic,
                     ..Session::default()
                 });
                 self.close()?;
