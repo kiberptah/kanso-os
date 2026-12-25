@@ -1746,8 +1746,8 @@ index 00000000..54d55e7b
 +            });
 +            on_installed_buffered_destroy.connect(&installed->events.destroy);
 +
-+            const uint32_t serial = wl_display_next_serial(seat->display);
-+            wlr_seat_set_selection(seat, installed, serial);
++            // Restoring the same copy must not supersede input received before owner exit.
++            wlr_seat_set_selection(seat, installed, seat->selection_serial);
 +        }
 +
 +        if (decision.notification.show && notify_on_loss_opt)

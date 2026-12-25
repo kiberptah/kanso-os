@@ -1,0 +1,73 @@
+diff --git a/types/data_device/wlr_data_device.c b/types/data_device/wlr_data_device.c
+index ad7966d36..73edaa3bc 100644
+--- a/types/data_device/wlr_data_device.c
++++ b/types/data_device/wlr_data_device.c
+@@ -21,6 +21,10 @@ struct wlr_seat_client *seat_client_from_data_device_resource(
+ 	return wl_resource_get_user_data(resource);
+ }
+ 
++static bool request_set_selection(struct wlr_seat *seat,
++		struct wlr_seat_client *client,
++		struct wlr_data_source *source, uint32_t serial);
++
+ static void data_device_set_selection(struct wl_client *client,
+ 		struct wl_resource *device_resource,
+ 		struct wl_resource *source_resource, uint32_t serial) {
+@@ -35,13 +39,18 @@ static void data_device_set_selection(struct wl_client *client,
+ 		source = client_data_source_from_resource(source_resource);
+ 	}
+ 
++	bool fresh = source != NULL && !source->finalized;
+ 	if (source != NULL) {
+ 		source->finalized = true;
+ 	}
+ 
+ 	struct wlr_data_source *wlr_source =
+ 		source != NULL ? &source->source : NULL;
+-	wlr_seat_request_set_selection(seat_client->seat, seat_client, wlr_source, serial);
++	if (!request_set_selection(seat_client->seat, seat_client, wlr_source, serial) && fresh) {
++		// A rejected offer will never lose ownership later. Notify its client
++		// now, without cancelling a reused selection or drag source.
++		wlr_data_source_destroy(wlr_source);
++	}
+ }
+ 
+ static void data_device_start_drag(struct wl_client *client,
+@@ -141,20 +150,20 @@ void seat_client_send_selection(struct wlr_seat_client *seat_client) {
+ 	}
+ }
+ 
+-void wlr_seat_request_set_selection(struct wlr_seat *seat,
++static bool request_set_selection(struct wlr_seat *seat,
+ 		struct wlr_seat_client *client,
+ 		struct wlr_data_source *source, uint32_t serial) {
+ 	if (client && !wlr_seat_client_validate_event_serial(client, serial)) {
+ 		wlr_log(WLR_DEBUG, "Rejecting set_selection request, "
+ 			"serial %"PRIu32" was never given to client", serial);
+-		return;
++		return false;
+ 	}
+ 
+ 	if (seat->selection_source &&
+ 			serial - seat->selection_serial > UINT32_MAX / 2) {
+ 		wlr_log(WLR_DEBUG, "Rejecting set_selection request, serial indicates superseded "
+ 			"(%"PRIu32" < %"PRIu32")", serial, seat->selection_serial);
+-		return;
++		return false;
+ 	}
+ 
+ 	struct wlr_seat_request_set_selection_event event = {
+@@ -162,6 +171,13 @@ void wlr_seat_request_set_selection(struct wlr_seat *seat,
+ 		.serial = serial,
+ 	};
+ 	wl_signal_emit_mutable(&seat->events.request_set_selection, &event);
++	return true;
++}
++
++void wlr_seat_request_set_selection(struct wlr_seat *seat,
++		struct wlr_seat_client *client,
++		struct wlr_data_source *source, uint32_t serial) {
++	request_set_selection(seat, client, source, serial);
+ }
+ 
+ static void seat_handle_selection_source_destroy(
