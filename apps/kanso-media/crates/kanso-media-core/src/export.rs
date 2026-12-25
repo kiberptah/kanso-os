@@ -309,6 +309,15 @@ impl Timeline {
             cmd.args(["-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"])
                 .arg(staged.path()),
         )?;
+        // Preserve the capture time even when encoding or trimming takes minutes.
+        if let Some(at) = req.started_at.or_else(|| {
+            self.ended_at?
+                .checked_sub(Duration::try_from_secs_f64(self.duration - start).ok()?)
+        }) {
+            if let Err(error) = staged.as_file().set_modified(at) {
+                eprintln!("Could not preserve video time. {error}");
+            }
+        }
         Ok((
             publish(
                 staged,
@@ -327,6 +336,7 @@ pub struct Clip {
     pub from: f64,
     pub to: f64,
     pub recording: bool,
+    pub started_at: Option<std::time::SystemTime>,
 }
 impl Clip {
     pub fn new(o: &Options, recording: bool) -> Self {
@@ -340,6 +350,7 @@ impl Clip {
                 o.duration.into()
             },
             to: 0.,
+            started_at: None,
             recording,
         }
     }

@@ -426,6 +426,7 @@ else:
                  "back to thumbnails")
         assert geometry() == library and cli("status")["buffering"]
         if x == 90:
+            time.sleep(0.2)  # Let the viewer popup finish fading out before sampling the grid.
             before = popup_pixels(library)
             click(library["width"] - 83, library["height"] - 223)
             wait_for(lambda: b"text/uri-list" in subprocess.run(
@@ -471,6 +472,55 @@ else:
     print("PASS  Trash from video preview and screenshot grid")
     (gate / "wl-copy").unlink()
     print("PASS  Native video clipboard after closing Media")
+
+    # Hold the final mux so the grid must show work before there is an MP4.
+    mux = gate / "ffmpeg"
+    mux.write_text("""#!/usr/bin/env python3
+import os, sys, time
+from pathlib import Path
+gate = Path(__file__).parent
+if "mp4" in sys.argv:
+    (gate / "muxing").touch()
+    for _ in range(400):
+        if (gate / "publish").exists():
+            break
+        time.sleep(0.05)
+os.execv("/usr/bin/ffmpeg", sys.argv)
+""")
+    mux.chmod(0o700)
+    requested = time.time()
+    shortcut("LEFTMETA", "LEFTALT", "G")
+    wait_for((gate / "muxing").exists, "blocked replay export")
+    assert cli("status")["saving"] == 1
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: geometry() == panel, "open during export")
+    capture_click(90, 337)
+    library = wait_for(lambda: geometry() if geometry() != panel else None, "pending video")
+    time.sleep(0.3)
+    assert not list((Path.home() / "Videos/Captures").glob("*.mp4"))
+    def has_text(x, y, w, h):
+        region = f"{int(library['x'] + x)},{int(library['y'] + y)} {w}x{h}"
+        data = subprocess.check_output(["grim", "-g", region, "-t", "ppm", "-"], timeout=4)
+        return max(data.split(b"\n", 3)[3][1::3]) > 150
+
+    assert has_text(library["width"] / 2 - 14, 124, 28, 28), "missing save spinner"
+    (gate / "publish").touch()
+    wait_for(lambda: cli("status")["saving"] == 0, "finished replay export")
+    wait_for(lambda: preview_pixel(144, 0), "automatic loading card replacement")
+    assert geometry() == library
+    saved, = (Path.home() / "Videos/Captures").glob("*.mp4")
+    assert saved.stat().st_mtime < requested, "export lost the recorded timestamp"
+    assert has_text(30, 86, 36, 26), "new arrival not marked"
+    shortcut("ESC")
+    wait_for(lambda: geometry() == panel, "home after export")
+    time.sleep(0.3)
+    capture_click(90, 337)
+    wait_for(lambda: preview_pixel(144, 0), "reopen Captures under the save notification")
+    assert not has_text(30, 86, 36, 26), "New badge survived a second visit"
+    mux.unlink()
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "dismiss after publishing")
+    print("PASS  In-flight replay appears in Captures without reopening")
 
     # Clear the earlier UI exercise so only the target scene enters these clips.
     subprocess.run(["kanso-media", "lock"], check=True)

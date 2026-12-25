@@ -9,10 +9,10 @@ use kanso_media_core::{
     capture::Timeline,
     encoding,
     export::{self, Clip},
-    Sound,
+    library, Sound,
 };
 use kanso_ui::{self as ui, Action};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 fn surface(content: &gtk::Box) -> gtk::Box {
     let frame = ui::styled(ui::column(0), "kanso-extruded floating media-panel");
@@ -139,11 +139,7 @@ pub(super) fn time(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn human_size(path: &PathBuf) -> String {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return String::new();
-    };
-    let bytes = meta.len();
+fn human_size(bytes: u64) -> String {
     if bytes >= 1_048_576 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.0)
     } else if bytes >= 1024 {
@@ -205,6 +201,9 @@ impl Media {
             if let Some(viewer) = stack.child_by_name("viewer") {
                 stack.set_visible_child_name("grid");
                 stack.remove(&viewer);
+                if self.videos_dirty.replace(false) {
+                    self.refresh_videos();
+                }
                 self.notice.set_reveal_child(false);
                 return;
             }
@@ -528,6 +527,9 @@ impl Media {
             folder.add(&line);
             folder.connect_clicked(move |_| {
                 app(|a| {
+                    if ext == "mp4" {
+                        a.visit.replace(library::Visit::open());
+                    }
                     a.open_gallery(ext);
                 })
             });
@@ -1005,13 +1007,42 @@ impl Media {
         stack.add_named(&scroll, "grid");
         self.gallery.set(Some(&stack));
         self.body.add(&stack);
+        if ext == "mp4" {
+            self.videos.set(Some(&content));
+        }
         self.gallery(&content, ext);
         self.finish();
     }
 
+    pub(super) fn refresh_videos(&self) {
+        if let Some(content) = self.videos.upgrade() {
+            // A preview keeps its own navigation list. Do not mark new files
+            // as seen until the user actually returns to the grid.
+            if self
+                .gallery
+                .upgrade()
+                .is_some_and(|s| s.child_by_name("viewer").is_some())
+            {
+                self.videos_dirty.set(true);
+                return;
+            }
+            for child in content.children() {
+                content.remove(&child);
+            }
+            self.gallery(&content, "mp4");
+            content.show_all();
+        }
+    }
+
     fn gallery(&self, content: &gtk::Box, extension: &str) {
         let items = export::recent(extension);
-        if items.is_empty() {
+        let pending = if extension == "mp4" {
+            library::Visit::remember(&items);
+            self.saving.get()
+        } else {
+            0
+        };
+        if items.is_empty() && pending == 0 {
             let empty = ui::column(8);
             empty.set_valign(gtk::Align::Center);
             let title = ui::label("No captures yet", "kanso-heading");
@@ -1038,6 +1069,23 @@ impl Media {
         grid.set_column_spacing(16);
         grid.set_row_spacing(16);
 
+        for slot in 0..pending {
+            let card = ui::styled(ui::column(0), "media-thumb-card");
+            let well = ui::styled(ui::column(0), "media-thumb-well");
+            well.set_size_request(240, 120);
+            let spinner = gtk::Spinner::new();
+            spinner.set_size_request(24, 24);
+            spinner.set_halign(gtk::Align::Center);
+            spinner.set_valign(gtk::Align::Center);
+            spinner.start();
+            well.pack_start(&spinner, true, true, 0);
+            card.add(&well);
+            let meta = ui::styled(ui::column(2), "media-thumb-meta");
+            meta.add(&ui::label("Saving video…", "kanso-caption"));
+            meta.add(&ui::label("Processing", "kanso-caption ku-muted"));
+            card.add(&meta);
+            grid.attach(&card, (slot % 3) as i32, (slot / 3) as i32, 1, 1);
+        }
         let mut thumbnails = Vec::new();
         let items = Rc::new(items);
         for (index, path) in items.iter().cloned().enumerate() {
@@ -1047,7 +1095,16 @@ impl Media {
             let well = ui::styled(gtk::Box::new(Orientation::Vertical, 0), "media-thumb-well");
             let open_btn = ui::styled(gtk::Button::new(), "ku-choice ku-pointer media-thumb-open");
             let file = path.file_name().unwrap_or_default().to_string_lossy();
-            let hint = format!("Preview {file}");
+            let metadata = path.metadata().ok();
+            let new = !png
+                && metadata
+                    .as_ref()
+                    .is_some_and(|m| self.visit.borrow().is_new(m));
+            let hint = if new {
+                format!("Preview {file} · New")
+            } else {
+                format!("Preview {file}")
+            };
             open_btn.set_tooltip_text(Some(&hint));
             if let Some(accessible) = open_btn.accessible() {
                 accessible.set_name(&hint);
@@ -1062,6 +1119,14 @@ impl Media {
 
             let tile = gtk::Overlay::new();
             tile.add(&thumb);
+            if new {
+                let badge = ui::label("New", "media-play-badge kanso-caption");
+                badge.set_halign(gtk::Align::Start);
+                badge.set_valign(gtk::Align::Start);
+                badge.set_margin(8);
+                tile.add_overlay(&badge);
+                tile.set_overlay_pass_through(&badge, true);
+            }
             let duration = (!png).then(|| {
                 let clock = ui::label("—", "media-play-badge kanso-caption kanso-monospace");
                 clock.set_halign(gtk::Align::End);
@@ -1114,8 +1179,29 @@ impl Media {
             name.set_max_width_chars(16);
             name.set_tooltip_text(Some(&filename));
             text_col.add(&name);
-            let size = human_size(&path);
-            if !size.is_empty() {
+            let size = metadata
+                .as_ref()
+                .map(|m| human_size(m.len()))
+                .unwrap_or_default();
+            if let Some(at) = metadata.and_then(|m| m.modified().ok()).filter(|_| !png) {
+                let details = ui::label("", "kanso-caption ku-muted");
+                details.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                details.set_max_width_chars(22);
+                details.set_tooltip_text(Some(&library::exact(at)));
+                let update = move |label: &gtk::Label| {
+                    let age = library::relative(at, std::time::SystemTime::now());
+                    label.set_text(&format!("{age} · {size}"));
+                };
+                update(&details);
+                glib::timeout_add_seconds_local(
+                    30,
+                    glib::clone!(@weak details => @default-return glib::ControlFlow::Break, move || {
+                        update(&details);
+                        glib::ControlFlow::Continue
+                    }),
+                );
+                text_col.add(&details);
+            } else if !size.is_empty() {
                 text_col.add(&ui::label(&size, "kanso-caption ku-muted"));
             }
             meta.pack_start(&text_col, true, true, 0);
@@ -1139,7 +1225,8 @@ impl Media {
             card.add(&meta);
 
             let card = super::gallery::with_menu(&card, &path);
-            grid.attach(&card, (index % 3) as i32, (index / 3) as i32, 1, 1);
+            let slot = index + pending;
+            grid.attach(&card, (slot % 3) as i32, (slot / 3) as i32, 1, 1);
         }
         content.add(&grid);
         super::gallery::thumbnails(thumbnails);

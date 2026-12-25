@@ -41,6 +41,8 @@ enum Event {
     Profiles(u64, Vec<String>),
     Screenshot(Arc<AtomicBool>, Option<Feedback>),
     Message(Feedback),
+    Saving,
+    Saved(Feedback),
 }
 type Task = (u64, Request, Options, Selection, Option<UnixStream>);
 fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) {
@@ -131,10 +133,11 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
     }
 }
 fn render(job: Job, tx: async_channel::Sender<Event>) {
+    let _ = tx.try_send(Event::Saving);
     thread::spawn(move || {
         let result = engine::render(job)
             .unwrap_or_else(|e| Feedback::message(format!("Could not save video. {e}")));
-        let _ = tx.send_blocking(Event::Message(result));
+        let _ = tx.send_blocking(Event::Saved(result));
     });
 }
 fn notification_command(feedback: &Feedback) -> Command {
@@ -210,6 +213,10 @@ struct Media {
     sound: gtk::Box,
     mixer: gtk::Box,
     gallery: glib::WeakRef<gtk::Stack>,
+    videos: glib::WeakRef<gtk::Box>,
+    visit: RefCell<kanso_media_core::library::Visit>,
+    saving: Cell<usize>,
+    videos_dirty: Cell<bool>,
     main_page: Cell<bool>,
     trimming: Cell<bool>,
     state: RefCell<State>,
@@ -323,8 +330,11 @@ impl Media {
         self.clear();
     }
     fn clear(&self) {
+        self.notice.hide();
         self.notice.set_reveal_child(false);
         self.gallery.set(None);
+        self.videos.set(None);
+        self.videos_dirty.set(false);
         for widget in [
             self.performance.upcast_ref::<gtk::Widget>(),
             self.mixer.upcast_ref::<gtk::Widget>(),
@@ -463,6 +473,7 @@ impl Media {
             let generation = self.generation.get() + 1;
             self.generation.set(generation);
             self.toast.set_text(text);
+            self.notice.show();
             self.notice.set_reveal_child(true);
             glib::timeout_add_local_once(Duration::from_secs(5), move || {
                 app(|a| {
@@ -503,6 +514,7 @@ impl Media {
                         let s = self.state.borrow();
                         let options = self.options.borrow();
                         response = serde_json::json!({
+                            "saving": self.saving.get(),
                             "running": true, "visible": self.window.is_visible(),
                             "replay": s.replay, "recording": s.recording,
                             "encoders": s.profiles, "replay_enabled": options.replay_enabled,
@@ -631,6 +643,15 @@ impl Media {
                     }
                 }
             }
+            Event::Saving => {
+                self.saving.set(self.saving.get() + 1);
+                self.refresh_videos();
+            }
+            Event::Saved(result) => {
+                self.saving.set(self.saving.get() - 1);
+                self.refresh_videos();
+                self.feedback(result);
+            }
             Event::Message(text) => self.feedback(text),
         }
     }
@@ -730,6 +751,17 @@ fn main() -> Result<()> {
     let notice = gtk::Revealer::new();
     notice.set_transition_type(gtk::RevealerTransitionType::Crossfade);
     notice.set_transition_duration(120);
+    // GtkRevealer has its own clipping window below the overlay. A long
+    // export message must never intercept the Captures button beneath it.
+    notice.set_no_show_all(true);
+    if notice.has_window() {
+        notice.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
+    }
+    notice.connect_child_revealed_notify(|widget| {
+        if !widget.reveals_child() && !widget.is_child_revealed() {
+            widget.hide();
+        }
+    });
     // Keep the shadow inside the revealer's clipping region.
     let surface = ui::styled(ui::column(0), "media-toast");
     surface.set_margin(16);
@@ -745,6 +777,7 @@ fn main() -> Result<()> {
     message.add(&ui::icon("dialog-information-symbolic"));
     message.add(&toast);
     surface.add(&message);
+    surface.show_all();
     notice.add(&surface);
     content.add_overlay(&notice);
     content.set_overlay_pass_through(&notice, true);
@@ -804,6 +837,10 @@ fn main() -> Result<()> {
             sound: sound::panel(false),
             mixer: sound::panel(true),
             gallery: glib::WeakRef::new(),
+            videos: glib::WeakRef::new(),
+            visit: RefCell::default(),
+            saving: Cell::default(),
+            videos_dirty: Cell::default(),
             main_page: Cell::new(true),
             trimming: Cell::default(),
             state: RefCell::default(),

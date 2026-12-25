@@ -154,7 +154,21 @@ pub fn show(stack: &gtk::Stack, files: Rc<Vec<PathBuf>>, index: usize, size: (i3
     title.set_tooltip_text(Some(&name));
     title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     title.set_max_width_chars(if video { 16 } else { 48 });
-    bar.pack_start(&title, !video, true, 0);
+    if let Some(at) = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .filter(|_| video)
+    {
+        let info = ui::column(0);
+        info.set_valign(gtk::Align::Center);
+        info.add(&title);
+        let stamp = kanso_media_core::library::exact(at);
+        info.add(&ui::label(&stamp, "kanso-caption ku-muted"));
+        bar.add(&info);
+    } else {
+        bar.pack_start(&title, !video, true, 0);
+    }
     let external = ui::icon_button("document-open-symbolic", "Open in default app");
     let path = file.clone();
     external.connect_clicked(move |_| {

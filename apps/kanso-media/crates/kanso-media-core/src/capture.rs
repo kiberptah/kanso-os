@@ -52,6 +52,7 @@ impl Drop for Part {
 }
 #[derive(Clone, Default)]
 pub struct Timeline {
+    pub ended_at: Option<std::time::SystemTime>,
     pub filtered: bool,
     pub duration: f64,
     pub parts: Vec<(Track, Arc<Part>)>,
@@ -71,6 +72,7 @@ impl Timeline {
             p.start += self.duration;
             p.end += self.duration;
         }
+        self.ended_at = next.ended_at;
         self.duration += next.duration;
         self.parts.extend(next.parts);
         if rolling {
@@ -370,6 +372,7 @@ impl Live {
             end: end - start,
         };
         Some(Timeline {
+            ended_at: None,
             filtered: true,
             duration: part.end,
             parts: vec![(track, Arc::new(part))],
@@ -574,6 +577,7 @@ impl Live {
         }
     }
     pub fn finish(mut self) -> Timeline {
+        let ended_at = std::time::SystemTime::now();
         self.stop_producers();
         let deadline = Instant::now() + Duration::from_millis(400);
         for p in &mut self.pipes {
@@ -583,6 +587,7 @@ impl Live {
             let _ = p.producer.kill();
         }
         let mut timeline = self.completed;
+        timeline.ended_at = Some(ended_at);
         for p in &mut self.pipes {
             p.finish(&mut timeline)
         }

@@ -92,6 +92,13 @@ when GTK animations are enabled. New messages restart the timeout. Verify copyin
 and viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. Show real thumbnails in both grids and duration on video thumbnails.
+Show one non-interactive spinner card per video export. Refresh the grid on
+success or failure without closing an active viewer. Show recording age
+beside file size and local date and time down to seconds in video previews.
+Preserve the start time on new MP4s via modification time. Fall back to
+existing file timestamps for older captures. Mark new videos since the
+previous Captures visit with a small New badge. The first visit establishes
+a baseline. Keep badges across grid refreshes and preview navigation.
 Offer Copy and Show in folder in the grid and viewer. Right-click either
 the card or preview to move the file to Trash. Refresh the grid on success
 and report failure without permanent deletion. Preview a selection inside

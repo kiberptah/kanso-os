@@ -3,6 +3,7 @@ pub mod capture;
 pub mod encoding;
 pub mod engine;
 pub mod export;
+pub mod library;
 pub mod metrics;
 pub mod shortcuts;
 pub mod sources;

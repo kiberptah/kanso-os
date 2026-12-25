@@ -20,6 +20,7 @@ struct Session {
     replay: bool,
     automatic: bool,
     origin: f64,
+    started_at: Option<std::time::SystemTime>,
     live: Option<Live>,
     profiles: Vec<String>,
     timeline: Timeline,
@@ -261,6 +262,7 @@ impl Engine {
         r.hold();
         if let Some(replay) = &mut self.replay {
             replay.timeline.duration = r.timeline.duration;
+            replay.timeline.ended_at = r.timeline.ended_at;
             replay.timeline.parts.extend(
                 r.timeline
                     .parts
@@ -280,6 +282,7 @@ impl Engine {
             r.timeline.parts.retain(|(t, _)| *t != Track::Display);
         }
         let mut clip = Clip::new(&r.options, true);
+        clip.started_at = r.started_at;
         clip.from = r.timeline.duration - r.origin;
         Some((std::mem::take(&mut r.timeline), clip))
     }
@@ -579,6 +582,7 @@ impl Engine {
                 let origin = self.replay.as_ref().map_or(0., |r| r.timeline.duration);
                 self.record = Some(Session {
                     origin,
+                    started_at: Some(std::time::SystemTime::now()),
                     timeline: Timeline {
                         duration: origin,
                         ..Timeline::default()
