@@ -88,7 +88,7 @@ wrap and that all three columns stay within the page.
 
 ## Sidebar
 
-Studio opens at Examples → Sound. The 28 pages follow the
+Studio opens at Examples → Sound. The pages follow the
 [Studio index](../../docs/design-system.md#studio-index) in order under
 Production, Examples and Experiments. Check that the scope above the title
 matches the selected group on direct launch and after every page change.
@@ -496,6 +496,16 @@ C · Rail and D · Accent thumb. The track should keep its Off depth in all
 three. Only the dot, line or thumb should carry the accent when on.
 Use the A–D selector in **In context** (initially D) and verify that switching
 variants preserves toggle states and keyboard focus leaves the recess intact.
+
+## Checkboxes & radios experiment
+
+Open `kanso-studio --page selectors` in Dark and Light at 1280 × 720, 850 × 720
+and 150% text size. Compare the current extruded keycap (`A · Extruded`) against
+four lower-volume switch-inspired treatments (`B · Switch well`, `C · Switch thumb`,
+`D · Recessed fill`, and `E · Shallow well`) across checked, mixed, unchecked,
+radio on/off and disabled states. Switch the `A`–`E` selector in **In context**
+(initially `C`) to inspect live checkboxes and radio buttons directly beside the
+shared switches while preserving selection states.
 
 ## Sliders experiment
 

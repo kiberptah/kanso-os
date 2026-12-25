@@ -1,0 +1,1 @@
+Add `selectors` (**Checkboxes & radios**) Experiments page to Kanso Studio comparing four lower-volume switch-inspired checkbox and radio treatments (`B · Switch well`, `C · Switch thumb`, `D · Recessed fill`, and `E · Shallow well`) against the current extruded keycap (`A · Extruded`) and live shared switches.

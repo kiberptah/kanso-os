@@ -1044,6 +1044,165 @@ switch.ku-switch.sw-rail:checked:dir(rtl) {
     background-position: 91.67% center, 83.33% center, 63.89% center;
 }
 
+/* Checkboxes & radios experiment (A: current extruded, B–E: lower-volume switch-family wells) */
+.ku-panel.selectors-preview { padding: 12px 16px; }
+.ku-segmented.ku-compact.selectors-picker .ku-segmented-strip button.ku-button.ku-compact {
+    min-width: 32px;
+    padding: 1px 6px;
+}
+.selectors-surface {
+    padding: 10px 16px;
+    border-radius: 10px;
+    background-color: @kanso_bg;
+    box-shadow: inset 0 1px @kanso_top_bevel, inset 0 0 0 1px @kanso_border;
+}
+.ku-indicator.selectors-bare check,
+.ku-indicator.selectors-bare radio {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+/* Shared recessed-well geometry for B, C, D matching switch.ku-switch */
+.ku-indicator.sel-well check,
+.ku-indicator.sel-well radio,
+.ku-indicator.sel-thumb check,
+.ku-indicator.sel-thumb radio,
+.ku-indicator.sel-fill check,
+.ku-indicator.sel-fill radio {
+    border: 1px solid @kanso_border;
+    background-color: alpha(black, 0.12);
+    background-image: none;
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48);
+    -gtk-icon-shadow: none;
+    transition: background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 120ms ease-out;
+}
+.ku-indicator.sel-well:hover check,
+.ku-indicator.sel-well:hover radio,
+.ku-indicator.sel-thumb:hover check,
+.ku-indicator.sel-thumb:hover radio,
+.ku-indicator.sel-fill:hover check,
+.ku-indicator.sel-fill:hover radio {
+    border-color: @kanso_border_hi;
+}
+.ku-indicator.sel-well:active check,
+.ku-indicator.sel-well:active radio,
+.ku-indicator.sel-thumb:active check,
+.ku-indicator.sel-thumb:active radio,
+.ku-indicator.sel-fill:active check,
+.ku-indicator.sel-fill:active radio {
+    box-shadow: inset 0 0 5px 1px alpha(black, 0.56);
+    -gtk-icon-transform: scale(0.82);
+}
+.ku-indicator.sel-well.ku-key-target:focus check,
+window.keyboard-focus .ku-indicator.sel-well:focus check,
+.ku-indicator.sel-well.ku-key-target:focus radio,
+window.keyboard-focus .ku-indicator.sel-well:focus radio,
+.ku-indicator.sel-thumb.ku-key-target:focus check,
+window.keyboard-focus .ku-indicator.sel-thumb:focus check,
+.ku-indicator.sel-thumb.ku-key-target:focus radio,
+window.keyboard-focus .ku-indicator.sel-thumb:focus radio,
+.ku-indicator.sel-fill.ku-key-target:focus check,
+window.keyboard-focus .ku-indicator.sel-fill:focus check,
+.ku-indicator.sel-fill.ku-key-target:focus radio,
+window.keyboard-focus .ku-indicator.sel-fill:focus radio {
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48), 0 0 8px 2px @ku_control_focus;
+}
+
+/* B · Switch well: neutral recessed well with crisp accent checkmark/dash */
+.ku-indicator.sel-well check:checked,
+.ku-indicator.sel-well check:indeterminate {
+    color: @kanso_accent;
+}
+
+/* C · Switch thumb: Cairo draws the inset raised accent cap & mark inside the recessed well */
+.ku-indicator.sel-thumb check:checked,
+.ku-indicator.sel-thumb check:indeterminate {
+    -gtk-icon-source: none;
+}
+
+/* D · Recessed fill: recessed well off; full top-lit switch-thumb accent face on */
+.ku-indicator.sel-fill check:checked,
+.ku-indicator.sel-fill check:indeterminate,
+.ku-indicator.sel-fill radio:checked {
+    background-color: @kanso_accent;
+    background-image: linear-gradient(to bottom, alpha(white, 0.20), transparent 50%, alpha(black, 0.12));
+    border-color: alpha(black, 0.24);
+    box-shadow: inset 0 1px alpha(white, 0.44);
+    color: @kanso_accent_fg;
+}
+.ku-indicator.sel-fill:active check:checked,
+.ku-indicator.sel-fill:active check:indeterminate,
+.ku-indicator.sel-fill:active radio:checked {
+    box-shadow: inset 0 1px 2px alpha(black, 0.34);
+}
+.ku-indicator.sel-fill.ku-key-target:focus check:checked,
+window.keyboard-focus .ku-indicator.sel-fill:focus check:checked,
+.ku-indicator.sel-fill.ku-key-target:focus check:indeterminate,
+window.keyboard-focus .ku-indicator.sel-fill:focus check:indeterminate,
+.ku-indicator.sel-fill.ku-key-target:focus radio:checked,
+window.keyboard-focus .ku-indicator.sel-fill:focus radio:checked {
+    box-shadow: inset 0 1px alpha(white, 0.44), 0 0 8px 2px @ku_control_focus;
+}
+
+/* E · Shallow well: lightest recessed pocket with subtle accent edge when active */
+.ku-indicator.sel-shallow check,
+.ku-indicator.sel-shallow radio {
+    border: 1px solid @kanso_border;
+    background-color: alpha(black, 0.08);
+    background-image: none;
+    box-shadow: inset 0 1px 2px alpha(black, 0.28);
+    -gtk-icon-shadow: none;
+    transition: background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 120ms ease-out;
+}
+.ku-indicator.sel-shallow:hover check,
+.ku-indicator.sel-shallow:hover radio {
+    border-color: @kanso_border_hi;
+}
+.ku-indicator.sel-shallow check:checked,
+.ku-indicator.sel-shallow check:indeterminate,
+.ku-indicator.sel-shallow radio:checked {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+    color: @kanso_accent_text;
+}
+.ku-indicator.sel-shallow:active check,
+.ku-indicator.sel-shallow:active radio {
+    box-shadow: inset 0 1px 3px alpha(black, 0.36);
+    -gtk-icon-transform: scale(0.82);
+}
+.ku-indicator.sel-shallow.ku-key-target:focus check,
+window.keyboard-focus .ku-indicator.sel-shallow:focus check,
+.ku-indicator.sel-shallow.ku-key-target:focus radio,
+window.keyboard-focus .ku-indicator.sel-shallow:focus radio {
+    box-shadow: inset 0 1px 2px alpha(black, 0.28), 0 0 8px 2px @ku_control_focus;
+}
+
+/* Match switch.ku-switch:disabled opacity across all switch-family proposals */
+.ku-indicator.sel-well:disabled,
+.ku-indicator.sel-thumb:disabled,
+.ku-indicator.sel-fill:disabled,
+.ku-indicator.sel-shallow:disabled {
+    opacity: 0.48;
+}
+.ku-indicator.sel-well:disabled radio,
+.ku-indicator.sel-thumb:disabled radio,
+.ku-indicator.sel-fill:disabled radio,
+.ku-indicator.sel-shallow:disabled radio {
+    border-color: @kanso_border;
+    background-color: alpha(black, 0.12);
+    box-shadow: inset 0 0 4px 1px alpha(black, 0.48);
+}
+.ku-indicator.sel-fill:disabled radio:checked {
+    background-color: @kanso_accent;
+    border-color: alpha(black, 0.24);
+    box-shadow: inset 0 1px alpha(white, 0.44);
+}
+.ku-indicator.sel-shallow:disabled radio:checked {
+    background-color: @kanso_accent_subtle;
+    border-color: @kanso_accent_edge;
+    box-shadow: inset 0 1px 2px alpha(black, 0.28);
+}
+
 treeview.storage-tree { color: @kanso_fg; background: transparent; }
 treeview.storage-tree:selected { color: @kanso_fg; background: @kanso_active; }
 window.keyboard-focus treeview.storage-tree:focus,

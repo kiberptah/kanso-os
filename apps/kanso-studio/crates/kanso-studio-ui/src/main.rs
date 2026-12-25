@@ -12,6 +12,7 @@ mod navigation;
 mod pages;
 mod progress;
 mod segments;
+mod selectors;
 mod settings;
 mod sliders;
 mod specialized;
@@ -107,6 +108,11 @@ const SECTIONS: &[(&str, &[Page])] = &[
             ),
             ("toggles", "view-pin-symbolic", "Toggle buttons"),
             ("switches", "object-select-symbolic", "Switches"),
+            (
+                "selectors",
+                "checkbox-checked-symbolic",
+                "Checkboxes & radios",
+            ),
             ("sliders", "multimedia-equalizer-symbolic", "Sliders"),
             ("segments", "view-paged-symbolic", "Segmented controls"),
             ("menus", "open-menu-symbolic", "Menu variants"),
@@ -594,7 +600,7 @@ mod tests {
     #[test]
     fn cli_and_page_catalog_agree() {
         assert_eq!(Args::try_parse_from(["studio"]).unwrap().page, "sound");
-        assert_eq!(pages().count(), 29);
+        assert_eq!(pages().count(), 30);
         let sections: Vec<_> = SECTIONS.iter().map(|(name, _)| *name).collect();
         assert_eq!(sections, ["Production", "Examples", "Experiments"]);
         assert!(SECTIONS[0].1.iter().any(|p| p.0 == "menu-reference"));
@@ -980,6 +986,9 @@ mod tests {
             }
             if id == "switches" {
                 switches::verify(&view);
+            }
+            if id == "selectors" {
+                selectors::verify(&view);
             }
             if id == "sliders" {
                 sliders::verify(&view);
