@@ -1,0 +1,23 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -913,3 +913,20 @@
+           /* determine the default application for the MIME type */
+           app_info = thunar_file_get_default_handler (lp->data);
++
++          /* Only implicit activation extracts. An explicit Open With choice
++           * above must always launch the archive browser. */
++          if (files->next == NULL && app_info != NULL
++              && g_strcmp0 (g_app_info_get_id (app_info), "kanso-archives.desktop") == 0
++              && g_file_is_native (thunar_file_get_file (lp->data)))
++            {
++              GAppInfo *extract = g_app_info_create_from_commandline (
++                  "/usr/bin/kanso-archives --auto-extract", "Extract Archive",
++                  G_APP_INFO_CREATE_NONE, NULL);
++              if (extract != NULL)
++                {
++                  g_object_unref (app_info);
++                  app_info = extract;
++                  g_object_set_data (G_OBJECT (app_info), "skip-app-info-update", GUINT_TO_POINTER (1));
++                }
++            }
+         }

@@ -1465,6 +1465,20 @@ mod tests {
         assert_eq!(tree.model().unwrap().iter_n_children(None), 1);
         tree.selection().select_all();
         press(&app, "Extract Selected…");
+        let settle = || {
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(10));
+                wait(&app);
+            }
+        };
+        settle();
+        let geometry = app.win.size();
+        let allocation = (app.win.allocated_width(), app.win.allocated_height());
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let observed = changes.clone();
+        let watch = app.win.connect_size_allocate(move |_, rect| {
+            observed.borrow_mut().push((rect.width(), rect.height()));
+        });
         for cancel in [true, false] {
             glib::timeout_add_local(Duration::from_millis(20), move || {
                 let modal = gtk::Window::list_toplevels()
@@ -1495,11 +1509,19 @@ mod tests {
                 glib::ControlFlow::Break
             });
             press(&app, "Extract");
+            settle();
+            assert_eq!(app.win.size(), geometry);
             if cancel {
                 assert!(!home.join("Photos 2").exists());
                 assert!(app.status.text().contains("Cancelled"));
             }
         }
+        app.win.disconnect(watch);
+        assert!(
+            changes.borrow().iter().all(|size| *size == allocation),
+            "{changes:?}"
+        );
+        assert_eq!(app.info.text(), "✓  Extraction complete");
         assert_eq!(
             fs::read(home.join("Photos 2/東京.txt")).unwrap(),
             b"contents"

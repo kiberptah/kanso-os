@@ -70,6 +70,11 @@ impl Window {
         body.pack_start(&page, true, true, 0);
         let info = short("");
         let status = short("");
+        // The footer must not negotiate a new width for each progress path.
+        for label in [&info, &status] {
+            label.set_max_width_chars(12);
+            label.set_single_line_mode(true);
+        }
         let bar = ui::styled(gtk::ProgressBar::new(), "ku-progress");
         let stop = ui::button("Cancel", Action::Secondary);
         let foot = ui::row();
@@ -78,6 +83,10 @@ impl Window {
         text.add(&status);
         foot.pack_start(&text, true, true, 0);
         let pause = ui::button("Pause", Action::Secondary);
+        let height = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+        height.add_widget(&text);
+        height.add_widget(&pause);
+        height.add_widget(&stop);
         foot.add(&pause);
         foot.add(&stop);
         body.add(&bar);

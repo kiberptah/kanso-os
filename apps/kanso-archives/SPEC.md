@@ -109,10 +109,13 @@ Report errors on the form and allow retry. Never pass passwords on argv.
 ## CLI
 
 - No arguments opens the launcher. One archive opens the browser.
-- The desktop MIME handler uses `--auto-extract [ARCHIVE]`. Without a file
+- Open With Kanso Archives and desktop MIME launches browse the archive.
+  Thunar uses `--auto-extract [ARCHIVE]` for implicit activation. Without a file
   it launches the app. With a file it uses Extract Here, including collision
   numbering, the 64 GiB decode budget and password or limit retries.
-  Show progress after 300 ms and report errors immediately.
+  Show progress after 300 ms and report errors immediately. Keep the
+  extraction form at the same size during progress, retries and completion.
+  Show the result and Show in Files and Done actions in place.
 - Thunar uses `--compress FOLDER INPUT...`, `--extract-here FOLDER ARCHIVE...`
   and `--extract-to FOLDER ARCHIVE...`. The native extension passes
   `--quick-zip`, `--quick-extract` or `--quick-test` followed by a local

@@ -65,7 +65,7 @@ pub fn advanced(parent: &gtk::Box) -> gtk::Box {
     parent.add(&expander);
     content
 }
-fn buttons(app: &App, go: &gtk::Button) {
+fn buttons(app: &App, go: &gtk::Button) -> gtk::Box {
     let row = ui::row();
     let w = app.win.clone();
     row.pack_end(go, false, false, 0);
@@ -78,20 +78,9 @@ fn buttons(app: &App, go: &gtk::Button) {
     app.page.pack_end(&row, false, false, 0);
     go.set_can_default(true);
     app.win.set_default(Some(go));
+    row
 }
-fn complete(app: &App, title: &str, location: &Path, archive: bool) {
-    app.reset("Kanso Archives", false);
-    app.page.add(&ui::label(title, "kanso-heading"));
-    app.message(&location.display().to_string());
-    app.bar.set_fraction(1.);
-    let row = ui::row();
-    let a = app.clone();
-    let file = location.to_owned();
-    if archive {
-        row.add(&action("Open Archive", Action::Secondary, move || {
-            browser::open(&a, Some(file.clone()), String::new())
-        }));
-    }
+fn completion_actions(app: &App, row: &gtk::Box, location: &Path) {
     let a = app.clone();
     let dir = if location.is_dir() {
         location
@@ -108,8 +97,9 @@ fn complete(app: &App, title: &str, location: &Path, archive: bool) {
     let w = app.win.clone();
     let close = action("Done", Action::Primary, move || w.close());
     row.pack_end(&close, false, false, 0);
-    app.page.add(&row);
-    app.show();
+    close.set_can_default(true);
+    app.win.set_default(Some(&close));
+    row.show_all();
     close.grab_focus();
 }
 fn write(app: &App, paths: Vec<PathBuf>, dest: PathBuf, options: Options) {
@@ -117,7 +107,19 @@ fn write(app: &App, paths: Vec<PathBuf>, dest: PathBuf, options: Options) {
         "Creating archive…",
         move |j| engine::create(&paths, &dest, &options, j),
         |app, path| {
-            complete(app, "Archive created", &path, true);
+            app.reset("Kanso Archives", false);
+            app.page.add(&ui::label("Archive created", "kanso-heading"));
+            app.message(&path.display().to_string());
+            app.bar.set_fraction(1.);
+            let row = ui::row();
+            let a = app.clone();
+            let file = path.clone();
+            row.add(&action("Open Archive", Action::Secondary, move || {
+                browser::open(&a, Some(file.clone()), String::new())
+            }));
+            app.page.add(&row);
+            app.show();
+            completion_actions(app, &row, &path);
         },
     );
 }
@@ -437,7 +439,7 @@ fn extraction_form(
     named_folder: bool,
 ) {
     let paths = engine::unique_archives(&paths);
-    app.reset("Extract Archives", false);
+    app.reset("Extract Archives", app.search.upgrade().is_some());
     let summary = if selection.is_empty() {
         if paths.len() == 1 {
             paths[0]
@@ -480,7 +482,13 @@ fn extraction_form(
     app.info
         .set_text("Save as New keeps both items when names conflict.");
     let go = ui::button("Extract", Action::Primary);
-    buttons(app, &go);
+    let fields = app
+        .page
+        .children()
+        .into_iter()
+        .map(|w| w.downgrade())
+        .collect::<Vec<_>>();
+    let actions = buttons(app, &go).downgrade();
     let a = app.clone();
     go.connect_clicked(move |_| {
         let dest = PathBuf::from(dir.text().as_str());
@@ -502,6 +510,8 @@ fn extraction_form(
         };
         let open = show.is_active();
         let archives = paths.clone();
+        let actions = actions.clone();
+        let fields = fields.clone();
         a.run(
             "Extracting…",
             move |job| {
@@ -539,7 +549,20 @@ fn extraction_form(
                     }
                 } else {
                     let location = if files.len() == 1 { &files[0] } else { &dir };
-                    complete(app, "Extraction complete", location, false);
+                    // Preserve the form and its allocation, including expanded options.
+                    for field in fields.iter().filter_map(|w| w.upgrade()) {
+                        field.set_sensitive(false);
+                    }
+                    app.info.set_text("✓  Extraction complete");
+                    app.message(&location.display().to_string());
+                    app.bar.set_fraction(1.);
+                    app.bar.set_opacity(1.);
+                    if let Some(row) = actions.upgrade() {
+                        for child in row.children() {
+                            row.remove(&child);
+                        }
+                        completion_actions(app, &row, location);
+                    }
                     if skipped > 0 {
                         app.info
                             .set_text(&format!("{} saved • {skipped} skipped", files.len()))

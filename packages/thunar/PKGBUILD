@@ -199,7 +199,7 @@
 #     (ku-secondary for Rename as New, ku-primary for Cancel, ku-destructive for Replace).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.102
+pkgrel=1.103
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -291,6 +291,7 @@ source=(
   'rename-conflict-kanso-style.patch'
   'register-handler.patch'
   'launcher-import.patch'
+  'archive-activation.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -355,6 +356,7 @@ sha256sums=(
   '1f203517bfaa14e286d3c636b73b8aef0c5b7ba2f782c08164b2f618c1986c1a'
   'b0ff06fd932a0fbcbd281e925b35983d2a676893644f943f728c7f780dc89870'
   '58ff5b90655290f30414822176b4c715b7388dc2677df450808337c24d0bfe00'
+  'f8624b77a1b70f88e40c14f07879c4c7ebe605fe92b4dd66d64254084cbe1830'
 )
 
 prepare() {
@@ -412,6 +414,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/rename-conflict-kanso-style.patch"
   patch -Np1 -i "${srcdir}/register-handler.patch"
   patch -Np1 -i "${srcdir}/launcher-import.patch"
+  patch -Np1 -i "${srcdir}/archive-activation.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c

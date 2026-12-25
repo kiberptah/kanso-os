@@ -1,5 +1,12 @@
 # Thunar file chooser on Kanso OS
 
+## Archive activation
+
+When Kanso Archives is the default, activating one local archive extracts
+it beside the original. Explicit Open With and Browse Archive actions open
+the browser. Respect other default handlers. Verify both paths with
+`scripts/tests/test-thunar-archives.py` in an isolated session.
+
 ## File manager selection menus
 
 Use the [Quick bar](../../docs/design-system.md#command-menu-spacing) in

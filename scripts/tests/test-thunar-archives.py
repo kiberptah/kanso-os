@@ -126,9 +126,14 @@ def main():
     assert extracted.read_bytes() == b"original"
     assert archive.read_bytes() == original
     assert "Sample notes.zip" not in views()
+    menu_action(archive.name, 'Open With "Kanso Archives"')
+    wait("Open With browser", lambda: "Sample notes.zip" in views())
+    assert not (folder / "Sample notes 5").exists()
+    ui["press"]("KEY_ESC")
+    wait("browser closed", lambda: "Sample notes.zip" not in views())
     menu_action(archive.name, "Browse Archive")
     wait("explicit browser", lambda: "Sample notes.zip" in views())
-    print("PASS Thunar creation, Save as New, cancellation, double-click extraction and Browse Archive")
+    print("PASS Thunar creation, Save as New, cancellation, double-click extraction, Open With and Browse Archive")
     check_drag(ui, desktop, window, folder)
 
 
