@@ -500,12 +500,13 @@ variants preserves toggle states and keyboard focus leaves the recess intact.
 ## Checkboxes & radios experiment
 
 Open `kanso-studio --page selectors` in Dark and Light at 1280 × 720, 850 × 720
-and 150% text size. Compare the current extruded keycap (`A · Extruded`) against
-four lower-volume switch-inspired treatments (`B · Switch well`, `C · Switch thumb`,
-`D · Recessed fill`, and `E · Shallow well`) across checked, mixed, unchecked,
-radio on/off and disabled states. Switch the `A`–`E` selector in **In context**
-(initially `C`) to inspect live checkboxes and radio buttons directly beside the
-shared switches while preserving selection states.
+and 150% text size. Compare four lower-volume checkbox and radio treatments
+along the `Segmented` surface ladder (`A · Soft satin`, `B · Satin sheen`,
+`C · Subtle dome`, and `D · Soft keycap`) against the current extruded keycap
+(`E · Extruded · Current`) across checked, mixed, unchecked, radio on/off and
+disabled states. Switch the `A`–`E` selector in **In context** (initially `C`)
+to inspect live checkboxes and radio buttons directly beside the shared
+**Window state** segmented control and switch while preserving selection states.
 
 ## Sliders experiment
 

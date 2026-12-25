@@ -584,7 +584,7 @@ consumers in both themes. Keep alternatives in Experiments.
 | `gradients` | Experiments | Roomy and earlier feathered selections are local comparisons. |
 | `toggles` | Experiments | Shared `kanso_ui::Toggle` (F · Keycap in well) is the default; earlier variants A–E stay here. |
 | `switches` | Experiments | Shared accent thumb (D, default) compared with the previous filled track (A), pilot light (B) and rail (C). |
-| `selectors` | Experiments | Lower-volume switch-inspired checkbox and radio mockups (B–E) compared beside shared switches and the current extruded keycap (A). |
+| `selectors` | Experiments | Checkbox and radio volume mockups along the `Segmented` surface ladder (`A`–`D`) compared beside the current extruded keycap (`E`) and shared reference controls. |
 | `sliders` | Experiments | Shared `ku-scale` (A · Current: 10 × 18 accented keycap on 6 px intruded well) compared with the 8 px well reference (B). |
 | `segments` | Experiments | Shared `kanso_ui::Segmented` (C · Subtle dome: 10 px / 7 px recessed trough and gentle gloss face) is the default; flatter satin (A–B) and glossier keycap references (D–F) stay here. |
 | `menus` | Experiments | Compare B, D and E with [A, C and F](#command-menu-spacing) using inline menus and native popups. |

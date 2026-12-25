@@ -1,5 +1,5 @@
-//! Compare lower-volume switch-inspired checkbox and radio treatments with the current extruded indicators.
-use gtk::cairo::{Context, LinearGradient, RadialGradient};
+//! Compare lower-volume checkbox and radio faces matching `kanso_ui::Segmented` (`A`–`D`) against the current extruded keycap (`E`).
+use gtk::cairo::Context;
 use gtk::prelude::*;
 use kanso_ui::{settings::toggle, *};
 use std::cell::Cell;
@@ -11,33 +11,33 @@ const DEFAULT_VARIANT: usize = 2;
 const VARIANTS: [(&str, &str, &str, &str); 5] = [
     (
         "A",
-        "A · Extruded · Current",
-        "Current raised keycap with bottom lip and cast shadow.",
-        "sel-current",
+        "A · Soft satin",
+        "Flat @ku_segment_face, top bevel and soft shadow; no gloss or lip.",
+        "sel-satin",
     ),
     (
         "B",
-        "B · Switch well",
-        "Switch-matched recessed well; neutral off, flat accent mark on.",
-        "sel-well",
+        "B · Satin sheen",
+        "@ku_segment_face with subtle top-to-bottom sheen and soft shadow; no lip.",
+        "sel-sheen",
     ),
     (
         "C",
-        "C · Switch thumb",
-        "Recessed well with a miniature raised accent thumb seated inside.",
-        "sel-thumb",
+        "C · Subtle dome",
+        "Matches shared Segmented (Window state): gentle gloss and soft bottom edge.",
+        "sel-dome",
     ),
     (
         "D",
-        "D · Recessed fill",
-        "Recessed well off; full top-lit accent face without a keycap lip.",
-        "sel-fill",
+        "D · Soft keycap",
+        "@ku_key_face with toned-down gloss and a soft 1 px lip.",
+        "sel-soft-keycap",
     ),
     (
         "E",
-        "E · Shallow well",
-        "Softer, lowest-depth pocket with a subtle accent rim and mark.",
-        "sel-shallow",
+        "E · Extruded · Current",
+        "Current shared B · Extruded keycap with full gloss, 1 px lip and cast shadow.",
+        "sel-current",
     ),
 ];
 
@@ -67,173 +67,33 @@ fn indicator_center(widget: &gtk::Widget) -> (f64, f64) {
     (x, y)
 }
 
-fn lookup_color(style: &gtk::StyleContext, name: &str) -> gtk::gdk::RGBA {
-    style
-        .lookup_color(name)
-        .unwrap_or_else(|| style.color(style.state()))
-}
-
-fn draw_rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
-    let r = r.min(w / 2.).min(h / 2.);
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -TAU / 4., 0.);
-    cr.arc(x + w - r, y + h - r, r, 0., TAU / 4.);
-    cr.arc(x + r, y + h - r, r, TAU / 4., TAU / 2.);
-    cr.arc(x + r, y + r, r, TAU / 2., 3. * TAU / 4.);
-    cr.close_path();
-}
-
-fn draw_thumb_checkbox(button: &gtk::CheckButton, cr: &Context) -> Result<(), gtk::cairo::Error> {
-    let active = button.is_active();
-    let mixed = button.is_inconsistent();
-    if !active && !mixed {
-        return Ok(());
-    }
-    let style = button.style_context();
-    let accent = lookup_color(&style, "kanso_accent");
-    let fg = lookup_color(&style, "kanso_accent_fg");
-    let (cx, cy) = indicator_center(button.upcast_ref());
-    let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
-    let side = if pressed { 13.0 } else { 14.0 };
-    let half = side / 2.;
-    let left = cx - half;
-    let top = cy - half;
-    let radius = 3.5;
-
-    if !pressed {
-        draw_rounded_rect(cr, left, top + 0.75, side, side, radius);
-        cr.set_source_rgba(0., 0., 0., 0.28);
-        cr.fill()?;
-    }
-
-    draw_rounded_rect(cr, left, top, side, side, radius);
-    cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), accent.alpha());
-    cr.fill_preserve()?;
-
-    let sheen = LinearGradient::new(0., top, 0., top + side);
-    if pressed {
-        sheen.add_color_stop_rgba(0., 0., 0., 0., 0.14);
-        sheen.add_color_stop_rgba(1., 0., 0., 0., 0.04);
-    } else {
-        sheen.add_color_stop_rgba(0., 1., 1., 1., 0.22);
-        sheen.add_color_stop_rgba(0.5, 1., 1., 1., 0.0);
-        sheen.add_color_stop_rgba(1., 0., 0., 0., 0.14);
-    }
-    cr.set_source(&sheen)?;
-    cr.fill_preserve()?;
-
-    cr.set_line_width(0.8);
-    cr.set_source_rgba(0., 0., 0., 0.22);
-    cr.stroke()?;
-
-    if !pressed {
-        cr.save()?;
-        draw_rounded_rect(
-            cr,
-            left + 0.5,
-            top + 0.5,
-            side - 1.,
-            side - 1.,
-            radius - 0.4,
-        );
-        cr.clip();
-        cr.move_to(left + 2., top + 1.);
-        cr.line_to(left + side - 2., top + 1.);
-        cr.set_line_width(1.0);
-        cr.set_source_rgba(1., 1., 1., 0.45);
-        cr.stroke()?;
-        cr.restore()?;
-    }
-
-    cr.set_source_rgba(fg.red(), fg.green(), fg.blue(), fg.alpha());
-    cr.set_line_cap(gtk::cairo::LineCap::Round);
-    cr.set_line_join(gtk::cairo::LineJoin::Round);
-    cr.set_line_width(1.85);
-    if mixed {
-        cr.move_to(cx - 3.4, cy);
-        cr.line_to(cx + 3.4, cy);
-    } else {
-        cr.move_to(cx - 3.3, cy + 0.2);
-        cr.line_to(cx - 1.0, cy + 2.5);
-        cr.line_to(cx + 3.5, cy - 2.4);
-    }
-    cr.stroke()
-}
-
-fn draw_radio_mark(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::Error> {
+fn draw_radio_dot(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::cairo::Error> {
     if !button.is_active() {
         return Ok(());
     }
     let style = button.style_context();
-    let accent = lookup_color(&style, "kanso_accent");
-    let accent_fg = lookup_color(&style, "kanso_accent_fg");
+    let role = if button.is_sensitive() {
+        "kanso_accent"
+    } else {
+        "kanso_fg_disabled"
+    };
+    let color = style
+        .lookup_color(role)
+        .unwrap_or_else(|| style.color(style.state()));
     let (cx, cy) = indicator_center(button.upcast_ref());
     let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
-
-    if style.has_class("sel-current") {
-        let travel = if pressed { 1. } else { 0. };
-        cr.set_source_rgb(accent.red(), accent.green(), accent.blue());
-        cr.arc(cx, cy + travel, 5., 0., TAU);
-        return cr.fill();
-    }
-
-    if style.has_class("sel-fill") {
-        let radius = if pressed { 3.0 } else { 3.5 };
-        cr.set_source_rgba(
-            accent_fg.red(),
-            accent_fg.green(),
-            accent_fg.blue(),
-            accent_fg.alpha(),
-        );
-        cr.arc(cx, cy, radius, 0., TAU);
-        return cr.fill();
-    }
-
-    if style.has_class("sel-thumb") {
-        let radius = if pressed { 4.5 } else { 5.2 };
-        if !pressed {
-            let shadow =
-                RadialGradient::new(cx, cy + 0.9, radius * 0.4, cx, cy + 0.9, radius + 1.4);
-            shadow.add_color_stop_rgba(0., 0., 0., 0., 0.34);
-            shadow.add_color_stop_rgba(1., 0., 0., 0., 0.0);
-            cr.set_source(&shadow)?;
-            cr.arc(cx, cy + 0.9, radius + 1.4, 0., TAU);
-            cr.fill()?;
-        }
-
-        cr.arc(cx, cy, radius, 0., TAU);
-        cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), accent.alpha());
-        cr.fill_preserve()?;
-
-        let sheen = LinearGradient::new(0., cy - radius, 0., cy + radius);
-        if pressed {
-            sheen.add_color_stop_rgba(0., 0., 0., 0., 0.14);
-            sheen.add_color_stop_rgba(1., 0., 0., 0., 0.04);
-        } else {
-            sheen.add_color_stop_rgba(0., 1., 1., 1., 0.26);
-            sheen.add_color_stop_rgba(0.5, 1., 1., 1., 0.0);
-            sheen.add_color_stop_rgba(1., 0., 0., 0., 0.14);
-        }
-        cr.set_source(&sheen)?;
-        cr.fill_preserve()?;
-
-        cr.set_line_width(0.8);
-        cr.set_source_rgba(0., 0., 0., 0.24);
-        cr.stroke()?;
-
-        if !pressed {
-            cr.arc(cx, cy, radius - 0.7, -3. * TAU / 8., -TAU / 8.);
-            cr.set_line_width(0.9);
-            cr.set_source_rgba(1., 1., 1., 0.48);
-            cr.stroke()?;
-        }
-        return Ok(());
-    }
-
-    // B · Switch well and E · Shallow well: clean flat accent dot inside the recessed well.
-    let radius = if pressed { 3.5 } else { 4.2 };
-    cr.set_source_rgba(accent.red(), accent.green(), accent.blue(), accent.alpha());
-    cr.arc(cx, cy, radius, 0., TAU);
+    let travel = if pressed && style.has_class("sel-current") {
+        1.
+    } else {
+        0.
+    };
+    let radius = if pressed && !style.has_class("sel-current") {
+        4.5
+    } else {
+        5.
+    };
+    cr.set_source_rgba(color.red(), color.green(), color.blue(), color.alpha());
+    cr.arc(cx, cy + travel, radius, 0., TAU);
     cr.fill()
 }
 
@@ -252,14 +112,6 @@ fn make_check(text: Option<&str>, variant: &str, name: &str) -> gtk::CheckButton
     if let Some(a) = check.accessible() {
         a.set_name(name);
     }
-    check.connect_local("draw", true, |args| {
-        let button = args[0].get::<gtk::CheckButton>().unwrap();
-        if button.style_context().has_class("sel-thumb") {
-            let cr = args[1].get::<Context>().unwrap();
-            let _ = draw_thumb_checkbox(&button, &cr);
-        }
-        Some(false.to_value())
-    });
     check
 }
 
@@ -295,7 +147,7 @@ fn make_radio(
         let button = args[0].get::<gtk::RadioButton>().unwrap();
         if button.is_active() {
             let cr = args[1].get::<Context>().unwrap();
-            let _ = draw_radio_mark(&button, &cr);
+            let _ = draw_radio_dot(&button, &cr);
         }
         Some(false.to_value())
     });
@@ -305,7 +157,7 @@ fn make_radio(
 pub fn page() -> gtk::Box {
     let page = column(12);
     page.add(&supporting(
-        "Compare switch-inspired recessed checkboxes and radio selectors (B–E) against the current extruded keycap (A).",
+        "Compare checkbox and radio volume along the Segmented control ladder (A–D) against the current extruded keycap (E).",
     ));
 
     let matrix = gtk::Grid::new();
@@ -393,7 +245,6 @@ pub fn page() -> gtk::Box {
             .style_context()
             .add_class("selectors-matrix-disabled-check");
         let dis_radio = make_radio(None, None, class, &format!("{name} disabled radio"));
-        dis_radio.set_active(true);
         dis_radio.set_sensitive(false);
         dis_radio
             .style_context()
@@ -506,31 +357,27 @@ pub fn page() -> gtk::Box {
     }
     surface.add(&playback_col);
 
-    // Column 3: Shared switches for direct visual comparison
-    let switches_col = column(2);
-    switches_col.add(&label("Switches", "kanso-body-medium"));
-    for (name, on, enabled) in [
-        ("Play sounds", true, true),
-        ("Repeat alerts", false, true),
-        ("Unavailable", false, false),
-    ] {
-        let control = toggle(on);
-        control.set_sensitive(enabled);
-        control.set_valign(gtk::Align::Center);
-        control.set_halign(gtk::Align::Start);
-        let caption = label(name, "kanso-body");
-        caption.set_sensitive(enabled);
-        caption.set_mnemonic_widget(Some(&control));
-        if let Some(a) = control.accessible() {
-            a.set_name(name);
-        }
-        let line = row();
-        line.set_height_request(32);
-        line.add(&control);
-        line.add(&caption);
-        switches_col.add(&line);
+    // Column 3: Shared reference controls (Window state Segmented + Switch)
+    let reference_col = column(8);
+    reference_col.add(&label("Reference", "kanso-body-medium"));
+    let state_switch = Segmented::new(&["Active", "Inactive"], 0).compact();
+    state_switch.widget().set_halign(gtk::Align::Start);
+    reference_col.add(state_switch.widget());
+
+    let sw_line = row();
+    sw_line.set_height_request(32);
+    let sw = toggle(true);
+    sw.set_valign(gtk::Align::Center);
+    sw.set_halign(gtk::Align::Start);
+    let sw_label = label("Play sounds", "kanso-body");
+    sw_label.set_mnemonic_widget(Some(&sw));
+    if let Some(a) = sw.accessible() {
+        a.set_name("Play sounds");
     }
-    surface.add(&switches_col);
+    sw_line.add(&sw);
+    sw_line.add(&sw_label);
+    reference_col.add(&sw_line);
+    surface.add(&reference_col);
 
     preview.add(&surface);
 
