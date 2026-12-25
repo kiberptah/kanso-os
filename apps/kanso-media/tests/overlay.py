@@ -394,10 +394,11 @@ else:
         pixel = rgb[offset:offset + 3]
         return pixel[channel] > 210 and sum(pixel) < 300
 
-    def popup_pixels(rect):
+    def popup_pixels(rect, *, edge=False):
         x = int(rect["x"] + rect["width"] / 2) - 56
-        y = int(rect["y"] + rect["height"]) + 22
-        return subprocess.check_output(["grim", "-g", f"{x},{y} 112x24", "-t", "ppm", "-"], timeout=4)
+        bottom = int(rect["y"] + rect["height"])
+        region = f"{x},{bottom - 8} 112x8" if edge else f"{x},{bottom + 22} 112x24"
+        return subprocess.check_output(["grim", "-g", region, "-t", "ppm", "-"], timeout=4)
 
     for x in (90, 245):
         capture_click(x, 337)
@@ -428,12 +429,14 @@ else:
         if x == 90:
             time.sleep(0.2)  # Let the viewer popup finish fading out before sampling the grid.
             before = popup_pixels(library)
+            panel_edge = popup_pixels(library, edge=True)
             click(library["width"] - 83, library["height"] - 223)
             wait_for(lambda: b"text/uri-list" in subprocess.run(
                 ["wl-paste", "--list-types"], capture_output=True, timeout=3
             ).stdout, "native file selection")
             time.sleep(0.25)
             assert geometry() == library, "copy popup resized the library"
+            assert popup_pixels(library, edge=True) == panel_edge, "slide covered the panel edge"
             assert popup_pixels(library) != before, "missing copy popup below the library"
             wait_for(lambda: popup_pixels(library) == before, "copy popup dismissal")
             assert geometry() == library, "popup dismissal resized the library"

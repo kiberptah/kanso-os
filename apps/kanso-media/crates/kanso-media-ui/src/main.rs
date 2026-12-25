@@ -754,8 +754,20 @@ fn main() -> Result<()> {
     content.add(&ui::column(0));
     backdrop.add(&content);
     let notice = gtk::Revealer::new();
-    notice.set_transition_type(gtk::RevealerTransitionType::Crossfade);
-    notice.set_transition_duration(120);
+    notice.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    notice.set_transition_duration(190);
+    // The revealer clips the moving surface at the panel edge. Fade with
+    // its travel so reversals and disabled animations share the same clock.
+    notice.connect_size_allocate(|widget, allocation| {
+        if let Some(child) = widget.child() {
+            let height = child
+                .preferred_height_for_width(allocation.width())
+                .1
+                .max(1);
+            let progress = f64::from(allocation.height()) / f64::from(height);
+            child.set_opacity((progress / 0.9).min(1.));
+        }
+    });
     // Pass clicks through the revealer to the backdrop.
     notice.set_no_show_all(true);
     if notice.has_window() {
