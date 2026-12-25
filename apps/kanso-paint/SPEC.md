@@ -126,7 +126,10 @@ Cutting or moving a pixel region acts on the targeted bitmap. On a transformed
 bitmap, removing pixels first renders that bitmap at document resolution
 including its off-canvas content. Undo restores its original transform.
 
-In Filters choose Layer or Whole image. Filters run in list order, first
+In Filters choose Layer or Whole image. Add filter opens a compact command
+menu with Light & Tone, Color, Blur, Detail and Effects submenus. Each filter
+appears once. Opening or dismissing the menu leaves history unchanged.
+Filters run in list order, first
 within each layer, then across the visible composite. Adjust the controls,
 toggle bypass, duplicate, reorder or remove a filter. Before temporarily
 bypasses the displayed stack for comparison. Saving never uses that preview.

@@ -4,6 +4,56 @@ use crate::*;
 use filters::{Filter, Kind};
 use gdk::{DragAction, EventType, ModifierType};
 
+fn filter_menu(a: &Rc<App>, global: bool) -> gtk::MenuButton {
+    use Kind::*;
+    let categories: &[(&str, &[Kind])] = &[
+        (
+            "Light & Tone",
+            &[
+                Brightness, Contrast, Exposure, Highlights, Shadows, Curves, Levels,
+            ],
+        ),
+        (
+            "Color",
+            &[Hue, Saturation, Temperature, Tint, BlackWhite, Invert],
+        ),
+        ("Blur", &[GaussianBlur, MotionBlur]),
+        ("Detail", &[Sharpen, Denoise]),
+        ("Effects", &[Vignette, Sepia, Pixelate, Posterize]),
+    ];
+    let menu = ku::context_menu();
+    menu.set_halign(gtk::Align::End);
+    for &(name, kinds) in categories {
+        let category = gtk::MenuItem::with_label(name);
+        let submenu = ku::context_menu();
+        for &kind in kinds {
+            let weak = Rc::downgrade(a);
+            ku::append_command(&submenu, kind.label(), move || {
+                if let Some(a) = weak.upgrade() {
+                    change(&a, global, &format!("Add {}", kind.label()), |stack| {
+                        stack.push(Filter::new(kind))
+                    });
+                }
+            });
+        }
+        category.set_submenu(Some(&submenu));
+        menu.append(&category);
+    }
+    menu.show_all();
+    let button = ku::styled(gtk::MenuButton::new(), "ku-button ku-compact");
+    let caption = row(8);
+    let label = ku::body("Add filter");
+    label.set_xalign(0.);
+    caption.pack_start(&label, true, true, 0);
+    caption.add(&ku::icon("pan-down-symbolic"));
+    button.add(&caption);
+    if let Some(accessible) = button.accessible() {
+        accessible.set_name("Add filter");
+    }
+    button.set_popup(Some(&menu));
+    button
+}
+
 pub fn rebuild(a: &Rc<App>) {
     let global = a.global.get();
     let scope = ku::segmented(&["Layer", "Whole image"], usize::from(global)).compact();
@@ -45,16 +95,7 @@ pub fn rebuild(a: &Rc<App>) {
     header.add(before.widget());
     a.side.add(&header);
 
-    let names: Vec<_> = std::iter::once("Add filter…")
-        .chain(Kind::ALL.iter().map(|k| k.label()))
-        .collect();
-    let menu = choice(a, &names, 0, move |a, i| {
-        if let Some(&kind) = i.checked_sub(1).and_then(|j| Kind::ALL.get(j)) {
-            change(a, global, &format!("Add {}", kind.label()), |stack| {
-                stack.push(Filter::new(kind))
-            })
-        }
-    });
+    let menu = filter_menu(a, global);
     menu.set_sensitive(editable && filters.len() < 256);
     a.side.add(&menu);
     if !editable {
@@ -425,11 +466,60 @@ mod tests {
         let (a, _style) = workspace(doc, None);
         sidebar::show(&a, 1);
         let drawer = a.side.upcast_ref::<gtk::Container>();
-        let menu = || widgets::<gtk::ComboBoxText>(drawer).remove(0);
+        let menu = || widgets::<gtk::MenuButton>(drawer).remove(0);
+        let commands = || {
+            let root = menu().popup().unwrap();
+            assert_eq!(root.children().len(), 5);
+            assert!(root.style_context().has_class("ku-context-menu"));
+            let mut commands = vec![];
+            for item in root.children() {
+                let category = item.downcast::<gtk::MenuItem>().unwrap();
+                let submenu = category.submenu().unwrap().downcast::<gtk::Menu>().unwrap();
+                assert!(submenu.style_context().has_class("ku-context-menu"));
+                assert!((2..=7).contains(&submenu.children().len()));
+                for command in submenu.children() {
+                    commands.push(command.downcast::<gtk::MenuItem>().unwrap());
+                }
+            }
+            commands
+        };
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+        let button = menu();
+        let popup = button.popup().unwrap();
+        button.set_active(true);
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+        assert!(popup.is_mapped());
+        assert!(popup.allocated_height() < a.window.allocated_height() / 2);
+        let first = popup.children()[0]
+            .clone()
+            .downcast::<gtk::MenuItem>()
+            .unwrap();
+        first.emit_by_name::<()>("activate-item", &[]);
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+        let submenu = first.submenu().unwrap();
+        assert!(submenu.is_mapped());
+        assert!(submenu.allocated_height() < a.window.allocated_height() / 2);
+        popup.popdown();
+        assert_eq!(a.tabs.borrow()[0].history.cursor, 0);
+        let items = commands();
+        assert_eq!(items.len(), Kind::ALL.len());
+        for kind in Kind::ALL {
+            assert!(items
+                .iter()
+                .any(|item| item.label().as_deref() == Some(kind.label())));
+        }
         let select = |kind: Kind| {
-            menu().set_active(Some(
-                1 + Kind::ALL.iter().position(|k| *k == kind).unwrap() as u32,
-            ))
+            let item = commands()
+                .into_iter()
+                .find(|item| item.label().as_deref() == Some(kind.label()))
+                .unwrap();
+            item.emit_activate();
         };
         let steps = || a.tabs.borrow()[0].history.cursor;
         select(Kind::Invert);
