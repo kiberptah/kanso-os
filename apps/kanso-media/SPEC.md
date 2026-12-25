@@ -72,7 +72,9 @@ shadow margin. Clicks outside the panel dismiss Media.
 Open on two separately framed surfaces in a single transparent layer.
 The left has neutral Record / Save replay and Full screen / Region tiles
 with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Entire screen / Current window) and
-an Audio: row with icon-labeled App, System and Mic switches. While recording,
+an Audio: row with icon-labeled App, System and Mic switches. Give the pair
+6 px of extra space above and below. Keep the video selector left-aligned at
+its natural width, independent of the audio row. While recording,
 place Pause or Resume beside the folder buttons. Verify System stays available and retains its state
 when switching between Current window and Entire screen. Enable both playback switches by default. Apply these choices to replay exports and new recordings.
 Voice is independent of system mute, off at login and reset on lock.

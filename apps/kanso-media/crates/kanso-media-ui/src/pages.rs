@@ -362,8 +362,7 @@ impl Media {
         grid.attach(&mic, 2, 0, 1, 1);
 
         let switches = gtk::Grid::new();
-        switches.set_margin_start(6);
-        switches.set_margin_end(6);
+        switches.set_margin(6);
         switches.set_halign(gtk::Align::Start);
         switches.set_column_spacing(16);
         switches.set_row_spacing(6);
@@ -375,6 +374,7 @@ impl Media {
         )
         .compact();
         let desktop = scope.widget();
+        desktop.set_halign(gtk::Align::Start);
         switches.attach(desktop, 1, 0, 1, 1);
         scope.buttons()[1].set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. System audio still includes all playback."));
 

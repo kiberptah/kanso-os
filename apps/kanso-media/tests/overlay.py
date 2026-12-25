@@ -128,7 +128,7 @@ def exercise(control, runtime, full, stack, policy=False):
         command("toggle")
         home = wait_for(geometry, "Media home with replay off")
         time.sleep(0.3)
-        click(155, home["height"] - 239)
+        click(155, home["height"] - 247)
         wait_for(lambda: cli("--check")["desktop"], "desktop replay")
         click(100, home["height"] - 185)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "Replay settings")
@@ -162,7 +162,7 @@ def exercise(control, runtime, full, stack, policy=False):
         assert cli("status")["held_seconds"] == frozen
         shortcut("ESC")
         wait_for(lambda: geometry() == home, "return from Trim")
-        click(292, home["height"] - 239)
+        click(260, home["height"] - 247)
         wait_for(lambda: not cli("--check")["desktop"], "window replay")
         command("toggle")
         wait_for(lambda: not geometry(), "dismiss after source change")
@@ -310,11 +310,11 @@ else:
     defaults = cli("--check")
     assert not defaults["desktop"] and defaults["encoder"] == "Automatic", defaults
     assert defaults["quality"] == 0 and defaults["record_quality"] == 2, defaults
-    click(288, panel["height"] - 279)
+    click(288, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "disable system in window mode")
-    click(288, panel["height"] - 279)
+    click(288, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "System", "enable system in window mode")
-    click(155, panel["height"] - 239)
+    click(155, panel["height"] - 247)
     wait_for(lambda: cli("--check")["desktop"], "opt in to desktop capture")
     assert cli("status")["replay"] and cli("--check")["desktop"]
     assert panel["width"] < 890 and panel["height"] < 420, panel
@@ -325,18 +325,18 @@ else:
     click(550, panel["height"] - 329)
     wait_for((gate / "master-muted").exists, "mute output by ID")
     assert not cli("status")["voice"], "system microphone changed capture consent"
-    click(408, panel["height"] - 279)
+    click(408, panel["height"] - 285)
     wait_for(lambda: cli("status")["voice"], "include voice")
-    click(408, panel["height"] - 279)
+    click(408, panel["height"] - 285)
     wait_for(lambda: not cli("status")["voice"], "exclude voice")
     assert cli("--check")["sound"] == "System", "default full mix"
-    click(288, panel["height"] - 279)
+    click(288, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "disable system sounds")
-    click(288, panel["height"] - 279)
+    click(288, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "System", "full mix")
-    click(147, panel["height"] - 279)
+    click(147, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "Silent", "exclude all playback")
-    click(147, panel["height"] - 279)
+    click(147, panel["height"] - 285)
     wait_for(lambda: cli("--check")["sound"] == "App", "app only")
     click(417, panel["height"] - 34)
     settings = wait_for(lambda: geometry() if geometry() and geometry() != panel else None, "settings")
@@ -352,7 +352,7 @@ else:
     sample.parent.mkdir(parents=True, exist_ok=True)
     sample.write_bytes(b"clipboard fixture")
     for x in (90, 245):
-        click(x, panel["height"] - 325)
+        click(x, panel["height"] - 337)
         wait_for(lambda: geometry() != panel, "filtered library")
         if x == 90:
             library = wait_for(geometry, "captures")
@@ -395,11 +395,11 @@ else:
     low, high = (59.9, 60) if full else (2, 5)
     assert low <= held <= high, held
     export("ee0000" if full else "0000ee")
-    click(292, panel["height"] - 239)
+    click(260, panel["height"] - 247)
     wait_for(lambda: not cli("--check")["desktop"], "current window only")
     export("0000ee")
     assert geometry() == panel, "save message moved the capture controls"
-    click(155, panel["height"] - 239)  # Restore desktop for the next save
+    click(155, panel["height"] - 247)  # Restore desktop for the next save
     wait_for(lambda: cli("--check")["desktop"], "saved desktop preference")
     export("ee0000" if full else "0000ee")
     assert cli("status")["held_seconds"] == held, "replay advanced between exports"
@@ -472,7 +472,7 @@ else:
     shortcut("LEFTMETA", "G")
     panel = wait_for(geometry, "capture settings")
     time.sleep(0.3)
-    click(292, panel["height"] - 239)
+    click(260, panel["height"] - 247)
     wait_for(lambda: not cli("--check")["desktop"], "window-only recording")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss settings")
@@ -594,7 +594,7 @@ def stress(control, runtime, stack):
     command("toggle")
     wait_for(lambda: cli("status")["held_seconds"], "flushed recording and current window")
     box = wait_for(panel, "recording controls")
-    call(control, "stipc/move_cursor", x=int(box["x"] + 292), y=int(box["y"] + 239))
+    call(control, "stipc/move_cursor", x=int(box["x"] + 260), y=int(box["y"] + 247))
     time.sleep(0.15)
     call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
     wait_for(lambda: not cli("--check")["desktop"], "retroactive restriction")
