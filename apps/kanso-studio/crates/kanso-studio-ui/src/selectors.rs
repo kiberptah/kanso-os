@@ -81,19 +81,13 @@ fn draw_radio_dot(button: &gtk::RadioButton, cr: &Context) -> Result<(), gtk::ca
         .lookup_color(role)
         .unwrap_or_else(|| style.color(style.state()));
     let (cx, cy) = indicator_center(button.upcast_ref());
-    let pressed = style.state().contains(gtk::StateFlags::ACTIVE);
-    let travel = if pressed && style.has_class("sel-current") {
+    let travel = if style.state().contains(gtk::StateFlags::ACTIVE) {
         1.
     } else {
         0.
     };
-    let radius = if pressed && !style.has_class("sel-current") {
-        4.5
-    } else {
-        5.
-    };
     cr.set_source_rgba(color.red(), color.green(), color.blue(), color.alpha());
-    cr.arc(cx, cy + travel, radius, 0., TAU);
+    cr.arc(cx, cy + travel, 5., 0., TAU);
     cr.fill()
 }
 

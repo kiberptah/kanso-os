@@ -1072,9 +1072,11 @@ switch.ku-switch.sw-rail:checked:dir(rtl) {
 .ku-indicator.sel-soft-keycap check,
 .ku-indicator.sel-soft-keycap radio {
     border: 1px solid @kanso_border;
+    margin-top: 2px;
+    margin-bottom: 2px;
     color: @kanso_fg;
     -gtk-icon-shadow: none;
-    transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 100ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 50ms ease-out;
 }
 .ku-indicator.sel-satin:hover check,
 .ku-indicator.sel-satin:hover radio,
@@ -1150,18 +1152,53 @@ window.keyboard-focus .ku-indicator.sel-soft-keycap:focus radio {
                 0 1px 2px alpha(black, 0.24), 0 0 4px 0 @ku_key_glow;
 }
 
-/* Press settles smoothly without jumping the label */
+/* Press moves the face down 1 px and seats it below the glass, matching current extruded. */
 .ku-indicator.sel-satin:active check,
 .ku-indicator.sel-satin:active radio,
+.ku-indicator.sel-satin.ku-key-target:focus:active check,
+window.keyboard-focus .ku-indicator.sel-satin:focus:active check,
+.ku-indicator.sel-satin.ku-key-target:focus:active radio,
+window.keyboard-focus .ku-indicator.sel-satin:focus:active radio,
 .ku-indicator.sel-sheen:active check,
 .ku-indicator.sel-sheen:active radio,
+.ku-indicator.sel-sheen.ku-key-target:focus:active check,
+window.keyboard-focus .ku-indicator.sel-sheen:focus:active check,
+.ku-indicator.sel-sheen.ku-key-target:focus:active radio,
+window.keyboard-focus .ku-indicator.sel-sheen:focus:active radio,
 .ku-indicator.sel-dome:active check,
 .ku-indicator.sel-dome:active radio,
+.ku-indicator.sel-dome.ku-key-target:focus:active check,
+window.keyboard-focus .ku-indicator.sel-dome:focus:active check,
+.ku-indicator.sel-dome.ku-key-target:focus:active radio,
+window.keyboard-focus .ku-indicator.sel-dome:focus:active radio,
 .ku-indicator.sel-soft-keycap:active check,
-.ku-indicator.sel-soft-keycap:active radio {
-    box-shadow: inset 0 1px 2px alpha(black, 0.28);
-    -gtk-icon-transform: scale(0.82);
+.ku-indicator.sel-soft-keycap:active radio,
+.ku-indicator.sel-soft-keycap.ku-key-target:focus:active check,
+window.keyboard-focus .ku-indicator.sel-soft-keycap:focus:active check,
+.ku-indicator.sel-soft-keycap.ku-key-target:focus:active radio,
+window.keyboard-focus .ku-indicator.sel-soft-keycap:focus:active radio {
+    margin-top: 3px;
+    margin-bottom: 1px;
+    box-shadow: inset 0 1px 1px alpha(black, 0.28), inset 0 0 3px 1px alpha(black, 0.32);
     transition: none;
+}
+.ku-indicator.sel-satin:active check,
+.ku-indicator.sel-sheen:active check,
+.ku-indicator.sel-dome:active check,
+.ku-indicator.sel-soft-keycap:active check {
+    background-image: linear-gradient(to bottom, @ku_pressed_light, transparent 50%, alpha(black, 0.10));
+}
+.ku-indicator.sel-satin:active check:checked,
+.ku-indicator.sel-sheen:active check:checked,
+.ku-indicator.sel-dome:active check:checked,
+.ku-indicator.sel-soft-keycap:active check:checked {
+    -gtk-icon-transform: scale(0.86);
+}
+.ku-indicator.sel-satin:active check:indeterminate,
+.ku-indicator.sel-sheen:active check:indeterminate,
+.ku-indicator.sel-dome:active check:indeterminate,
+.ku-indicator.sel-soft-keycap:active check:indeterminate {
+    -gtk-icon-transform: scale(0.65);
 }
 
 /* Disabled stays flat and muted */
