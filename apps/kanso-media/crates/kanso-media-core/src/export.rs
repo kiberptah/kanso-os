@@ -245,7 +245,7 @@ impl Timeline {
             if coverage != Coverage::Absent {
                 cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i"])
                     .arg(f.path());
-                tracks.push(f);
+                tracks.push((kind, f));
             }
         }
         cmd.args([
@@ -273,16 +273,22 @@ impl Timeline {
             filters.push(format!("fps=fps={rate}:round=up"));
             cmd.args(["-vf", &filters.join(",")]);
         }
-        match tracks.len() {
-            2 => {
+        // Interfaces often put a single microphone on just one input.
+        // Center voice before mixing so playback retains its stereo image.
+        const VOICE: &str = "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1";
+        match tracks.as_slice() {
+            [_, (Track::Mic, _)] => {
                 cmd.args([
                     "-filter_complex",
-                    "[1:a][2:a]amix=inputs=2:duration=longest[a]",
+                    &format!("[2:a]{VOICE}[voice];[1:a][voice]amix=inputs=2:duration=longest[a]"),
                     "-map",
                     "[a]",
                 ]);
             }
-            1 => {
+            [(Track::Mic, _)] => {
+                cmd.args(["-map", "1:a:0", "-af", VOICE]);
+            }
+            [_] => {
                 cmd.args(["-map", "1:a:0"]);
             }
             _ => {
@@ -617,6 +623,80 @@ mod tests {
             .unwrap();
         assert_eq!(coverage(Mic, 0., 2.), Coverage::Partial);
         assert_eq!(coverage(Mic, 1., 2.), Coverage::Absent);
+    }
+
+    #[test]
+    #[ignore = "requires scripts/run-isolated-session.py and FFmpeg"]
+    fn center_voice_without_centering_playback() -> Result<()> {
+        assert!(std::env::var_os("KANSO_ISOLATED_SESSION").is_some());
+        let data = Timeline::fixture(&[(Display, 0., 1.), (Mic, 0., 1.), (System, 0., 1.)]);
+        success(
+            ffmpeg()
+                .args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=s=64x64:r=30:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-f",
+                    "matroska",
+                ])
+                .arg(&data.parts[0].1.path),
+        )?;
+        let tone = |hz: f64, right: bool| {
+            (0..48000)
+                .flat_map(|n| {
+                    let v =
+                        (12000. * (std::f64::consts::TAU * hz * n as f64 / 48000.).sin()) as i16;
+                    if right {
+                        [0, v]
+                    } else {
+                        [v, 0]
+                    }
+                })
+                .flat_map(i16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        fs::write(&data.parts[2].1.path, tone(880., false))?;
+        for (recording, sound) in [(true, Sound::Silent), (false, Sound::System)] {
+            fs::write(&data.parts[1].1.path, tone(440., recording))?;
+            let clip = Clip::new(
+                &Options {
+                    desktop: true,
+                    mic: true,
+                    sound,
+                    ..Default::default()
+                },
+                recording,
+            );
+            let (path, missing) = data.movie(&clip)?;
+            assert!(!missing);
+            let pcm = success(
+                ffmpeg()
+                    .arg("-i")
+                    .arg(path)
+                    .args(["-map", "0:a", "-f", "s16le", "-"]),
+            )?;
+            assert!(pcm.len() >= PCM_RATE as usize);
+            let level = |hz: f64, ch: usize| {
+                let mut x = 0.;
+                let mut y = 0.;
+                for (n, frame) in pcm.as_chunks::<4>().0.iter().take(48000).enumerate() {
+                    let v = i16::from_le_bytes([frame[ch * 2], frame[ch * 2 + 1]]) as f64;
+                    let (sin, cos) = (std::f64::consts::TAU * hz * n as f64 / 48000.).sin_cos();
+                    x += v * sin;
+                    y += v * cos;
+                }
+                x.hypot(y) / 24000.
+            };
+            let (l, r) = (level(440., 0), level(440., 1));
+            assert!(l > 2000. && (l - r).abs() < l * 0.05, "voice {l} / {r}");
+            if sound == Sound::System {
+                assert!(level(880., 0) > 4000. && level(880., 1) < 100.);
+            }
+        }
+        Ok(())
     }
 
     #[test]

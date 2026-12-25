@@ -149,6 +149,9 @@ playback inputs, prioritizing the focused window. Automatic association requires
 one window and one active playback stream with matching app ID and application
 name. Missing or ambiguous matches leave silence. Voice consent stays separate.
 The default desktop mix includes app playback once.
+Center microphone audio in recordings and replays by averaging both inputs
+before mixing with stereo playback. Verify equal voice levels from either
+single-sided input and preserve left/right separation for playback.
 The microphone buffer starts off each time. Dismissing Media resumes a
 manual recording unless paused. Lock stops and finalizes manual recordings,
 cancels pending screenshots and drops replay. If a recording export fails,
