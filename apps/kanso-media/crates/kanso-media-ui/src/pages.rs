@@ -205,7 +205,7 @@ impl Media {
             if let Some(viewer) = stack.child_by_name("viewer") {
                 stack.set_visible_child_name("grid");
                 stack.remove(&viewer);
-                self.notice.hide();
+                self.notice.set_reveal_child(false);
                 return;
             }
         }

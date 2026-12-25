@@ -395,7 +395,7 @@ else:
         return pixel[channel] > 210 and sum(pixel) < 300
 
     def popup_pixels(rect):
-        x = int(rect["x"] + rect["width"] / 2) - 56
+        x = int(rect["x"]) + 28
         y = int(rect["y"] + rect["height"]) - 48
         return subprocess.check_output(["grim", "-g", f"{x},{y} 112x24", "-t", "ppm", "-"], timeout=4)
 
@@ -433,7 +433,7 @@ else:
             ).stdout, "native file selection")
             time.sleep(0.25)
             assert geometry() == library, "copy popup resized the library"
-            assert popup_pixels(library) != before, "missing copy popup"
+            assert popup_pixels(library) != before, "missing lower-left copy popup"
             wait_for(lambda: popup_pixels(library) == before, "copy popup dismissal")
             assert geometry() == library, "popup dismissal resized the library"
         shortcut("ESC")

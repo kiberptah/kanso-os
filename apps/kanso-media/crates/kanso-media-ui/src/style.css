@@ -13,7 +13,7 @@ window.kanso-extruded-shell.media-tint {
 .media-toast {
     border-radius: 8px;
     background-color: alpha(@kanso_bg_menu, 2);
-    box-shadow: inset 0 1px @kanso_top_bevel;
+    box-shadow: 0 4px 10px @kanso_shadow, inset 0 1px @kanso_top_bevel;
 }
 
 /* Subtle surface shift for media preview well and secondary replay column */

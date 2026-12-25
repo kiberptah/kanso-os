@@ -185,7 +185,7 @@ struct Media {
     window: gtk::Window,
     backdrop: gtk::Window,
     body: gtk::Box,
-    notice: gtk::Box,
+    notice: gtk::Revealer,
     hint: gtk::Box,
     toast: gtk::Label,
     generation: Cell<u64>,
@@ -323,7 +323,7 @@ impl Media {
         self.clear();
     }
     fn clear(&self) {
-        self.notice.hide();
+        self.notice.set_reveal_child(false);
         self.gallery.set(None);
         for widget in [
             self.performance.upcast_ref::<gtk::Widget>(),
@@ -463,11 +463,11 @@ impl Media {
             let generation = self.generation.get() + 1;
             self.generation.set(generation);
             self.toast.set_text(text);
-            self.notice.show();
+            self.notice.set_reveal_child(true);
             glib::timeout_add_local_once(Duration::from_secs(5), move || {
                 app(|a| {
                     if a.generation.get() == generation {
-                        a.notice.hide();
+                        a.notice.set_reveal_child(false);
                     }
                 })
             });
@@ -727,11 +727,15 @@ fn main() -> Result<()> {
     content.add(&frame);
 
     // Overlay children do not contribute to the layer surface's preferred size.
-    let notice = ui::styled(ui::column(0), "media-toast");
+    let notice = gtk::Revealer::new();
+    notice.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+    notice.set_transition_duration(120);
+    // Keep the shadow inside the revealer's clipping region.
+    let surface = ui::styled(ui::column(0), "media-toast");
+    surface.set_margin(16);
     let message = ui::styled(ui::row(), "ku-notice");
-    notice.set_halign(gtk::Align::Center);
+    notice.set_halign(gtk::Align::Start);
     notice.set_valign(gtk::Align::End);
-    notice.set_margin_bottom(20);
     let toast = ui::label("", "kanso-body-medium");
     toast.set_line_wrap(true);
     toast.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -740,10 +744,8 @@ fn main() -> Result<()> {
     toast.set_ellipsize(gtk::pango::EllipsizeMode::End);
     message.add(&ui::icon("dialog-information-symbolic"));
     message.add(&toast);
-    notice.add(&message);
-    notice.show_all();
-    notice.hide();
-    notice.set_no_show_all(true);
+    surface.add(&message);
+    notice.add(&surface);
     content.add_overlay(&notice);
     content.set_overlay_pass_through(&notice, true);
     window.add(&content);

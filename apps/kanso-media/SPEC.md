@@ -86,8 +86,9 @@ excludes the mix as well. Retain playback preferences across sessions.
 Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
-Show in-panel feedback in a bottom-center click-through popup for five
-seconds. New messages restart the timeout. Verify copying from the grid
+Show in-panel feedback in a click-through popup inset 16 px from the lower-left
+corner for five seconds. Use a soft shadow and a 120 ms fade in and out
+when GTK animations are enabled. New messages restart the timeout. Verify copying from the grid
 and viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
 the recent list. Show real thumbnails in both grids and duration on video thumbnails.
