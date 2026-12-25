@@ -7,7 +7,8 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 
 ## Behavior
 
-* Start instant replay at session login when enabled (default). Buffer the selected
+* Leave instant replay off unless explicitly enabled. Remember the choice
+  across logins. Buffer the selected
   display and the foreground window separately in the private runtime
   directory. Hold the last minute on open. Follow focus for automatic replay. Keep an
   explicitly selected replay window pinned. Remember Current window only
@@ -236,7 +237,7 @@ decoded frames in a complete second after timing. Set
 `KANSO_MEDIA_GPU_TRANSFER=1` inside the isolated capture test above to
 exercise the new path and its fallback.
 
-The policy test disables replay, restarts the daemon and records manually.
+The policy test checks idle startup, enables and disables replay, restarts the daemon and records manually.
 Check the effective format and absence of idle capture processes before and
 after recording. The overlay test stalls discovery and checks opening and dismissal before the probe
 finishes. With the shipped Wayfire blur configuration, check the tinted

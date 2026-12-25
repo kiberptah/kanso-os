@@ -175,7 +175,7 @@ def run():
                     daemon = expected = None
                     label = ("off", "720p30", "", "1080p60")[mode]
                     if mode:
-                        config.write_text(json.dumps(dict(quality=mode - 1)))
+                        config.write_text(json.dumps(dict(quality=mode - 1, replay_enabled=True)))
                         env = os.environ.copy()
                         if args.compare_amd:
                             env.pop("KANSO_MEDIA_VAAPI_DEVICE", None)

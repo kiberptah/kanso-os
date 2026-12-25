@@ -103,6 +103,7 @@ def exercise(control, runtime, full, stack, policy=False):
 
     target_process = start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
     if policy:
         def command(action):
             subprocess.run(["kanso-media", action], check=True, timeout=6)
@@ -123,7 +124,12 @@ def exercise(control, runtime, full, stack, policy=False):
 
         daemon = start("kanso-media-daemon")
         wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
-        wait_for(lambda: len(cli("status")["encoders"]) == 2, "active replay encoders")
+        idle(daemon)
+        daemon.terminate()
+        daemon.wait(timeout=4)
+        config.write_text(json.dumps(dict(replay_enabled=True)))
+        daemon = start("kanso-media-daemon")
+        wait_for(lambda: len(cli("status").get("encoders", [])) == 2, "active replay encoders")
         command("toggle")
         home = wait_for(geometry, "Media home")
         time.sleep(0.3)
@@ -153,6 +159,7 @@ def exercise(control, runtime, full, stack, policy=False):
         idle(daemon)
         print("PASS  No background capture after disable, restart or manual recording")
         return
+    config.write_text(json.dumps(dict(replay_enabled=True)))
     # Stall a real discovery step until the panel opens and dismisses.
     # A synchronous probe or a stale response will fail this sequence.
     gate = runtime / "gate"
@@ -417,7 +424,7 @@ def stress(control, runtime, stack):
             return 0
 
     config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
-    config.write_text(json.dumps(dict(quality=2, desktop=True)))
+    config.write_text(json.dumps(dict(quality=2, desktop=True, replay_enabled=True)))
     launch("pipewire")
     wait_for((runtime / "pipewire-0").is_socket, "private graph")
     launch("pipewire-pulse")

@@ -58,7 +58,7 @@ impl Default for Options {
             quality: 0,
             record_quality: 2,
             encoder: encoding::Encoder::Automatic,
-            replay_enabled: true,
+            replay_enabled: false,
             power_saving: false,
             quiet: false,
             pointer: false,
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn capture_defaults_and_legacy_preferences() {
         let mut o = Options::default();
-        assert!(o.replay_enabled && !o.desktop && !o.mic);
+        assert!(!o.replay_enabled && !o.desktop && !o.mic);
         assert_eq!(o.duration, 60);
         assert_eq!(o.video(true), (1280, 720, 30));
         assert_eq!(o.video(false), (1920, 1080, 60));
@@ -141,15 +141,16 @@ mod tests {
         assert_eq!(o.video(false), (1280, 720, 30));
         o.power_saving = false;
         o.encoder = encoding::Encoder::Cpu;
-        o.replay_enabled = false;
+        o.replay_enabled = true;
         o.quality = 2;
         assert_eq!(o.video(true), (1280, 720, 30));
         assert_eq!(o.video(false), (1280, 720, 30));
         let next = Options::decode(&serde_json::to_vec(&o).unwrap()).unwrap();
-        assert!(!next.replay_enabled);
+        assert!(next.replay_enabled);
         assert_eq!(next.encoder, encoding::Encoder::Cpu);
         let old = Options::decode(br#"{"desktop":true,"quality":1}"#).unwrap();
         assert!(old.desktop);
+        assert!(!old.replay_enabled);
         assert_eq!(old.video(true), old.video(false));
         assert_eq!(old.video(false), (1920, 1080, 30));
     }
