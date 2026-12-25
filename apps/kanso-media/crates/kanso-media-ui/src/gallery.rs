@@ -28,12 +28,30 @@ async fn frame(path: PathBuf, width: i32, height: i32) -> Option<Pixbuf> {
     loader.pixbuf()
 }
 
-pub fn thumbnails(items: Vec<(glib::WeakRef<gtk::Image>, PathBuf)>) {
+pub struct Thumbnail {
+    pub image: glib::WeakRef<gtk::Image>,
+    pub path: PathBuf,
+    pub duration: Option<glib::WeakRef<gtk::Label>>,
+}
+
+pub fn thumbnails(items: Vec<Thumbnail>) {
     // Serialize extraction so a full grid never launches twelve decoders at once.
     glib::MainContext::default().spawn_local(async move {
-        for (image, path) in items {
+        for Thumbnail {
+            image,
+            path,
+            duration,
+        } in items
+        {
             if image.upgrade().is_none() {
                 break;
+            }
+            if let Some(clock) = duration {
+                let file = path.clone();
+                let seconds = gio::spawn_blocking(move || export::video_duration(&file)).await;
+                if let (Some(label), Ok(Some(seconds))) = (clock.upgrade(), seconds) {
+                    label.set_text(&super::pages::time(seconds));
+                }
             }
             if let Some(pixels) = frame(path, 240, 120).await {
                 if let Some(image) = image.upgrade() {
@@ -42,6 +60,53 @@ pub fn thumbnails(items: Vec<(glib::WeakRef<gtk::Image>, PathBuf)>) {
             }
         }
     });
+}
+
+pub fn with_menu(child: &impl IsA<gtk::Widget>, path: &Path) -> gtk::EventBox {
+    let events = gtk::EventBox::new();
+    // The preview stack owns a GDK window. Intercept its clicks, but leave
+    // grid buttons above the event box so primary clicks still open files.
+    events.set_above_child(child.is::<gtk::Stack>());
+    events.add(child);
+    events.add_events(gtk::gdk::EventMask::BUTTON_PRESS_MASK);
+    let menu = ui::context_menu();
+    let path = path.to_owned();
+    ui::append_command(&menu, "Move to Trash", move || {
+        let file = path.clone();
+        app(|a| {
+            let path_ext = if file.extension().is_some_and(|e| e == "png") {
+                "png"
+            } else {
+                "mp4"
+            };
+            let origin = a.gallery.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let result = gio::spawn_blocking(move || export::move_to_trash(&file)).await;
+                app(|a| match result {
+                    Ok(Ok(())) => {
+                        if origin
+                            .upgrade()
+                            .is_some_and(|stack| Some(stack) == a.gallery.upgrade())
+                        {
+                            a.open_gallery(path_ext);
+                        }
+                        a.message("Moved to Trash");
+                    }
+                    Ok(Err(error)) => a.message(&error),
+                    Err(_) => a.message("Could not move capture to Trash"),
+                });
+            });
+        });
+    });
+    events.connect_button_press_event(move |_, event| {
+        if event.triggers_context_menu() {
+            menu.popup_at_pointer(gtk::current_event().as_ref());
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    events
 }
 
 pub fn show(stack: &gtk::Stack, files: Rc<Vec<PathBuf>>, index: usize, size: (i32, i32)) {
@@ -59,7 +124,7 @@ pub fn show(stack: &gtk::Stack, files: Rc<Vec<PathBuf>>, index: usize, size: (i3
     status.set_xalign(0.5);
     area.add_named(&status, "status");
     area.add_named(&picture, "frame");
-    viewer.add(&area);
+    viewer.add(&with_menu(&area, &file));
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     for (symbol, description, next) in [
         (
@@ -99,6 +164,9 @@ pub fn show(stack: &gtk::Stack, files: Rc<Vec<PathBuf>>, index: usize, size: (i3
         })
     });
     bar.pack_end(&external, false, false, 0);
+    for button in super::pages::capture_actions(&file) {
+        bar.pack_end(&button, false, false, 0);
+    }
     viewer.add(&bar);
     stack.add_named(&viewer, "viewer");
     viewer.show_all();

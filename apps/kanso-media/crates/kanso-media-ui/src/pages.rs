@@ -55,6 +55,43 @@ fn compact_icon(name: &str, hint: &str, f: impl Fn(&Media) + 'static) -> gtk::Bu
     b
 }
 
+pub(super) fn capture_actions(path: &std::path::Path) -> [gtk::Button; 2] {
+    let png = path.extension().is_some_and(|e| e == "png");
+    let copy_file = path.to_owned();
+    let copy = compact_icon("edit-copy-symbolic", "Copy", move |a| {
+        if png {
+            let file = copy_file.clone();
+            a.job(move || {
+                export::clipboard("image/png", &std::fs::read(file)?)?;
+                Ok(Some(export::Feedback::message("Copied capture")))
+            });
+            return;
+        }
+        // Wayfire can attribute a native wl_data_source to this client and
+        // export the file on paste into a Flatpak. Data-control cannot.
+        let uri = gtk::gio::File::for_path(&copy_file).uri();
+        let target = gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0);
+        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        if clipboard.set_with_data(&[target], move |_, data, _| {
+            data.set_uris(&[uri.as_str()]);
+        }) {
+            a.message("Copied capture");
+        } else {
+            a.message("Clipboard unavailable");
+        }
+    });
+    let path = path.to_owned();
+    let reveal = compact_icon("folder-open-symbolic", "Show in folder", move |a| {
+        a.send(Request::Close);
+        let path = path.clone();
+        a.job(move || {
+            super::reveal_capture(&path)?;
+            Ok(None)
+        });
+    });
+    [copy, reveal]
+}
+
 fn check(name: &str, active: bool, set: impl Fn(&Media, bool) + 'static) -> gtk::CheckButton {
     let b = ui::checkbox(name);
     b.set_active(active);
@@ -502,14 +539,7 @@ impl Media {
             folder.add(&line);
             folder.connect_clicked(move |_| {
                 app(|a| {
-                    a.begin(title);
-                    let stack = gtk::Stack::new();
-                    let (scroll, content) = a.scrolled();
-                    stack.add_named(&scroll, "grid");
-                    a.gallery.set(Some(&stack));
-                    a.body.add(&stack);
-                    a.gallery(&content, ext);
-                    a.finish();
+                    a.open_gallery(ext);
                 })
             });
             grid.attach(&folder, col, 3, 1, 1);
@@ -975,6 +1005,22 @@ impl Media {
         });
     }
 
+    pub(super) fn open_gallery(&self, ext: &str) {
+        let title = if ext == "png" {
+            "Screenshots"
+        } else {
+            "Captures"
+        };
+        self.begin(title);
+        let stack = gtk::Stack::new();
+        let (scroll, content) = self.scrolled();
+        stack.add_named(&scroll, "grid");
+        self.gallery.set(Some(&stack));
+        self.body.add(&stack);
+        self.gallery(&content, ext);
+        self.finish();
+    }
+
     fn gallery(&self, content: &gtk::Box, extension: &str) {
         let items = export::recent(extension);
         if items.is_empty() {
@@ -1025,9 +1071,23 @@ impl Media {
             });
             thumb.set_pixel_size(24);
             thumb.set_size_request(240, 120);
-            thumbnails.push((thumb.downgrade(), path.clone()));
+
             let tile = gtk::Overlay::new();
             tile.add(&thumb);
+            let duration = (!png).then(|| {
+                let clock = ui::label("—", "media-play-badge kanso-caption kanso-monospace");
+                clock.set_halign(gtk::Align::End);
+                clock.set_valign(gtk::Align::End);
+                clock.set_margin(8);
+                tile.add_overlay(&clock);
+                tile.set_overlay_pass_through(&clock, true);
+                clock.downgrade()
+            });
+            thumbnails.push(super::gallery::Thumbnail {
+                image: thumb.downgrade(),
+                path: path.clone(),
+                duration,
+            });
             if !png {
                 let badge = ui::styled(
                     ui::icon("media-playback-start-symbolic"),
@@ -1085,43 +1145,12 @@ impl Media {
                     },
                 ));
             }
-            let copy_file = path.clone();
-            meta.add(&compact_icon("edit-copy-symbolic", "Copy", move |a| {
-                if png {
-                    let file = copy_file.clone();
-                    a.job(move || {
-                        export::clipboard("image/png", &std::fs::read(file)?)?;
-                        Ok(Some(export::Feedback::message("Copied capture")))
-                    });
-                    return;
-                }
-                // Wayfire can attribute a native wl_data_source to this client and
-                // export the file on paste into a Flatpak. Data-control cannot.
-                let uri = gtk::gio::File::for_path(&copy_file).uri();
-                let target = gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0);
-                let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-                if clipboard.set_with_data(&[target], move |_, data, _| {
-                    data.set_uris(&[uri.as_str()]);
-                }) {
-                    a.message("Copied capture");
-                } else {
-                    a.message("Clipboard unavailable");
-                }
-            }));
-            meta.add(&compact_icon(
-                "folder-open-symbolic",
-                "Show in folder",
-                move |a| {
-                    a.send(Request::Close);
-                    let path = path.clone();
-                    a.job(move || {
-                        super::reveal_capture(&path)?;
-                        Ok(None)
-                    });
-                },
-            ));
+            for button in capture_actions(&path) {
+                meta.add(&button);
+            }
             card.add(&meta);
 
+            let card = super::gallery::with_menu(&card, &path);
             grid.attach(&card, (index % 3) as i32, (index / 3) as i32, 1, 1);
         }
         content.add(&grid);

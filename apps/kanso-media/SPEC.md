@@ -87,13 +87,18 @@ Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
 Align Captures and Screenshots under their tiles and filter before limiting
-the recent list. Show real thumbnails in both grids. Preview a selection inside
+the recent list. Show real thumbnails in both grids and duration on video thumbnails.
+Offer Copy and Show in folder in the grid and viewer. Right-click either
+the card or preview to move the file to Trash. Refresh the grid on success
+and report failure without permanent deletion. Preview a selection inside
 its folder with previous, next and open-in-app actions. Start videos muted
 with pause, seek, replay and sound controls. Back or Escape restores the
 grid and its scroll position. Stop playback on navigation or dismissal
 and keep instant replay buffering throughout.
 The right panel lists active playback streams with individual
 mute, sliders and percentages above the fixed output selector and master.
+The master wheel adjusts five points per step, ignoring duplicate emulated
+events and stale sound snapshots. The wheel over a stream scrolls the list.
 Keep audio I/O off GTK's main thread and refresh only while mapped.
 
 When disabled, show a dimmed, clickable “Replay is off” action in place of Save replay.
@@ -156,7 +161,10 @@ Restore reads the packaged default. Save only the edited binding. Reject
 conflicts and ambiguous slots. Existing custom bindings take precedence
 during upgrades.
 
-Pin shows a click-through performance widget. Keep it visible during replay and
+Pin shows a click-through performance widget. Keep FPS and frame time above
+RAM, separated from CPU and GPU usage and temperatures. Color FPS against
+the widget monitor's refresh rate with accent at 95% or higher, neutral
+from 60% to below 95%, urgent below 60% and no badge fill for unknown data. Keep it visible during replay and
 recording. Exclude it together with the recording controls, backdrop and
 Media panel in the compositor's private capture render. Suppress it during
 screenshots or desktop capture without this filtering capability. App FPS and milliseconds measure actual buffer

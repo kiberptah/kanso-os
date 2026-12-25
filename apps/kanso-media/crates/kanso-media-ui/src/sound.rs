@@ -7,7 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
@@ -255,6 +255,7 @@ struct Volume {
     updating: Cell<bool>,
     busy: Cell<bool>,
     changes: RefCell<VecDeque<Change>>,
+    last_level: Cell<Option<Instant>>,
 }
 
 fn unique_labels(items: &[(u32, &str)]) -> Vec<String> {
@@ -352,6 +353,7 @@ impl Volume {
                 let (mute, speaker) =
                     ui::icon_button_with_image("audio-volume-high-symbolic", "Mute");
                 let scale = ui::slider(0., &stream.name);
+                stream_wheel(&scale);
                 let percent = ui::label("", "kanso-caption kanso-monospace");
                 percent.set_width_chars(5);
                 percent.set_xalign(1.);
@@ -545,6 +547,9 @@ impl Volume {
                 let next = v.changes.borrow_mut().pop_front();
                 if let Some(change) = next {
                     if let Ok(result) = gio::spawn_blocking(move || change.apply()).await {
+                        if matches!(change, Change::Level(..)) && result.is_ok() {
+                            v.last_level.set(Some(Instant::now()));
+                        }
                         v.error.set_visible(result.is_err());
                         if let Err(e) = result {
                             v.error.set_text("Could not change sound");
@@ -554,7 +559,12 @@ impl Volume {
                     continue;
                 }
                 // Avoid reading a stale daemon echo while the thumb is held.
-                if !v.scale.is_mapped() || v.scale.has_grab() {
+                if !v.scale.is_mapped()
+                    || v.scale.has_grab()
+                    || v.last_level
+                        .get()
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+                {
                     break;
                 }
                 let snap = gio::spawn_blocking(Sound::read)
@@ -680,6 +690,7 @@ pub fn panel(quick: bool) -> gtk::Box {
         updating: Cell::default(),
         busy: Cell::default(),
         changes: RefCell::default(),
+        last_level: Cell::default(),
     });
     v.update(Sound::default());
     v.output
@@ -694,6 +705,7 @@ pub fn panel(quick: bool) -> gtk::Box {
             devices.set_visible_child_name(if open {"app"} else {"output"});
             v.sync_level()
         }));
+    master_wheel(&v.scale);
     v.scale
         .connect_value_changed(glib::clone!(@weak v => move |s| {
             if v.updating.get() {return}
@@ -792,4 +804,89 @@ pub fn watch_mic(button: &gtk::Button, image: gtk::Image, status: gtk::Label) {
             task.abort();
         }
     });
+}
+
+fn stream_wheel(scale: &gtk::Scale) {
+    // Let the enclosing list scroll without editing the stream.
+    scale.connect_scroll_event(|scale, _| {
+        scale.stop_signal_emission_by_name("scroll-event");
+        glib::Propagation::Proceed
+    });
+}
+
+fn master_wheel(scale: &gtk::Scale) {
+    let remainder = Cell::new(0.);
+    scale.connect_scroll_event(move |scale, event| {
+        use gtk::gdk::ScrollDirection::*;
+        let rtl = scale.direction() == gtk::TextDirection::Rtl || scale.is_inverted();
+        let sign = if rtl { -1. } else { 1. };
+        let delta = match event.direction() {
+            Smooth => {
+                let (x, y) = event.delta();
+                if event.is_scroll_stop_event() {
+                    remainder.set(0.);
+                }
+                if x.abs() > y.abs() {
+                    x * sign
+                } else {
+                    -y
+                }
+            }
+            _ if event.is_pointer_emulated() => return glib::Propagation::Stop,
+            Up => 1.,
+            Down => -1.,
+            Right => sign,
+            Left => -sign,
+            _ => 0.,
+        };
+        let sum = remainder.get() + delta;
+        remainder.set(sum.fract());
+        if sum.trunc() != 0. {
+            scale.set_value(scale.value().round() + sum.trunc() * 5.);
+        }
+        glib::Propagation::Stop
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn wheel_changes_only_the_master_once_per_step() {
+    use gtk::{gdk, glib::translate::*};
+    ui::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    let panel = ui::column(4);
+    let master = ui::slider(50., "Output");
+    let stream = ui::slider(50., "Stream");
+    master_wheel(&master);
+    stream_wheel(&stream);
+    panel.add(&master);
+    panel.add(&stream);
+    window.add(&panel);
+    window.show_all();
+    let send = |scale: &gtk::Scale, dy: f64| {
+        let target = scale.window().unwrap();
+        let mut event = gdk::Event::new(gdk::EventType::Scroll);
+        event.set_device(
+            target
+                .display()
+                .default_seat()
+                .and_then(|s| s.pointer())
+                .as_ref(),
+        );
+        let scroll = event.downcast_mut::<gdk::EventScroll>().unwrap().as_mut();
+        scroll.window = target.to_glib_full();
+        scroll.direction = gdk::ScrollDirection::Smooth.into_glib();
+        scroll.delta_y = dy;
+        gtk::propagate_event(scale, &mut event);
+    };
+    send(&master, -0.5);
+    assert_eq!(master.value(), 50.);
+    send(&master, -0.5);
+    assert_eq!(master.value(), 55.);
+    send(&master, 1.);
+    assert_eq!(master.value(), 50.);
+    send(&stream, -1.);
+    assert_eq!(stream.value(), 50.);
+    window.close();
 }

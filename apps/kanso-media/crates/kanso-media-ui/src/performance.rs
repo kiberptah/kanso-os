@@ -26,7 +26,7 @@ struct Performance {
     detail: gtk::Label,
     values: [gtk::Label; 7],
     bars: [(Rc<Cell<Option<u8>>>, gtk::DrawingArea); 3],
-    overlay: gtk::Label,
+    overlay: [gtk::Label; 7],
     window: gtk::Window,
     pin: ui::Toggle,
     timer: RefCell<Option<glib::SourceId>>,
@@ -56,15 +56,18 @@ fn values(sample: &Sample, previous: Option<Cpu>) -> ([String; 7], [Option<u8>; 
     )
 }
 
-fn summary([fps, latency, cpu, cpu_temp, load, temp, ram]: &[String; 7]) -> String {
-    format!(
-        "App {fps:>7}  ·  {latency:>7}  ·  CPU {cpu:>4}  {cpu_temp:>5}\nGPU {load:>7}  ·  {temp:>7}  ·  RAM {ram:>4}"
-    )
-}
-
-#[cfg(test)]
-fn readings(sample: &Sample, previous: Option<Cpu>) -> String {
-    summary(&values(sample, previous).0)
+fn fps_class(fps: Option<f64>, millihertz: i32) -> &'static str {
+    let Some(rate) = fps.filter(|_| millihertz > 0) else {
+        return "fps-unknown";
+    };
+    let ratio = rate * 1000. / f64::from(millihertz);
+    if ratio >= 0.95 {
+        "fps-target"
+    } else if ratio >= 0.60 {
+        "fps-middle"
+    } else {
+        "fps-low"
+    }
 }
 
 impl Performance {
@@ -105,7 +108,19 @@ impl Performance {
                 cell.set(pct);
                 bar.queue_draw();
             }
-            perf.overlay.set_text(&summary(&data));
+            for (label, value) in perf.overlay.iter().zip(&data) {
+                label.set_text(value);
+            }
+            let fps = &perf.overlay[0];
+            let refresh = fps
+                .window()
+                .and_then(|w| fps.display().monitor_at_window(&w))
+                .map_or(0, |m| m.refresh_rate());
+            let style = fps.style_context();
+            for class in ["fps-target", "fps-middle", "fps-low", "fps-unknown"] {
+                style.remove_class(class);
+            }
+            style.add_class(fps_class(sample.app.map(|r| r.fps), refresh));
         });
     }
 
@@ -130,7 +145,7 @@ impl Performance {
                     let Some(perf) = weak.upgrade() else {
                         return glib::ControlFlow::Break;
                     };
-                    if !perf.detail.is_mapped() && !perf.overlay.is_mapped() {
+                    if !perf.detail.is_mapped() && !perf.overlay[0].is_mapped() {
                         perf.timer.take();
                         perf.cpu.set(None);
                         return glib::ControlFlow::Break;
@@ -143,7 +158,7 @@ impl Performance {
     }
 }
 
-fn overlay(label: &gtk::Label) -> gtk::Window {
+fn overlay(labels: &[gtk::Label; 7]) -> gtk::Window {
     let window = ui::styled(
         gtk::Window::new(gtk::WindowType::Toplevel),
         "kanso-extruded-shell",
@@ -167,7 +182,30 @@ fn overlay(label: &gtk::Label) -> gtk::Window {
     }
     window.connect_realize(|w| w.input_shape_combine_region(Some(&gtk::cairo::Region::create())));
     let frame = ui::styled(ui::column(0), "kanso-extruded floating media-hud");
-    frame.add(label);
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(6);
+    for (i, (col, row, width)) in [
+        (0, 0, 8),
+        (1, 0, 8),
+        (4, 0, 4),
+        (5, 0, 5),
+        (4, 1, 4),
+        (5, 1, 5),
+        (1, 1, 8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        labels[i].set_width_chars(width);
+        labels[i].set_xalign(if i == 0 { 0.5 } else { 1. });
+        grid.attach(&labels[i], col, row, 1, 1);
+    }
+    for (name, col, row) in [("RAM", 0, 1), ("CPU", 3, 0), ("GPU", 3, 1)] {
+        grid.attach(&ui::label(name, "kanso-body-medium"), col, row, 1, 1);
+    }
+    grid.attach(&gtk::Separator::new(gtk::Orientation::Vertical), 2, 0, 1, 2);
+    frame.add(&grid);
     window.add(&frame);
     window
 }
@@ -295,7 +333,7 @@ pub fn panel() -> gtk::Box {
     note.set_max_width_chars(32);
     container.add(&note);
     let detail = values[0].clone();
-    let pinned = ui::label(&summary(&initial), "kanso-caption kanso-monospace");
+    let pinned = initial.map(|text| ui::label(&text, "kanso-body-medium kanso-monospace"));
     let perf = Rc::new(Performance {
         window: overlay(&pinned),
         overlay: pinned,
@@ -308,7 +346,7 @@ pub fn panel() -> gtk::Box {
         pending: Cell::default(),
     });
     perf.watch(&perf.detail);
-    perf.watch(&perf.overlay);
+    perf.watch(&perf.overlay[0]);
     perf.pin
         .connect_toggled(glib::clone!(@weak perf => move |_| perf.sync_visibility()));
     PIN.with_borrow_mut(|p| *p = Rc::downgrade(&perf));
@@ -322,18 +360,20 @@ mod tests {
     use super::*;
     #[test]
     fn source_is_explicit_and_missing_metrics_are_not_zero() {
-        assert!(readings(&Sample::default(), None).contains("— FPS"));
+        assert_eq!(values(&Sample::default(), None).0[0], "— FPS");
         let sample = Sample {
             cpu_temperature: Some(63),
             app: Some(metrics::Timing { fps: 120., ms: 8.3 }),
             ..Default::default()
         };
-        assert!(readings(&sample, None).contains("120 FPS"));
-        assert!(readings(&sample, None)
-            .lines()
-            .next()
-            .unwrap()
-            .contains("63°C"));
+        let data = values(&sample, None).0;
+        assert_eq!(data[0], "120 FPS");
+        assert_eq!(data[3], "63°C");
+        assert_eq!(fps_class(Some(59.94), 60000), "fps-target");
+        assert_eq!(fps_class(Some(60.), 90000), "fps-middle");
+        assert_eq!(fps_class(Some(60.), 144000), "fps-low");
+        assert_eq!(fps_class(Some(60.), 0), "fps-unknown");
+        assert_eq!(fps_class(None, 60000), "fps-unknown");
         assert_eq!(values(&Sample::default(), None).0[3], "—");
     }
 

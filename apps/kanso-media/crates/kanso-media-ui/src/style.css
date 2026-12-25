@@ -70,8 +70,34 @@ window.kanso-extruded-shell.media-tint {
 }
 
 /* Pinned performance HUD */
-.media-hud {
-    padding: 8px 12px;
+.kanso-extruded.floating.media-hud {
+    background-color: alpha(@kanso_bg_menu, 1.0);
+    border-color: @kanso_border_hi;
+    padding: 10px 14px;
+}
+
+.media-hud label {
+    color: @kanso_fg;
+}
+
+.media-hud label.fps-target, .media-hud label.fps-middle,
+.media-hud label.fps-low, .media-hud label.fps-unknown {
+    padding: 2px 6px;
+    border-radius: 6px;
+}
+
+.media-hud label.fps-target {
+    background-color: @kanso_accent;
+    color: @kanso_accent_fg;
+}
+
+.media-hud label.fps-middle {
+    background-color: @kanso_active;
+}
+
+.media-hud label.fps-low {
+    background-color: @kanso_urgent_subtle;
+    color: @kanso_urgent;
 }
 
 /* Floating blinking red recording indicator */

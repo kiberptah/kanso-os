@@ -87,12 +87,12 @@ def exercise(control, runtime, full, stack, policy=False):
             for key in seq:
                 call(control, "stipc/feed_key", key="KEY_" + key, state=down)
 
-    def click(x, bottom):
+    def click(x, bottom, button="BTN_LEFT"):
         rect = wait_for(geometry, "overlay")
         call(control, "stipc/move_cursor", x=int(rect["x"] + x),
              y=int(rect["y"] + rect["height"] - bottom))
         time.sleep(0.06)
-        call(control, "stipc/feed_button", combo="BTN_LEFT", mode="full")
+        call(control, "stipc/feed_button", combo=button, mode="full")
 
     def export(color):
         directory = Path.home() / "Videos/Captures"
@@ -400,6 +400,11 @@ else:
             click(233, 40)  # Pause
             click(585, 40)  # Seek into the blue half
             wait_for(lambda: preview_pixel(260, 2), "video seek")
+            click(library["width"] - 80, 40)
+            wait_for(lambda: b"text/uri-list" in subprocess.run(
+                ["wl-paste", "--list-types"], capture_output=True, timeout=3
+            ).stdout, "native file selection in preview")
+            subprocess.run(["wl-copy", "--clear"], check=True)
             shortcut("ESC")
         else:
             click(40, library["height"] - 38)
@@ -421,8 +426,29 @@ else:
         ["wl-paste", "--no-newline", "--type", "text/uri-list"], timeout=3
     )
     assert copied.decode().splitlines() == [sample.as_uri()], copied
-    screenshot.unlink()
-    sample.unlink()
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: geometry() == panel, "reopen for Trash")
+    for x, path, channel in [(90, sample, 0), (245, screenshot, 1)]:
+        capture_click(x, 337)
+        wait_for(lambda: preview_pixel(144, channel), "thumbnail before Trash")
+        library = wait_for(geometry, "library grid")
+        y = 144
+        if path == sample:
+            click(library["width"] / 2, library["height"] - y)
+            wait_for(lambda: preview_pixel(260, channel), "playing preview before Trash")
+            y = 260
+        click(library["width"] / 2, library["height"] - y, "BTN_RIGHT")
+        time.sleep(0.15)
+        shortcut("DOWN")
+        shortcut("ENTER")
+        trashed = Path(os.environ["XDG_DATA_HOME"]) / "Trash/files" / path.name
+        wait_for(lambda: not path.exists() and trashed.exists(), f"Trash {path.name}")
+        wait_for(lambda: not preview_pixel(144, channel), "empty gallery after Trash")
+        shortcut("ESC")
+        wait_for(lambda: geometry() == panel, "home from empty gallery")
+    shortcut("LEFTMETA", "G")
+    wait_for(lambda: not geometry(), "close after Trash")
+    print("PASS  Trash from video preview and screenshot grid")
     (gate / "wl-copy").unlink()
     print("PASS  Native video clipboard after closing Media")
 

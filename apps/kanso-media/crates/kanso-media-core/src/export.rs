@@ -486,6 +486,30 @@ pub fn gallery_frame(path: &Path, width: i32, height: i32) -> Result<Vec<u8>> {
     )
 }
 
+pub use kanso_files::move_to_trash;
+
+pub fn video_duration(path: &Path) -> Option<f64> {
+    let output = success(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path),
+    )
+    .ok()?;
+    let seconds = std::str::from_utf8(&output)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (seconds.is_finite() && seconds > 0.).then_some(seconds)
+}
+
 pub fn recent(extension: &str) -> Vec<PathBuf> {
     let mut dirs = vec![home().join("Videos/Captures")];
     if let Ok(all) = fs::read_dir(home().join("Pictures/Screenshots")) {
@@ -516,6 +540,35 @@ pub fn recent(extension: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use Track::*;
+
+    #[test]
+    #[ignore = "requires scripts/run-isolated-session.py"]
+    fn gallery_trash_is_recoverable() {
+        assert!(std::env::var_os("KANSO_ISOLATED_SESSION").is_some());
+        let trash = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("Trash");
+        for (dir, ext) in [
+            ("Videos/Captures", "mp4"),
+            ("Pictures/Screenshots/Today", "png"),
+        ] {
+            let folder = home().join(dir);
+            fs::create_dir_all(&folder).unwrap();
+            let name = format!("recoverable.{ext}");
+            let path = folder.join(&name);
+            fs::write(&path, b"capture").unwrap();
+            assert!(recent(ext).contains(&path));
+            move_to_trash(&path).unwrap();
+            assert!(!recent(ext).contains(&path));
+            assert!(move_to_trash(&path).is_err());
+            assert_eq!(
+                fs::read(trash.join("files").join(&name)).unwrap(),
+                b"capture"
+            );
+            assert!(trash
+                .join("info")
+                .join(format!("{name}.trashinfo"))
+                .exists());
+        }
+    }
 
     #[test]
     fn each_video_ends_at_its_last_frame() {
@@ -748,6 +801,7 @@ mod tests {
         clip.to = 0.3;
         let (file, missing) = data.movie(&clip)?;
         assert!(missing);
+        assert!((video_duration(&file).unwrap() - 0.5).abs() < 0.06);
         let probe = success(
             Command::new("ffprobe")
                 .args([
