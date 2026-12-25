@@ -56,17 +56,28 @@ def red_center(data):
     return data[i + 2] > 190 and data[i] < 60
 
 
-def encoded_capture(source, software):
+def encoded_capture(source, software, invalid=False):
     # A still terminal should cost just a keyframe and a closing timestamp.
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, KANSO_MEDIA_ENCODE="replay")
         if software:
             env["KANSO_MEDIA_SOFTWARE"] = "1"
-        with child(CAPTURE, "window", source, "1280", "720", "30", cwd=tmp, env=env) as proc:
+        if invalid:
+            env["KANSO_MEDIA_VAAPI_DEVICE"] = "/dev/null"
+        with child(CAPTURE, "window", source, "1280", "720", "30", cwd=tmp, env=env,
+                   stderr=subprocess.PIPE) as proc:
             listing = Path(tmp) / "segments.csv"
             wait_for(lambda: listing.exists() and listing.stat().st_size, "first encoded segment")
             time.sleep(0.35)
-        assert proc.returncode == 0
+        log = proc.stderr.read().decode()
+        print(log, end="")
+        assert proc.returncode == 0, log
+        if software:
+            assert "libx264" in log and "VA-API encoder on" not in log, log
+        elif invalid:
+            assert "using automatic encoder selection" in log, log
+        elif env.get("KANSO_MEDIA_VAAPI_DEVICE"):
+            assert "shared memory / h264_vaapi" in log and "VA-API encoder on" in log, log
         rows = listing.read_text().splitlines()
         assert len(rows) >= 2, rows
         path = Path(tmp) / rows[0].split(",")[0]
@@ -88,6 +99,7 @@ def exercise(control):
         first_id = wait_for(window_ids, "terminal").pop()
         for software in (False, True):
             encoded_capture(first_id, software)
+        encoded_capture(first_id, False, invalid=True)
         png = subprocess.check_output([CAPTURE, "still", first_id], timeout=3)
         assert png.startswith(b"\x89PNG\r\n\x1a\n")
         w, h = struct.unpack(">II", png[16:24])

@@ -138,6 +138,15 @@ avoid a raw CPU readback. Fall back to shared memory on unsupported imports
 and transforms. Probe hardware encoders at runtime and retain libx264 when
 hardware is unavailable. Never substitute a different capture source.
 
+Set KANSO_MEDIA_VAAPI_DEVICE in the daemon environment to opt into a
+specific encoder, for example the integrated GPU's /dev/dri/by-path/*-render
+link. Both streams use shared memory so the encoder need not understand
+another GPU's tiled buffers. Convert directly to NV12 when the image needs
+no bars or rotation and reuse the uploaded surface on unchanged ticks.
+If the device cannot open an H.264 encoder, log a warning and use automatic
+selection. KANSO_MEDIA_SOFTWARE takes precedence. Leave the override unset
+for the default source GPU path.
+
 Use damage and the frame clock to avoid rescaling and encoding identical
 frames while idle. Preserve the first and last ticks of each second and
 flush the final partial second on stop. Test static packet counts, keyframes,
@@ -168,6 +177,21 @@ workloads stable. This synthetic test does not predict a particular game.
 scripts/run-isolated-session.py -- env WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129 \
     PATH="$PWD/apps/kanso-media/target/debug:$PWD/apps/kanso-media/capture:$PATH" \
     python3 apps/kanso-media/tests/benchmark.py
+```
+
+For an interleaved comparison with an AMD iGPU, append
+`--compare-amd /dev/dri/by-path/<integrated GPU>-render` to the benchmark
+command. Keep WLR_RENDER_DRM_DEVICE on NVIDIA. The 25 passes include
+replay off, automatic encoding and AMD encoding at both qualities. Require
+advancing encode counters from both AMD clients and report packet counts
+from completed one-second segments. To check the override, software priority
+and fallback separately, run the capture test with the device inside the
+isolated environment.
+
+```sh
+scripts/run-isolated-session.py -- env WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129 \
+    KANSO_MEDIA_VAAPI_DEVICE=/dev/dri/renderD128 PYTHONPATH="$PWD" \
+    python3 apps/kanso-media/capture/test_capture.py
 ```
 
 The test stalls discovery and checks opening and dismissal before the probe

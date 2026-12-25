@@ -41,7 +41,7 @@ static AVCodecContext *codec;
 static AVFrame *frame;
 static SwsContext *scale;
 static AVBufferRef *va;
-static bool attempted;
+static bool attempted, prepared;
 
 static bool nv_init(void) {
     void *lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -497,6 +497,30 @@ static void drain(void) {
     av_packet_free(&pkt);
 }
 
+// Convert shared memory straight to the encoder's NV12 upload buffer when
+// no padding or rotation is needed. Avoid the full BGRA canvas round trip.
+static void convert_pixels(const uint8_t *pixels, int w, int h, int stride, enum AVPixelFormat format) {
+    av_frame_free(&converted);
+    if (av_frame_make_writable(frame) < 0) errx(1, "prepare frame");
+    const uint8_t *in[4] = {pixels};
+    int strides[4] = {stride};
+    scale = sws_getCachedContext(scale, w, h, format, width, height, frame->format,
+                                 SWS_FAST_BILINEAR, NULL, NULL, NULL);
+    if (va && scale) {
+        const int *matrix = sws_getCoefficients(SWS_CS_ITU709);
+        sws_setColorspaceDetails(scale, matrix, 1, matrix, 0, 0, 1<<16, 1<<16);
+    }
+    if (!scale || sws_scale(scale, in, strides, 0, h, frame->data, frame->linesize) != height)
+        errx(1, "convert capture pixels");
+}
+
+bool video_convert(const uint8_t *pixels, int w, int h, int stride, enum AVPixelFormat format) {
+    if (!va || width * h != height * w) return false;
+    convert_pixels(pixels, w, h, stride, format);
+    prepared = true;
+    return true;
+}
+
 void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
     if (device && !codec) {
         if (!tick) fprintf(stderr, "Kanso Media: %s / OpenGL NVENC\n", bo ? "DMA-BUF" : "shared memory");
@@ -509,34 +533,20 @@ void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
     }
     if (!codec) host_encoder();
     if (!tick && !converted) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
-    if (changed && !bo) {
-        av_frame_free(&converted);
-        if (av_frame_make_writable(frame) < 0) errx(1, "prepare frame");
-        const uint8_t *in[4] = {(uint8_t *)pixels};
-        int stride[4] = {width * 4};
-        scale = sws_getCachedContext(scale, width, height, AV_PIX_FMT_BGRA, width, height, frame->format,
-                                     SWS_FAST_BILINEAR, NULL, NULL, NULL);
-        if (va && scale) {
-            const int *matrix = sws_getCoefficients(SWS_CS_ITU709);
-            sws_setColorspaceDetails(scale, matrix, 1, matrix, 0, 0, 1<<16, 1<<16);
-        }
-        if (!scale || sws_scale(scale, in, stride, 0, height, frame->data, frame->linesize) != height)
-            errx(1, "convert capture pixels");
-    }
-    AVFrame *src = frame;
-    if (converted) {
-        if (!tick) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
-        src = converted;
-    } else if (va) {
-        src = av_frame_alloc();
-        if (!src || av_hwframe_get_buffer(codec->hw_frames_ctx, src, 0) < 0 ||
-            av_hwframe_transfer_data(src, frame, 0) < 0)
+    if (changed && !bo && !prepared)
+        convert_pixels((uint8_t *)pixels, width, height, width * 4, AV_PIX_FMT_BGRA);
+    prepared = false;
+    if (va && !converted) {
+        converted = av_frame_alloc();
+        if (!converted || av_hwframe_get_buffer(codec->hw_frames_ctx, converted, 0) < 0 ||
+            av_hwframe_transfer_data(converted, frame, 0) < 0)
             errx(1, "upload VAAPI frame");
     }
+    if (!tick && bo) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
+    AVFrame *src = converted ? converted : frame;
     src->pts = tick;
     src->pict_type = tick % rate ? AV_PICTURE_TYPE_NONE : AV_PICTURE_TYPE_I;
     if (avcodec_send_frame(codec, src) < 0) errx(1, "submit H.264 frame");
-    if (src != frame && src != converted) av_frame_free(&src);
     drain();
 }
 
@@ -547,6 +557,25 @@ static void finish_segments(void) {
         avformat_free_context(mux);
         mux = NULL;
     }
+}
+
+// A different GPU cannot necessarily import the compositor's tiled buffers.
+// Use wl_shm for an explicit encoder override, including sources without DMA-BUF.
+// Resolve aliases (e.g. /dev/dri/by-path) to a DRM render node before passing
+// the name to FFmpeg, which also accepts non-DRM display names.
+static bool select_encoder(const char *path) {
+    struct stat st, render;
+    drmDevicePtr drm = NULL;
+    if (stat(path, &st) || !S_ISCHR(st.st_mode) || drmGetDeviceFromDevId(st.st_rdev, 0, &drm))
+        return false;
+    bool ok = false;
+    if (drm->available_nodes & (1 << DRM_NODE_RENDER)) {
+        const char *node = drm->nodes[DRM_NODE_RENDER];
+        ok = !stat(node, &render) && st.st_rdev == render.st_rdev && start_codec("h264_vaapi", node);
+        if (ok) fprintf(stderr, "Kanso Media: VA-API encoder on %s\n", node);
+    }
+    drmFreeDevice(&drm);
+    return ok;
 }
 
 void video_init(int w, int h, int fps) {
@@ -568,6 +597,9 @@ void video_init(int w, int h, int fps) {
     height = h;
     rate = fps;
     av_log_set_level(AV_LOG_ERROR);
+    const char *node = getenv("KANSO_MEDIA_VAAPI_DEVICE");
+    if (node && *node && !getenv("KANSO_MEDIA_SOFTWARE") && !select_encoder(node))
+        warnx("VA-API device unavailable, using automatic encoder selection");
 }
 
 void video_close(void) {

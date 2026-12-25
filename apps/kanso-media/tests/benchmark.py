@@ -1,5 +1,6 @@
 """Compare replay settings on a synthetic 1080p OpenGL load. Requires SDL2 and nvidia-smi."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,35 @@ def cpu_seconds(pid):
     return sum(map(int, fields[13:15])) / os.sysconf("SC_CLK_TCK")
 
 
-def sample(runtime, capped, mode, daemon):
+def amd_encoder_ns(pid, pci):
+    # A VA display can duplicate the same DRM client fd. Count it once.
+    clients = {}
+    for fd in Path(f"/proc/{pid}/fdinfo").glob("*"):
+        try:
+            fields = dict(line.split(":", 1) for line in fd.read_text().splitlines() if ":" in line)
+        except OSError:
+            continue
+        if fields.get("drm-pdev", "").strip() == pci and "drm-engine-enc" in fields:
+            clients[fields["drm-client-id"]] = int(fields["drm-engine-enc"].split()[0])
+    return sum(clients.values())
+
+
+def packets(directory):
+    # Probe closed segments after sampling so ffprobe cannot affect frame times.
+    rows = (directory / "segments.csv").read_text().splitlines()[-3:]
+    assert len(rows) == 3, "Missing completed replay segments"
+    counts = []
+    for row in rows:
+        name, start, end = row.split(",")
+        assert abs(float(end) - float(start) - 1) < 0.01, row
+        counts.append(int(subprocess.check_output([
+            "ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", directory / name
+        ], timeout=5)))
+    return round(statistics.mean(counts), 2)
+
+
+def sample(runtime, capped, mode, daemon, pci):
     time.sleep(2)
     # Include both encoders. Short-lived discovery probes may exit between samples.
     initial = {}
@@ -38,6 +67,7 @@ def sample(runtime, capped, mode, daemon):
                 initial[pid] = cpu_seconds(pid)
             except OSError:
                 pass
+    counters = {pid: amd_encoder_ns(pid, pci) for pid in initial} if pci else {}
     start = time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
     gpu = []
     for _ in range(8 if capped else 10):
@@ -57,10 +87,16 @@ def sample(runtime, capped, mode, daemon):
     stamps = [float(x) for x in lines if float(x) > start]
     times = sorted(1000 * (y - x) for x, y in zip(stamps, stamps[1:]))
     assert len(times) > 100, "Insufficient frames"
+    details = {}
+    if pci:
+        deltas = [amd_encoder_ns(pid, pci) - value for pid, value in counters.items()]
+        assert sum(d > 0 for d in deltas) == 2, f"Both streams must encode on {pci}: {deltas}"
+        details["amd_encode_percent"] = round(sum(deltas) / (elapsed * 1e7), 2)
     if daemon:
         paths = {p.parent for p in (runtime / "kanso-media").rglob("*.mkv") if p.stat().st_size}
         assert daemon.poll() is None and len(paths) == 2, "Expected both replay streams"
-    print(json.dumps(dict(cap=capped, mode=mode, fps=round(1000 / statistics.mean(times), 2),
+        details["packets_per_second"] = sorted(packets(p) for p in paths)
+    print(json.dumps(dict(**details, cap=capped, mode=mode, fps=round(1000 / statistics.mean(times), 2),
                           p99_ms=round(times[int(.99 * len(times))], 2),
                           media_cpu_cores=round(cpu / elapsed, 3),
                           gpu_percent=statistics.mean(g[0] for g in gpu),
@@ -70,6 +106,20 @@ def sample(runtime, capped, mode, daemon):
 def run():
     if not os.environ.get("KANSO_ISOLATED_SESSION"):
         raise SystemExit("Run with scripts/run-isolated-session.py")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compare-amd", type=Path, help="AMD render node to compare with NVENC")
+    args = parser.parse_args()
+    passes = [(0, [0, 1, 3, 1, 3, 0, 3, 0, 1]), (90, [0, 1, 3, 3, 1, 0])]
+    pci = None
+    if args.compare_amd:
+        if "KANSO_MEDIA_SOFTWARE" in os.environ:
+            parser.error("Remove KANSO_MEDIA_SOFTWARE for hardware comparisons")
+        device = Path("/sys/class/drm") / args.compare_amd.resolve(strict=True).name / "device"
+        assert (device / "vendor").read_text().strip() == "0x1002", "Expected an AMD render node"
+        pci = device.resolve().name
+        # Negative modes use the same quality on the alternate device.
+        passes = [(0, [0, 1, -1, -3, 3, -1, 1, 3, -3, 0, -3, 3, 0, -1, 1]),
+                  (90, [0, 1, -1, -3, 3, 3, -3, -1, 1, 0])]
     config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
     config.parent.mkdir(exist_ok=True)
     output = "\n[output:HEADLESS-1]\nmode = 1920x1080@120000\n"
@@ -81,18 +131,25 @@ def run():
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "sdl2"], text=True)
         subprocess.run(["cc", "-O2", APP / "tests/render-load.c", "-o", workload,
                         *flags.split(), "-lGL"], check=True)
-        for cap, modes in [(0, [0, 1, 3, 1, 3, 0, 3, 0, 1]), (90, [0, 1, 3, 3, 1, 0])]:
+        for cap, modes in passes:
             with (runtime / "frames").open("w") as frames:
                 load = subprocess.Popen([workload, str(cap)], stdout=frames)
             try:
                 time.sleep(2)
                 for mode in modes:
                     daemon = None
+                    label = ("off", "720p30", "", "1080p60")[abs(mode)]
                     if mode:
-                        config.write_text(json.dumps(dict(quality=mode - 1)))
-                        daemon = subprocess.Popen(["kanso-media-daemon"])
+                        config.write_text(json.dumps(dict(quality=abs(mode) - 1)))
+                        env = os.environ.copy()
+                        if args.compare_amd:
+                            env.pop("KANSO_MEDIA_VAAPI_DEVICE", None)
+                            if mode < 0:
+                                env["KANSO_MEDIA_VAAPI_DEVICE"] = str(args.compare_amd)
+                                label = "amd-" + label
+                        daemon = subprocess.Popen(["kanso-media-daemon"], env=env)
                     try:
-                        sample(runtime, cap, ("off", "720p30", "", "1080p60")[mode], daemon)
+                        sample(runtime, cap, label, daemon, pci if mode < 0 else None)
                     finally:
                         if daemon:
                             subprocess.run(["kanso-media", "lock"], timeout=5, check=True)

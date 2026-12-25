@@ -214,8 +214,11 @@ static void ready(void *data, Frame *frame) {
         if (!canvas) err(1, "allocate screenshot");
     }
     if (fresh || damaged || !encoded) {
-        if (mapping) compose();
-        else if (transform || !video_import()) {
+        if (mapping) {
+            if (!encoded || transform || !video_convert(mapping, active.width, active.height,
+                                                         active.stride, active.pixels))
+                compose();
+        } else if (transform || !video_import()) {
             disable_dma = true;
             drop_buffer();
             return;
