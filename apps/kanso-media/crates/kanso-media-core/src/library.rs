@@ -37,15 +37,19 @@ pub struct Visit {
 }
 
 impl Visit {
-    fn path() -> PathBuf {
+    fn path(screenshots: bool) -> PathBuf {
         std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| crate::home().join(".local/state"))
-            .join("kanso/media-captures-visit.json")
+            .join(if screenshots {
+                "kanso/media-screenshots-visit.json"
+            } else {
+                "kanso/media-captures-visit.json"
+            })
     }
 
-    pub fn open() -> Self {
-        Self::read(&Self::path())
+    pub fn open(screenshots: bool) -> Self {
+        Self::read(&Self::path(screenshots))
     }
 
     fn read(path: &Path) -> Self {
@@ -56,9 +60,9 @@ impl Visit {
         }
     }
 
-    pub fn remember(items: &[PathBuf]) {
-        if let Err(error) = Self::write(&Self::path(), items) {
-            eprintln!("Could not remember Captures visit. {error}");
+    pub fn remember(screenshots: bool, items: &[PathBuf]) {
+        if let Err(error) = Self::write(&Self::path(screenshots), items) {
+            eprintln!("Could not remember gallery visit. {error}");
         }
     }
 
@@ -90,6 +94,10 @@ impl Visit {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn independent_gallery_history() {
+        assert_ne!(Visit::path(true), Visit::path(false));
+    }
     #[test]
     fn age_boundaries() {
         for (secs, label) in [

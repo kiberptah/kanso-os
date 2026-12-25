@@ -17,6 +17,53 @@ use std::{
     time::Duration,
 };
 
+// Cards are newest first. Run one frame clock for the entire reverse sweep.
+fn badge_delay_ms(count: usize) -> i64 {
+    90.min(720 / count.saturating_sub(1).max(1) as i64)
+}
+
+pub fn animate_badges(grid: &gtk::Grid, badges: Vec<gtk::Label>) {
+    if badges.is_empty()
+        || grid
+            .settings()
+            .is_some_and(|s| !s.is_gtk_enable_animations())
+    {
+        return;
+    }
+    let step = badge_delay_ms(badges.len());
+    for badge in &badges {
+        badge.set_opacity(0.);
+    }
+    let start = Cell::new(None);
+    grid.add_tick_callback(move |_, clock| {
+        let now = clock.frame_time();
+        let first = start.get().unwrap_or(now);
+        start.set(Some(first));
+        let elapsed = (now - first) / 1000;
+        for (index, badge) in badges.iter().rev().enumerate() {
+            let age = (elapsed - index as i64 * step).clamp(0, 280);
+            let t = age as f64 / 280.;
+            // Settle into place with a single small bounce, without moving the card.
+            badge.set_opacity((t * 2.5).min(1.));
+            badge.set_margin_top(
+                8 + (10. * (1. - t).powi(2) * (t * std::f64::consts::TAU).cos()).round() as i32,
+            );
+        }
+        if elapsed >= (badges.len() as i64 - 1) * step + 280 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+}
+
+#[test]
+fn badge_sweep_finishes_within_one_second() {
+    for count in 1..=100 {
+        assert!(badge_delay_ms(count) * (count as i64 - 1) + 280 <= 1000);
+    }
+}
+
 async fn frame(path: PathBuf, width: i32, height: i32) -> Option<Pixbuf> {
     let bytes = gio::spawn_blocking(move || export::gallery_frame(&path, width, height))
         .await

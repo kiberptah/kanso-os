@@ -395,8 +395,8 @@ else:
         return pixel[channel] > 210 and sum(pixel) < 300
 
     def popup_pixels(rect):
-        x = int(rect["x"]) + 28
-        y = int(rect["y"] + rect["height"]) - 48
+        x = int(rect["x"] + rect["width"] / 2) - 56
+        y = int(rect["y"] + rect["height"]) + 22
         return subprocess.check_output(["grim", "-g", f"{x},{y} 112x24", "-t", "ppm", "-"], timeout=4)
 
     for x in (90, 245):
@@ -434,7 +434,7 @@ else:
             ).stdout, "native file selection")
             time.sleep(0.25)
             assert geometry() == library, "copy popup resized the library"
-            assert popup_pixels(library) != before, "missing lower-left copy popup"
+            assert popup_pixels(library) != before, "missing copy popup below the library"
             wait_for(lambda: popup_pixels(library) == before, "copy popup dismissal")
             assert geometry() == library, "popup dismissal resized the library"
         shortcut("ESC")
@@ -504,20 +504,44 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
         return max(data.split(b"\n", 3)[3][1::3]) > 150
 
     assert has_text(library["width"] / 2 - 14, 124, 28, 28), "missing save spinner"
+    below = popup_pixels(library)
     (gate / "publish").touch()
     wait_for(lambda: cli("status")["saving"] == 0, "finished replay export")
     wait_for(lambda: preview_pixel(144, 0), "automatic loading card replacement")
     assert geometry() == library
+    wait_for(lambda: popup_pixels(library) != below, "save popup below Captures")
     saved, = (Path.home() / "Videos/Captures").glob("*.mp4")
     assert saved.stat().st_mtime < requested, "export lost the recorded timestamp"
-    assert has_text(30, 86, 36, 26), "new arrival not marked"
+    def green_badge(column):
+        x = int(library["x"] + 30 + column * 288)
+        y = int(library["y"] + 86)
+        data = subprocess.check_output(["grim", "-g", f"{x},{y} 40x26", "-t", "ppm", "-"], timeout=4)
+        rgb = data.split(b"\n", 3)[3]
+        return sum(g > 190 and g - r > 90 and b > 110
+                   for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3])) > 120
+
+    wait_for(lambda: green_badge(0), "green New badge on video")
     shortcut("ESC")
     wait_for(lambda: geometry() == panel, "home after export")
     time.sleep(0.3)
     capture_click(90, 337)
-    wait_for(lambda: preview_pixel(144, 0), "reopen Captures under the save notification")
+    wait_for(lambda: preview_pixel(144, 0), "reopen Captures after the save notification")
     assert not has_text(30, 86, 36, 26), "New badge survived a second visit"
     mux.unlink()
+    shortcut("ESC")
+    wait_for(lambda: geometry() == panel, "home before checking new screenshots")
+    for i in range(3):
+        shutil.copyfile(trashed, screenshot.with_name(f"fresh-{i}.png"))
+    capture_click(245, 337)
+    wait_for(lambda: geometry() == library, "new screenshots")
+    wait_for(lambda: all(green_badge(i) for i in range(3)), "green badges on all new screenshots")
+    shortcut("ESC")
+    wait_for(lambda: geometry() == panel, "home after screenshots")
+    capture_click(245, 337)
+    wait_for(lambda: geometry() == library, "reopened screenshots")
+    time.sleep(1.1)
+    assert not any(green_badge(i) for i in range(3)), "screenshots still marked on second visit"
+    print("PASS  Green badges and independent screenshot history")
     shortcut("LEFTMETA", "G")
     wait_for(lambda: not geometry(), "dismiss after publishing")
     print("PASS  In-flight replay appears in Captures without reopening")

@@ -527,9 +527,7 @@ impl Media {
             folder.add(&line);
             folder.connect_clicked(move |_| {
                 app(|a| {
-                    if ext == "mp4" {
-                        a.visit.replace(library::Visit::open());
-                    }
+                    a.visit.replace(library::Visit::open(ext == "png"));
                     a.open_gallery(ext);
                 })
             });
@@ -560,7 +558,11 @@ impl Media {
             stack.add(&pair);
             let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
             scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
-            scroll.set_size_request((area.width() - 32).min(660), (area.height() - 32).min(810));
+            // Leave room beneath the centered panel for multi-line feedback.
+            scroll.set_size_request(
+                (area.width() - 32).min(660),
+                (area.height() - 208).clamp(200, 810),
+            );
             ui::style_scroll(&scroll);
             scroll.add(&stack);
             self.body.add(&scroll);
@@ -1036,8 +1038,8 @@ impl Media {
 
     fn gallery(&self, content: &gtk::Box, extension: &str) {
         let items = export::recent(extension);
+        library::Visit::remember(extension == "png", &items);
         let pending = if extension == "mp4" {
-            library::Visit::remember(&items);
             self.saving.get()
         } else {
             0
@@ -1086,6 +1088,7 @@ impl Media {
             card.add(&meta);
             grid.attach(&card, (slot % 3) as i32, (slot / 3) as i32, 1, 1);
         }
+        let mut badges = Vec::new();
         let mut thumbnails = Vec::new();
         let items = Rc::new(items);
         for (index, path) in items.iter().cloned().enumerate() {
@@ -1096,10 +1099,9 @@ impl Media {
             let open_btn = ui::styled(gtk::Button::new(), "ku-choice ku-pointer media-thumb-open");
             let file = path.file_name().unwrap_or_default().to_string_lossy();
             let metadata = path.metadata().ok();
-            let new = !png
-                && metadata
-                    .as_ref()
-                    .is_some_and(|m| self.visit.borrow().is_new(m));
+            let new = metadata
+                .as_ref()
+                .is_some_and(|m| self.visit.borrow().is_new(m));
             let hint = if new {
                 format!("Preview {file} · New")
             } else {
@@ -1120,12 +1122,13 @@ impl Media {
             let tile = gtk::Overlay::new();
             tile.add(&thumb);
             if new {
-                let badge = ui::label("New", "media-play-badge kanso-caption");
+                let badge = ui::label("New", "media-new-badge kanso-body-medium");
                 badge.set_halign(gtk::Align::Start);
                 badge.set_valign(gtk::Align::Start);
                 badge.set_margin(8);
                 tile.add_overlay(&badge);
                 tile.set_overlay_pass_through(&badge, true);
+                badges.push(badge);
             }
             let duration = (!png).then(|| {
                 let clock = ui::label("—", "media-play-badge kanso-caption kanso-monospace");
@@ -1229,6 +1232,7 @@ impl Media {
             grid.attach(&card, (slot % 3) as i32, (slot / 3) as i32, 1, 1);
         }
         content.add(&grid);
+        super::gallery::animate_badges(&grid, badges);
         super::gallery::thumbnails(thumbnails);
     }
 

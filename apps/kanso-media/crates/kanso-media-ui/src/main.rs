@@ -740,19 +740,23 @@ fn main() -> Result<()> {
         });
         glib::Propagation::Proceed
     });
-    let content = gtk::Overlay::new();
     let frame = ui::column(0);
     let body = ui::column(16);
     let hint = shortcuts::hint_strip();
     frame.add(&body);
-    content.add(&frame);
+    window.add(&frame);
 
-    // Overlay children do not contribute to the layer surface's preferred size.
+    // The full-output backdrop is already excluded from captures. Keep feedback
+    // there so it cannot obscure controls or change the centered panel's size.
+    let content = gtk::Overlay::new();
+    // A zero-sized child prevents the anchored layer from mapping before the first notice.
+    content.set_size_request(1, 1);
+    content.add(&ui::column(0));
+    backdrop.add(&content);
     let notice = gtk::Revealer::new();
     notice.set_transition_type(gtk::RevealerTransitionType::Crossfade);
     notice.set_transition_duration(120);
-    // GtkRevealer has its own clipping window below the overlay. A long
-    // export message must never intercept the Captures button beneath it.
+    // Pass clicks through the revealer to the backdrop.
     notice.set_no_show_all(true);
     if notice.has_window() {
         notice.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
@@ -766,8 +770,8 @@ fn main() -> Result<()> {
     let surface = ui::styled(ui::column(0), "media-toast");
     surface.set_margin(16);
     let message = ui::styled(ui::row(), "ku-notice");
-    notice.set_halign(gtk::Align::Start);
-    notice.set_valign(gtk::Align::End);
+    notice.set_halign(gtk::Align::Center);
+    notice.set_valign(gtk::Align::Start);
     let toast = ui::label("", "kanso-body-medium");
     toast.set_line_wrap(true);
     toast.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -781,7 +785,17 @@ fn main() -> Result<()> {
     notice.add(&surface);
     content.add_overlay(&notice);
     content.set_overlay_pass_through(&notice, true);
-    window.add(&content);
+    content.connect_get_child_position(
+        glib::clone!(@weak window => @default-return None, move |overlay, child| {
+            let width = child.preferred_width().1.min(overlay.allocated_width());
+            let height = child.preferred_height_for_width(width).1;
+            let top = (overlay.allocated_height() + window.allocated_height()) / 2;
+            Some(gdk::Rectangle::new((overlay.allocated_width() - width) / 2, top, width, height))
+        }),
+    );
+    window
+        .connect_size_allocate(glib::clone!(@weak content => move |_, _| content.queue_allocate()));
+    content.show_all();
     window.connect_key_press_event(|_, e| {
         if e.keyval() == gdk::keys::constants::Escape {
             if !shortcuts::cancel() {

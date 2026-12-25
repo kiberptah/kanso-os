@@ -86,8 +86,8 @@ excludes the mix as well. Retain playback preferences across sessions.
 Copy videos as native GTK file URIs so Wayfire can identify the source and
 export the selected file to Flatpak recipients on paste. Verify the URI
 survives closing the overlay. Keep screenshot copies as PNG data.
-Show in-panel feedback in a click-through popup inset 16 px from the lower-left
-corner for five seconds. Use a soft shadow and a 120 ms fade in and out
+Center all Media feedback on the backdrop 16 px below the current panel
+for five seconds. Keep popups click-through and clear of the controls. Use a soft shadow and a 120 ms fade in and out
 when GTK animations are enabled. New messages restart the timeout. Verify copying from the grid
 and viewer never moves or resizes the panel.
 Align Captures and Screenshots under their tiles and filter before limiting
@@ -96,9 +96,11 @@ Show one non-interactive spinner card per video export. Refresh the grid on
 success or failure without closing an active viewer. Show recording age
 beside file size and local date and time down to seconds in video previews.
 Preserve the start time on new MP4s via modification time. Fall back to
-existing file timestamps for older captures. Mark new videos since the
-previous Captures visit with a small New badge. The first visit establishes
-a baseline. Keep badges across grid refreshes and preview navigation.
+existing file timestamps for older captures. Track Captures and Screenshots
+visits independently. The first visit establishes a baseline. Mark arrivals
+with a green New badge. Reveal the badges from oldest to newest within
+one second, immediately with GTK animations disabled. Keep badges across
+grid refreshes and preview navigation until the next visit.
 Offer Copy and Show in folder in the grid and viewer. Right-click either
 the card or preview to move the file to Trash. Refresh the grid on success
 and report failure without permanent deletion. Preview a selection inside

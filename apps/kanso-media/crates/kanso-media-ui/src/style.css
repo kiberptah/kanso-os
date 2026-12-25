@@ -120,3 +120,11 @@ window.kanso-extruded-shell.media-tint {
     background-color: @kanso_bg_menu;
     color: @kanso_fg;
 }
+
+.media-new-badge {
+    background-color: #61ed9c;
+    color: #092918;
+    padding: 3px 10px;
+    border-radius: 14px;
+    box-shadow: 0 2px 5px @kanso_shadow;
+}
