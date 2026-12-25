@@ -310,3 +310,25 @@ fn scaled_lift_covers_document_pixels_without_disturbing_siblings() {
     assert_eq!(s.layer().objects[2].w, 1.);
     assert_eq!(s.layer().objects[0].w, 10.);
 }
+
+#[test]
+fn edge_handles_resize_only_one_axis_about_the_rotated_opposite_edge() {
+    let mut original = shape(Shape::Rectangle);
+    original.angle = 37.;
+    for (i, (x, y)) in MIDPOINTS.into_iter().enumerate() {
+        let mut obj = original.clone();
+        let anchor = MIDPOINTS[(i + 2) % 4];
+        let point = world(
+            &original,
+            (
+                if x == 0.5 { 0.1 } else { 2. * x - 0.5 },
+                if y == 0.5 { 0.9 } else { 2. * y - 0.5 },
+            ),
+        );
+        assert!(handles(&original, 1.).contains(&(Handle::Edge(i), world(&original, (x, y)))));
+        adjust(&mut obj, &original, Handle::Edge(i), point, false);
+        assert!(distance(world(&obj, anchor), world(&original, anchor)) < 1e-6);
+        let expected = if i % 2 == 0 { (20., 30.) } else { (30., 20.) };
+        assert!(distance((obj.w, obj.h), expected) < 1e-6);
+    }
+}

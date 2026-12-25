@@ -64,7 +64,7 @@ fn transform(cr: &Context, s: &State, f: Frame) -> Result<(), Error> {
         return Ok(());
     };
     let o = &*frame;
-    if s.selected.len() > 1 {
+    if s.selection.is_none() && s.selected.len() > 1 {
         for &idx in &s.selected {
             let item = &s.layer().objects[idx];
             if item.visible {
@@ -90,7 +90,11 @@ fn transform(cr: &Context, s: &State, f: Frame) -> Result<(), Error> {
     }
     edge(cr, false)?;
     for (h, p) in handles {
-        grip(cr, f.screen(p), matches!(h, Handle::Corner(_)))?
+        grip(
+            cr,
+            f.screen(p),
+            matches!(h, Handle::Corner(_) | Handle::Edge(_)),
+        )?
     }
     Ok(())
 }
@@ -297,7 +301,7 @@ pub(super) fn draw(a: &Rc<App>, cr: &Context) -> Result<(), Error> {
             }
         }
     }
-    if o.tool == Tool::Move {
+    if o.tool == Tool::Move || (o.tool == Tool::Select && s.selection.is_some()) {
         transform(cr, s, f)?
     }
     if let Some(d) = &view.drag {

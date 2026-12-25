@@ -190,10 +190,13 @@ pub fn geometry(obj: &mut Object, start: Point, end: Point, constrain: bool) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     Corner(usize),
+    Edge(usize),
     Rotate,
     Control(usize),
     Radius,
 }
+
+const MIDPOINTS: [Point; 4] = [(0.5, 0.), (1., 0.5), (0.5, 1.), (0., 0.5)];
 
 pub fn handles(obj: &Object, scale: f64) -> Vec<(Handle, Point)> {
     let mut result: Vec<_> = corners(obj)
@@ -201,6 +204,9 @@ pub fn handles(obj: &Object, scale: f64) -> Vec<(Handle, Point)> {
         .enumerate()
         .map(|(i, p)| (Handle::Corner(i), p))
         .collect();
+    for (i, point) in MIDPOINTS.into_iter().enumerate() {
+        result.push((Handle::Edge(i), world(obj, point)));
+    }
     result.push((Handle::Rotate, world(obj, (0.5, -24. / (obj.h * scale)))));
     if let Content::Shape {
         shape,
@@ -225,6 +231,27 @@ pub fn handles(obj: &Object, scale: f64) -> Vec<(Handle, Point)> {
 pub fn adjust(obj: &mut Object, original: &Object, handle: Handle, p: Point, shift: bool) {
     match handle {
         Handle::Corner(i) => resize(obj, original, i, p, shift),
+        Handle::Edge(i) => {
+            let (x, y) = local(original, p);
+            let (mx, my) = MIDPOINTS[i];
+            let (ax, ay) = MIDPOINTS[(i + 2) % 4];
+            let w = if mx == ax {
+                original.w
+            } else {
+                ((x - ax) * (mx - ax) * original.w).max(1.)
+            };
+            let h = if my == ay {
+                original.h
+            } else {
+                ((y - ay) * (my - ay) * original.h).max(1.)
+            };
+            let anchor = world(original, (ax, ay));
+            obj.w = w;
+            obj.h = h;
+            let moved = world(obj, (ax, ay));
+            obj.x += anchor.0 - moved.0;
+            obj.y += anchor.1 - moved.1;
+        }
         Handle::Rotate => {
             let c = center(original);
             let angle = (p.0 - c.0).atan2(c.1 - p.1).to_degrees();
@@ -289,25 +316,12 @@ pub fn marquee(s: &mut State, a: Point, b: Point, extend: bool) {
     s.expand_groups();
 }
 
-/// The frame of a multiple selection is computed from rotated corners. Dragging
-/// its handles edits the children, without introducing an object or flattening.
-pub fn selection_frame(s: &State) -> Option<std::borrow::Cow<'_, Object>> {
-    use std::borrow::Cow;
-    if !s.target_unlocked() || s.selected.is_empty() {
-        return None;
-    }
-    if s.selected.len() == 1 {
-        return s.object().filter(|o| o.visible).map(Cow::Borrowed);
-    }
+pub fn object_bounds<'a>(objects: impl IntoIterator<Item = &'a Object>) -> (f64, f64, f64, f64) {
     let mut left = f64::INFINITY;
     let mut top = f64::INFINITY;
     let mut right = f64::NEG_INFINITY;
     let mut bottom = f64::NEG_INFINITY;
-    for &idx in &s.selected {
-        let o = &s.layer().objects[idx];
-        if !o.visible {
-            continue;
-        }
+    for o in objects {
         for (x, y) in corners(o) {
             left = left.min(x);
             top = top.min(y);
@@ -315,6 +329,36 @@ pub fn selection_frame(s: &State) -> Option<std::borrow::Cow<'_, Object>> {
             bottom = bottom.max(y)
         }
     }
+    (left, top, right, bottom)
+}
+
+/// The frame of a multiple selection is computed from rotated corners. Dragging
+/// its handles edits the children, without introducing an object or flattening.
+pub fn selection_frame(s: &State) -> Option<std::borrow::Cow<'_, Object>> {
+    use std::borrow::Cow;
+    if let Some(mask) = &s.selection {
+        let (x, y, w, h) = mask.bounds()?;
+        return Some(Cow::Owned(Object::new(
+            "Selection",
+            Content::Pixels(Default::default()),
+            x.into(),
+            y.into(),
+            w.into(),
+            h.into(),
+        )));
+    }
+    if !s.target_unlocked() || s.selected.is_empty() {
+        return None;
+    }
+    if s.selected.len() == 1 {
+        return s.object().filter(|o| o.visible).map(Cow::Borrowed);
+    }
+    let (left, top, right, bottom) = object_bounds(
+        s.selected
+            .iter()
+            .map(|&i| &s.layer().objects[i])
+            .filter(|o| o.visible),
+    );
     (left < right && top < bottom).then(|| {
         Cow::Owned(Object::new(
             "Selection",
@@ -342,7 +386,7 @@ pub fn adjust_selection(s: &mut State, original: &State, h: Handle, p: Point, sh
     if original.selected.len() == 1 {
         if let Some(obj) = s.object_mut() {
             adjust(obj, &frame, h, p, shift);
-            if matches!(h, Handle::Corner(_)) {
+            if matches!(h, Handle::Corner(_) | Handle::Edge(_)) {
                 resize_type(obj, &frame)
             }
         }

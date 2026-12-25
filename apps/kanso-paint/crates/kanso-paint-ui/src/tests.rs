@@ -704,3 +704,45 @@ fn long_tabs_reveal_active_document_and_keep_the_dirty_marker() {
     }
     a.window.hide()
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn oversized_paste_choices_and_undo() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(40, 36, false), None);
+    drain();
+    let before = a.state.borrow().clone();
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    for (w, h, fit) in [(80, 20, (40., 10.)), (20, 72, (10., 36.))] {
+        let image =
+            gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, w, h).unwrap();
+        image.fill(0xffaa00ff);
+        clipboard.set_image(&image);
+        for choice in ["Cancel", "Fit to Canvas", "Expand Canvas"] {
+            answer(choice, |_| {});
+            dispatch(&a, keys::v, Mods::CONTROL_MASK);
+            if choice != "Cancel" {
+                {
+                    let state = a.state.borrow();
+                    assert_eq!(state.doc.layers.len(), 1);
+                    assert_eq!(state.layer().objects[0], before.layer().objects[0]);
+                    let obj = state.object().unwrap();
+                    if choice == "Fit to Canvas" {
+                        assert_eq!((obj.w, obj.h), fit);
+                        assert_eq!((state.doc.width, state.doc.height), (40, 36));
+                    } else {
+                        assert_eq!((obj.w, obj.h), (w as f64, h as f64));
+                        assert_eq!(
+                            (state.doc.width, state.doc.height),
+                            (40.max(w as u32), 36.max(h as u32))
+                        );
+                    }
+                }
+                undo(&a, -1);
+            }
+            assert_eq!(*a.state.borrow(), before);
+        }
+    }
+    a.window.hide()
+}

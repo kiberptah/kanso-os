@@ -333,7 +333,8 @@ fn delete(a: &Rc<App>) {
 }
 #[derive(Clone)]
 pub enum ClipboardContent {
-    Editable(Layer),
+    CutLayer(Layer),
+    Objects(Vec<Object>),
     Raster(u32, u32),
 }
 
@@ -366,12 +367,12 @@ fn copy(a: &Rc<App>, merged: bool, cut: bool) {
     };
     let content = if merged || draft.selection.is_some() {
         ClipboardContent::Raster(pixels.origin.0, pixels.origin.1)
+    } else if draft.selected.is_empty() && cut {
+        ClipboardContent::CutLayer(draft.layer().clone())
     } else if draft.selected.is_empty() {
-        ClipboardContent::Editable(draft.layer().clone())
+        ClipboardContent::Objects(draft.layer().objects.clone())
     } else {
-        let mut layer = Layer::new("Pasted");
-        layer.objects = draft.selection_objects();
-        ClipboardContent::Editable(layer)
+        ClipboardContent::Objects(draft.selection_objects())
     };
     let img = pixels.image;
     let (w, h) = (img.width() as i32, img.height() as i32);
@@ -417,8 +418,22 @@ fn paste(a: &Rc<App>, new: bool) {
     } else {
         None
     };
-    let layer = if let Some(ClipboardContent::Editable(layer)) = content {
-        layer
+    if let Some(ClipboardContent::CutLayer(layer)) = content {
+        a.options.borrow_mut().tool = Tool::Move;
+        edit(a, "Paste", |s| {
+            s.push_layer(layer);
+            s.selected = (0..s.layer().objects.len()).collect();
+            s.selection = None;
+        });
+        return;
+    }
+    if !new && !a.state.borrow().editable() {
+        a.status
+            .set_text("Select a visible, unlocked layer to paste.");
+        return;
+    }
+    let mut objects = if let Some(ClipboardContent::Objects(objects)) = content {
+        objects
     } else {
         let Some(p) = clipboard.wait_for_image() else {
             a.status.set_text("No image on the clipboard");
@@ -452,16 +467,65 @@ fn paste(a: &Rc<App>, new: bool) {
                 obj.y = f64::from(y);
             }
         }
-        let mut layer = Layer::new("Pasted");
-        layer.objects.push(obj);
-        layer
+        vec![obj]
     };
+    if objects.is_empty() {
+        return;
+    }
+    let (cw, ch) = {
+        let s = a.state.borrow();
+        (s.doc.width, s.doc.height)
+    };
+    let (left, top, right, bottom) = tools::object_bounds(&objects);
+    let (w, h) = (right - left, bottom - top);
+    let mut expand = None;
+    let mut scale = 1.;
+    if w > cw as f64 || h > ch as f64 {
+        let (ew, eh) = (cw.max(w.ceil() as u32), ch.max(h.ceil() as u32));
+        let allowed = ew <= MAX_DIM && eh <= MAX_DIM && u64::from(ew) * u64::from(eh) <= MAX_PIXELS;
+        let detail = if allowed {
+            format!("Expand to {ew} × {eh} without scaling existing content, or fit the paste proportionally.")
+        } else {
+            "Expansion exceeds the canvas size limit. Fit the paste proportionally?".into()
+        };
+        match question(
+            a,
+            "Paste larger than canvas",
+            &format!(
+                "The paste is {:.0} × {:.0} px. The canvas is {cw} × {ch} px. {detail}",
+                w.ceil(),
+                h.ceil()
+            ),
+            ("Fit to Canvas", Action::Primary),
+            allowed.then_some(("Expand Canvas", Action::Secondary)),
+        ) {
+            1 => scale = (cw as f64 / w).min(ch as f64 / h),
+            2 => expand = Some((ew, eh)),
+            _ => return,
+        }
+    }
+    // Keep in-place copies at their origin whenever they still fit.
+    let (width, height) = expand.unwrap_or((cw, ch));
+    let x = left.clamp(0., (width as f64 - w * scale).max(0.));
+    let y = top.clamp(0., (height as f64 - h * scale).max(0.));
+    for obj in &mut objects {
+        if scale != 1. {
+            obj.scale(scale, scale);
+        }
+        obj.x += x - left * scale;
+        obj.y += y - top * scale;
+    }
     a.options.borrow_mut().tool = Tool::Move;
     edit(a, "Paste", |s| {
-        s.push_layer(layer);
-        s.selected = (0..s.layer().objects.len()).collect();
-        s.selection = None
-    })
+        if let Some((w, h)) = expand {
+            s.resize(w, h, false);
+        }
+        s.insert_objects(objects);
+        s.selection = None;
+    });
+    if expand.is_some() {
+        canvas::fit(a);
+    }
 }
 // Keep the active layout's Latin shortcuts (including AZERTY and QWERTZ).
 // For another script, use the same key in a configured Latin layout. When

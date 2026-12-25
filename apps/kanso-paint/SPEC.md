@@ -31,7 +31,9 @@ Print production, plugin hosting and Paint.NET file compatibility are out of sco
    smoke checks without a display.
 7. Copy and cut an off-center elliptical area. Paste in place, including
    after changing zoom. Verify the mask, undo, paste into a new image and
-   pasting from a different clipboard owner.
+   pasting from a different clipboard owner. Check width-only and height-only
+   overflow, cancellation, proportional fitting and one-step undo of expansion.
+   Drag each edge midpoint and verify the opposite edge stays fixed.
 8. Check non-Latin shortcuts, unchanged typing in an entry, sparse brush
    motion, uniform stroke opacity and interrupted pointer capture. Verify
    the compact document row and the safe default in the close dialog.
@@ -106,9 +108,16 @@ Click to create a label that grows with its text. Drag to create a wrapping
 text box. Projects remember the wrapping choice. Merge down checks whether
 the pair's blend modes can retain the colors over lower layers.
 
-Pasting a region copied inside Paint creates a movable layer at the original
-document coordinates. A new image starts at the region's own origin. Cutting
-or moving a pixel region acts on the targeted bitmap. On a transformed
+Paste selects movable objects on the active visible, unlocked layer. Keep
+the copied position when it fits. Pasting a cut layer restores that layer.
+If either dimension exceeds the canvas, offer proportional Fit to Canvas,
+Expand Canvas without shrinking either dimension (within size limits), or
+Cancel. Expansion and paste undo together. A new image starts at the region's
+own origin. Drag a selection's edge midpoint to resize along one axis, or a
+corner to resize both. Dragging a pixel selection handle lifts the pixels
+and switches to Move.
+
+Cutting or moving a pixel region acts on the targeted bitmap. On a transformed
 bitmap, removing pixels first renders that bitmap at document resolution
 including its off-canvas content. Undo restores its original transform.
 

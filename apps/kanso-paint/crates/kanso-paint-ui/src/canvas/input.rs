@@ -22,7 +22,10 @@ fn handle(s: &State, p: Point, scale: f64) -> Option<Handle> {
     tools::handles(&obj, scale)
         .into_iter()
         .rev()
-        .find_map(|(kind, at)| (tools::distance(at, p) * scale < 8.).then_some(kind))
+        .map(|(kind, at)| (kind, tools::distance(at, p) * scale))
+        .filter(|(_, d)| *d < 8.)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(kind, _)| kind)
 }
 
 pub(super) fn cursor(a: &Rc<App>) {
@@ -36,16 +39,22 @@ pub(super) fn cursor(a: &Rc<App>) {
         "grab"
     } else {
         match tool {
-            Tool::Move => match v
-                .pointer
-                .and_then(|p| handle(&a.state.borrow(), f.image(p), f.scale))
+            Tool::Move | Tool::Select
+                if tool == Tool::Move || a.state.borrow().selection.is_some() =>
             {
-                Some(Handle::Corner(0 | 2)) => "nwse-resize",
-                Some(Handle::Corner(_)) => "nesw-resize",
-                Some(_) => "crosshair",
-                None if v.drag.is_some() => "move",
-                None => "default",
-            },
+                match v
+                    .pointer
+                    .and_then(|p| handle(&a.state.borrow(), f.image(p), f.scale))
+                {
+                    Some(Handle::Corner(0 | 2)) => "nwse-resize",
+                    Some(Handle::Corner(_)) => "nesw-resize",
+                    Some(Handle::Edge(0 | 2)) => "ns-resize",
+                    Some(Handle::Edge(_)) => "ew-resize",
+                    Some(_) => "crosshair",
+                    None if v.drag.is_some() => "move",
+                    None => "default",
+                }
+            }
             Tool::Text => "text",
             Tool::Zoom => "zoom-in",
             _ => "crosshair",
@@ -61,15 +70,13 @@ pub(super) fn cursor(a: &Rc<App>) {
 fn targeting(a: &Rc<App>, s: &mut State, p: Point, mods: Mask, f: Frame) -> Option<Operation> {
     let add = mods.contains(Mask::SHIFT_MASK);
     let copy = mods.contains(Mask::CONTROL_MASK);
-    let mut handle = handle(s, p, f.scale);
-    if s.selection
-        .as_ref()
-        .is_some_and(|m| p.0 >= 0. && p.1 >= 0. && m.contains(p.0 as u32, p.1 as u32))
-    {
+    let handle = handle(s, p, f.scale);
+    if s.selection.as_ref().is_some_and(|m| {
+        handle.is_some() || (p.0 >= 0. && p.1 >= 0. && m.contains(p.0 as u32, p.1 as u32))
+    }) {
         if !lift_region(a, s, copy) {
             return None;
         }
-        handle = None;
     } else if handle.is_none() {
         let Some((li, i)) = tools::hit(s, p, 4. / f.scale) else {
             return Some(Operation::Marquee);
@@ -159,6 +166,13 @@ pub(super) fn press(a: &Rc<App>, e: &gdk::EventButton) {
         return;
     }
     let mut changed = false;
+    if opts.tool == Tool::Select
+        && s.selection.is_some()
+        && operation(&opts, mods) == Combine::Replace
+        && handle(&s, p, f.scale).is_some()
+    {
+        opts.tool = Tool::Move;
+    }
     let (op, label) = match opts.tool {
         Tool::Pan => unreachable!(),
         Tool::Zoom => {
@@ -491,6 +505,9 @@ pub(super) fn release(a: &Rc<App>, e: &gdk::EventButton) {
         _ => {}
     }
     if d.changed {
+        if d.opts.tool == Tool::Move && a.options.borrow().tool == Tool::Select {
+            a.options.borrow_mut().tool = Tool::Move;
+        }
         a.state.replace(d.s);
         commit(a, d.label);
         if d.opts.tool == Tool::Crop {

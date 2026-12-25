@@ -94,6 +94,23 @@ impl History {
         self.cursor = self.entries.len() - 1;
     }
 }
+impl Object {
+    pub fn scale(&mut self, x: f64, y: f64) {
+        self.x *= x;
+        self.y *= y;
+        self.w *= x;
+        self.h *= y;
+        match &mut self.kind {
+            Content::Text { size, .. } => *size = (*size * y).clamp(0.01, 16384.),
+            Content::Shape { width, radius, .. } => {
+                *width *= x.min(y);
+                *radius *= x.min(y)
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Layer {
     fn free_groups(&self) -> impl Iterator<Item = u32> {
         let occupied: HashSet<_> = self.objects.iter().filter_map(|o| o.group).collect();
@@ -231,6 +248,13 @@ impl State {
             self.layer_mut().objects.remove(i);
         }
     }
+    pub fn insert_objects(&mut self, mut objects: Vec<Object>) {
+        self.layer().remap_groups(&mut objects);
+        let start = self.layer().objects.len();
+        self.selected = (start..start + objects.len()).collect();
+        self.layer_mut().objects.extend(objects);
+    }
+
     pub fn duplicate(&mut self) {
         if self.selected.is_empty() {
             let mut layer = self.layer().clone();
@@ -238,15 +262,12 @@ impl State {
             self.push_layer(layer);
         } else if self.target_unlocked() {
             let mut copies = self.selection_objects();
-            self.layer().remap_groups(&mut copies);
-            let start = self.layer().objects.len();
             for obj in &mut copies {
                 obj.x += 10.;
                 obj.y += 10.;
                 obj.name.push_str(" copy")
             }
-            self.selected = (start..start + copies.len()).collect();
-            self.layer_mut().objects.extend(copies);
+            self.insert_objects(copies);
         }
     }
     pub fn selection_objects(&self) -> Vec<Object> {
@@ -342,18 +363,7 @@ impl State {
             let x = width as f64 / self.doc.width as f64;
             let y = height as f64 / self.doc.height as f64;
             for obj in self.doc.layers.iter_mut().flat_map(|l| &mut l.objects) {
-                obj.x *= x;
-                obj.y *= y;
-                obj.w *= x;
-                obj.h *= y;
-                match &mut obj.kind {
-                    Content::Text { size, .. } => *size = (*size * y).clamp(0.01, 16384.),
-                    Content::Shape { width, radius, .. } => {
-                        *width *= x.min(y);
-                        *radius *= x.min(y)
-                    }
-                    _ => {}
-                }
+                obj.scale(x, y);
             }
         }
         self.doc.width = width;

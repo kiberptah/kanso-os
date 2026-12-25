@@ -149,3 +149,24 @@ fn pointer_transactions() {
     assert_eq!(a.state.borrow().doc, before);
     a.window.hide()
 }
+
+#[test]
+#[ignore = "requires an isolated GTK display"]
+fn resize_area_from_edge() {
+    ku::foundation::assert_isolated_session();
+    gtk::init().unwrap();
+    let (a, _style) = workspace(blank(100, 100, false), None);
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    edit(&a, "Select", |s| {
+        s.selection = Some(Selection::area(100, 100, (10., 10.), (49., 49.), false))
+    });
+    gesture(&a, Tool::Select, (50., 30.), (70., 36.));
+    let obj = a.state.borrow().object().unwrap().clone();
+    assert!(tools::distance((obj.w, obj.h), (60., 40.)) < 1e-6);
+    assert_eq!(a.state.borrow().doc.layers.len(), 1);
+    undo(&a, -1);
+    assert!(a.state.borrow().selection.is_some());
+    a.window.hide()
+}

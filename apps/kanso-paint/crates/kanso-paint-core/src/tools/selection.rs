@@ -12,13 +12,21 @@ pub enum Combine {
 }
 
 use image::RgbaImage;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+type Bounds = (u32, u32, u32, u32);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Selection {
     width: u32,
     height: u32,
     mask: Arc<Vec<u8>>,
+    bounds: OnceLock<Option<Bounds>>,
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.mask == other.mask
+    }
 }
 
 impl Selection {
@@ -26,6 +34,7 @@ impl Selection {
         Self {
             width,
             height,
+            bounds: OnceLock::new(),
             mask: Arc::new(vec![1; width as usize * height as usize]),
         }
     }
@@ -34,6 +43,7 @@ impl Selection {
         Self {
             width,
             height,
+            bounds: OnceLock::new(),
             mask: Arc::new(vec![0; width as usize * height as usize]),
         }
     }
@@ -46,11 +56,16 @@ impl Selection {
         Self {
             width: self.width,
             height: self.height,
+            bounds: OnceLock::new(),
             mask: Arc::new(self.mask.iter().map(|p| 1 - p).collect()),
         }
     }
 
-    pub fn bounds(&self) -> Option<(u32, u32, u32, u32)> {
+    pub fn bounds(&self) -> Option<Bounds> {
+        // Pointer hit testing must not rescan the mask on every motion.
+        *self.bounds.get_or_init(|| self.compute_bounds())
+    }
+    fn compute_bounds(&self) -> Option<Bounds> {
         let (mut left, mut top, mut right, mut bottom) = (self.width, self.height, 0, 0);
         for (y, row) in self.mask.chunks(self.width.max(1) as usize).enumerate() {
             if let Some(x) = row.iter().position(|&v| v != 0) {
@@ -68,6 +83,7 @@ impl Selection {
         if let Some(old) = old.filter(|s| {
             s.width == self.width && s.height == self.height && mode != Combine::Replace
         }) {
+            self.bounds.take();
             for (new, &prev) in Arc::make_mut(&mut self.mask)
                 .iter_mut()
                 .zip(old.mask.iter())
