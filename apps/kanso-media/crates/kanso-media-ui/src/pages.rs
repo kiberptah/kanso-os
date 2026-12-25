@@ -327,31 +327,37 @@ impl Media {
         let switches = gtk::Grid::new();
         switches.set_margin_start(6);
         switches.set_margin_end(6);
-        switches.set_column_spacing(20);
+        switches.set_halign(gtk::Align::Start);
+        switches.set_column_spacing(16);
         switches.set_row_spacing(6);
-        switches.attach(&ui::label("Record", "kanso-caption"), 0, 0, 1, 1);
-        switches.attach(&ui::label("Audio", "kanso-caption"), 0, 1, 1, 1);
+        switches.attach(&ui::label("Video:", "kanso-caption"), 0, 0, 1, 1);
+        switches.attach(&ui::label("Audio:", "kanso-caption"), 0, 1, 1, 1);
         let scope = ui::segmented(
             &["Entire screen", "Current window"],
             usize::from(!options.desktop),
         )
         .compact();
         let desktop = scope.widget();
-        desktop.set_hexpand(true);
         switches.attach(desktop, 1, 0, 1, 1);
         scope.buttons()[1].set_tooltip_text(Some("Keep only this window, including earlier footage. Gaps freeze or start black. Unmatched app audio is muted."));
 
         let audio = gtk::Box::new(Orientation::Horizontal, 12);
-        audio.set_homogeneous(true);
+        audio.set_halign(gtk::Align::Start);
         switches.attach(&audio, 1, 1, 1, 1);
         let preference = |name: &str, description: &str, active: bool| {
             let row = gtk::Box::new(Orientation::Horizontal, 6);
-            row.pack_start(&ui::label(name, "kanso-caption"), true, true, 0);
+            row.add(&ui::label(name, "kanso-caption"));
             let toggle = ui::settings::toggle(active);
             if let Some(a) = toggle.accessible() {
                 a.set_name(description);
             }
             row.add(&toggle);
+            if !audio.children().is_empty() {
+                let divider = gtk::Separator::new(Orientation::Vertical);
+                divider.set_margin_top(4);
+                divider.set_margin_bottom(4);
+                audio.add(&divider);
+            }
             audio.add(&row);
             toggle
         };
