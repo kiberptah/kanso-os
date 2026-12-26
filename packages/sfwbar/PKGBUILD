@@ -259,12 +259,17 @@
 #     cancelling on drag-leave/unmap/hide/destroy and clearing any prior
 #     pending widget timer so brushing past neighboring taskbar icons while
 #     dragging files never accidentally switches focus.
+#   - preview-seam-fillet.patch: add concave internal curves (fillets) where
+#     docked taskbar window previews extrude from the taskbar across all four
+#     edges, following the live window rounded corner radius setting with
+#     continuous 1px shell outlines across the bar-preview seam, click-through
+#     Wayland input regions, and smooth extrusion animation.
 # Note: Rework/drop window-previews.patch (and taskbar-dnd.patch) if upstream sfwbar
 # implements native live hover previews / Wayland live drag-reordering.
 
 pkgname=sfwbar
 pkgver=1.0_beta17
-pkgrel=1.160
+pkgrel=1.161
 pkgdesc='S* Floating Window taskBar with Kanso OS live drag-reorder, hover window previews, and pinned apps'
 arch=('x86_64')
 url='https://github.com/LBCrion/sfwbar'
@@ -370,6 +375,7 @@ source=(
   'recording-indicator.patch'
   'taskbar-drag-focus-delay.patch'
   'preview-close-resize.patch'
+  'preview-seam-fillet.patch'
 )
 sha256sums=(
   'a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e'
@@ -444,6 +450,7 @@ sha256sums=(
   'feb919f49ee3e67a6814390f33a9dfcfe7bb98ae58c3dd2b97dd5833f0b22d39'
   '143763cc6b2fe1773fbc274658e4d2d4f57a8ab316dc1766ec459defe0a77124'
   'fe8ca89b33191c3595c9d0c6a6d3732e6df504f3842550406c1a701b9873b7d6'
+  '4ae0bd69a68ae5f480bed6ca9341a7cbb48c8fb6ecdd705ba9f745cfaa8169e2'
 )
 
 prepare() {
@@ -520,6 +527,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/recording-indicator.patch"
   patch -Np1 -i "${srcdir}/taskbar-drag-focus-delay.patch"
   patch -Np1 -i "${srcdir}/preview-close-resize.patch"
+  patch -Np1 -i "${srcdir}/preview-seam-fillet.patch"
 }
 
 build() {
@@ -553,6 +561,8 @@ check() {
   ./winpreview-click-guard-test
   cc -Wall -Wextra -Werror drag-hover-delay-test.c -o drag-hover-delay-test $(pkg-config --cflags --libs glib-2.0)
   ./drag-hover-delay-test
+  cc -Wall -Wextra -Werror winpreview-fillet-test.c -o winpreview-fillet-test $(pkg-config --cflags --libs glib-2.0) -lm
+  ./winpreview-fillet-test
 }
 
 package() {

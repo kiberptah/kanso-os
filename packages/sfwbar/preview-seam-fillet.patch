@@ -1,0 +1,1763 @@
+diff --git a/src/gui/bar.c b/src/gui/bar.c
+index 9e942d9..38c924e 100644
+--- a/src/gui/bar.c
++++ b/src/gui/bar.c
+@@ -794,8 +794,8 @@ static void bar_ensure_outline_css ( GtkWidget *self )
+     gtk_style_context_remove_class(ctx, "kanso-outline-managed");
+ }
+ 
+-void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+-    gint start, gint end )
++void bar_set_outline_gap_fillets ( GtkWidget *self, GtkWidget *owner,
++    gint start, gint end, gint fillet_start, gint fillet_end )
+ {
+   BarPrivate *priv;
+ 
+@@ -808,10 +808,17 @@ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+     gint tmp = start;
+     start = end;
+     end = tmp;
++    tmp = fillet_start;
++    fillet_start = fillet_end;
++    fillet_end = tmp;
+   }
++  fillet_start = MAX(0, fillet_start);
++  fillet_end = MAX(0, fillet_end);
+ 
+   if(priv->outline_gap_active && priv->outline_gap_owner == owner &&
+-      priv->outline_gap_start == start && priv->outline_gap_end == end)
++      priv->outline_gap_start == start && priv->outline_gap_end == end &&
++      priv->outline_gap_fillet_start == fillet_start &&
++      priv->outline_gap_fillet_end == fillet_end)
+     return;
+ 
+   bar_flyout_other_surface(self, owner);
+@@ -826,9 +833,17 @@ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+   priv->outline_gap_owner = owner;
+   priv->outline_gap_start = start;
+   priv->outline_gap_end = end;
++  priv->outline_gap_fillet_start = fillet_start;
++  priv->outline_gap_fillet_end = fillet_end;
+   gtk_widget_queue_draw(self);
+ }
+ 
++void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
++    gint start, gint end )
++{
++  bar_set_outline_gap_fillets(self, owner, start, end, 0, 0);
++}
++
+ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner )
+ {
+   BarPrivate *priv;
+@@ -847,6 +862,8 @@ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner )
+   priv->outline_gap_owner = NULL;
+   priv->outline_gap_start = 0;
+   priv->outline_gap_end = 0;
++  priv->outline_gap_fillet_start = 0;
++  priv->outline_gap_fillet_end = 0;
+   gtk_widget_queue_draw(self);
+ }
+ 
+@@ -1304,6 +1321,96 @@ static void bar_rounded_rect_path ( cairo_t *cr, gdouble x, gdouble y,
+   cairo_close_path(cr);
+ }
+ 
++static void bar_stroke_fillet_continuations ( cairo_t *cr, gint dir,
++    gint alloc_w, gint alloc_h, gdouble lw, gdouble tip0, gdouble tip1,
++    gdouble fl, gdouble fr )
++{
++  gdouble half = lw * 0.5;
++
++  if(lw <= 0.0 || (fl <= 0.0 && fr <= 0.0))
++    return;
++
++  cairo_save(cr);
++  switch(dir)
++  {
++    case GTK_POS_TOP:
++      cairo_rectangle(cr, 0.0, (gdouble)alloc_h - lw, (gdouble)alloc_w, lw);
++      cairo_clip(cr);
++      cairo_set_line_width(cr, lw);
++      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
++      if(fl > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc(cr, tip0, (gdouble)alloc_h + fl, fl + half, -G_PI_2, 0.0);
++        cairo_stroke(cr);
++      }
++      if(fr > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc(cr, tip1, (gdouble)alloc_h + fr, fr + half, G_PI, 1.5 * G_PI);
++        cairo_stroke(cr);
++      }
++      break;
++    case GTK_POS_LEFT:
++      cairo_rectangle(cr, (gdouble)alloc_w - lw, 0.0, lw, (gdouble)alloc_h);
++      cairo_clip(cr);
++      cairo_set_line_width(cr, lw);
++      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
++      if(fl > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc_negative(cr, (gdouble)alloc_w + fl, tip0, fl + half,
++            G_PI, G_PI_2);
++        cairo_stroke(cr);
++      }
++      if(fr > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc_negative(cr, (gdouble)alloc_w + fr, tip1, fr + half,
++            -G_PI_2, -G_PI);
++        cairo_stroke(cr);
++      }
++      break;
++    case GTK_POS_RIGHT:
++      cairo_rectangle(cr, 0.0, 0.0, lw, (gdouble)alloc_h);
++      cairo_clip(cr);
++      cairo_set_line_width(cr, lw);
++      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
++      if(fl > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc(cr, -fl, tip0, fl + half, 0.0, G_PI_2);
++        cairo_stroke(cr);
++      }
++      if(fr > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc(cr, -fr, tip1, fr + half, -G_PI_2, 0.0);
++        cairo_stroke(cr);
++      }
++      break;
++    default: /* GTK_POS_BOTTOM */
++      cairo_rectangle(cr, 0.0, 0.0, (gdouble)alloc_w, lw);
++      cairo_clip(cr);
++      cairo_set_line_width(cr, lw);
++      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
++      if(fl > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc_negative(cr, tip0, -fl, fl + half, G_PI_2, 0.0);
++        cairo_stroke(cr);
++      }
++      if(fr > 0.0)
++      {
++        cairo_new_path(cr);
++        cairo_arc_negative(cr, tip1, -fr, fr + half, G_PI, G_PI_2);
++        cairo_stroke(cr);
++      }
++      break;
++  }
++  cairo_restore(cr);
++}
++
+ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+ {
+   BarPrivate *priv;
+@@ -1314,7 +1421,7 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+   gint radius = 0;
+   gint alloc_w, alloc_h, dir;
+   gboolean ret, has_gap = FALSE;
+-  gint g0 = 0, g1 = 0;
++  gint g0 = 0, g1 = 0, fl = 0, fr = 0;
+ 
+   ret = GTK_WIDGET_CLASS(bar_parent_class)->draw(self, cr);
+ 
+@@ -1350,6 +1457,8 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+         alloc_w : alloc_h;
+     g0 = CLAMP(priv->outline_gap_start, 0, axis_len);
+     g1 = CLAMP(priv->outline_gap_end, 0, axis_len);
++    fl = MAX(0, priv->outline_gap_fillet_start);
++    fr = MAX(0, priv->outline_gap_fillet_end);
+     has_gap = (g1 - g0 > 2);
+   }
+ 
+@@ -1367,33 +1476,36 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+ 
+     if(rw > 0.0 && rh > 0.0)
+     {
++      cairo_save(cr);
+       if(has_gap)
+       {
+         gdouble gx = 0.0, gy = 0.0, gw = 0.0, gh = 0.0;
++        gdouble cut0 = (fl > 0) ? (gdouble)g0 : (gdouble)(g0 + 1);
++        gdouble cut1 = (fr > 0) ? (gdouble)g1 : (gdouble)(g1 - 1);
+         switch(dir)
+         {
+           case GTK_POS_TOP:
+-            gx = (gdouble)(g0 + 1);
++            gx = cut0;
+             gy = (gdouble)(alloc_h - border.bottom);
+-            gw = (gdouble)((g1 - 1) - (g0 + 1));
++            gw = cut1 - cut0;
+             gh = (gdouble)border.bottom;
+             break;
+           case GTK_POS_LEFT:
+             gx = (gdouble)(alloc_w - border.right);
+-            gy = (gdouble)(g0 + 1);
++            gy = cut0;
+             gw = (gdouble)border.right;
+-            gh = (gdouble)((g1 - 1) - (g0 + 1));
++            gh = cut1 - cut0;
+             break;
+           case GTK_POS_RIGHT:
+             gx = 0.0;
+-            gy = (gdouble)(g0 + 1);
++            gy = cut0;
+             gw = (gdouble)border.left;
+-            gh = (gdouble)((g1 - 1) - (g0 + 1));
++            gh = cut1 - cut0;
+             break;
+           default: /* GTK_POS_BOTTOM */
+-            gx = (gdouble)(g0 + 1);
++            gx = cut0;
+             gy = 0.0;
+-            gw = (gdouble)((g1 - 1) - (g0 + 1));
++            gw = cut1 - cut0;
+             gh = (gdouble)border.top;
+             break;
+         }
+@@ -1409,6 +1521,11 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+       bar_rounded_rect_path(cr, half, half, rw, rh, (gdouble)radius - half);
+       cairo_set_line_width(cr, lw);
+       cairo_stroke(cr);
++      cairo_restore(cr);
++
++      if(has_gap && (fl > 0 || fr > 0))
++        bar_stroke_fillet_continuations(cr, dir, alloc_w, alloc_h, lw,
++            (gdouble)g0, (gdouble)g1, (gdouble)fl, (gdouble)fr);
+     }
+   }
+   else
+@@ -1422,11 +1539,12 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+     {
+       if(has_gap && dir == GTK_POS_BOTTOM)
+       {
+-        if(g0 > 0)
+-          cairo_rectangle(cr, 0, 0, MIN(alloc_w, g0 + 1), top_h);
+-        if(g1 < alloc_w)
+-          cairo_rectangle(cr, MAX(0, g1 - 1), 0,
+-              alloc_w - MAX(0, g1 - 1), top_h);
++        gint cut0 = (fl > 0) ? g0 : MIN(alloc_w, g0 + 1);
++        gint cut1 = (fr > 0) ? g1 : MAX(0, g1 - 1);
++        if(g0 > 0 && cut0 > 0)
++          cairo_rectangle(cr, 0, 0, cut0, top_h);
++        if(g1 < alloc_w && cut1 < alloc_w)
++          cairo_rectangle(cr, cut1, 0, alloc_w - cut1, top_h);
+       }
+       else
+         cairo_rectangle(cr, 0, 0, alloc_w, top_h);
+@@ -1436,11 +1554,12 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+       gint by = MAX(0, alloc_h - bot_h);
+       if(has_gap && dir == GTK_POS_TOP)
+       {
+-        if(g0 > 0)
+-          cairo_rectangle(cr, 0, by, MIN(alloc_w, g0 + 1), bot_h);
+-        if(g1 < alloc_w)
+-          cairo_rectangle(cr, MAX(0, g1 - 1), by,
+-              alloc_w - MAX(0, g1 - 1), bot_h);
++        gint cut0 = (fl > 0) ? g0 : MIN(alloc_w, g0 + 1);
++        gint cut1 = (fr > 0) ? g1 : MAX(0, g1 - 1);
++        if(g0 > 0 && cut0 > 0)
++          cairo_rectangle(cr, 0, by, cut0, bot_h);
++        if(g1 < alloc_w && cut1 < alloc_w)
++          cairo_rectangle(cr, cut1, by, alloc_w - cut1, bot_h);
+       }
+       else
+         cairo_rectangle(cr, 0, by, alloc_w, bot_h);
+@@ -1451,13 +1570,12 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+       gint y1 = MAX(y0, alloc_h - bot_h);
+       if(has_gap && dir == GTK_POS_RIGHT)
+       {
+-        if(g0 > y0)
+-          cairo_rectangle(cr, 0, y0, left_w, MIN(y1, g0 + 1) - y0);
+-        if(g1 < y1)
+-        {
+-          gint s = MAX(y0, g1 - 1);
+-          cairo_rectangle(cr, 0, s, left_w, y1 - s);
+-        }
++        gint cut0 = (fl > 0) ? g0 : MIN(y1, g0 + 1);
++        gint cut1 = (fr > 0) ? g1 : MAX(y0, g1 - 1);
++        if(g0 > y0 && cut0 > y0)
++          cairo_rectangle(cr, 0, y0, left_w, cut0 - y0);
++        if(g1 < y1 && cut1 < y1)
++          cairo_rectangle(cr, 0, cut1, left_w, y1 - cut1);
+       }
+       else if(y1 > y0)
+         cairo_rectangle(cr, 0, y0, left_w, y1 - y0);
+@@ -1469,18 +1587,33 @@ static gboolean bar_draw ( GtkWidget *self, cairo_t *cr )
+       gint y1 = MAX(y0, alloc_h - bot_h);
+       if(has_gap && dir == GTK_POS_LEFT)
+       {
+-        if(g0 > y0)
+-          cairo_rectangle(cr, bx, y0, right_w, MIN(y1, g0 + 1) - y0);
+-        if(g1 < y1)
+-        {
+-          gint s = MAX(y0, g1 - 1);
+-          cairo_rectangle(cr, bx, s, right_w, y1 - s);
+-        }
++        gint cut0 = (fl > 0) ? g0 : MIN(y1, g0 + 1);
++        gint cut1 = (fr > 0) ? g1 : MAX(y0, g1 - 1);
++        if(g0 > y0 && cut0 > y0)
++          cairo_rectangle(cr, bx, y0, right_w, cut0 - y0);
++        if(g1 < y1 && cut1 < y1)
++          cairo_rectangle(cr, bx, cut1, right_w, y1 - cut1);
+       }
+       else if(y1 > y0)
+         cairo_rectangle(cr, bx, y0, right_w, y1 - y0);
+     }
+     cairo_fill(cr);
++
++    if(has_gap && (fl > 0 || fr > 0))
++    {
++      gdouble seam_lw = 0.0;
++      if(dir == GTK_POS_BOTTOM)
++        seam_lw = (gdouble)top_h;
++      else if(dir == GTK_POS_TOP)
++        seam_lw = (gdouble)bot_h;
++      else if(dir == GTK_POS_LEFT)
++        seam_lw = (gdouble)right_w;
++      else if(dir == GTK_POS_RIGHT)
++        seam_lw = (gdouble)left_w;
++      if(seam_lw > 0.0)
++        bar_stroke_fillet_continuations(cr, dir, alloc_w, alloc_h, seam_lw,
++            (gdouble)g0, (gdouble)g1, (gdouble)fl, (gdouble)fr);
++    }
+   }
+ 
+   cairo_restore(cr);
+diff --git a/src/gui/bar.h b/src/gui/bar.h
+index 91d46e8..2e633ca 100644
+--- a/src/gui/bar.h
++++ b/src/gui/bar.h
+@@ -98,6 +98,8 @@ struct _BarPrivate {
+   gboolean outline_gap_active;
+   gint outline_gap_start;
+   gint outline_gap_end;
++  gint outline_gap_fillet_start;
++  gint outline_gap_fillet_end;
+   GtkWidget *outline_gap_owner;
+   gint overflow_mode;
+   gpointer overflow;
+@@ -173,6 +175,8 @@ guint64 bar_get_geometry_gen ( GtkWidget *self );
+ void bar_adopt_tray_widgets ( GtkWidget *self );
+ void bar_set_outline_gap ( GtkWidget *self, GtkWidget *owner,
+     gint start, gint end );
++void bar_set_outline_gap_fillets ( GtkWidget *self, GtkWidget *owner,
++    gint start, gint end, gint fillet_start, gint fillet_end );
+ void bar_clear_outline_gap ( GtkWidget *self, GtkWidget *owner );
+ gboolean bar_has_foreign_outline_gap ( GtkWidget *self, GtkWidget *owner );
+ void bar_dock_menu_bind ( GtkWidget *self, GtkWidget *menu );
+diff --git a/src/gui/css.c b/src/gui/css.c
+index 6a6c7ce..d86f8e0 100644
+--- a/src/gui/css.c
++++ b/src/gui/css.c
+@@ -6,6 +6,7 @@
+ #include "scanner.h"
+ #include "window.h"
+ #include "gui/css.h"
++#include "gui/winpreview.h"
+ #include "gui/bartooltip.h"
+ #include "gui/basewidget.h"
+ #include "gui/label.h"
+@@ -258,6 +259,7 @@ static void css_reload_extruded_stylesheet ( void )
+       GTK_STYLE_PROVIDER(kanso_extruded_provider),
+       GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+   css_queue_redraw_all_toplevels(screen);
++  winpreview_on_geometry_changed();
+ }
+ 
+ static gboolean css_extruded_reload_timeout_cb ( gpointer data )
+diff --git a/src/gui/extrude.c b/src/gui/extrude.c
+index 1a8e4a5..8fb27fe 100644
+--- a/src/gui/extrude.c
++++ b/src/gui/extrude.c
+@@ -621,3 +621,11 @@ gboolean kanso_extrude_anim_is_closing ( GtkWidget *win )
+   KansoExtrudeAnim *anim = extrude_anim_get(win, FALSE);
+   return anim != NULL && anim->phase == EXTRUDE_PHASE_CLOSING;
+ }
++
++gdouble kanso_extrude_anim_get_progress ( GtkWidget *win )
++{
++  KansoExtrudeAnim *anim = extrude_anim_get(win, FALSE);
++  if(!anim)
++    return 1.0;
++  return CLAMP(anim->progress, 0.0, 1.0);
++}
+diff --git a/src/gui/extrude.h b/src/gui/extrude.h
+index b473d10..6bf86d4 100644
+--- a/src/gui/extrude.h
++++ b/src/gui/extrude.h
+@@ -38,5 +38,6 @@ void kanso_extrude_anim_close ( GtkWidget *win, KansoExtrudeSeam seam,
+ void kanso_extrude_anim_cancel ( GtkWidget *win );
+ gboolean kanso_extrude_anim_is_active ( GtkWidget *win );
+ gboolean kanso_extrude_anim_is_closing ( GtkWidget *win );
++gdouble kanso_extrude_anim_get_progress ( GtkWidget *win );
+ 
+ #endif
+diff --git a/src/gui/winpreview-fillet.h b/src/gui/winpreview-fillet.h
+new file mode 100644
+index 0000000..e7308b1
+--- /dev/null
++++ b/src/gui/winpreview-fillet.h
+@@ -0,0 +1,62 @@
++#ifndef __WINPREVIEW_FILLET_H__
++#define __WINPREVIEW_FILLET_H__
++
++#include <math.h>
++#include <glib.h>
++
++typedef struct {
++  gint lead;
++  gint trail;
++} WinpreviewFillets;
++
++static inline WinpreviewFillets winpreview_fillet_compute ( gboolean docked,
++    gint window_radius, gint outer_radius, gint body_pos, gint body_len,
++    gint body_cross, gint flat_start, gint flat_end )
++{
++  WinpreviewFillets out = { 0, 0 };
++  gint max_r, avail_lead, avail_trail;
++
++  if(!docked || window_radius <= 0 || body_len <= 0 || body_cross <= 0)
++    return out;
++
++  max_r = MIN(window_radius, MAX(0, body_cross - MAX(0, outer_radius)));
++  if(max_r <= 0)
++    return out;
++
++  avail_lead = MAX(0, body_pos - flat_start);
++  avail_trail = MAX(0, flat_end - (body_pos + body_len));
++  out.lead = CLAMP(avail_lead, 0, max_r);
++  out.trail = CLAMP(avail_trail, 0, max_r);
++  return out;
++}
++
++static inline gint winpreview_fillet_effective ( gint allocated_fillet,
++    gint avail_axis_space, gint vis_cross, gint outer_corner_radius )
++{
++  gint avail_cross;
++
++  if(allocated_fillet <= 0 || avail_axis_space <= 0)
++    return 0;
++
++  avail_cross = MAX(0, vis_cross - MAX(0, outer_corner_radius));
++  if(avail_cross <= 0)
++    return 0;
++
++  return MIN(allocated_fillet, MIN(avail_axis_space, avail_cross));
++}
++
++static inline gint winpreview_fillet_scanline_span ( gint radius,
++    gint dist_from_seam )
++{
++  gdouble r, dy, dx;
++
++  if(radius <= 0 || dist_from_seam < 0 || dist_from_seam >= radius)
++    return 0;
++
++  r = (gdouble)radius;
++  dy = r - ((gdouble)dist_from_seam + 0.5);
++  dx = sqrt(MAX(0.0, r * r - dy * dy));
++  return CLAMP(radius - (gint)floor(dx), 0, radius);
++}
++
++#endif
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+index 1de54b9..108439f 100644
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -24,6 +24,7 @@
+ #include "gui/winpreview.h"
+ #include "gui/winpreview-click.h"
+ #include "gui/winpreview-click-guard.h"
++#include "gui/winpreview-fillet.h"
+ #include "gui/winpreview-gl.h"
+ #include "gui/winpreview-hover.h"
+ #include "ipc/ext-capture.h"
+@@ -111,6 +112,12 @@ static gint preview_base_margin;
+ static gint preview_scroll_shift;
+ static gint preview_bar_axis_origin;
+ static gint preview_est_span;
++static gint preview_fillet_lead;
++static gint preview_fillet_trail;
++static gint preview_flat_start;
++static gint preview_flat_end;
++static gboolean preview_painting_fillet_children;
++static gdouble preview_fillet_child_alpha = 1.0;
+ static gboolean scroll_anchor_valid;
+ static gint scroll_anchor_card_pos;
+ static gboolean scroll_pointer_locked;
+@@ -172,6 +179,8 @@ static void winpreview_hide_internal ( gboolean keep_other_hover );
+ static void winpreview_schedule_hide ( guint delay_ms );
+ static void winpreview_position_layer ( GtkWidget *anchor );
+ static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h );
++static void winpreview_update_input_region ( gint alloc_w, gint alloc_h );
++static void winpreview_clear_fillet_margins ( void );
+ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
+     gpointer data );
+ static void winpreview_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
+@@ -929,6 +938,262 @@ static void winpreview_extrude_close_done_cb ( GtkWidget *win, gboolean opened,
+     winpreview_hide_internal(TRUE);
+ }
+ 
++static gboolean winpreview_has_fillets ( void )
++{
++  return (use_layer_shell && current_bar != NULL && IS_BAR(current_bar) &&
++      (preview_fillet_lead > 0 || preview_fillet_trail > 0));
++}
++
++static void winpreview_get_corner_radii ( GtkStyleContext *ctx,
++    KansoExtrudeSeam seam, gdouble *r_tl, gdouble *r_tr,
++    gdouble *r_br, gdouble *r_bl )
++{
++  gdouble outer_r = (gdouble)css_kanso_shell_radius();
++
++  if(seam == KANSO_EXTRUDE_SEAM_TOP)
++  {
++    *r_tl = 0.0;
++    *r_tr = 0.0;
++    *r_br = outer_r;
++    *r_bl = outer_r;
++  }
++  else if(seam == KANSO_EXTRUDE_SEAM_LEFT)
++  {
++    *r_tl = 0.0;
++    *r_tr = outer_r;
++    *r_br = outer_r;
++    *r_bl = 0.0;
++  }
++  else if(seam == KANSO_EXTRUDE_SEAM_RIGHT)
++  {
++    *r_tl = outer_r;
++    *r_tr = 0.0;
++    *r_br = 0.0;
++    *r_bl = outer_r;
++  }
++  else
++  {
++    *r_tl = outer_r;
++    *r_tr = outer_r;
++    *r_br = 0.0;
++    *r_bl = 0.0;
++  }
++
++  if(ctx)
++  {
++    if(gtk_style_context_has_class(ctx, "flush-left"))
++    {
++      *r_tl = 0.0;
++      *r_bl = 0.0;
++    }
++    if(gtk_style_context_has_class(ctx, "flush-right"))
++    {
++      *r_tr = 0.0;
++      *r_br = 0.0;
++    }
++    if(gtk_style_context_has_class(ctx, "flush-top"))
++    {
++      *r_tl = 0.0;
++      *r_tr = 0.0;
++    }
++    if(gtk_style_context_has_class(ctx, "flush-bottom"))
++    {
++      *r_bl = 0.0;
++      *r_br = 0.0;
++    }
++  }
++}
++
++static void winpreview_compute_live_fillets ( gint alloc_w, gint alloc_h,
++    gdouble progress, gint *out_vis, gint *out_fl, gint *out_fr )
++{
++  KansoExtrudeSeam seam = kanso_extrude_seam_from_pos(preview_dir);
++  GtkStyleContext *ctx = preview_box ?
++      gtk_widget_get_style_context(preview_box) : NULL;
++  gboolean vertical = (preview_dir == GTK_POS_LEFT ||
++      preview_dir == GTK_POS_RIGHT);
++  gint full_cross = vertical ? alloc_w : alloc_h;
++  gint full_axis = vertical ? alloc_h : alloc_w;
++  gint vis, win_axis, body_start, body_span, body_end;
++  gint avail_lead, avail_trail;
++  gdouble r_tl, r_tr, r_br, r_bl, lead_outer_r, trail_outer_r;
++
++  if(full_cross <= 0)
++    full_cross = 1;
++  if(full_axis <= 2)
++    full_axis = preview_est_span;
++
++  vis = (progress >= 0.999) ? full_cross :
++      MAX(1, (gint)floor((gdouble)full_cross * progress + 0.5));
++
++  winpreview_get_corner_radii(ctx, seam, &r_tl, &r_tr, &r_br, &r_bl);
++  if(seam == KANSO_EXTRUDE_SEAM_TOP)
++  {
++    lead_outer_r = r_bl;
++    trail_outer_r = r_br;
++  }
++  else if(seam == KANSO_EXTRUDE_SEAM_LEFT)
++  {
++    lead_outer_r = r_tr;
++    trail_outer_r = r_br;
++  }
++  else if(seam == KANSO_EXTRUDE_SEAM_RIGHT)
++  {
++    lead_outer_r = r_tl;
++    trail_outer_r = r_bl;
++  }
++  else
++  {
++    lead_outer_r = r_tl;
++    trail_outer_r = r_tr;
++  }
++
++  win_axis = preview_base_margin + preview_scroll_shift;
++  body_start = win_axis + preview_fillet_lead;
++  body_span = MAX(0, full_axis - preview_fillet_lead - preview_fillet_trail);
++  body_end = body_start + body_span;
++  avail_lead = MAX(0, body_start - preview_flat_start);
++  avail_trail = MAX(0, preview_flat_end - body_end);
++
++  if(out_vis)
++    *out_vis = vis;
++  if(out_fl)
++    *out_fl = winpreview_fillet_effective(preview_fillet_lead, avail_lead,
++        vis, (gint)lead_outer_r);
++  if(out_fr)
++    *out_fr = winpreview_fillet_effective(preview_fillet_trail, avail_trail,
++        vis, (gint)trail_outer_r);
++}
++
++static void winpreview_set_box_margins ( gint left, gint right,
++    gint top, gint bottom )
++{
++  gboolean rtl;
++
++  if(!preview_box)
++    return;
++  rtl = (gtk_widget_get_direction(preview_box) == GTK_TEXT_DIR_RTL);
++  gtk_widget_set_margin_start(preview_box, rtl ? right : left);
++  gtk_widget_set_margin_end(preview_box, rtl ? left : right);
++  gtk_widget_set_margin_top(preview_box, top);
++  gtk_widget_set_margin_bottom(preview_box, bottom);
++}
++
++static void winpreview_clear_fillet_margins ( void )
++{
++  preview_fillet_lead = 0;
++  preview_fillet_trail = 0;
++  preview_flat_start = 0;
++  preview_flat_end = 0;
++  winpreview_set_box_margins(0, 0, 0, 0);
++  if(preview_win)
++  {
++    GdkWindow *gwin = gtk_widget_get_window(preview_win);
++    gtk_widget_input_shape_combine_region(preview_win, NULL);
++    if(gwin)
++      gdk_window_input_shape_combine_region(gwin, NULL, 0, 0);
++  }
++}
++
++static void winpreview_update_input_region ( gint alloc_w, gint alloc_h )
++{
++  GdkWindow *gwin;
++  cairo_region_t *reg;
++  cairo_rectangle_int_t rect;
++  gint efl = 0, efr = 0, d;
++
++  if(!preview_win)
++    return;
++
++  gwin = gtk_widget_get_window(preview_win);
++  if(!winpreview_has_fillets() || alloc_w <= 0 || alloc_h <= 0)
++  {
++    gtk_widget_input_shape_combine_region(preview_win, NULL);
++    if(gwin)
++      gdk_window_input_shape_combine_region(gwin, NULL, 0, 0);
++    return;
++  }
++
++  winpreview_compute_live_fillets(alloc_w, alloc_h, 1.0, NULL, &efl, &efr);
++  reg = cairo_region_create();
++
++  if(preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT)
++  {
++    gint by = preview_fillet_lead;
++    gint bh = MAX(0, alloc_h - preview_fillet_lead - preview_fillet_trail);
++
++    rect.x = 0;
++    rect.y = by;
++    rect.width = alloc_w;
++    rect.height = bh;
++    if(rect.width > 0 && rect.height > 0)
++      cairo_region_union_rectangle(reg, &rect);
++
++    for(d = 0; d < efl; d++)
++    {
++      gint span = winpreview_fillet_scanline_span(efl, d);
++      if(span <= 0)
++        continue;
++      rect.x = (preview_dir == GTK_POS_LEFT) ? d : (alloc_w - 1 - d);
++      rect.y = by - span;
++      rect.width = 1;
++      rect.height = span;
++      cairo_region_union_rectangle(reg, &rect);
++    }
++    for(d = 0; d < efr; d++)
++    {
++      gint span = winpreview_fillet_scanline_span(efr, d);
++      if(span <= 0)
++        continue;
++      rect.x = (preview_dir == GTK_POS_LEFT) ? d : (alloc_w - 1 - d);
++      rect.y = by + bh;
++      rect.width = 1;
++      rect.height = span;
++      cairo_region_union_rectangle(reg, &rect);
++    }
++  }
++  else
++  {
++    gint bx = preview_fillet_lead;
++    gint bw = MAX(0, alloc_w - preview_fillet_lead - preview_fillet_trail);
++
++    rect.x = bx;
++    rect.y = 0;
++    rect.width = bw;
++    rect.height = alloc_h;
++    if(rect.width > 0 && rect.height > 0)
++      cairo_region_union_rectangle(reg, &rect);
++
++    for(d = 0; d < efl; d++)
++    {
++      gint span = winpreview_fillet_scanline_span(efl, d);
++      if(span <= 0)
++        continue;
++      rect.x = bx - span;
++      rect.y = (preview_dir == GTK_POS_TOP) ? d : (alloc_h - 1 - d);
++      rect.width = span;
++      rect.height = 1;
++      cairo_region_union_rectangle(reg, &rect);
++    }
++    for(d = 0; d < efr; d++)
++    {
++      gint span = winpreview_fillet_scanline_span(efr, d);
++      if(span <= 0)
++        continue;
++      rect.x = bx + bw;
++      rect.y = (preview_dir == GTK_POS_TOP) ? d : (alloc_h - 1 - d);
++      rect.width = span;
++      rect.height = 1;
++      cairo_region_union_rectangle(reg, &rect);
++    }
++  }
++
++  gtk_widget_input_shape_combine_region(preview_win, reg);
++  if(gwin)
++    gdk_window_input_shape_combine_region(gwin, reg, 0, 0);
++  cairo_region_destroy(reg);
++}
++
+ static void winpreview_clear_bar_gap ( void )
+ {
+   if(current_bar && IS_BAR(current_bar) && preview_win)
+@@ -955,6 +1220,25 @@ static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h )
+   if(span <= 2)
+     return;
+ 
++  if(winpreview_has_fillets())
++  {
++    gint efl = 0, efr = 0, body_span, body_start, body_end;
++    gint aw = (alloc_w > 2) ? alloc_w :
++        gtk_widget_get_allocated_width(preview_win);
++    gint ah = (alloc_h > 2) ? alloc_h :
++        gtk_widget_get_allocated_height(preview_win);
++    gdouble progress = kanso_extrude_anim_get_progress(preview_win);
++
++    winpreview_compute_live_fillets(aw, ah, progress, NULL, &efl, &efr);
++    body_span = MAX(0, span - preview_fillet_lead - preview_fillet_trail);
++    body_start = (preview_base_margin + preview_scroll_shift) +
++        preview_fillet_lead - preview_bar_axis_origin;
++    body_end = body_start + body_span;
++    bar_set_outline_gap_fillets(current_bar, preview_win,
++        body_start - efl, body_end + efr, efl, efr);
++    return;
++  }
++
+   start = (preview_base_margin + preview_scroll_shift) -
+       preview_bar_axis_origin;
+   end = start + span;
+@@ -1338,6 +1622,8 @@ static void winpreview_apply_scroll_margin ( void )
+     gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+         preview_base_margin + preview_scroll_shift);
+ 
++  winpreview_update_input_region(gtk_widget_get_allocated_width(preview_win),
++      gtk_widget_get_allocated_height(preview_win));
+   winpreview_update_bar_gap(gtk_widget_get_allocated_width(preview_win),
+       gtk_widget_get_allocated_height(preview_win));
+   gtk_widget_queue_draw(preview_win);
+@@ -2111,20 +2397,620 @@ static void preview_win_alloc_cb ( GtkWidget *w, GdkRectangle *alloc,
+   (void)w;
+   (void)data;
+   if(alloc)
++  {
++    winpreview_update_input_region(alloc->width, alloc->height);
+     winpreview_update_bar_gap(alloc->width, alloc->height);
++  }
++}
++
++static void preview_win_realize_cb ( GtkWidget *w, gpointer data )
++{
++  (void)data;
++  winpreview_update_input_region(gtk_widget_get_allocated_width(w),
++      gtk_widget_get_allocated_height(w));
++}
++
++static void winpreview_trace_silhouette ( cairo_t *cr, KansoExtrudeSeam seam,
++    gdouble x0, gdouble y0, gdouble x1, gdouble y1,
++    gdouble r_tl, gdouble r_tr, gdouble r_br, gdouble r_bl,
++    gdouble efl, gdouble efr, gdouble inset )
++{
++  gdouble bw = x1 - x0;
++  gdouble bh = y1 - y0;
++  gdouble max_r = MAX(0.0, MIN(bw, bh) * 0.5);
++  gdouble itl, itr, ibr, ibl;
++
++  r_tl = CLAMP(r_tl, 0.0, max_r);
++  r_tr = CLAMP(r_tr, 0.0, max_r);
++  r_br = CLAMP(r_br, 0.0, max_r);
++  r_bl = CLAMP(r_bl, 0.0, max_r);
++  itl = MAX(0.0, r_tl - inset);
++  itr = MAX(0.0, r_tr - inset);
++  ibr = MAX(0.0, r_br - inset);
++  ibl = MAX(0.0, r_bl - inset);
++
++  cairo_new_sub_path(cr);
++  switch(seam)
++  {
++    case KANSO_EXTRUDE_SEAM_TOP:
++      cairo_move_to(cr, x0 - efl, y0 - inset);
++      cairo_line_to(cr, x1 + efr, y0 - inset);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 + efr, y0 + efr, efr + inset,
++            1.5 * G_PI, G_PI);
++      else
++        cairo_line_to(cr, x1 - inset, y0 - inset);
++      if(ibr > 0.0)
++        cairo_arc(cr, x1 - r_br, y1 - r_br, ibr, 0.0, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - inset, y1 - inset);
++      if(ibl > 0.0)
++        cairo_arc(cr, x0 + r_bl, y1 - r_bl, ibl, G_PI_2, G_PI);
++      else
++        cairo_line_to(cr, x0 + inset, y1 - inset);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 - efl, y0 + efl, efl + inset, 0.0, -G_PI_2);
++      else
++        cairo_line_to(cr, x0 + inset, y0 - inset);
++      cairo_close_path(cr);
++      break;
++
++    case KANSO_EXTRUDE_SEAM_LEFT:
++      cairo_move_to(cr, x0 - inset, y0 - efl);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 + efl, y0 - efl, efl + inset, G_PI, G_PI_2);
++      else
++        cairo_line_to(cr, x0 - inset, y0 + inset);
++      if(itr > 0.0)
++        cairo_arc(cr, x1 - r_tr, y0 + r_tr, itr, -G_PI_2, 0.0);
++      else
++        cairo_line_to(cr, x1 - inset, y0 + inset);
++      if(ibr > 0.0)
++        cairo_arc(cr, x1 - r_br, y1 - r_br, ibr, 0.0, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - inset, y1 - inset);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x0 + efr, y1 + efr, efr + inset,
++            -G_PI_2, -G_PI);
++      else
++        cairo_line_to(cr, x0 - inset, y1 - inset);
++      cairo_close_path(cr);
++      break;
++
++    case KANSO_EXTRUDE_SEAM_RIGHT:
++      cairo_move_to(cr, x1 + inset, y1 + efr);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 - efr, y1 + efr, efr + inset, 0.0, -G_PI_2);
++      else
++        cairo_line_to(cr, x1 + inset, y1 - inset);
++      if(ibl > 0.0)
++        cairo_arc(cr, x0 + r_bl, y1 - r_bl, ibl, G_PI_2, G_PI);
++      else
++        cairo_line_to(cr, x0 + inset, y1 - inset);
++      if(itl > 0.0)
++        cairo_arc(cr, x0 + r_tl, y0 + r_tl, itl, G_PI, 1.5 * G_PI);
++      else
++        cairo_line_to(cr, x0 + inset, y0 + inset);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x1 - efl, y0 - efl, efl + inset, G_PI_2, 0.0);
++      else
++        cairo_line_to(cr, x1 + inset, y0 + inset);
++      cairo_close_path(cr);
++      break;
++
++    default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
++      cairo_move_to(cr, x0 - efl, y1 + inset);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 - efl, y1 - efl, efl + inset, G_PI_2, 0.0);
++      else
++        cairo_line_to(cr, x0 + inset, y1 + inset);
++      if(itl > 0.0)
++        cairo_arc(cr, x0 + r_tl, y0 + r_tl, itl, G_PI, 1.5 * G_PI);
++      else
++        cairo_line_to(cr, x0 + inset, y0 + inset);
++      if(itr > 0.0)
++        cairo_arc(cr, x1 - r_tr, y0 + r_tr, itr, 1.5 * G_PI, 2.0 * G_PI);
++      else
++        cairo_line_to(cr, x1 - inset, y0 + inset);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 + efr, y1 - efr, efr + inset, G_PI, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - inset, y1 + inset);
++      cairo_close_path(cr);
++      break;
++  }
++}
++
++static void winpreview_stroke_outline ( cairo_t *cr, KansoExtrudeSeam seam,
++    gdouble x0, gdouble y0, gdouble x1, gdouble y1,
++    gdouble r_tl, gdouble r_tr, gdouble r_br, gdouble r_bl,
++    gdouble efl, gdouble efr, gdouble lw )
++{
++  gdouble half = lw * 0.5;
++  gdouble bw = x1 - x0;
++  gdouble bh = y1 - y0;
++  gdouble max_r = MAX(0.0, MIN(bw, bh) * 0.5);
++  gdouble stl, str, sbr, sbl;
++
++  r_tl = CLAMP(r_tl, 0.0, max_r);
++  r_tr = CLAMP(r_tr, 0.0, max_r);
++  r_br = CLAMP(r_br, 0.0, max_r);
++  r_bl = CLAMP(r_bl, 0.0, max_r);
++  stl = MAX(0.0, r_tl - half);
++  str = MAX(0.0, r_tr - half);
++  sbr = MAX(0.0, r_br - half);
++  sbl = MAX(0.0, r_bl - half);
++
++  cairo_new_path(cr);
++  switch(seam)
++  {
++    case KANSO_EXTRUDE_SEAM_TOP:
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 + efr, y0 + efr, efr + half,
++            1.5 * G_PI, G_PI);
++      else
++        cairo_move_to(cr, x1 - half, y0);
++      if(sbr > 0.0)
++        cairo_arc(cr, x1 - r_br, y1 - r_br, sbr, 0.0, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - half, y1 - half);
++      if(sbl > 0.0)
++        cairo_arc(cr, x0 + r_bl, y1 - r_bl, sbl, G_PI_2, G_PI);
++      else
++        cairo_line_to(cr, x0 + half, y1 - half);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 - efl, y0 + efl, efl + half, 0.0, -G_PI_2);
++      else
++        cairo_line_to(cr, x0 + half, y0);
++      break;
++
++    case KANSO_EXTRUDE_SEAM_LEFT:
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 + efl, y0 - efl, efl + half, G_PI, G_PI_2);
++      else
++        cairo_move_to(cr, x0, y0 + half);
++      if(str > 0.0)
++        cairo_arc(cr, x1 - r_tr, y0 + r_tr, str, -G_PI_2, 0.0);
++      else
++        cairo_line_to(cr, x1 - half, y0 + half);
++      if(sbr > 0.0)
++        cairo_arc(cr, x1 - r_br, y1 - r_br, sbr, 0.0, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - half, y1 - half);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x0 + efr, y1 + efr, efr + half,
++            -G_PI_2, -G_PI);
++      else
++        cairo_line_to(cr, x0, y1 - half);
++      break;
++
++    case KANSO_EXTRUDE_SEAM_RIGHT:
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 - efr, y1 + efr, efr + half, 0.0, -G_PI_2);
++      else
++        cairo_move_to(cr, x1, y1 - half);
++      if(sbl > 0.0)
++        cairo_arc(cr, x0 + r_bl, y1 - r_bl, sbl, G_PI_2, G_PI);
++      else
++        cairo_line_to(cr, x0 + half, y1 - half);
++      if(stl > 0.0)
++        cairo_arc(cr, x0 + r_tl, y0 + r_tl, stl, G_PI, 1.5 * G_PI);
++      else
++        cairo_line_to(cr, x0 + half, y0 + half);
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x1 - efl, y0 - efl, efl + half, G_PI_2, 0.0);
++      else
++        cairo_line_to(cr, x1, y0 + half);
++      break;
++
++    default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
++      if(efl > 0.0)
++        cairo_arc_negative(cr, x0 - efl, y1 - efl, efl + half, G_PI_2, 0.0);
++      else
++        cairo_move_to(cr, x0 + half, y1);
++      if(stl > 0.0)
++        cairo_arc(cr, x0 + r_tl, y0 + r_tl, stl, G_PI, 1.5 * G_PI);
++      else
++        cairo_line_to(cr, x0 + half, y0 + half);
++      if(str > 0.0)
++        cairo_arc(cr, x1 - r_tr, y0 + r_tr, str, 1.5 * G_PI, 2.0 * G_PI);
++      else
++        cairo_line_to(cr, x1 - half, y0 + half);
++      if(efr > 0.0)
++        cairo_arc_negative(cr, x1 + efr, y1 - efr, efr + half, G_PI, G_PI_2);
++      else
++        cairo_line_to(cr, x1 - half, y1);
++      break;
++  }
++
++  cairo_set_line_width(cr, lw);
++  cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
++  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
++  cairo_stroke(cr);
++}
++
++static gboolean preview_box_draw_cb ( GtkWidget *box, cairo_t *cr,
++    gpointer data )
++{
++  GList *children, *iter;
++  gdouble alpha;
++
++  (void)data;
++  if(!preview_painting_fillet_children)
++    return FALSE;
++
++  alpha = preview_fillet_child_alpha;
++  if(alpha <= 0.001)
++    return TRUE;
++
++  children = gtk_container_get_children(GTK_CONTAINER(box));
++  if(alpha < 0.999)
++    cairo_push_group(cr);
++  for(iter = children; iter; iter = g_list_next(iter))
++  {
++    GtkWidget *child = GTK_WIDGET(iter->data);
++    if(child && gtk_widget_is_drawable(child))
++      gtk_container_propagate_draw(GTK_CONTAINER(box), child, cr);
++  }
++  g_list_free(children);
++  if(alpha < 0.999)
++  {
++    cairo_pop_group_to_source(cr);
++    cairo_paint_with_alpha(cr, alpha);
++  }
++  return TRUE;
++}
++
++static void cairo_rounded_rect_corners ( cairo_t *cr, gdouble x, gdouble y,
++    gdouble w, gdouble h, gdouble r_tl, gdouble r_tr, gdouble r_br,
++    gdouble r_bl );
++static void winpreview_paint_card_surface_highlight ( cairo_t *cr,
++    GtkWidget *surface, GList *node, gdouble px, gdouble py, gdouble pw,
++    gdouble ph, gboolean horizontal, const GdkRGBA *col,
++    gdouble content_alpha );
++static cairo_pattern_t *winpreview_create_seam_fade_mask ( gdouble px,
++    gdouble py, gdouble pw, gdouble ph, gboolean seam_top, gboolean seam_left,
++    gboolean seam_right );
++
++static void winpreview_paint_fillet_highlights ( cairo_t *cr,
++    GtkWidget *surface, KansoExtrudeSeam seam,
++    gdouble sx0, gdouble sy0, gdouble sx1, gdouble sy1,
++    gdouble r_tl, gdouble r_tr, gdouble r_br, gdouble r_bl,
++    gdouble efl, gdouble efr, gdouble border_inset,
++    gdouble bevel_dx, gdouble bevel_dy, gdouble content_alpha )
++{
++  GtkStyleContext *ctx;
++  GdkRGBA hover_col = { 1.0, 1.0, 1.0, 0.09 };
++  GdkRGBA active_col = { 0.906, 0.604, 0.831, 0.24 };
++  GList *iter;
++  gboolean any_highlight = FALSE;
++  gboolean horizontal;
++  gdouble ix, iy, iw, ih, ir_tl, ir_tr, ir_br, ir_bl;
++  gdouble full_x, full_y, full_w, full_h;
++
++  if(!surface || !active_cards || content_alpha <= 0.001)
++    return;
++
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    if(!card)
++      continue;
++    if(card == hovered_card ||
++        (card->card_box && gtk_style_context_has_class(
++            gtk_widget_get_style_context(card->card_box), "focused")))
++    {
++      any_highlight = TRUE;
++      break;
++    }
++  }
++  if(!any_highlight)
++    return;
++
++  ctx = gtk_widget_get_style_context(surface);
++  gtk_style_context_lookup_color(ctx, "kanso_hover", &hover_col);
++  gtk_style_context_lookup_color(ctx, "kanso_active", &active_col);
++
++  ix = sx0 + ((seam == KANSO_EXTRUDE_SEAM_LEFT) ? 0.0 : border_inset);
++  iy = sy0 + ((seam == KANSO_EXTRUDE_SEAM_TOP) ? 0.0 : border_inset);
++  iw = (sx1 - sx0) - ((seam == KANSO_EXTRUDE_SEAM_LEFT ||
++      seam == KANSO_EXTRUDE_SEAM_RIGHT) ? border_inset : (2.0 * border_inset));
++  ih = (sy1 - sy0) - ((seam == KANSO_EXTRUDE_SEAM_TOP ||
++      seam == KANSO_EXTRUDE_SEAM_BOTTOM) ? border_inset : (2.0 * border_inset));
++  if(iw <= 2.0 || ih <= 2.0)
++    return;
++
++  ir_tl = MAX(0.0, r_tl - border_inset);
++  ir_tr = MAX(0.0, r_tr - border_inset);
++  ir_br = MAX(0.0, r_br - border_inset);
++  ir_bl = MAX(0.0, r_bl - border_inset);
++
++  cairo_save(cr);
++  winpreview_trace_silhouette(cr, seam, sx0, sy0, sx1, sy1,
++      r_tl, r_tr, r_br, r_bl, efl, efr, border_inset);
++  cairo_clip(cr);
++  if(bevel_dx != 0.0 || bevel_dy != 0.0)
++  {
++    winpreview_trace_silhouette(cr, seam,
++        sx0 + bevel_dx, sy0 + bevel_dy, sx1 + bevel_dx, sy1 + bevel_dy,
++        r_tl, r_tr, r_br, r_bl, efl, efr, border_inset);
++    cairo_clip(cr);
++  }
++
++  horizontal = (gtk_orientable_get_orientation(GTK_ORIENTABLE(surface)) ==
++      GTK_ORIENTATION_HORIZONTAL);
++  if(horizontal)
++  {
++    full_x = sx0 - efl;
++    full_y = iy;
++    full_w = (sx1 + efr) - (sx0 - efl);
++    full_h = ih;
++  }
++  else
++  {
++    full_x = ix;
++    full_y = sy0 - efl;
++    full_w = iw;
++    full_h = (sy1 + efr) - (sy0 - efl);
++  }
++
++  cairo_push_group(cr);
++  for(iter = active_cards; iter; iter = g_list_next(iter))
++  {
++    preview_card_t *card = iter->data;
++    gboolean is_focused, is_hover;
++
++    if(!card)
++      continue;
++    is_focused = (card->card_box && gtk_style_context_has_class(
++        gtk_widget_get_style_context(card->card_box), "focused"));
++    is_hover = (card == hovered_card);
++
++    if(is_focused)
++      winpreview_paint_card_surface_highlight(cr, preview_win, iter,
++          full_x, full_y, full_w, full_h, horizontal, &active_col,
++          content_alpha);
++    if(is_hover)
++      winpreview_paint_card_surface_highlight(cr, preview_win, iter,
++          full_x, full_y, full_w, full_h, horizontal, &hover_col,
++          content_alpha);
++  }
++
++  {
++    cairo_pattern_t *seam_fade = winpreview_create_seam_fade_mask(
++        full_x, full_y, full_w, full_h,
++        seam == KANSO_EXTRUDE_SEAM_TOP,
++        seam == KANSO_EXTRUDE_SEAM_LEFT,
++        seam == KANSO_EXTRUDE_SEAM_RIGHT);
++    cairo_pop_group_to_source(cr);
++    cairo_mask(cr, seam_fade);
++    cairo_pattern_destroy(seam_fade);
++  }
++  cairo_restore(cr);
++
++  (void)ir_tl;
++  (void)ir_tr;
++  (void)ir_br;
++  (void)ir_bl;
+ }
+ 
+ static gboolean preview_win_draw_cb ( GtkWidget *w, cairo_t *cr,
+     gpointer data )
+ {
+-  (void)w;
++  GtkStyleContext *ctx;
++  GtkStateFlags state;
++  GtkBorder border = { 0, 0, 0, 0 };
++  GdkRGBA bg_col = { 0.086, 0.086, 0.086, 0.50 };
++  GdkRGBA *css_bg = NULL;
++  GdkRGBA border_col = { 0.0, 0.0, 0.0, 0.0 };
++  GdkRGBA bevel_col = { 0.0, 0.0, 0.0, 0.0 };
++  KansoExtrudeSeam seam;
++  gint alloc_w, alloc_h, vis = 0, efl_i = 0, efr_i = 0;
++  gdouble progress, content_alpha;
++  gdouble bx0, by0, bx1, by1;
++  gdouble sx0, sy0, sx1, sy1;
++  gdouble vx = 0.0, vy = 0.0, vw = 0.0, vh = 0.0;
++  gdouble tx = 0.0, ty = 0.0;
++  gdouble r_tl, r_tr, r_br, r_bl, max_cap;
++  gdouble border_inset = 0.0, bevel_dx = 0.0, bevel_dy = 0.0;
++  gboolean has_border, has_bevel;
++
+   (void)data;
+   cairo_save(cr);
+   cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+   cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
+   cairo_paint(cr);
+   cairo_restore(cr);
+-  return FALSE;
++
++  if(!preview_box || !winpreview_has_fillets())
++    return FALSE;
++
++  alloc_w = gtk_widget_get_allocated_width(w);
++  alloc_h = gtk_widget_get_allocated_height(w);
++  if(alloc_w <= 0 || alloc_h <= 0)
++    return TRUE;
++
++  progress = kanso_extrude_anim_get_progress(w);
++  if(progress <= 0.001)
++    return TRUE;
++
++  seam = kanso_extrude_seam_from_pos(preview_dir);
++  winpreview_compute_live_fillets(alloc_w, alloc_h, progress,
++      &vis, &efl_i, &efr_i);
++  winpreview_update_bar_gap(alloc_w, alloc_h);
++
++  ctx = gtk_widget_get_style_context(preview_box);
++  state = gtk_style_context_get_state(ctx);
++  gtk_style_context_get_border(ctx, state, &border);
++  winpreview_get_corner_radii(ctx, seam, &r_tl, &r_tr, &r_br, &r_bl);
++
++  gtk_style_context_get(ctx, state,
++      GTK_STYLE_PROPERTY_BACKGROUND_COLOR, &css_bg, NULL);
++  if(css_bg)
++  {
++    bg_col = *css_bg;
++    gdk_rgba_free(css_bg);
++  }
++  else
++    gtk_style_context_lookup_color(ctx, "kanso_bg_bar", &bg_col);
++
++  has_border = (gtk_style_context_lookup_color(ctx,
++      "kanso_shell_outline", &border_col) ||
++      gtk_style_context_lookup_color(ctx, "kanso_border", &border_col)) &&
++      border_col.alpha > 0.001 &&
++      (border.top > 0 || border.right > 0 ||
++          border.bottom > 0 || border.left > 0);
++  if(has_border)
++    border_inset = 1.0;
++
++  has_bevel = gtk_style_context_lookup_color(ctx, "kanso_top_bevel",
++      &bevel_col) && bevel_col.alpha > 0.001;
++
++  if(seam == KANSO_EXTRUDE_SEAM_LEFT || seam == KANSO_EXTRUDE_SEAM_RIGHT)
++  {
++    bx0 = 0.0;
++    by0 = (gdouble)preview_fillet_lead;
++    bx1 = (gdouble)alloc_w;
++    by1 = (gdouble)(alloc_h - preview_fillet_trail);
++  }
++  else
++  {
++    bx0 = (gdouble)preview_fillet_lead;
++    by0 = 0.0;
++    bx1 = (gdouble)(alloc_w - preview_fillet_trail);
++    by1 = (gdouble)alloc_h;
++  }
++  if(bx1 <= bx0 + 2.0 || by1 <= by0 + 2.0)
++    return TRUE;
++
++  sx0 = bx0;
++  sy0 = by0;
++  sx1 = bx1;
++  sy1 = by1;
++  vx = 0.0;
++  vy = 0.0;
++  vw = (gdouble)alloc_w;
++  vh = (gdouble)alloc_h;
++
++  switch(seam)
++  {
++    case KANSO_EXTRUDE_SEAM_TOP:
++      vh = (gdouble)vis;
++      max_cap = MAX(r_bl, r_br);
++      sy1 = MAX((gdouble)vis, max_cap);
++      ty = -((gdouble)alloc_h - (gdouble)vis);
++      if(has_bevel)
++        bevel_dy = -2.0;
++      break;
++    case KANSO_EXTRUDE_SEAM_LEFT:
++      vw = (gdouble)vis;
++      max_cap = MAX(r_tr, r_br);
++      sx1 = MAX((gdouble)vis, max_cap);
++      tx = -((gdouble)alloc_w - (gdouble)vis);
++      if(has_bevel)
++        bevel_dx = -2.0;
++      break;
++    case KANSO_EXTRUDE_SEAM_RIGHT:
++      vx = (gdouble)alloc_w - (gdouble)vis;
++      vw = (gdouble)vis;
++      max_cap = MAX(r_tl, r_bl);
++      sx0 = (gdouble)alloc_w - (gdouble)vis;
++      sx1 = MAX((gdouble)alloc_w, sx0 + max_cap);
++      tx = (gdouble)alloc_w - (gdouble)vis;
++      if(has_bevel)
++        bevel_dx = 2.0;
++      break;
++    default: /* KANSO_EXTRUDE_SEAM_BOTTOM */
++      vy = (gdouble)alloc_h - (gdouble)vis;
++      vh = (gdouble)vis;
++      max_cap = MAX(r_tl, r_tr);
++      sy0 = (gdouble)alloc_h - (gdouble)vis;
++      sy1 = MAX((gdouble)alloc_h, sy0 + max_cap);
++      ty = (gdouble)alloc_h - (gdouble)vis;
++      if(has_bevel)
++        bevel_dy = 2.0;
++      break;
++  }
++
++  content_alpha = (progress >= 0.999) ? 1.0 :
++      kanso_extrude_content_alpha(progress);
++
++  cairo_save(cr);
++  cairo_rectangle(cr, vx, vy, vw, vh);
++  cairo_clip(cr);
++
++  /* 1. Unified glass fill (body + concave seam fillets in a single path) */
++  winpreview_trace_silhouette(cr, seam, sx0, sy0, sx1, sy1,
++      r_tl, r_tr, r_br, r_bl, (gdouble)efl_i, (gdouble)efr_i, 0.0);
++  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++  gdk_cairo_set_source_rgba(cr, &bg_col);
++  cairo_fill(cr);
++
++  /* 2. Opposite-edge 2px inset top bevel */
++  if(has_bevel && (bevel_dx != 0.0 || bevel_dy != 0.0))
++  {
++    gdouble ix = sx0 + ((seam == KANSO_EXTRUDE_SEAM_LEFT) ? 0.0 : border_inset);
++    gdouble iy = sy0 + ((seam == KANSO_EXTRUDE_SEAM_TOP) ? 0.0 : border_inset);
++    gdouble iw = (sx1 - sx0) - ((seam == KANSO_EXTRUDE_SEAM_LEFT ||
++        seam == KANSO_EXTRUDE_SEAM_RIGHT) ? border_inset : (2.0 * border_inset));
++    gdouble ih = (sy1 - sy0) - ((seam == KANSO_EXTRUDE_SEAM_TOP ||
++        seam == KANSO_EXTRUDE_SEAM_BOTTOM) ? border_inset : (2.0 * border_inset));
++    if(iw > 2.0 && ih > 2.0)
++    {
++      gdouble ir_tl = MAX(0.0, r_tl - border_inset);
++      gdouble ir_tr = MAX(0.0, r_tr - border_inset);
++      gdouble ir_br = MAX(0.0, r_br - border_inset);
++      gdouble ir_bl = MAX(0.0, r_bl - border_inset);
++
++      cairo_save(cr);
++      cairo_rounded_rect_corners(cr, ix, iy, iw, ih,
++          ir_tl, ir_tr, ir_br, ir_bl);
++      cairo_clip(cr);
++      cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
++      cairo_rectangle(cr, ix - 4.0, iy - 4.0, iw + 8.0, ih + 8.0);
++      cairo_rounded_rect_corners(cr, ix + bevel_dx, iy + bevel_dy, iw, ih,
++          ir_tl, ir_tr, ir_br, ir_bl);
++      gdk_cairo_set_source_rgba(cr, &bevel_col);
++      cairo_fill(cr);
++      cairo_restore(cr);
++    }
++  }
++
++  /* 3. Card hover / focused surface highlights */
++  winpreview_paint_fillet_highlights(cr, preview_box, seam,
++      sx0, sy0, sx1, sy1, r_tl, r_tr, r_br, r_bl,
++      (gdouble)efl_i, (gdouble)efr_i, border_inset,
++      bevel_dx, bevel_dy, content_alpha);
++
++  /* 4. Continuous 1px shell outline across outer edges and concave fillets */
++  if(has_border)
++  {
++    cairo_save(cr);
++    gdk_cairo_set_source_rgba(cr, &border_col);
++    winpreview_stroke_outline(cr, seam, sx0, sy0, sx1, sy1,
++        r_tl, r_tr, r_br, r_bl, (gdouble)efl_i, (gdouble)efr_i, 1.0);
++    cairo_restore(cr);
++  }
++
++  /* 5. Child cards clipped inside the outline and animated along the seam */
++  if(content_alpha > 0.001 && gtk_widget_is_drawable(preview_box))
++  {
++    cairo_save(cr);
++    winpreview_trace_silhouette(cr, seam, sx0, sy0, sx1, sy1,
++        r_tl, r_tr, r_br, r_bl, (gdouble)efl_i, (gdouble)efr_i, border_inset);
++    cairo_clip(cr);
++    if(progress < 0.999)
++      cairo_translate(cr, tx, ty);
++    preview_painting_fillet_children = TRUE;
++    preview_fillet_child_alpha = content_alpha;
++    gtk_container_propagate_draw(GTK_CONTAINER(w), preview_box, cr);
++    preview_painting_fillet_children = FALSE;
++    preview_fillet_child_alpha = 1.0;
++    cairo_restore(cr);
++  }
++
++  cairo_restore(cr);
++  return TRUE;
+ }
+ 
+ static void cairo_rounded_rect_corners ( cairo_t *cr, gdouble x, gdouble y,
+@@ -2613,9 +3499,13 @@ static void winpreview_ensure_window ( void )
+       GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+   g_signal_connect(preview_win, "draw",
+       G_CALLBACK(preview_win_draw_cb), NULL);
++  g_signal_connect(preview_box, "draw",
++      G_CALLBACK(preview_box_draw_cb), NULL);
+   kanso_extrude_anim_attach_surface(preview_win, preview_box);
+   kanso_extrude_anim_set_surface_overlay(preview_win,
+       preview_box_draw_surface_highlights_cb, NULL);
++  g_signal_connect(preview_win, "realize",
++      G_CALLBACK(preview_win_realize_cb), NULL);
+   g_signal_connect(preview_win, "enter-notify-event",
+       G_CALLBACK(preview_win_enter_cb), NULL);
+   g_signal_connect(preview_win, "leave-notify-event",
+@@ -3396,76 +4286,135 @@ static void winpreview_position_layer ( GtkWidget *anchor )
+   btn_h = MAX(1, gtk_widget_get_allocated_height(anchor));
+ 
+   preview_dir = bar_get_toplevel_dir(anchor);
++  winpreview_clear_fillet_margins();
+   winpreview_set_docked_classes(preview_win, preview_dir, IS_BAR(bar_win));
+   css_widget_cascade(preview_win, NULL);
+ 
+-  gtk_widget_get_preferred_size(preview_win, NULL, &pop_req);
+-  pop_w = MAX(1, pop_req.width);
+-  pop_h = MAX(1, pop_req.height);
+-  gtk_window_set_default_size(GTK_WINDOW(preview_win), pop_w, pop_h);
+-  gtk_window_resize(GTK_WINDOW(preview_win), pop_w, pop_h);
+-  if(gtk_widget_get_realized(preview_win) && !gtk_widget_get_mapped(preview_win))
+   {
+-    GdkWindow *gwin = gtk_widget_get_window(preview_win);
+-    if(gwin)
+-      gdk_window_resize(gwin, pop_w, pop_h);
+-  }
++    GtkRequisition body_req = {0, 0};
++    WinpreviewFillets fillets;
++    gboolean vertical = (preview_dir == GTK_POS_LEFT ||
++        preview_dir == GTK_POS_RIGHT);
++    gboolean docked = IS_BAR(bar_win);
++    gint body_w, body_h, body_pos, body_len, body_cross;
++    gint mon_len, bar_origin, bar_len, bar_r = 0;
++    gint flat_start, flat_end;
+ 
+-  winpreview_reset_scroll_state();
++    gtk_widget_get_preferred_size(preview_box, NULL, &body_req);
++    body_w = MAX(1, body_req.width);
++    body_h = MAX(1, body_req.height);
+ 
+-  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
+-  gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
+-  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
+-  gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++    if(docked)
++    {
++      GtkStyleContext *bctx = gtk_widget_get_style_context(bar_win);
++      gtk_style_context_get(bctx, gtk_style_context_get_state(bctx),
++          GTK_STYLE_PROPERTY_BORDER_RADIUS, &bar_r, NULL);
++      bar_r = MAX(0, bar_r);
++    }
++
++    if(vertical)
++    {
++      mon_len = mon_geo.height;
++      bar_origin = bar_y;
++      bar_len = bar_h;
++      body_len = body_h;
++      body_cross = body_w;
++      body_pos = CLAMP(btn_y + (btn_h - body_h) / 2,
++          0, MAX(0, mon_geo.height - body_h));
++    }
++    else
++    {
++      mon_len = mon_geo.width;
++      bar_origin = bar_x;
++      bar_len = bar_w;
++      body_len = body_w;
++      body_cross = body_h;
++      body_pos = CLAMP(btn_x + (btn_w - body_w) / 2,
++          0, MAX(0, mon_geo.width - body_w));
++    }
++
++    flat_start = MAX(0, bar_origin + bar_r);
++    flat_end = MIN(mon_len, bar_origin + bar_len - bar_r);
++    fillets = winpreview_fillet_compute(docked,
++        css_kanso_window_radius(), css_kanso_shell_radius(),
++        body_pos, body_len, body_cross, flat_start, flat_end);
++
++    preview_fillet_lead = fillets.lead;
++    preview_fillet_trail = fillets.trail;
++    preview_flat_start = flat_start;
++    preview_flat_end = flat_end;
++
++    if(vertical)
++      winpreview_set_box_margins(0, 0, preview_fillet_lead,
++          preview_fillet_trail);
++    else
++      winpreview_set_box_margins(preview_fillet_lead,
++          preview_fillet_trail, 0, 0);
++
++    gtk_widget_get_preferred_size(preview_win, NULL, &pop_req);
++    pop_w = MAX(1, pop_req.width);
++    pop_h = MAX(1, pop_req.height);
++    gtk_window_set_default_size(GTK_WINDOW(preview_win), pop_w, pop_h);
++    gtk_window_resize(GTK_WINDOW(preview_win), pop_w, pop_h);
++    if(gtk_widget_get_realized(preview_win) &&
++        !gtk_widget_get_mapped(preview_win))
++    {
++      GdkWindow *gwin = gtk_widget_get_window(preview_win);
++      if(gwin)
++        gdk_window_resize(gwin, pop_w, pop_h);
++    }
++
++    winpreview_reset_scroll_state();
++
++    gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
++    gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, 0);
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, 0);
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
++    gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++
++    preview_base_margin = CLAMP(body_pos - preview_fillet_lead,
++        0, MAX(0, mon_len - (vertical ? pop_h : pop_w)));
+ 
+-  {
+-    gint cross_gap = IS_BAR(bar_win) ? 0 : 6;
+-    switch(preview_dir)
+     {
+-      case GTK_POS_TOP:
+-        preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
+-            0, MAX(0, mon_geo.width - pop_w));
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-            bar_m_top + bar_h + cross_gap);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-            preview_base_margin);
+-        break;
+-      case GTK_POS_LEFT:
+-        preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
+-            0, MAX(0, mon_geo.height - pop_h));
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-            bar_m_left + bar_w + cross_gap);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-            preview_base_margin);
+-        break;
+-      case GTK_POS_RIGHT:
+-        preview_base_margin = CLAMP(btn_y + (btn_h - pop_h) / 2,
+-            0, MAX(0, mon_geo.height - pop_h));
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
+-            bar_m_right + bar_w + cross_gap);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
+-            preview_base_margin);
+-        break;
+-      default:
+-        preview_base_margin = CLAMP(btn_x + (btn_w - pop_w) / 2,
+-            0, MAX(0, mon_geo.width - pop_w));
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+-        gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
+-            bar_m_bot + bar_h + cross_gap);
+-        gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
+-            preview_base_margin);
+-        break;
++      gint cross_gap = docked ? 0 : 6;
++      switch(preview_dir)
++      {
++        case GTK_POS_TOP:
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++              bar_m_top + bar_h + cross_gap);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++              preview_base_margin);
++          break;
++        case GTK_POS_LEFT:
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++              bar_m_left + bar_w + cross_gap);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++              preview_base_margin);
++          break;
++        case GTK_POS_RIGHT:
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT,
++              bar_m_right + bar_w + cross_gap);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP,
++              preview_base_margin);
++          break;
++        default:
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++          gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM,
++              bar_m_bot + bar_h + cross_gap);
++          gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT,
++              preview_base_margin);
++          break;
++      }
+     }
+   }
+ 
+@@ -3479,9 +4428,25 @@ static void winpreview_position_layer ( GtkWidget *anchor )
+     bar_clear_outline_gap(current_bar, preview_win);
+   set_weak_widget(&current_bar, IS_BAR(bar_win) ? bar_win : NULL);
+ 
++  winpreview_update_input_region(pop_w, pop_h);
++  if(gtk_widget_get_visible(preview_win))
++  {
++    winpreview_update_bar_gap(pop_w, pop_h);
++    gtk_widget_queue_draw(preview_win);
++  }
++
+   window_ref(bar_win, preview_win);
+ }
+ 
++void winpreview_on_geometry_changed ( void )
++{
++  if(!preview_win || !use_layer_shell || !current_anchor || !active_cards)
++    return;
++  if(!gtk_widget_get_visible(preview_win) && !reveal_pending)
++    return;
++  winpreview_position_layer(current_anchor);
++}
++
+ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+     GList *uids, GdkSeat *seat, gboolean from_click )
+ {
+@@ -3578,6 +4543,7 @@ static void winpreview_present ( GtkWidget *anchor, GtkWidget *shell,
+   }
+   else
+   {
++    winpreview_clear_fillet_margins();
+     gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
+     winpreview_clear_bar_gap();
+     winpreview_set_docked_classes(preview_win, preview_dir, FALSE);
+diff --git a/src/gui/winpreview.h b/src/gui/winpreview.h
+index 33933bf..8205d69 100644
+--- a/src/gui/winpreview.h
++++ b/src/gui/winpreview.h
+@@ -39,5 +39,6 @@ GtkWidget *winpreview_get_window ( void );
+ gboolean winpreview_matches_event ( GdkEvent *event );
+ void winpreview_menu_opened ( GtkWidget *menu );
+ void winpreview_menu_action_commit ( void );
++void winpreview_on_geometry_changed ( void );
+ 
+ #endif
+diff --git a/winpreview-fillet-test.c b/winpreview-fillet-test.c
+new file mode 100644
+index 0000000..8202612
+--- /dev/null
++++ b/winpreview-fillet-test.c
+@@ -0,0 +1,78 @@
++#include <glib.h>
++#include "src/gui/winpreview-fillet.h"
++
++int main ( void )
++{
++  WinpreviewFillets f;
++  gint d, prev_span;
++
++  /* Default 20px window radius centered on a 1920px docked taskbar */
++  f = winpreview_fillet_compute(TRUE, 20, 10, 400, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 20);
++  g_assert_cmpint(f.trail, ==, 20);
++
++  /* Follows smaller window radius settings (10px and 0px) */
++  f = winpreview_fillet_compute(TRUE, 10, 5, 400, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 10);
++  g_assert_cmpint(f.trail, ==, 10);
++
++  f = winpreview_fillet_compute(TRUE, 0, 0, 400, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 0);
++  g_assert_cmpint(f.trail, ==, 0);
++
++  /* Undocked / floating fallback never allocates fillets */
++  f = winpreview_fillet_compute(FALSE, 20, 10, 400, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 0);
++  g_assert_cmpint(f.trail, ==, 0);
++
++  /* Flush with left or right screen edge suppresses that side's fillet */
++  f = winpreview_fillet_compute(TRUE, 20, 10, 0, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 0);
++  g_assert_cmpint(f.trail, ==, 20);
++
++  f = winpreview_fillet_compute(TRUE, 20, 10, 1700, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 20);
++  g_assert_cmpint(f.trail, ==, 0);
++
++  /* Partial clearance clamps each side independently */
++  f = winpreview_fillet_compute(TRUE, 20, 10, 7, 220, 160, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 7);
++  g_assert_cmpint(f.trail, ==, 20);
++
++  /* Floating taskbar corner inset constrains usable flat seam */
++  f = winpreview_fillet_compute(TRUE, 20, 10, 120, 220, 160, 110, 800);
++  g_assert_cmpint(f.lead, ==, 10);
++  g_assert_cmpint(f.trail, ==, 20);
++
++  /* Cross-axis height prevents fillet collision with outer rounded corner */
++  f = winpreview_fillet_compute(TRUE, 20, 10, 400, 220, 18, 0, 1920);
++  g_assert_cmpint(f.lead, ==, 8);
++  g_assert_cmpint(f.trail, ==, 8);
++
++  /* Extrusion animation ramps fillet smoothly once past outer corner cap */
++  g_assert_cmpint(winpreview_fillet_effective(20, 100, 8, 10), ==, 0);
++  g_assert_cmpint(winpreview_fillet_effective(20, 100, 10, 10), ==, 0);
++  g_assert_cmpint(winpreview_fillet_effective(20, 100, 18, 10), ==, 8);
++  g_assert_cmpint(winpreview_fillet_effective(20, 100, 30, 10), ==, 20);
++  g_assert_cmpint(winpreview_fillet_effective(20, 100, 160, 10), ==, 20);
++
++  /* Scrolling past flat bar edge clamps live fillet cleanly */
++  g_assert_cmpint(winpreview_fillet_effective(20, 6, 160, 10), ==, 6);
++  g_assert_cmpint(winpreview_fillet_effective(20, 0, 160, 10), ==, 0);
++
++  /* Input-region scanlines are non-increasing and strictly bounded */
++  g_assert_cmpint(winpreview_fillet_scanline_span(20, -1), ==, 0);
++  g_assert_cmpint(winpreview_fillet_scanline_span(20, 20), ==, 0);
++  g_assert_cmpint(winpreview_fillet_scanline_span(0, 0), ==, 0);
++  prev_span = 20;
++  for(d = 0; d < 20; d++)
++  {
++    gint span = winpreview_fillet_scanline_span(20, d);
++    g_assert_cmpint(span, >=, 1);
++    g_assert_cmpint(span, <=, prev_span);
++    prev_span = span;
++  }
++  g_assert_cmpint(winpreview_fillet_scanline_span(20, 19), ==, 1);
++
++  return 0;
++}
