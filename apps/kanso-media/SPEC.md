@@ -18,11 +18,11 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   Microphone capture needs separate consent from system mute. Clear replay
   on lock, disable or session end. After lock, keep automatic buffering suspended
   until the next explicit overlay invocation and dismissal. Remember Disable
-  across restarts. While disabled, keep the tray and shortcuts available
+  across restarts. While disabled, keep shortcuts available
   without background video or audio capture. Manual recording still works
   and stopping it leaves replay disabled.
 * Record forward, pause, resume and stop. Show capture activity even when
-  the panel is closed via the tray and a floating top-right blinking red
+  the panel is closed via a floating top-right blinking red
   widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
   Keep the widget visible on screen and out of both window and desktop videos.
   For desktop recordings use the Media Wayfire plugin's separate scene render

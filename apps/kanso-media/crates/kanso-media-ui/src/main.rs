@@ -5,7 +5,6 @@ mod performance;
 mod recording;
 mod shortcuts;
 mod sound;
-mod tray;
 
 use anyhow::{ensure, Result};
 use gtk::{gdk, glib, prelude::*};
@@ -37,7 +36,7 @@ enum Event {
     Preview(u64, bool, kanso_media_core::capture::Timeline),
     Held(u64),
     Updated(u64, Box<State>, Option<String>),
-    Timer(Option<(u64, bool)>, bool, bool),
+    Timer(Option<(u64, bool)>, bool),
     Profiles(u64, Vec<String>),
     Screenshot(Arc<AtomicBool>, Option<Feedback>),
     Message(Feedback),
@@ -68,13 +67,10 @@ fn worker(receiver: mpsc::Receiver<Task>, events: async_channel::Sender<Event>) 
                         profiles = next;
                         let _ = events.send_blocking(Event::Profiles(epoch, profiles.clone()));
                     }
-                    let (recording, replay) = engine.activity();
+                    let recording = engine.recording_state();
                     if recording.is_some() {
-                        let _ = events.send_blocking(Event::Timer(
-                            recording,
-                            replay,
-                            engine.suppress_indicator(),
-                        ));
+                        let _ = events
+                            .send_blocking(Event::Timer(recording, engine.suppress_indicator()));
                     }
                     continue;
                 }
@@ -215,7 +211,6 @@ struct Media {
     replay_seconds: Cell<f64>,
     watching: Cell<bool>,
     after_hold: Cell<Option<fn(&Media)>>,
-    tray: tray::Tray,
     indicator: recording::Indicator,
     performance: gtk::Box,
     sound: gtk::Box,
@@ -607,8 +602,7 @@ impl Media {
                     self.state.borrow_mut().profiles = profiles;
                 }
             }
-            Event::Timer(recording, replay, suppress_indicator) => {
-                self.tray.update(recording, replay);
+            Event::Timer(recording, suppress_indicator) => {
                 let visible = self.state.borrow().visible;
                 self.indicator
                     .update(recording, visible || suppress_indicator);
@@ -627,7 +621,6 @@ impl Media {
                 if self.epoch.get() != id {
                     return;
                 }
-                self.tray.update(next.recording, next.replay);
                 let visible = next.visible;
                 self.indicator
                     .update(next.recording, visible || next.suppress_indicator);
@@ -874,7 +867,6 @@ fn main() -> Result<()> {
         app(|a| a.send(Request::Close));
         glib::Propagation::Stop
     });
-    let tray = tray::install(|| app(Media::toggle));
     let indicator =
         recording::Indicator::new(|| app(|a| a.send(Request::Pause)), || app(Media::record));
     MEDIA.with(|m| {
@@ -904,7 +896,6 @@ fn main() -> Result<()> {
             replay_seconds: Cell::default(),
             watching: Cell::default(),
             after_hold: Cell::default(),
-            tray,
             indicator,
             performance: performance::panel(opts.pin_performance, |pin| {
                 app(|a| a.persist(|o| o.pin_performance = pin))

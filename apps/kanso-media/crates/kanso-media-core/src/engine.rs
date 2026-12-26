@@ -141,11 +141,8 @@ impl Engine {
             .as_ref()
             .is_some_and(|r| r.options.desktop && !r.selection.clean_output)
     }
-    pub fn activity(&self) -> (Option<(u64, bool)>, bool) {
-        (
-            self.record.as_ref().map(Session::recording_state),
-            self.replay.is_some(),
-        )
+    pub fn recording_state(&self) -> Option<(u64, bool)> {
+        self.record.as_ref().map(Session::recording_state)
     }
     pub fn profiles(&self) -> Vec<String> {
         self.record
