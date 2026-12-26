@@ -122,6 +122,11 @@ def exercise(control, runtime, full, stack, policy=False, regions=False):
         shortcut("ESC")
         time.sleep(0.4)
         assert not cli("status")["recording"] and not list(directory.glob("*.gif"))
+
+        def recording_layers():
+            return [v["geometry"] for v in call(control, "window-rules/list-views")
+                    if v["mapped"] and v["app-id"] == "kanso-media-recording"]
+
         for x, ext in [(140, "mp4"), (295, "gif")]:
             subprocess.run(["kanso-media", "toggle"], check=True)
             wait_for(geometry, "home")
@@ -146,7 +151,19 @@ def exercise(control, runtime, full, stack, policy=False, regions=False):
             wait_for(lambda: cli("status")["recording"], "region recording")
             wait_for(lambda: list(directory.glob(".kanso-media-*/encoder.json")), "first frame")
             time.sleep(1.3)
-            hud = geometry("kanso-media-recording")
+            layers = recording_layers()
+            assert len(layers) == 5, layers
+            hud, = [g for g in layers if min(g["width"], g["height"]) > 2]
+            left = int(target["x"] + 40)
+            bottom = int(top + (179 if ext == "gif" else 181))
+            ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=4)
+            _, dimensions, _, rgb = ppm.split(b"\n", 3)
+            width = int(dimensions.split()[0])
+            for px, py in [(left - 1, top + 30), (left + 321, top + 30),
+                           (left + 80, top - 1), (left + 80, bottom)]:
+                pos = (int(py) * width + px) * 3
+                r, g, b = rgb[pos:pos+3]
+                assert r > 200 and 80 < g < 150 and 80 < b < 150, (px, py, r, g, b, layers)
             assert hud and abs(hud["x"] + hud["width"] / 2 - (target["x"] + 200)) <= 1, hud
             if ext == "gif":
                 assert hud["y"] + hud["height"] == top - 8, hud
@@ -155,14 +172,17 @@ def exercise(control, runtime, full, stack, policy=False, regions=False):
             if ext == "gif":
                 subprocess.run(["kanso-media", "pause"], check=True)
                 wait_for(lambda: cli("status")["recording"][1], "GIF paused")
+                wait_for(lambda: len(recording_layers()) == 1, "outline hidden during pause")
                 target_process.terminate()
                 target_process.wait(timeout=3)
                 wait_for(lambda: not geometry("foot"), "desktop exposed")
                 subprocess.run(["kanso-media", "pause"], check=True)
                 wait_for(lambda: not cli("status")["recording"][1], "GIF resumed")
+                wait_for(lambda: len(recording_layers()) == 5, "outline restored")
                 time.sleep(0.8)
             subprocess.run(["kanso-media", "record"], check=True)
             path, = wait_for(lambda: list(directory.glob(f"*.{ext}")), "region export")
+            wait_for(lambda: not recording_layers(), "outline removed on stop")
             streams = json.loads(subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_streams", "-of", "json", path]))["streams"]
             stream, = streams
@@ -176,6 +196,12 @@ def exercise(control, runtime, full, stack, policy=False, regions=False):
                     "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
                 assert pixels[0] > 200 and pixels[-3] < 100, (pixels[:3], pixels[-3:])
                 assert 1.8 <= float(stream["duration"]) <= 2.5, stream
+                # At the display boundary the frame is drawn inside the selection.
+                # The exported bottom edge must still show the underlying desktop.
+                edge = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", path, "-vf", "crop=1:2:80:179",
+                    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                assert edge and max(edge[-6:]) < 100, edge[-6:]
                 print("PASS  Animated GIF preserves selected pixels across pause and resume")
             else:
                 check_clip(path, 1.3, "ee0000")

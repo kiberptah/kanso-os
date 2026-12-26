@@ -27,6 +27,10 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
   For region MP4s and GIFs, center the widget on the selection with an
   8 px gap below, moving above when it would run off the display. Clamp it
   to the screen if neither side fits. Verify both positions on Wayfire.
+  Outline active MP4 and GIF regions with a steady, click-through 2 px
+  urgent-red frame outside the selection. Move an edge inward only where
+  the screen ends. Exclude the frame from the saved image along with the
+  controls. Hide the outline during pause and remove it on stop or lock.
   Keep the widget visible on screen and out of both window and desktop videos.
   For desktop recordings use the Media Wayfire plugin's separate scene render
   without the recording layer, preserving the live content beneath it. If the

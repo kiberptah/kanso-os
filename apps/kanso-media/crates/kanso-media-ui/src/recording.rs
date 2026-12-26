@@ -14,6 +14,7 @@ const EDGE_MARGIN: i32 = 16;
 
 struct Inner {
     window: gtk::Window,
+    edges: [gtk::Window; 4],
     dot: gtk::DrawingArea,
     status: gtk::Label,
     timer_label: gtk::Label,
@@ -59,6 +60,47 @@ fn placement(
     (left, top.clamp(0, (height - ch).max(0)))
 }
 
+// Keep the interior free of surfaces so Wayfire never blurs the selection.
+// Use the same capture-excluded layer namespace as the recording controls.
+fn recording_layer() -> gtk::Window {
+    let window = ui::styled(
+        gtk::Window::new(gtk::WindowType::Toplevel),
+        "kanso-extruded-shell",
+    );
+    window.set_title("Kanso Media Recording");
+    window.set_decorated(false);
+    window.set_resizable(false);
+    window.set_skip_taskbar_hint(true);
+    window.set_skip_pager_hint(true);
+    window.set_accept_focus(false);
+    if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
+        window.set_visual(Some(&visual));
+    }
+    if layer_shell::is_supported() {
+        layer_shell::init_for_window(&window);
+        layer_shell::set_namespace(&window, "kanso-media-recording");
+        layer_shell::set_layer(&window, Layer::Overlay);
+        layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
+        layer_shell::set_anchor(&window, Edge::Top, true);
+    }
+
+    window
+}
+
+fn outline([x, y, w, h]: [i32; 4], (width, height): (i32, i32)) -> [[i32; 4]; 4] {
+    const LINE: i32 = 2;
+    let left = (x - LINE).max(0);
+    let top = (y - LINE).max(0);
+    let right = (x + w + LINE).min(width);
+    let bottom = (y + h + LINE).min(height);
+    [
+        [left, top, right - left, LINE],
+        [left, bottom - LINE, right - left, LINE],
+        [left, top, LINE, bottom - top],
+        [right - LINE, top, LINE, bottom - top],
+    ]
+}
+
 impl Inner {
     fn position(&self, region: Option<[i32; 4]>) {
         let window = &self.window;
@@ -68,11 +110,15 @@ impl Inner {
             let child = window.child()?;
             child.show_all();
             let (_, size) = child.preferred_size();
-            let (left, top) = placement(
-                [x - screen.x(), y - screen.y(), w, h],
-                (screen.width(), screen.height()),
-                (size.width, size.height),
-            );
+            let rect = [x - screen.x(), y - screen.y(), w, h];
+            let output = (screen.width(), screen.height());
+            for (edge, [x, y, w, h]) in self.edges.iter().zip(outline(rect, output)) {
+                layer_shell::set_monitor(edge, Some(&monitor));
+                layer_shell::set_margin(edge, Edge::Left, x);
+                layer_shell::set_margin(edge, Edge::Top, y);
+                edge.set_size_request(w, h);
+            }
+            let (left, top) = placement(rect, output, (size.width, size.height));
             Some((monitor, left, top))
         });
         // Region coordinates refer to the entire output, including reserved panel space.
@@ -123,6 +169,9 @@ impl Inner {
     ) {
         let Some((secs, paused)) = recording.filter(|_| !suppressed) else {
             self.stop_blink();
+            for edge in &self.edges {
+                edge.hide();
+            }
             if self.window.is_visible() {
                 self.window.hide();
             }
@@ -150,6 +199,15 @@ impl Inner {
             self.window.show_all();
         }
 
+        let show_frame = self.window.is_visible() && region.is_some() && !paused;
+        for edge in &self.edges {
+            if show_frame && !edge.is_visible() {
+                edge.show_all();
+            } else if !show_frame {
+                edge.hide();
+            }
+        }
+
         if paused {
             self.stop_blink();
             self.lit.set(false);
@@ -162,26 +220,19 @@ impl Inner {
 
 impl Indicator {
     pub fn new(on_pause: impl Fn() + 'static, on_stop: impl Fn() + 'static) -> Self {
-        let window = ui::styled(
-            gtk::Window::new(gtk::WindowType::Toplevel),
-            "kanso-extruded-shell",
-        );
-        window.set_title("Kanso Media Recording");
-        window.set_decorated(false);
-        window.set_resizable(false);
-        window.set_skip_taskbar_hint(true);
-        window.set_skip_pager_hint(true);
-        window.set_accept_focus(false);
-        if let Some(visual) = WidgetExt::screen(&window).and_then(|s| s.rgba_visual()) {
-            window.set_visual(Some(&visual));
-        }
-        if layer_shell::is_supported() {
-            layer_shell::init_for_window(&window);
-            layer_shell::set_namespace(&window, "kanso-media-recording");
-            layer_shell::set_layer(&window, Layer::Overlay);
-            layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
-            layer_shell::set_anchor(&window, Edge::Top, true);
-        }
+        let window = recording_layer();
+        let edges = std::array::from_fn(|_| {
+            let edge = recording_layer();
+            if layer_shell::is_supported() {
+                layer_shell::set_anchor(&edge, Edge::Left, true);
+                layer_shell::set_exclusive_zone(&edge, -1);
+            }
+            edge.connect_realize(|w| {
+                w.input_shape_combine_region(Some(&gtk::cairo::Region::create()))
+            });
+            edge.add(&ui::styled(ui::column(0), "media-recording-edge"));
+            edge
+        });
 
         let dot = gtk::DrawingArea::new();
         dot.set_size_request(14, 14);
@@ -219,6 +270,7 @@ impl Indicator {
 
         let inner = Rc::new(Inner {
             window,
+            edges,
             dot,
             status,
             timer_label,
@@ -275,6 +327,28 @@ impl Indicator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_wraps_the_crop_and_stays_visible_at_display_edges() {
+        assert_eq!(
+            outline([20, 30, 100, 50], (200, 100)),
+            [
+                [18, 28, 104, 2],
+                [18, 80, 104, 2],
+                [18, 28, 2, 54],
+                [120, 28, 2, 54]
+            ]
+        );
+        assert_eq!(
+            outline([0, 0, 200, 100], (200, 100)),
+            [
+                [0, 0, 200, 2],
+                [0, 98, 200, 2],
+                [0, 0, 2, 100],
+                [198, 0, 2, 100]
+            ]
+        );
+    }
 
     #[test]
     fn controls_prefer_below_and_stay_on_screen() {

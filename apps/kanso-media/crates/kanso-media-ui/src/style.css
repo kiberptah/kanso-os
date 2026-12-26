@@ -51,6 +51,10 @@ window.kanso-extruded-shell.media-tint {
     border-bottom-left-radius: 0;
 }
 
+.media-recording-edge {
+    background-color: @kanso_urgent;
+}
+
 .media-urgent-text {
     color: @kanso_urgent;
 }
