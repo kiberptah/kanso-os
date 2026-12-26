@@ -34,10 +34,21 @@ window.kanso-extruded-shell.media-tint {
     border-bottom-right-radius: 0;
 }
 
-.media-panel .media-split > button:last-child {
+.media-panel .media-split > box > button {
+    padding: 0 4px;
+    min-width: 0;
     border-top: 1px solid @kanso_border_hi;
     border-top-left-radius: 0;
     border-top-right-radius: 0;
+}
+
+.media-panel .media-split > box > button:first-child {
+    border-bottom-right-radius: 0;
+}
+
+.media-panel .media-split > box > button:last-child {
+    border-left: 1px solid @kanso_border_hi;
+    border-bottom-left-radius: 0;
 }
 
 .media-urgent-text {

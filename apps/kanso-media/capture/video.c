@@ -58,7 +58,7 @@ static AVCodecContext *codec;
 static AVFrame *frame;
 static SwsContext *scale;
 static AVBufferRef *va;
-static bool attempted, prepared;
+static bool attempted, prepared, region;
 
 static bool nv_init(void) {
     void *lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -198,11 +198,11 @@ static bool gpu_init(dev_t dev) {
     }
     bool nvidia =
         drm->bustype == DRM_BUS_PCI && drm->deviceinfo.pci && drm->deviceinfo.pci->vendor_id == 0x10de;
-    bool use_va = fd >= 0 && !nvidia && !staged && va_init(drm->nodes[DRM_NODE_RENDER]);
+    bool use_va = !region && fd >= 0 && !nvidia && !staged && va_init(drm->nodes[DRM_NODE_RENDER]);
     drmFreeDevice(&drm);
     if (staged && !nvidia) return false;
     if (fd < 0 || !(gbm = gbm_create_device(fd))) return false;
-    if (!nvidia) {
+    if (!nvidia && !region) {
         if (!use_va) warnx("no VA VPP support");
         return use_va;
     }
@@ -222,7 +222,7 @@ static bool gpu_init(dev_t dev) {
     glGenFramebuffers(1, &source_fb);
     if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError())
         return false;
-    return nv_init();
+    return region || nv_init();
 }
 
 void video_release_buffer(void) {
@@ -256,7 +256,7 @@ static bool allocate_slot(struct capture_slot *slot, struct connection *s, const
     const uint64_t *mods = caps->modifiers;
     unsigned count = caps->count;
     // Prefer a portable layout over vendor compression metadata planes.
-    if (va && !staged)
+    if (va && !staged && !region)
         for (unsigned i = 0; i < count; i++) {
             if (mods[i] == DRM_FORMAT_MOD_LINEAR) {
                 mods += i;
@@ -275,7 +275,7 @@ static bool allocate_slot(struct capture_slot *slot, struct connection *s, const
     if (dma < 0) return false;
     uint64_t mod = gbm_bo_get_modifier(bo);
     int stride = gbm_bo_get_stride(bo), offset = gbm_bo_get_offset(bo, 0);
-    if (va && !staged) {
+    if (va && !staged && !region) {
         if (!va_import(dma, w, h, caps->format, mod, offset, stride)) {
             warnx("VAAPI import unsupported");
             close(dma);
@@ -340,8 +340,8 @@ static bool allocate_slot(struct capture_slot *slot, struct connection *s, const
 
 struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps, int w, int h) {
     if (!attempted && !codec && !getenv("KANSO_MEDIA_SOFTWARE")) choose_device(caps->device, s->dmabuf && caps->count);
-    if (!s->dmabuf || !caps->count || !caps->device || (codec && !device && !staged) ||
-        getenv("KANSO_MEDIA_SOFTWARE"))
+    if (!s->dmabuf || !caps->count || !caps->device ||
+        (!region && ((codec && !device && !staged) || getenv("KANSO_MEDIA_SOFTWARE"))))
         return NULL;
     if (!attempted) {
         attempted = true;
@@ -356,6 +356,18 @@ struct wl_buffer *video_buffer(struct connection *s, const struct dma_caps *caps
         }
     }
     return video_current_buffer();
+}
+
+// Read only the selected rectangle. Clean scene captures on some drivers
+// offer shared-memory formats that cannot be copied from the render target.
+bool video_crop(unsigned x, unsigned y, unsigned w, unsigned h, uint32_t *canvas) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, source_fb);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb);
+    glBlitFramebuffer(x, y, x + w, y + h, 0, 0, width, height, GL_COLOR_BUFFER_BIT,
+                      w == (unsigned)width && h == (unsigned)height ? GL_NEAREST : GL_LINEAR);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
+    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, canvas);
+    return !glGetError();
 }
 
 bool video_import(void) {
@@ -477,7 +489,8 @@ static bool start_codec(const char *name, const char *node) {
     codec->thread_count = 4;
     codec->rc_max_rate = 18000000;
     codec->rc_buffer_size = 24000000;
-    codec->pix_fmt = AV_PIX_FMT_YUV420P;
+    bool rgb = !strcmp(name, "libx264rgb");
+    codec->pix_fmt = rgb ? AV_PIX_FMT_BGR0 : AV_PIX_FMT_YUV420P;
     if (node) {
         if (av_hwdevice_ctx_create(&va, AV_HWDEVICE_TYPE_VAAPI, node, NULL, 0) < 0) goto fail;
         codec->pix_fmt = AV_PIX_FMT_VAAPI;
@@ -505,7 +518,7 @@ static bool start_codec(const char *name, const char *node) {
     } else {
         av_opt_set(codec->priv_data, "preset", "ultrafast", 0);
         av_opt_set(codec->priv_data, "tune", "zerolatency", 0);
-        av_opt_set(codec->priv_data, "crf", "21", 0);
+        av_opt_set(codec->priv_data, "crf", rgb ? "0" : "21", 0);
         av_opt_set(codec->priv_data, "x264-params", "scenecut=0", 0);
     }
     if (avcodec_open2(codec, enc, NULL) < 0) goto fail;
@@ -527,6 +540,10 @@ fail:
 // dimensions and the capture clock must follow a software fallback.
 void video_prepare_shm(int *w, int *h, int *fps) {
     if (device || codec) return;
+    if (getenv("KANSO_MEDIA_RGB")) {
+        if (!start_codec("libx264rgb", NULL)) errx(1, "no lossless RGB encoder");
+        return;
+    }
     if (!getenv("KANSO_MEDIA_SOFTWARE") && !getenv("KANSO_MEDIA_POWER_SAVE")) {
         if (!access("/dev/nvidiactl", F_OK) && start_codec("h264_nvenc", NULL)) {
             encoder_node[0] = 0;
@@ -538,8 +555,16 @@ void video_prepare_shm(int *w, int *h, int *fps) {
         }
     }
     encoder_node[0] = 0;
-    if (width > 1280) width = *w = 1280;
-    if (height > 720) height = *h = 720;
+    if (getenv("KANSO_MEDIA_CROP")) {
+        if (width > 1280 || height > 720) {
+            double factor = width * 720 > height * 1280 ? 1280.0 / width : 720.0 / height;
+            width = *w = ((int)(width * factor) & ~1) ?: 2;
+            height = *h = ((int)(height * factor) & ~1) ?: 2;
+        }
+    } else {
+        if (width > 1280) width = *w = 1280;
+        if (height > 720) height = *h = 720;
+    }
     if (rate > 30) rate = *fps = 30;
     if (!start_codec("libx264", NULL)) errx(1, "no usable H.264 encoder");
 }
@@ -610,7 +635,7 @@ void video_progress(void) {
 }
 
 void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
-    bool dma = video_current_buffer() != NULL;
+    bool dma = !region && video_current_buffer() != NULL;
     if (!tick) {
         const char *name = !codec || !strcmp(codec->codec->name, "h264_nvenc") ? "NVENC"
                            : va ? "VA-API" : "CPU";
@@ -643,7 +668,8 @@ void video_submit(uint32_t *pixels, int64_t tick, bool changed) {
         errx(1, "NVENC frame submission failed");
     }
     if (!codec) errx(1, "no encoder initialized");
-    if (!tick && !dma) fprintf(stderr, "Kanso Media: shared memory / %s\n", codec->codec->name);
+    if (!tick && !dma) fprintf(stderr, "Kanso Media: %s / %s\n",
+                              region ? "region" : "shared memory", codec->codec->name);
     if (!tick && dma) fprintf(stderr, "Kanso Media: DMA-BUF / VAAPI VPP\n");
     if (changed && !dma && !prepared)
         convert_pixels((uint8_t *)pixels, width, height, width * 4, AV_PIX_FMT_BGRA);
@@ -686,7 +712,7 @@ static bool select_encoder(const char *path) {
     bool ok = start_codec("h264_vaapi", node);
     if (ok) {
         const char *transfer = getenv("KANSO_MEDIA_GPU_TRANSFER");
-        staged = transfer && !strcmp(transfer, "1");
+        staged = !region && transfer && !strcmp(transfer, "1");
         snprintf(encoder_node, sizeof(encoder_node), "%s", node);
         fprintf(stderr, "Kanso Media: VA-API encoder on %s\n", node);
     }
@@ -785,8 +811,9 @@ void video_init(int w, int h, int fps) {
     height = h;
     rate = fps;
     av_log_set_level(AV_LOG_ERROR);
+    region = getenv("KANSO_MEDIA_CROP") != NULL;
     const char *node = getenv("KANSO_MEDIA_VAAPI_DEVICE");
-    if (node && *node && !getenv("KANSO_MEDIA_SOFTWARE") && !select_encoder(node))
+    if (node && *node && !getenv("KANSO_MEDIA_RGB") && !getenv("KANSO_MEDIA_SOFTWARE") && !select_encoder(node))
         warnx("VA-API device unavailable, using automatic encoder selection");
 }
 

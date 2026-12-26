@@ -35,7 +35,7 @@ fn main() -> Result<()> {
                     .args(["-hide_banner", "-encoders"])
                     .output()?;
                 let names = String::from_utf8_lossy(&encoders.stdout);
-                for encoder in ["libx264", "aac", "png"] {
+                for encoder in ["libx264", "libx264rgb", "aac", "png", "gif"] {
                     ensure!(
                         names
                             .lines()

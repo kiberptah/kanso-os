@@ -41,7 +41,7 @@ def check_clip(path, expected, color):
     print(f"{path.name}  {duration:.2f}s  RGB {tuple(rgb)}", flush=True)
 
 
-def exercise(control, runtime, full, stack, policy=False):
+def exercise(control, runtime, full, stack, policy=False, regions=False):
     def start(*args, **kwargs):
         child = subprocess.Popen(args, **kwargs)
         stack.callback(child.wait, timeout=3)
@@ -108,6 +108,65 @@ def exercise(control, runtime, full, stack, policy=False):
     target_process = start("foot", "-o", "colors-dark.background=ee0000", "-T", "Target", "sleep", "160")
     wait_for(lambda: geometry("foot"), "red target")
     config = Path(os.environ["XDG_CONFIG_HOME"]) / "kanso/media.json"
+    if regions:
+        config.write_text(json.dumps(dict(sound="Silent")))
+        start("kanso-media-daemon")
+        wait_for((runtime / "kanso-media.sock").is_socket, "Media daemon")
+        directory = Path.home() / "Videos/Captures"
+        subprocess.run(["kanso-media", "toggle"], check=True)
+        wait_for(geometry, "home")
+        time.sleep(0.4)
+        capture_click(295, 185)
+        wait_for(lambda: not geometry(), "GIF picker")
+        time.sleep(0.4)
+        shortcut("ESC")
+        time.sleep(0.4)
+        assert not cli("status")["recording"] and not list(directory.glob("*.gif"))
+        for x, ext in [(140, "mp4"), (295, "gif")]:
+            subprocess.run(["kanso-media", "toggle"], check=True)
+            wait_for(geometry, "home")
+            time.sleep(0.4)
+            capture_click(x, 185)
+            wait_for(lambda: not geometry(), "region selector")
+            time.sleep(0.35)
+            target = geometry("foot")
+            for offset, mode in [(0, "press"), (1, "release")]:
+                call(control, "stipc/move_cursor", x=target["x"] + 40 + offset * 320,
+                     y=target["y"] + 40 + offset * 180)
+                time.sleep(0.1)
+                call(control, "stipc/feed_button", combo="BTN_LEFT", mode=mode)
+            wait_for(lambda: cli("status")["recording"], "region recording")
+            wait_for(lambda: list(directory.glob(".kanso-media-*/encoder.json")), "first frame")
+            time.sleep(1.3)
+            if ext == "gif":
+                subprocess.run(["kanso-media", "pause"], check=True)
+                wait_for(lambda: cli("status")["recording"][1], "GIF paused")
+                target_process.terminate()
+                target_process.wait(timeout=3)
+                wait_for(lambda: not geometry("foot"), "desktop exposed")
+                subprocess.run(["kanso-media", "pause"], check=True)
+                wait_for(lambda: not cli("status")["recording"][1], "GIF resumed")
+                time.sleep(0.8)
+            subprocess.run(["kanso-media", "record"], check=True)
+            path, = wait_for(lambda: list(directory.glob(f"*.{ext}")), "region export")
+            streams = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_streams", "-of", "json", path]))["streams"]
+            stream, = streams
+            # slurp includes both endpoints. H.264 uses even dimensions.
+            size = (321, 181) if ext == "gif" else (320, 180)
+            assert (stream["width"], stream["height"]) == size, stream
+            assert stream["codec_name"] == ("gif" if ext == "gif" else "h264")
+            if ext == "gif":
+                pixels = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", path, "-vf", "scale=1:1",
+                    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                assert pixels[0] > 200 and pixels[-3] < 100, (pixels[:3], pixels[-3:])
+                assert 1.8 <= float(stream["duration"]) <= 2.5, stream
+                print("PASS  Animated GIF preserves selected pixels across pause and resume")
+            else:
+                check_clip(path, 1.3, "ee0000")
+            assert not cli("--check")["desktop"]
+        return
     if policy:
         def command(action):
             subprocess.run(["kanso-media", action], check=True, timeout=6)
@@ -138,7 +197,7 @@ def exercise(control, runtime, full, stack, policy=False):
         wait_for(lambda: cli("status")["voice"], "enable microphone capture")
         capture_click(110, 247)
         wait_for(lambda: cli("--check")["desktop"], "desktop replay")
-        capture_click(100, 185)
+        capture_click(60, 185)
         settings = wait_for(lambda: geometry() if geometry() != home else None, "Replay settings")
         assert not cli("status")["replay_enabled"]
         click(settings["width"] - 60, settings["height"] - 96)
@@ -569,7 +628,7 @@ os.execv("/usr/bin/ffmpeg", sys.argv)
     (gate / "muxing").unlink()
     (gate / "publish").unlink()
     before_save = popup_pixels(panel)
-    capture_click(100, 185)
+    capture_click(60, 185)
     wait_for(lambda: popup_pixels(panel) != before_save, "Saving before publication")
     wait_for((gate / "muxing").exists, "second gated replay")
     time.sleep(0.25)
@@ -888,6 +947,7 @@ def stress(control, runtime, stack):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true", help="buffer 65 seconds and verify the last minute")
+    parser.add_argument("--regions", action="store_true")
     parser.add_argument("--policy", action="store_true")
     parser.add_argument("--stress", action="store_true")
     args = parser.parse_args()
@@ -916,7 +976,7 @@ def main():
             if args.stress:
                 stress(control, runtime, stack)
             else:
-                exercise(control, runtime, args.full, stack, args.policy)
+                exercise(control, runtime, args.full, stack, args.policy, args.regions)
 
 
 if __name__ == "__main__":

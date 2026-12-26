@@ -13,6 +13,10 @@ pub struct Window {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct Output {
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
     pub name: String,
 }
 #[derive(Default, Debug, Clone, Deserialize)]

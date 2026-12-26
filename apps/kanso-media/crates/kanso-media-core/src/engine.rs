@@ -105,6 +105,7 @@ pub enum Request {
     Enable { automatic: bool },
     Disable,
     Record,
+    Region(crate::region::Region),
     Pause,
     QuickSave,
     WatchReplay,
@@ -121,6 +122,7 @@ pub struct State {
     pub progress: Option<(f64, f64)>,
     pub suppress_indicator: bool,
     pub profiles: Vec<String>,
+    pub region: bool,
     pub recording: Option<(u64, bool)>,
     pub frozen: Timeline,
     pub fixed: Option<Selection>,
@@ -168,6 +170,10 @@ impl Engine {
                 .is_some_and(|r| (r.replay || r.options.desktop) && !r.selection.clean_overlay),
             progress: self.replay_progress(),
             suppress_indicator: self.suppress_indicator(),
+            region: self
+                .record
+                .as_ref()
+                .is_some_and(|r| r.options.region.is_some()),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
                 self.held.clone()
@@ -202,7 +208,7 @@ impl Engine {
         }
         if let Some(r) = &mut self.record {
             r.hold();
-            if self.replay.is_some() {
+            if self.replay.is_some() && r.options.region.is_none() {
                 self.held = r.snapshot(self.replay.as_ref());
             }
         }
@@ -258,16 +264,18 @@ impl Engine {
         let mut r = self.record.take()?;
         r.hold();
         if let Some(replay) = &mut self.replay {
-            replay.timeline.duration = r.timeline.duration;
-            replay.timeline.ended_at = r.timeline.ended_at;
-            replay.timeline.parts.extend(
-                r.timeline
-                    .parts
-                    .iter()
-                    .filter(|(_, p)| p.end > r.timeline.duration - 60.)
-                    .cloned(),
-            );
-            replay.timeline.expire(0.);
+            if r.options.region.is_none() {
+                replay.timeline.duration = r.timeline.duration;
+                replay.timeline.ended_at = r.timeline.ended_at;
+                replay.timeline.parts.extend(
+                    r.timeline
+                        .parts
+                        .iter()
+                        .filter(|(_, p)| p.end > r.timeline.duration - 60.)
+                        .cloned(),
+                );
+                replay.timeline.expire(0.);
+            }
             self.held = Timeline::default();
             if !self.visible {
                 let _ = replay.resume();
@@ -397,7 +405,7 @@ impl Engine {
         // Freeze the policy for the session, including pauses and focus changes.
         if matches!(
             cmd,
-            Request::AutoReplay | Request::Enable { .. } | Request::Record
+            Request::AutoReplay | Request::Enable { .. } | Request::Record | Request::Region(_)
         ) {
             options.power_saving = crate::encoding::on_battery();
         }
@@ -446,6 +454,10 @@ impl Engine {
             Request::Focus => self.focus(selection)?,
             Request::Restrict => {
                 if let Some(r) = &mut self.record {
+                    ensure!(
+                        r.options.region.is_none(),
+                        "Cannot change the selected region"
+                    );
                     ensure!(self.visible, "Open Media to restrict a recording");
                     ensure!(
                         r.selection.window.is_some(),
@@ -542,7 +554,19 @@ impl Engine {
                 self.visible = false;
                 return Ok(self.stop_record());
             }
-            Request::Record => {
+            Request::Record | Request::Region(_) => {
+                if let Request::Region(region) = cmd {
+                    ensure!(
+                        self.record.is_none() && !self.visible,
+                        "Region recording cancelled"
+                    );
+                    options.desktop = true;
+                    if region.gif {
+                        options.mic = false;
+                        options.sound = crate::Sound::Silent;
+                    }
+                    options.region = Some(region);
+                }
                 if self.record.is_some() {
                     let job = self.stop_record();
                     self.watch_replay()?;
@@ -551,7 +575,12 @@ impl Engine {
                 if !self.visible {
                     self.refresh_target();
                 }
-                let selection = if self.visible {
+                let selection = if let Some(region) = &options.region {
+                    Selection {
+                        display: Some(region.display.clone()),
+                        ..selection
+                    }
+                } else if self.visible {
                     selection
                 } else if let Some(replay) = &self.replay {
                     replay.selection.clone()
@@ -571,6 +600,10 @@ impl Engine {
                     "Cannot exclude Media from this display. Enable Close overlay when recording starts or record an app.");
                 if let Some(r) = &mut self.replay {
                     r.hold();
+                    // A crop cannot supply full-display replay. Start a fresh buffer on stop.
+                    if options.region.is_some() {
+                        r.timeline = Timeline::default();
+                    }
                 }
                 let quiet = options.quiet
                     && Command::new("kanso-notifications")
@@ -618,6 +651,13 @@ impl Engine {
                 }
             }
             Request::QuickSave => {
+                ensure!(
+                    !self
+                        .record
+                        .as_ref()
+                        .is_some_and(|r| r.options.region.is_some()),
+                    "Replay is paused during region recording"
+                );
                 if !self.visible {
                     self.refresh_target();
                 }

@@ -72,8 +72,19 @@ shadow margin. Clicks outside the panel dismiss Media.
 Open on three separately framed surfaces in a single transparent layer.
 Performance on the left and the mixer on the right share the same size.
 On narrow displays place both below Capture inside a scrolling container.
-The center has neutral Record / Save replay and Full screen / Region tiles
-with a 2:1 split and a top border on each lower action, plus system microphone mute. Below, show a compact Video: selector (Screen / App) and
+The center has Record above two equal actions, Save replay (circular arrow)
+and Record region, both with two-line labels. Full screen sits above Region
+and GIF. Keep the 2:1 tile split, lower dividers and system microphone mute.
+Record region and GIF close the overlay and let the user drag on one
+unrotated output. Escape cancels. Crop before encoding, never store a
+full display or alternate window in the region session. Pause replay and
+start a fresh buffer after recording. Reuse manual pause, resume and stop.
+Region MP4 follows recording quality and audio settings, fitting the selected
+area within the preset without upscaling and rounding down to even dimensions.
+GIF is silent and loops. Default to original pixels at 20 fps with lossless
+RGB staging and a separate palette per frame. Offer original and half size
+at 10 fps in Video settings. Show both formats under Captures.
+Below, show a compact Video: selector (Screen / App) and
 an Audio: row with icon-labeled App, System and Mic switches. Give the pair
 6 px of extra space above and below. Keep the video selector left-aligned at
 its natural width, independent of the audio row. While recording,
@@ -273,6 +284,7 @@ cargo build --locked --manifest-path apps/kanso-media/Cargo.toml
 make -C apps/kanso-media/capture check
 make -C apps/kanso-media/performance check
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/audio.py
+scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --regions
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --policy
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --full
 scripts/run-isolated-session.py -- python3 apps/kanso-media/tests/overlay.py --stress
@@ -315,6 +327,7 @@ decoded frames in a complete second after timing. Set
 `KANSO_MEDIA_GPU_TRANSFER=1` inside the isolated capture test above to
 exercise the new path and its fallback.
 
+The region test cancels the picker, then verifies both buttons, dimensions, duration, color and silent output.
 The policy test checks idle startup, enables and disables replay, restarts the daemon and records manually.
 Check the effective format and absence of idle capture processes before and
 after recording. The overlay test stalls discovery and checks opening and dismissal before the probe

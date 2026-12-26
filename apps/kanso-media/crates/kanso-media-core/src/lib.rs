@@ -5,6 +5,7 @@ pub mod engine;
 pub mod export;
 pub mod library;
 pub mod metrics;
+pub mod region;
 pub mod shortcuts;
 pub mod sources;
 pub mod trash;
@@ -40,6 +41,9 @@ pub struct Options {
     pub pin_performance: bool,
     pub quality: usize,
     pub record_quality: usize,
+    pub gif_quality: usize,
+    #[serde(skip)]
+    pub region: Option<region::Region>,
     pub encoder: encoding::Encoder,
     pub replay_enabled: bool,
     #[serde(skip)]
@@ -61,6 +65,8 @@ impl Default for Options {
             pin_performance: false,
             quality: 0,
             record_quality: 2,
+            gif_quality: 2,
+            region: None,
             encoder: encoding::Encoder::Automatic,
             replay_enabled: false,
             power_saving: false,
@@ -101,6 +107,7 @@ impl Options {
         }
         s.quality = s.quality.min(2);
         s.record_quality = s.record_quality.min(2);
+        s.gif_quality = s.gif_quality.min(2);
         s.shot = s.shot.min(3);
         s.after = s.after.min(2);
         Some(s)

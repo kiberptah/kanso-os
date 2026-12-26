@@ -298,17 +298,39 @@ impl Timeline {
         let staged = NamedTempFile::new_in(&dest)?;
         // A recording is already keyframe aligned and should not require a
         // second encode. Replays allow arbitrary cuts.
-        if req.recording && !restricted && mixed.is_none() {
+        if req.gif {
+            // A separate palette per frame preserves moving gradients without buffering the whole clip.
+            let fps = parts
+                .first()
+                .and_then(|p| p.format)
+                .context("Missing GIF frame rate")?[2];
+            const PALETTE: &str = concat!(
+                "split[a][b];[a]palettegen=stats_mode=single:reserve_transparent=0[p];",
+                "[b][p]paletteuse=new=1:dither=sierra2_4a"
+            );
+            cmd.args([
+                "-vf",
+                PALETTE,
+                "-fps_mode",
+                "vfr",
+                "-loop",
+                "0",
+                "-final_delay",
+                &(100 / fps).to_string(),
+                "-f",
+                "gif",
+            ]);
+        } else if req.recording && !restricted && mixed.is_none() {
             cmd.args(["-c:v", "copy"]);
         } else {
             cmd.args([
                 "-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-crf", "20",
             ]);
         }
-        success(
-            cmd.args(["-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"])
-                .arg(staged.path()),
-        )?;
+        if !req.gif {
+            cmd.args(["-c:a", "aac", "-movflags", "+faststart", "-f", "mp4"]);
+        }
+        success(cmd.arg(staged.path()))?;
         // Preserve the capture time even when encoding or trimming takes minutes.
         if let Some(at) = req.started_at.or_else(|| {
             self.ended_at?
@@ -322,7 +344,7 @@ impl Timeline {
             publish(
                 staged,
                 if req.recording { "Recording" } else { "Replay" },
-                "mp4",
+                if req.gif { "gif" } else { "mp4" },
             )?,
             missing,
         ))
@@ -330,6 +352,7 @@ impl Timeline {
 }
 #[derive(Clone)]
 pub struct Clip {
+    pub gif: bool,
     pub desktop: bool,
     pub sound: Sound,
     pub mic: bool,
@@ -341,6 +364,7 @@ pub struct Clip {
 impl Clip {
     pub fn new(o: &Options, recording: bool) -> Self {
         Self {
+            gif: recording && o.region.as_ref().is_some_and(|r| r.gif),
             desktop: o.desktop,
             sound: o.sound,
             mic: o.mic,
@@ -377,6 +401,26 @@ impl Feedback {
     }
 }
 
+pub(crate) fn select_area(cancelled: &AtomicBool, format: &str) -> Result<Option<String>> {
+    let mut selector = Command::new("slurp")
+        .args(["-f", format])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    while selector.try_wait()?.is_none() {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = selector.kill();
+            let _ = selector.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let pick = selector.wait_with_output()?;
+    if !pick.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8(pick.stdout)?))
+}
+
 pub fn screenshot(
     opts: &Options,
     selection: &Selection,
@@ -409,20 +453,10 @@ pub fn screenshot(
                 .arg(&selection.window.as_ref().context("Choose a window")?.id);
         }
         2 => {
-            let mut selector = Command::new("slurp").stdout(Stdio::piped()).spawn()?;
-            while selector.try_wait()?.is_none() {
-                if stopped() {
-                    let _ = selector.kill();
-                    let _ = selector.wait();
-                    return Ok(None);
-                }
-                std::thread::sleep(Duration::from_millis(30));
-            }
-            let pick = selector.wait_with_output()?;
-            if !pick.status.success() {
+            let Some(pick) = select_area(cancelled, "%x,%y %wx%h")? else {
                 return Ok(None);
-            }
-            cmd.arg("-g").arg(String::from_utf8(pick.stdout)?.trim());
+            };
+            cmd.arg("-g").arg(pick.trim());
         }
         3 => {}
         _ => bail!("Unknown screenshot mode"),
@@ -541,7 +575,8 @@ pub fn recent(extension: &str) -> Vec<PathBuf> {
         if let Ok(files) = fs::read_dir(dir) {
             for entry in files.flatten() {
                 let p = entry.path();
-                if p.extension().and_then(|s| s.to_str()) == Some(extension)
+                if p.extension()
+                    .is_some_and(|e| e == extension || (extension == "mp4" && e == "gif"))
                     && entry.file_type().is_ok_and(|t| t.is_file())
                 {
                     results.push((entry.metadata().and_then(|m| m.modified()).ok(), p))

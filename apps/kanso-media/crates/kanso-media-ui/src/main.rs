@@ -38,6 +38,11 @@ enum Event {
     Updated(u64, Box<State>, Option<String>),
     Timer(Option<(u64, bool)>, bool),
     Profiles(u64, Vec<String>),
+    Region(
+        Arc<AtomicBool>,
+        Result<Option<kanso_media_core::region::Region>>,
+        Box<Selection>,
+    ),
     Screenshot(Arc<AtomicBool>, Option<Feedback>),
     Message(Feedback),
     Saving,
@@ -452,8 +457,10 @@ impl Media {
         {
             self.hide()
         }
-        if matches!(cmd, Request::Enable { .. } | Request::Record)
-            && !self.selection.borrow().clean_overlay
+        if matches!(
+            cmd,
+            Request::Enable { .. } | Request::Record | Request::Region(_)
+        ) && !self.selection.borrow().clean_overlay
             && !self
                 .state
                 .borrow()
@@ -540,7 +547,7 @@ impl Media {
                             "replay": s.replay, "recording": s.recording,
                             "encoders": s.profiles, "replay_enabled": options.replay_enabled,
                             "voice": options.mic, "held_seconds": s.frozen.duration.min(60.),
-                            "buffering": s.replay && (!s.visible || s.progress.is_some()),
+                            "buffering": !s.region && s.replay && (!s.visible || s.progress.is_some()),
                             "buffered_seconds": s.progress.map(|(d,w)| d.max(w)),
                             "replay_seconds": self.replay_save.upgrade().map(|_| self.replay_seconds.get())
                         }).to_string();
@@ -650,6 +657,20 @@ impl Media {
                 self.update_source_label();
                 if let Some(msg) = error {
                     self.message(&msg)
+                }
+            }
+            Event::Region(cancelled, result, target) => {
+                if !cancelled.load(Ordering::Acquire) {
+                    self.shot.take();
+                    performance::suppress(self.state.borrow().suppress_pin);
+                    match result {
+                        Ok(Some(region)) => {
+                            self.selection.replace(*target);
+                            self.send(Request::Region(region));
+                        }
+                        Ok(None) => (),
+                        Err(e) => self.message(&e.to_string()),
+                    }
                 }
             }
             Event::Screenshot(cancelled, message) => {

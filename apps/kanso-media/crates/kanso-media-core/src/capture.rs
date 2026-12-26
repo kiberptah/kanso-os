@@ -157,7 +157,20 @@ pub fn source(mode: &str, id: &str, (w, h, fps): (u32, u32, u32), cursor: bool) 
     c
 }
 fn video_source(mode: &str, id: &str, o: &Options, replay: bool) -> Command {
-    let mut cmd = source(mode, id, o.video(replay), mode == "output" && o.pointer);
+    let mut format = o.video(replay);
+    if let Some(region) = &o.region {
+        format = region.video(format, o.gif_quality);
+    }
+    let mut cmd = source(mode, id, format, mode == "output" && o.pointer);
+    if let Some(region) = &o.region {
+        cmd.env(
+            "KANSO_MEDIA_CROP",
+            region.bounds.map(|n| n.to_string()).join(","),
+        );
+        if region.gif {
+            cmd.env("KANSO_MEDIA_RGB", "1");
+        }
+    }
     o.encoder.configure(&mut cmd);
     if o.power_saving {
         cmd.env("KANSO_MEDIA_POWER_SAVE", "1");
@@ -481,7 +494,7 @@ impl Live {
             monitors.insert(0, (id.to_owned(), stream));
             monitors.truncate(4);
         }
-        let mut need_window = window;
+        let mut need_window = if o.region.is_some() { None } else { window };
         let mut i = 0;
         while i < self.pipes.len() {
             let p = &mut self.pipes[i];

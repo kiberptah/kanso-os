@@ -29,6 +29,7 @@ static struct wl_buffer *buffer;
 static uint8_t *mapping;
 static Frame *in_flight;
 static int width, height, fps;
+static struct { unsigned x, y, w, h, screen_w, screen_h; } crop;
 static uint32_t transform;
 static uint32_t *canvas, *scratch;
 static bool have_image, still, encoded, changed, damaged, fresh, disable_dma;
@@ -134,6 +135,7 @@ static void ensure_buffer(void) {
     }
     active = current;
     fresh = true;
+    if (encoded && crop.w) video_prepare_shm(&width, &height, &fps);
     if (encoded && !disable_dma) {
         buffer = video_buffer(&server, &active.dma, active.width, active.height);
         if (buffer) return;
@@ -216,11 +218,24 @@ static void ready(void *data, Frame *frame) {
         if (!canvas) err(1, "allocate screenshot");
     }
     if (fresh || damaged || !encoded) {
+        if (crop.w && (transform || active.width != (int)crop.screen_w || active.height != (int)crop.screen_h))
+            errx(1, "display changed or rotated during region capture");
         if (mapping) {
-            if (!encoded || transform || !video_convert(mapping, active.width, active.height,
+            if (crop.w) {
+                const uint8_t *in[4] = {mapping + crop.y * active.stride +
+                                        crop.x * (active.stride / active.width)};
+                int strides[4] = {active.stride};
+                uint8_t *out[4] = {(uint8_t *)canvas};
+                int pitch[4] = {width * 4};
+                scaler = sws_getCachedContext(scaler, crop.w, crop.h, active.pixels, width, height,
+                                              AV_PIX_FMT_BGRA, SWS_BILINEAR, NULL, NULL, NULL);
+                if (!scaler || sws_scale(scaler, in, strides, 0, crop.h, out, pitch) != height)
+                    errx(1, "could not crop frame");
+            } else if (!encoded || transform || !video_convert(mapping, active.width, active.height,
                                                          active.stride, active.pixels))
                 compose();
-        } else if (transform || !video_import()) {
+        } else if (crop.w ? !video_crop(crop.x, crop.y, crop.w, crop.h, canvas)
+                          : transform || !video_import()) {
             disable_dma = true;
             drop_buffer();
             return;
@@ -357,6 +372,15 @@ int main(int argc, char **argv) {
     }
     const char *mode = getenv("KANSO_MEDIA_ENCODE");
     encoded = !still && mode && (!strcmp(mode, "replay") || !strcmp(mode, "record"));
+    const char *area = getenv("KANSO_MEDIA_CROP");
+    if (area) {
+        if (sscanf(area, "%u,%u,%u,%u,%u,%u", &crop.x, &crop.y, &crop.w, &crop.h,
+                   &crop.screen_w, &crop.screen_h) != 6 || !crop.w || !crop.h ||
+            crop.screen_w > 16384 || crop.screen_h > 16384 ||
+            crop.w > crop.screen_w || crop.h > crop.screen_h ||
+            crop.x > crop.screen_w - crop.w || crop.y > crop.screen_h - crop.h)
+            errx(2, "invalid capture region");
+    }
     if (encoded) video_init(width, height, fps);
     Session *session = start_session(still || !strcmp(argv[1], "window"), argv[2], argc == 7);
     stream(session);

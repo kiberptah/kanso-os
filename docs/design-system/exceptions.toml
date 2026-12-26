@@ -228,11 +228,13 @@ allow = [
 ]
 
 [kanso-media]
-reason = "The two independently focusable actions in each capture tile share a straight horizontal seam. Only the adjoining corners of the shared buttons are squared. The green New badge identifies fresh videos and screenshots over arbitrary thumbnail colors in both modes."
+reason = "Each capture tile joins one primary action to two compact, independently focusable lower actions. Square adjoining corners, divide the lower pair and reduce horizontal padding to fit two-line labels. The green New badge identifies fresh videos and screenshots over arbitrary thumbnail colors in both modes."
 allow = [
     "style.css literal .media-new-badge",
     "style.css override .media-panel .media-split > button:first-child",
-    "style.css override .media-panel .media-split > button:last-child",
+    "style.css override .media-panel .media-split > box > button",
+    "style.css override .media-panel .media-split > box > button:first-child",
+    "style.css override .media-panel .media-split > box > button:last-child",
 ]
 
 [kanso-archives]

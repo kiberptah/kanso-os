@@ -33,6 +33,17 @@ fn tile(name: &str, symbol: &str, action: fn(&Media)) -> gtk::Button {
     b
 }
 
+fn split_row(left: &gtk::Button, right: &gtk::Button) -> gtk::Box {
+    let row = gtk::Box::new(Orientation::Horizontal, 0);
+    row.set_homogeneous(true);
+    for button in [left, right] {
+        button.style_context().add_class("ku-compact");
+        button.set_height_request(50);
+        row.add(button);
+    }
+    row
+}
+
 fn button(title: &str, icon: &str, role: Action, f: impl Fn(&Media) + 'static) -> gtk::Button {
     let b = ui::button(title, role);
     if !icon.is_empty() {
@@ -288,7 +299,9 @@ impl Media {
             .as_ref()
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
-        let description = if state.ended.is_some() {
+        let description = if state.region {
+            format!("Region · {display}")
+        } else if state.ended.is_some() {
             format!("Source closed · {window} · {display}")
         } else if self.watching.get() {
             format!("Buffering · {window} · {display}")
@@ -336,26 +349,38 @@ impl Media {
         let options = self.options.borrow().clone();
         let save = if options.replay_enabled {
             button(
-                "Save replay",
-                "document-save-symbolic",
+                "Save\nreplay",
+                "view-refresh-symbolic",
                 Action::Secondary,
                 |a| a.send(Request::QuickSave),
             )
         } else {
             let off = button(
-                "Replay is off",
-                "document-save-symbolic",
+                "Save\nreplay",
+                "view-refresh-symbolic",
                 Action::Secondary,
                 |a| a.with_sources(Self::advanced),
             );
             if let Some(content) = off.child() {
                 content.style_context().add_class("ku-muted");
             }
-            off.set_tooltip_text(Some("Open Capture and replay to turn on instant replay"));
+            off.set_tooltip_text(Some("Replay is off. Open settings to turn it on."));
             off
         };
-        save.set_height_request(50);
-        record.add(&save);
+        let capturing_region = self.state.borrow().region;
+        let area = button(
+            "Record\nregion",
+            "media-record-symbolic",
+            Action::Secondary,
+            |a| a.with_sources(|a| a.pick_region(false)),
+        );
+        area.set_tooltip_text(Some("Select an area to record as MP4"));
+        area.set_sensitive(recording.is_none());
+        if capturing_region {
+            save.set_sensitive(false);
+            save.set_tooltip_text(Some("Replay resumes after region recording"));
+        }
+        record.add(&split_row(&save, &area));
         grid.attach(&record, 0, 0, 1, 1);
         let shot = ui::styled(ui::column(0), "media-split");
         shot.add(&tile("Full screen", "camera-photo-symbolic", |a| {
@@ -367,8 +392,12 @@ impl Media {
             Action::Secondary,
             |a| a.with_sources(|a| a.shoot(2)),
         );
-        region.set_height_request(50);
-        shot.add(&region);
+        let gif = button("GIF", "", Action::Secondary, |a| {
+            a.with_sources(|a| a.pick_region(true))
+        });
+        gif.set_tooltip_text(Some("Select an area to record as a silent animated GIF"));
+        gif.set_sensitive(recording.is_none());
+        shot.add(&split_row(&region, &gif));
         grid.attach(&shot, 1, 0, 1, 1);
 
         let mic = ui::action_button(gtk::Button::new(), Action::Secondary);
@@ -470,7 +499,9 @@ impl Media {
             .fixed
             .as_ref()
             .is_some_and(|s| s.window.is_some());
-        desktop.set_sensitive(recording.is_none() || (options.desktop && can_restrict));
+        desktop.set_sensitive(
+            !capturing_region && (recording.is_none() || (options.desktop && can_restrict)),
+        );
         if recording.is_some() && options.desktop && !can_restrict {
             desktop.set_tooltip_text(Some(
                 "Focus a uniquely identifiable window and reopen Media to restrict this recording.",
@@ -911,6 +942,16 @@ impl Media {
             opts.record_quality,
             |a, i| a.persist(|o| o.record_quality = i),
         ));
+        video.add(&choice(
+            "GIF quality",
+            &[
+                "Half size · 10 fps",
+                "Original size · 10 fps",
+                "Original size · 20 fps",
+            ],
+            opts.gif_quality,
+            |a, i| a.persist(|o| o.gif_quality = i),
+        ));
         let devices = ui::Dropdown::new(&[], "Checking devices…");
         devices.set_width(240);
         devices.button.set_sensitive(false);
@@ -987,6 +1028,20 @@ impl Media {
             "Reopening Media pauses an ongoing recording. Videos go to Videos/Captures.",
         ));
         page.add(&form);
+    }
+
+    fn pick_region(&self, gif: bool) {
+        let target = Box::new(self.selection.borrow().clone());
+        self.cancel_shot();
+        let cancelled = std::sync::Arc::default();
+        self.shot.replace(Some(std::sync::Arc::clone(&cancelled)));
+        super::performance::suppress(true);
+        self.send(Request::Close);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = kanso_media_core::region::Region::pick(gif, &cancelled);
+            let _ = tx.send_blocking(super::Event::Region(cancelled, result, target));
+        });
     }
 
     fn shoot(&self, mode: usize) {
