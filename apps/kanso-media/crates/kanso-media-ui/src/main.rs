@@ -547,7 +547,7 @@ impl Media {
                             "replay": s.replay, "recording": s.recording,
                             "encoders": s.profiles, "replay_enabled": options.replay_enabled,
                             "voice": options.mic, "held_seconds": s.frozen.duration.min(60.),
-                            "buffering": !s.region && s.replay && (!s.visible || s.progress.is_some()),
+                            "buffering": s.region.is_none() && s.replay && (!s.visible || s.progress.is_some()),
                             "buffered_seconds": s.progress.map(|(d,w)| d.max(w)),
                             "replay_seconds": self.replay_save.upgrade().map(|_| self.replay_seconds.get())
                         }).to_string();
@@ -559,7 +559,7 @@ impl Media {
                         self.cancel_shot();
                         self.hide();
                         self.state.replace(State::default());
-                        self.indicator.update(None, false);
+                        self.indicator.update(None, false, None);
                         self.toast.set_text("");
                         let _ = self.worker.send((
                             self.epoch.get(),
@@ -611,13 +611,17 @@ impl Media {
             }
             Event::Timer(recording, suppress_indicator) => {
                 let visible = self.state.borrow().visible;
-                self.indicator
-                    .update(recording, visible || suppress_indicator);
+                self.indicator.update(
+                    recording,
+                    visible || suppress_indicator,
+                    self.state.borrow().region,
+                );
                 self.state.borrow_mut().recording = recording;
             }
             Event::Opening(id) => {
                 if self.epoch.get() == id && self.opening.get() {
-                    self.indicator.update(self.state.borrow().recording, true);
+                    self.indicator
+                        .update(self.state.borrow().recording, true, None);
                     if self.body.children().is_empty() {
                         self.prepare();
                     }
@@ -629,8 +633,11 @@ impl Media {
                     return;
                 }
                 let visible = next.visible;
-                self.indicator
-                    .update(next.recording, visible || next.suppress_indicator);
+                self.indicator.update(
+                    next.recording,
+                    visible || next.suppress_indicator,
+                    next.region,
+                );
                 performance::suppress(next.suppress_pin || self.shot.borrow().is_some());
                 self.watching.set(next.progress.is_some());
                 let replay_changed = self.state.borrow().replay != next.replay

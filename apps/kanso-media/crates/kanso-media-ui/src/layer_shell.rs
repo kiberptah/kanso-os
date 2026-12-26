@@ -39,6 +39,10 @@ extern "C" {
     fn gtk_layer_init_for_window(window: *mut gtk::ffi::GtkWindow);
     fn gtk_layer_set_namespace(window: *mut gtk::ffi::GtkWindow, name_space: *const c_char);
     fn gtk_layer_set_layer(window: *mut gtk::ffi::GtkWindow, layer: Layer);
+    fn gtk_layer_set_monitor(
+        window: *mut gtk::ffi::GtkWindow,
+        monitor: *mut gtk::gdk::ffi::GdkMonitor,
+    );
     fn gtk_layer_set_anchor(window: *mut gtk::ffi::GtkWindow, edge: Edge, anchor: c_int);
     fn gtk_layer_set_margin(window: *mut gtk::ffi::GtkWindow, edge: Edge, margin_size: c_int);
     fn gtk_layer_set_exclusive_zone(window: *mut gtk::ffi::GtkWindow, exclusive_zone: c_int);
@@ -70,6 +74,12 @@ pub fn set_layer(window: &Window, layer: Layer) {
     let ptr: *mut gtk::ffi::GtkWindow = window.to_glib_none().0;
     unsafe {
         gtk_layer_set_layer(ptr, layer);
+    }
+}
+
+pub fn set_monitor(window: &Window, monitor: Option<&gtk::gdk::Monitor>) {
+    unsafe {
+        gtk_layer_set_monitor(window.to_glib_none().0, monitor.to_glib_none().0);
     }
 }
 

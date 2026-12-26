@@ -39,7 +39,54 @@ fn format_elapsed(seconds: u64) -> String {
     }
 }
 
+fn placement(
+    [x, y, w, h]: [i32; 4],
+    (width, height): (i32, i32),
+    (cw, ch): (i32, i32),
+) -> (i32, i32) {
+    const GAP: i32 = 8;
+    let left = (x + (w - cw) / 2).clamp(0, (width - cw).max(0));
+    let below = y + h + GAP;
+    let above = y - GAP - ch;
+    // If neither side fits, use the edge with more room.
+    let top = if below + ch <= height {
+        below
+    } else if above >= 0 || y >= height - y - h {
+        above
+    } else {
+        below
+    };
+    (left, top.clamp(0, (height - ch).max(0)))
+}
+
 impl Inner {
+    fn position(&self, region: Option<[i32; 4]>) {
+        let window = &self.window;
+        let target = region.and_then(|[x, y, w, h]| {
+            let monitor = window.display().monitor_at_point(x + w / 2, y + h / 2)?;
+            let screen = monitor.geometry();
+            let child = window.child()?;
+            child.show_all();
+            let (_, size) = child.preferred_size();
+            let (left, top) = placement(
+                [x - screen.x(), y - screen.y(), w, h],
+                (screen.width(), screen.height()),
+                (size.width, size.height),
+            );
+            Some((monitor, left, top))
+        });
+        // Region coordinates refer to the entire output, including reserved panel space.
+        layer_shell::set_monitor(window, target.as_ref().map(|t| &t.0));
+        layer_shell::set_exclusive_zone(window, if target.is_some() { -1 } else { 0 });
+        layer_shell::set_anchor(window, Edge::Right, target.is_none());
+        layer_shell::set_anchor(window, Edge::Left, target.is_some());
+        let (left, top, right) =
+            target.map_or((0, EDGE_MARGIN, EDGE_MARGIN), |(_, x, y)| (x, y, 0));
+        layer_shell::set_margin(window, Edge::Left, left);
+        layer_shell::set_margin(window, Edge::Right, right);
+        layer_shell::set_margin(window, Edge::Top, top);
+    }
+
     fn stop_blink(&self) {
         if let Some(id) = self.blink_timer.take() {
             id.remove();
@@ -68,7 +115,12 @@ impl Inner {
         self.blink_timer.replace(Some(id));
     }
 
-    fn update(self: &Rc<Self>, recording: Option<(u64, bool)>, suppressed: bool) {
+    fn update(
+        self: &Rc<Self>,
+        recording: Option<(u64, bool)>,
+        suppressed: bool,
+        region: Option<[i32; 4]>,
+    ) {
         let Some((secs, paused)) = recording.filter(|_| !suppressed) else {
             self.stop_blink();
             if self.window.is_visible() {
@@ -94,6 +146,7 @@ impl Inner {
         }
 
         if layer_shell::is_supported() && !self.window.is_visible() {
+            self.position(region);
             self.window.show_all();
         }
 
@@ -127,11 +180,7 @@ impl Indicator {
             layer_shell::set_namespace(&window, "kanso-media-recording");
             layer_shell::set_layer(&window, Layer::Overlay);
             layer_shell::set_keyboard_mode(&window, KeyboardMode::None);
-            layer_shell::set_exclusive_zone(&window, 0);
             layer_shell::set_anchor(&window, Edge::Top, true);
-            layer_shell::set_anchor(&window, Edge::Right, true);
-            layer_shell::set_margin(&window, Edge::Top, EDGE_MARGIN);
-            layer_shell::set_margin(&window, Edge::Right, EDGE_MARGIN);
         }
 
         let dot = gtk::DrawingArea::new();
@@ -213,14 +262,28 @@ impl Indicator {
         Self { inner }
     }
 
-    pub fn update(&self, recording: Option<(u64, bool)>, suppressed: bool) {
-        self.inner.update(recording, suppressed);
+    pub fn update(
+        &self,
+        recording: Option<(u64, bool)>,
+        suppressed: bool,
+        region: Option<[i32; 4]>,
+    ) {
+        self.inner.update(recording, suppressed, region);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_prefer_below_and_stay_on_screen() {
+        let place = |r| placement(r, (800, 600), (200, 40));
+        assert_eq!(place([100, 100, 300, 150]), (150, 258));
+        assert_eq!(place([100, 450, 300, 150]), (150, 402));
+        assert_eq!(place([0, 0, 50, 600]), (0, 0));
+        assert_eq!(place([750, 100, 50, 100]), (600, 208));
+    }
 
     #[test]
     fn elapsed_formats_minutes_and_hours() {

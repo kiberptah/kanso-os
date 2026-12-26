@@ -130,14 +130,28 @@ def exercise(control, runtime, full, stack, policy=False, regions=False):
             wait_for(lambda: not geometry(), "region selector")
             time.sleep(0.35)
             target = geometry("foot")
+            top = target["y"] + 40
+            if ext == "gif":
+                display = call(control, "window-rules/list-outputs")[0]["geometry"]
+                top = display["height"] - 181
+                view = next(v for v in call(control, "window-rules/list-views") if v["app-id"] == "foot")
+                call(control, "window-rules/configure-view", id=view["id"],
+                     geometry=dict(target, y=int(display["height"] - target["height"])))
+                time.sleep(0.2)
             for offset, mode in [(0, "press"), (1, "release")]:
                 call(control, "stipc/move_cursor", x=target["x"] + 40 + offset * 320,
-                     y=target["y"] + 40 + offset * 180)
+                     y=top + offset * 180)
                 time.sleep(0.1)
                 call(control, "stipc/feed_button", combo="BTN_LEFT", mode=mode)
             wait_for(lambda: cli("status")["recording"], "region recording")
             wait_for(lambda: list(directory.glob(".kanso-media-*/encoder.json")), "first frame")
             time.sleep(1.3)
+            hud = geometry("kanso-media-recording")
+            assert hud and abs(hud["x"] + hud["width"] / 2 - (target["x"] + 200)) <= 1, hud
+            if ext == "gif":
+                assert hud["y"] + hud["height"] == top - 8, hud
+            else:
+                assert hud["y"] == top + 181 + 8, hud
             if ext == "gif":
                 subprocess.run(["kanso-media", "pause"], check=True)
                 wait_for(lambda: cli("status")["recording"][1], "GIF paused")

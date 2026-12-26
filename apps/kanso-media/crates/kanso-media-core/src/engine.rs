@@ -122,7 +122,7 @@ pub struct State {
     pub progress: Option<(f64, f64)>,
     pub suppress_indicator: bool,
     pub profiles: Vec<String>,
-    pub region: bool,
+    pub region: Option<[i32; 4]>,
     pub recording: Option<(u64, bool)>,
     pub frozen: Timeline,
     pub fixed: Option<Selection>,
@@ -173,7 +173,7 @@ impl Engine {
             region: self
                 .record
                 .as_ref()
-                .is_some_and(|r| r.options.region.is_some()),
+                .and_then(|r| r.options.region.as_ref().map(|area| area.logical)),
             recording: self.record.as_ref().map(Session::recording_state),
             frozen: if self.visible {
                 self.held.clone()

@@ -228,7 +228,7 @@ allow = [
 ]
 
 [kanso-media]
-reason = "Each capture tile joins one primary action to two compact, independently focusable lower actions. Square adjoining corners, divide the lower pair and reduce horizontal padding to fit two-line labels. The green New badge identifies fresh videos and screenshots over arbitrary thumbnail colors in both modes."
+reason = "Each capture tile joins one primary action to two compact, independently focusable lower actions. Square adjoining corners, divide the lower pair and reduce horizontal padding to fit each half-width action. The green New badge identifies fresh videos and screenshots over arbitrary thumbnail colors in both modes."
 allow = [
     "style.css literal .media-new-badge",
     "style.css override .media-panel .media-split > button:first-child",

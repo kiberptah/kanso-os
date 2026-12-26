@@ -24,6 +24,9 @@ Wayfire settings for every binding. No game injection or new hotkey daemon.
 * Record forward, pause, resume and stop. Show capture activity even when
   the panel is closed via a floating top-right blinking red
   widget (`kanso-media-recording`) with elapsed time and pause/stop controls.
+  For region MP4s and GIFs, center the widget on the selection with an
+  8 px gap below, moving above when it would run off the display. Clamp it
+  to the screen if neither side fits. Verify both positions on Wayfire.
   Keep the widget visible on screen and out of both window and desktop videos.
   For desktop recordings use the Media Wayfire plugin's separate scene render
   without the recording layer, preserving the live content beneath it. If the
@@ -72,8 +75,8 @@ shadow margin. Clicks outside the panel dismiss Media.
 Open on three separately framed surfaces in a single transparent layer.
 Performance on the left and the mixer on the right share the same size.
 On narrow displays place both below Capture inside a scrolling container.
-The center has Record above two equal actions, Save replay (circular arrow)
-and Record region, both with two-line labels. Full screen sits above Region
+The center has Record above Replay and Region. Center the save and record
+icons above their respective single-line labels. Full screen sits above Region
 and GIF. Keep the 2:1 tile split, lower dividers and system microphone mute.
 Record region and GIF close the overlay and let the user drag on one
 unrotated output. Escape cancels. Crop before encoding, never store a

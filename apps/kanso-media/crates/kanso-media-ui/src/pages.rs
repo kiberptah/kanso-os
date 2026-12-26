@@ -299,7 +299,7 @@ impl Media {
             .as_ref()
             .map_or("No window", |w| w.app_id.as_str());
         let display = target.display.as_deref().unwrap_or("No display");
-        let description = if state.region {
+        let description = if state.region.is_some() {
             format!("Region · {display}")
         } else if state.ended.is_some() {
             format!("Source closed · {window} · {display}")
@@ -347,33 +347,27 @@ impl Media {
         }
         record.add(&primary);
         let options = self.options.borrow().clone();
-        let save = if options.replay_enabled {
-            button(
-                "Save\nreplay",
-                "view-refresh-symbolic",
-                Action::Secondary,
-                |a| a.send(Request::QuickSave),
-            )
+        let save = button("Replay", "document-save-symbolic", Action::Secondary, |a| {
+            if a.options.borrow().replay_enabled {
+                a.send(Request::QuickSave);
+            } else {
+                a.with_sources(Self::advanced);
+            }
+        });
+        save.set_image_position(gtk::PositionType::Top);
+        if options.replay_enabled {
+            save.set_tooltip_text(Some("Save replay"));
         } else {
-            let off = button(
-                "Save\nreplay",
-                "view-refresh-symbolic",
-                Action::Secondary,
-                |a| a.with_sources(Self::advanced),
-            );
-            if let Some(content) = off.child() {
+            if let Some(content) = save.child() {
                 content.style_context().add_class("ku-muted");
             }
-            off.set_tooltip_text(Some("Replay is off. Open settings to turn it on."));
-            off
-        };
-        let capturing_region = self.state.borrow().region;
-        let area = button(
-            "Record\nregion",
-            "media-record-symbolic",
-            Action::Secondary,
-            |a| a.with_sources(|a| a.pick_region(false)),
-        );
+            save.set_tooltip_text(Some("Replay is off. Open settings to turn it on."));
+        }
+        let capturing_region = self.state.borrow().region.is_some();
+        let area = button("Region", "media-record-symbolic", Action::Secondary, |a| {
+            a.with_sources(|a| a.pick_region(false))
+        });
+        area.set_image_position(gtk::PositionType::Top);
         area.set_tooltip_text(Some("Select an area to record as MP4"));
         area.set_sensitive(recording.is_none());
         if capturing_region {

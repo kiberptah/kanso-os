@@ -7,6 +7,8 @@ use std::sync::atomic::AtomicBool;
 pub struct Region {
     pub display: String,
     pub gif: bool,
+    // Global logical coordinates for positioning the controls, independent of encoding scale.
+    pub logical: [i32; 4],
     pub bounds: [u32; 6],
 }
 
@@ -38,6 +40,7 @@ impl Region {
                 return Ok(Some(Self {
                     display: source.name.clone(),
                     gif,
+                    logical: rect.map(|n| n as i32),
                     bounds,
                 }));
             }
@@ -106,6 +109,7 @@ mod tests {
         let mut r = Region {
             display: String::new(),
             gif: true,
+            logical: [0, 0, 2001, 1001],
             bounds: [0, 0, 2001, 1001, 3840, 2160],
         };
         assert_eq!(r.video((1280, 720, 30), 2), (2001, 1001, 20));
