@@ -474,7 +474,7 @@ pub fn build_appearance_page(paths: KansoPaths, css_provider: Rc<CssProvider>) -
         &mode_titled("Tint Opacity", initial.mode),
         "Blend strength of the Acrylic tint color (0% disables tint).",
         0.0,
-        0.60,
+        0.90,
         0.01,
         init_tint.a,
         100.0,
