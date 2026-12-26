@@ -1,7 +1,7 @@
 # Maintainer: Kanso OS <https://github.com/kiberptah/kanso-os>
 pkgname=kanso-archives
 pkgver=0.1.0
-pkgrel=18
+pkgrel=19
 pkgdesc='Native Kanso archive manager with Thunar integration'
 arch=('x86_64')
 url='https://github.com/kiberptah/kanso-os'
@@ -9,7 +9,7 @@ license=('MIT' 'LicenseRef-unrar-rs')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'libarchive' 'libnotify' 'thunar' 'thunar-archive-plugin' 'libgcc' 'pango' 'shared-mime-info')
 makedepends=('cargo' 'pkgconf')
 source=('kanso-archives-src.tar.gz')
-sha256sums=('985284f9493296d29365506d7d1ef867e43b9ab7850c3955ce132a6b603d5541')
+sha256sums=('c9652cfec2fcfa94d2a465d9aca15cc6a36e6c84cba7274daa518bde437c5769')
 
 prepare() {
   cd "$srcdir/apps/$pkgname"

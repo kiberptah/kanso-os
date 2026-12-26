@@ -35,6 +35,24 @@ def check(root):
     output = root / "output"
     output.mkdir()
     run("--dry-run", folder)
+    # Patch equal-length ASCII placeholders in both ZIP headers to keep
+    # the UTF-8 flag clear, as some Windows and macOS writers do.
+    mixed = root / "mixed.zip"
+    with zipfile.ZipFile(mixed, "w") as z:
+        z.writestr("audio/Skogafoss.wav", b"water")
+        z.writestr("audio/---.wav", b"coins")
+    mixed.write_bytes(mixed.read_bytes()
+                      .replace(b"Skogafoss", "Skógafoss".encode("cp437"))
+                      .replace(b"---.wav", "–.wav".encode()))
+    names = run("--list", mixed).decode().splitlines()
+    assert "audio/Skógafoss.wav" in names and "audio/–.wav" in names
+    run("--extract", output, mixed)
+    assert (output / "audio/Skógafoss.wav").read_bytes() == b"water"
+    assert (output / "audio/–.wav").read_bytes() == b"coins"
+    shutil.rmtree(output / "audio")
+    mixed.write_bytes(mixed.read_bytes().replace(b"audio/", b"../xx/"))
+    run("--extract", output, mixed, ok=False)
+    assert not list(output.iterdir())
     for ext in ("zip", "tar", "tar.gz", "tar.xz", "tar.bz2", "tar.zst", "7z"):
         path = root / f"test.{ext}"
         run("--create", path, folder)

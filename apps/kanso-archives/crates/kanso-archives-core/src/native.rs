@@ -164,6 +164,37 @@ pub(super) fn visit(
 ) -> Result<()> {
     read_archive(Some(file), None, path, password, visitor)
 }
+// Some ZIP writers omit the UTF-8 flag even for UTF-8 names. Only fall
+// back to ZIP's original code page when the returned bytes require it.
+fn entry_path(name: &CStr, format: i32) -> Result<PathBuf> {
+    const ARCHIVE_FORMAT_ZIP: i32 = 0x50000;
+    const CP437_HIGH: [char; 128] = [
+        'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ',
+        'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', 'á', 'í', 'ó', 'ú',
+        'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', '╡',
+        '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', '└', '┴', '┬', '├', '─', '┼', '╞', '╟',
+        '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘',
+        '┌', '█', '▄', '▌', '▐', '▀', 'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ',
+        '∞', 'φ', 'ε', '∩', '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²',
+        '■', '\u{a0}',
+    ];
+    match name.to_str() {
+        Ok(path) => Ok(path.into()),
+        Err(_) if format == ARCHIVE_FORMAT_ZIP => {
+            let path: String = name
+                .to_bytes()
+                .iter()
+                .map(|&byte| match byte {
+                    0..=127 => char::from(byte),
+                    _ => CP437_HIGH[usize::from(byte - 128)],
+                })
+                .collect();
+            Ok(path.into())
+        }
+        Err(error) => Err(error).context("Unsupported filename encoding"),
+    }
+}
+
 fn read_archive(
     file: Option<File>,
     split: Option<&mut Split>,
@@ -229,11 +260,7 @@ fn read_archive(
             } else {
                 let p = archive_entry_pathname(e);
                 ensure!(!p.is_null(), "Missing archive entry name");
-                PathBuf::from(
-                    CStr::from_ptr(p)
-                        .to_str()
-                        .context("Unsupported filename encoding")?,
-                )
+                entry_path(CStr::from_ptr(p), archive_format(a))?
             };
             let kind = archive_entry_filetype(e);
             let item = Item {

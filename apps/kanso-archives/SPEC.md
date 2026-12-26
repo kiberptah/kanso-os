@@ -82,6 +82,8 @@ and selection through the installed kanso-archives.tap adapter.
   a single existing top-level directory without double nesting. Each input
   archive in a batch is a separate job for file publication purposes.
 - The libarchive adapter streams ZIP, TAR, compressed files and ISO.
+  Prefer valid UTF-8 for ZIP names, including unflagged names. Decode legacy
+  non-UTF-8 ZIP names as CP437 before normal path and conflict checks.
   sevenz-rust2 handles 7z. unrar-rs handles RAR, including password-protected
   headers. Never pass a destination to a decoder. RAR, ISO and split sets
   are read-only. RAR creation, remote URIs, mounting, and launching embedded
