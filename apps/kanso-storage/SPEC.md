@@ -1,7 +1,7 @@
 # Kanso Storage
 
-Native read-only disk analyzer. Launch with an optional folder, or open a
-mounted volume from Settings. No deletion, drive mounting or system changes.
+Native disk analyzer. Launch with an optional folder, or open a
+mounted volume from Settings. No drive mounting or system changes.
 Use --check and --dry-run headlessly, or --summary PATH for a real scan.
 Verify the tree, file groups, linked treemap, drive switching, cancellation,
 folder zoom and unreadable entries in dark and light themes. Test sparse files,
@@ -28,3 +28,17 @@ file metadata after system authorization. Never elevate the GTK process.
   immediately. Expand incoming folders before sizes are known. The preview
   shows up to 4,096 folders. Finishing restores the selection in folder mode.
   Stop and failure clear the preview. Protected rescans keep previous results.
+
+## Removing files
+
+Select a single regular file in the tree or treemap in either view. Use the
+Trash menu or press Delete to move it to Trash. Shift+Delete or Delete
+Permanently opens a warning with the path and Cancel focused by default.
+Folders, groups and scans in progress never offer removal. Check device,
+inode and change time before removal. All changes run as the desktop user,
+even after a protected scan. Success starts a fresh unprivileged scan.
+
+Run the ignored GTK test under an isolated session with Broadway. Verify
+Cancel preserves the file, permanent confirmation removes it, blocked Trash
+leaves the original intact and a trashed file can be recovered with its
+contents intact. The core tests also cover stale results and symlinks.

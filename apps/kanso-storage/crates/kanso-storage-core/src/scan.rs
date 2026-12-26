@@ -11,7 +11,48 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Emit<'a> = dyn FnMut(usize, &OsStr, u64, bool) -> io::Result<()> + 'a;
+// Device, inode and change time distinguish replacements between scan and action.
+pub(super) type FileId = [u64; 3];
+fn identity(st: &fs::Stat) -> FileId {
+    [
+        st.st_dev,
+        st.st_ino,
+        (st.st_ctime as u64)
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(st.st_ctime_nsec),
+    ]
+}
+
+#[derive(Clone, Copy)]
+pub enum Removal {
+    Trash,
+    Permanent,
+}
+
+impl Index {
+    pub fn remove_file(&self, id: usize, action: Removal) -> Result<(), String> {
+        let expected = self
+            .nodes
+            .get(id)
+            .and_then(|n| n.identity)
+            .ok_or("Select a file")?;
+        let path = self.path(id);
+        let st = fs::statat(fs::CWD, &path, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|e| format!("Cannot check file: {e}"))?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || identity(&st) != expected
+        {
+            return Err("File changed since the scan. Rescan and try again.".into());
+        }
+        match action {
+            Removal::Trash => kanso_files::move_to_trash(&path),
+            Removal::Permanent => {
+                std::fs::remove_file(path).map_err(|e| format!("Cannot delete file: {e}"))
+            }
+        }
+    }
+}
+
+type Emit<'a> = dyn FnMut(usize, &OsStr, u64, Option<FileId>) -> io::Result<()> + 'a;
 struct Walker<'a> {
     emit: &'a mut Emit<'a>,
     next: usize,
@@ -54,7 +95,12 @@ impl Walker<'_> {
                     if st.st_nlink > 1 && !self.links.insert((st.st_dev, st.st_ino)) {
                         continue;
                     }
-                    (self.emit)(parent, label, st.st_blocks.max(0) as u64 * 512, true)?;
+                    (self.emit)(
+                        parent,
+                        label,
+                        st.st_blocks.max(0) as u64 * 512,
+                        Some(identity(&st)),
+                    )?;
                     self.next += 1;
                 }
                 FileType::Directory => {
@@ -71,7 +117,7 @@ impl Walker<'_> {
                     match fs::openat2(&fd, name, flags(), Mode::empty(), resolve) {
                         Ok(child) => {
                             let id = self.next;
-                            (self.emit)(parent, label, 0, false)?;
+                            (self.emit)(parent, label, 0, None)?;
                             self.next += 1;
                             if depth == 0 && pending.len() < 64 {
                                 pending.push((child, label.to_owned(), id));
@@ -157,7 +203,7 @@ pub fn scan(
     mut progress: impl FnMut(Progress<'_>) -> io::Result<()>,
 ) -> io::Result<Index> {
     let mut index = Index::default();
-    index.push(0, path.as_os_str().into(), 0, false);
+    index.push(0, path.as_os_str().into(), 0, None);
     index.skipped = walk(path, &mut |p, n, b, f| {
         index.push(p, n.into(), b, f);
         index.report(&mut progress)?;
@@ -166,14 +212,19 @@ pub fn scan(
     Ok(index.finish())
 }
 
-// Fixed-width parent, allocated bytes and kind, followed by a length-prefixed
+// Fixed-width parent, allocated bytes, kind and optional file identity, followed by a length-prefixed
 // raw filename. A zero length terminates the stream with the skipped count.
 pub fn write_scan(path: &Path, mut out: impl Write) -> io::Result<()> {
     let skipped = walk(path, &mut |p, n, b, f| {
         out.write_all(&(n.len() as u16).to_le_bytes())?;
         out.write_all(&(p as u64).to_le_bytes())?;
         out.write_all(&b.to_le_bytes())?;
-        out.write_all(&[f as u8])?;
+        out.write_all(&[f.is_some() as u8])?;
+        if let Some(fields) = f {
+            for value in fields {
+                out.write_all(&value.to_le_bytes())?;
+            }
+        }
         out.write_all(n.as_bytes())
     })?;
     out.write_all(&[0, 0])?;
@@ -186,7 +237,7 @@ pub fn read_scan(
     mut progress: impl FnMut(Progress<'_>) -> io::Result<()>,
 ) -> io::Result<Index> {
     let mut index = Index::default();
-    index.push(0, path.as_os_str().into(), 0, false);
+    index.push(0, path.as_os_str().into(), 0, None);
     loop {
         let mut len = [0; 2];
         input.read_exact(&mut len)?;
@@ -201,6 +252,17 @@ pub fn read_scan(
         input.read_exact(&mut field)?;
         let mut flag = [0];
         input.read_exact(&mut flag)?;
+        let file = if flag[0] == 1 {
+            let mut fields = [0; 3];
+            for value in &mut fields {
+                let mut bytes = [0; 8];
+                input.read_exact(&mut bytes)?;
+                *value = u64::from_le_bytes(bytes);
+            }
+            Some(fields)
+        } else {
+            None
+        };
         let mut name = vec![0; len];
         input.read_exact(&mut name)?;
         if parent >= index.nodes.len() as u64
@@ -214,7 +276,7 @@ pub fn read_scan(
             parent as usize,
             OsString::from_vec(name),
             u64::from_le_bytes(field),
-            flag[0] != 0,
+            file,
         );
         index.report(&mut progress)?;
     }
@@ -227,6 +289,24 @@ mod tests {
         fs,
         os::unix::fs::{symlink, MetadataExt},
     };
+    #[test]
+    fn reject_non_files_and_stale_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("original");
+        fs::write(&path, "old").unwrap();
+        let index = scan(temp.path(), |_| Ok(())).unwrap();
+        fs::rename(&path, temp.path().join("saved")).unwrap();
+        fs::write(&path, "new").unwrap();
+        for id in [0, 1, index.types, usize::MAX] {
+            assert!(index.remove_file(id, Removal::Permanent).is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        fs::remove_file(&path).unwrap();
+        symlink("saved", &path).unwrap();
+        assert!(index.remove_file(1, Removal::Trash).is_err());
+        assert!(path.is_symlink());
+    }
+
     #[test]
     fn scan_and_stream_agree() {
         let temp = tempfile::tempdir().unwrap();

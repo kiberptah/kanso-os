@@ -520,10 +520,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kanso-files"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "rustix",
+]
+
+[[package]]
 name = "kanso-storage-core"
 version = "0.1.0"
 dependencies = [
  "kanso-drives",
+ "kanso-files",
  "rustix",
  "tempfile",
 ]

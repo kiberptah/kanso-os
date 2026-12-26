@@ -155,6 +155,7 @@ struct Explorer {
     status: gtk::Label,
     stats: gtk::Label,
     bar: gtk::ProgressBar,
+    remove: gtk::MenuButton,
     reveal: gtk::Button,
     protected: gtk::Button,
     stop: gtk::Button,
@@ -222,7 +223,9 @@ impl Explorer {
         self.stop.show();
         self.spinner.show();
         self.spinner.start();
+        self.remove.set_sensitive(false);
         let tree = self.tree.upgrade().unwrap();
+        self.status.set_tooltip_text(None);
         self.status.set_text("Scanning…");
         if !admin {
             self.tree.upgrade().unwrap().set_model(gtk::TreeModel::NONE);
@@ -354,6 +357,7 @@ impl Explorer {
                 tree.set_model(gtk::TreeModel::NONE);
             }
             s.spinner.stop();
+            s.update_removal();
             s.spinner.hide();
             s.stop.hide();
             if s.protected.is_sensitive()
@@ -364,6 +368,76 @@ impl Explorer {
             glib::ControlFlow::Break
         });
     }
+    fn update_removal(&self) {
+        self.remove.set_sensitive(
+            !self.spinner.is_active()
+                && self
+                    .data
+                    .borrow()
+                    .nodes
+                    .get(self.selected.get())
+                    .is_some_and(|n| n.kind.is_some()),
+        );
+    }
+
+    fn remove_selected(self: &Rc<Self>, action: Removal) {
+        if !self.remove.is_sensitive() {
+            return;
+        }
+        let id = self.selected.get();
+        if matches!(action, Removal::Trash) {
+            self.apply_removal(id, action);
+            return;
+        }
+        let title = "Permanently delete this file?";
+        let card = dialog::card(true);
+        card.add(&label(title, "kanso-heading"));
+        let path = self.data.borrow().path(id);
+        let name = body(&path.to_string_lossy());
+        name.set_max_width_chars(54);
+        name.set_line_wrap(true);
+        name.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        card.add(&name);
+        card.add(&body("This bypasses Trash and cannot be undone."));
+        let buttons = row();
+        buttons.set_halign(gtk::Align::End);
+        let cancel = button("Cancel", Action::Secondary);
+        let confirm = button("Delete Permanently", Action::Destructive);
+        buttons.add(&cancel);
+        buttons.add(&confirm);
+        card.add(&buttons);
+        let state = self.clone();
+        let scan = self.cancel.borrow().clone();
+        confirm.connect_clicked(move |_| {
+            if Arc::ptr_eq(&scan, &state.cancel.borrow()) {
+                state.apply_removal(id, action);
+            }
+        });
+        dialog::present(
+            self.remove.upcast_ref(),
+            title,
+            &card,
+            &cancel,
+            &confirm,
+            true,
+            cancel.upcast_ref(),
+        );
+    }
+
+    fn apply_removal(self: &Rc<Self>, id: usize, action: Removal) {
+        let result = self.data.borrow().remove_file(id, action);
+        match result {
+            Ok(()) => {
+                let location = self.location.borrow().clone();
+                self.start(location, false);
+            }
+            Err(error) => {
+                self.status.set_text(&error);
+                self.status.set_tooltip_text(Some(&error));
+            }
+        }
+    }
+
     fn base(&self) -> usize {
         if self.types.get() {
             self.data.borrow().types
@@ -520,6 +594,9 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
     toolbar.pack_start(&path, true, true, 0);
     let reveal = icon_button("system-file-manager-symbolic", "Show in file manager");
     toolbar.add(&reveal);
+    let menu = context_menu();
+    let remove = icon_menu_button("user-trash-symbolic", "Remove selected file", &menu);
+    toolbar.add(&remove);
     page.add(&toolbar);
     let pane = horizontal_split("Resize folder tree", 390);
     let tree = tree_view();
@@ -597,6 +674,7 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
         status,
         stats,
         bar,
+        remove,
         reveal: reveal.clone(),
         protected: protected.clone(),
         stop: stop.clone(),
@@ -620,7 +698,35 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
         glib::Propagation::Proceed
     });
     let s = state.clone();
+    for (title, action) in [
+        ("Move to Trash", Removal::Trash),
+        ("Delete Permanently…", Removal::Permanent),
+    ] {
+        let weak = Rc::downgrade(&state);
+        append_command(&menu, title, move || {
+            if let Some(state) = weak.upgrade() {
+                state.remove_selected(action);
+            }
+        });
+    }
+    let weak = Rc::downgrade(&state);
+    tree.connect_key_press_event(move |_, event| {
+        use gtk::gdk::{keys::constants::Delete, ModifierType};
+        let mods = event.state() & gtk::accelerator_get_default_mod_mask();
+        if event.keyval() == Delete && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+            if let Some(state) = weak.upgrade() {
+                state.remove_selected(if mods.is_empty() {
+                    Removal::Trash
+                } else {
+                    Removal::Permanent
+                });
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
     tree.selection().connect_changed(move |sel| {
+        s.remove.set_sensitive(false);
         if let Some((model, iter)) = sel.selected() {
             let id = model.value(&iter, 3).get::<u32>().unwrap() as usize;
             let data = s.data.borrow();
@@ -628,6 +734,7 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
                 return;
             };
             s.selected.set(id);
+            s.update_removal();
             s.reveal.set_sensitive(data.physical(id));
             let text = format!("{}  ·  {}", data.path(id).display(), size(item.bytes));
             s.path.set_text(&text);
@@ -709,6 +816,9 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
                         s.open(id);
                     } else {
                         s.select(id);
+                        if let Some(tree) = s.tree.upgrade() {
+                            tree.grab_focus();
+                        }
                     }
                 }
             }
@@ -810,7 +920,9 @@ fn main() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     window.set_default_size(1000, 680);
     let _style = foundation::initialize(&window, include_str!("storage.css"));
     let (content, explorer) = page(&window, path);
-    window.add(&content);
+    let overlay = gtk::Overlay::new();
+    overlay.add(&content);
+    window.add(&overlay);
     window.connect_destroy(move |_| {
         explorer.cancel.borrow().store(true, Ordering::Relaxed);
         gtk::main_quit();
@@ -832,7 +944,9 @@ fn linked_tree_and_map() {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     let _style = foundation::initialize(&window, include_str!("storage.css"));
     let (content, s) = page(&window, root.clone());
-    window.add(&content);
+    let overlay = gtk::Overlay::new();
+    overlay.add(&content);
+    window.add(&overlay);
     window.set_default_size(850, 650);
     window.show_all();
     assert!(s.spinner.is_active() && s.spinner.is_visible());
@@ -917,6 +1031,79 @@ fn linked_tree_and_map() {
     assert_eq!(s.tiles.borrow().len(), 1);
     s.up.emit_clicked();
     assert_eq!(s.root.get(), 0);
+    assert!(!s.remove.is_sensitive());
+    let select_clip = || {
+        let id = s
+            .data
+            .borrow()
+            .nodes
+            .iter()
+            .position(|n| n.name == "clip.mkv")
+            .unwrap();
+        s.select(id);
+        assert!(s.remove.is_sensitive());
+    };
+    let wait = || {
+        while s.spinner.is_active() || !content.is_sensitive() {
+            assert!(std::time::Instant::now() < deadline);
+            gtk::main_iteration_do(false);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    select_clip();
+    for accept in [false, true] {
+        s.remove_selected(Removal::Permanent);
+        let modal = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.is_modal())
+            .unwrap();
+        let cancel = modal
+            .default_widget()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert_eq!(cancel.label().as_deref(), Some("Cancel"));
+        let buttons = cancel.parent().unwrap().downcast::<gtk::Box>().unwrap();
+        if accept {
+            buttons.children()[1]
+                .clone()
+                .downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+        } else {
+            cancel.emit_clicked();
+        }
+        wait();
+        assert_eq!(root.join("clip.mkv").exists(), !accept);
+    }
+    assert_eq!(s.data.borrow().files, 1);
+    s.types.set(true);
+    s.open(s.base());
+    let photo = s
+        .data
+        .borrow()
+        .nodes
+        .iter()
+        .position(|n| n.name == "photo.jpg")
+        .unwrap();
+    s.select(photo);
+    let trash = glib::user_data_dir().join("Trash");
+    std::fs::create_dir_all(trash.parent().unwrap()).unwrap();
+    std::fs::write(&trash, "blocked").unwrap();
+    s.remove_selected(Removal::Trash);
+    assert!(root.join("sub/photo.jpg").is_file());
+    assert!(s.status.text().contains("Trash"));
+    std::fs::remove_file(&trash).unwrap();
+    s.remove_selected(Removal::Trash);
+    wait();
+    assert_eq!(s.data.borrow().files, 0);
+    assert!(trash.join("info/photo.jpg.trashinfo").is_file());
+    std::fs::rename(trash.join("files/photo.jpg"), root.join("sub/photo.jpg")).unwrap();
+    assert_eq!(
+        std::fs::read(root.join("sub/photo.jpg")).unwrap(),
+        vec![1; 16384]
+    );
     s.start(root, false);
     s.stop.emit_clicked();
     while s.spinner.is_active() {

@@ -4,6 +4,7 @@ version.workspace=true
 edition.workspace=true
 license.workspace=true
 [dependencies]
+kanso-files={path="../../../kanso-files"}
 kanso-drives={path="../../../kanso-drives"}
 rustix={version="1",features=["fs"]}
 [dev-dependencies]

@@ -1,6 +1,6 @@
 //! Linux metadata scan and a bounded, lazy presentation index.
 mod scan;
-pub use scan::{read_scan, scan, write_scan, Progress};
+pub use scan::{read_scan, scan, write_scan, Progress, Removal};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -50,6 +50,7 @@ pub struct Node {
     pub bytes: u64,
     pub kind: Option<usize>,
     pub children: Vec<usize>,
+    identity: Option<scan::FileId>,
     parent: usize,
     // Location in the directory tree and in the file-type index, respectively.
     view_parent: [usize; 2],
@@ -63,13 +64,14 @@ pub struct Index {
     physical: usize,
 }
 impl Index {
-    fn push(&mut self, parent: usize, name: OsString, bytes: u64, file: bool) {
+    fn push(&mut self, parent: usize, name: OsString, bytes: u64, identity: Option<scan::FileId>) {
         let id = self.nodes.len();
-        let kind = file.then(|| classify(Path::new(&name)));
+        let kind = identity.is_some().then(|| classify(Path::new(&name)));
         self.nodes.push(Node {
             name,
             bytes,
             kind,
+            identity,
             parent,
             view_parent: [parent, 0],
             ..Default::default()
@@ -232,12 +234,12 @@ pub struct Rect {
 #[test]
 fn dense_groups_zoom_without_losing_area() {
     let mut data = Index::default();
-    data.push(0, "/".into(), 0, false);
-    data.push(0, "photos".into(), 0, false);
+    data.push(0, "/".into(), 0, None);
+    data.push(0, "photos".into(), 0, None);
     for i in 0..400 {
-        data.push(1, format!("{i}.jpg").into(), 4096, true);
+        data.push(1, format!("{i}.jpg").into(), 4096, Some([0; 3]));
     }
-    data.push(0, "movie.mkv".into(), 400 * 4096, true);
+    data.push(0, "movie.mkv".into(), 400 * 4096, Some([0; 3]));
     let data = data.finish();
     let small = data.layout(0, 64., 64.);
     assert_eq!(small.len(), 2);
