@@ -1,0 +1,36 @@
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -170,6 +170,7 @@
+ static gboolean winpreview_is_open_for ( GtkWidget *anchor );
+ static void winpreview_hide_internal ( gboolean keep_other_hover );
+ static void winpreview_schedule_hide ( guint delay_ms );
++static void winpreview_position_layer ( GtkWidget *anchor );
+ static void winpreview_update_bar_gap ( gint alloc_w, gint alloc_h );
+ static void winpreview_extrude_open_done_cb ( GtkWidget *win, gboolean opened,
+     gpointer data );
+@@ -2057,12 +2058,20 @@
+       preview_card_free(card);
+       if(!active_cards)
+         winpreview_hide_now();
+-      else if(reveal_pending)
+-        winpreview_check_reveal_ready();
+-      else if(!active_cards->next && preview_scroll_shift != 0)
++      else
+       {
+-        winpreview_reset_scroll_state();
+-        winpreview_apply_scroll_margin();
++        /* Dropping a card invalidates both the explicit popup size and
++         * the scroll offset relative to the old group. */
++        if(use_layer_shell && current_anchor)
++          winpreview_position_layer(current_anchor);
++        else
++        {
++          winpreview_reset_scroll_state();
++          gtk_window_resize(GTK_WINDOW(preview_win), 1, 1);
++          winpreview_apply_scroll_margin();
++        }
++        if(reveal_pending)
++          winpreview_check_reveal_ready();
+       }
+       if(preview_box)
+         gtk_widget_queue_draw(preview_box);
