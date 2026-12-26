@@ -31,8 +31,10 @@ file metadata after system authorization. Never elevate the GTK process.
 
 ## Removing files
 
-Select a single regular file in the tree or treemap in either view. Use the
-Trash menu or press Delete to move it to Trash. Shift+Delete or Delete
+Right-click a regular file in the tree or treemap in either view. The
+context menu targets the clicked file. Menu or Shift+F10 opens it for the
+selected row. Verify that folders and blank space never open a previous
+file’s menu. Choose Move to Trash or press Delete to move it to Trash. Shift+Delete or Delete
 Permanently opens a warning with the path and Cancel focused by default.
 Folders, groups and scans in progress never offer removal. Check device,
 inode and change time before removal. All changes run as the desktop user,

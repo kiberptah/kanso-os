@@ -380,6 +380,15 @@ impl Explorer {
         );
     }
 
+    fn select_context_row(&self, tree: &TreeView, x: i32, y: i32) -> bool {
+        let Some((Some(path), ..)) = tree.path_at_pos(x, y) else {
+            return false;
+        };
+        tree.grab_focus();
+        TreeViewExt::set_cursor(tree, &path, None::<&gtk::TreeViewColumn>, false);
+        self.remove.is_sensitive() && tree.selection().path_is_selected(&path)
+    }
+
     fn remove_selected(self: &Rc<Self>, action: Removal) {
         if !self.remove.is_sensitive() {
             return;
@@ -709,6 +718,41 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
             }
         });
     }
+    let row_menu = menu.clone();
+    let weak = Rc::downgrade(&state);
+    tree.connect_button_press_event(move |tree, event| {
+        if event.button() != 3 || event.window() != tree.bin_window() {
+            return glib::Propagation::Proceed;
+        }
+        let (x, y) = event.position();
+        if weak
+            .upgrade()
+            .is_some_and(|s| s.select_context_row(tree, x as i32, y as i32))
+        {
+            row_menu.popup_at_pointer(Some(event));
+        }
+        glib::Propagation::Stop
+    });
+    let keyboard_menu = menu.clone();
+    let weak = Rc::downgrade(&state);
+    tree.connect_popup_menu(move |tree| {
+        use gtk::gdk::Gravity;
+        if !weak.upgrade().is_some_and(|s| s.remove.is_sensitive()) {
+            return false;
+        }
+        let (Some(window), (Some(path), _)) = (tree.bin_window(), TreeViewExt::cursor(tree)) else {
+            return false;
+        };
+        let rect = tree.cell_area(Some(&path), tree.column(0).as_ref());
+        keyboard_menu.popup_at_rect(
+            &window,
+            &rect,
+            Gravity::SouthWest,
+            Gravity::NorthWest,
+            gtk::current_event().as_ref(),
+        );
+        true
+    });
     let weak = Rc::downgrade(&state);
     tree.connect_key_press_event(move |_, event| {
         use gtk::gdk::{keys::constants::Delete, ModifierType};
@@ -808,16 +852,23 @@ fn page(window: &gtk::Window, initial: PathBuf) -> (gtk::Box, Rc<Explorer>) {
     });
     let weak = Rc::downgrade(&state);
     map.connect_button_press_event(move |_, event| {
-        if event.button() == 1 {
+        if matches!(event.button(), 1 | 3) {
             if let Some(s) = weak.upgrade() {
                 let (x, y) = event.position();
                 if let Some(id) = s.hit(x, y) {
-                    if event.event_type() == gtk::gdk::EventType::DoubleButtonPress {
+                    if event.button() == 1
+                        && event.event_type() == gtk::gdk::EventType::DoubleButtonPress
+                    {
                         s.open(id);
                     } else {
                         s.select(id);
                         if let Some(tree) = s.tree.upgrade() {
                             tree.grab_focus();
+                        }
+                        if event.button() == 3 && s.selected.get() == id && s.remove.is_sensitive()
+                        {
+                            menu.popup_at_pointer(Some(event));
+                            return glib::Propagation::Stop;
                         }
                     }
                 }
@@ -1033,15 +1084,18 @@ fn linked_tree_and_map() {
     assert_eq!(s.root.get(), 0);
     assert!(!s.remove.is_sensitive());
     let select_clip = || {
-        let id = s
-            .data
-            .borrow()
-            .nodes
-            .iter()
-            .position(|n| n.name == "clip.mkv")
-            .unwrap();
-        s.select(id);
-        assert!(s.remove.is_sensitive());
+        let row = |path: &str| {
+            tree.cell_area(Some(&TreePath::from_string(path)), tree.column(0).as_ref())
+        };
+        let folder = row("0:1");
+        assert!(!s.select_context_row(&tree, folder.x() + 2, folder.y() + 2));
+        let clip = row("0:0");
+        assert!(s.select_context_row(&tree, clip.x() + 2, clip.y() + 2));
+        assert_eq!(
+            s.data.borrow().path(s.selected.get()),
+            root.join("clip.mkv")
+        );
+        assert!(!s.select_context_row(&tree, 5, tree.allocated_height() + 10));
     };
     let wait = || {
         while s.spinner.is_active() || !content.is_sensitive() {
@@ -1050,9 +1104,22 @@ fn linked_tree_and_map() {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
     select_clip();
+    let activate = |title: &str| {
+        let menu = s.remove.popup().unwrap();
+        let item = menu
+            .children()
+            .into_iter()
+            .filter_map(|child| child.downcast::<gtk::MenuItem>().ok())
+            .find(|item| item.label().as_deref() == Some(title))
+            .unwrap();
+        item.emit_by_name::<()>("activate", &[]);
+    };
     for accept in [false, true] {
-        s.remove_selected(Removal::Permanent);
+        activate("Delete Permanently…");
         let modal = gtk::Window::list_toplevels()
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Window>().ok())
@@ -1091,11 +1158,11 @@ fn linked_tree_and_map() {
     let trash = glib::user_data_dir().join("Trash");
     std::fs::create_dir_all(trash.parent().unwrap()).unwrap();
     std::fs::write(&trash, "blocked").unwrap();
-    s.remove_selected(Removal::Trash);
+    activate("Move to Trash");
     assert!(root.join("sub/photo.jpg").is_file());
     assert!(s.status.text().contains("Trash"));
     std::fs::remove_file(&trash).unwrap();
-    s.remove_selected(Removal::Trash);
+    activate("Move to Trash");
     wait();
     assert_eq!(s.data.borrow().files, 0);
     assert!(trash.join("info/photo.jpg.trashinfo").is_file());
