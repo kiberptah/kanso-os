@@ -1,0 +1,1 @@
+Taskbar previews now stay attached while switching apps. The previous cards fade out as the panel moves and resizes, then the new cards fade in. With GTK animations disabled, the cards switch immediately.

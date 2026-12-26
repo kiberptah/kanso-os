@@ -1,0 +1,437 @@
+diff --git a/src/gui/winpreview.c b/src/gui/winpreview.c
+--- a/src/gui/winpreview.c
++++ b/src/gui/winpreview.c
+@@ -38,7 +38,10 @@
+ #define WINPREVIEW_MIN_H 60
+ #define WINPREVIEW_MAX_H 420
+ #define WINPREVIEW_SHOW_DELAY_MS KANSO_BAR_HOVER_DELAY_MS
+-#define WINPREVIEW_SWITCH_DELAY_MS 300
++#define WINPREVIEW_SWITCH_DELAY_MS 150
++#define WINPREVIEW_MOVE_US 90000
++#define WINPREVIEW_SWITCH_US 150000
++#define WINPREVIEW_FADE_US 70000
+ #define WINPREVIEW_HIDE_DELAY_MS 200
+ #define WINPREVIEW_PEEK_DELAY_MS 500
+ #define WINPREVIEW_HANDOFF_TIMEOUT_MS 200
+@@ -118,6 +121,20 @@
+ static gint preview_flat_end;
+ static gboolean preview_painting_fillet_children;
+ static gdouble preview_fillet_child_alpha = 1.0;
++/* Keep one mapped layer surface. Only the cards fade, so the glass and
++ * its outline stay joined to the bar throughout a change of anchor. */
++typedef struct {
++  gint margin, width, height, lead, trail;
++} PreviewBounds;
++
++static struct {
++  cairo_surface_t *cards;
++  PreviewBounds from, to;
++  guint tick;
++  gint64 start;
++  gdouble outgoing, incoming;
++} transition;
++
+ static gboolean scroll_anchor_valid;
+ static gint scroll_anchor_card_pos;
+ static gboolean scroll_pointer_locked;
+@@ -188,6 +205,7 @@
+ static gboolean winpreview_try_adopt_resize_bridge ( GtkWidget *bar,
+     gdouble bx, gdouble by );
+ static void winpreview_hover_leave_direct ( GtkWidget *anchor );
++static void winpreview_cancel_switch ( void );
+
+ static void winpreview_mark_not_extended ( void )
+ {
+@@ -211,6 +229,8 @@
+
+ static void winpreview_start_extrude_close ( void )
+ {
++  if(transition.cards && current_anchor)
++    winpreview_position_layer(current_anchor);
+   winpreview_mark_not_extended();
+   kanso_extrude_anim_close(preview_win,
+       kanso_extrude_seam_from_pos(preview_dir),
+@@ -804,6 +824,81 @@
+   }
+ }
+
++static PreviewBounds winpreview_bounds ( gint w, gint h )
++{
++  return (PreviewBounds){ preview_base_margin + preview_scroll_shift,
++    w, h, preview_fillet_lead, preview_fillet_trail };
++}
++
++static void winpreview_cancel_switch ( void )
++{
++  if(!transition.cards)
++    return;
++  if(transition.tick)
++    gtk_widget_remove_tick_callback(preview_win, transition.tick);
++  cairo_surface_destroy(transition.cards);
++  memset(&transition, 0, sizeof(transition));
++  gtk_widget_set_size_request(preview_win, -1, -1);
++  gtk_widget_show(preview_box);
++}
++
++/* Use the same bounds for the layer, hit region and outline gap. Leave
++ * the destination box out of layout until it fits, otherwise its minimum
++ * requisition forces an immediate jump when switching to a larger group. */
++static void winpreview_move_switch ( gdouble t )
++{
++  PreviewBounds a = transition.from, b = transition.to;
++  gboolean vertical = preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT;
++  gdouble p = t * t * (3.0 - 2.0 * t);
++  gint w = lround(a.width + (b.width - a.width) * p);
++  gint h = lround(a.height + (b.height - a.height) * p);
++
++  preview_base_margin = lround(a.margin + (b.margin - a.margin) * p);
++  preview_fillet_lead = lround(a.lead + (b.lead - a.lead) * p);
++  preview_fillet_trail = lround(a.trail + (b.trail - a.trail) * p);
++  preview_est_span = vertical ? h : w;
++  gtk_layer_set_margin(GTK_WINDOW(preview_win), vertical ?
++      GTK_LAYER_SHELL_EDGE_TOP : GTK_LAYER_SHELL_EDGE_LEFT, preview_base_margin);
++  gtk_widget_set_size_request(preview_win, w, h);
++  gtk_window_resize(GTK_WINDOW(preview_win), w, h);
++  winpreview_update_input_region(w, h);
++  winpreview_update_bar_gap(w, h);
++}
++
++static gboolean winpreview_switch_tick ( GtkWidget *win, GdkFrameClock *clock,
++    gpointer data )
++{
++  gint64 now = gdk_frame_clock_get_frame_time(clock);
++  gint64 elapsed;
++  (void)data;
++
++  if(!transition.start)
++    transition.start = now;
++  elapsed = now - transition.start;
++  if(transition.outgoing > 0.0)
++  {
++    gdouble move = MIN(1.0, (gdouble)elapsed / WINPREVIEW_MOVE_US);
++    winpreview_move_switch(move);
++    transition.outgoing = 1.0 - move;
++    if(move >= 1.0)
++      gtk_widget_show(preview_box);
++  }
++  /* Begin the fade just before the last resize frame so the first
++   * frame at the destination already contains the new thumbnails. */
++  if(transition.outgoing <= 0.0)
++    transition.incoming = CLAMP(1.0 - (gdouble)(WINPREVIEW_SWITCH_US - elapsed) /
++        WINPREVIEW_FADE_US, 0.0, 1.0);
++
++  gtk_widget_queue_draw(win);
++  if(transition.incoming < 1.0)
++    return G_SOURCE_CONTINUE;
++
++  transition.tick = 0;
++  winpreview_cancel_switch();
++  winpreview_mark_fully_extended();
++  return G_SOURCE_REMOVE;
++}
++
+ static void winpreview_cancel_reveal ( void )
+ {
+   if(reveal_timer)
+@@ -853,7 +948,7 @@
+
+   if(!preview_win || !active_cards || !current_anchor ||
+       !gtk_widget_get_visible(current_anchor) ||
+-      (!from_click && !hovered_anchor && !pointer_in_popup) ||
++      (!from_click && !hovered_anchor && !pointer_in_popup && !transition.cards) ||
+       winpreview_should_abort_reveal_on_lmb(
+           from_click,
+           left_button_pressed,
+@@ -867,6 +962,24 @@
+     return;
+   }
+
++  if(transition.cards)
++  {
++    gboolean animate = TRUE;
++    g_object_get(gtk_widget_get_settings(preview_win),
++        "gtk-enable-animations", &animate, NULL);
++    if(!animate)
++    {
++      winpreview_move_switch(1.0);
++      winpreview_cancel_switch();
++      winpreview_mark_fully_extended();
++    }
++    else
++      transition.tick = gtk_widget_add_tick_callback(preview_win,
++          winpreview_switch_tick, NULL, NULL);
++    gtk_widget_queue_draw(preview_win);
++    return;
++  }
++
+   if(use_layer_shell)
+   {
+     if(!was_open)
+@@ -1530,6 +1643,7 @@
+     winpreview_clear_pending();
+   winpreview_cancel_hide();
+   winpreview_cancel_reveal();
++  winpreview_cancel_switch();
+   winpreview_clear_bar_gap();
+   if(!keep_hover)
+   {
+@@ -1690,7 +1804,7 @@
+   preview_card_t *best = NULL;
+   gdouble best_dist = G_MAXDOUBLE;
+
+-  if(!active_cards)
++  if(!active_cards || (transition.cards && transition.incoming <= 0.0))
+     return NULL;
+   if(!active_cards->next)
+     return active_cards->data;
+@@ -1733,7 +1847,7 @@
+   GList *cur_link, *target_link;
+   gint cur_pos, target_pos, dir, i, count;
+
+-  if(steps == 0 || !use_layer_shell || !preview_win ||
++  if(steps == 0 || transition.cards || !use_layer_shell || !preview_win ||
+       !active_cards || !active_cards->next || winpreview_menu_is_open() ||
+       handoff_pending)
+     return FALSE;
+@@ -2377,6 +2491,7 @@
+
+   (void)w;
+   (void)data;
++  winpreview_cancel_switch();
+   winpreview_clear_bar_gap();
+   for(iter = active_cards; iter; iter = g_list_next(iter))
+   {
+@@ -2794,6 +2909,36 @@
+   (void)ir_bl;
+ }
+
++static void winpreview_freeze_cards ( void )
++{
++  KansoExtrudeSeam seam = kanso_extrude_seam_from_pos(preview_dir);
++  gboolean vertical = preview_dir == GTK_POS_LEFT || preview_dir == GTK_POS_RIGHT;
++  gdouble tl, tr, br, bl;
++  gint w = gtk_widget_get_allocated_width(preview_win);
++  gint h = gtk_widget_get_allocated_height(preview_win);
++  gint scale = gtk_widget_get_scale_factor(preview_win);
++  cairo_t *cr;
++
++  winpreview_snapshot_all_gl();
++  transition.from = winpreview_bounds(w, h);
++  transition.cards = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
++      w * scale, h * scale);
++  cairo_surface_set_device_scale(transition.cards, scale, scale);
++  cr = cairo_create(transition.cards);
++  winpreview_get_corner_radii(gtk_widget_get_style_context(preview_box),
++      seam, &tl, &tr, &br, &bl);
++  winpreview_paint_fillet_highlights(cr, preview_box, seam,
++      vertical ? 0 : preview_fillet_lead, vertical ? preview_fillet_lead : 0,
++      vertical ? w : w - preview_fillet_trail, vertical ? h - preview_fillet_trail : h,
++      tl, tr, br, bl, preview_fillet_lead, preview_fillet_trail, 1, 0, 0, 1);
++  preview_painting_fillet_children = TRUE;
++  gtk_container_propagate_draw(GTK_CONTAINER(preview_win), preview_box, cr);
++  preview_painting_fillet_children = FALSE;
++  cairo_destroy(cr);
++  transition.outgoing = 1.0;
++  transition.incoming = 0.0;
++}
++
+ static gboolean preview_win_draw_cb ( GtkWidget *w, cairo_t *cr,
+     gpointer data )
+ {
+@@ -2822,7 +2967,7 @@
+   cairo_paint(cr);
+   cairo_restore(cr);
+
+-  if(!preview_box || !winpreview_has_fillets())
++  if(!preview_box || (!transition.cards && !winpreview_has_fillets()))
+     return FALSE;
+
+   alloc_w = gtk_widget_get_allocated_width(w);
+@@ -2935,6 +3080,9 @@
+   content_alpha = (progress >= 0.999) ? 1.0 :
+       kanso_extrude_content_alpha(progress);
+
++  if(transition.cards)
++    content_alpha = transition.incoming;
++
+   cairo_save(cr);
+   cairo_rectangle(cr, vx, vy, vw, vh);
+   cairo_clip(cr);
+@@ -2992,6 +3140,20 @@
+     cairo_restore(cr);
+   }
+
++  /* Keep the outgoing thumbnails at native size as the glass moves. */
++  if(transition.cards && transition.outgoing > 0.0)
++  {
++    cairo_save(cr);
++    winpreview_trace_silhouette(cr, seam, sx0, sy0, sx1, sy1,
++        r_tl, r_tr, r_br, r_bl, (gdouble)efl_i, (gdouble)efr_i, border_inset);
++    cairo_clip(cr);
++    cairo_set_source_surface(cr, transition.cards,
++        (alloc_w - transition.from.width) / 2,
++        (alloc_h - transition.from.height) / 2);
++    cairo_paint_with_alpha(cr, transition.outgoing);
++    cairo_restore(cr);
++  }
++
+   /* 5. Child cards clipped inside the outline and animated along the seam */
+   if(content_alpha > 0.001 && gtk_widget_is_drawable(preview_box))
+   {
+@@ -3569,7 +3731,7 @@
+   if(!card || !card->gl_view || card->gl_failed ||
+       !card->thumb_area || !preview_win)
+     return FALSE;
+-  if(reveal_pending)
++  if(reveal_pending || transition.cards)
+     return FALSE;
+   if(!gtk_widget_get_visible(preview_win) || !gtk_widget_get_mapped(preview_win))
+     return FALSE;
+@@ -3826,7 +3988,7 @@
+    * ready from the very first frame of the slide/fade animation. */
+   if(!preview_card_sync_gl(card, FALSE))
+   {
+-    if(reveal_pending ||
++    if(reveal_pending || transition.cards ||
+         (preview_win && kanso_extrude_anim_is_active(preview_win)))
+     {
+       gint tw, th, scale;
+@@ -4218,7 +4380,7 @@
+   }
+ }
+
+-static void winpreview_position_layer ( GtkWidget *anchor )
++static void winpreview_layout_layer ( GtkWidget *anchor, gboolean switching )
+ {
+   GtkWidget *bar_win;
+   GdkDisplay *disp;
+@@ -4354,7 +4516,20 @@
+     gtk_widget_get_preferred_size(preview_win, NULL, &pop_req);
+     pop_w = MAX(1, pop_req.width);
+     pop_h = MAX(1, pop_req.height);
++    winpreview_reset_scroll_state();
++    preview_base_margin = CLAMP(body_pos - preview_fillet_lead,
++        0, MAX(0, mon_len - (vertical ? pop_h : pop_w)));
++
+     gtk_window_set_default_size(GTK_WINDOW(preview_win), pop_w, pop_h);
++    if(switching)
++    {
++      transition.to = winpreview_bounds(pop_w, pop_h);
++      gtk_widget_hide(preview_box);
++      winpreview_move_switch(0.0);
++      gtk_widget_queue_draw(preview_win);
++      return;
++    }
++
+     gtk_window_resize(GTK_WINDOW(preview_win), pop_w, pop_h);
+     if(gtk_widget_get_realized(preview_win) &&
+         !gtk_widget_get_mapped(preview_win))
+@@ -4364,8 +4539,6 @@
+         gdk_window_resize(gwin, pop_w, pop_h);
+     }
+
+-    winpreview_reset_scroll_state();
+-
+     gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_TOP, FALSE);
+     gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
+     gtk_layer_set_anchor(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, FALSE);
+@@ -4375,9 +4548,6 @@
+     gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_LEFT, 0);
+     gtk_layer_set_margin(GTK_WINDOW(preview_win), GTK_LAYER_SHELL_EDGE_RIGHT, 0);
+
+-    preview_base_margin = CLAMP(body_pos - preview_fillet_lead,
+-        0, MAX(0, mon_len - (vertical ? pop_h : pop_w)));
+-
+     {
+       gint cross_gap = docked ? 0 : 6;
+       switch(preview_dir)
+@@ -4438,6 +4608,12 @@
+   window_ref(bar_win, preview_win);
+ }
+
++static void winpreview_position_layer ( GtkWidget *anchor )
++{
++  winpreview_cancel_switch();
++  winpreview_layout_layer(anchor, FALSE);
++}
++
+ void winpreview_on_geometry_changed ( void )
+ {
+   if(!preview_win || !use_layer_shell || !current_anchor || !active_cards)
+@@ -4467,11 +4643,19 @@
+       !kanso_extrude_anim_is_closing(preview_win)) ||
+       (reveal_pending && reveal_was_open));
+
++  gboolean switching = was_open && !from_click && use_layer_shell &&
++      current_bar && current_bar == gtk_widget_get_toplevel(anchor) &&
++      preview_dir == bar_get_toplevel_dir(anchor) && current_anchor != anchor &&
++      gtk_widget_get_mapped(preview_win) && !transition.cards;
++
++  winpreview_cancel_switch();
++  if(switching)
++    winpreview_freeze_cards();
+   winpreview_cancel_reveal();
+   preview_opened_manually = from_click;
+   winpreview_mark_not_extended();
+
+-  /* Clear cards (and detach subsurfaces) before hiding parent surface */
++  /* Drop live subsurfaces before rebuilding the card list. */
+   winpreview_peek_revert();
+   pointer_in_popup = FALSE;
+   winpreview_reset_scroll_state();
+@@ -4479,8 +4663,11 @@
+   if(gtk_widget_get_visible(preview_win))
+   {
+     kanso_extrude_anim_cancel(preview_win);
+-    window_collapse_popups(preview_win);
+-    gtk_widget_hide(preview_win);
++    if(!switching)
++    {
++      window_collapse_popups(preview_win);
++      gtk_widget_hide(preview_win);
++    }
+   }
+
+   dir = bar_get_toplevel_dir(anchor);
+@@ -4534,13 +4721,7 @@
+       built, (void *)anchor, use_layer_shell);
+
+   if(use_layer_shell)
+-  {
+-    /* Defer css_widget_cascade(preview_win, NULL) until winpreview_reveal_now()
+-     * because sfwbar's custom CSS cascade calls gtk_widget_show() on the
+-     * toplevel window; winpreview_position_layer() already cascades preview_box
+-     * and resizes preview_win to its exact preferred size. */
+-    winpreview_position_layer(anchor);
+-  }
++    winpreview_layout_layer(anchor, switching);
+   else
+   {
+     winpreview_clear_fillet_margins();
+@@ -4610,9 +4791,16 @@
+ {
+   GtkWidget *anchor = pending_anchor;
+   GtkWidget *shell = pending_shell;
+-  GList *uids = g_steal_pointer(&pending_uids);
++  GList *uids;
+   GdkSeat *seat = pending_seat;
+
++  /* Only the latest hovered anchor may follow a slow capture. */
++  if(transition.cards)
++  {
++    show_timer = g_timeout_add(16, winpreview_show_timer_cb, NULL);
++    return G_SOURCE_REMOVE;
++  }
++  uids = g_steal_pointer(&pending_uids);
+   show_timer = 0;
+   set_weak_widget(&pending_anchor, NULL);
+   set_weak_widget(&pending_shell, NULL);
+@@ -4884,7 +5072,7 @@
+   if(!hovered_anchor && !pointer_in_popup && !winpreview_menu_is_open() &&
+       !handoff_pending && preview_win)
+   {
+-    if(reveal_pending)
++    if(reveal_pending && !transition.cards)
+     {
+       if(winpreview_should_abort_reveal_on_leave(reveal_pending,
+           reveal_from_click))
