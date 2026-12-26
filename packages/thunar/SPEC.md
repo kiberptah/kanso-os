@@ -1,5 +1,13 @@
 # Thunar file chooser on Kanso OS
 
+## File dates
+
+Use the display language for weekday and month names in file timestamps.
+Keep regional date order, separators and clock conventions. With English
+menus and German formats, check that a file modified two to six days ago
+shows an English weekday in Simple mode and a 24-hour time in Short mode.
+Check Long and Custom formats as well, including escaped percent signs.
+
 ## Breadcrumb overflow
 
 Use the path arrows or wheel to reveal hidden folders without navigating.

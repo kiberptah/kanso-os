@@ -199,7 +199,7 @@
 #     (ku-secondary for Rename as New, ku-primary for Cancel, ku-destructive for Replace).
 pkgname=thunar
 pkgver=4.20.10
-pkgrel=1.106
+pkgrel=1.107
 pkgdesc='Modern, fast and easy-to-use file manager for Xfce (with Kanso OS row-spacing, highlight, and auto-switch image preview patches)'
 arch=('x86_64')
 url='https://docs.xfce.org/xfce/thunar/start'
@@ -293,6 +293,7 @@ source=(
   'launcher-import.patch'
   'archive-activation.patch'
   'path-scroll.patch'
+  'date-language.patch'
 )
 sha256sums=(
   'a5a32b51028dc821155e44cdec025fe70398bae193c619ae6ba8b1babf6f49f1'
@@ -359,6 +360,7 @@ sha256sums=(
   '58ff5b90655290f30414822176b4c715b7388dc2677df450808337c24d0bfe00'
   '50df7b2a640742ba61b86d38b8ce648afc0d832f3b8ed762406c29bbdd43805a'
   'b50c01413036e28d0890cc54ffc931e3b02fb9cbf720bbba3f486b5e8c51f80b'
+  '7f363f7eda8ef54d93895b7f6647d737a4009ce2152668baeffd21ec4514fdc7'
 )
 
 prepare() {
@@ -418,6 +420,7 @@ prepare() {
   patch -Np1 -i "${srcdir}/launcher-import.patch"
   patch -Np1 -i "${srcdir}/archive-activation.patch"
   patch -Np1 -i "${srcdir}/path-scroll.patch"
+  patch -Np1 -i "${srcdir}/date-language.patch"
   cp "${srcdir}"/kanso-{chooser.c,portal.c,portal.h,reorder-list.c,reorder-list.h} thunar/
   # Force regeneration of thunar-uca GResource from the patched chooser UI template.
   rm -f plugins/thunar-uca/thunar-uca.gresource.c
