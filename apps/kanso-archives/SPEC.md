@@ -18,7 +18,9 @@ and selection through the installed kanso-archives.tap adapter.
   Keep creation settings under Advanced options. Show a colored warning beside
   Destination when the predicted output exceeds free space. Include required
   and available sizes, and refresh asynchronously when the folder changes.
-  Count selected outputs or the full batch using known sizes only.
+  Disable Extract for a confirmed shortage and recheck every two seconds
+  while blocked. Restore it when space is sufficient or unknown. Keep the
+  final preflight check. Count selected outputs or the full batch using known sizes only.
   Size the extraction form to its contents. Share the bottom row between
   actions and progress controls without a permanent conflict hint. Prompt before browsing or extracting an
   encrypted archive. Check the password against encrypted headers or a

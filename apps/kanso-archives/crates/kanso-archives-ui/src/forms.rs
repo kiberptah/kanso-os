@@ -7,61 +7,77 @@ use gtk::{gio, prelude::*};
 use kanso_ui::{self as ui, file_picker, Action};
 use std::path::{Path, PathBuf};
 
-fn space_hint(field: &gtk::Entry, heading: &gtk::Box, needed: u64) {
+fn space_hint(field: &gtk::Entry, heading: &gtk::Box, needed: u64, extract: &gtk::Button) {
+    use gtk::glib;
+    use std::time::Duration;
+    if needed == 0 {
+        return;
+    }
     let warning = ui::label("", "kanso-body archive-space-warning");
     warning.set_ellipsize(gtk::pango::EllipsizeMode::End);
     warning.set_max_width_chars(1);
     warning.set_xalign(1.);
     heading.pack_start(&warning, true, true, 0);
-    let pending = std::cell::RefCell::new(None::<gio::Cancellable>);
+    let pending = std::cell::RefCell::new(None::<glib::JoinHandle<()>>);
+    let button = extract.downgrade();
     let refresh = move |entry: &gtk::Entry| {
         if let Some(old) = pending.take() {
-            old.cancel();
+            old.abort();
         }
+        let Some(extract) = button.upgrade() else {
+            return;
+        };
         warning.set_text("");
         warning.set_tooltip_text(None);
+        extract.set_sensitive(true);
         let path = PathBuf::from(entry.text().as_str());
-        if !path.is_absolute() || needed == 0 {
+        if !path.is_absolute() {
             return;
         }
-        let request = gio::Cancellable::new();
-        pending.replace(Some(request.clone()));
         let label = warning.downgrade();
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-            if request.is_cancelled() || label.upgrade().is_none() {
-                return;
+        let button = button.clone();
+        pending.replace(Some(glib::MainContext::default().spawn_local(async move {
+            glib::timeout_future(Duration::from_millis(150)).await;
+            let file = gio::File::for_path(path);
+            loop {
+                if button.upgrade().is_none() {
+                    return;
+                }
+                let free = file
+                    .query_filesystem_info_future("filesystem::free", glib::Priority::DEFAULT)
+                    .await
+                    .ok()
+                    .filter(|info| info.has_attribute("filesystem::free"))
+                    .map(|info| info.attribute_uint64("filesystem::free"));
+                let (Some(label), Some(extract)) = (label.upgrade(), button.upgrade()) else {
+                    return;
+                };
+                let Some(free) = free.filter(|free| *free < needed) else {
+                    label.set_text("");
+                    label.set_tooltip_text(None);
+                    extract.set_sensitive(true);
+                    return;
+                };
+                let text = format!(
+                    "⚠ Not enough space · {} needed, {} free",
+                    size(needed),
+                    size(free)
+                );
+                extract.set_sensitive(false);
+                label.set_text(&text);
+                label.set_tooltip_text(Some(&text));
+                // Recheck only while blocked, without keeping the form alive.
+                drop(label);
+                drop(extract);
+                glib::timeout_future(Duration::from_secs(2)).await;
             }
-            let token = request.clone();
-            gio::File::for_path(path).query_filesystem_info_async(
-                "filesystem::free",
-                gtk::glib::Priority::DEFAULT,
-                Some(&request),
-                move |result| {
-                    let (Ok(info), Some(label)) = (result, label.upgrade()) else {
-                        return;
-                    };
-                    if token.is_cancelled() || !info.has_attribute("filesystem::free") {
-                        return;
-                    }
-                    let free = info.attribute_uint64("filesystem::free");
-                    if free < needed {
-                        let text = format!(
-                            "⚠ Not enough space · {} needed, {} free",
-                            size(needed),
-                            size(free)
-                        );
-                        label.set_text(&text);
-                        label.set_tooltip_text(Some(&text));
-                    }
-                },
-            );
-        });
+        })));
     };
     refresh(field);
     field.connect_changed(refresh);
 }
 
-fn destination(app: &App, folder: &Path, needed: Option<u64>) -> gtk::Entry {
+fn destination(app: &App, folder: &Path, extraction: Option<(u64, &gtk::Button)>) -> gtk::Entry {
     let line = ui::row();
     let field = ui::entry();
     field.set_text(&folder.to_string_lossy());
@@ -79,8 +95,8 @@ fn destination(app: &App, folder: &Path, needed: Option<u64>) -> gtk::Entry {
     }));
     let heading = ui::row();
     heading.add(&ui::body("Destination"));
-    if let Some(bytes) = needed {
-        space_hint(&field, &heading, bytes);
+    if let Some((bytes, button)) = extraction {
+        space_hint(&field, &heading, bytes, button);
     }
     app.page.add(&heading);
     app.page.add(&line);
@@ -632,7 +648,8 @@ fn extraction_form(
         format!("{} selected items", selection.len())
     };
     app.page.add(&short(&summary));
-    let dir = destination(app, &folder, Some(plan.needed));
+    let go = ui::button("Extract", Action::Primary);
+    let dir = destination(app, &folder, Some((plan.needed, &go)));
     let separate = ui::checkbox(if named_folder {
         "Use the archive name for the output folder"
     } else if paths.len() == 1 {
@@ -653,7 +670,6 @@ fn extraction_form(
     let passwords = plan.passwords;
     let needed = plan.needed;
 
-    let go = ui::button("Extract", Action::Primary);
     let fields = app
         .page
         .children()

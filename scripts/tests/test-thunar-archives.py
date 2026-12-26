@@ -174,13 +174,33 @@ def check_space_warning(ui, desktop):
         return next((label.get_name() for label in ui["find_all"](frame, role.LABEL)
                      if "Not enough space" in label.get_name()), None)
 
+    extract = find(frame, "Extract", role.BUTTON)
+
+    def enabled():
+        return extract.get_state_set().contains(ui["Atspi"].StateType.SENSITIVE)
+
     text = wait("inline space warning before extraction", hint)
     assert "64.0 GB needed" in " ".join(text.split()) and "free" in text, text
+    wait("disable Extract when space is insufficient", lambda: not enabled())
     entry = find(frame, None, role.TEXT)
     assert ui["Atspi"].EditableText.set_text_contents(entry, "")
-    wait("clear stale warning", lambda: not hint())
+    wait("clear stale warning and allow unknown space", lambda: not hint() and enabled())
     assert ui["Atspi"].EditableText.set_text_contents(entry, str(folder))
-    wait("restore warning on destination change", hint)
+    wait("restore warning on destination change", lambda: hint() and not enabled())
+    # Switch filesystems under the same path without touching the entry.
+    # This only queries available space. No extraction is started.
+    other = os.statvfs("/usr")
+    if other.f_bavail * other.f_frsize >= item.size:
+        link = Path.home() / "destination"
+        link.symlink_to(folder)
+        assert ui["Atspi"].EditableText.set_text_contents(entry, str(link))
+        wait("shortage at linked destination", lambda: hint() and not enabled())
+        replacement = link.with_suffix(".new")
+        replacement.symlink_to("/usr")
+        replacement.replace(link)
+        wait("automatic recovery when free space increases", lambda: not hint() and enabled())
+        print("PASS automatic Extract button recovery")
+
     ui["press"]("KEY_ESC")
     assert form.wait(timeout=8) == 0
     assert list(folder.iterdir()) == [archive]
