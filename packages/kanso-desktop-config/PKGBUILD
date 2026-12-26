@@ -2,7 +2,7 @@
 
 pkgname=kanso-desktop-config
 pkgver=0.1.0
-pkgrel=273
+pkgrel=274
 pkgdesc='Kanso OS turnkey /etc/skel desktop configs, dual Dark/Light Acrylic themes, greetd-regreet templates, and kanso-theme-toggle'
 arch=('any')
 url='https://github.com/kiberptah/kanso-os'
@@ -62,11 +62,15 @@ backup=(
   'etc/udisks2/mount_options.conf'
 )
 install='kanso-desktop-config.install'
-source=('configs.tar.gz')
-sha256sums=('SKIP')
+source=('configs.tar.gz' '95-kanso-time.hook')
+sha256sums=('SKIP' '9a6e8273e1ad8a635ed56247f1c8396ddad6ded5cbb1c35265fc2f3cfb4d82d2')
 
 package() {
   local src="${srcdir}/configs"
+  install -Dm755 "$src/lib/kanso-time-locales.py" -t "$pkgdir/usr/lib/kanso"
+  install -Dm755 "$src/etc/systemd/user-environment-generators/91-kanso-time" \
+    -t "$pkgdir/usr/lib/systemd/user-environment-generators"
+  install -Dm644 "$srcdir/95-kanso-time.hook" -t "$pkgdir/usr/share/libalpm/hooks"
 
   # GtkDialog uses a "dialog" CSS node where Kanso UI's GtkWindow uses "window".
   local ui="${pkgdir}/usr/share/kanso/ui"

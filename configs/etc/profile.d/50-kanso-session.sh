@@ -23,6 +23,14 @@ for _env_file in \
 done
 unset _env_file
 
+if [ -x /usr/lib/systemd/user-environment-generators/91-kanso-time ]; then
+    _kanso_time=$(/usr/lib/systemd/user-environment-generators/91-kanso-time)
+    case "$_kanso_time" in
+        LC_TIME=*) export LC_TIME="${_kanso_time#LC_TIME=}" ;;
+    esac
+    unset _kanso_time
+fi
+
 _kanso_virt="$(systemd-detect-virt --vm 2>/dev/null || true)"
 if [ -n "${_kanso_virt}" ] && [ "${_kanso_virt}" != "none" ]; then
     if [ "${_kanso_virt}" = "oracle" ] || [ ! -e /dev/dri/renderD128 ]; then

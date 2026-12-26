@@ -141,6 +141,11 @@ cmd_generate() {
     if [[ "${need_gen}" -eq 1 ]]; then
         locale-gen
     fi
+    # Also run on upgrades where the base locales already exist.
+    local time_helper="${BASH_SOURCE[0]%/*}/kanso-time-locales.py"
+    if [[ -x "$time_helper" ]]; then
+        "$time_helper"
+    fi
     echo "Generated locales: $*"
 }
 

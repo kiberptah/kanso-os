@@ -27,6 +27,14 @@ _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/60-kanso-fonts
 _load_env_file "${XDG_CONFIG_HOME:-${HOME}/.config}/environment.d/65-kanso-locale.conf"
 unset -f _load_env_file
 
+if [ -x /usr/lib/systemd/user-environment-generators/91-kanso-time ]; then
+    _kanso_time=$(/usr/lib/systemd/user-environment-generators/91-kanso-time)
+    case "$_kanso_time" in
+        LC_TIME=*) export LC_TIME="${_kanso_time#LC_TIME=}" ;;
+    esac
+    unset _kanso_time
+fi
+
 # Detect greetd greeter invocations (system user or /etc/greetd/* config) so greeter
 # sessions skip user desktop-activation sync and exec Wayfire directly.
 _is_greeter=0

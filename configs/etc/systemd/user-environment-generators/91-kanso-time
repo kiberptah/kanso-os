@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run after environment.d. Keep the region first for consumers that only
+# understand standard locale names. Never publish an uncompiled variant.
+[[ ${LANG:-} =~ ^([a-z]{2,3}_[A-Z]{2})\.(UTF-8|utf8)$ ]] || exit 0
+display=${BASH_REMATCH[1]}
+[[ ${LC_TIME:-} =~ ^([a-z]{2,3}_[A-Z]{2})\.(UTF-8|utf8)(@kanso_[a-z]{2,3}_[A-Z]{2})?$ ]] || exit 0
+region=${BASH_REMATCH[1]}
+if [[ -r /usr/lib/locale/$region.utf8@kanso_$display/LC_TIME ]]; then
+    printf 'LC_TIME=%s.UTF-8@kanso_%s\n' "$region" "$display"
+elif [[ $LC_TIME == *@kanso_* ]]; then
+    printf 'LC_TIME=%s.UTF-8\n' "$region"
+fi

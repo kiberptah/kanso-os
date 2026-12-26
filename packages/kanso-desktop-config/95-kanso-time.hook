@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = glibc
+
+[Action]
+Description = Generating Kanso localized date formats...
+When = PostTransaction
+Exec = /usr/lib/kanso/kanso-time-locales.py

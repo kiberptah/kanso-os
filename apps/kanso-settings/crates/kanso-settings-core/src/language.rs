@@ -2690,7 +2690,7 @@ pub fn apply_language_config(
     // 4. Propagate locale env to systemd user manager, D-Bus activation, and shell launchers
     //    so newly launched apps (including pinned taskbar / Flatpak apps) inherit updated LC_* immediately.
     let env_pairs = cfg.locale_env_pairs();
-    let set_args: Vec<String> = env_pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut set_args: Vec<String> = env_pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     if dry_run {
         actions.push(format!(
             "[DRY-RUN] exec systemctl --user set-environment {}",
@@ -2698,6 +2698,22 @@ pub fn apply_language_config(
         ));
         actions.push("[DRY-RUN] restart kanso-sfwbar, kanso-launcher, kanso-calendar".to_string());
     } else if paths.is_live_home() && env_changed {
+        // Keep standard locale names in the saved settings and localectl.
+        // Match the login environment for applications restarted immediately.
+        if let Ok(output) =
+            Command::new("/usr/lib/systemd/user-environment-generators/91-kanso-time")
+                .envs(env_pairs.iter().map(|(k, v)| (k, v)))
+                .output()
+        {
+            if output.status.success() {
+                let assignment = String::from_utf8_lossy(&output.stdout);
+                if let Some(time) = set_args.iter_mut().find(|s| s.starts_with("LC_TIME=")) {
+                    if assignment.starts_with("LC_TIME=") {
+                        *time = assignment.trim().to_owned();
+                    }
+                }
+            }
+        }
         let mut sys_cmd = Command::new("systemctl");
         sys_cmd.args(["--user", "set-environment"]);
         for arg in &set_args {
